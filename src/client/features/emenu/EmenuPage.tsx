@@ -12,21 +12,15 @@ import { flushSync } from 'react-dom';
 import { keepPreviousData, useQuery, useQueryClient } from '@tanstack/react-query';
 import {
   dishBlock,
-  EMENU_MAX_GUESTS,
   EMENU_MAX_LINES,
-  EMENU_PIN_LENGTH,
-  matchTable,
-  type EmenuCategoryView,
   type EmenuDishView,
   type EmenuGuest,
   type EmenuMenu,
   type EmenuOpLookup,
   type EmenuOrderBody,
   type EmenuOrderResult,
-  type EmenuPageView,
   type EmenuSpecView,
   type EmenuTableCheck,
-  emenuFooterEn,
   emenuHasZh,
 } from '@shared/emenu';
 import { api, ApiError, errorMessage, isRejected, notSentAsRejection, UncertainError } from '../../lib/api';
@@ -36,57 +30,29 @@ import { homeIsEmenu } from '../../lib/landing';
 import { useCan, useSession } from '../../lib/session';
 import { uuid } from '../../lib/utils';
 import { Header } from './header';
-import { blockLabel, both, bothText, dishNames, errorEn, LangProvider, messages, namePair, optionLabel, specLabel, uncertainEn, useLang, useM, type Both, type Lang, type Messages } from './i18n';
-import { LogoStacked } from './logo';
+import { blockLabel, both, bothText, dishNames, LangProvider, messages, optionLabel, specLabel, type Both, type Lang } from './i18n';
 import { askRepeatAgain, EmenuRepeatAsk } from './repeat';
 import { REPEAT_ORDER_CODE, REPEAT_SEEN_HEADER, seenHeaderValue } from '@shared/repeat-order';
 import { answerRepeat } from '../../lib/repeatAsk';
 import { ExitKey, LeaveSheet, type LeaveAction } from './exit';
 import { TableDesk, type DeskResume } from './desk';
 import type { TabletOpened, TabletTable } from '@shared/emenu-menus';
-import { Backdrop, BiText, Frame, InfoModal, ModalButton, ModalNote, QueueBar, SmallDialog, SuccessModal, Toast, type InfoField } from './modals';
-import { DishDetail, OrderDrawer, RemarkDrawer, SearchOverlay, type CartRow, type SearchHit } from './overlays';
+import { BiText, ModalButton, QueueBar, SmallDialog, SuccessModal, Toast } from './modals';
+import { DishDetail, OrderDrawer, RemarkDrawer, SearchOverlay, type CartRow } from './overlays';
 import { flyToOrder, overlayNav } from './motion';
-import { PageCanvas, yuan, type PageCtx } from './pages';
+import { PageCanvas, type PageCtx } from './pages';
 import { EmenuTemplatesProvider } from './templates';
-import { dotsScale } from './dots';
-import { BIG, Bleed, box, Stage, useBig } from './stage';
-import { MenuStrip, type StripHandle } from './strip';
-import {
-  LangBlock,
-  LogoBlock,
-  LogoRowBlock,
-  PageWithImages,
-  skipPageNodes,
-  StartCoverBlock,
-  StartFooterBlock,
-  StartPendingBlock,
-  StudioVersionMark,
-  studioAssetUrl,
-  studioPreviewOf,
-  useEmenuLayout,
-} from './studio';
+import { box, Stage } from './stage';
+import { MenuStrip } from './strip';
+import { LogoBlock, LogoRowBlock, PageWithImages, skipPageNodes, studioAssetUrl, studioPreviewOf, useEmenuLayout } from './studio';
 import { StudioPreviewBand } from './previewBar';
-import {
-  colorValue,
-  coverNodeFor,
-  EMENU_SURFACE,
-  pageKeyOf,
-  pagePinOf,
-  resolveStartCover,
-  studioPreviewMenuPath,
-  studioPreviewPath,
-  type StudioDoc,
-  type StudioNode,
-  type StudioPreviewView,
-} from '@shared/studio';
-import { StudioNodes, type StudioRenderCtx } from '../../studio-render/StudioNodes';
+import { EMENU_SURFACE, pageKeyOf, pagePinOf, resolveStartCover, studioPreviewMenuPath, studioPreviewPath, type StudioNode, type StudioPreviewView } from '@shared/studio';
+import { StudioNodes } from '../../studio-render/StudioNodes';
 import {
   cartKey,
   dequeueOrder,
   EMPTY_REMARK,
   enqueueOrder,
-  lastTable,
   loadState,
   markQueuedRefused,
   queuedOrders,
@@ -107,7 +73,12 @@ import {
   type TableSession,
 } from './store';
 import { OptionsDrawer, type PickedOptions } from './options';
-import { cartRows, optionLineKeys, withOptionLines, type CartHit } from './cart';
+import { cartRows, optionLineKeys, withOptionLines } from './cart';
+import { dishDetail, indexMenu, type FlatPage } from './catalog';
+import { NoMenu, PageDots, useMenuNavigation } from './navigation';
+import { ConfirmOrder, PendingOrderModal, STAFF_EXTRA } from './orderDialogs';
+import { StartBackdrop, StartPage } from './startPage';
+import { buffetTablesOf, inStudioPreview, reasonOf } from './tableInfo';
 
 /** 一页菜单页：内容（这一页的菜、这个分类的上下文）没变就不重画（8.1.6，QZ4）；语言、版面这些从上下文来，变了照样重画 */
 const MemoPage = memo(PageCanvas);
@@ -115,13 +86,6 @@ const NO_NODES: StudioNode[] = [];
 
 const ZH_M = messages('zh');
 const EN_M = messages('en');
-/**
- * 服务员那一步的弹窗切到英文时往下多长的一截（8.1.6，QZ6）：提示是英文在上、中文在下的两三行；中文时是 0（与设计稿一样）。
- * 确认下单的提示最多两行英文 + 一两行中文；结果待确认的说明长一些
- */
-const STAFF_EXTRA = { confirm: 22, pending: 44, dialog: 36 };
-/** 输入框的标签：中文、英文各一份（切到英文时弹窗里显示英文） */
-const fieldLabel = (k: 'fieldTag' | 'fieldTable' | 'fieldGuests' | 'fieldPin') => ({ label: ZH_M[k], labelEn: EN_M[k] });
 
 /** 服务员那一步的提示（8.1.6，QZ6）：两种语言都备好，显示时按当时的语言挑（切语言时跟着换） */
 interface OpNote {
@@ -131,36 +95,20 @@ interface OpNote {
 const noteText = (note: OpNote | null, lang: Lang): { error?: string; hint?: string } | null =>
   note && { error: note.error && bothText(note.error, lang), hint: note.hint && bothText(note.hint, lang) };
 
-/** 门店系统的拒绝原因（8.1.6，QZ6）：中文照门店系统给的；英文按拒绝码，没有对应英文的写「门店系统拒绝了（拒绝码）」（EE3） */
-function reasonOf(error: unknown): Both {
-  if (error instanceof ApiError) return { zh: error.message, en: errorEn(error.code) ?? `${EN_M.refused} (${error.code})` };
-  if (error instanceof UncertainError) return { zh: error.message, en: uncertainEn(error.reason) };
-  return { zh: errorMessage(error), en: EN_M.serverTrouble };
-}
-
 const MENU_KEY = ['emenu', 'menu'] as const;
 /** 「已下单」的缓存：手牌按来访；自助餐区的桌只填桌号的（餐厅第 3 批，visitId 为 0）按桌号 */
 const guestKey = (visitId: number | null, tableName = '') => ['emenu', 'guest', visitId, visitId === 0 ? tableName : ''] as const;
 const guestKeyOf = (g: EmenuGuest) => guestKey(g.visitId, g.table?.name ?? '');
-/** 现在生效的自助餐区里的桌（餐厅第 3 批）：这些桌手牌可以不填 */
-const buffetTablesOf = (menu: EmenuMenu | null) => (menu ? menu.tables.filter((t) => (menu.rules.buffetAreas ?? []).includes(t.area)) : []);
-/** 断网时（餐厅第 3b 批）按页面里的菜单核对：填的桌号是自助餐区里的哪一张（对不上或不止一张为 null） */
-const offlineTable = (buffetTables: { name: string; area: string }[], input: string) => {
-  const hits = matchTable(buffetTables, input);
-  return hits.length === 1 ? hits[0]! : null;
-};
-/** 断网时开始点的这一桌：「已下单」等网通了再取 */
-const offlineGuest = (tableName: string): EmenuGuest => ({ visitId: 0, tagCode: '', checkedInAt: new Date().toISOString(), ordered: [], orderedTotal: 0, table: { name: tableName, sessionNo: null } });
 /** 页面被系统刷新以后，这么久之内的那一次点餐接着用（之后再按设置的「多久没人动」核对） */
 const RESTORE_MS = 3 * 3600_000;
 const PIN_ERRORS = ['PIN_INVALID', 'PIN_LOCKED', 'PIN_NO_PERMISSION', 'BAD_REQUEST'];
 
-interface FlatPage {
-  category: EmenuCategoryView;
-  page: EmenuPageView;
-  /** 在这个分类里是第几页 */
-  pageNo: number;
-}
+/**
+ * 工作台的预览点了欢迎页（MU43 起与客人一样点一下就进菜单）：一位样例客人，不找真的客人、不核对真的桌号；
+ * 「已下单」是空的
+ */
+const previewGuest = (): EmenuGuest => ({ visitId: -1, tagCode: 'A8060', checkedInAt: new Date().toISOString(), ordered: [], orderedTotal: 0 });
+const PREVIEW_SESSION: TableSession = { visitId: -1, tagCode: 'A8060', tableName: 'A01', guests: 2 };
 
 type Overlay =
   | { kind: 'detail'; dishId: number; categoryId: number; origin?: { x: number; y: number } | null }
@@ -402,61 +350,9 @@ export function EmenuPage() {
 
   // ───────────── 菜单：把各分类的页排成一条 ─────────────
   const categories = useMemo(() => menu?.categories ?? [], [menu]);
-  const flat = useMemo<FlatPage[]>(() => categories.flatMap((category) => category.pages.map((page, pageNo) => ({ category, page, pageNo }))), [categories]);
-  const strip = useRef<StripHandle>(null);
-  const [index, setIndex] = useState(0);
-  const at = flat[Math.min(index, flat.length - 1)] ?? null;
-  /** 翻到第 i 页：slide 滑过去（翻页小点、键盘左右键）；jump 直接到；zoom 直接到、那一页轻微放大缓入（点分类页签） */
-  const goTo = useCallback((i: number, mode: 'slide' | 'jump' | 'zoom' = 'slide') => {
-    strip.current?.goTo(i, mode);
-    setIndex(i);
-  }, []);
-  // 后台改了版面、过了供应时段：尽量留在原来那个分类的那一页
-  const anchor = useRef<{ categoryId: number; pageNo: number } | null>(null);
-  useEffect(() => {
-    if (at) anchor.current = { categoryId: at.category.id, pageNo: at.pageNo };
-  }, [at]);
-  useEffect(() => {
-    const a = anchor.current;
-    if (!a || flat.length === 0) return;
-    const same = flat.findIndex((f) => f.category.id === a.categoryId && f.pageNo === a.pageNo);
-    const next =
-      same >= 0
-        ? same
-        : Math.max(
-            0,
-            flat.findIndex((f) => f.category.id === a.categoryId),
-          );
-    if (next !== index || (strip.current && strip.current.page() !== next)) goTo(next, 'jump');
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [flat]);
-  useEffect(() => {
-    if (phase !== 'menu' || overlay) return;
-    const onKey = (e: KeyboardEvent) => {
-      if (e.key === 'ArrowRight' && index < flat.length - 1) goTo(index + 1);
-      if (e.key === 'ArrowLeft' && index > 0) goTo(index - 1);
-    };
-    window.addEventListener('keydown', onKey);
-    return () => window.removeEventListener('keydown', onKey);
-  }, [phase, overlay, index, flat.length, goTo]);
 
-  // 一个价目项目 → 它是哪道菜的哪个规格、有没有哪个现在能点的分类排着它
-  const specIndex = useMemo(() => {
-    const map = new Map<number, CartHit>();
-    for (const c of categories) {
-      for (const p of c.pages) {
-        for (const d of p.dishes) {
-          if (!d) continue;
-          for (const s of d.specs) {
-            const cur = map.get(s.itemId);
-            map.set(s.itemId, { dish: d, spec: s, open: (cur?.open ?? false) || c.open });
-          }
-        }
-      }
-    }
-    return map;
-  }, [categories]);
-  const hitOf = useCallback((itemId: number) => specIndex.get(itemId), [specIndex]);
+  const { flat, hitOf, searchHits } = useMemo(() => indexMenu(categories), [categories]);
+  const { strip, index, setIndex, at, goTo } = useMenuNavigation(flat, phase === 'menu' && !overlay);
   const rows = useMemo<CartRow[]>(() => cartRows(cart, hitOf, shown, m), [cart, hitOf, shown, m]);
   const total = rows.reduce((s, r) => s + r.price * r.quantity, 0);
   const count = cart.reduce((s, l) => s + l.quantity, 0);
@@ -521,7 +417,7 @@ export function EmenuPage() {
   const setQuantity = (key: string, quantity: number) => {
     const line = cart.find((l) => cartKey(l) === key);
     const main = line?.addonOf ? cart.find((l) => cartKey(l) === line.addonOf) : undefined;
-    const left = line?.addonOf ? hitOf(main?.itemId ?? 0)?.spec.options?.addons.find((a) => a.itemId === line.itemId)?.remaining : specIndex.get(line?.itemId ?? 0)?.spec.remaining;
+    const left = line?.addonOf ? hitOf(main?.itemId ?? 0)?.spec.options?.addons.find((a) => a.itemId === line.itemId)?.remaining : hitOf(line?.itemId ?? 0)?.spec.remaining;
     const max = Math.min(99, left ?? 99);
     setCart((c) => {
       const next = c.flatMap((l) => (cartKey(l) !== key ? [l] : quantity <= 0 ? [] : [{ ...l, quantity: quantity > l.quantity ? Math.max(l.quantity, Math.min(quantity, max)) : quantity }]));
@@ -962,42 +858,19 @@ export function EmenuPage() {
     if (overlay?.kind !== 'detail') return null;
     const category = categories.find((c) => c.id === overlay.categoryId);
     if (!category) return null;
-    const dishes = [
-      ...new Map(
-        category.pages
-          .flatMap((p) => p.dishes)
-          .filter((d): d is EmenuDishView => !!d)
-          .map((d) => [d.id, d]),
-      ).values(),
-    ];
-    const i = dishes.findIndex((d) => d.id === overlay.dishId);
-    if (i < 0) return null;
-    const move = (to: number) => () => {
-      const d = dishes[to]!;
+
+    const current = dishDetail(category, overlay.dishId);
+    if (!current) return null;
+    const move = (d: EmenuDishView) => () => {
       // 上一道 / 下一道：关掉时缩回屏幕正中（不是最初点开的那道菜的位置）
       setOverlay({ kind: 'detail', dishId: d.id, categoryId: category.id, origin: null });
       // 后面的菜单页跟着翻到这道菜所在的那一页
       const page = flat.findIndex((f) => f.category.id === category.id && f.page.dishes.some((x) => x?.id === d.id));
       if (page >= 0) goTo(page, 'jump');
     };
-    return { dish: dishes[i]!, category, origin: overlay.origin, prev: i > 0 ? move(i - 1) : null, next: i < dishes.length - 1 ? move(i + 1) : null };
-  })();
 
-  const searchHits = (q: string): SearchHit[] => {
-    const needle = q.toLowerCase();
-    const seen = new Set<number>();
-    const out: SearchHit[] = [];
-    flat.forEach((f, pageIndex) => {
-      for (const d of f.page.dishes) {
-        if (!d || seen.has(d.id)) continue;
-        if (`${d.name}${d.tagline}`.toLowerCase().includes(needle) || `${d.nameEn} ${d.taglineEn}`.toLowerCase().includes(needle)) {
-          seen.add(d.id);
-          out.push({ dish: d, pageIndex });
-        }
-      }
-    });
-    return out;
-  };
+    return { dish: current.dish, category, origin: overlay.origin, prev: current.prev ? move(current.prev) : null, next: current.next ? move(current.next) : null };
+  })();
 
   // 选桌页点了用餐中的桌（第 E3 批，MU7）：直接进菜单接着点
   const pickTable = async (t: TabletTable, menuId: number, resume: DeskResume) => {
@@ -1456,672 +1329,6 @@ export function EmenuPage() {
         </EmenuTemplatesProvider>
       </LangProvider>
     </Stage>
-  );
-}
-
-// ───────────────────────── 起始页与「输入信息」 ─────────────────────────
-
-/** 起始页的底：氛围大图铺满；没传图时是设计稿的浅灰底 */
-function StartBackdrop({ coverUrl }: { coverUrl: string | null }) {
-  return (
-    <>
-      <Bleed style={{ background: 'var(--em-photo)' }} />
-      {coverUrl && <img src={coverUrl} alt="" draggable={false} style={{ ...box(0, 0, 1024, 768), objectFit: 'cover' }} />}
-      <div style={{ ...box(472.6, 342.8) }}>
-        <LogoStacked />
-      </div>
-    </>
-  );
-}
-
-function StartPage({
-  menu,
-  doc,
-  version,
-  asking,
-  pending,
-  offline,
-  onStart,
-  onCancel,
-  onReady,
-  onExit,
-  onLang,
-}: {
-  menu: EmenuMenu;
-  /** UI 工作台的版面（8.1.1）：起始页的几块放在哪、长什么样；没发布过是内置的默认版面（= 改造前的样子） */
-  doc: StudioDoc;
-  /** 用的已发布的第几版（右下角很小的标记；默认版面不显示） */
-  version: number | null;
-  asking: boolean;
-  pending: boolean;
-  /** 断网了（餐厅第 3b 批）：只填桌号，自助餐区的桌照样能点 */
-  offline: boolean;
-  /** 点了欢迎页：服务员开好台交来的直接进菜单（MU43）；断网点餐出「输入信息」 */
-  onStart: () => void;
-  onCancel: () => void;
-  onReady: (session: TableSession, guest: EmenuGuest) => void;
-  onExit: () => void;
-  onLang?: () => void;
-}) {
-  const lang = useLang();
-  const m = useM();
-  // 氛围大图（店主 2026-12-16）：服务员选的这份菜单在版面里设了自己的图就用它（与它的裁切），没设的用后台设置里那张
-  const { url: cover, own } = resolveStartCover(doc, menu.menuId, menu.rules.coverUrl, studioAssetUrl);
-  // 压在氛围图上的字：有图时用浅色（图一般偏深），没图时照设计稿的深棕
-  const tone = cover ? '#f4f3f2' : 'var(--em-ink)';
-  const screen = doc.screens.start ?? { background: '$photo', nodes: [] };
-  const ctx: StudioRenderCtx = {
-    surface: EMENU_SURFACE,
-    lang,
-    assetUrl: studioAssetUrl,
-    components: doc.components,
-    blocks: {
-      'start.cover': (n) => <StartCoverBlock node={coverNodeFor(n, own)} coverUrl={cover} still={asking} />,
-      'brand.logo': (n) => <LogoBlock node={n} tone={tone} />,
-      'brand.logoRow': (n) => <LogoRowBlock node={n} tone={tone} />,
-      'start.pending': (n) => <StartPendingBlock node={n} tone={tone} show={!asking && pending} />,
-      // 长按版权行 3 秒：员工退出这台平板的登录
-      'start.footer': (n) => (
-        <StartFooterBlock node={n} tone={tone} text={lang === 'en' ? emenuFooterEn(menu.rules.footerText, menu.rules.footerTextEn ?? '') : menu.rules.footerText} onExit={onExit} />
-      ),
-      // 「中 | EN」：输入信息的弹窗开着时也能点（盖在弹窗上面的那一层，见下面）
-      lang: (n) => (onLang ? <LangBlock node={n} lang={lang} onToggle={onLang} autoLight={!!cover && !asking} /> : null),
-    },
-  };
-  return (
-    <>
-      <div
-        role="button"
-        aria-label={m.startAria}
-        onClick={() => !asking && onStart()}
-        className="em-settle"
-        style={{ ...box(0, 0, 1024, 768), cursor: asking ? undefined : 'pointer' }}
-        data-testid="emenu-start"
-      >
-        {/* 这一屏的底色铺到屏幕边（8.1.6 出血，QZ2）；点两边与点中间一样开始点餐 */}
-        <Bleed style={{ background: colorValue(screen.background, EMENU_SURFACE.cssVar) }} />
-        <StudioNodes nodes={screen.nodes} ctx={ctx} layer="content" />
-        <StudioVersionMark version={version} tone={tone} />
-      </div>
-      {asking && <AskInfo buffetTables={buffetTablesOf(menu)} offline={offline} onCancel={onCancel} onReady={onReady} />}
-      <StudioNodes nodes={screen.nodes} ctx={ctx} layer="top" />
-    </>
-  );
-}
-
-/**
- * 给客人看的出错提示（输入手牌、桌号那一步）：切到英文时按拒绝码换成英文；没有对应英文的英文写「门店系统拒绝了」、下面是门店系统给的中文
- */
-const guestMessage = (error: unknown, m: Messages, lang: Lang) => (error instanceof ApiError ? (lang === 'en' ? (errorEn(error.code) ?? bothText(reasonOf(error), 'en')) : error.message) : m.network);
-const candidatesOf = (error: unknown): string[] | null =>
-  error instanceof ApiError && (error.code === 'TAG_AMBIGUOUS' || error.code === 'TABLE_AMBIGUOUS') && Array.isArray(error.details?.candidates) ? (error.details.candidates as string[]) : null;
-
-function parseGuests(text: string): number | null {
-  const n = Number(text);
-  return /^[0-9]{1,2}$/.test(text) && n >= 1 && n <= EMENU_MAX_GUESTS ? n : null;
-}
-
-/**
- * 工作台的预览点了欢迎页（MU43 起与客人一样点一下就进菜单）：一位样例客人，不找真的客人、不核对真的桌号；
- * 「已下单」是空的
- */
-const previewGuest = (): EmenuGuest => ({ visitId: -1, tagCode: 'A8060', checkedInAt: new Date().toISOString(), ordered: [], orderedTotal: 0 });
-const PREVIEW_SESSION: TableSession = { visitId: -1, tagCode: 'A8060', tableName: 'A01', guests: 2 };
-
-/** 工作台的预览（/emenu?studio=<码>，8.1.1）：不找真的客人、不核对真的桌号、不能下单——设计师的账号也能点一遍 */
-const inStudioPreview = () => {
-  try {
-    return new URLSearchParams(window.location.search).has('studio');
-  } catch {
-    return false;
-  }
-};
-
-/**
- * 向门店系统核对手牌与桌号：对上了返回这一次点餐；数字重了返回候选让客人点选。
- * 手牌没填（餐厅第 3 批）：自助餐区的桌只填桌号也行（guest 是这张桌）；别的桌返回 needTag，请客人填手牌
- */
-async function resolveInfo(
-  tag: string,
-  table: string,
-  m: Messages,
-): Promise<({ guest: EmenuGuest } & Pick<EmenuTableCheck, 'tableName' | 'checkedAt' | 'tableRevision'>) | { pick: 'tag' | 'table'; candidates: string[]; text: string } | { needTag: true }> {
-  if (inStudioPreview()) return { guest: { visitId: -1, tagCode: tag.toUpperCase() || 'A8060', checkedInAt: new Date().toISOString(), ordered: [], orderedTotal: 0 }, tableName: table || 'A01' };
-  if (!tag) {
-    try {
-      const r = await api.get<EmenuTableCheck>(`/api/emenu/table?table=${encodeURIComponent(table)}`);
-      return r.buffet && r.guest ? { guest: r.guest, tableName: r.tableName, checkedAt: r.checkedAt, tableRevision: r.tableRevision } : { needTag: true };
-    } catch (error) {
-      const c = candidatesOf(error);
-      if (c) return { pick: 'table', candidates: c, text: m.pickTable };
-      throw error;
-    }
-  }
-  let guest: EmenuGuest;
-  try {
-    guest = await api.get<EmenuGuest>(`/api/emenu/guest?tag=${encodeURIComponent(tag)}`);
-  } catch (error) {
-    const c = candidatesOf(error);
-    if (c) return { pick: 'tag', candidates: c, text: m.pickTag };
-    throw error;
-  }
-  try {
-    const { tableName } = await api.get<{ tableName: string }>(`/api/emenu/table?table=${encodeURIComponent(table)}`);
-    return { guest, tableName };
-  } catch (error) {
-    const c = candidatesOf(error);
-    if (c) return { pick: 'table', candidates: c, text: m.pickTable };
-    throw error;
-  }
-}
-
-/**
- * 设计稿「起始页——输入手牌号、桌号、人数」。店主 2026-12-16（MU43）起服务员开台时填人数（收费区的桌连手牌），
- * 客人拿到的欢迎页点一下就进菜单；这一屏只剩断网点餐（选桌页上点「断网点餐」，只填桌号、人数点自助桌，ZB21）
- */
-function AskInfo({
-  buffetTables,
-  offline,
-  onCancel,
-  onReady,
-}: {
-  /** 现在生效的自助餐区里的桌（餐厅第 3 批）：这些桌手牌可以不填；空的是都要填 */
-  buffetTables: { name: string; area: string }[];
-  /** 断网了（餐厅第 3b 批，ZB21）：手牌那一格灰掉，只填桌号，只有自助餐区的桌能点 */
-  offline: boolean;
-  onCancel: () => void;
-  onReady: (session: TableSession, guest: EmenuGuest) => void;
-}) {
-  const lang = useLang();
-  const m = useM();
-  const [values, setValues] = useState({ tag: '', table: lastTable(), guests: '' });
-  // 填的桌号是自助餐区的一张桌：提示手牌可以不填
-  const tagOptional = buffetTables.length > 0 && !!values.table && matchTable(buffetTables, values.table).length === 1;
-  const [active, setActive] = useState(offline ? 'table' : 'tag');
-  const [busy, setBusy] = useState(false);
-  const [note, setNote] = useState<{ error?: string; hint?: string; pick?: 'tag' | 'table'; candidates?: string[] } | null>(null);
-  const fields: InfoField[] = [
-    { key: 'tag', ...fieldLabel('fieldTag'), value: offline ? '' : values.tag, kind: 'tag', maxLength: 7, readOnly: offline },
-    { key: 'table', ...fieldLabel('fieldTable'), value: values.table, kind: 'table', maxLength: 12 },
-    { key: 'guests', ...fieldLabel('fieldGuests'), value: values.guests, kind: 'digits', maxLength: 2 },
-  ];
-  const go = async (v = values) => {
-    if (busy) return;
-    const guests = parseGuests(v.guests);
-    if (offline) {
-      // 断网：不问门店系统，按存在页面里的菜单核对桌号是自助餐区的一张
-      const hit = offlineTable(buffetTables, v.table);
-      const missing = !v.table ? ['table', m.needTable] : !hit ? ['table', m.offlineNeedBuffet] : guests === null ? ['guests', m.needGuests] : null;
-      if (missing) {
-        setActive(missing[0]!);
-        setNote({ error: missing[1] });
-        return;
-      }
-      onReady({ visitId: 0, tagCode: '', tableName: hit!.name, guests: guests! }, offlineGuest(hit!.name));
-      return;
-    }
-    // 店里有自助餐区时手牌先不拦：没填的拿桌号去问门店系统（自助餐区的桌只填桌号也行）
-    const missing = !v.tag && buffetTables.length === 0 ? ['tag', m.needTag] : !v.table ? ['table', m.needTable] : guests === null ? ['guests', m.needGuests] : null;
-    if (missing) {
-      setActive(missing[0]!);
-      setNote({ error: missing[1] });
-      return;
-    }
-    setBusy(true);
-    setNote(null);
-    try {
-      const r = await resolveInfo(v.tag, v.table, m);
-      if ('needTag' in r) {
-        setActive('tag');
-        setNote({ error: m.needTagHere });
-      } else if ('pick' in r) {
-        setActive(r.pick);
-        setNote({ hint: r.text, pick: r.pick, candidates: r.candidates });
-      } else {
-        onReady({ visitId: r.guest.visitId, tagCode: r.guest.tagCode, tableName: r.tableName, guests: guests! }, r.guest);
-      }
-    } catch (error) {
-      setNote({ error: guestMessage(error, m, lang) });
-      if (error instanceof ApiError) setActive(error.code.startsWith('TABLE') ? 'table' : 'tag');
-    } finally {
-      setBusy(false);
-    }
-  };
-  return (
-    <Backdrop blur>
-      <InfoModal
-        title="输入信息"
-        subtitle="INPUT INFORMATION"
-        fields={fields}
-        active={active}
-        onActive={setActive}
-        onChange={(key, value) => {
-          setValues((v) => ({ ...v, [key]: value }));
-          setNote(null);
-        }}
-        onEnter={() => {
-          // 扫码枪、外接键盘的回车：还有没填的就跳到下一项，都填了就开始
-          const next = fields.find((f) => !f.value && f.key !== active);
-          if (next && fields.find((f) => f.key === active)?.value) setActive(next.key);
-          else void go();
-        }}
-        disabled={busy}
-        testId="emenu-ask"
-        footer={
-          <>
-            <ModalButton x={21.4} y={357.2} w={116.1} onClick={onCancel} disabled={busy} testId="emenu-ask-cancel">
-              {m.cancel}
-            </ModalButton>
-            <ModalButton x={19.3} y={423.8} w={388.3} primary onClick={() => void go()} disabled={busy} testId="emenu-ask-go">
-              {m.startOrdering}
-            </ModalButton>
-            <ModalNote
-              error={note?.error}
-              hint={note ? note.hint : offline ? m.offlineHint : tagOptional ? m.tagOptionalHint : m.askHint}
-              candidates={note?.candidates}
-              onPick={(c) => {
-                const next = { ...values, [note!.pick!]: c };
-                setValues(next);
-                void go(next);
-              }}
-            />
-          </>
-        }
-      />
-    </Backdrop>
-  );
-}
-
-// ───────────────────────── 确认下单、结果待确认 ─────────────────────────
-
-/**
- * 设计稿「确认下单」：带出起始页填的手牌、桌号、人数（都还能改），服务员输点单密码。
- * 后台没开「点单密码」（8.0.15 起默认不开）时没有密码那一项：核对一下手牌、桌号、人数，点「下单」。
- */
-function ConfirmOrder({
-  session,
-  requirePin,
-  tagOptional,
-  offlineTables,
-  busy,
-  note,
-  onCancel,
-  onResolved,
-  onSubmit,
-}: {
-  session: TableSession;
-  requirePin: boolean;
-  /** 店里有自助餐区（餐厅第 3 批）：手牌没填时拿桌号去问门店系统，自助餐区的桌只填桌号也行 */
-  tagOptional: boolean;
-  /**
-   * 断网了（餐厅第 3b 批）：自助餐区的桌（核对桌号用）。这时手牌灰掉、不要点单密码（补发时不核对，ZB20），只填桌号，
-   * 这一单存在平板上；没断网为 null
-   */
-  offlineTables: { name: string; area: string }[] | null;
-  busy: boolean;
-  note: { error?: string; hint?: string } | null;
-  onCancel: () => void;
-  /** 手牌、桌号改过并且核对上了：这一次点餐跟着改 */
-  onResolved: (next: TableSession) => void;
-  onSubmit: (session: TableSession, pin: string) => Promise<void>;
-}) {
-  const m = useM();
-  const lang = useLang();
-  // 服务员那一步（QZ6）：切到英文时提示英文在上、中文在下
-  const staff = (pick: (t: Messages) => string) => bothText(both(pick), lang);
-  const offline = offlineTables !== null;
-  const askPin = requirePin && !offline;
-  const [values, setValues] = useState({ tag: session.tagCode, table: session.tableName, guests: String(session.guests), pin: '' });
-  // 不要密码时一开始哪一项都不接收键盘：手牌、桌号、人数是带出来的，免得碰到键盘改掉
-  const [active, setActive] = useState(askPin ? 'pin' : '');
-  const [checking, setChecking] = useState(false);
-  const [local, setLocal] = useState<{ error?: string; hint?: string; pick?: 'tag' | 'table'; candidates?: string[] } | null>(null);
-  const off = busy || checking;
-  // 服务员在选桌页选的桌（第 E4 批）：确认下单时桌号不改——换桌在收银桌台页做
-  const tableFixed = session.menuId !== undefined && !offline;
-  const fields: InfoField[] = [
-    { key: 'tag', ...fieldLabel('fieldTag'), value: offline ? '' : values.tag, kind: 'tag', maxLength: 7, readOnly: offline },
-    { key: 'table', ...fieldLabel('fieldTable'), value: values.table, kind: 'table', maxLength: 12, readOnly: tableFixed },
-    { key: 'guests', ...fieldLabel('fieldGuests'), value: values.guests, kind: 'digits', maxLength: 2 },
-    ...(askPin ? [{ key: 'pin', ...fieldLabel('fieldPin'), value: values.pin, kind: 'digits' as const, maxLength: EMENU_PIN_LENGTH, mask: true }] : []),
-  ];
-  const go = async (v = values) => {
-    if (off) return;
-    const guests = parseGuests(v.guests);
-    if (offlineTables) {
-      // 断网：只填桌号，按页面里的菜单核对是自助餐区的一张；填了手牌的这一单也记在桌上（ZB21）
-      const hit = offlineTable(offlineTables, v.table);
-      const missing = !v.table ? ['table', staff((t) => t.needTable)] : !hit ? ['table', staff((t) => t.offlineNeedBuffet)] : guests === null ? ['guests', staff((t) => t.needGuests)] : null;
-      if (missing) {
-        setActive(missing[0]!);
-        setLocal({ error: missing[1] });
-        return;
-      }
-      const next: TableSession = { visitId: 0, tagCode: '', tableName: hit!.name, guests: guests! };
-      setLocal(null);
-      onResolved(next);
-      await onSubmit(next, '');
-      return;
-    }
-    const missing =
-      !v.tag && !tagOptional
-        ? ['tag', staff((t) => t.needTag)]
-        : !v.table
-          ? ['table', staff((t) => t.needTable)]
-          : guests === null
-            ? ['guests', staff((t) => t.needGuests)]
-            : requirePin && v.pin.length !== EMENU_PIN_LENGTH
-              ? ['pin', staff((t) => t.needPin)]
-              : null;
-    if (missing) {
-      setActive(missing[0]!);
-      setLocal({ error: missing[1] });
-      return;
-    }
-    let next: TableSession = { ...session, guests: guests! };
-    setLocal(null);
-    // 手牌、桌号改过：先向门店系统核对。只填桌号的每次下单前都再核对一次：带上门店系统答的时刻（seenAt），
-    // 这一单要是晚到、这张桌那时已经清过台换了一拨客人，门店系统不记（#332 buffet-order-stale-session）
-    if (v.tag !== session.tagCode || v.table !== session.tableName || (session.visitId === 0 && !v.tag)) {
-      setChecking(true);
-      try {
-        const r = await resolveInfo(v.tag, v.table, m);
-        if ('needTag' in r) {
-          setActive('tag');
-          setLocal({ error: staff((t) => t.needTagHere) });
-          return;
-        }
-        if ('pick' in r) {
-          setActive(r.pick);
-          setLocal({ hint: staff((t) => (r.pick === 'tag' ? t.pickTag : t.pickTable)), pick: r.pick, candidates: r.candidates });
-          return;
-        }
-        next = {
-          visitId: r.guest.visitId,
-          tagCode: r.guest.tagCode,
-          tableName: r.tableName,
-          guests: guests!,
-          ...(r.guest.visitId === 0 && r.checkedAt ? { seenAt: r.checkedAt, tableRevision: r.tableRevision } : {}),
-        };
-        setValues((cur) => ({ ...cur, tag: next.tagCode, table: next.tableName }));
-      } catch (error) {
-        setLocal({ error: bothText(error instanceof ApiError ? reasonOf(error) : both((t) => t.network), lang) });
-        if (error instanceof ApiError) setActive(error.code.startsWith('TABLE') ? 'table' : 'tag');
-        return;
-      } finally {
-        setChecking(false);
-      }
-    }
-    onResolved(next);
-    await onSubmit(next, requirePin ? v.pin : '');
-    // 没下成（密码不对等）：密码清掉重输
-    setValues((cur) => ({ ...cur, pin: '' }));
-    setActive(requirePin ? 'pin' : '');
-  };
-  const shown = local ?? note;
-  return (
-    <Backdrop>
-      <InfoModal
-        title="确认信息"
-        subtitle="CONFIRM INFORMATION"
-        extra={lang === 'en' ? STAFF_EXTRA.confirm : 0}
-        fields={fields}
-        active={active}
-        onActive={setActive}
-        onChange={(key, value) => {
-          setValues((v) => ({ ...v, [key]: value }));
-          setLocal(null);
-        }}
-        onEnter={() => void go()}
-        disabled={off}
-        testId="emenu-confirm"
-        footer={
-          <>
-            <ModalButton x={21.4} y={423.8} w={119} onClick={onCancel} disabled={off} testId="emenu-confirm-cancel">
-              {m.cancel}
-            </ModalButton>
-            <ModalButton x={150.7} y={423.8} w={256.9} primary onClick={() => void go()} disabled={off} testId="emenu-confirm-go">
-              {off ? m.placing : m.placeOrder}
-            </ModalButton>
-            <ModalNote
-              h={34 + (lang === 'en' ? STAFF_EXTRA.confirm : 0)}
-              error={shown?.error}
-              hint={shown?.hint ?? (offline && !shown?.error ? staff((t) => t.offlineHint) : undefined)}
-              candidates={local?.candidates}
-              onPick={(c) => {
-                const next = { ...values, [local!.pick!]: c };
-                setValues(next);
-                void go(next);
-              }}
-            />
-          </>
-        }
-      />
-    </Backdrop>
-  );
-}
-
-/**
- * 设计稿之外补的「下单结果待确认」：查回、原样重新提交、作废重填。
- * 开着「点单密码」时后两样要服务员输密码（左边一项密码、右边数字键盘）；没开时就是三个按钮，不要键盘。
- */
-function PendingOrderModal({
-  pending,
-  requirePin,
-  busy,
-  note,
-  onClose,
-  onCheck,
-  onRetry,
-  onAbandon,
-}: {
-  pending: PendingOrder;
-  requirePin: boolean;
-  busy: boolean;
-  note: { error?: string; hint?: string } | null;
-  onClose: () => void;
-  onCheck: () => void;
-  onRetry: (pin: string) => void;
-  onAbandon: (pin: string) => void;
-}) {
-  const m = useM();
-  const lang = useLang();
-  // 给服务员看的（QZ6）：切到英文时英文在上、中文在下
-  const staff = (pick: (t: Messages) => string) => bothText(both(pick), lang);
-  const [pin, setPin] = useState('');
-  const [local, setLocal] = useState<string | null>(null);
-  const needPin = (then: (pin: string) => void) => () => {
-    if (!requirePin) return then('');
-    if (pin.length !== EMENU_PIN_LENGTH) return setLocal(staff((t) => t.pinStep));
-    setLocal(null);
-    then(pin);
-    setPin('');
-  };
-  const info = (label: string, value: ReactNode, i: number) =>
-    requirePin ? (
-      <div style={{ ...box(21.4, 151.6 + i * 34, 120), fontSize: 13, lineHeight: '16px', whiteSpace: 'nowrap' }}>
-        <span style={{ color: 'var(--em-mute)' }}>{label}</span> <span className="em-en">{value}</span>
-      </div>
-    ) : (
-      <div style={{ ...box(0, 122 + i * 32, 429.1), textAlign: 'center', fontSize: 16, lineHeight: '18px', whiteSpace: 'nowrap' }}>
-        <span style={{ color: 'var(--em-mute)' }}>{label}</span> <span className="em-en">{value}</span>
-      </div>
-    );
-  const body = (
-    <>
-      {info(m.fieldTag, pending.body.tagCode || '—', 0)}
-      {info(m.fieldTable, pending.body.tableName, 1)}
-      {info(m.thisOrder, m.pendingAmount(pending.quantity, yuan(pending.body.expectedTotal)), 2)}
-      <ModalButton x={21.4} y={423.8} w={119} onClick={onCheck} disabled={busy} testId="emenu-pending-check">
-        {m.checkResult}
-      </ModalButton>
-      <ModalButton x={150.7} y={423.8} w={124} primary onClick={needPin(onRetry)} disabled={busy} testId="emenu-pending-retry">
-        {m.resubmit}
-      </ModalButton>
-      <ModalButton x={283.6} y={423.8} w={124} onClick={needPin(onAbandon)} disabled={busy} testId="emenu-pending-abandon">
-        {m.abandon}
-      </ModalButton>
-      {requirePin ? (
-        <ModalNote h={34 + (lang === 'en' ? STAFF_EXTRA.pending : 0)} error={local ?? note?.error} hint={local || note?.error ? null : (note?.hint ?? staff((t) => t.pendingHintPin))} />
-      ) : (
-        <div
-          style={{
-            ...box(40, 232, 349.1, 178),
-            display: 'flex',
-            flexDirection: 'column',
-            alignItems: 'center',
-            justifyContent: 'center',
-            gap: 8,
-            textAlign: 'center',
-            fontSize: 14,
-            lineHeight: '22px',
-          }}
-        >
-          {note?.error && (
-            <span role="alert" style={{ color: 'var(--em-error)' }} data-testid="emenu-error">
-              <BiText text={note.error} />
-            </span>
-          )}
-          <span style={{ color: 'var(--em-mute)' }} data-testid="emenu-hint">
-            <BiText text={note?.hint ?? staff((t) => t.pendingHint)} />
-          </span>
-        </div>
-      )}
-      <button
-        type="button"
-        onClick={onClose}
-        disabled={busy}
-        style={{ ...box(388, 8, 30, 30), padding: 0, border: 0, background: 'none', fontSize: 18, color: 'var(--em-mute)' }}
-        aria-label={m.notNow}
-        data-testid="emenu-pending-close"
-      >
-        ×
-      </button>
-    </>
-  );
-  return (
-    <Backdrop>
-      {requirePin ? (
-        <InfoModal
-          title="结果待确认"
-          subtitle="ORDER NOT CONFIRMED YET"
-          extra={lang === 'en' ? STAFF_EXTRA.pending : 0}
-          fields={[{ key: 'pin', ...fieldLabel('fieldPin'), value: pin, kind: 'digits', maxLength: EMENU_PIN_LENGTH, mask: true, row: 3 }]}
-          active="pin"
-          onActive={() => {}}
-          onChange={(_, value) => {
-            setPin(value);
-            setLocal(null);
-          }}
-          disabled={busy}
-          testId="emenu-pending"
-          footer={body}
-        />
-      ) : (
-        <Frame title="结果待确认" subtitle="ORDER NOT CONFIRMED YET" testId="emenu-pending">
-          {body}
-        </Frame>
-      )}
-    </Backdrop>
-  );
-}
-
-// ───────────────────────── 顶栏、翻页小点、没有菜单 ─────────────────────────
-
-/** 页面底部的翻页小点（设计稿之外补的）：只画当前分类的各页 */
-function PageDots({
-  flat,
-  index,
-  onGo,
-  width = 1024,
-  height = 14,
-}: {
-  flat: FlatPage[];
-  index: number;
-  onGo: (i: number, mode?: 'slide' | 'jump' | 'zoom') => void;
-  width?: number;
-  /** 「翻页圆点」那一块的高（8.4.x）：工作台里拉高了圆点按比例跟着大 */
-  height?: number;
-}) {
-  const at = flat[index];
-  if (!at) return null;
-  const first = index - at.pageNo;
-  const n = at.category.pages.length;
-  const hasMore = flat.length > 1;
-  const large = useBig();
-  const m = useM();
-  if (!hasMore) return null;
-  return (
-    // 画在「翻页圆点」那一块的左上角（默认在 0, 742、宽 1024：与改造前一样），圆点在块里居中
-    <div
-      style={{ ...box(0, 0, width, 14), display: 'flex', justifyContent: 'center', alignItems: 'center', gap: 7, ...dotsScale(height, large ? 1.5 : 1) }}
-      data-testid="emenu-dots"
-      data-page={index}
-      data-pages={flat.length}
-    >
-      {first > 0 && <Dot onClick={() => onGo(first - 1)} label={m.prevCategory} small testId="emenu-dot-prev" />}
-      {Array.from({ length: n }, (_, i) => (
-        <Dot key={i} on={first + i === index} onClick={() => onGo(first + i)} label={m.pageNo(i + 1)} testId={`emenu-dot-${i}`} />
-      ))}
-      {first + n < flat.length && <Dot onClick={() => onGo(first + n)} label={m.nextCategory} small testId="emenu-dot-next" />}
-    </div>
-  );
-}
-
-function Dot({ on, onClick, label, small, testId }: { on?: boolean; onClick: () => void; label: string; small?: boolean; testId: string }) {
-  const size = small ? 2.4 : 4;
-  return (
-    <button
-      type="button"
-      onClick={onClick}
-      aria-label={label}
-      aria-current={on || undefined}
-      style={{
-        position: 'relative',
-        width: on ? 12 : size,
-        height: size,
-        padding: 0,
-        border: 0,
-        borderRadius: 2,
-        background: on ? 'var(--em-tan)' : 'var(--em-photo)',
-        transition: 'width var(--em-in) var(--em-ease), background-color var(--em-in) ease',
-      }}
-      data-testid={testId}
-    >
-      <span style={{ position: 'absolute', inset: '-10px -3.5px' }} />
-    </button>
-  );
-}
-
-/** 这份菜单还没有可显示的分类（设计稿之外补的）：后台还在排、或这张桌一道都不卖 */
-function NoMenu() {
-  const lang = useLang();
-  const m = useM();
-  const title = namePair(ZH_M.noMenuPreparing, EN_M.noMenuPreparing, lang);
-  const large = useBig();
-  return (
-    <div className="em-page-in" style={{ ...box(0, 0, 1024, 768) }} data-testid="emenu-empty">
-      <div style={{ ...box(0, 0, 1024, 768), transform: large ? `scale(${BIG.ui})` : undefined, transformOrigin: '512px 384px' }}>
-        {title.mainEn ? (
-          <>
-            <div className="em-en" style={{ ...box(0, 304, 1024), textAlign: 'center', fontSize: 22, lineHeight: '22px', letterSpacing: '0.06em' }}>
-              {title.main}
-            </div>
-            <div style={{ ...box(0, 336, 1024), textAlign: 'center', fontSize: 13, color: 'var(--em-mute)' }}>{title.sub}</div>
-          </>
-        ) : (
-          <>
-            <div style={{ ...box(0, 300, 1024), textAlign: 'center', fontSize: 28, lineHeight: '28px' }}>{title.main}</div>
-            <div className="em-en" style={{ ...box(0, 336, 1024), textAlign: 'center', fontSize: 11, color: 'var(--em-mute)', letterSpacing: '0.4px' }}>
-              {title.sub}
-            </div>
-          </>
-        )}
-        <div style={{ ...box(312, 384, 400), fontSize: 14, lineHeight: '28px', textAlign: 'center' }}>
-          <span style={{ fontSize: 12, color: 'var(--em-mute)' }}>{m.menuNotSet}</span>
-        </div>
-      </div>
-    </div>
   );
 }
 
