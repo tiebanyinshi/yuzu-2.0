@@ -9,7 +9,7 @@
 // · 记事件在结账 / 出品事务的末尾，只插入；结账单一行、出品单一行调用方已经锁住，同一来源的事件是串行的，部分唯一索引兜底。
 // · 改用料先取「项目用料」的咨询锁（同一个项目串行），带页面看到的版本号，对不上拒绝（RECIPE_CHANGED）；同一项目同时只有一份在用靠部分唯一索引。
 // · 任务先取「扣料任务」的咨询锁（会话级，同一时刻只有一个在跑）；批次带自己的操作编号开耗用单（库存单据原来的锁），
-//   开了单没记下结果的下一轮按操作编号对账：已经开出来的认下，没开的放回去重来。
+//   开了单没记下结果的下一轮按操作编号、单据和物料净数对账，结果不明的不重复扣。
 
 import type { FastifyInstance } from 'fastify';
 import { z } from 'zod';
@@ -443,10 +443,11 @@ export async function processStockUsage(deps: Pick<Deps, 'sql' | 'config'>, opts
       if (!got?.ok) return run;
     }
     try {
-      await reconcileBatches(sql, run);
+      const stuck = await sql<{ id: number }[]>`SELECT id FROM stock_usage_batches WHERE status = 'posting' ORDER BY id`;
+      for (const b of stuck) await reconcileBatch(sql, Number(b.id), run);
       await reverseBatchedWaste(deps, run);
       const groups = await sql<{ kind: StockUsageKind; warehouseId: number }[]>`
-        SELECT DISTINCT kind, warehouse_id FROM stock_usage_events WHERE state = 'pending' ORDER BY kind, warehouse_id`;
+        SELECT DISTINCT kind, warehouse_id FROM stock_usage_events WHERE state = 'pending' AND batch_id IS NULL ORDER BY kind, warehouse_id`;
       if (groups.length === 0) return run;
       const actor = await systemStockActor(sql);
       for (const g of groups) await postGroup(deps, g.kind, Number(g.warehouseId), actor, todayIn(config.timezone), run);
@@ -479,18 +480,32 @@ export async function pendingUsageCount(sql: Deps['sql']): Promise<number> {
   return Number(r?.n ?? 0);
 }
 
-/** 上一轮开了单没记下结果的批次：按操作编号对账——单已经生效的认下，没有的把事件放回去 */
-async function reconcileBatches(sql: Deps['sql'], run: StockUsageRun) {
-  const stuck = await sql<{ id: number; clientKey: string }[]>`SELECT id, client_key FROM stock_usage_batches WHERE status = 'posting' ORDER BY id`;
-  for (const b of stuck) {
-    const [doc] = await sql<{ id: number; status: string }[]>`SELECT id, status FROM inv_docs WHERE client_key = ${b.clientKey}`;
-    if (doc?.status === 'confirmed') {
-      await finishBatch(sql, Number(b.id), Number(doc.id));
-      run.reconciled += 1;
-    } else {
-      await releaseBatch(sql, Number(b.id), doc ? `耗用单是「${doc.status}」，没有生效` : '耗用单没有开出来');
-      run.released += 1;
-    }
+// 开单结果不明时，重放和下次任务都走同一套对账。操作编号只能定位候选单，不能证明实际扣的料相符。
+async function reconcileBatch(sql: Deps['sql'], batchId: number, run: StockUsageRun, attempt?: { lines: number; cause?: string }) {
+  const [doc] = await sql<{ id: number; status: string; matches: boolean }[]>`
+    SELECT d.id, d.status, d.doc_type = 'direct_use' AND coalesce(d.warehouse_id, ${CENTRAL_WAREHOUSE_ID}) = b.warehouse_id
+      AND d.doc_date = b.doc_date AND b.line_count > 0
+      AND NOT EXISTS (SELECT 1 FROM stock_usage_events e WHERE e.batch_id = b.id
+                      AND (e.kind <> b.kind OR e.warehouse_id <> b.warehouse_id OR e.state <> 'pending'))
+      AND b.line_count = (SELECT count(*) FROM inv_doc_lines WHERE doc_id = d.id)
+      AND ARRAY(SELECT (l.material_id, l.qty_milli) FROM inv_doc_lines l WHERE l.doc_id = d.id ORDER BY l.material_id)
+        = ARRAY(SELECT (e.material_id, sum(e.sign * e.qty_milli)::bigint)
+                FROM stock_usage_events e WHERE e.batch_id = b.id GROUP BY e.material_id
+                ORDER BY e.material_id) AS matches
+    FROM stock_usage_batches b JOIN inv_docs d ON d.client_key = b.client_key WHERE b.id = ${batchId}`;
+  if (!doc || doc.status === 'cancelled' || doc.status === 'voided') {
+    await releaseBatch(sql, batchId, attempt?.cause ?? (doc ? `耗用单是「${doc.status}」，没有生效` : '耗用单没有开出来'));
+    run.released += 1;
+  } else if (doc.status === 'confirmed' && doc.matches) {
+    await finishBatch(sql, batchId, Number(doc.id));
+    if (attempt) {
+      run.docs += 1;
+      run.lines += attempt.lines;
+    } else run.reconciled += 1;
+  } else {
+    // 状态未定或内容不符，原批次继续占用这些事件，不另开单，也不覆盖原单。
+    const error = '请核对同一操作编号的耗用单状态、日期、仓库和用料明细';
+    await sql`UPDATE stock_usage_batches SET error = ${error} WHERE id = ${batchId} AND status = 'posting' AND error IS DISTINCT FROM ${error}`;
   }
 }
 
@@ -615,7 +630,9 @@ async function postGroup(deps: Pick<Deps, 'sql' | 'config'>, kind: StockUsageKin
              (CASE WHEN ${warehouseId} = ${CENTRAL_WAREHOUSE_ID} THEN m.stock_milli
                    ELSE COALESCE((SELECT ws.stock_milli FROM warehouse_stock ws WHERE ws.warehouse_id = ${warehouseId} AND ws.material_id = e.material_id), 0) END)::bigint AS stock
       FROM stock_usage_events e JOIN materials m ON m.id = e.material_id
-      WHERE e.state = 'pending' AND e.kind = ${kind} AND e.warehouse_id = ${warehouseId}
+      WHERE e.state = 'pending' AND e.batch_id IS NULL AND e.kind = ${kind} AND e.warehouse_id = ${warehouseId}
+        -- 原事件还在对账，冲回也不能拿去抵别的销售。
+        AND NOT EXISTS (SELECT 1 FROM stock_usage_events o WHERE o.id = e.reverses_id AND o.state = 'pending' AND o.batch_id IS NOT NULL)
         -- 已入账的损耗由原批次冲销。恢复失败或本轮刚到的冲回，不能先被另一笔损耗抵掉。
         AND NOT (e.kind = 'waste' AND e.sign = -1 AND EXISTS (
           SELECT 1 FROM stock_usage_events o WHERE o.id = e.reverses_id AND o.state = 'batched'
@@ -648,7 +665,7 @@ async function postGroup(deps: Pick<Deps, 'sql' | 'config'>, kind: StockUsageKin
   if (!claimed) return;
   // 2. 开耗用单（库存单据原来的事务与锁）；批次的操作编号就是单据的操作编号，重来不会开两张
   try {
-    const { doc } = await createDoc(
+    const { doc, replayed } = await createDoc(
       deps as Deps,
       {
         clientKey: claimed.clientKey,
@@ -664,21 +681,12 @@ async function postGroup(deps: Pick<Deps, 'sql' | 'config'>, kind: StockUsageKin
       },
       actor,
     );
-    if (doc.status !== 'confirmed') throw new Error(`耗用单 ${doc.docNo} 是「${doc.status}」，没有生效`);
+    if (replayed || doc.status !== 'confirmed') return reconcileBatch(sql, claimed.batchId, run, { lines: claimed.lines.length });
     await finishBatch(sql, claimed.batchId, doc.id);
     run.docs += 1;
     run.lines += claimed.lines.length;
   } catch (error) {
-    // 开单失败（多半是这一刻库存又不够了）：单没有开出来才放回去；说不清的留给下一轮按操作编号对账
-    const [doc] = await sql<{ id: number; status: string }[]>`SELECT id, status FROM inv_docs WHERE client_key = ${claimed.clientKey}`;
-    if (doc?.status === 'confirmed') {
-      await finishBatch(sql, claimed.batchId, Number(doc.id));
-      run.docs += 1;
-      run.lines += claimed.lines.length;
-    } else {
-      await releaseBatch(sql, claimed.batchId, error instanceof Error ? error.message : String(error));
-      run.released += 1;
-    }
+    await reconcileBatch(sql, claimed.batchId, run, { lines: claimed.lines.length, cause: error instanceof Error ? error.message : String(error) });
   }
 }
 
