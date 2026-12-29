@@ -1,7 +1,4 @@
-// 差评公示的填写面：
-//   · 登记差评（SubmitDialog）：支持多选涉及部门，每个已选部门负责人必选且可展开勾选其余员工抄送（均有部门回复权限）；
-//   · 修改差评（EditReviewDialog）：未闭环差评由管理端修改日期、涉及部门与展开抄送员工、内容、总结及补充附图；
-//   · 转发抄送（ForwardSheet）：选收件人，涉及部门负责人自动抄送不可去掉。
+// 登记和修改共用差评表单。转发另选收件人。
 
 import { useMemo, useRef, useState } from 'react';
 import { Check, ChevronDown, ChevronRight, Lock, Send, Users, X } from 'lucide-react';
@@ -31,30 +28,40 @@ import { Badge, Field, IconButton, Input, Notice, Segmented, Textarea } from '..
 import { useCsOp, useCsRefresh, useCsStaff } from './csApi';
 import { CsImageUploader } from './csParts';
 
-/** 多部门 + 展开勾选该部门其余在职员工抄送选择器（部门负责人默认必选且锁定） */
+type Recipients = { deptKeys: string[]; ccStaff: CsCcStaffInput[] };
+
 function DeptAndStaffPicker({
   depts,
+  selectedDepts,
   staffList,
   staffLoading,
-  deptKeys,
-  onToggleDept,
-  onClearDepts,
-  ccStaff,
-  onToggleCcStaff,
+  value: { deptKeys, ccStaff },
+  onChange,
   testPrefix,
 }: {
   depts: CsDepartment[];
+  selectedDepts: CsDepartment[];
   staffList: CsStaffOption[];
   staffLoading: boolean;
-  deptKeys: string[];
-  onToggleDept: (deptKey: string) => void;
-  onClearDepts: () => void;
-  ccStaff: CsCcStaffInput[];
-  onToggleCcStaff: (deptKey: string, staffId: number) => void;
+  value: Recipients;
+  onChange: (value: Recipients) => void;
   testPrefix: string;
 }) {
   const [expanded, setExpanded] = useState<Set<string>>(new Set());
-  const selectedDepts = useMemo(() => deptKeys.map((k) => depts.find((d) => d.key === k)).filter((d): d is CsDepartment => !!d), [deptKeys, depts]);
+  const toggleDept = (key: string) => {
+    if (deptKeys.includes(key)) {
+      onChange({ deptKeys: deptKeys.filter((k) => k !== key), ccStaff: ccStaff.filter((c) => c.deptKey !== key) });
+    } else if (deptKeys.length < CS_MAX_DEPTS) {
+      onChange({ deptKeys: [...deptKeys, key], ccStaff });
+    }
+  };
+  const toggleStaff = (deptKey: string, staffId: number, checked: boolean) => {
+    if (checked) {
+      onChange({ deptKeys, ccStaff: ccStaff.filter((c) => c.deptKey !== deptKey || c.staffId !== staffId) });
+    } else if (ccStaff.length < CS_MAX_CC_STAFF) {
+      onChange({ deptKeys, ccStaff: [...ccStaff, { deptKey, staffId }] });
+    }
+  };
   const staffByDept = useMemo(() => {
     const map = new Map<string, CsStaffOption[]>();
     for (const s of staffList) {
@@ -86,7 +93,7 @@ function DeptAndStaffPicker({
               type="button"
               role="checkbox"
               aria-checked={on}
-              onClick={() => onToggleDept(d.key)}
+              onClick={() => toggleDept(d.key)}
               data-testid={`${testPrefix}-dept-${d.key}`}
               className={cn(
                 'tap relative flex items-start gap-2 rounded-lg border px-2.5 py-2 text-left transition-colors',
@@ -109,9 +116,9 @@ function DeptAndStaffPicker({
         <div className="flex flex-col gap-2 rounded-lg border border-line bg-paper-2/50 p-3">
           <div className="flex flex-wrap items-center justify-between gap-2 text-[12.5px]">
             <span className="font-semibold text-ink-2">
-              已选 {selectedDepts.length} 个部门（主部门：{selectedDepts[0]?.name}）· 可展开勾选其余员工抄送（均享部门回复权）
+              已选 {selectedDepts.length} 个部门（主部门：{selectedDepts[0]?.name}）· 抄送员工可代表部门回复
             </span>
-            <button type="button" className="text-pine hover:underline" onClick={onClearDepts}>
+            <button type="button" className="text-pine hover:underline" onClick={() => onChange({ deptKeys: [], ccStaff: [] })}>
               清空已选部门
             </button>
           </div>
@@ -125,6 +132,7 @@ function DeptAndStaffPicker({
                   <div className="flex flex-wrap items-center gap-2 px-3 py-2">
                     <button
                       type="button"
+                      aria-expanded={isOpen}
                       onClick={() => toggleExpand(d.key)}
                       data-testid={`${testPrefix}-expand-${d.key}`}
                       className="inline-flex items-center gap-1.5 text-[13px] font-semibold text-ink hover:text-pine"
@@ -141,6 +149,7 @@ function DeptAndStaffPicker({
                     )}
                     <button
                       type="button"
+                      aria-expanded={isOpen}
                       onClick={() => toggleExpand(d.key)}
                       data-testid={`${testPrefix}-expand-btn-${d.key}`}
                       className="ml-auto inline-flex items-center gap-1 rounded px-2 py-0.5 text-[12px] font-medium text-pine hover:bg-pine-soft"
@@ -165,7 +174,7 @@ function DeptAndStaffPicker({
                                 type="button"
                                 role="checkbox"
                                 aria-checked={checked}
-                                onClick={() => onToggleCcStaff(d.key, m.id)}
+                                onClick={() => toggleStaff(d.key, m.id, checked)}
                                 data-testid={`${testPrefix}-cc-${d.key}-${m.id}`}
                                 className={cn(
                                   'tap relative flex items-center gap-1.5 rounded border px-2 py-1.5 text-left text-[12.5px] transition-colors',
@@ -196,151 +205,7 @@ function DeptAndStaffPicker({
   );
 }
 
-/** 登记一条差评（第 1 步：多选部门 + 负责人必选 + 展开勾选其余部门员工抄送，均有部门回复权） */
-export function SubmitDialog({ open, onClose, depts, today, onSaved }: { open: boolean; onClose: () => void; depts: CsDepartment[]; today: string; onSaved: (id: number) => void }) {
-  const send = useCsOp();
-  const refresh = useCsRefresh();
-  const toast = useToast();
-  const staff = useCsStaff(open);
-  const key = useRef(uuid());
-  const [occurredOn, setOccurredOn] = useState(today);
-  const [deptKeys, setDeptKeys] = useState<string[]>([]);
-  const [ccStaff, setCcStaff] = useState<CsCcStaffInput[]>([]);
-  const [content, setContent] = useState('');
-  const [summary, setSummary] = useState('');
-  const [images, setImages] = useState<OaAttachment[]>([]);
-  const [uploading, setUploading] = useState(false);
-  const [errors, setErrors] = useState<{ dept?: string; content?: string; form?: string }>({});
-  const { busy, submit: run } = useSubmit((e) => setErrors({ form: isRejected(e) ? errorMessage(e) : `没收到结果：${errorMessage(e)}。页面上方会列出这一笔，原样重提核对。` }));
-
-  const selectedDepts = useMemo(() => deptKeys.map((k) => depts.find((d) => d.key === k)).filter((d): d is CsDepartment => !!d), [deptKeys, depts]);
-
-  const toggleDept = (k: string) => {
-    setDeptKeys((old) => {
-      if (old.includes(k)) {
-        setCcStaff((prev) => prev.filter((c) => c.deptKey !== k));
-        return old.filter((x) => x !== k);
-      }
-      if (old.length >= CS_MAX_DEPTS) return old;
-      return [...old, k];
-    });
-    setErrors((e) => ({ ...e, dept: undefined }));
-  };
-
-  const toggleCcStaff = (deptKey: string, staffId: number) => {
-    setCcStaff((old) => {
-      const exists = old.some((c) => c.deptKey === deptKey && c.staffId === staffId);
-      if (exists) return old.filter((c) => !(c.deptKey === deptKey && c.staffId === staffId));
-      if (old.length >= CS_MAX_CC_STAFF) return old;
-      return [...old, { deptKey, staffId }];
-    });
-  };
-
-  const reset = () => {
-    key.current = uuid();
-    setOccurredOn(today);
-    setDeptKeys([]);
-    setCcStaff([]);
-    setContent('');
-    setSummary('');
-    setImages([]);
-    setErrors({});
-  };
-
-  const submit = async () => {
-    const next = { dept: deptKeys.length ? undefined : '请至少选择一个涉及部门', content: content.trim() ? undefined : '请填写差评内容' };
-    setErrors(next);
-    if (next.dept || next.content) return;
-    await run(async () => {
-      const r = await send<{ id: number }>('/api/cs-reviews', {
-        clientKey: key.current,
-        occurredOn,
-        deptKeys,
-        deptKey: deptKeys[0],
-        ccStaff,
-        content: content.trim(),
-        summary: summary.trim(),
-        imageIds: images.map((i) => i.id),
-      });
-      const heads = selectedDepts.filter((d) => d.head).map((d) => `${d.name} ${d.head!.name}`);
-      const noHeads = selectedDepts.filter((d) => !d.head).map((d) => d.name);
-      const summaryText = [heads.length ? `已抄送 ${heads.join('、')}` : '', ccStaff.length ? `另抄送 ${ccStaff.length} 位部门员工` : '', noHeads.length ? `${noHeads.join('、')}无负责人` : '']
-        .filter(Boolean)
-        .join('；');
-      toast({ tone: 'success', title: `已登记（${selectedDepts.length} 个部门）${summaryText ? `，${summaryText}` : ''}` });
-      void refresh();
-      reset();
-      onSaved(r.id);
-      onClose();
-    });
-  };
-
-  return (
-    <Dialog
-      open={open}
-      onClose={onClose}
-      title="登记差评"
-      description="支持多选涉及部门（部门负责人必选）并展开勾选部门其余员工抄送；被勾选人员均享有部门回复权限并触发小程序占屏提醒"
-      width="max-w-2xl"
-      footer={
-        <div className="flex w-full justify-end gap-3">
-          <DialogActions onCancel={onClose} loading={busy} disabled={uploading} onClick={() => void submit()} data-testid="cs-submit">
-            保存并抄送部门人员
-          </DialogActions>
-        </div>
-      }
-    >
-      <div className="flex flex-col gap-4" data-testid="cs-submit-form">
-        {errors.form && <Notice tone="error" title={errors.form} />}
-        <Field label="差评日期" htmlFor="cs-new-date">
-          <Input id="cs-new-date" type="date" fullWidth={false} className="w-44" value={occurredOn} max={today} onChange={(e) => setOccurredOn(e.target.value)} />
-        </Field>
-        <Field
-          label={`涉及部门与抄送人员（已选 ${deptKeys.length} 个部门${ccStaff.length ? ` · 另抄送 ${ccStaff.length} 位员工` : ''}）`}
-          error={errors.dept}
-          hint="每个已选部门默认必选部门负责人，点击下方部门可展开勾选该部门其余在职员工"
-        >
-          <DeptAndStaffPicker
-            depts={depts}
-            staffList={staff.data ?? []}
-            staffLoading={staff.isPending}
-            deptKeys={deptKeys}
-            onToggleDept={toggleDept}
-            onClearDepts={() => {
-              setDeptKeys([]);
-              setCcStaff([]);
-            }}
-            ccStaff={ccStaff}
-            onToggleCcStaff={toggleCcStaff}
-            testPrefix="cs-new"
-          />
-        </Field>
-        {selectedDepts.length > 0 && <MultiHeadCcNote depts={selectedDepts} extraCount={ccStaff.length} />}
-        <Field label="差评内容" htmlFor="cs-new-content" error={errors.content}>
-          <Textarea id="cs-new-content" value={content} maxLength={CS_MAX_CONTENT} onChange={(e) => setContent(e.target.value)} className="min-h-28" placeholder="客人原话或平台评价原文" />
-        </Field>
-        <Field label="总结（可不填）" htmlFor="cs-new-summary">
-          <Textarea id="cs-new-summary" value={summary} maxLength={CS_MAX_SUMMARY} onChange={(e) => setSummary(e.target.value)} placeholder="例：出菜慢、服务态度" />
-        </Field>
-        <CsImageUploader
-          images={images}
-          onChange={setImages}
-          uploading={uploading}
-          onUploadingChange={setUploading}
-          onError={(msg) => setErrors((x) => ({ ...x, form: msg }))}
-          filePrefix={`差评-${occurredOn}`}
-          label={`图片（最多 ${CS_MAX_IMAGES} 张）`}
-          buttonText="加图片"
-          testId="cs-new-images"
-          inputTestId="cs-new-images-input"
-        />
-      </div>
-    </Dialog>
-  );
-}
-
-/** 未闭环差评信息修改弹窗（拍板 4A + 4R-A：大客户部等管理权限未闭环可修改登记信息与抄送范围） */
-export function EditReviewDialog({
+export function ReviewDialog({
   open,
   detail,
   depts,
@@ -349,49 +214,34 @@ export function EditReviewDialog({
   onSaved,
 }: {
   open: boolean;
-  detail: CsReviewDetail;
+  detail?: CsReviewDetail;
   depts: CsDepartment[];
   today: string;
   onClose: () => void;
-  onSaved: () => void;
+  onSaved: (id: number) => void;
 }) {
   const send = useCsOp();
   const refresh = useCsRefresh();
   const toast = useToast();
   const staff = useCsStaff(open);
-  const key = useRef(uuid());
-  const [occurredOn, setOccurredOn] = useState(detail.occurredOn);
-  const [deptKeys, setDeptKeys] = useState<string[]>(() => (detail.departments.length ? detail.departments.map((d) => d.key) : [detail.deptKey]));
-  const [ccStaff, setCcStaff] = useState<CsCcStaffInput[]>(() => detail.ccStaff.map((c) => ({ deptKey: c.deptKey, staffId: c.staffId })));
-  const [content, setContent] = useState(detail.content);
-  const [summary, setSummary] = useState(detail.summary);
-  const [addImages, setAddImages] = useState<OaAttachment[]>([]);
+  const [clientKey, setClientKey] = useState(uuid);
+  const [occurredOn, setOccurredOn] = useState(detail?.occurredOn ?? today);
+  const [recipients, setRecipients] = useState<Recipients>(() => ({
+    deptKeys: detail ? (detail.departments.length ? detail.departments.map((d) => d.key) : [detail.deptKey]) : [],
+    ccStaff: detail?.ccStaff.map(({ deptKey, staffId }) => ({ deptKey, staffId })) ?? [],
+  }));
+  const { deptKeys, ccStaff } = recipients;
+  const selectedDepts = useMemo(() => deptKeys.map((k) => depts.find((d) => d.key === k)).filter((d): d is CsDepartment => !!d), [deptKeys, depts]);
+  const [content, setContent] = useState(detail?.content ?? '');
+  const [summary, setSummary] = useState(detail?.summary ?? '');
+  const [images, setImages] = useState<OaAttachment[]>([]);
   const [uploading, setUploading] = useState(false);
   const [errors, setErrors] = useState<{ dept?: string; content?: string; form?: string }>({});
   const { busy, submit: run } = useSubmit((e) => setErrors({ form: isRejected(e) ? errorMessage(e) : `没收到结果：${errorMessage(e)}。页面上方会列出这一笔，原样重提核对。` }));
-
-  const remainingImgSlots = Math.max(0, CS_MAX_IMAGES - detail.images.length);
-  const selectedDepts = useMemo(() => deptKeys.map((k) => depts.find((d) => d.key === k)).filter((d): d is CsDepartment => !!d), [deptKeys, depts]);
-
-  const toggleDept = (k: string) => {
-    setDeptKeys((old) => {
-      if (old.includes(k)) {
-        setCcStaff((prev) => prev.filter((c) => c.deptKey !== k));
-        return old.filter((x) => x !== k);
-      }
-      if (old.length >= CS_MAX_DEPTS) return old;
-      return [...old, k];
-    });
-    setErrors((e) => ({ ...e, dept: undefined }));
-  };
-
-  const toggleCcStaff = (deptKey: string, staffId: number) => {
-    setCcStaff((old) => {
-      const exists = old.some((c) => c.deptKey === deptKey && c.staffId === staffId);
-      if (exists) return old.filter((c) => !(c.deptKey === deptKey && c.staffId === staffId));
-      if (old.length >= CS_MAX_CC_STAFF) return old;
-      return [...old, { deptKey, staffId }];
-    });
+  const slots = CS_MAX_IMAGES - (detail?.images.length ?? 0);
+  const prefix = detail ? 'cs-edit' : 'cs-new';
+  const close = () => {
+    if (!busy && !uploading) onClose();
   };
 
   const submit = async () => {
@@ -399,20 +249,32 @@ export function EditReviewDialog({
     setErrors(next);
     if (next.dept || next.content) return;
     await run(async () => {
-      await send(`/api/cs-reviews/${detail.id}/edit`, {
-        clientKey: key.current,
-        version: detail.version,
-        occurredOn,
-        deptKeys,
-        ccStaff,
-        content: content.trim(),
-        summary: summary.trim(),
-        addImageIds: addImages.map((i) => i.id),
-      });
-      key.current = uuid();
-      toast({ tone: 'success', title: `已保存差评 #${detail.id} 的修改（新增涉及部门/抄送员工已自动补发提醒）` });
+      const fields = { clientKey, occurredOn, deptKeys, ccStaff, content: content.trim(), summary: summary.trim() };
+      const imageIds = images.map((i) => i.id);
+      let id: number;
+      if (detail) {
+        id = detail.id;
+        await send(`/api/cs-reviews/${id}/edit`, { ...fields, version: detail.version, addImageIds: imageIds });
+        toast({ tone: 'success', title: `已保存差评 #${id} 的修改（新增涉及部门/抄送员工已自动补发提醒）` });
+      } else {
+        const saved = await send<{ id: number }>('/api/cs-reviews', { ...fields, deptKey: deptKeys[0], imageIds });
+        id = saved.id;
+        const heads = selectedDepts.filter((d) => d.head).map((d) => `${d.name} ${d.head!.name}`);
+        const noHeads = selectedDepts.filter((d) => !d.head).map((d) => d.name);
+        const summaryText = [heads.length ? `已抄送 ${heads.join('、')}` : '', ccStaff.length ? `另抄送 ${ccStaff.length} 位部门员工` : '', noHeads.length ? `${noHeads.join('、')}无负责人` : '']
+          .filter(Boolean)
+          .join('；');
+        toast({ tone: 'success', title: `已登记（${selectedDepts.length} 个部门）${summaryText ? `，${summaryText}` : ''}` });
+
+        setOccurredOn(today);
+        setRecipients({ deptKeys: [], ccStaff: [] });
+        setContent('');
+        setSummary('');
+        setImages([]);
+      }
+      setClientKey(uuid());
       void refresh();
-      onSaved();
+      onSaved(id);
       onClose();
     });
   };
@@ -420,65 +282,63 @@ export function EditReviewDialog({
   return (
     <Dialog
       open={open}
-      onClose={onClose}
-      title={`修改差评 #${detail.id}`}
-      description="未闭环前可修改差评日期、涉及部门、展开抄送员工、差评内容、总结与补充附图；新增涉及部门或员工将自动补发小程序占屏提醒"
+      onClose={close}
+      title={detail ? `修改差评 #${detail.id}` : '登记差评'}
+      description={detail ? '新增的部门负责人和抄送员工会收到小程序提醒。' : '部门负责人和抄送员工会收到小程序提醒。'}
       width="max-w-2xl"
       footer={
         <div className="flex w-full justify-end gap-3">
-          <DialogActions onCancel={onClose} loading={busy} disabled={uploading} onClick={() => void submit()} data-testid="cs-edit-submit">
-            保存修改
+          <DialogActions onCancel={close} loading={busy} disabled={uploading} onClick={() => void submit()} data-testid={detail ? 'cs-edit-submit' : 'cs-submit'}>
+            {detail ? '保存修改' : '保存并抄送部门人员'}
           </DialogActions>
         </div>
       }
     >
-      <div className="flex flex-col gap-4" data-testid="cs-edit-form">
+      <fieldset disabled={busy} className="flex min-w-0 flex-col gap-4" data-testid={detail ? 'cs-edit-form' : 'cs-submit-form'}>
         {errors.form && <Notice tone="error" title={errors.form} />}
-        <Field label="差评日期" htmlFor="cs-edit-date">
-          <Input id="cs-edit-date" type="date" fullWidth={false} className="w-44" value={occurredOn} max={today} onChange={(e) => setOccurredOn(e.target.value)} />
+        <Field label="差评日期" htmlFor={`${prefix}-date`}>
+          <Input id={`${prefix}-date`} type="date" fullWidth={false} className="w-44" value={occurredOn} max={today} onChange={(e) => setOccurredOn(e.target.value)} />
         </Field>
-        <Field label={`涉及部门与抄送人员（已选 ${deptKeys.length} 个部门${ccStaff.length ? ` · 另抄送 ${ccStaff.length} 位员工` : ''}）`} error={errors.dept}>
+        <Field label="涉及部门与抄送人员" error={errors.dept}>
           <DeptAndStaffPicker
             depts={depts}
+            selectedDepts={selectedDepts}
             staffList={staff.data ?? []}
             staffLoading={staff.isPending}
-            deptKeys={deptKeys}
-            onToggleDept={toggleDept}
-            onClearDepts={() => {
-              setDeptKeys([]);
-              setCcStaff([]);
+            value={recipients}
+            onChange={(value) => {
+              setRecipients(value);
+              if (errors.dept) setErrors({ ...errors, dept: undefined });
             }}
-            ccStaff={ccStaff}
-            onToggleCcStaff={toggleCcStaff}
-            testPrefix="cs-edit"
+            testPrefix={prefix}
           />
         </Field>
         {selectedDepts.length > 0 && <MultiHeadCcNote depts={selectedDepts} extraCount={ccStaff.length} />}
-        <Field label="差评内容" htmlFor="cs-edit-content" error={errors.content}>
-          <Textarea id="cs-edit-content" value={content} maxLength={CS_MAX_CONTENT} onChange={(e) => setContent(e.target.value)} className="min-h-28" />
+        <Field label="差评内容" htmlFor={`${prefix}-content`} error={errors.content}>
+          <Textarea id={`${prefix}-content`} value={content} maxLength={CS_MAX_CONTENT} onChange={(e) => setContent(e.target.value)} className="min-h-28" placeholder="客人原话或平台评价原文" />
         </Field>
-        <Field label="总结（可不填）" htmlFor="cs-edit-summary">
-          <Textarea id="cs-edit-summary" value={summary} maxLength={CS_MAX_SUMMARY} onChange={(e) => setSummary(e.target.value)} />
+        <Field label="总结（可不填）" htmlFor={`${prefix}-summary`}>
+          <Textarea id={`${prefix}-summary`} value={summary} maxLength={CS_MAX_SUMMARY} onChange={(e) => setSummary(e.target.value)} placeholder="例：出菜慢、服务态度" />
         </Field>
-        {remainingImgSlots > 0 && (
+        {slots > 0 && (
           <CsImageUploader
-            images={addImages}
-            onChange={(updater) => setAddImages((old) => updater(old).slice(0, remainingImgSlots))}
-            uploading={uploading}
+            images={images}
+            limit={slots}
+            onChange={setImages}
+            uploading={uploading || busy}
             onUploadingChange={setUploading}
             onError={(msg) => setErrors((x) => ({ ...x, form: msg }))}
-            filePrefix={`差评补充-${detail.id}`}
-            label={`补充原始图片（还可加 ${remainingImgSlots} 张）`}
-            buttonText="补充图片"
-            testId="cs-edit-images"
-            inputTestId="cs-edit-images-input"
+            filePrefix={detail ? `差评补充-${detail.id}` : `差评-${occurredOn}`}
+            label={detail ? `补充原始图片（还可加 ${slots} 张）` : `图片（最多 ${slots} 张）`}
+            buttonText={detail ? '补充图片' : '加图片'}
+            testId={`${prefix}-images`}
+            inputTestId={`${prefix}-images-input`}
           />
         )}
-      </div>
+      </fieldset>
     </Dialog>
   );
 }
-
 /** 选了多个部门以后，逐个列出抄送给哪位汤崎 WCP 部门负责人及消息同步渠道 */
 function MultiHeadCcNote({ depts, extraCount = 0 }: { depts: CsDepartment[]; extraCount?: number }) {
   const missing = depts.filter((d) => !d.head);

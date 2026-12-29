@@ -45,7 +45,7 @@ import { Badge, Button, Card, Field, Input, Notice, Options, Segmented, Select, 
 import { AdminPage } from '../admin/AdminShell';
 import { CS_KEY, CsPendingPanel, listQuery, pickedQuery, useCsDepartments, useCsOp, useCsRefresh, useCsReviewSettings, useCsStaff, useCsStats, type CsFilter } from './csApi';
 import { CsActivityFeed } from './csActivity';
-import { EditReviewDialog, ForwardSheet, SubmitDialog } from './csDialogs';
+import { ForwardSheet, ReviewDialog } from './csDialogs';
 import { CsDetailBody, CsFilterBar, CsImageUploader, CsTable, CsTimeline, defaultFilter, isRed, RecipientBadges, ReplyCell, StatusBadge, useCsDetail, useCsList } from './csParts';
 import { CsPodium } from './csPodium';
 
@@ -120,7 +120,7 @@ export function CsReviewsPage() {
       <SubPane tab="settings" lazy>
         <SettingsTab settings={settings.data} loading={settings.isPending} failed={!!settings.error && !settings.data} onRetry={() => void settings.refetch()} />
       </SubPane>
-      <SubmitDialog open={adding} onClose={() => setAdding(false)} depts={depts.data ?? []} today={today} onSaved={openReview} />
+      <ReviewDialog open={adding} onClose={() => setAdding(false)} depts={depts.data ?? []} today={today} onSaved={openReview} />
     </AdminPage>
   );
 }
@@ -412,7 +412,7 @@ function ReviewTab({ today, depts, selected, onSelect }: { today: string; depts:
               <CsDetailBody detail={detail.data} />
               <ReviewForm key={`${detail.data.id}-${detail.data.version}`} detail={detail.data} onNext={(rows?.length ?? 0) > 1 ? goNext : undefined} />
               {editing && detail.data.status !== 'closed' && (
-                <EditReviewDialog
+                <ReviewDialog
                   key={`edit-${detail.data.id}-${detail.data.version}`}
                   open={editing}
                   detail={detail.data}

@@ -107,17 +107,19 @@ export function ReplyCell({ row }: { row: CsReviewRow }) {
 /** 可复用的差评/评查/整改图片导入区：支持点击选择、拖拽上传、大图预览，以及单张删除和「删除图片」模式（最多 4 张） */
 export function CsImageUploader({
   images,
+  limit = CS_MAX_IMAGES,
   onChange,
   uploading,
   onUploadingChange,
   onError,
   filePrefix = '差评图片',
-  label = `导入图片（最多 ${CS_MAX_IMAGES} 张）`,
+  label = `导入图片（最多 ${limit} 张）`,
   buttonText = '导入图片',
   testId = 'cs-images-uploader',
   inputTestId = 'cs-images-input',
 }: {
   images: OaAttachment[];
+  limit?: number;
   onChange: (updater: (old: OaAttachment[]) => OaAttachment[]) => void;
   uploading: boolean;
   onUploadingChange: (busy: boolean) => void;
@@ -161,12 +163,9 @@ export function CsImageUploader({
     if (!files?.length || uploading) return;
     const all = [...files];
     const pics = all.filter((f) => f.type.startsWith('image/'));
-    const room = CS_MAX_IMAGES - images.length;
+    const room = limit - images.length;
     const take = pics.slice(0, Math.max(0, room));
-    const notes = [
-      all.length > pics.length ? `${all.length - pics.length} 个不是图片，没加` : '',
-      pics.length > take.length ? `最多 ${CS_MAX_IMAGES} 张，多的 ${pics.length - take.length} 张没加` : '',
-    ]
+    const notes = [all.length > pics.length ? `${all.length - pics.length} 个不是图片，没加` : '', pics.length > take.length ? `最多 ${limit} 张，多的 ${pics.length - take.length} 张没加` : '']
       .filter(Boolean)
       .join('；');
     setNote(notes || null);
@@ -298,12 +297,12 @@ export function CsImageUploader({
             )}
           </div>
         ))}
-        {!inDeleteMode && images.length < CS_MAX_IMAGES && (
+        {!inDeleteMode && images.length < limit && (
           <Button size="sm" loading={uploading} icon={<ImagePlus className="size-4" aria-hidden />} onClick={() => file.current?.click()}>
             {buttonText}
           </Button>
         )}
-        {!inDeleteMode && images.length >= CS_MAX_IMAGES && <span className="text-[12.5px] text-ink-3">已经 {CS_MAX_IMAGES} 张，要换先删一张</span>}
+        {!inDeleteMode && images.length >= limit && <span className="text-[12.5px] text-ink-3">已经 {limit} 张，要换先删一张</span>}
         <input ref={file} type="file" accept="image/*" multiple className="hidden" onChange={(e) => void addImages(e.target.files)} data-testid={inputTestId} />
       </div>
       <Dialog
