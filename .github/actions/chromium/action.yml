@@ -26,6 +26,7 @@ runs:
       shell: bash
       run: echo "os=${ImageOS:-unknown}" >> "$GITHUB_OUTPUT"
     - name: 缓存系统库与字体的安装包（按 Ubuntu 版本与 Playwright 版本）
+      id: debs
       uses: actions/cache@v5
       with:
         path: ~/.cache/playwright-debs
@@ -34,6 +35,8 @@ runs:
         restore-keys: playwright-debs-${{ runner.os }}-${{ runner.arch }}-${{ steps.image.outputs.os }}-
     - name: 装浏览器（缓存里有就跳过下载）；系统库与字体按清单核对，缺了先用缓存的安装包、不行再 apt 装
       shell: bash
+      env:
+        DEBS_CACHE_HIT: ${{ steps.debs.outputs.cache-hit }}
       run: |
         set -uo pipefail
         npx playwright install --only-shell chromium || exit 1
@@ -66,13 +69,15 @@ runs:
               if npx playwright install-deps chromium; then ok=1; break; fi
             done
             [ -n "$ok" ] || exit 1
-            # 存下这几个安装包给下一次（apt-get update 刚跑过，软件源是新的）；下载不全就不存
-            rm -rf "$debs" && mkdir -p "$debs"
-            if [ -n "$missing" ]; then
-              # shellcheck disable=SC2086
-              (cd "$debs" && apt-get download $missing > /dev/null) || rm -rf "$debs"
-            fi
             check || { cat "$report"; exit 1; }
+            # 完整命中时 actions/cache 不会回写。仅在能保存新缓存时补下载，超时就丢掉半份缓存。
+            if [ "$DEBS_CACHE_HIT" != true ]; then
+              rm -rf "$debs"
+              if [ -n "$missing" ]; then
+                # shellcheck disable=SC2086
+                (mkdir -p "$debs" && cd "$debs" && timeout -k 5s 60s apt-get download $missing > /dev/null) || rm -rf "$debs"
+              fi
+            fi
           fi
         fi
         timeout 30s node -e 'require("@playwright/test").chromium.launch().then((b) => b.close()).catch((e) => { console.error(e.message); process.exit(1); })'
