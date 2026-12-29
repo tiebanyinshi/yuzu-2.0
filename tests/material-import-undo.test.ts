@@ -11,6 +11,7 @@ import type { MaterialImportResult, MaterialImportRevertPreview } from '../src/s
 import { todayIn } from '../src/server/modules/inventory/common';
 import { api, errCode, holdLock, ok, runRollback, setup, waitForLockWaiters, type TestContext } from './helpers';
 import { test } from './steps';
+import { addItem } from './desk-kit';
 
 let ctx: TestContext;
 let today: string;
@@ -278,6 +279,21 @@ test('退回全部覆盖', async ({ step }) => {
       VALUES ('materials_replace', '以前的.csv', repeat('b', 64), 1, ${ctx.ownerId}, '{"mode":"replace","createdCount":0,"skipped":[],"failed":[]}') RETURNING id`;
     expect((await ok(get(`${IMPORTS}/${old!.id}`))).revertBlocked).toContain('没留底');
     expect(errCode(await get(`${IMPORTS}/${old!.id}/revert`))).toBe('REVERT_NO_SNAPSHOT');
+  });
+
+  await step('尚未入库但已写进配方的物料，退回和下一次导入都不能把一支改成一包', async () => {
+    const id = await material('UN-LINK', '已配方的物料');
+    const imp = await replace(['UN-LINK,,已配方的物料,,支,支,1,2,,']);
+    expect((await one(id)).inventory_unit).toBe('支');
+    const itemId = await addItem(ctx, { name: '配方用料', category: '零售', price: 500 });
+    const r = await api(ctx.app, ctx.owner, 'PUT', `/api/inventory/recipes/${itemId}`, { expectedVersion: 0, lines: [{ materialId: id, qtyMilli: 1000 }] });
+    expect(r.status).toBe(200);
+    const p = await look(imp.id);
+    expect(p.kept).toContainEqual(expect.objectContaining({ code: 'UN-LINK', reason: expect.stringContaining('配方') }));
+    expect((await undo(imp.id, p.digest)).status).toBe(201);
+    expect((await one(id)).inventory_unit).toBe('支');
+    await replace(['UN-LINK,,已配方的物料,,包,包,1,3,,']);
+    expect((await one(id)).inventory_unit).toBe('支');
   });
 
   await step('有记录时回滚迁移：两张表去掉，物料、导入记录不动', async () => {

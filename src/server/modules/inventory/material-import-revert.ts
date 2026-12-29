@@ -6,6 +6,7 @@
 //   · 只能退最近一次没退过的全部覆盖，退完再退前一次；一次导入只能退一次，退回也留记录、写审计。
 // 锁：操作编号的咨询锁（与「确认作废」串行）→ 物料导入的咨询锁（与导入串行）→ 那次建的报价（id 升序）→ 那次动过的物料（id 升序）→ 锁里重新算一遍。
 
+import { usageMaterials } from './usage-materials';
 import type { FastifyInstance } from 'fastify';
 import { z } from 'zod';
 import { ISSUED_CODE_RE } from '@shared/material-categories';
@@ -213,9 +214,9 @@ async function planRevert(db: Db, t: Target): Promise<RevertPlan> {
   const now = new Map((await readSnaps(db, touched)).map((m) => [Number(m.id), m]));
   const facts = new Map(
     (
-      await db<{ id: number; hasMoves: boolean; merged: boolean; weighed: boolean }[]>`
-        SELECT m.id, (m.last_move_id IS NOT NULL OR EXISTS (SELECT 1 FROM stock_moves s WHERE s.material_id = m.id)) AS has_moves, m.merged_into_id IS NOT NULL AS merged, m.weighed
-        FROM materials m WHERE m.id = ANY(${touched}::bigint[])`
+      await db<{ id: number; hasMoves: boolean; usedInRecipe: boolean; merged: boolean; weighed: boolean }[]>`
+        SELECT m.id, (m.last_move_id IS NOT NULL OR EXISTS (SELECT 1 FROM stock_moves s WHERE s.material_id = m.id)) AS has_moves, u.material_id IS NOT NULL AS used_in_recipe, m.merged_into_id IS NOT NULL AS merged, m.weighed
+        FROM materials m LEFT JOIN (${usageMaterials(db)}) u ON u.material_id = m.id WHERE m.id = ANY(${touched}::bigint[])`
     ).map((r) => [Number(r.id), r]),
   );
   const kept: MaterialImportKept[] = [];
@@ -262,12 +263,13 @@ async function planRevert(db: Db, t: Target): Promise<RevertPlan> {
         continue;
       }
       // 有了出入库的不能改库存单位、不能减少小数位（同手工改物料，master.ts）；称重的至少一位小数
-      if (back.includes('inventoryUnit') && fact.hasMoves) {
-        keep(m, `已经有出入库，库存单位改不回「${b.inventoryUnit}」，${labels(group, back)}都不改回`);
+      const lockReason = fact.hasMoves ? '已经有出入库' : fact.usedInRecipe ? '有在用配方或待扣用料' : null;
+      if (back.includes('inventoryUnit') && lockReason) {
+        keep(m, `${lockReason}，库存单位改不回「${b.inventoryUnit}」，${labels(group, back)}都不改回`);
         continue;
       }
-      if (back.includes('decimals') && b.decimals < m.decimals && (fact.hasMoves || (fact.weighed && b.decimals < 1))) {
-        keep(m, fact.hasMoves ? '已经有出入库，小数位不能减少，不改回' : '现在按称重收发，小数位不能减少，不改回');
+      if (back.includes('decimals') && b.decimals < m.decimals && (lockReason || (fact.weighed && b.decimals < 1))) {
+        keep(m, lockReason ? `${lockReason}，小数位不能减少，不改回` : '现在按称重收发，小数位不能减少，不改回');
         back = back.filter((k) => k !== 'decimals');
       }
       for (const k of back) {
