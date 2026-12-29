@@ -1,5 +1,5 @@
-import { NavLink, Navigate, useLocation, useParams } from 'react-router';
-import { ArrowRightLeft, BarChart3, BellRing, Boxes, Calculator, FileStack, Gift, Hourglass, PackageCheck, PackageOpen, Truck, Undo2 } from 'lucide-react';
+import { Link, NavLink, Navigate, useLocation, useParams } from 'react-router';
+import { ArrowRightLeft, BarChart3, BellRing, Boxes, Calculator, FilePenLine, FileStack, Gift, Hourglass, PackageCheck, PackageOpen, Truck, Undo2 } from 'lucide-react';
 import { INFO_PATH, USAGE_PATH } from '@shared/erp';
 import { useCan } from '../../lib/session';
 import { cn } from '../../lib/utils';
@@ -28,7 +28,6 @@ const TABS = [
   { key: 'dispatch', label: '物料发配记录', icon: PackageOpen },
   // 久未出库与周转、快过期的批次（8.0.7）
   { key: 'aging', label: '久未出库与快过期', icon: Hourglass },
-  // 赠品台账（8.0.1 采购组整改 09）：只记台账，不进库存
   // 库存预警记录（8.3.16 FR-09）
   { key: 'alerts', label: '预警', icon: BellRing },
   { key: 'gifts', label: '赠品台账', icon: Gift },
@@ -51,20 +50,44 @@ export function InventoryPage() {
   const { search } = useLocation();
   // 成本只给有「看成本」权限的人；别的页签要「查看库存」。有「看成本」没有「查看库存」的（店总默认如此）只有「成本」一个页签
   const read = can('inventory.read');
+  const receive = read && can('inventory.operate');
   const settings = useInvSettings(read);
-  const warehouses = useWarehouses(read);
-  const multiStore = (warehouses.data ?? []).some((w) => w.kind === 'store_main');
+  const { data: warehouses = [] } = useWarehouses(read);
+  const multiStore = warehouses.some((w) => w.kind === 'store_main');
   const tabs = TABS.filter((t) => (t.key === 'cost' ? can('inventory.cost') : t.key === 'transfers' ? read && (multiStore || tab === 'transfers') : read));
   if (read && MOVED[tab]) return <Navigate to={`${MOVED[tab]}${search}`} replace />;
   if (tabs.length === 0) return <Navigate to="/erp" replace />;
   if (!tabs.some((t) => t.key === tab)) return <Navigate to={tabs[0]!.key === 'stock' ? '/inventory' : `/inventory/${tabs[0]!.key}`} replace />;
   return (
     <>
-      <PageHeader dateMode="calendar" title="库存" subtitle={`${settings.data?.scopeName ?? '后勤总库'} · 数量按各自库存单位记录，每一笔变化都可追溯`} />
-      <div className="flex shrink-0 gap-1 overflow-x-auto border-b border-line px-5 md:px-7">
+      <PageHeader
+        dateMode="calendar"
+        title="库存"
+        subtitle={settings.data?.scopeName}
+        actions={
+          receive &&
+          (tab === 'stock' || tab === 'docs') &&
+          (tab === 'stock' ? (
+            <Link
+              to="/inventory/docs?type=receipt&status=draft&urgent=0"
+              className="tap relative flex h-9 items-center gap-1.5 rounded-md border border-line-strong bg-card px-3 text-[13px] font-semibold text-ink-2 hover:border-pine hover:text-pine"
+            >
+              <FilePenLine className="size-4" />
+              收货草稿
+            </Link>
+          ) : (
+            <Link to="/inventory/new/receipt" className="tap relative flex h-9 items-center gap-1.5 rounded-md bg-pine px-3 text-[13px] font-bold text-paper hover:bg-pine-hover">
+              <PackageCheck className="size-4" />
+              收货入库
+            </Link>
+          ))
+        }
+      />
+      <nav aria-label="库存页签" className="flex shrink-0 gap-1 overflow-x-auto border-b border-line px-5 md:px-7">
         {tabs.map(({ key, label, icon: Icon }) => (
           <NavLink
             key={key}
+            end
             to={key === 'stock' ? '/inventory' : `/inventory/${key}`}
             className={cn('relative flex h-11 items-center gap-2 px-3.5 text-[14px] font-semibold whitespace-nowrap transition-colors', tab === key ? 'text-ink' : 'text-ink-3 hover:text-ink')}
           >
@@ -73,9 +96,9 @@ export function InventoryPage() {
             {tab === key && <span className="absolute inset-x-2 bottom-0 h-[3px] rounded-t-full bg-pine" />}
           </NavLink>
         ))}
-      </div>
-      {tab === 'stock' && <StockTab />}
-      {tab === 'docs' && <DocsTab />}
+      </nav>
+      {tab === 'stock' && <StockTab warehouses={warehouses} directOn={receive && settings.data?.directReceipt === true} oldStockOn={receive && settings.data?.oldStock === true} />}
+      {tab === 'docs' && <DocsTab warehouses={warehouses} />}
       {tab === 'transit' && <InTransitTab />}
       {tab === 'summary' && <SummaryTab />}
       {tab === 'dispatch' && <DispatchTab />}
