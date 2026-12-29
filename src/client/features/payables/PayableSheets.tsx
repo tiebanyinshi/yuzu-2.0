@@ -327,8 +327,10 @@ export function OpeningDialog({ open, onClose, supplierId }: { open: boolean; on
   const can = useCan();
   const toast = useToast();
   const invalidate = useInvalidateAll();
-  const suppliers = useSuppliers();
-  const settings = useInvSettings();
+  // 弹窗随应付首页挂载。只有库存可读时才预取供应商、库存设置，避免应付只读账号反复遇到 403。
+  const read = can('inventory.read');
+  const suppliers = useSuppliers(false, read);
+  const settings = useInvSettings(read);
   const [form, setForm] = useState({ supplierId: '', amount: '', date: session.calendarToday, note: '' });
   const [approveNow, setApproveNow] = useState(false);
   const { submit: send, busy, error, setError } = useErpSubmit('opening_payable', { onClose });

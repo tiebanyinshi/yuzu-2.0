@@ -34,7 +34,7 @@ test('财务员工可看需求单和应付，采购旧链接回 ERP 首页且不
   const queries: string[] = [];
   page.on('request', (request) => {
     const path = new URL(request.url()).pathname;
-    if (/^\/api\/(purchase-|inventory\/suppliers)/.test(path)) queries.push(path);
+    if (/^\/api\/(purchase-|inventory\/(suppliers|settings))/.test(path)) queries.push(path);
   });
 
   await page.goto('/erp');
@@ -59,6 +59,12 @@ test('财务员工可看需求单和应付，采购旧链接回 ERP 首页且不
     await expect(page.getByTestId('erp-card-requests')).toBeVisible();
     await expect(page).toHaveURL(/\/erp$/);
   }
+  await page.getByTestId('erp-card-payables').click();
+  await expect(page.getByRole('heading', { name: '货款', exact: true })).toBeVisible();
+  session.permissions = ['inventory.cost'];
+  await page.goto('/crm');
+  await expect(page.getByTestId('cost-export')).toBeVisible();
+  await expect(page).toHaveURL(/\/inventory\/cost$/);
   expect(queries).toEqual([]);
 
   // 单独授权的采购子页仍然能用，不能因为没有库存读取权限就把整个模块封掉。

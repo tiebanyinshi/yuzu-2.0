@@ -47,11 +47,11 @@ type TabKey = (typeof TABS)[number]['key'];
 
 export function InventoryPage() {
   const can = useCan();
-  const settings = useInvSettings();
   const { tab = 'stock' } = useParams<{ tab?: TabKey }>();
   const { search } = useLocation();
   // 成本只给有「看成本」权限的人；别的页签要「查看库存」。有「看成本」没有「查看库存」的（店总默认如此）只有「成本」一个页签
   const read = can('inventory.read');
+  const settings = useInvSettings(read);
   const warehouses = useWarehouses(read);
   const multiStore = (warehouses.data ?? []).some((w) => w.kind === 'store_main');
   const tabs = TABS.filter((t) => (t.key === 'cost' ? can('inventory.cost') : t.key === 'transfers' ? read && (multiStore || tab === 'transfers') : read));
