@@ -150,10 +150,10 @@ export const InboundPicker = forwardRef<
                 )}
               </div>
             ) : (
-              <ul>
+              <ul className="@container">
                 {warning && (
-                  <li role="presentation" className="px-3 py-1.5 text-[13px] font-semibold text-clay">
-                    {warning}，请核对规格。点击物品，或用 ↑ ↓ 选好后按回车。
+                  <li role="presentation" className="px-2 py-1 text-[13px] font-semibold text-clay @sm:px-3">
+                    {warning}，核对规格后再选。
                   </li>
                 )}
                 {list.map((m, i) => {
@@ -168,11 +168,11 @@ export const InboundPicker = forwardRef<
                       onMouseDown={(e) => e.preventDefault()}
                       onClick={() => pick(m, q)}
                       onPointerMove={() => setCursor(i)}
-                      className={cn('flex cursor-pointer items-center gap-2 rounded-md px-3 py-2', i === cursor && 'bg-pine-tint')}
+                      className={cn('flex min-h-11 cursor-pointer items-center gap-2 rounded-md px-2 py-1.5 @sm:px-3 @sm:py-2', i === cursor && 'bg-pine-tint')}
                       data-testid="inbound-option"
                     >
                       <span className="min-w-0 flex-1 wrap-anywhere">
-                        <span className="flex flex-wrap items-baseline gap-x-2 text-[14px] font-semibold">
+                        <span className="flex flex-wrap items-baseline gap-x-1.5 text-[14px] font-semibold @sm:gap-x-2">
                           <span>{m.name}</span>
                           {m.brand && <span className="text-[13px] text-ink-2">{m.brand}</span>}
                           {m.specification && <span className="text-pine">{m.specification}</span>}
@@ -193,7 +193,7 @@ export const InboundPicker = forwardRef<
                           {n > 0 && <span className="ml-auto">已有 {n} 行，再加一行</span>}
                         </span>
                       </span>
-                      <Plus aria-hidden className={cn('size-4 shrink-0 text-pine', i !== cursor && 'invisible')} />
+                      <Plus aria-hidden className={cn('hidden size-4 shrink-0 text-pine @sm:block', i !== cursor && 'invisible')} />
                     </li>
                   );
                 })}
