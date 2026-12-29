@@ -25,7 +25,7 @@ import {
 } from '@shared/sales-invoices';
 import { normalizeInvoiceNo } from '@shared/invoices';
 import { guard, sessionReady } from '../auth/guard';
-import { isUniqueViolation, readSnapshot, type Db, type Tx } from '../db';
+import { isUniqueViolation, readSnapshot, type Db, type TransactionSource, type Tx } from '../db';
 import { eInvoiceAdapter } from '../integrations/einvoice';
 import { modeOf } from '../integrations/config';
 import { withCallLog } from '../integrations/calls';
@@ -390,7 +390,7 @@ const IssueInput = z.object({
 export async function issueManually(deps: Deps, id: number, raw: unknown, actor: Actor, ip?: string): Promise<SalesInvoice> {
   const input = parse(IssueInput, raw);
   if (input.invoiceDate > todayIn(deps.config.timezone)) throw badRequest('开票日不能晚于今天');
-  const runTx = (db: Deps['sql'], prepared: PreparedPdf | null) =>
+  const runTx = (db: TransactionSource, prepared: PreparedPdf | null) =>
     db.begin(async (tx) => {
       await setTxTimeouts(tx);
       const r = await lockRequest(tx, id, input.version);
@@ -474,7 +474,7 @@ export async function issueViaProvider(deps: Deps, id: number, raw: unknown, act
     throw unprocessable('EINVOICE_FAILED', `开票服务商没开出来：${error instanceof Error ? error.message : String(error)}`);
   }
   const pdfBase64 = result.pdf.toString('base64');
-  const finishProviderTx = (db: Deps['sql'], prepared: PreparedPdf | null) =>
+  const finishProviderTx = (db: TransactionSource, prepared: PreparedPdf | null) =>
     db.begin(async (tx) => {
       const [r] = await tx<{ status: string; issuedVia: string | null }[]>`SELECT status, issued_via FROM invoice_requests WHERE id = ${id} FOR UPDATE`;
       if (!r || r.status !== 'requested' || r.issuedVia !== 'sending') {

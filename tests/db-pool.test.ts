@@ -1,7 +1,8 @@
 // 连接池（src/server/db.ts，docs/CAPACITY.md 第 3.1 节）：查询在每条连接上排满 100 条时开事务，原来 BEGIN 落在没独占的连接上，
 // 那条连接留在没提交的事务里，后面不开事务的直接写入「成功」了却没提交，连接一断全丢。
+import { setImmediate as nextTurn } from 'node:timers/promises';
 import { afterAll, beforeAll, describe, expect, it, vi } from 'vitest';
-import { createSql, isPool, type Sql } from '../src/server/db';
+import { createSql, isPool, type Db, type Sql } from '../src/server/db';
 import { settingRow } from '../src/server/lib/store-settings';
 import { setup, TEST_DB, type TestContext } from './helpers';
 
@@ -94,7 +95,7 @@ describe('连接池', () => {
             await tx`INSERT INTO pool_recovery VALUES (${id + 2})`;
           });
           const [lost, saved] = await Promise.allSettled([interrupted, queued]);
-          expect(lost).toMatchObject({ status: 'rejected', reason: { code: 'CONNECTION_CLOSED' } });
+          expect(lost).toMatchObject({ status: 'rejected', reason: { code: '25P03' } });
           expect(saved).toMatchObject({ status: 'fulfilled' });
           expect(events).toEqual(['已写入未提交', '事务结束', '排队者开始']);
         });
@@ -108,6 +109,108 @@ describe('连接池', () => {
         const [b] = await sql.begin(async (second) => second`SELECT pg_backend_pid() AS pid`);
         expect(a!.pid).not.toBe(b!.pid);
       });
+    });
+  });
+
+  it('事务超时断线后才返回或报错：不向失效的连接补发提交或回滚，也不动后来借出的连接', async () => {
+    await ctx.sql`CREATE TABLE late_transaction (id int)`;
+    await withPool({ max: 2 }, async (sql) => {
+      for (const lateError of [false, true]) {
+        let resume!: () => void;
+        const paused = new Promise<void>((done) => (resume = done));
+        const value = lateError ? 2 : 1;
+        const lost = sql.begin(async (tx) => {
+          await tx`INSERT INTO late_transaction VALUES (${-value})`;
+          await tx`SET LOCAL idle_in_transaction_session_timeout = '150ms'`;
+          await paused;
+          if (lateError) throw new Error('模拟上游迟到的错误');
+        });
+        await expect(lost).rejects.toMatchObject({ code: '25P03' });
+        // 让新的事务持有连接，旧回调恢复；等过驱动延后写入的事件轮次，再查原本的写入。
+        await sql.begin(async (tx) => {
+          await tx`INSERT INTO late_transaction VALUES (${value})`;
+          resume();
+          await nextTurn();
+          await nextTurn();
+          expect(await ctx.sql`SELECT id FROM late_transaction WHERE id = ${value}`).toHaveLength(0);
+        });
+      }
+      const saved = await ctx.sql<{ id: number }[]>`SELECT id FROM late_transaction ORDER BY id`;
+      expect(saved.map((r) => r.id)).toEqual([1, 2]);
+    });
+  });
+
+  it('独占事务捕获了 SQL 错误仍须验证提交回执，只有恢复到保存点才能继续', async () => {
+    await ctx.sql`CREATE TABLE reserved_result (id int)`;
+    await withPool({ max: 2 }, async (sql) => {
+      const conn = await sql.reserve();
+      try {
+        const divide = async (tx: Db) => {
+          await expect(tx`SELECT 1/0`).rejects.toMatchObject({ code: '22012' });
+        };
+        const failed = conn.begin(async (tx) => {
+          await tx`INSERT INTO reserved_result VALUES (1)`;
+          await divide(tx);
+          return '未生效';
+        });
+        await expect(failed).rejects.toMatchObject({ code: 'TX_ROLLED_BACK' });
+        const saved = await conn.begin(async (tx) => {
+          await tx`INSERT INTO reserved_result VALUES (2)`;
+          await tx`SAVEPOINT recover`;
+          await divide(tx);
+          await tx`ROLLBACK TO SAVEPOINT recover`;
+          await tx`INSERT INTO reserved_result VALUES (3)`;
+          return '已提交';
+        });
+        expect(saved).toBe('已提交');
+        expect((await ctx.sql`SELECT id FROM reserved_result ORDER BY id`).map((row) => row.id)).toEqual([2, 3]);
+      } finally {
+        conn.release();
+      }
+    });
+  });
+
+  it('独占连接按同步或异步方式归还，后续仍可同时借满且不会重复释放名额', async () => {
+    await withPool({ max: 2, poolWaitMs: 1000 }, async (sql) => {
+      const [a, b] = await Promise.all([sql.reserve(), sql.reserve()]);
+      a[Symbol.dispose]();
+      await b[Symbol.asyncDispose]();
+      a.release();
+      const pair = await Promise.all([sql.reserve(), sql.reserve()]);
+      try {
+        const pids = await Promise.all(pair.map(async (c) => (await c<{ id: number }[]>`SELECT pg_backend_pid() AS id`)[0]!.id));
+        expect(new Set(pids).size).toBe(2);
+      } finally {
+        pair.forEach((c) => c.release());
+      }
+    });
+  });
+
+  it('按作用域结束连接池时，直接查询、事务和独占连接同时关闭', async () => {
+    await withPool({ max: 6 }, async (sql) => {
+      await sql`SELECT 1`;
+      await sql.begin(async (tx) => tx`SELECT 1`);
+      (await sql.reserve()).release();
+      await sql[Symbol.asyncDispose]();
+      await expect(sql`SELECT 1`).rejects.toMatchObject({ code: 'CONNECTION_ENDED' });
+      await expect(sql.begin(async (tx) => tx`SELECT 1`)).rejects.toMatchObject({ code: 'CONNECTION_ENDED' });
+      await expect(sql.reserve()).rejects.toMatchObject({ code: 'CONNECTION_ENDED' });
+    });
+  });
+
+  it('只有一个连接时，借出的独占连接能在原会话内开启事务和回滚', async () => {
+    await withPool({ max: 1 }, async (sql) => {
+      const conn = await sql.reserve();
+      try {
+        const [before] = await conn`SELECT pg_backend_pid() AS pid`;
+        const [during] = await conn.begin(async (tx) => tx`SELECT pg_backend_pid() AS pid`);
+        expect(during!.pid).toBe(before!.pid);
+        await expect(conn.begin(async (tx) => tx`SELECT 1/0`)).rejects.toMatchObject({ code: '22012' });
+        const [after] = await conn`SELECT pg_backend_pid() AS pid`;
+        expect(after!.pid).toBe(before!.pid);
+      } finally {
+        conn.release();
+      }
     });
   });
 
@@ -146,10 +249,10 @@ describe('连接池', () => {
   it('独占连接上的 begin 用的是同一条连接；拿着独占连接不占事务的名额', async () => {
     await withPool({ max: 2, poolWaitMs: 200 }, async (sql) => {
       const conns = await Promise.all(many(2, () => sql.reserve()));
-      const pid = async (db: Sql) => (await db<{ pid: number }[]>`SELECT pg_backend_pid() AS pid`)[0]!.pid;
+      const pid = async (db: Db) => (await db<{ pid: number }[]>`SELECT pg_backend_pid() AS pid`)[0]!.pid;
       const [conn] = conns;
       const own = await pid(conn!);
-      expect(await conn!.begin(async (tx) => pid(tx as unknown as Sql))).toBe(own);
+      expect(await conn!.begin(async (tx) => pid(tx))).toBe(own);
       await expect(conn!.begin(async (tx) => tx`SELECT 1/0`)).rejects.toMatchObject({ code: '22012' });
       expect(await pid(conn!)).toBe(own); // 出错回滚以后还能接着用
       await sql.begin(async (tx) => tx`SELECT 1`);

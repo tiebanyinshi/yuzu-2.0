@@ -113,7 +113,7 @@ test('追加第 2、3 条：按导入的房间价格结房费（足浴房）', a
       INSERT INTO price_catalog_sets (status, title, created_by, activated_by, activated_at) VALUES ('active', '合成价目表', ${ctx.ownerId}, ${ctx.ownerId}, now()) RETURNING id`;
     await ctx.sql`
       INSERT INTO price_catalog_entries (set_id, sheet, kind, name, price_mode, price_cents, duration_minutes, extra_price_cents, extra_minutes, cap_cents, room_numbers, sort_order)
-      VALUES (${set!.id}, 'room', 'room_type', '足浴房', 'single', 39900, 120, 19900, 60, 99900, ${ctx.sql.array(['F511'])}, 1)`;
+      VALUES (${set!.id}, 'room', 'room_type', '足浴房', 'single', 39900, 120, 19900, 60, 99900, ${['F511']}, 1)`;
     const [g] = await enter();
     expect((await register('F511', { tagCode: g!.tagCode, technicianId: tech['02'] })).status).toBe(200);
     await finishAll('F511');
@@ -156,7 +156,7 @@ test('追加第 2、3 条：按导入的房间价格结房费（足浴房）', a
       INSERT INTO price_catalog_sets (status, title, created_by, activated_by, activated_at) VALUES ('active', '合成价目表二', ${ctx.ownerId}, ${ctx.ownerId}, now()) RETURNING id`;
     await ctx.sql`
       INSERT INTO price_catalog_entries (set_id, sheet, kind, name, price_mode, price_cents, duration_minutes, extra_price_cents, extra_minutes, cap_cents, room_numbers, sort_order)
-      VALUES (${set!.id}, 'room', 'room_type', '足浴房', 'single', 39900, 120, 19900, 60, 99900, ${ctx.sql.array(['F512'])}, 1)`;
+      VALUES (${set!.id}, 'room', 'room_type', '足浴房', 'single', 39900, 120, 19900, 60, 99900, ${['F512']}, 1)`;
     const [a, b] = await enter(2);
     expect((await register('F512', { tagCode: a!.tagCode, technicianId: tech['02'] })).status).toBe(200);
     const joined = await register('F512', { tagCode: b!.tagCode, technicianId: tech['03'], join: true });
@@ -201,7 +201,7 @@ test('追加第 2、3 条：按导入的房间价格结房费（足浴房）', a
       INSERT INTO price_catalog_sets (status, title, created_by, activated_by, activated_at) VALUES ('active', '合成价目表三', ${ctx.ownerId}, ${ctx.ownerId}, now()) RETURNING id`;
     await ctx.sql`
       INSERT INTO price_catalog_entries (set_id, sheet, kind, name, price_mode, price_cents, duration_minutes, extra_price_cents, extra_minutes, cap_cents, room_numbers, sort_order)
-      VALUES (${set!.id}, 'room', 'room_type', '足浴房', 'single', 39900, 120, 19900, 60, 99900, ${ctx.sql.array(['F512'])}, 1)`;
+      VALUES (${set!.id}, 'room', 'room_type', '足浴房', 'single', 39900, 120, 19900, 60, 99900, ${['F512']}, 1)`;
     const roomLines = async (visitId: number) => (await visit(visitId)).lines.filter((l) => l.status === 'active' && l.name.includes('房费'));
     const shift = (ids: number[], minutes: number) =>
       ctx.sql.begin(async (tx) => {
@@ -290,7 +290,7 @@ test('追加第 2、3 条：按导入的房间价格结房费（足浴房）', a
       INSERT INTO price_catalog_sets (status, title, created_by, activated_by, activated_at) VALUES ('active', '合成价目表四', ${ctx.ownerId}, ${ctx.ownerId}, now()) RETURNING id`;
     await ctx.sql`
       INSERT INTO price_catalog_entries (set_id, sheet, kind, name, price_mode, price_cents, duration_minutes, extra_price_cents, extra_minutes, cap_cents, room_numbers, sort_order)
-      VALUES (${set!.id}, 'room', 'room_type', '足浴房', 'single', 39900, 120, 19900, 60, 99900, ${ctx.sql.array(['F512'])}, 1)`;
+      VALUES (${set!.id}, 'room', 'room_type', '足浴房', 'single', 39900, 120, 19900, 60, 99900, ${['F512']}, 1)`;
     const roomLines = async (visitId: number) => (await visit(visitId)).lines.filter((l) => l.status === 'active' && l.name.includes('房费'));
     await ctx.sql.begin(async (tx) => {
       await tx`ALTER TABLE room_registrations DISABLE TRIGGER USER`;

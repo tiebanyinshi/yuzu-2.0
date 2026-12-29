@@ -91,7 +91,7 @@ beforeAll(async () => {
     INSERT INTO price_catalog_sets (status, title, created_by, activated_by, activated_at) VALUES ('active', '合成价目表', ${ctx.ownerId}, ${ctx.ownerId}, now()) RETURNING id`;
   await ctx.sql`
     INSERT INTO price_catalog_entries (set_id, sheet, kind, name, price_mode, price_cents, duration_minutes, room_numbers, variants, sort_order)
-    VALUES (${set!.id}, 'room', 'party_room', '轰趴房', 'single', 99900, 360, ${ctx.sql.array(['P201', 'P202'])}, ${ctx.sql.json(VARIANTS)}, 1)`;
+    VALUES (${set!.id}, 'room', 'party_room', '轰趴房', 'single', 99900, 360, ${['P201', 'P202']}, ${ctx.sql.json(VARIANTS)}, 1)`;
 });
 afterAll(async () => ctx?.close());
 

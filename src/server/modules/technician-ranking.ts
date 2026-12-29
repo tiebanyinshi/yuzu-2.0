@@ -41,7 +41,7 @@ import {
   type TechnicianRankingRules,
   type TechPhotoSlot,
 } from '@shared/technician-ranking';
-import type { Db, Sql } from '../db';
+import type { Db, Sql, TransactionSource } from '../db';
 import { guard, guardAny } from '../auth/guard';
 import type { Deps } from '../lib/context';
 import { ctxOf } from '../lib/context';
@@ -363,7 +363,7 @@ export async function saveTechnicianPhoto(db: Sql, config: object, id: number, r
     if (!mime || mime !== input.mime) throw unprocessable('IMAGE_INVALID', '文件不是有效的 JPEG、PNG 或 WebP 图片');
     image = { sha: createHash('sha256').update(buf).digest('hex'), mime, buf };
   }
-  const runTx = (conn: Sql, storage: 'db' | 'external' | null) =>
+  const runTx = (conn: TransactionSource, storage: 'db' | 'external' | null) =>
     conn.begin(async (tx) => {
       // 名册的写法：先锁技师那一行（docs/LOCKING.md「技师榜单」，持 blob_gc 共享锁之后）
       const [before] = await tx<{ techNo: string; name: string; photoId: number | null; photo2Id: number | null; photo3Id: number | null; photoVersion: number }[]>`

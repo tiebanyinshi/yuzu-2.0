@@ -2,10 +2,17 @@ import postgres from 'postgres';
 import { AppError } from './lib/errors';
 import { currentStoreId, DEFAULT_STORE_ID } from './lib/store-context';
 
-export type Sql = postgres.Sql<{}>;
+/** 通过 createSql 借出的独占连接可在原会话内开事务，不可再借一条。 */
+export type ReservedConnection = postgres.ReservedSql<{}> & Pick<Tx, 'begin'>;
+// 业务先等自己的并发名额，只向调用方承诺普通 Promise，不暴露驱动原生排队器独有的 cancel 和 signal。
+export interface Sql extends postgres.ISql<{}>, TransactionSource, Pick<postgres.Sql<{}>, 'end' | 'options' | typeof Symbol.asyncDispose> {
+  reserve(): Promise<ReservedConnection>;
+}
 export type Tx = postgres.TransactionSql<{}>;
-/** 既可传入连接池，也可传入事务。 */
-export type Db = Sql | Tx;
+/** 能在当前连接上开启事务的入口。持有会话锁时必须继续使用原连接。 */
+export type TransactionSource = Pick<Tx, 'begin'>;
+/** 只需执行查询，可以传连接池、借出的独占连接或已开启的事务。 */
+export type Db = Sql | ReservedConnection | Tx;
 /** 拼进查询里的一段条件（db`...` 不带 await） */
 export type Fragment = postgres.PendingQuery<postgres.Row[]>;
 
@@ -68,23 +75,27 @@ function createGate(slots: number, waitMs: number) {
 }
 
 /**
- * 给独占连接挂上 begin()：postgres.js 的类型说独占连接也是 Sql，运行时却没有 begin。事务开在同一条连接上，不再另借一条
+ * 给独占连接挂上 begin()：postgres.js 独占连接本身没有 begin。事务开在同一条连接上，不再另借一条
  * （拿着会话锁再去借，借不到就互相等死）
  */
-function reservedBegin(conn: postgres.ReservedSql<{}>): Sql['begin'] {
+function reservedBegin(conn: postgres.ReservedSql<{}>): Tx['begin'] {
   return (async (...args: unknown[]) => {
     const fn = args.at(-1) as (tx: Tx) => Promise<unknown>;
     const mode = typeof args[0] === 'string' ? args[0].replace(/[^a-z ]/gi, '').trim() : '';
     await conn.unsafe(`BEGIN ${mode}`);
+    let result: unknown;
+    let command: string;
     try {
-      const result = await fn(conn as unknown as Tx);
-      await conn.unsafe('COMMIT');
-      return result;
+      result = await fn(conn as unknown as Tx);
+      command = (await conn.unsafe('COMMIT')).command;
     } catch (error) {
       await conn.unsafe('ROLLBACK').catch(() => undefined);
       throw error;
     }
-  }) as Sql['begin'];
+    // 回调捕获了 SQL 错误且没有回滚到保存点，PostgreSQL 会把 COMMIT 执行为 ROLLBACK。
+    if (command === 'ROLLBACK') throw new AppError(500, 'TX_ROLLED_BACK', '这笔操作已回滚，请刷新核对');
+    return result;
+  }) as Tx['begin'];
 }
 
 type RawSql = postgres.Sql<{ bigint: number; dateOnly: string; timestamptz: string }>;
@@ -97,6 +108,9 @@ function splitPools(direct: RawSql, sizes: ReturnType<typeof poolSizes>, waitMs:
   const txGate = createGate(sizes.tx, waitMs);
   const reservedGate = createGate(sizes.reserved, waitMs);
   const end = direct.end.bind(direct);
+  const endAll = async (opts?: { timeout?: number }) => {
+    await Promise.all([end(opts), txPool.end(opts), reservedPool.end(opts)]);
+  };
   return Object.assign(direct, {
     begin: async (...args: unknown[]) => {
       await txGate.acquire();
@@ -112,23 +126,29 @@ function splitPools(direct: RawSql, sizes: ReturnType<typeof poolSizes>, waitMs:
         const conn = await reservedPool.reserve();
         const release = conn.release.bind(conn);
         let released = false;
+        // 显式归还、using 和 await using 都走同一个出口。驱动原有的同步 dispose 直接引用原 release。
+        const giveBack = () => {
+          if (released) return;
+          released = true;
+          try {
+            release();
+          } finally {
+            reservedGate.release();
+          }
+        };
         return Object.assign(conn, {
           begin: reservedBegin(conn as unknown as postgres.ReservedSql<{}>),
-          release: () => {
-            if (released) return;
-            released = true;
-            release();
-            reservedGate.release();
-          },
+          release: giveBack,
+          [Symbol.dispose]: giveBack,
+          [Symbol.asyncDispose]: async () => giveBack(),
         });
       } catch (error) {
         reservedGate.release();
         throw error;
       }
     },
-    end: async (opts?: { timeout?: number }) => {
-      await Promise.all([end(opts), txPool.end(opts), reservedPool.end(opts)]);
-    },
+    end: endAll,
+    [Symbol.asyncDispose]: () => endAll(),
   }) as unknown as RawSql;
 }
 
@@ -149,6 +169,8 @@ export function createSql(
   const max = options.max ?? 10;
   const sizes = poolSizes(max);
   const sql = postgres(databaseUrl, {
+    // 沿用既有的日期、布尔、字节等参数类型推断，避免营业日受数据库连接时区影响。
+    infer: true,
     max: max === 1 ? 1 : sizes.direct,
     idle_timeout: 30,
     connect_timeout: 10,
@@ -172,7 +194,16 @@ export function createSql(
       },
     },
   });
-  return withStoreContext((max === 1 ? sql : splitPools(sql, sizes, options.poolWaitMs ?? POOL_WAIT_MS)) as unknown as Sql);
+  if (max === 1) {
+    const reserve = sql.reserve.bind(sql);
+    Object.assign(sql, {
+      reserve: async () => {
+        const conn = await reserve();
+        return Object.assign(conn, { begin: reservedBegin(conn as unknown as postgres.ReservedSql<{}>) });
+      },
+    });
+  } else splitPools(sql, sizes, options.poolWaitMs ?? POOL_WAIT_MS);
+  return withStoreContext(sql as unknown as Sql);
 }
 
 /**
@@ -181,8 +212,10 @@ export function createSql(
  */
 function withStoreContext(sql: Sql): Sql {
   pools.add(sql);
-  const begin = sql.begin.bind(sql) as unknown as (...args: unknown[]) => Promise<unknown>;
-  (sql as unknown as { begin: unknown }).begin = (...args: unknown[]) => {
+  // 在封装内部按实参转发两种重载，外部沿用事务回调的精确返回类型。
+  const wrapped = sql as unknown as { begin(...args: unknown[]): Promise<unknown> };
+  const begin = wrapped.begin.bind(wrapped);
+  wrapped.begin = (...args) => {
     const storeId = currentStoreId();
     if (storeId === DEFAULT_STORE_ID) return begin(...args);
     const fn = args[args.length - 1] as (tx: Tx) => unknown;

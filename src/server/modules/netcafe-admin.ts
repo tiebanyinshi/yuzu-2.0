@@ -180,7 +180,7 @@ export async function saveGame(deps: Deps, raw: unknown, ctx: OpContext) {
       category: g.category,
       cover: g.cover,
       executable: g.executable,
-      launch_args: tx.array(g.launchArgs, 25),
+      launch_args: g.launchArgs,
       sort_order: g.sortOrder,
       recommended: g.recommended,
       active: g.active,

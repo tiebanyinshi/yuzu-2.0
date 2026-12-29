@@ -7,7 +7,7 @@
 //     运维命令 blob-check --verify 一次核对全部。
 
 import { createHash } from 'node:crypto';
-import type { Db, Sql, Tx } from '../db';
+import type { Db, ReservedConnection, Sql, Tx } from '../db';
 import { writeAudit } from '../lib/audit';
 import { BLOB_DOMAINS, blobCorrupt, blobKey, blobMissing, blobStoreOf, blobUnavailable, parseBlobKey, type BlobDomain, type BlobHealth, type BlobStore } from '../lib/blob-store';
 import { AppError } from '../lib/errors';
@@ -176,7 +176,7 @@ export async function queryBlobManifestObjects(db: Db): Promise<BlobManifestObje
 }
 
 /** 会话级共享咨询锁（排在所有业务锁之前，LOCKING.md 总则）：备份与写入期间持有，使用同一条保留连接执行查询与事务，避免连接池耗尽死锁，与 S4 GC 的独占锁互斥 */
-export async function withBlobGcSharedLock<T>(sql: Sql, fn: (conn: Sql) => Promise<T>): Promise<T> {
+export async function withBlobGcSharedLock<T>(sql: Sql, fn: (conn: ReservedConnection) => Promise<T>): Promise<T> {
   const conn = await sql.reserve();
   let locked = false;
   try {
@@ -190,7 +190,7 @@ export async function withBlobGcSharedLock<T>(sql: Sql, fn: (conn: Sql) => Promi
 }
 
 /** 会话级独占非阻塞咨询锁（S4 GC 专用）：拿不到（正有写入/回填/搬回/备份/另一轮 GC）立刻返回 { acquired: false }，不阻塞线上写入 */
-export async function withBlobGcExclusiveTryLock<T>(sql: Sql, fn: (conn: Sql) => Promise<T>): Promise<{ acquired: true; value: T } | { acquired: false }> {
+export async function withBlobGcExclusiveTryLock<T>(sql: Sql, fn: (conn: ReservedConnection) => Promise<T>): Promise<{ acquired: true; value: T } | { acquired: false }> {
   const conn = await sql.reserve();
   let locked = false;
   try {
@@ -206,7 +206,7 @@ export async function withBlobGcExclusiveTryLock<T>(sql: Sql, fn: (conn: Sql) =>
 }
 
 /** 会话级独占咨询锁（S4 人工从隔离区拿回使用，排在所有业务锁之前）：避免与并发 GC 清理或并发写入互相踩踏 */
-export async function withBlobGcExclusiveLock<T>(sql: Sql, fn: (conn: Sql) => Promise<T>): Promise<T> {
+export async function withBlobGcExclusiveLock<T>(sql: Sql, fn: (conn: ReservedConnection) => Promise<T>): Promise<T> {
   const conn = await sql.reserve();
   let locked = false;
   try {

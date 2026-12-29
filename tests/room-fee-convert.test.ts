@@ -63,14 +63,14 @@ beforeAll(async () => {
     INSERT INTO price_catalog_sets (status, title, created_by, activated_by, activated_at) VALUES ('active', '合成价目表', ${ctx.ownerId}, ${ctx.ownerId}, now()) RETURNING id`;
   await ctx.sql`
     INSERT INTO price_catalog_entries (set_id, sheet, kind, name, price_mode, price_cents, duration_minutes, extra_price_cents, extra_minutes, room_numbers, sort_order)
-    VALUES (${set!.id}, 'room', 'room_type', '足浴房', 'single', 17600, 120, 8800, 60, ${ctx.sql.array(['F301'])}, 1)`;
+    VALUES (${set!.id}, 'room', 'room_type', '足浴房', 'single', 17600, 120, 8800, 60, ${['F301']}, 1)`;
   const variants = [
     { label: '70平 12小时', minutes: 720, priceCents: 159900, unit: '', roomNumbers: ['P301'], seats: 12 },
     { label: '70平 6小时', minutes: 360, priceCents: 99900, unit: '', roomNumbers: ['P301'], seats: 12 },
   ];
   await ctx.sql`
     INSERT INTO price_catalog_entries (set_id, sheet, kind, name, price_mode, price_cents, duration_minutes, room_numbers, variants, sort_order)
-    VALUES (${set!.id}, 'room', 'party_room', '轰趴房', 'single', 99900, 360, ${ctx.sql.array(['P301'])}, ${ctx.sql.json(variants)}, 2)`;
+    VALUES (${set!.id}, 'room', 'party_room', '轰趴房', 'single', 99900, 360, ${['P301']}, ${ctx.sql.json(variants)}, 2)`;
   // 客房：只有一个客房房型，客房都归它；全天房 ¥599、钟点房 3 小时 ¥399
   await ctx.sql`UPDATE rooms SET active = false`;
   const [day] = await ctx.sql<{ id: number }[]>`INSERT INTO room_types (name, kind, price) VALUES ('合成大床房', 'daily', 59900) RETURNING id`;
