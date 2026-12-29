@@ -5,6 +5,7 @@ import { randomUUID } from 'node:crypto';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import { test } from './steps';
 import { todayIn } from '../src/server/modules/inventory/common';
+import { inventoryChecks } from '../src/server/modules/inventory/reports';
 import { createStaff } from '../src/server/modules/staff';
 import { api, login, PASSWORD, setup, type TestContext, useLegacyQuoteThreshold, milli as q } from './helpers';
 
@@ -441,6 +442,46 @@ test('职责权限', async ({ step }) => {
 });
 
 describe('数据自检', () => {
+  it('同单两种 SKU 的流水不能记串或抵消，逐行复核冲销和数量', async () => {
+    const a = await material('M081');
+    const b = await material('M082');
+    const d = await okDoc(ctx.owner, {
+      docType: 'opening',
+      approveNow: true,
+      lines: [
+        { materialId: a.id, qtyMilli: q(3) },
+        { materialId: b.id, qtyMilli: q(4) },
+      ],
+    });
+    expect(d.status).toBe('confirmed');
+    const voided = await api(ctx.app, keeper, 'POST', `/api/inventory/docs/${d.id}/void`, { reason: '合成核对' });
+    expect(voided.body.status).toBe('voided');
+    // 在本事务的临时副本构造错账，真实表的只追加约束始终有效。每种错账保留单据总量。
+    await ctx.sql.begin(async (tx) => {
+      await tx`CREATE TEMP TABLE stock_moves ON COMMIT DROP AS SELECT * FROM stock_moves`;
+      const item = async (key: string) => (await inventoryChecks(tx)).find((i) => i.key === key);
+      expect(await item('void_net_zero')).toMatchObject({ ok: true });
+      await tx`UPDATE pg_temp.stock_moves SET qty_delta_milli = qty_delta_milli + CASE WHEN material_id = ${a.id} THEN 1000 ELSE -1000 END
+        WHERE doc_id = ${d.id} AND move_type = 'void'`;
+      expect(await item('void_net_zero')).toMatchObject({ ok: false, detail: expect.stringContaining(d.docNo) });
+      await tx`UPDATE pg_temp.stock_moves SET qty_delta_milli = qty_delta_milli - CASE WHEN material_id = ${a.id} THEN 1000 ELSE -1000 END
+        WHERE doc_id = ${d.id} AND move_type = 'void'`;
+      expect(await item('line_moves')).toMatchObject({ ok: true });
+      await tx`UPDATE pg_temp.stock_moves SET material_id = CASE WHEN material_id = ${a.id} THEN ${b.id}::bigint ELSE ${a.id}::bigint END WHERE doc_id=${d.id}`;
+      expect(await item('line_moves')).toMatchObject({ ok: false, detail: expect.stringContaining(d.docNo) });
+      await tx`UPDATE pg_temp.stock_moves SET material_id = CASE WHEN material_id = ${a.id} THEN ${b.id}::bigint ELSE ${a.id}::bigint END WHERE doc_id=${d.id}`;
+      await tx`UPDATE pg_temp.stock_moves SET qty_delta_milli=qty_delta_milli + CASE WHEN material_id=${a.id} THEN 1000 ELSE -1000 END
+        WHERE doc_id=${d.id} AND move_type='opening'`;
+      expect(await item('line_moves')).toMatchObject({ ok: false, detail: expect.stringContaining(d.docNo) });
+      await tx`UPDATE pg_temp.stock_moves SET qty_delta_milli=qty_delta_milli - CASE WHEN material_id=${a.id} THEN 1000 ELSE -1000 END
+        WHERE doc_id=${d.id} AND move_type='opening'`;
+      expect(await item('line_moves')).toMatchObject({ ok: true });
+      await tx`DELETE FROM pg_temp.stock_moves WHERE doc_id=${d.id} AND material_id=${a.id}`;
+      expect(await item('doc_moves')).toMatchObject({ ok: true });
+      expect(await item('line_moves')).toMatchObject({ ok: false, detail: expect.stringContaining(d.docNo) });
+    });
+  });
+
   it('结存、流水与单据全部一致', async () => {
     const res = await api(ctx.app, ctx.owner, 'GET', '/api/inventory/checks');
     expect(res.status).toBe(200);
