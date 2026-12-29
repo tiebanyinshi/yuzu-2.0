@@ -7,6 +7,7 @@ import type { UsageDetail } from '../src/shared/usages';
 import { buildWorkbook } from '../src/server/lib/xlsx';
 import { api, ok, runRollback, setup, type TestContext } from './helpers';
 import { priceSheet } from './price-workbook';
+import { ageUsage } from './usage-kit';
 import { enterWithBill, seqTag } from './desk-kit';
 
 let ctx: TestContext;
@@ -74,7 +75,7 @@ it('同项目误填开台费，按小时和按时长都只挂计时费，后台�
     await ctx.sql`UPDATE settings SET value=${ctx.sql.json(invalid)} WHERE key='usage_rules'`;
     const usage = await ok<UsageDetail>(open(v.spaces[0]!.id, guest.tagCode));
     expect(usage.pricing?.openFee).toBe(0);
-    await ctx.sql`UPDATE space_usages SET opened_at=now()-${min}*interval '1 minute' WHERE id=${usage.id}`;
+    await ageUsage(ctx, usage.id, min);
     expect((await active()).seat).toMatchObject({ status: 'active', estimate: total });
     const end = { usageId: usage.id, bindingVersion: 2, clientKey: randomUUID() };
     for (let i = 0; i < 2; i++) expect(await ok(send('end', end))).toEqual({ ended: true });
