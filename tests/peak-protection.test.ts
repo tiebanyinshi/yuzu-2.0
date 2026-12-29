@@ -198,25 +198,46 @@ it('重连等候有界，超时的报到不再执行，满载时写入直接拒�
   }
 });
 
+function connect(protection: ReturnType<typeof createProtection>, url = '/api/catalog') {
+  const raw = new EventEmitter();
+  const req = { method: 'GET', url, raw: { aborted: false }, log: { warn: vi.fn() } } as unknown as FastifyRequest;
+  const reply = {
+    request: req,
+    raw,
+    sent: false,
+    hijack(this: { sent: boolean }) {
+      this.sent = true;
+    },
+    header: vi.fn(),
+    code: vi.fn().mockReturnThis(),
+    send: vi.fn(),
+  } as unknown as FastifyReply;
+  const entered = protection.gate(req, reply);
+  return { raw, req, reply, entered };
+}
+
+it('默认并发上限下，首屏拥堵仍能同时核价 40 单和查回 8 单，释放后队首立即继续', async () => {
+  const protection = createProtection({ ...DEFAULT_PROTECTION, maxLagMs: 0 });
+  try {
+    const pages = Array.from({ length: 208 }, () => connect(protection));
+    const next = connect(protection);
+    expect(protection.stats().inFlight).toBe(208);
+    const writes = Array.from({ length: 48 }, (_, i) => connect(protection, i < 40 ? '/api/frontdesk/checkout-preview' : '/api/operations/check'));
+    await Promise.all(writes.map((c) => c.entered));
+    expect(protection.stats()).toMatchObject({ inFlight: 256, shed: 0 });
+    pages[0]!.raw.emit('close');
+    await next.entered;
+    expect(protection.stats()).toMatchObject({ inFlight: 256, shed: 0 });
+    for (const c of [...pages, ...writes, next]) c.raw.emit('close');
+    expect(protection.stats().inFlight).toBe(0);
+  } finally {
+    protection.close();
+  }
+});
+
 it('等候中断开立刻让位，长轮询挂起只释放一次，关停不再放行剩余请求', async () => {
   const protection = createProtection({ ...DEFAULT_PROTECTION, maxLagMs: 0, maxInFlight: 16 });
-  function client() {
-    const raw = new EventEmitter();
-    const req = { method: 'GET', url: '/api/catalog', raw: { aborted: false }, log: { warn: vi.fn() } } as unknown as FastifyRequest;
-    const reply = {
-      request: req,
-      raw,
-      sent: false,
-      hijack(this: { sent: boolean }) {
-        this.sent = true;
-      },
-      header: vi.fn(),
-      code: vi.fn().mockReturnThis(),
-      send: vi.fn(),
-    } as unknown as FastifyReply;
-    const entered = protection.gate(req, reply);
-    return { raw, req, reply, entered };
-  }
+  const client = () => connect(protection);
   const active = Array.from({ length: 15 }, client);
   try {
     await Promise.all(active.map((c) => c.entered));
