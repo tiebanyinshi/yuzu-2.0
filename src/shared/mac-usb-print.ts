@@ -4,6 +4,8 @@
 export const MAC_USB_PRINT_DEFAULT_PORT = 17891;
 export const MAC_USB_PRINT_DEFAULT_URL = `http://127.0.0.1:${MAC_USB_PRINT_DEFAULT_PORT}`;
 export const MAC_USB_RECEIPT_WIDTH_DOTS = 576;
+/** 576 点宽热敏位图左右各留 4 点（约 0.5mm）安全边距，防止右对齐金额/边框贴边被画布硬裁切 */
+export const MAC_USB_HORIZONTAL_INSET_DOTS = 4;
 export const MAC_USB_PRINT_MAX_HEIGHT_DOTS = 16_384;
 
 /** Mac USB 直连打印模式：auto（默认，macOS 桌面端自动探测本机服务在线即直连）、on（始终直连）、off（关闭，走浏览器打印） */
@@ -100,6 +102,68 @@ export function rgbaToMonoBytes(rgba: Uint8ClampedArray, width: number, height: 
     }
   }
   return out;
+}
+
+export interface TextDrawPlacementInput {
+  align: 'left' | 'center' | 'right';
+  boxLeft: number;
+  boxRight: number;
+  measuredWidth: number;
+  canvasWidth: number;
+  insetX: number;
+  rightOverhang?: number;
+  leftOverhang?: number;
+}
+
+export interface TextDrawPlacement {
+  align: 'left' | 'center' | 'right';
+  x: number;
+  maxWidth?: number;
+}
+
+/** 根据 CSS textAlign 与是否贴近右边缘确定 Canvas 绘制锚点方向（右对齐与靠右文本以右边界向左绘制，避免 Canvas 字体略宽时戳出右边界被截断） */
+export function resolveTextDrawAlign(cssAlign: string, boxLeft: number, boxRight: number, canvasWidth: number, insetX: number): 'left' | 'center' | 'right' {
+  const normalized = cssAlign.trim().toLowerCase();
+  if (normalized === 'right' || normalized === 'end') return 'right';
+  if (normalized === 'center') return 'center';
+  const minX = Math.max(0, insetX);
+  const maxX = Math.max(minX + 1, canvasWidth - insetX);
+  const availW = maxX - minX;
+  if (boxRight >= maxX - 8 && boxLeft >= minX + availW * 0.4) return 'right';
+  return 'left';
+}
+
+/** 计算文字在 576 点宽画布上的安全绘制坐标与最大宽度，确保左右墨点永不越过安全内边距且右对齐金额不向左撞击品名 */
+export function computeTextDrawPlacement(input: TextDrawPlacementInput): TextDrawPlacement {
+  const minX = Math.max(0, input.insetX);
+  const maxX = Math.max(minX + 1, input.canvasWidth - input.insetX);
+  const availW = maxX - minX;
+  const boxW = Math.max(1, input.boxRight - input.boxLeft);
+  const measured = Math.max(0, input.measuredWidth);
+  const rightPad = Math.max(0, input.rightOverhang ?? 0);
+  const leftPad = Math.max(0, input.leftOverhang ?? 0);
+
+  if (input.align === 'right') {
+    const x = Math.max(minX + 1, Math.min(input.boxRight, maxX - rightPad));
+    const roomLeft = Math.max(1, x - minX);
+    if (measured > roomLeft) return { align: 'right', x, maxWidth: roomLeft };
+    if (measured > boxW * 1.03) return { align: 'right', x, maxWidth: Math.min(roomLeft, Math.max(1, boxW * 1.02)) };
+    return { align: 'right', x };
+  }
+
+  if (input.align === 'center') {
+    if (measured >= availW) return { align: 'center', x: (minX + maxX) / 2, maxWidth: availW };
+    const half = measured / 2;
+    let x = (input.boxLeft + input.boxRight) / 2;
+    if (x + half > maxX) x = maxX - half;
+    if (x - half < minX) x = minX + half;
+    return { align: 'center', x };
+  }
+
+  const x = Math.min(maxX - 1, Math.max(input.boxLeft, minX + leftPad));
+  const roomRight = Math.max(1, maxX - x);
+  if (measured > roomRight) return { align: 'left', x, maxWidth: roomRight };
+  return { align: 'left', x };
 }
 
 /** 分块转 Base64（避免大位图触发参数栈溢出，同时兼容浏览器与 Node） */
