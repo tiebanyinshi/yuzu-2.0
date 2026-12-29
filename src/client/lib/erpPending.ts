@@ -1,3 +1,4 @@
+import { pendingView } from './pendingView';
 import { pendingStorage, type StoredRequest } from './pendingStorage';
 import { useMemo, useSyncExternalStore } from 'react';
 import type { ErpOpLookup, ErpOpType } from '@shared/erp';
@@ -31,10 +32,8 @@ export interface ErpPendingOp {
 }
 
 const STORAGE_KEY = 'yuzu.erpPending.v1';
-const listeners = new Set<() => void>();
-/** 本页正在提交中的编号：请求还没返回时不算「待确认」 */
-const inFlight = new Set<string>();
 const { readAll, invalidate, remember, remove, patch } = pendingStorage<ErpPendingOp>(STORAGE_KEY);
+const { subscribe, snapshot, notify, setInFlight } = pendingView(STORAGE_KEY, readAll, invalidate, (op) => op.key);
 
 /** 待确认记录无法可靠保存到本机：为防止断网后重复登记，这笔不能提交 */
 export class ErpPendingStoreError extends Error {
@@ -44,12 +43,6 @@ export class ErpPendingStoreError extends Error {
   }
 }
 
-function notify() {
-  invalidate();
-  snapshotCache = null;
-  listeners.forEach((fn) => fn());
-}
-
 function markUncertain(op: ErpPendingOp) {
   if (patch(op, { uncertain: true })) notify();
 }
@@ -57,33 +50,6 @@ function markUncertain(op: ErpPendingOp) {
 export function removeErpPending(op: StoredRequest) {
   transients.delete(op.key);
   if (remove(op)) notify();
-}
-
-function setInFlight(key: string, active: boolean) {
-  if (active) inFlight.add(key);
-  else inFlight.delete(key);
-  snapshotCache = null;
-  listeners.forEach((fn) => fn());
-}
-
-let snapshotCache: { source: ErpPendingOp[]; result: ErpPendingOp[] } | null = null;
-function snapshot(): ErpPendingOp[] {
-  const all = readAll();
-  if (snapshotCache && snapshotCache.source === all) return snapshotCache.result;
-  snapshotCache = { source: all, result: all.filter((p) => !inFlight.has(p.key)) };
-  return snapshotCache.result;
-}
-
-function subscribe(fn: () => void) {
-  listeners.add(fn);
-  const onStorage = (e: StorageEvent) => {
-    if (e.key === STORAGE_KEY) notify();
-  };
-  window.addEventListener('storage', onStorage);
-  return () => {
-    listeners.delete(fn);
-    window.removeEventListener('storage', onStorage);
-  };
 }
 
 /** 本机这些类型的待确认登记（不含本页正在提交中的） */

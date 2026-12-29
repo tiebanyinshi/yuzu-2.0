@@ -1,4 +1,5 @@
 import { checkinRetry } from './checkinRetry';
+import { pendingView } from '../../lib/pendingView';
 import { pendingStorage } from '../../lib/pendingStorage';
 import { useCallback, useEffect, useRef, useState, useSyncExternalStore } from 'react';
 import { Hourglass } from 'lucide-react';
@@ -321,21 +322,11 @@ const STORAGE_KEY = 'yuzu.frontdeskPending.v1';
  * 这一页里原样重提还带着；换了页面、刷新以后重提不带，服务端查编号已生效就返回原结果，没生效的拒绝（要客人重输密码）
  */
 const transients = new Map<string, (body: unknown) => unknown>();
-const listeners = new Set<() => void>();
-const inFlight = new Set<string>();
-/** 正由打开的对话框处理的编号：顶部提醒不显示、不抢先自动查回，避免对话框里的内容被悄悄解锁 */
-const claimed = new Set<string>();
 const { readAll, invalidate, remember, remove, patch, match } = pendingStorage<FrontdeskPendingOp>(STORAGE_KEY, isTrustedPending);
+const { subscribe, snapshot, bannerSnapshot, notify, setInFlight, setClaimed } = pendingView(STORAGE_KEY, readAll, invalidate, (op) => op.key);
 
 /** 待确认记录无法可靠保存到本机：为防止断网后重复登记，这笔不能提交 */
 export const PENDING_STORE_FAILED = '本机浏览器无法保存「结果待确认」记录（存储不可用或记录有变化），为防止断网后重复发牌或挂账，这笔没有提交。请先核对本机待确认的记录，保留浏览器数据。';
-
-function notify() {
-  invalidate();
-  snapshotCache = null;
-  bannerCache = null;
-  listeners.forEach((fn) => fn());
-}
 
 /** 提交前保存；保存不了时返回 false，调用方不得发出请求 */
 function save(op: FrontdeskPendingOp): boolean {
@@ -347,52 +338,6 @@ function save(op: FrontdeskPendingOp): boolean {
 function removeFrontdeskPending(op: FrontdeskPendingOp) {
   transients.delete(op.key);
   if (remove(op)) notify();
-}
-
-function setInFlight(key: string, active: boolean) {
-  if (active) inFlight.add(key);
-  else inFlight.delete(key);
-  snapshotCache = null;
-  bannerCache = null;
-  listeners.forEach((fn) => fn());
-}
-
-function setClaimed(key: string, active: boolean) {
-  if (active) claimed.add(key);
-  else claimed.delete(key);
-  bannerCache = null;
-  listeners.forEach((fn) => fn());
-}
-
-let snapshotCache: { source: FrontdeskPendingOp[]; result: FrontdeskPendingOp[] } | null = null;
-function snapshot(): FrontdeskPendingOp[] {
-  const all = readAll();
-  if (snapshotCache && snapshotCache.source === all) return snapshotCache.result;
-  snapshotCache = { source: all, result: all.filter((p) => !inFlight.has(p.key)) };
-  return snapshotCache.result;
-}
-
-let bannerCache: { source: FrontdeskPendingOp[]; result: FrontdeskPendingOp[] } | null = null;
-function bannerSnapshot(): FrontdeskPendingOp[] {
-  const all = readAll();
-  if (bannerCache && bannerCache.source === all) return bannerCache.result;
-  bannerCache = { source: all, result: all.filter((p) => !inFlight.has(p.key) && !claimed.has(p.key)) };
-  return bannerCache.result;
-}
-
-function subscribe(fn: () => void) {
-  listeners.add(fn);
-  const onStorage = (e: StorageEvent) => {
-    if (e.key === STORAGE_KEY) {
-      snapshotCache = null;
-      fn();
-    }
-  };
-  window.addEventListener('storage', onStorage);
-  return () => {
-    listeners.delete(fn);
-    window.removeEventListener('storage', onStorage);
-  };
 }
 
 /** 事件里用（不是 hook）：此刻本机全部还没有结果的前台操作，含本页正在提交中的（外出改版 AW3：按 F2 收钱之前核对） */

@@ -1,3 +1,4 @@
+import { pendingView } from './pendingView';
 import { pendingStorage } from './pendingStorage';
 import { useSyncExternalStore } from 'react';
 
@@ -30,12 +31,8 @@ export interface PendingOp {
 }
 
 const STORAGE_KEY = 'yuzu.pendingOps.v1';
-const listeners = new Set<() => void>();
-/** 本页正在提交中的编号：请求还没返回时不算「待确认」 */
-const inFlight = new Set<string>();
-/** 正由屏幕上打开的流程处理的编号：顶部提醒不重复显示、不抢先查询 */
-const claimed = new Set<string>();
 const { readAll, invalidate, remember, remove } = pendingStorage<PendingOp>(STORAGE_KEY);
+const { subscribe, snapshot, bannerSnapshot, notify, setInFlight, setClaimed } = pendingView(STORAGE_KEY, readAll, invalidate, (op) => op.key);
 
 /** 待确认记录无法可靠保存到本机：为防止断网后重复记账，这笔不能提交 */
 export class PendingStoreError extends Error {
@@ -43,12 +40,6 @@ export class PendingStoreError extends Error {
   constructor() {
     super('本机浏览器无法保存「结果待确认」记录（存储不可用或记录有变化），为防止断网后重复记账，这笔没有提交。请先核对本机待确认的记录，保留浏览器数据。');
   }
-}
-
-function notify() {
-  invalidate();
-  snapshotCache = null;
-  listeners.forEach((fn) => fn());
 }
 
 /** 提交前保存待确认记录；保存不了时抛出 PendingStoreError，调用方不得发出请求 */
@@ -63,51 +54,16 @@ export function removePending(op: PendingOp) {
   if (remove(op)) notify();
 }
 
-export function setInFlight(key: string, active: boolean) {
-  if (active) inFlight.add(key);
-  else inFlight.delete(key);
-  snapshotCache = null;
-  listeners.forEach((fn) => fn());
-}
-
-export function setClaimed(key: string, active: boolean) {
-  if (active) claimed.add(key);
-  else claimed.delete(key);
-  snapshotCache = null;
-  listeners.forEach((fn) => fn());
-}
-
 /** 某位会员某类操作的待确认记录（撤销还要对上消费单） */
 export function findPending(memberId: number, type: PendingType, consumptionId?: number): PendingOp | undefined {
-  return readAll().find((p) => p.memberId === memberId && p.type === type && (type !== 'reversal' || p.consumptionId === consumptionId) && !inFlight.has(p.key));
-}
-
-let snapshotCache: { source: PendingOp[]; result: PendingOp[] } | null = null;
-function snapshot(): PendingOp[] {
-  const all = readAll();
-  if (snapshotCache && snapshotCache.source === all) return snapshotCache.result;
-  snapshotCache = { source: all, result: all.filter((p) => !inFlight.has(p.key) && !claimed.has(p.key)) };
-  return snapshotCache.result;
-}
-
-function subscribe(fn: () => void) {
-  listeners.add(fn);
-  const onStorage = (e: StorageEvent) => {
-    if (e.key === STORAGE_KEY) {
-      snapshotCache = null;
-      fn();
-    }
-  };
-  window.addEventListener('storage', onStorage);
-  return () => {
-    listeners.delete(fn);
-    window.removeEventListener('storage', onStorage);
-  };
+  return snapshot().find((p) => p.memberId === memberId && p.type === type && (type !== 'reversal' || p.consumptionId === consumptionId));
 }
 
 /** 当前所有待确认操作（不含本页正在提交中、或正在打开的流程里处理的） */
 export function usePendingOps(): PendingOp[] {
-  return useSyncExternalStore(subscribe, snapshot);
+  return useSyncExternalStore(subscribe, bannerSnapshot);
 }
+
+export { setInFlight, setClaimed };
 
 export const PENDING_LABELS: Record<PendingType, string> = { recharge: '充值', consume: '消费', reversal: '撤销' };
