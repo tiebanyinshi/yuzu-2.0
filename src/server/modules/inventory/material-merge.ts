@@ -63,6 +63,8 @@ async function mergeBlockers(db: Db, id: number): Promise<string[]> {
       UNION ALL SELECT 14, '报销单 ' || c.doc_no FROM expense_claims c
         WHERE c.status IN ('draft', 'submitted', 'returned') AND EXISTS (SELECT 1 FROM expense_claim_lines l WHERE l.claim_id = c.id AND l.material_id = ${id})
       UNION ALL SELECT 15, w.name || '的最低数量' FROM dept_minimums d JOIN warehouses w ON w.id = d.warehouse_id WHERE d.material_id = ${id}
+      -- 换过配方也要等旧物料扣完。任务已认领、尚未办完的事件仍是 pending，合并后原物料不能再启用。
+      UNION ALL SELECT 16, '用料与扣料里的待扣料' WHERE EXISTS (SELECT 1 FROM stock_usage_events WHERE material_id = ${id} AND state = 'pending')
     ) x ORDER BY k, label LIMIT 6`;
   return rows.map((r) => r.label);
 }
