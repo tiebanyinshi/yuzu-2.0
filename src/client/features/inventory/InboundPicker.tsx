@@ -10,9 +10,9 @@ import { Link } from 'react-router';
 import { FilePlus2, Plus, ScanLine, Search } from 'lucide-react';
 import { MATERIAL_ARCHIVE_PATH } from '@shared/erp';
 import type { Material } from '@shared/inventory';
-import { feedScanKey, searchMaterials, type ScanBurst } from '@shared/inbound';
+import { feedScanKey, type ScanBurst } from '@shared/inbound';
 import { cn } from '../../lib/utils';
-import { choiceWarning, matchingCode, pickedBarcode, unitHint } from './inboundChoice';
+import { inboundChoices, matchingCode, pickedBarcode, unitHint } from './inboundChoice';
 import { PickByCategory } from './inputs';
 import { useMaterialCombo } from './useMaterialCombo';
 
@@ -70,9 +70,7 @@ export const InboundPicker = forwardRef<
 >(function InboundPicker({ materials, onPick, countOf, canCreate, returnTo, initialQuery = '', className }, ref) {
   const [q, setQ] = useState(initialQuery);
   const input = useRef<HTMLInputElement>(null);
-  const result = useMemo(() => searchMaterials(materials, q), [materials, q]);
-  const list = result.list;
-  const warning = choiceWarning(result, q);
+  const { list, warning } = useMemo(() => inboundChoices(materials, q), [materials, q]);
   const notFound = q.trim() !== '' && list.length === 0;
   useEffect(() => {
     if (initialQuery) writePendingQuery(null);
@@ -104,11 +102,11 @@ export const InboundPicker = forwardRef<
     focus: () => input.current?.focus(),
     scan: (code: string) => {
       input.current?.focus();
-      const hit = searchMaterials(materials, code);
+      const hit = inboundChoices(materials, code);
       if (hit.exact.length === 1) pick(hit.exact[0], code);
       else {
         setQ(code);
-        setCursor(choiceWarning(hit, code) ? -1 : 0);
+        setCursor(hit.warning ? -1 : 0);
         combo.setOpen(true);
       }
     },

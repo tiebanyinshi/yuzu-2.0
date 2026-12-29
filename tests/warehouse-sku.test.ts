@@ -1,8 +1,7 @@
 import { expect } from 'vitest';
 import { test } from './steps';
-import { searchMaterials } from '../src/shared/inbound';
 import type { Material } from '../src/shared/inventory';
-import { choiceWarning, matchingCode, pickedBarcode, unitHint } from '../src/client/features/inventory/inboundChoice';
+import { inboundChoices, matchingCode, pickedBarcode, unitHint } from '../src/client/features/inventory/inboundChoice';
 
 const small = {
   id: 1,
@@ -20,10 +19,10 @@ const small = {
 const large = { ...small, id: 2, code: 'SKU810B', brand: '西山', barcode: 'B-810', specification: '550 mL', formerCodes: ['OLD550'] };
 
 test('入库按编号、品牌、规格和条码辨别同名物品', async ({ step }) => {
-  const warning = (text: string, items: Material[] = [small, large]) => choiceWarning(searchMaterials(items, text), text);
+  const warning = (text: string, items: Material[] = [small, large]) => inboundChoices(items, text).warning;
   await step('有同名候选时先选规格，唯一精确命中、已用品牌或规格筛到一项时不多拦一次', () => {
     expect(warning('山泉')).toBeTruthy();
-    expect(choiceWarning(searchMaterials([small, large], '山泉', 1), '山泉')).toBe('有同名物品');
+    expect(inboundChoices([small, large], '山泉', 1).warning).toBe('有同名物品');
     expect(warning('SKU81', [small])).toBe('未匹配完整编号或条码');
     expect(warning('山泉', [small, { ...large, active: false }])).toBeNull();
     expect(warning('山泉', [small, { ...large, tracked: false }])).toBeNull();

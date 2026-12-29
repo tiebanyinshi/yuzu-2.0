@@ -21,8 +21,6 @@ export interface MaterialSearch {
   exact: Material[];
   /** 名称 / 编号 / 规格 / 条码 / 分类 / 库位里含输入的每一段（空格分开）：下拉列表，精确命中的排在前面 */
   list: Material[];
-  /** 模糊首项有同名备选时，即使另一规格在显示上限外也要提醒。 */
-  firstHasNamesake?: boolean;
 }
 
 const norm = (s: string) => s.trim().toLowerCase();
@@ -42,9 +40,7 @@ export function searchMaterials(materials: readonly Material[], q: string, limit
     const text = `${m.code} ${m.barcode ?? ''} ${m.name} ${m.specification} ${m.brand ?? ''} ${m.category} ${m.location} ${m.formerCodes?.join(' ') ?? ''}`.toLowerCase();
     return parts.every((p) => text.includes(p));
   });
-  const first = fuzzy[0];
-  const firstHasNamesake = !exact.length && !!first && fuzzy.some((m) => m.id !== first.id && m.name.trim() === first.name.trim());
-  return { exact, list: [...exact, ...fuzzy].slice(0, limit), firstHasNamesake };
+  return { exact, list: [...exact, ...fuzzy].slice(0, limit) };
 }
 
 // ───────────────────────── 扫码枪（P01、P03） ─────────────────────────
