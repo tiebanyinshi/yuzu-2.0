@@ -7,7 +7,7 @@
 「只追加」的表（账本、流水、审批动作、归档表）有触发器拒绝改删，改错走冲正或作废登记。
 列表里「键」：`PK` 主键；「引用」是外键指向的表。
 
-共 677 张表、8179 列。
+共 677 张表、8180 列。
 
 ## 目录
 
@@ -11594,6 +11594,7 @@ OA-02 账号与批量开通（docs/OA.md 第 5 节）：后台「组织架构 �
 | trial_id | bigint |  | 是 |  | member_trials |  |
 | used_at | timestamp with time zone |  | 是 |  |  |  |
 | revoked_at | timestamp with time zone |  | 是 |  |  |  |
+| claim_openid_hash | text |  | 是 |  |  | 领取人身份摘要：SHA-256(mp_invite_claim:v1:claim_client_key:openid) 十六进制，用于无绑定领取时的跨用户防重与结果待确认恢复（不存原始 openid） |
 
 ### mp_item_intros
 
