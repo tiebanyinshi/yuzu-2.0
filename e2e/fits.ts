@@ -9,14 +9,11 @@ import { expect, type Locator, type Page } from '@playwright/test';
  */
 export async function settleAnimations(page: Page) {
   await page.evaluate(async () => {
-    const frame = () => new Promise((done) => requestAnimationFrame(done));
-    for (;;) {
-      // 刚换了窗口大小：页面要过一两帧才照新的宽度重排，过渡（导航上选中的那一块从宽收到窄）这时候才开始
-      await frame();
-      await frame();
-      const running = document.getAnimations().filter((a) => a.effect?.getComputedTiming().iterations !== Infinity && a.playState !== 'finished');
-      if (!running.length) return;
-      await Promise.all(running.map((a) => a.finished.catch(() => undefined)));
+    // 换尺寸后要过一两帧才开始重排。逐帧看当前文档，离开页面的动画可能永远不再触发 finished。
+    for (let quiet = 0; quiet < 2; ) {
+      await new Promise((done) => requestAnimationFrame(done));
+      const running = document.getAnimations().some((a) => a.effect?.getComputedTiming().iterations !== Infinity && a.playState !== 'finished');
+      quiet = running ? 0 : quiet + 1;
     }
   });
 }
