@@ -155,6 +155,59 @@ describe('结账', () => {
     }
   });
 
+  it('普通现金单挂好门票才取当天流水号，并发办单与重提都只留下正式号码', async () => {
+    const at = new Date();
+    const visits = await Promise.all(['A035', 'A036', 'A037'].map((tag) => enter(tag, new Date(at.getTime() - H))));
+    const keys = visits.map(() => randomUUID());
+    const run = (i: number) => pay([visits[i]!], 49900, [{ method: 'cash', amount: 49900 }], at, { clientKey: keys[i]! });
+    const previous = ctx.sql.options.debug;
+    const order: string[] = [];
+    ctx.sql.options.debug = (_id, sql) => {
+      if (/INSERT INTO bill_lines\b/i.test(sql)) order.push('门票');
+      if (/INSERT INTO checkout_items\b/i.test(sql)) order.push('快照');
+      if (/INSERT INTO doc_counters\b/i.test(sql)) order.push('取号');
+    };
+    const first = await run(0).finally(() => {
+      ctx.sql.options.debug = previous;
+    });
+    const others = await Promise.all([run(1), run(2), run(1), run(0), ...Array.from({ length: 8 }, () => run(1))]);
+    for (const replay of others.slice(4)) expect(replay.checkoutNo).toBe(others[0]?.checkoutNo);
+    expect(others[2]?.checkoutNo).toBe(others[0]?.checkoutNo);
+    expect(others[3]?.checkoutNo).toBe(first.checkoutNo);
+    const numbers = [first, ...others.slice(0, 2)].map((r) => r.checkoutNo).sort();
+    expect(new Set(numbers).size).toBe(3);
+    for (const no of numbers) expect(no).toMatch(/^JZ\d{8}-\d{4,}$/);
+    const seq = numbers.map((no) => Number(no.split('-')[1]));
+    expect(seq).toEqual([seq[0], seq[0]! + 1, seq[0]! + 2]);
+    const audit =
+      await ctx.sql`SELECT c.checkout_no, a.detail->>'docNo' AS recorded FROM checkouts c JOIN audit_logs a ON a.target_id=c.id::text AND a.action='frontdesk_checkout' WHERE c.client_key=ANY(${keys}::uuid[])`;
+    expect(audit).toHaveLength(3);
+    for (const r of audit) expect(r.recorded).toBe(r.checkoutNo);
+    expect(order).toEqual(['门票', '取号', '快照']);
+    await checks();
+  });
+
+  it('普通现金单取号后保存快照失败时不留半单、收款、快照或已用号码，原编号可再办', async () => {
+    const at = new Date();
+    const visit = await enter('A038', new Date(at.getTime() - H));
+    const clientKey = randomUUID();
+    const run = () => pay([visit], 49900, [{ method: 'cash', amount: 49900 }], at, { clientKey });
+    const before = await ctx.sql`SELECT * FROM doc_counters WHERE doc_type = 'checkout' ORDER BY business_date`;
+    await ctx.sql`CREATE FUNCTION fail_snapshot() RETURNS trigger LANGUAGE plpgsql AS $$ BEGIN RAISE EXCEPTION '模拟快照失败'; END $$`;
+    await ctx.sql`CREATE TRIGGER fail_snapshot BEFORE INSERT ON checkout_items FOR EACH ROW EXECUTE FUNCTION fail_snapshot()`;
+    try {
+      await expect(run()).rejects.toThrow(/模拟快照失败/);
+      expect(await ctx.sql`SELECT 1 FROM checkouts WHERE client_key=${clientKey}`).toHaveLength(0);
+      expect(await ctx.sql`SELECT * FROM doc_counters WHERE doc_type = 'checkout' ORDER BY business_date`).toEqual(before);
+      expect(await tagState('A038')).toBe(1);
+    } finally {
+      await ctx.sql`DROP TRIGGER fail_snapshot ON checkout_items`;
+      await ctx.sql`DROP FUNCTION fail_snapshot()`;
+    }
+    expect((await run()).checkoutNo).toMatch(/^JZ/);
+    await checks();
+  });
+
   it('同一操作编号重提返回同一张结账单', async () => {
     const id = await enter('A011', new Date(Date.now() - H));
     const key = randomUUID();
