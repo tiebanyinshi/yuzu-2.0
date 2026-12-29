@@ -84,7 +84,7 @@ function ReasonsBody() {
         每份最多 {MAX_DICTIONARY_ITEMS} 条、每条最多 {MAX_DICTIONARY_ITEM_LENGTH} 个字。删掉或改名只影响以后的快捷选项：已经记下的原因是文字，照原样留着；页面上照样可以手填别的原因。
       </p>
       <div className="grid gap-4 lg:grid-cols-2">
-        {DICTIONARY_KEYS.map((k) => (
+        {DICTIONARY_KEYS.filter((k) => k !== 'cancelReasons' && k !== 'surchargeReasons').map((k) => (
           <ReasonListCard key={k} dictKey={k} saved={dicts[k]} />
         ))}
       </div>
