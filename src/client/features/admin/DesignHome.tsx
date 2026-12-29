@@ -28,7 +28,7 @@ export function DesignHome() {
   const fonts = can('emenu.manage') || can('studio.edit');
   const website = can('studio.edit') || can('settings.manage');
   return (
-    <AdminPage section="design" description="品牌与设计：对客的界面长什么样、用什么字体与图片，都在这里改。">
+    <AdminPage section="design">
       <div className="space-y-5" data-testid="design-home">
         <ul className="grid gap-3 sm:grid-cols-2" data-testid="design-cards">
           {items.map((k) => {

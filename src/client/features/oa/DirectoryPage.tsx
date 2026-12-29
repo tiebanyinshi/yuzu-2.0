@@ -146,7 +146,7 @@ export function DirectoryPage() {
   return (
     <>
       <div className="max-md:hidden">
-        <PageHeader dateMode="calendar" title="通讯录" subtitle="全公司在职同事，按部门排；点一个人看资料、发消息" />
+        <PageHeader dateMode="calendar" title="通讯录" />
       </div>
       <div className="mx-auto w-full max-w-3xl space-y-3 p-3 md:p-7">
         <h1 className="text-[17px] font-bold text-ink md:hidden">通讯录</h1>

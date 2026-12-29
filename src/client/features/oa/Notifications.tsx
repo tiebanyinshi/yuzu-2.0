@@ -201,7 +201,7 @@ export function NotificationsPage() {
   return (
     <>
       <div className="max-md:hidden">
-        <PageHeader dateMode="calendar" title="通知" subtitle="排班变更、打卡异常、审批待办与结果、工资条等提醒" />
+        <PageHeader dateMode="calendar" title="通知" />
       </div>
       <div className="mx-auto w-full max-w-3xl space-y-3 p-3 md:space-y-4 md:p-7">
         <h1 className="text-[17px] font-bold text-ink md:hidden">通知</h1>

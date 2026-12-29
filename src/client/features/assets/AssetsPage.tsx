@@ -60,7 +60,7 @@ export function AssetsPage() {
   return (
     <ErpPage
       title="资产与易耗"
-      description="资产卡片：从收货单转资产建卡（一件一张）或手工建；调拨、改状态、报废都留记录。打印标签贴在资产上，盘点时扫码。"
+      description="从收货单建卡时，每件资产一张卡。"
       actions={
         <span className="flex flex-wrap gap-2">
           {picked.size > 0 && (

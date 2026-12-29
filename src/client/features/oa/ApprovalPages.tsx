@@ -84,7 +84,7 @@ function ApprovalListPage() {
   return (
     <>
       <div className="max-md:hidden">
-        <PageHeader dateMode="calendar" title="审批" subtitle="请假、加班、出差、报销、补卡和其他事项" />
+        <PageHeader dateMode="calendar" title="审批" />
       </div>
       <div className="mx-auto w-full max-w-3xl space-y-3 p-3 md:p-7">
         <div className="flex items-center justify-between gap-2">

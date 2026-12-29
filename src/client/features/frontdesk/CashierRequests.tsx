@@ -323,7 +323,7 @@ export function CashierRequestsPage() {
   };
   return (
     <div className="space-y-4" data-testid="cashier-requests-page">
-      <PageHeader title="收银申请" subtitle="没有权限的收银员申请退款、反结账，值班经理在这里批准或驳回；结果通知申请人，24 小时没人批自动失效。" />
+      <PageHeader title="收银申请" subtitle="退款和反结账申请 24 小时内未审批会自动失效。" />
       <Segmented
         value={tab}
         onChange={(v) => setTab(v as 'todo' | 'mine')}

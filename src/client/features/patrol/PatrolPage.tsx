@@ -58,10 +58,7 @@ export function PatrolPage() {
   const allowed: readonly Tab[] = manage ? ['day', 'records', 'points', 'settings'] : ['day', 'records'];
   const [tab, setTab] = useState<Tab>(allowed.includes(asked as Tab) ? (asked as Tab) : 'day');
   return (
-    <AdminPage
-      section="patrol"
-      description="保安部的同事在员工小程序「工作台 → 安保巡场 → 扫一扫」扫场所二维码打卡。每天按巡场间隔（默认 3 小时）分轮，同一个场所每轮只记一次。这里按轮看每个场所巡了没有、巡场记录与导出；管场所与二维码、巡场间隔。"
-    >
+    <AdminPage section="patrol" description="同一场所每轮只记录一次。">
       <AdminModuleGate section="patrol">
         <div className="space-y-5" data-testid="patrol-admin">
           {manage && <ErpPendingPanel types={['patrol_point']} />}

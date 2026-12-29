@@ -44,7 +44,6 @@ export function DeptRequestPage() {
   return (
     <ErpPage
       title={q.data ? `${q.data.department.name}申购` : '申购'}
-      description="勾上要的东西，数量已经算好，改一改就能提交。"
       actions={
         <div className="flex flex-wrap items-center gap-2">
           {departments.length > 1 && (

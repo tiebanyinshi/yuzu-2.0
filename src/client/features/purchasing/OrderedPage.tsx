@@ -53,7 +53,7 @@ export function OrderedPage() {
             }
           />
         }
-        subtitle="已确认的采购单每一行：图片、规格、已到与未到；没到齐且过了应到日期的标红（应到日期：预计到货日，没填的按下单后约定天数）"
+        subtitle="未到齐的逾期行标红。未填预计到货日时，按下单日和约定天数计算。"
         actions={
           <div className="flex flex-wrap gap-2">
             <a href={`/api/purchase-orders/ordered-lines/export.xlsx?${search(filters)}`} download data-testid="ordered-export-xlsx">

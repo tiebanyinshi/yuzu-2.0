@@ -76,7 +76,7 @@ export function InvoicesPage() {
   return (
     <ErpPage
       title="发票台账"
-      description="进项发票：三单匹配登记的供应商发票、报销的专票普票、在这里直接登记的。专票勾选认证以后在这里标已认证，认证期限快到的进待办；异常票只标记、不拦。"
+      description="临近认证期限的专票进入待办，异常票仅标记。"
       actions={
         <div className="flex flex-wrap gap-2">
           <a href={`/api/erp/invoices/export?${search(filters)}`} download>

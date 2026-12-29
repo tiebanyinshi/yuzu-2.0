@@ -101,7 +101,7 @@ export function CatalogTab() {
   const tabs = session.store.id === 1 ? CATALOG_TABS : [...CATALOG_TABS.slice(0, -1), STORE_PRICE_TAB, ...CATALOG_TABS.slice(-1)];
 
   return (
-    <AdminPage section="catalog" description="消费项目（多档价格）、门票票种与票价、畅玩券规则、充值套餐、价目表导入。" tabs={tabs}>
+    <AdminPage section="catalog" tabs={tabs}>
       {session.store.id !== 1 && (
         <SubPane tab="store">
           <StorePricesCard />
@@ -718,7 +718,7 @@ function ItemDialog({ editing, onClose }: { editing: Extract<Editing, { kind: 'i
           </div>
         )}
         {needsTechnician && (
-          <Field label="能在哪些房间做" hint="店主 2026-12-15 起在「房间 → 项目与房间」里配（首选 / 能做 / 不能做，单个项目在那里单独设）">
+          <Field label="能在哪些房间做" hint="在「房间 → 项目与房间」设置">
             <p className="flex flex-wrap items-center gap-2 text-[13.5px]" data-testid="item-rooms-readonly">
               <span>{itemRoomsText(editing?.data ?? null)}</span>
               <Link to={`${ADMIN_SECTIONS.rooms.path}/items`} className="font-semibold text-pine hover:underline" data-testid="item-rooms-link">

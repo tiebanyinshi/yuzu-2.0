@@ -60,7 +60,7 @@ export function GroupBookingsPage() {
   if (!can('group.manage')) return <Notice tone="warning" title="看团队预订要「团队预订」权限（值班经理以上、管家部）" />;
   return (
     <div className="space-y-4" data-testid="group-bookings-page">
-      <PageHeader title="团队预订" subtitle="管家部录入、导入团队预订，配团队套餐；团队到店后在发卡台的「团队」页签按预订分批发牌。" />
+      <PageHeader title="团队预订" subtitle="团队到店后，在发卡台按预订分批发牌。" />
       <Segmented
         value={tab}
         onChange={setTab}

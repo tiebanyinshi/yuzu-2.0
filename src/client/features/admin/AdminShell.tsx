@@ -287,7 +287,7 @@ export function AdminModuleGate({ section, children }: { section: AdminSection; 
     <div data-testid="admin-module-off">
       <Notice tone="info" title={`「${def.label}」还没有开启`}>
         {def.requires.length ? `它依赖「${def.requires.map((r) => ERP_MODULES[r].label).join('」「')}」。` : ''}
-        模块开关页已经拿掉（店主 2026-12-09）；要使用请联系系统管理员开启，数据都保留。
+        请联系系统管理员开启，数据都保留。
       </Notice>
     </div>
   );

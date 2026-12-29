@@ -61,7 +61,7 @@ export function ApprovalsPage() {
       <PageHeader
         dateMode="calendar"
         title="审批中心"
-        subtitle={`采购、报损、盘点差异、退货、付款、期初、报销的审批都在这里；当前这一级等了超过 ${rules.approvalOverdueHours} 小时的标「超时」、排在最前`}
+        subtitle={`等待超过 ${rules.approvalOverdueHours} 小时的审批标为超时，排在最前。`}
         actions={
           can('inventory.approve') && (
             <Link to="/todo" className="hidden h-8 items-center rounded-sm border border-line-strong bg-card px-3 text-[13px] font-semibold hover:border-ink-3 sm:flex">

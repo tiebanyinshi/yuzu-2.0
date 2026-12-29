@@ -155,7 +155,6 @@ function CustomerWorkspace() {
     <div className="customer-page" data-testid="customer-workbench">
       <PageHeader
         title="客户部经营工作台"
-        subtitle="前台的手牌、消费与充值实时带过来；服务跟进、成交归属在这里记"
         actions={
           <>
             <SyncedAt receivedAt={overview.receivedAt} />

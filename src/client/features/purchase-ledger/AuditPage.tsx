@@ -89,7 +89,6 @@ export function AuditPage() {
     <ErpPage
       tabs={<ExpenseTabs active="audit" />}
       title="账目自检"
-      description="飞书需求 RQ-005 的 12 条规则：录入时拦截的再查一遍库里的数据；每日预警列出要有人处理的问题。这是经营预警，不影响系统自检（check）。"
       actions={
         <Button variant="secondary" icon={<RotateCw className="size-4" />} loading={audit.isFetching} onClick={() => void audit.refetch()}>
           重新检查

@@ -59,7 +59,7 @@ const fromDraft = (d: Draft): Record<string, unknown> => ({
 
 export function BookingsSection() {
   return (
-    <AdminPage section="bookings" description="预约技师、派对房等、客房电话预订：能约的时段，小程序预约的限制与自动取消，爽约规则。修改只影响之后的预约。">
+    <AdminPage section="bookings">
       <BookingRulesCard />
     </AdminPage>
   );

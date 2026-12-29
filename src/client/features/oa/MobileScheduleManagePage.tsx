@@ -108,7 +108,7 @@ export function MobileScheduleManagePage() {
   return (
     <>
       <div className="max-md:hidden">
-        <PageHeader dateMode="calendar" title="排班管理" subtitle="按人或按天编辑排班草稿，确认后发布并通知员工" />
+        <PageHeader dateMode="calendar" title="排班管理" subtitle="发布排班后通知员工。" />
       </div>
       <div className="mx-auto w-full max-w-3xl space-y-3 p-3 md:p-7" data-testid="mobile-schedule-manage">
         <ErpPendingPanel types={['oa_schedule_save', 'oa_schedule_publish']} filter={mine} className="space-y-2" onFound={() => reload()} />

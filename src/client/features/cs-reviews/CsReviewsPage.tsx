@@ -88,7 +88,6 @@ export function CsReviewsPage() {
     <AdminPage
       section="csReviews"
       wide
-      description="WCP 应用工作台 · 差评公示管理：登记差评多部门展开选人抄送 → 部门提交回复抄送回大客户部 → 大客户部填写对客回复一步闭环（支持闭环前后查看与修改）。"
       tabs={tabs}
       actions={
         <Button variant="primary" icon={<Plus className="size-4" aria-hidden />} onClick={() => setAdding(true)} data-testid="cs-add">

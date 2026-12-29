@@ -83,7 +83,7 @@ export function DevicesPage() {
     <div className="space-y-4" data-testid="devices-page">
       <PageHeader
         title="设备"
-        subtitle="打印机、标签机、读卡器、扫码与终端，按区域一屏看全部状态（2 秒刷新）。离线变灰，故障标红，拔线 10 秒内能看到。"
+        subtitle="每 2 秒刷新，灰色表示离线，红色表示故障。"
         actions={
           // 本机打印（店主 2026-12-10）：这台电脑的标签纸、试打小票与标签（浏览器打印，不用登记设备）
           <Button variant="secondary" icon={<Printer className="size-4" />} onClick={() => navigate('/print/setup')} data-testid="devices-local-print">

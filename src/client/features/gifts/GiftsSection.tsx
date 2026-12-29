@@ -26,11 +26,7 @@ const GIFT_TABS = TABS.map((t) => ({ key: t.key, label: <span data-testid={`gift
 
 export function GiftsSection() {
   return (
-    <AdminPage
-      section="gifts"
-      tabs={GIFT_TABS}
-      description="签赠券类型（送什么、板块、权益内容、规则说明）全公司一套；发放要选授权人与渠道，前台结账时客人用掉。管家部、客户部各有「签赠台账」，与这里的台账是同一份。"
-    >
+    <AdminPage section="gifts" tabs={GIFT_TABS} description="各部门共用签赠台账，发放时须选授权人和渠道。">
       <GiftTabBody />
     </AdminPage>
   );

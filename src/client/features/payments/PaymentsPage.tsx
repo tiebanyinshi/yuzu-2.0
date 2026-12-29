@@ -58,7 +58,7 @@ export function PaymentsPage() {
   return (
     <ErpPage
       title="付款"
-      description="付款申请（合同的付款节点或没挂合同的应付）走审批中心，批了以后按申请登记付款；发票与三单匹配、质保金台账、本周应付。"
+      description="付款申请获批后再登记付款。"
       actions={
         can('payment.request') && (
           <Button variant="primary" icon={<Plus className="size-4" />} onClick={() => navigate('/erp/payments/requests/new')} data-testid="payment-request-new">

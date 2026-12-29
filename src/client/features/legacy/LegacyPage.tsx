@@ -595,11 +595,7 @@ export function LegacyPage() {
   const imported = audit.data?.imported ?? [];
 
   return (
-    <ErpPage
-      tabs={<ExpenseTabs active="legacy" />}
-      title="旧账对照（8–10 月）"
-      description="店主的四份原始 Excel 按原样导入的只读对照：采购台账、采购物资明细表、已下单物料、品牌新增寻款采购清单。核验按「账目问题清单」重算。"
-    >
+    <ErpPage tabs={<ExpenseTabs active="legacy" />} title="旧账对照（8–10 月）" description="历史账表只读，按原始文件核对。">
       <div className="space-y-4" data-testid="legacy-page">
         <Notice tone="warning" icon={<Archive className="size-5" />} title="8–10 月旧账 · 只读对照 · 不进正式账，不参与 11 月起的统计">
           11 月起的新账在「费用报销」「备用金与每日平账」「采购台账」里；旧账只在这里看，不能改。

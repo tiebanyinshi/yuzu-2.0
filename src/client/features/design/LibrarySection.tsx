@@ -57,7 +57,7 @@ const mb = (n: number) => `${(n / 1024 / 1024).toFixed(n < 1024 * 1024 ? 2 : 1)}
 
 export function LibrarySection() {
   return (
-    <AdminPage section="library" wide tabs={TABS} description="字体、图片、视频存在这里；每个用途选一份当前用的，一点就换，随时切回。">
+    <AdminPage section="library" wide tabs={TABS}>
       <SubPane tab="slots">
         <SlotsPane />
       </SubPane>

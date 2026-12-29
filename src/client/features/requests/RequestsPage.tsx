@@ -152,7 +152,7 @@ export function RequestsPage() {
   return (
     <ErpPage
       title="采购需求单"
-      description="部门提需求（新产品要带参考链接和图片），采购审核后勾选转采购单；下单、到货、退货由采购单与收货单自动回写。"
+      description="新产品须附参考链接和图片。"
       actions={
         <div className="flex flex-wrap gap-2">
           {can('expense.export') && (

@@ -76,7 +76,7 @@ function FoldersPage() {
   return (
     <>
       <div className="max-md:hidden">
-        <PageHeader title="知识库 · 员工培训" subtitle="公司的培训资料和本部门的培训文件，支持全文名称检索与手机在线预览" />
+        <PageHeader title="知识库 · 员工培训" />
       </div>
       <div className="mx-auto w-full max-w-3xl space-y-3 p-3 md:p-7">
         <div className="flex items-center justify-between gap-2">
@@ -200,7 +200,7 @@ function FolderPage({ folderId }: { folderId: number }) {
   return (
     <>
       <div className="max-md:hidden">
-        <PageHeader title={folder?.name ?? '知识库'} subtitle="点一份文件就能看；看过的标「已看」" />
+        <PageHeader title={folder?.name ?? '知识库'} />
       </div>
       <div className="mx-auto w-full max-w-3xl space-y-3 p-3 md:p-7">
         <div className="flex items-center justify-between gap-2">

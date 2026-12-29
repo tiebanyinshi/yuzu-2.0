@@ -93,9 +93,7 @@ export function RoomPriceOverviewCard() {
           </Button>
         </div>
       </div>
-      <p className="text-[13px] text-ink-2">
-        每个房型原来怎么收房费，点「试算房费」核对。只有技师服务的房、价格表还没设「怎么收」、又打开了「新房费计价」的，才按这里收；其他的照价格表或原来的设置收。原来在价目表、房态规则、客房房型里配的房价，点「从旧设置换算」一次换过来。
-      </p>
+      <p className="text-[13px] text-ink-2">仅已启用「新房费计价」且价格表未设收费方式的技师服务房按此计费。</p>
       {unpriced.length > 0 && (
         <p className="text-[13px] font-semibold text-clay" data-testid="room-price-unpriced">
           {unpriced.length} 个房型还没定价{unpricedRooms ? `（${unpricedRooms} 间房）` : ''}：{unpriced.map((r) => `${r.category.name}${r.rooms.length ? `（${r.rooms.join('、')}）` : ''}`).join('；')}

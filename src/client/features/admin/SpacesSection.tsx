@@ -65,7 +65,7 @@ export function SpacesSection() {
   const { tab } = useParams();
   if (tab && MOVED_SPACE_TABS[tab]) return <Navigate to={MOVED_SPACE_TABS[tab]} replace />;
   return (
-    <AdminPage section="spaces" wide tabs={SPACE_TABS} description="店里的楼层、区域、底图、实时位置与基础信息导入；房型与房价在「房间」。">
+    <AdminPage section="spaces" wide tabs={SPACE_TABS}>
       <SpacesBody />
     </AdminPage>
   );

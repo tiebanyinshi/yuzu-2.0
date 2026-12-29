@@ -57,7 +57,7 @@ export function PayrollSection() {
     { key: 'audit', label: <span data-testid="payroll-tab-audit">审计</span> },
   ];
   return (
-    <AdminPage section="payroll" wide tabs={tabs} description="按月做工资表：下载表格填好上传，或在线逐行填；系统不算工资，应发、实发按填的。上传的原件加密保存，看明细、下载都留审计。">
+    <AdminPage section="payroll" wide tabs={tabs} description="应发、实发按录入金额记账。查看明细和下载均留痕。">
       <Body />
     </AdminPage>
   );

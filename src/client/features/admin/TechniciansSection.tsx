@@ -48,7 +48,7 @@ const TECHNICIAN_TABS = [
 export function TechniciansSection() {
   const can = useCan();
   return (
-    <AdminPage section="technicians" description="技师的规则（挂技师项目、钟房与轮钟、提成）、技师名册、哪些项目需要技师。" tabs={TECHNICIAN_TABS}>
+    <AdminPage section="technicians" tabs={TECHNICIAN_TABS}>
       <SubPane tab="rules" className="space-y-5">
         <RulesCard />
         <ClockroomRulesCard />

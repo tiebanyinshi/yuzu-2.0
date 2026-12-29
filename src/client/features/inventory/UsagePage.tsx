@@ -12,7 +12,7 @@ export function UsagePage() {
   if (!can('inventory.read')) return <Navigate to="/erp" replace />;
   return (
     <>
-      <PageHeader dateMode="calendar" title="用料与扣料" subtitle="菜品、项目卖出去时扣哪些物料、扣多少；库存不够欠着的待扣料、最近的扣料记录都在这里" />
+      <PageHeader dateMode="calendar" title="用料与扣料" />
       <UsageTab />
     </>
   );

@@ -25,10 +25,7 @@ export const useOverview = (enabled = true) => useQuery({ queryKey: ['canteen', 
 
 export function CanteenPage() {
   return (
-    <AdminPage
-      section="canteen"
-      description="员工在员工小程序 → 工作台里看菜单、点赞、亮饭卡码、跟柚子说；出品部改菜单、扫码核餐，人事回柚子信箱（按 WCP 岗位权限）。这里管饭卡名单、看用餐记录、回员工的话。"
-    >
+    <AdminPage section="canteen">
       {/* 模块关着时不画里面的内容（里面一进来就取数，接口会被拒绝） */}
       <AdminModuleGate section="canteen">
         <CanteenBody />

@@ -9,7 +9,7 @@ import { RoomRecordsAll } from './RoomRecordsPanel';
 export function RoomRecordsPage() {
   return (
     <div className="space-y-4">
-      <PageHeader title="记录查询" subtitle="排房、下单、提醒、清扫的留痕：按时间、房号、手牌、操作人查，点一行看详情，能导出" />
+      <PageHeader title="记录查询" />
       <RoomRecordsAll />
     </div>
   );

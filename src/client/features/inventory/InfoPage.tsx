@@ -62,7 +62,7 @@ export function InfoPage() {
   else body = <MasterSection section={active as MasterSectionKey} />;
   return (
     <>
-      <PageHeader dateMode="calendar" title="信息管理" subtitle="SKU（物品资料与供应商报价）、分类与编码、供应商与部门档案；入库、盘点、采购、成本卡都从这里取档案" />
+      <PageHeader dateMode="calendar" title="信息管理" />
       <SubNav tabs={tabs} base={INFO_PATH} active={active} label="信息管理的页签" className="shrink-0 px-5 md:px-7" />
       {body}
     </>

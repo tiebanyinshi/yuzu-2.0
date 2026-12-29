@@ -61,7 +61,7 @@ export function TodoPage() {
 
   return (
     <>
-      <PageHeader dateMode="calendar" title="待办" subtitle="先处理需要确认的申请，再看需要关注的异常" />
+      <PageHeader dateMode="calendar" title="待办" />
       <div className="scroll-thin min-h-0 flex-1 overflow-y-auto">
         {/* 窄屏一列也要限定列宽（minmax(0,1fr)），不然一行写不下的单号、摘要会把整列撑出屏幕 */}
         <div className="mx-auto grid max-w-[1180px] grid-cols-1 gap-5 px-5 py-5 md:px-7 lg:grid-cols-[minmax(0,1fr)_340px]">

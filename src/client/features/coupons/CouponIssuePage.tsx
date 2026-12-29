@@ -43,7 +43,7 @@ export function CouponIssuePage() {
             发券
           </span>
         }
-        subtitle="圈一批会员发券、生成无记名纸质券；给某一位会员发券在他的会员详情里"
+        subtitle="单人发券请打开会员详情。"
         actions={
           <Link
             to={ADMIN_SECTIONS.coupons.path}

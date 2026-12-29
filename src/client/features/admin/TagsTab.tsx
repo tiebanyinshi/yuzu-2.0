@@ -90,7 +90,7 @@ export function TagsTab() {
     { key: 'create', label: '批量添加与导入' },
   ];
   return (
-    <AdminPage section="tags" description="前台规则、手牌池（分区、VIP 柜、芯片号、暂停 / 维修、锁定与停用）、万能卡分类与独立实时日志、黑名单、按规则批量生成与柜号清单导入。" tabs={tabs}>
+    <AdminPage section="tags" tabs={tabs}>
       {can('settings.manage') && (
         <SubPane tab="rules" className="space-y-5">
           <RulesCard rules={rules.data} onSaved={() => saved('前台规则已保存')} />

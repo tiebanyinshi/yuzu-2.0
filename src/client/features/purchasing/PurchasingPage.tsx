@@ -67,7 +67,7 @@ export function PurchasingPage() {
       <PageHeader
         dateMode="calendar"
         title="采购"
-        subtitle="采购单表达「准备买什么」；收货按实际合格数量入库；付款另行登记"
+        subtitle="按实际合格数量收货，付款另行登记。"
         actions={
           <span className="flex flex-wrap items-center gap-2">
             <Link

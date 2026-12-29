@@ -24,7 +24,7 @@ export function LookupPage() {
   const m = result?.member;
   return (
     <>
-      <PageHeader title="会员查询" subtitle="按完整手机号或会员号查会员的档阶与会籍（只读，不含余额）" />
+      <PageHeader title="会员查询" subtitle="输入完整手机号或会员号，不显示余额。" />
       <div className="scroll-thin min-h-0 flex-1 overflow-y-auto">
         <div className="mx-auto max-w-[560px] space-y-4 px-5 py-6" data-testid="member-lookup">
           <form

@@ -54,7 +54,7 @@ export function AppsWorkbench() {
   const visible = new Set(useAdminSections());
   const can = useCan();
   return (
-    <AdminPage section="apps" description="WCP 的应用都放在这里：打开应用管理日常，点「设置」改这个应用的规则。员工在员工小程序的工作台里使用这些应用。">
+    <AdminPage section="apps">
       <div className="grid gap-3 sm:grid-cols-2" data-testid="apps-workbench">
         {APPS.map((app) => {
           const s = ADMIN_SECTIONS[app.section];

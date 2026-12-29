@@ -48,12 +48,7 @@ export const DICTIONARY_TABS = [
 
 export function DictionariesSection() {
   return (
-    <AdminPage
-      section="dictionaries"
-      wide
-      tabs={[...DICTIONARY_TABS]}
-      description="快捷原因：前台、ERP 弹窗上那一排可点的原因。自定义字段：给会员、供应商、物料、合同加几项门店自己要记的信息，不参与任何计算。"
-    >
+    <AdminPage section="dictionaries" wide tabs={[...DICTIONARY_TABS]} description="自定义字段只作记录，不参与计算。">
       <SubPane tab="reasons" lazy>
         <ReasonsBody />
       </SubPane>

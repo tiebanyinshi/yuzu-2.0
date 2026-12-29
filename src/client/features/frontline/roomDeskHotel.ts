@@ -361,7 +361,7 @@ export function useHotelOps(sel: Room | null, c: HotelCtx) {
     if (bk) c.bookingDone();
     c.say(
       `${roomName(r)}入住${stay ? (stay === 'clock' ? '（钟点）' : '（过夜）') : ''}，${formatYuan(rate)} 挂到手牌 ${tag}`,
-      `${bk ? `记到预约 ${bk.bookingNo}；` : ''}续住、收押金、预离新版不做；退房按 F6`,
+      `${bk ? `记到预约 ${bk.bookingNo}；` : ''}押金请到收银台收取，退房按 F6`,
       r.key,
     );
   };

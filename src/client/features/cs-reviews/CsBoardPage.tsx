@@ -66,7 +66,7 @@ export function CsBoardPage() {
 
   return (
     <div className="flex flex-col gap-5 px-4 py-5 sm:px-8 sm:py-7">
-      <PageHeader title="差评公示" subtitle="各部门差评实时同步至汤崎 WCP 员工小程序；部门负责人及被抄送员工提交部门回复后自动抄送回大客户部审核" />
+      <PageHeader title="差评公示" subtitle="部门回复自动转交大客户部审核。" />
       <CsPendingPanel />
       {closed ? (
         <Notice tone="warning" title="差评公示应用当前已关闭" data-testid="cs-board-closed">

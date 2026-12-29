@@ -106,7 +106,7 @@ function GovHome() {
   return (
     <>
       <div className="max-md:hidden">
-        <PageHeader dateMode="calendar" title="业财法审批" subtitle="正常事项快、重大风险有人负责：审批链、会签、知会、回避与微信特批补登" />
+        <PageHeader dateMode="calendar" title="业财法审批" />
       </div>
       <div className="mx-auto w-full max-w-4xl space-y-3 p-3 md:p-7" data-testid="gf-home">
         <div className="flex flex-wrap items-center gap-2">

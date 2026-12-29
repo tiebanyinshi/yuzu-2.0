@@ -117,11 +117,7 @@ export function RulesTab() {
     { key: 'tunables', label: '可调的数值' },
   ];
   return (
-    <AdminPage
-      section="rules"
-      description="门店与营业时间、扣款顺序、单笔上限、撤销时限、收款前开班；交班方式；可调的数值。库存、采购、审批、付款这些 ERP 的规则在「ERP 设置」里。修改只影响之后的业务。"
-      tabs={tabs}
-    >
+    <AdminPage section="rules" tabs={tabs}>
       <SubPane tab="basic" className="space-y-5">
         {settings.data?.hidePendingMarks ? (
           <Notice tone="info" title="店主已签认经营规则，「待确认」标记已隐藏">
@@ -221,13 +217,13 @@ export function RulesTab() {
           <Field
             label="当天充值按什么算"
             htmlFor="r-spend-base"
-            hint="上面那个比例乘的「当天充值」：实收加赠金（店主 2026-12 定版默认，例：充 1 万赠 1 千、比例 70，当天最多用 7,700 储值），或只算实收（以前的算法）；收银台现场办卡推荐的最低充值也按这里算"
+            hint="上面那个比例乘的「当天充值」：实收加赠金（例如充 1 万赠 1 千、比例 70，当天最多用 7,700 储值），或只算实收；收银台现场办卡推荐的最低充值也按这里算"
           >
             <Select id="r-spend-base" value={draft.spendBase} onChange={(e) => setDraft({ ...draft, spendBase: e.target.value as RechargeSpendBase })} data-testid="rules-spend-base">
               {optionList(RECHARGE_SPEND_BASES, (b) => [b, RECHARGE_SPEND_BASE_LABELS[b]])}
             </Select>
           </Field>
-          <Field label="撤销与反结账时限" htmlFor="r-window" hint="消费或结账后多长时间内，值班经理及以上可以撤销消费、反结账；超过后只有店主可以（店主 2026-10-29 签认默认 48 小时）">
+          <Field label="撤销与反结账时限" htmlFor="r-window" hint="消费或结账后多长时间内，值班经理及以上可以撤销消费、反结账；超过后只有店主可以">
             <Select id="r-window" value={draft.reversalWindowHours ?? ''} onChange={(e) => setDraft({ ...draft, reversalWindowHours: e.target.value ? Number(e.target.value) : null })}>
               {optionList(windowOptions, (h) => [h ?? '', h === null ? '不限' : `消费 / 结账后 ${describeHours(h)}内`])}
             </Select>
@@ -243,7 +239,7 @@ export function RulesTab() {
               ]}
             />
           </Field>
-          <Field label="收款前必须先开班" hint="开启时充值、结账、反结账前都要先开班（页面上可以就地开班），每笔收款都记到当班的交班表（店主 2026-10-29 签认默认开启）">
+          <Field label="收款前必须先开班" hint="开启时充值、结账、反结账前都要先开班（页面上可以就地开班），每笔收款都记到当班的交班表">
             <OnOffSwitch ariaLabel="收款前必须先开班" value={draft.requireOpenShift} onChange={(on) => setDraft({ ...draft, requireOpenShift: on })} on="必须先开班" off="不要求（不记班次）" />
           </Field>
           <Field

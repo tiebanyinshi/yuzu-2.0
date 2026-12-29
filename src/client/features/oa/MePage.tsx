@@ -31,7 +31,7 @@ export function MePage() {
   return (
     <>
       <div className="max-md:hidden">
-        <PageHeader dateMode="calendar" title="我的" subtitle="假期余额、本月排班、人脸录入与账号设置" />
+        <PageHeader dateMode="calendar" title="我的" />
       </div>
       <div className="mx-auto w-full max-w-3xl space-y-3 p-3 md:p-7" data-testid="oa-me">
         <ProfileCard fallback={[dept, positionLabel(staff.position) || ROLE_LABELS[staff.role]].filter(Boolean).join(' · ')} />

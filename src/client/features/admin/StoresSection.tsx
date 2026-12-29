@@ -34,7 +34,7 @@ export function StoresSection() {
   const [entity, setEntity] = useState<{ mode: 'new' } | { mode: 'edit'; entity: EntityView } | null>(null);
   const refresh = () => qc.invalidateQueries({ queryKey: ['admin', 'stores'] });
   return (
-    <AdminPage section="stores" description="只有一家店时什么都不用设。开第二家店：先建它所属的公司主体（同一家公司就用「本公司」），再建门店，然后到「员工账号」给员工挂门店。">
+    <AdminPage section="stores" description="新增门店后，请在「员工账号」分配门店。">
       {data.isPending ? (
         <Skeleton className="h-64" />
       ) : data.isError && !data.data ? (

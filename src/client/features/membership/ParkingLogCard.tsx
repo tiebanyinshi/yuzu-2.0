@@ -26,7 +26,7 @@ export function ParkingLogPage() {
             停车登记
           </span>
         }
-        subtitle="登记在会员详情「本月可享」的停车优惠那一行；这里按日期看登记过的、导出给停车场对账"
+        subtitle="在会员详情登记停车优惠。"
       />
       <div className="scroll-thin min-h-0 flex-1 overflow-y-auto">
         <div className="mx-auto w-full max-w-[980px] px-5 py-5 md:px-7" data-testid="parking-log-page">
