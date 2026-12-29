@@ -29,6 +29,12 @@ export function runInStore<T>(storeId: number, fn: () => T, requestId?: string):
   return als.run({ storeId, requestId: requestId ?? currentRequestId() }, fn);
 }
 
+/** 员工 s 的门店归属。未登记任何门店的员工只属于默认门店，岗位、停用与权限由调用处判断。 */
+export function staffInStore(db: Db, store = currentStoreId()): Fragment {
+  return db`(EXISTS (SELECT 1 FROM staff_stores x WHERE x.staff_id = s.id AND x.store_id = ${store})
+    OR (NOT EXISTS (SELECT 1 FROM staff_stores x WHERE x.staff_id = s.id) AND ${store}::bigint = ${DEFAULT_STORE_ID}::bigint))`;
+}
+
 /** 报表、看板看哪几家店：默认当前门店；「合并看」时是 runWithStoreSet 给的那几家 */
 export function reportStoreIds(): number[] {
   const s = als.getStore();

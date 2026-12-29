@@ -39,7 +39,7 @@ import { AttemptLimiter } from '../lib/attempt-limiter';
 import { writeAudit } from '../lib/audit';
 import { ctxOf, type Actor, type Deps, type OpContext } from '../lib/context';
 import { AppError, conflict, notFound, unprocessable } from '../lib/errors';
-import { currentStoreId, DEFAULT_STORE_ID } from '../lib/store-context';
+import { currentStoreId, DEFAULT_STORE_ID, staffInStore } from '../lib/store-context';
 import { idParam, parse } from '../lib/validate';
 import { businessDate, setTxTimeouts } from './frontdesk';
 import { groupDispatchOf } from './room-dispatch';
@@ -95,10 +95,6 @@ export const isGuestMassageDevicePath = (path: string) => path === GM_DEVICE_PAT
 
 /** 包房钟控的接口（yuzu_panel_device 钥匙只在这些接口上认，严格排除 guest-massage 子路径） */
 export const isRoomPanelDevicePath = (path: string) => (path === PANEL_DEVICE_PATH || path.startsWith(`${PANEL_DEVICE_PATH}/`)) && !isGuestMassageDevicePath(path);
-
-/** 账号 s 在不在这家店（与 room-terminal.ts 同一个口径） */
-const staffInStore = (db: Db, store: number) => db`(EXISTS (SELECT 1 FROM staff_stores x WHERE x.staff_id = s.id AND x.store_id = ${store})
-  OR (NOT EXISTS (SELECT 1 FROM staff_stores x WHERE x.staff_id = s.id) AND ${store}::bigint = ${DEFAULT_STORE_ID}::bigint))`;
 
 /** 终端号账号能不能替这台设备经办：在这家店、在用、有「包房终端」权限 */
 async function terminalActorOf(db: Db, staffId: number, storeId: number): Promise<Actor | null> {
