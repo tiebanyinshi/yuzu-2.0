@@ -7,6 +7,8 @@ import type { UsageDetail } from '../src/shared/usages';
 import { buildWorkbook } from '../src/server/lib/xlsx';
 import { api, ok, runRollback, setup, type TestContext } from './helpers';
 import { priceSheet } from './price-workbook';
+import { readNetcafeSeat } from '../src/server/modules/netcafe-seat';
+import { readSnapshot } from '../src/server/db';
 import { ageUsage } from './usage-kit';
 import { enterWithBill, seqTag } from './desk-kit';
 
@@ -55,37 +57,6 @@ const open = (spaceId: number, tagCode: string) => api(ctx.app, ctx.clerk, 'POST
 const off = () => ctx.sql`UPDATE netcafe_machines SET last_seen_at=now()-interval '3 minutes' WHERE hostname='NB01'`;
 const active = () => ok<NetcafePoll>(send('poll', { ...one.report, state: 'active' }));
 const prompt = (usageId: number, body: object) => ({ usageId, bindingVersion: 2, body, offer: { clientKey: randomUUID() } });
-
-it('同项目误填开台费，按小时和按时长都只挂计时费，后台禁止重新填回', async () => {
-  const path = '/api/admin/usage-rules';
-  const rules = await ok(api(ctx.app, ctx.owner, 'GET', path));
-  const { feeItemId } = rules.pricing['网吧'];
-  const guest = await enterWithBill(ctx, seqTag('N', 5));
-  const v = await view();
-  let expected = 0;
-  for (const [min, extraPrice, total] of [
-    [1, null, 3900],
-    [60, 3900, 3900],
-    [61, null, 7800],
-    [121, 3900, 11700],
-  ] as const) {
-    const rule = { feeItemId, openFeeItemId: feeItemId, minMinutes: 60, stepMinutes: 60, hourPrice: 3900, extraPrice };
-    const invalid = { ...rules, pricing: { ...rules.pricing, 网吧: rule } };
-    expect((await api(ctx.app, ctx.owner, 'PUT', path, invalid)).status).toBe(400);
-    await ctx.sql`UPDATE settings SET value=${ctx.sql.json(invalid)} WHERE key='usage_rules'`;
-    const usage = await ok<UsageDetail>(open(v.spaces[0]!.id, guest.tagCode));
-    expect(usage.pricing?.openFee).toBe(0);
-    await ageUsage(ctx, usage.id, min);
-    expect((await active()).seat).toMatchObject({ status: 'active', estimate: total });
-    const end = { usageId: usage.id, bindingVersion: 2, clientKey: randomUUID() };
-    for (let i = 0; i < 2; i++) expect(await ok(send('end', end))).toEqual({ ended: true });
-    const [sum] = await ctx.sql`SELECT sum(amount) AS amount FROM bill_lines WHERE bill_id=${guest.billId} AND status='active'`;
-    expected += total;
-    expect(Number(sum!.amount)).toBe(expected);
-  }
-  await ctx.sql`UPDATE settings SET value=${ctx.sql.json(rules)} WHERE key='usage_rules'`;
-  await report();
-});
 
 it('开台唤醒与闭店复核仅模拟，客机不能开台、指定餐品或操作电源；点餐已撤销，三类服务不挂账', async () => {
   const { machines, spaces } = await view();
@@ -191,4 +162,35 @@ it('已有请求或电源演练记录时回退不得删除资料及建表版本�
   await expect(runRollback(ctx.sql, '1173_netcafe_requests')).rejects.toThrow('拒绝删除');
   expect(await ctx.sql`SELECT version FROM schema_migrations WHERE version='1173_netcafe_requests.sql'`).toHaveLength(1);
   expect(await ctx.sql`SELECT id FROM netcafe_power_events LIMIT 1`).toHaveLength(1);
+});
+
+it('同项目误填开台费，按小时和按时长都只挂计时费，后台禁止重新填回', async () => {
+  const path = '/api/admin/usage-rules';
+  const rules = await ok(api(ctx.app, ctx.owner, 'GET', path));
+  const { feeItemId } = rules.pricing['网吧'];
+  const guest = await enterWithBill(ctx, seqTag('N', 5));
+  const v = await view();
+  let expected = 0;
+  for (const [min, extraPrice, total] of [
+    [1, null, 3900],
+    [60, 3900, 3900],
+    [61, null, 7800],
+    [121, 3900, 11700],
+  ] as const) {
+    const rule = { feeItemId, openFeeItemId: feeItemId, minMinutes: 60, stepMinutes: 60, hourPrice: 3900, extraPrice };
+    const invalid = { ...rules, pricing: { ...rules.pricing, 网吧: rule } };
+    expect((await api(ctx.app, ctx.owner, 'PUT', path, invalid)).status).toBe(400);
+    await ctx.sql`UPDATE settings SET value=${ctx.sql.json(invalid)} WHERE key='usage_rules'`;
+    const usage = await ok<UsageDetail>(open(v.spaces[0]!.id, guest.tagCode));
+    expect(usage.pricing?.openFee).toBe(0);
+    await ageUsage(ctx, usage.id, min);
+    expect(await readSnapshot(ctx.sql, (tx) => readNetcafeSeat(tx, usage.spaceId, new Date()))).toMatchObject({ status: 'active', estimate: total });
+    const end = { usageId: usage.id, bindingVersion: 2, clientKey: randomUUID() };
+    for (let i = 0; i < 2; i++) expect(await ok(send('end', end))).toEqual({ ended: true });
+    const [sum] = await ctx.sql`SELECT sum(amount) AS amount FROM bill_lines WHERE bill_id=${guest.billId} AND status='active'`;
+    expected += total;
+    expect(Number(sum!.amount)).toBe(expected);
+  }
+  await ctx.sql`UPDATE settings SET value=${ctx.sql.json(rules)} WHERE key='usage_rules'`;
+  await report();
 });
