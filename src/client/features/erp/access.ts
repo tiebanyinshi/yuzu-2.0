@@ -4,9 +4,12 @@ import type { Permission } from '@shared/permissions';
 import { useCan, useSession } from '../../lib/session';
 import { isStoreWorkPage, useStoreNavItems } from '../../components/storeNav';
 
-/** 看不看得到这个模块：有它要的权限之一；每月使用成本另给部门主管（没有单独的权限，按部门档案里的主管认） */
+/** 模块准入（含子页）：有它要的权限之一；每月使用成本另给部门主管（没有单独的权限，按部门档案里的主管认） */
 export const moduleAllowed = (key: ErpModuleKey, can: (p: Permission) => boolean, headOf: readonly number[] | undefined): boolean =>
   ERP_MODULES[key].perms.some((p) => can(p)) || (key === 'deptCost' && !!headOf?.length);
+
+// 采购模块还包含单独授权的比价、填单等页面。导航默认打开采购单列表，和列表的读接口一样要能查库存。
+export const canReadPurchaseOrders = (can: (p: Permission) => boolean) => can('inventory.read');
 
 /**
  * 当前账号在 ERP 里能用的模块（店主开着、依赖满足、有权限），能不能进 ERP、登录后落在哪一页，
@@ -17,7 +20,9 @@ export function useErpAccess() {
   const can = useCan();
   // 对客导览不算门店的工作页面（所有岗位都能看，只用 ERP 的人不因此多出「返回门店」）
   const storeNav = useStoreNavItems().filter(isStoreWorkPage);
-  const modules = ERP_MODULE_KEYS.filter((k) => session.erpModules.includes(k) && moduleAllowed(k, can, session.headOf));
+  const allowed = ERP_MODULE_KEYS.filter((k) => session.erpModules.includes(k) && moduleAllowed(k, can, session.headOf));
+  // 侧栏、窄屏导航、首页卡片和门店首页的默认去向只选能打开的入口。子页仍走各自的权限。
+  const modules = allowed.filter((k) => k !== 'purchasing' || canReadPurchaseOrders(can));
   const canSettings = can('settings.manage');
   // 原来后台里归 ERP 的分区（门店与主体、对外接口、期初与旧账、操作审计，店主 2026-11-24，docs/BOARDS.md）：
   // 只有这些权限（比如只看审计）、没有能用的 ERP 模块的，也要进得了 ERP 找到它们（Codex 审查 292af3d）
@@ -25,7 +30,7 @@ export function useErpAccess() {
   return {
     modules,
     /** 能进 ERP：有能用的模块，或者是能改模块开关的店主，或者有归 ERP 的设置分区 */
-    canEnter: modules.length > 0 || canSettings || adminSections.length > 0,
+    canEnter: allowed.length > 0 || canSettings || adminSections.length > 0,
     adminSections,
     canSettings,
     /** 只用 ERP 的人登录后直接进第一个能用的模块 */

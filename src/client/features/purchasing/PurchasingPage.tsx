@@ -1,6 +1,6 @@
 import { PurchasingTabs } from './PurchasingTabs';
 import { useEffect, useState } from 'react';
-import { Link, Navigate } from 'react-router';
+import { Link } from 'react-router';
 import { Plus, Settings2 } from 'lucide-react';
 import type { PoStatus } from '@shared/purchasing';
 import { PO_PAGE_SIZE, PO_SORT_LABELS, PO_SORTS } from '@shared/purchase-sort';
@@ -61,8 +61,6 @@ export function PurchasingPage() {
     return () => clearTimeout(t);
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [q, urlQ]);
-
-  if (!can('inventory.read')) return <Navigate to="/crm" replace />;
 
   return (
     <>

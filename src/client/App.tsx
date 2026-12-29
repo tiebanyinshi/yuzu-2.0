@@ -43,7 +43,7 @@ import { homeIsEmenu, homeIsRoomTerminal } from './lib/landing';
 import { useCan, useOptionalSession } from './lib/session';
 import { sectionAllowed, type DeptSection } from '@shared/store-sections';
 import { visibleStoreNav } from './components/storeNav';
-import { useErpAccess } from './features/erp/access';
+import { canReadPurchaseOrders, useErpAccess } from './features/erp/access';
 import { lazyPage } from './lib/lazyPage';
 
 // 通过会话与岗位判断、进入会员工作台时再下载会员与收款界面。网络诊断和前台布局仍随首屏加载。
@@ -321,6 +321,12 @@ function AuthGate({ shell = 'app' }: { shell?: 'app' | 'admin' | 'erp' | 'wcp' |
       )}
     </SessionProvider>
   );
+}
+
+// 收藏夹和旧链接也在挂载页面、发起查询前拦住。门店首页会自动进入 ERP，拒绝时留在 ERP 首页。
+function PurchaseReadGate() {
+  const can = useCan();
+  return canReadPurchaseOrders(can) ? <Outlet /> : <Navigate to="/erp" replace />;
 }
 
 /** 首页：前台进入会员工作台；只用 ERP 的人（库存、采购、货款职责）直接进 ERP 的第一个模块；只管厨房的岗位进入餐饮，只管客房打扫的进入客房 */
@@ -688,16 +694,21 @@ const router = createBrowserRouter([
       { path: 'inventory/:tab?', element: <InventoryPage /> },
       { path: 'todo', element: <TodoPage /> },
       { path: 'approvals', element: <ApprovalsPage /> },
-      { path: 'purchasing', element: <PurchasingPage /> },
+      {
+        element: <PurchaseReadGate />,
+        children: [
+          { path: 'purchasing', element: <PurchasingPage /> },
+          { path: 'purchasing/ordered', element: <OrderedPage /> },
+          { path: 'purchasing/suggestions', element: <SuggestionsPage /> },
+          { path: 'purchasing/sourcing', element: <SourcingPage /> },
+          { path: 'purchasing/sourcing/:id', element: <SourcingDetailPage /> },
+          { path: 'purchasing/urgent', element: <UrgentPage /> },
+        ],
+      },
       { path: 'purchasing/new', element: <PoFormPage mode="new" /> },
-      { path: 'purchasing/ordered', element: <OrderedPage /> },
       // 采购「流程进度」页（8.0.17）：店主 2026-12-09《ERP 供应链模块优化》需求 2 移除页面与页签，旧地址回到采购单；单据里的流程图照旧
       { path: 'purchasing/flow', element: <Navigate to="/purchasing" replace /> },
-      { path: 'purchasing/suggestions', element: <SuggestionsPage /> },
-      { path: 'purchasing/sourcing', element: <SourcingPage /> },
-      { path: 'purchasing/sourcing/:id', element: <SourcingDetailPage /> },
       // 急采（8.0.1 采购组整改 05：由采购登记、按金额分级审批）
-      { path: 'purchasing/urgent', element: <UrgentPage /> },
       { path: 'purchasing/urgent/new', element: <UrgentDocFormPage /> },
       { path: 'purchasing/urgent/:id/edit', element: <UrgentDocFormPage /> },
       // 采购规则（8.0.1 采购组整改 01：从 ERP「模块设置」挪过来）
