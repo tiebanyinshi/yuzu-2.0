@@ -13,13 +13,16 @@ import { join, resolve } from 'node:path';
 import { afterEach, describe, expect, it } from 'vitest';
 import {
   bytesToBase64,
+  computeTextDrawPlacement,
   isMacDesktopUserAgent,
   isSafariUserAgent,
+  MAC_USB_HORIZONTAL_INSET_DOTS,
   MAC_USB_PRINT_DEFAULT_PORT,
   MAC_USB_PRINT_DEFAULT_URL,
   MAC_USB_RECEIPT_WIDTH_DOTS,
   normalizeMacUsbUrl,
   parseMacUsbReceiptMode,
+  resolveTextDrawAlign,
   rgbaToMonoBytes,
 } from '@shared/mac-usb-print';
 import { probe, sendToPrinter } from '../src/server/devices/netprint';
@@ -245,6 +248,66 @@ describe('Mac USB 共享纯函数', () => {
     const src = readFileSync(INSTALLER, 'utf8');
     // 禁止 $VAR 直接紧跟非 ASCII 字符（bash 3.2 会将中文吃进变量名）
     expect(src).not.toMatch(/\$[A-Za-z_][A-Za-z0-9_]*[^\x00-\x7F]/);
+  });
+
+  it('576 点宽位图文字安全定位：右对齐金额以右边界锚定不切尾巴，超宽时在安全区内夹紧', () => {
+    const W = MAC_USB_RECEIPT_WIDTH_DOTS;
+    const inset = MAC_USB_HORIZONTAL_INSET_DOTS;
+
+    // 显式 text-right 与 flex 贴右标签（如 PRE-BILL / 散客）均走右对齐锚点
+    expect(resolveTextDrawAlign('right', 480, 572, W, inset)).toBe('right');
+    expect(resolveTextDrawAlign('left', 490, 572, W, inset)).toBe('right');
+    expect(resolveTextDrawAlign('left', 4, 240, W, inset)).toBe('left');
+    expect(resolveTextDrawAlign('center', 180, 396, W, inset)).toBe('center');
+
+    // 右对齐金额 Canvas 实测略宽（如 ¥698.00：DOM 宽 86、Canvas 实测 92）时锚在右内边距 572 之内不裁切
+    const rightClip = computeTextDrawPlacement({
+      align: 'right',
+      boxLeft: 486,
+      boxRight: 572,
+      measuredWidth: 92,
+      canvasWidth: W,
+      insetX: inset,
+      rightOverhang: 1,
+    });
+    expect(rightClip.align).toBe('right');
+    expect(rightClip.x).toBeLessThanOrEqual(W - inset - 1);
+    expect(rightClip.maxWidth).toBeDefined();
+    expect(rightClip.maxWidth!).toBeLessThanOrEqual(86 * 1.02 + 0.01);
+
+    // 正常宽度右对齐不压缩
+    const rightExact = computeTextDrawPlacement({
+      align: 'right',
+      boxLeft: 486,
+      boxRight: 572,
+      measuredWidth: 87,
+      canvasWidth: W,
+      insetX: inset,
+    });
+    expect(rightExact).toEqual({ align: 'right', x: 572 });
+
+    // 左对齐超长单行不会突破右安全区
+    const leftWide = computeTextDrawPlacement({
+      align: 'left',
+      boxLeft: 4,
+      boxRight: 570,
+      measuredWidth: 610,
+      canvasWidth: W,
+      insetX: inset,
+    });
+    expect(leftWide.x).toBe(inset);
+    expect(leftWide.maxWidth).toBe(W - inset * 2);
+
+    // 居中超偏右会被拉回安全区内
+    const centerShift = computeTextDrawPlacement({
+      align: 'center',
+      boxLeft: 500,
+      boxRight: 570,
+      measuredWidth: 100,
+      canvasWidth: W,
+      insetX: inset,
+    });
+    expect(centerShift.x + 50).toBeLessThanOrEqual(W - inset);
   });
 });
 

@@ -128,6 +128,13 @@ test.describe('本机打印', () => {
     const bytes = Buffer.from(slip.bitmapBase64, 'base64');
     expect(bytes.length).toBe(72 * slip.height);
     expect(bytes.some((b) => b !== 0)).toBe(true);
+    // 校验左右安全边距：最左 2 列与最右 2 列像素全程保持纯白，避免右对齐金额尾巴被画布边缘裁切
+    for (let row = 0; row < slip.height; row++) {
+      const leftByte = bytes[row * 72]!;
+      const rightByte = bytes[row * 72 + 71]!;
+      expect(leftByte & 0xc0).toBe(0);
+      expect(rightByte & 0x03).toBe(0);
+    }
 
     // 2. 本机打印设置页：默认自动检测、自动识别连接状态、展示一键安装命令，支持切换「关闭」回到浏览器打印
     await page.goto('/print/setup');

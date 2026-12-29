@@ -3,7 +3,16 @@
 // · 高度严格跟随单据实际内容，不设固定纸张高度、绝不分页截断；
 // · 多联单（如多人跨房开房单带 print:break-after-page）按联拆分，每联独立自适应切纸。
 
-import { bytesToBase64, MAC_USB_PRINT_MAX_HEIGHT_DOTS, MAC_USB_RECEIPT_WIDTH_DOTS, rgbaToMonoBytes, type MacUsbRasterSlip } from '@shared/mac-usb-print';
+import {
+  bytesToBase64,
+  computeTextDrawPlacement,
+  MAC_USB_HORIZONTAL_INSET_DOTS,
+  MAC_USB_PRINT_MAX_HEIGHT_DOTS,
+  MAC_USB_RECEIPT_WIDTH_DOTS,
+  resolveTextDrawAlign,
+  rgbaToMonoBytes,
+  type MacUsbRasterSlip,
+} from '@shared/mac-usb-print';
 
 const WHITE = 'rgb(255, 255, 255)';
 const BLACK = 'rgb(0, 0, 0)';
@@ -103,8 +112,8 @@ function drawBorderSide(ctx: CanvasRenderingContext2D, x1: number, y1: number, x
   ctx.restore();
 }
 
-function drawElementChrome(ctx: CanvasRenderingContext2D, rect: DOMRect, rootRect: DOMRect, scale: number, style: CSSStyleDeclaration) {
-  const x = (rect.left - rootRect.left) * scale;
+function drawElementChrome(ctx: CanvasRenderingContext2D, rect: DOMRect, rootRect: DOMRect, scale: number, insetX: number, style: CSSStyleDeclaration) {
+  const x = insetX + (rect.left - rootRect.left) * scale;
   const y = (rect.top - rootRect.top) * scale;
   const w = rect.width * scale;
   const h = rect.height * scale;
@@ -144,7 +153,7 @@ function loadImage(src: string): Promise<HTMLImageElement | null> {
   });
 }
 
-async function drawSvgElement(ctx: CanvasRenderingContext2D, svg: SVGSVGElement, rect: DOMRect, rootRect: DOMRect, scale: number) {
+async function drawSvgElement(ctx: CanvasRenderingContext2D, svg: SVGSVGElement, rect: DOMRect, rootRect: DOMRect, scale: number, insetX: number) {
   const clone = svg.cloneNode(true) as SVGSVGElement;
   if (!clone.getAttribute('xmlns')) clone.setAttribute('xmlns', 'http://www.w3.org/2000/svg');
   const w = Math.max(1, Math.round(rect.width * scale));
@@ -153,7 +162,7 @@ async function drawSvgElement(ctx: CanvasRenderingContext2D, svg: SVGSVGElement,
   clone.setAttribute('height', String(h));
   const xml = new XMLSerializer().serializeToString(clone);
   const img = await loadImage(`data:image/svg+xml;charset=utf-8,${encodeURIComponent(xml)}`);
-  if (img) ctx.drawImage(img, (rect.left - rootRect.left) * scale, (rect.top - rootRect.top) * scale, rect.width * scale, rect.height * scale);
+  if (img) ctx.drawImage(img, insetX + (rect.left - rootRect.left) * scale, (rect.top - rootRect.top) * scale, rect.width * scale, rect.height * scale);
 }
 
 /** 按浏览器真实换行切片：单行 O(1)，多行用二分法按 Range.getClientRects 精确切出每行文字与坐标 */
@@ -200,20 +209,44 @@ function extractTextSegments(textNode: Text): Array<{ text: string; rect: DOMRec
   return out;
 }
 
-function drawTextNode(ctx: CanvasRenderingContext2D, node: Text, parentStyle: CSSStyleDeclaration, rootRect: DOMRect, scale: number) {
+function drawTextNode(ctx: CanvasRenderingContext2D, node: Text, parentStyle: CSSStyleDeclaration, rootRect: DOMRect, scale: number, insetX: number, targetWidth: number) {
   const segments = extractTextSegments(node);
   if (segments.length === 0) return;
   const fontSize = (parseFloat(parentStyle.fontSize) || 12) * scale;
   const color = parseCssColor(parentStyle.color);
   ctx.save();
   ctx.font = `${parentStyle.fontStyle || 'normal'} ${parentStyle.fontWeight || '400'} ${fontSize.toFixed(2)}px ${parentStyle.fontFamily || 'sans-serif'}`;
+  const rawLetterSpacing = parseFloat(parentStyle.letterSpacing);
+  if (Number.isFinite(rawLetterSpacing) && rawLetterSpacing !== 0 && 'letterSpacing' in ctx) {
+    (ctx as CanvasRenderingContext2D & { letterSpacing: string }).letterSpacing = `${(rawLetterSpacing * scale).toFixed(2)}px`;
+  }
   ctx.fillStyle = color && color.lum > 180 ? WHITE : BLACK;
   ctx.textBaseline = 'middle';
-  ctx.textAlign = 'left';
   for (const seg of segments) {
-    const x = (seg.rect.left - rootRect.left) * scale;
+    const boxLeft = insetX + (seg.rect.left - rootRect.left) * scale;
+    const boxRight = insetX + (seg.rect.right - rootRect.left) * scale;
+    const align = resolveTextDrawAlign(parentStyle.textAlign || 'left', boxLeft, boxRight, targetWidth, insetX);
+    ctx.textAlign = align;
+    const metrics = ctx.measureText(seg.text);
+    const bboxWidth = typeof metrics.actualBoundingBoxLeft === 'number' && typeof metrics.actualBoundingBoxRight === 'number' ? metrics.actualBoundingBoxLeft + metrics.actualBoundingBoxRight : 0;
+    const measuredWidth = Math.max(metrics.width, bboxWidth);
+    const placement = computeTextDrawPlacement({
+      align,
+      boxLeft,
+      boxRight,
+      measuredWidth,
+      canvasWidth: targetWidth,
+      insetX,
+      rightOverhang: align === 'right' && typeof metrics.actualBoundingBoxRight === 'number' ? Math.max(0, metrics.actualBoundingBoxRight) : 0,
+      leftOverhang: align === 'left' && typeof metrics.actualBoundingBoxLeft === 'number' ? Math.max(0, metrics.actualBoundingBoxLeft) : 0,
+    });
+    ctx.textAlign = placement.align;
     const y = (seg.rect.top + seg.rect.height / 2 - rootRect.top) * scale;
-    ctx.fillText(seg.text, x, y);
+    if (placement.maxWidth !== undefined) {
+      ctx.fillText(seg.text, placement.x, y, placement.maxWidth);
+    } else {
+      ctx.fillText(seg.text, placement.x, y);
+    }
   }
   ctx.restore();
 }
@@ -256,7 +289,9 @@ async function renderSingleElementToMonoSlip(root: HTMLElement, targetWidth = MA
   const innerH = rawRect.height - padT - padB;
   const rootRect = innerW > 20 && innerH > 10 ? new DOMRect(rawRect.left + padL, rawRect.top + padT, innerW, innerH) : rawRect;
   if (rootRect.width <= 0 || rootRect.height <= 0) throw new Error('单据内容尚未渲染完成');
-  const scale = targetWidth / rootRect.width;
+  const insetX = targetWidth >= 64 ? MAC_USB_HORIZONTAL_INSET_DOTS : 0;
+  const innerTargetWidth = Math.max(1, targetWidth - insetX * 2);
+  const scale = innerTargetWidth / rootRect.width;
   const height = Math.min(MAC_USB_PRINT_MAX_HEIGHT_DOTS, Math.max(1, Math.ceil(rootRect.height * scale)));
 
   const canvas = document.createElement('canvas');
@@ -269,7 +304,7 @@ async function renderSingleElementToMonoSlip(root: HTMLElement, targetWidth = MA
 
   const walk = async (node: Node, parentStyle: CSSStyleDeclaration) => {
     if (node.nodeType === Node.TEXT_NODE) {
-      drawTextNode(ctx, node as Text, parentStyle, rootRect, scale);
+      drawTextNode(ctx, node as Text, parentStyle, rootRect, scale, insetX, targetWidth);
       return;
     }
     if (node.nodeType !== Node.ELEMENT_NODE) return;
@@ -277,18 +312,18 @@ async function renderSingleElementToMonoSlip(root: HTMLElement, targetWidth = MA
     const style = getComputedStyle(el);
     if (isHiddenElement(el, style)) return;
     const rect = el.getBoundingClientRect();
-    if (el !== root) drawElementChrome(ctx, rect, rootRect, scale, style);
+    if (el !== root) drawElementChrome(ctx, rect, rootRect, scale, insetX, style);
 
     if (el instanceof HTMLCanvasElement) {
-      if (el.width > 0 && el.height > 0) ctx.drawImage(el, (rect.left - rootRect.left) * scale, (rect.top - rootRect.top) * scale, rect.width * scale, rect.height * scale);
+      if (el.width > 0 && el.height > 0) ctx.drawImage(el, insetX + (rect.left - rootRect.left) * scale, (rect.top - rootRect.top) * scale, rect.width * scale, rect.height * scale);
       return;
     }
     if (el instanceof HTMLImageElement) {
-      if (el.complete && el.naturalWidth > 0) ctx.drawImage(el, (rect.left - rootRect.left) * scale, (rect.top - rootRect.top) * scale, rect.width * scale, rect.height * scale);
+      if (el.complete && el.naturalWidth > 0) ctx.drawImage(el, insetX + (rect.left - rootRect.left) * scale, (rect.top - rootRect.top) * scale, rect.width * scale, rect.height * scale);
       return;
     }
     if (el instanceof SVGSVGElement) {
-      await drawSvgElement(ctx, el, rect, rootRect, scale);
+      await drawSvgElement(ctx, el, rect, rootRect, scale, insetX);
       return;
     }
 
