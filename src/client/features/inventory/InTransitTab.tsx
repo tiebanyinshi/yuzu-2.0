@@ -13,12 +13,15 @@ const qty = (l: InTransitLine, milli: number) => `${formatQty(milli)} ${l.invent
 
 export function InTransitTab() {
   const [days, setDays] = useState<InTransitDays>(30);
-  const [page, setPage] = useState(1);
+  const [history, setHistory] = useState<number[]>([]);
+  const cursor = history.at(-1);
+  const page = history.length + 1;
   const list = useQuery({
-    queryKey: ['inv', 'in-transit', days, page],
-    queryFn: () => api.get<InTransitList>(`/api/inventory/in-transit?days=${days}${page > 1 ? `&page=${page}` : ''}`),
+    queryKey: ['inv', 'in-transit', days, cursor],
+    queryFn: () => api.get<InTransitList>(`/api/inventory/in-transit?days=${days}${cursor ? `&before=${cursor}` : ''}`),
   });
   const rows = list.data?.lines;
+  const nextCursor = list.data?.nextCursor;
   const late = rows?.filter((l) => l.late).length ?? 0;
   return (
     <div className="scroll-thin min-h-0 flex-1 space-y-3 overflow-y-auto px-5 py-4 md:px-7" data-testid="in-transit-tab">
@@ -30,7 +33,7 @@ export function InTransitTab() {
           className="ml-auto"
           value={`${days}`}
           onChange={(v) => {
-            setPage(1);
+            setHistory([]);
             setDays(Number(v) as InTransitDays);
           }}
           ariaLabel="看多近下的采购单"
@@ -42,20 +45,20 @@ export function InTransitTab() {
           ]}
         />
       </div>
-      {(page > 1 || list.data?.nextPage) && (
+      {(page > 1 || nextCursor) && (
         <div className="flex flex-wrap items-center gap-3 text-[13px]">
-          <Button size="sm" variant="secondary" disabled={page === 1} onClick={() => setPage(page - 1)}>
+          <Button size="sm" variant="secondary" disabled={page === 1} onClick={() => setHistory(history.slice(0, -1))}>
             上一页
           </Button>
           第 {page} 页
-          <Button size="sm" variant="secondary" disabled={!list.data?.nextPage} onClick={() => setPage(page + 1)}>
+          <Button size="sm" variant="secondary" disabled={!nextCursor} onClick={() => nextCursor && setHistory([...history, nextCursor])}>
             下一页
           </Button>
         </div>
       )}
       {rows && rows.length > 0 && (
         <p className="text-[12.5px] text-ink-2" data-testid="in-transit-summary">
-          {page > 1 || list.data?.nextPage ? '本页在途' : '在途'} <b className="num">{rows.length}</b> 行
+          {page > 1 || nextCursor ? '本页在途' : '在途'} <b className="num">{rows.length}</b> 行
           {late > 0 && (
             <>
               ，其中 <b className="num text-clay">{late}</b> 行过了预计到货日期

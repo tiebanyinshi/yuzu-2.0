@@ -111,7 +111,7 @@ export interface InTransitList {
   /** 下单日期从哪天起（全部在途时为空） */
   since: string | null;
   lines: InTransitLine[];
-  nextPage?: number;
+  nextCursor: number | null;
 }
 
 // ── 几张采购单一起收货（店主 2026-12-12，docs/INBOUND.md 第 7 节） ──

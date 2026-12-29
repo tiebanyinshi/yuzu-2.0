@@ -13,9 +13,9 @@ import type { Deps } from '../../lib/context';
 import { parse } from '../../lib/validate';
 import { todayIn } from './common';
 
-const PAGE_SIZE = 2000;
 const Query = z.object({
-  page: z.coerce.number().int().min(1).max(1000000).default(1),
+  before: z.coerce.number().int().positive().optional(),
+  limit: z.coerce.number().int().min(1).max(200).default(50),
   days: z.coerce
     .number()
     .int()
@@ -23,7 +23,7 @@ const Query = z.object({
     .default(30),
 });
 
-export async function inTransit(db: Db, days: InTransitDays, today: string, page = 1): Promise<InTransitList> {
+export async function inTransit(db: Db, days: InTransitDays, today: string, limit = 50, before?: number): Promise<InTransitList> {
   const since = days === 0 ? null : shiftDate(today, -days);
   const rows = await db<(Omit<InTransitLine, 'late' | 'remainingMilli' | 'departments'> & { requests: { requestNo: string; departmentId: number; departmentName: string }[] })[]>`
     SELECT pl.id AS po_line_id, po.id AS po_id, po.doc_no AS po_no, coalesce(s.name, '自购 · ' || po.self_channel) AS supplier_name,
@@ -48,9 +48,17 @@ export async function inTransit(db: Db, days: InTransitDays, today: string, page
     ) arrived
     WHERE pl.base_qty_milli - pl.stopped_milli > arrived.received_milli AND po.status = 'approved' AND NOT po.backfill
       ${since ? db`AND po.order_date >= ${since}` : db``}
+      ${
+        before
+          ? db`AND (coalesce(po.expected_date, 'infinity'::date), po.order_date, po.id, pl.line_no) > (
+        SELECT coalesce(o.expected_date, 'infinity'::date), o.order_date, o.id, l.line_no
+        FROM purchase_order_lines l JOIN purchase_orders o ON o.id = l.po_id WHERE l.id = ${before}
+      )`
+          : db``
+      }
     ORDER BY po.expected_date ASC NULLS LAST, po.order_date, po.id, pl.line_no
-    LIMIT ${PAGE_SIZE + 1} OFFSET ${(page - 1) * PAGE_SIZE}`;
-  const hasMore = rows.length > PAGE_SIZE;
+    LIMIT ${limit + 1}`;
+  const hasMore = rows.length > limit;
   if (hasMore) rows.pop();
   const lines: InTransitLine[] = [];
   for (const { requests, ...r } of rows) {
@@ -71,12 +79,13 @@ export async function inTransit(db: Db, days: InTransitDays, today: string, page
       departments: [...byDept.values()],
     });
   }
-  return { days, since, lines, ...(hasMore ? { nextPage: page + 1 } : {}) };
+  return { days, since, lines, nextCursor: hasMore ? lines.at(-1)!.poLineId : null };
 }
 
 export function registerInTransitRoutes(app: FastifyInstance, deps: Deps) {
   app.get('/api/inventory/in-transit', { preHandler: guard('inventory.read') }, async (req) => {
-    const { days, page } = parse(Query, req.query);
-    return inTransit(deps.sql, days, todayIn(deps.config.timezone), page);
+    const { days, before, limit } = parse(Query, req.query);
+    // 预计到货与采购日期按门店自然日核对。
+    return inTransit(deps.sql, days, todayIn(deps.config.timezone), limit, before);
   });
 }

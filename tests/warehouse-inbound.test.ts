@@ -202,18 +202,19 @@ it('前面有两千行已终止，也能看到后面的在途物品，按剩余�
   expect(r.body.lines.filter((l) => l.materialId === m.id)).toEqual([expect.objectContaining({ remainingMilli: q(9) })]);
 });
 
-it('两千行以上仍在途时可翻页，按稳定顺序取回尾行', async () => {
+it('在途翻页期间前一行终止，下一页不漏行', async () => {
   const m = await material('W-MORE', '在途饮料', '600ml', '69000100012');
   const [po] = await ctx.sql`INSERT INTO purchase_orders(doc_no,supplier_id,status,order_date,expected_date,created_by,is_synthetic)
     VALUES ('W-MORE-PO',${supplierId},'draft',${today},${shiftDate(today, -1)},${ctx.ownerId},true) RETURNING id`;
   const rows = await ctx.sql`INSERT INTO purchase_order_lines(po_id,line_no,material_id,purchase_qty_milli,purchase_unit,inventory_unit,factor_milli,base_qty_milli,price_cents,amount_cents)
-    SELECT ${po!.id}, i, ${m.id}, 1000, '箱', '瓶', 12000, 12000, 2400, 2400 FROM generate_series(1,2001) i RETURNING id,line_no`;
+    SELECT ${po!.id}, i, ${m.id}, 1000, '箱', '瓶', 12000, 12000, 2400, 2400 FROM generate_series(1,3) i RETURNING id,line_no`;
   await ctx.sql`UPDATE purchase_orders SET status='approved',approved_by=${ctx.ownerId},approved_at=now() WHERE id=${po!.id}`;
-  const first = await api<InTransitList>(ctx.app, keeper, 'GET', '/api/inventory/in-transit?days=0');
-  expect(first.body.lines).toHaveLength(2000);
-  expect(first.body.nextPage).toBe(2);
-  const last = await api<InTransitList>(ctx.app, keeper, 'GET', '/api/inventory/in-transit?days=0&page=2');
-  expect(last.body.nextPage).toBeUndefined();
+  const first = await api<InTransitList>(ctx.app, keeper, 'GET', '/api/inventory/in-transit?days=0&limit=2');
+  expect(first.body.lines).toHaveLength(2);
+  expect(first.body.nextCursor).toBe(first.body.lines[1]!.poLineId);
+  await ctx.sql`UPDATE purchase_order_lines SET stopped_milli=base_qty_milli WHERE id=${first.body.lines[0]!.poLineId}`;
+  const last = await api<InTransitList>(ctx.app, keeper, 'GET', `/api/inventory/in-transit?days=0&before=${first.body.nextCursor}`);
+  expect(last.body.nextCursor).toBeNull();
   const all = [...first.body.lines, ...last.body.lines].filter((l) => l.materialId === m.id);
   expect(all.map((l) => l.poLineId)).toEqual(rows.sort((a, b) => a.lineNo - b.lineNo).map((l) => Number(l.id)));
 });
