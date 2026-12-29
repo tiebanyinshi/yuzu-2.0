@@ -16,12 +16,10 @@ import {
   type OpeningPayableDoc,
   type PayablesOverview,
   type PaymentDoc,
-  type ApOffsetDoc,
   type Statement,
   type StatementRow,
   type SupplierBalance,
   type SupplierCredit,
-  type SupplierRefundDoc,
 } from '@shared/purchasing';
 import { formatAmount } from '@shared/money';
 import { isUniqueViolation, readSnapshot, type Db, type Tx, type Fragment } from '../../db';
@@ -45,6 +43,9 @@ import { contractPlan } from '../payments/plan';
 import { assertNoHoldOnReceipts } from '../payments/hold';
 import { loadPaymentRules } from '../payments/rules';
 import { assertContractNotDue } from './contract-due';
+import { getOffset, getRefund, listOffsets, listRefunds } from './payable-settlements';
+
+export { getOffset, getRefund };
 
 const id = z.number().int().positive();
 
@@ -766,31 +767,6 @@ const findByKey = async (db: Db, key: string, opType: string, requestHash: strin
   return row.refId;
 };
 
-export async function getOffset(db: Db, offsetId: number): Promise<ApOffsetDoc> {
-  const [o] = await db<
-    (Omit<ApOffsetDoc, 'lines' | 'supplier' | 'credit'> & { supplierId: number; supplierName: string; creditPaymentId: number | null; creditReturnId: number | null; creditDocNo: string })[]
-  >`
-    SELECT o.id, o.doc_no, o.status, o.offset_date, o.amount_cents, o.note, o.is_synthetic, o.created_at, o.voided_at, o.void_reason,
-           cb.display_name AS created_by_name, vb.display_name AS voided_by_name, s.id AS supplier_id, s.name AS supplier_name,
-           o.credit_payment_id, o.credit_return_id, coalesce(p.doc_no, d.doc_no) AS credit_doc_no
-    FROM ap_offsets o JOIN suppliers s ON s.id = o.supplier_id JOIN staff cb ON cb.id = o.created_by LEFT JOIN staff vb ON vb.id = o.voided_by
-    LEFT JOIN payments p ON p.id = o.credit_payment_id LEFT JOIN inv_docs d ON d.id = o.credit_return_id
-    WHERE o.id = ${offsetId}`;
-  if (!o) throw notFound('核销记录不存在');
-  const lines = await db<ApOffsetDoc['lines']>`
-    SELECT ol.id, CASE WHEN ol.receipt_doc_id IS NOT NULL THEN 'receipt' ELSE 'opening' END AS kind,
-           coalesce(ol.receipt_doc_id, ol.opening_payable_id) AS target_id, coalesce(d.doc_no, op.doc_no) AS doc_no, ol.amount_cents
-    FROM ap_offset_lines ol LEFT JOIN inv_docs d ON d.id = ol.receipt_doc_id LEFT JOIN opening_payables op ON op.id = ol.opening_payable_id
-    WHERE ol.offset_id = ${offsetId} ORDER BY ol.id`;
-  const { supplierId, supplierName, creditPaymentId, creditReturnId, creditDocNo, ...rest } = o;
-  return {
-    ...rest,
-    supplier: { id: supplierId, name: supplierName },
-    credit: creditPaymentId ? { kind: 'prepayment', id: creditPaymentId, docNo: creditDocNo } : { kind: 'return', id: creditReturnId!, docNo: creditDocNo },
-    lines,
-  };
-}
-
 /** 核销：用一笔预付款或退货余额抵扣同一供应商的应付（收货、期初未付）；不动钱、不记应付流水，登记即生效 */
 export async function createOffset(deps: Deps, raw: unknown, actor: Actor, ip?: string) {
   const input = parse(OffsetInput, raw);
@@ -854,25 +830,6 @@ export async function voidOffset(deps: Deps, offsetId: number, raw: unknown, act
     await logApproval(tx, 'ap_offset', offsetId, 'void', actor.id, reason);
   });
   return getOffset(deps.sql, offsetId);
-}
-
-export async function getRefund(db: Db, refundId: number): Promise<SupplierRefundDoc> {
-  const [r] = await db<
-    (Omit<SupplierRefundDoc, 'supplier' | 'credit'> & { supplierId: number; supplierName: string; creditPaymentId: number | null; creditReturnId: number | null; creditDocNo: string })[]
-  >`
-    SELECT r.id, r.doc_no, r.status, r.refund_date, r.amount_cents, r.method, r.evidence, r.note, r.posts_ap, r.is_synthetic, r.created_at,
-           r.voided_at, r.void_reason, cb.display_name AS created_by_name, vb.display_name AS voided_by_name,
-           s.id AS supplier_id, s.name AS supplier_name, r.credit_payment_id, r.credit_return_id, coalesce(p.doc_no, d.doc_no) AS credit_doc_no
-    FROM supplier_refunds r JOIN suppliers s ON s.id = r.supplier_id JOIN staff cb ON cb.id = r.created_by LEFT JOIN staff vb ON vb.id = r.voided_by
-    LEFT JOIN payments p ON p.id = r.credit_payment_id LEFT JOIN inv_docs d ON d.id = r.credit_return_id
-    WHERE r.id = ${refundId}`;
-  if (!r) throw notFound('供应商退款记录不存在');
-  const { supplierId, supplierName, creditPaymentId, creditReturnId, creditDocNo, ...rest } = r;
-  return {
-    ...rest,
-    supplier: { id: supplierId, name: supplierName },
-    credit: creditPaymentId ? { kind: 'prepayment', id: creditPaymentId, docNo: creditDocNo } : { kind: 'return', id: creditReturnId!, docNo: creditDocNo },
-  };
 }
 
 /** 供应商退款：供应商把预付款或退货的钱退回来，由财务登记即生效；挂账的记应付流水「供应商退款」 */
@@ -1034,12 +991,12 @@ export function registerPayableRoutes(app: FastifyInstance, deps: Deps) {
   // 可抵扣、核销与供应商退款（v0.7.12）
   app.get('/api/payables/suppliers/:id/credits', { preHandler: guard('payable.read') }, async (req) => supplierCredits(sql, docId(req)));
   const listQuery = z.object({ supplierId: z.coerce.number().int().positive().optional(), status: z.enum(['confirmed', 'voided']).optional() });
-  app.get('/api/payables/offsets', { preHandler: guard('payable.read') }, async (req) => listDocs('ap_offsets', parse(listQuery, req.query), sql`offset_date DESC, id DESC`, getOffset));
+  app.get('/api/payables/offsets', { preHandler: guard('payable.read') }, async (req) => listOffsets(sql, parse(listQuery, req.query)));
   app.get('/api/payables/offsets/by-key/:key', { preHandler: guard('payable.read') }, async (req) => foundByKey(sql, 'ap_offsets', req.params, 'offset', (id) => getOffset(sql, id)));
   app.get('/api/payables/offsets/:id', { preHandler: guard('payable.read') }, async (req) => getOffset(sql, docId(req)));
   app.post('/api/payables/offsets', { preHandler: guard('payable.manage') }, async (req, reply) => replyOnce(reply, await createOffset(deps, req.body, req.actor, req.ip)));
   app.post('/api/payables/offsets/:id/void', { preHandler: guard('finance.void') }, async (req) => voidOffset(deps, docId(req), req.body, req.actor));
-  app.get('/api/payables/refunds', { preHandler: guard('payable.read') }, async (req) => listDocs('supplier_refunds', parse(listQuery, req.query), sql`refund_date DESC, id DESC`, getRefund));
+  app.get('/api/payables/refunds', { preHandler: guard('payable.read') }, async (req) => listRefunds(sql, parse(listQuery, req.query)));
   app.get('/api/payables/refunds/by-key/:key', { preHandler: guard('payable.read') }, async (req) => foundByKey(sql, 'supplier_refunds', req.params, 'refund', (id) => getRefund(sql, id)));
   app.get('/api/payables/refunds/:id', { preHandler: guard('payable.read') }, async (req) => getRefund(sql, docId(req)));
   app.post('/api/payables/refunds', { preHandler: guard('payable.manage') }, async (req, reply) => replyOnce(reply, await createRefund(deps, req.body, req.actor, req.ip)));

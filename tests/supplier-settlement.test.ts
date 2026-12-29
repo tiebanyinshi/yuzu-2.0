@@ -221,6 +221,7 @@ test('退货余额、预付款、核销与供应商退款（#25、#20）', async
     const key = randomUUID();
     const created = await ok(offset(payer, 2_000, key));
     expect(created.offset).toMatchObject({ status: 'confirmed', amountCents: 2_000, credit: { kind: 'return', id: ret.id } });
+    expect(await ok(api(ctx.app, payer, 'GET', `/api/payables/offsets?supplierId=${supplierId}&status=confirmed`), 200)).toContainEqual(created.offset);
     expect((await offset(payer, 2_000, key)).status).toBe(200); // 同一编号重提
     expect(await openOf(rcB.id)).toMatchObject({ offsetCents: 2_000, openCents: 3_000 });
     expect(await creditsOf()).toEqual([]);
@@ -333,6 +334,7 @@ test('退货余额、预付款、核销与供应商退款（#25、#20）', async
       }),
     );
     expect(r.refund.postsAp).toBe(false);
+    expect(await ok(api(ctx.app, payer, 'GET', `/api/payables/refunds?supplierId=${cashSupplierId}&status=confirmed`), 200)).toContainEqual(r.refund);
     expect(await ctx.sql`SELECT 1 FROM ap_entries WHERE supplier_refund_id = ${r.refund.id}`).toHaveLength(0);
     expect((await creditsOf(cashSupplierId)).find((c) => c.id === ret.id)).toBeUndefined();
     await checksOk();
