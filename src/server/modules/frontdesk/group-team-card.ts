@@ -6,7 +6,7 @@ import { quotaTotal, type VisitTeamCard } from '@shared/group-reception';
 import type { Db } from '../../db';
 import { currentStoreId } from '../../lib/store-context';
 import { loadFrontdeskRules } from './common';
-import { rulesOf } from './group-reception';
+import { rulesOf } from './group-cover-rules';
 
 export async function teamCardOf(db: Db, visitId: number): Promise<VisitTeamCard | null> {
   const [row] = await db<

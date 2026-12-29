@@ -55,8 +55,11 @@ import { hashRequest } from '../../lib/idempotency';
 import { productWrite } from '../product-library-hook';
 import { businessDate, loadFrontdeskRules, lockGroups, lockVisits, nextDocNo, runIdempotent, saveKey, setTxTimeouts } from './common';
 import { derivedKey } from './guest-tx';
+import { rulesOf } from './group-cover-rules';
 import { teamCardOf } from './group-team-card';
 import { pricesColumn } from '../pricing';
+
+export { rulesOf };
 
 const clientKey = z.uuid('缺少有效的操作编号，请刷新页面后重试');
 
@@ -454,18 +457,6 @@ interface BookingRow {
   groupNo: string | null;
   closeReason: string | null;
 }
-
-export const rulesOf = (r: Partial<GroupCoverRules> | null | undefined): GroupCoverRules => {
-  const lines = storedQuota(r?.lines);
-  return {
-    coverTicket: r?.coverTicket ?? true,
-    includedItemIds: (r?.includedItemIds ?? []).map(Number),
-    includedCategories: r?.includedCategories ?? [],
-    selfPayItemIds: (r?.selfPayItemIds ?? []).map(Number),
-    // 清单套餐抄来的（1206-10）：名字、单价是建预订时的
-    ...(lines ? { lines: lines.map((l) => ({ kind: l.kind, refId: l.refId, tier: l.tier, name: l.name ?? '', qty: l.qty, unitCents: l.unitCents ?? 0 })) } : {}),
-  };
-};
 
 /** 存着的附加优惠（jsonb 字符串数组）读出来：不是字符串的不认 */
 const extrasOf = (raw: unknown): string[] => (Array.isArray(raw) ? raw.filter((x): x is string => typeof x === 'string' && x.length > 0) : []);
