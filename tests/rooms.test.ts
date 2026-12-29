@@ -117,8 +117,9 @@ test('后台：客房规则、房型、房间', async ({ step }) => {
       ['room_rules.enabled', true, false, 'rooms'],
       ['room_rules.checkout', true, true, 'rooms'],
       ['room_rules.hourlyGraceMinutes', true, true, 'rooms'],
-      ['room_rules.defaultDeposit', true, true, 'rooms'],
     ]);
+    // 押金在收银台实收。兼容字段仍在房间规则中，不再作为自动收款规则列出。
+    expect(rules.body.rules.defaultDeposit).toBe(0);
     expect(roomRules[0]!.updatedBy).toBeTruthy();
     expect((await board()).rooms.map((r) => [r.roomNo, r.status])).toEqual([
       ['301', 'vacant'],
