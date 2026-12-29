@@ -190,6 +190,8 @@ describe('客户端小程序：客服咨询核心流程与双入口', () => {
     await page.loadSession!(true);
     expect(page.data.open).toBe(true);
     expect(String(page.data.greetName)).toContain('林先生');
+    // 不得把脱敏手机号（138****6219）预填进回访电话框，防止误入库导致客服无法回拨
+    expect(page.data.leavePhone).toBe('');
 
     // 发送高频问题
     await page.sendMessage!('门票价格、过夜与儿童政策怎么算？', 'ticket');
@@ -206,15 +208,64 @@ describe('客户端小程序：客服咨询核心流程与双入口', () => {
     await page.onCancelQueue!();
     expect(page.data.mode).toBe('bot');
 
-    // 提交回电留言单
+    // 提交回电留言单：含星号脱敏手机号拦截不发送，完整手机号正常提交
     page.onOpenLeaveMsg!();
-    page.onLeavePhoneInput!({ detail: { value: '13800136219' } });
+    page.onLeavePhoneInput!({ detail: { value: '138****6219' } });
     page.onLeaveContentInput!({ detail: { value: '请帮我核对昨晚消费账单' } });
+    await page.onSubmitLeaveMsg!();
+    expect(sent.some((s) => s.path === '/v1/support/tickets')).toBe(false);
+
+    page.onLeavePhoneInput!({ detail: { value: '13800136219' } });
     await page.onSubmitLeaveMsg!();
     expect(sent.some((s) => s.path === '/v1/support/tickets')).toBe(true);
     expect(page.data.sheet).toBe('');
 
     // 清理轮询定时器
+    page.onUnload!();
+  });
+
+  it('服务结束低分评价：不传脱敏手机号，且提交后保留已评价确认态与主管回访提示', async () => {
+    const closedView = makeSessionView({
+      session: {
+        id: 18,
+        mode: 'closed',
+        topic: 'bill',
+        syncProfile: true,
+        queuePosition: 0,
+        agentName: '林舒',
+        agentCode: 'CS-02',
+        rated: false,
+        ratingScore: null,
+        ratingCallback: false,
+        closedAt: '2026-12-28T12:00:00.000Z',
+      },
+    });
+    const ratedView = makeSessionView({
+      session: {
+        ...closedView.session,
+        rated: true,
+        ratingScore: 2,
+        ratingCallback: true,
+      },
+    });
+    const { page, sent } = await mountPage('../src/pages/support/index', {
+      '/v1/support/session': { status: 200, data: closedView },
+      '/v1/support/rate': { status: 200, data: { session: ratedView, callbackTicketNo: 'CS-20261228-301' } },
+    });
+
+    await page.loadSession!(true);
+    expect(page.data.showRateCard).toBe(true);
+    expect(page.data.leavePhone).toBe('');
+
+    page.onPickStar!({ currentTarget: { dataset: { score: 2 } } });
+    await page.onSubmitRating!();
+
+    const rateReq = sent.find((s) => s.path === '/v1/support/rate');
+    expect(rateReq).toBeTruthy();
+    expect((rateReq!.data as { phone?: string }).phone).toBeUndefined();
+    expect(page.data.showRateCard).toBe(true);
+    expect(page.data.rated).toBe(true);
+    expect(page.data.ratingCallback).toBe(true);
     page.onUnload!();
   });
 

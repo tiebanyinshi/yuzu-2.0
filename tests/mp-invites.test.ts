@@ -242,10 +242,19 @@ describe('邀请好友', () => {
     expect([r1.statusCode, r2.statusCode].sort()).toEqual([201, 409]);
     const winner = r1.statusCode === 201 ? g : h;
     const winnerKey = randomUUID();
-    // 领到了以后作废：回领到的那一次（用领取的编号）
+    // 领到了以后作废：回领到的那一次（用领取的编号）；别的微信拿同一个编号既领不了也不能借作废接口套出邀请码与体验信息
     const [row] = await ctx.sql<{ claimClientKey: string }[]>`SELECT claim_client_key FROM mp_invites WHERE code = ${code}`;
     const done = await call('POST', '/api/mp/invites/claim/abandon', winner.openid, { clientKey: row!.claimClientKey });
     expect(done.json()).toMatchObject({ status: 'claimed', claimed: { code, replayed: true } });
+
+    const loser = winner === g ? h : g;
+    const crossClaim = await claim(loser.openid, code, { phone: loser.phone, clientKey: row!.claimClientKey });
+    expect([crossClaim.statusCode, crossClaim.json().error.code]).toEqual([409, 'CLIENT_KEY_REUSED']);
+    const diffPhoneReplay = await claim(winner.openid, code, { phone: loser.phone, clientKey: row!.claimClientKey });
+    expect([diffPhoneReplay.statusCode, diffPhoneReplay.json().error.code]).toEqual([409, 'CLIENT_KEY_REUSED']);
+    const crossAbandon = await call('POST', '/api/mp/invites/claim/abandon', loser.openid, { clientKey: row!.claimClientKey });
+    expect([crossAbandon.statusCode, crossAbandon.json().error.code]).toEqual([409, 'CLIENT_KEY_REUSED']);
+    expect(crossAbandon.body).not.toContain(code);
     void winnerKey;
   });
 

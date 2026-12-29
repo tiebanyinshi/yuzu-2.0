@@ -204,6 +204,7 @@ export async function createInvite(deps: Deps, openid: string, raw: unknown): Pr
       } catch (error) {
         // 码撞了（十位、三十二个字，几乎不会）：换一个再试
         if (attempt < 3 && isUniqueViolation(error, 'mp_invites_code_key')) continue;
+        if (isUniqueViolation(error, 'mp_invites_client_key_key')) throw conflict('CLIENT_KEY_REUSED', '这次邀请的编号已经用过，请重新点');
         throw error;
       }
     }
@@ -306,7 +307,18 @@ export async function claimInvite(deps: Deps, openid: string, code: string, raw:
       const state = await bindingStateOf(tx, openid);
       const [r] = await tx<InviteRow[]>`SELECT * FROM mp_invites WHERE code = ${code} FOR UPDATE`;
       if (!r) throw notFound('邀请不存在');
-      if (r.claimClientKey === input.clientKey) return claimedView(tx, r, true);
+      if (r.claimClientKey === input.clientKey) {
+        // 同一个编号重提：必须核对领取归属（同一微信绑定且同一手机号；未绑该微信时核对同一手机号），防止跨用户越权重放
+        const [owner] = await tx<{ openid: string | null; phone: string | null }[]>`
+          SELECT b.openid, m.phone
+          FROM mp_invites i
+          LEFT JOIN mp_bindings b ON b.id = i.invitee_binding_id
+          LEFT JOIN members m ON m.id = i.invitee_member_id
+          WHERE i.id = ${r.id}`;
+        const owned = r.inviteeBindingId !== null ? owner?.openid === openid && owner?.phone === input.phone : owner?.phone === input.phone;
+        if (!owned) throw conflict('CLIENT_KEY_REUSED', '这次领取的编号已经用过，请重新领取');
+        return claimedView(tx, r, true);
+      }
       if (state.version !== input.bindVersion) throw conflict('BIND_STALE', '这个微信的绑定刚变过，请刷新后再领取');
       if (!(await loadInviteRules(tx)).enabled) throw new AppError(403, 'MP_INVITE_DISABLED', '邀请好友还没开放');
       const st = stateOf(r.status, r.expiresAt);
@@ -360,8 +372,15 @@ export async function abandonInviteClaim(deps: Deps, openid: string, raw: unknow
   return deps.sql.begin(async (tx) => {
     await setTxTimeouts(tx);
     await lockOpenid(tx, openid);
-    const [r] = await tx<InviteRow[]>`SELECT * FROM mp_invites WHERE claim_client_key = ${clientKey}`;
-    if (r) return { status: 'claimed' as const, claimed: await claimedView(tx, r, true) };
+    const [r] = await tx<(InviteRow & { inviteeOpenid: string | null })[]>`
+      SELECT i.*, b.openid AS invitee_openid
+      FROM mp_invites i
+      LEFT JOIN mp_bindings b ON b.id = i.invitee_binding_id
+      WHERE i.claim_client_key = ${clientKey}`;
+    if (r) {
+      if (r.inviteeOpenid !== openid) throw conflict('CLIENT_KEY_REUSED', '这次领取的编号已经用过，请重新领取');
+      return { status: 'claimed' as const, claimed: await claimedView(tx, r, true) };
+    }
     await tx`INSERT INTO mp_op_fences (key, op_type, openid) VALUES (${clientKey}, 'mp_invite', ${openid}) ON CONFLICT (key, op_type) DO NOTHING`;
     const [fence] = await tx<{ openid: string }[]>`SELECT openid FROM mp_op_fences WHERE key = ${clientKey} AND op_type = 'mp_invite'`;
     if (fence?.openid !== openid) throw conflict('CLIENT_KEY_REUSED', '这次领取的编号已经用过，请重新领取');
