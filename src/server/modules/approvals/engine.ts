@@ -577,35 +577,52 @@ export async function actionsOf(db: Db, requestIds: number[]): Promise<Map<numbe
   return out;
 }
 
-/** 单据详情里的审批进度：在审的那张，没有在审的取最近一张；从没走过审批中心的为空 */
+/** 在审的审批单优先，没有在审的取最近一张。没有走过审批的单据不进结果。 */
+export async function approvalBriefs(db: Db, kind: ApprovalDocKind, docIds: number[]): Promise<Map<number, ApprovalBrief>> {
+  if (!docIds.length) return new Map();
+  return briefsOf(db, db`doc_kind = ${kind} AND doc_id IN ${db(docIds)}`);
+}
+
 export async function approvalBrief(db: Db, kind: ApprovalDocKind, docId: number): Promise<ApprovalBrief | null> {
-  return briefOf(db, db`doc_kind = ${kind} AND doc_id = ${docId}`);
+  return (await approvalBriefs(db, kind, [docId])).get(docId) ?? null;
 }
 
 /** 指定的那张审批单的进度（合同的每一份提交记录各对着一张，v0.7.31） */
 export async function approvalBriefById(db: Db, requestId: number): Promise<ApprovalBrief | null> {
-  return briefOf(db, db`id = ${requestId}`);
+  const briefs = await briefsOf(db, db`id = ${requestId}`);
+  return briefs.values().next().value ?? null;
 }
 
-async function briefOf(db: Db, where: Fragment): Promise<ApprovalBrief | null> {
+type BriefRow = Omit<ApprovalBrief, 'requestId' | 'levels' | 'stepLabels' | 'approvedIds' | 'actions'> & { id: number; docId: number };
+
+async function briefsOf(db: Db, where: Fragment): Promise<Map<number, ApprovalBrief>> {
   const { approvalOverdueHours } = await loadSettings(db);
-  const [r] = await db<(Omit<ApprovalBrief, 'requestId' | 'levels' | 'stepLabels' | 'approvedIds' | 'actions'> & { id: number })[]>`
-    SELECT id, doc_type, status, rule_id, current_level, steps, allow_self, submitted_by, level_started_at,
+  const rows = await db<BriefRow[]>`
+    SELECT DISTINCT ON (doc_id) doc_id, id, doc_type, status, rule_id, current_level, steps, allow_self, submitted_by, level_started_at,
            (status = 'pending' AND level_started_at < now() - make_interval(hours => ${approvalOverdueHours})) AS overdue
     FROM approval_requests WHERE ${where}
-    ORDER BY (status = 'pending') DESC, id DESC LIMIT 1`;
-  if (!r) return null;
-  const { id, ...brief } = r;
-  const actions = (await actionsOf(db, [id])).get(id) ?? [];
-  const names = await staffNames(db, r.steps);
-  return {
-    ...brief,
-    requestId: id,
-    levels: r.steps.length,
-    stepLabels: r.steps.map((s) => stepLabel(s, names)),
-    approvedIds: [...new Set(actions.filter((a) => a.level === r.currentLevel && a.action === 'approve').map((a) => a.onBehalfOf ?? a.actorId))],
-    actions,
-  };
+    ORDER BY doc_id, (status = 'pending') DESC, id DESC`;
+  const byRequest = await actionsOf(
+    db,
+    rows.map((r) => r.id),
+  );
+  const names = await staffNames(
+    db,
+    rows.flatMap((r) => r.steps),
+  );
+  const out = new Map<number, ApprovalBrief>();
+  for (const { docId, id, ...brief } of rows) {
+    const actions = byRequest.get(id) ?? [];
+    out.set(docId, {
+      ...brief,
+      requestId: id,
+      levels: brief.steps.length,
+      stepLabels: brief.steps.map((s) => stepLabel(s, names)),
+      approvedIds: [...new Set(actions.filter((a) => a.level === brief.currentLevel && a.action === 'approve').map((a) => a.onBehalfOf ?? a.actorId))],
+      actions,
+    });
+  }
+  return out;
 }
 
 // ───────────────────────── 自检 ─────────────────────────
