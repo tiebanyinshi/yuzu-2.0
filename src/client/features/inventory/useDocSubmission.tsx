@@ -20,6 +20,7 @@ type Phase =
   | { kind: 'done'; doc: InvDoc; replayed: boolean; docs?: InvDoc[] };
 
 interface Options {
+  today: string;
   scope: FormScope;
   editing?: InvDoc;
   draft?: DocDraftStore;
@@ -30,7 +31,7 @@ interface Options {
   onReset?: () => void;
 }
 
-export function useDocSubmission({ scope, editing, draft, form, setForm, invalidate, refreshMaterials, onReset }: Options) {
+export function useDocSubmission({ today, scope, editing, draft, form, setForm, invalidate, refreshMaterials, onReset }: Options) {
   const toast = useToast();
   const [phase, setPhase] = useState<Phase>(() => (draft?.initial?.pending ? { kind: 'uncertain', pending: draft.initial.pending } : { kind: 'edit' }));
   const [error, setError] = useState<ApiError | null>(null);
@@ -42,6 +43,7 @@ export function useDocSubmission({ scope, editing, draft, form, setForm, invalid
   useLayoutEffect(() => {
     if (!draft || phase.kind !== 'edit') return;
     const empty =
+      form.docDate === today &&
       !form.lines.length &&
       !form.note &&
       !form.handler &&
@@ -58,7 +60,7 @@ export function useDocSubmission({ scope, editing, draft, form, setForm, invalid
       !form.usePurpose &&
       !form.countLocations?.length;
     setStorageFailed(!draft.save(empty ? null : { form }));
-  }, [draft, form, phase.kind]);
+  }, [draft, form, phase.kind, today]);
 
   const clear = () => {
     if (!draft || !draft.save(null)) {

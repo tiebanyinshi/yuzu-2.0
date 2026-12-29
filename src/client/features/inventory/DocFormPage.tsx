@@ -14,7 +14,7 @@ import { DOC_VISUAL, SimRule, StatusChip } from './parts';
 import { RECEIPT_BATCH_MAX_POS, receiptDiffKey, receiptDiffs, SHELF_MAX, type ReceiptDiff } from '@shared/inbound';
 import { InboundPicker, readPendingQuery, useScanCapture, type InboundPickerHandle } from './InboundPicker';
 import { MaterialPicker, qtyEntryFromMilli, type QtyEntry } from './inputs';
-import { centsToInput } from '@shared/money';
+import { centsToInput, formatYuan } from '@shared/money';
 import { usePoList, usePos } from '../purchasing/queries';
 import { poLineDue, type PoLine, type PurchaseOrder } from '@shared/purchasing';
 import { seesReceiptPrices } from '@shared/receipt-price';
@@ -196,6 +196,7 @@ function DocForm({
   const [form, setForm] = useState<FormState>(initial);
   const [photoUploading, setPhotoUploading] = useState(false);
   const { phase, send, error, setError, clear, notice } = useDocSubmission({
+    today: session.calendarToday,
     scope,
     editing,
     draft,
@@ -477,7 +478,7 @@ function DocForm({
             : type === 'receipt' && central && !form.purchaseOrderId && !data.directReceipt
               ? '请选择采购单（库管入库已在库存设置里关掉，临时采购请登记急采）'
               : urgentOver
-                ? `急采合计超过上限 ¥${((data.urgentCapCents ?? 0) / 100).toFixed(2)}，请先开采购单`
+                ? `急采合计超过上限 ${formatYuan(data.urgentCapCents ?? 0)}，请先开采购单`
                 : type === 'issue' && !form.departmentId
                   ? '请选择领料部门'
                   : type === 'issue' && !form.handler.trim()
@@ -946,7 +947,7 @@ function DocForm({
           </section>
 
           {urgent && (
-            <Notice tone={urgentOver ? 'error' : 'warning'} title={`急采：合计不超过 ¥${((data.urgentCapCents ?? 0) / 100).toFixed(2)}`} icon={<CircleAlert className="size-5" />}>
+            <Notice tone={urgentOver ? 'error' : 'warning'} title={`急采：合计不超过 ${formatYuan(data.urgentCapCents ?? 0)}`} icon={<CircleAlert className="size-5" />}>
               验收后请到「采购 → 急采」补采购单。 <SimRule className="align-middle" />
             </Notice>
           )}
