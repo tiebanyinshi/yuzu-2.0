@@ -55,13 +55,13 @@ import {
   type MaterialSheetKind,
 } from '@shared/inventory';
 import { effectiveManageMode, isIssuedCode, ownCodeIn, type ManageMode } from '@shared/material-categories';
-import { isExportedSheet } from '@shared/material-rules';
+import { isExportedSheet, unitProblems } from '@shared/material-rules';
 import { SIMILAR_LIMIT, specKey } from '@shared/material-similar';
 import { sameUnit, tidyName } from '@shared/old-stock';
 import { can } from '@shared/permissions';
 import { SHOP_SKU_STATUS_LABELS, type ShopSkuStatus } from '@shared/shop';
 import { parseYuan } from '@shared/money';
-import { parseQty } from '@shared/quantity';
+import { fitsDecimals, parseQty } from '@shared/quantity';
 import { isUniqueViolation, type Db, type Tx } from '../../db';
 import { guard } from '../../auth/guard';
 import { writeAudit } from '../../lib/audit';
@@ -372,6 +372,29 @@ function validate(l: ImportLine, scm: boolean, target: Existing | null) {
       const label = FIELD_LABELS[String(issue.path[0] ?? '')];
       const msg = label && !issue.message.includes(label) ? `${label}：${issue.message}` : issue.message;
       if (!l.problems.includes(msg)) l.problems.push(msg);
+    }
+  }
+  // 旧模板可以只改单位或小数位。核对最终要落库的组合，不能用新建时的默认值代替原换算。
+  // 不动单位和精度的行照旧能更新名称、备注；历史档案的空领用单位按库存单位理解。
+  if (checked.success && !l.problems.length) {
+    const purchaseUnit = pt.purchaseUnit ?? target?.purchaseUnit ?? unit;
+    const purchaseFactorMilli = pt.purchaseFactorMilli ?? target?.purchaseFactorMilli ?? 1000;
+    const issueUnit = pt.issueUnit ?? target?.issueUnit ?? '';
+    const issueFactorMilli = pt.issueFactorMilli ?? target?.issueFactorMilli ?? 1000;
+    if (
+      !target ||
+      unit !== target.inventoryUnit ||
+      raw.decimals < target.decimals ||
+      purchaseUnit !== target.purchaseUnit ||
+      purchaseFactorMilli !== target.purchaseFactorMilli ||
+      issueUnit !== target.issueUnit ||
+      issueFactorMilli !== target.issueFactorMilli
+    ) {
+      l.problems.push(...unitProblems({ inventoryUnit: unit, purchaseUnit, purchaseFactorMilli, issueUnit: issueUnit || unit, issueFactorMilli }));
+      if (!fitsDecimals(purchaseFactorMilli, raw.decimals)) l.problems.push('采购换算的小数位超过了库存单位允许的精度');
+      if (!fitsDecimals(issueFactorMilli, raw.decimals)) l.problems.push('领用换算的小数位超过了库存单位允许的精度');
+      const low = pt.lowStockMilli ?? target?.lowStockMilli;
+      if (low != null && !fitsDecimals(low, raw.decimals)) l.problems.push('低库存提醒的小数位超过了库存单位允许的精度');
     }
   }
   return checked.success ? checked.data : null;
