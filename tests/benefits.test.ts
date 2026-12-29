@@ -445,10 +445,15 @@ test('当天改了生日、节日当周才够格、补跑多步到期', async ({
     expect(await birthdayGrants(m)).toEqual([]);
     await runBenefitsDaily({ sql: ctx.sql, config: ctx.config }, noonOf(today));
     expect(await runBenefitsDaily({ sql: ctx.sql, config: ctx.config }, noonOf(today))).toBeNull();
-    await setBirthday(m, `1991-${shiftDate(today, 3).slice(5)}`);
-    expect(await birthdayGrants(m)).toEqual([expect.objectContaining({ reason: 'event', eventKey: `birthday:${shiftDate(today, 3).slice(0, 4)}`, quantity: 1 })]);
-    await setBirthday(m, `1991-${shiftDate(today, 1).slice(5)}`);
-    await setBirthday(m, `1991-${shiftDate(today, 40).slice(5)}`);
+    // 12 月 29/30 日跨年时 shiftDate(today, 3) 与 shiftDate(today, 1) 分属两个自然年，会合法各发一次；
+    // 从提前 3 天窗口内挑出同属一个自然年的两个不同日期，且用闰年 1992 兼容 2 月 29 日
+    const soonDays = [3, 1, 2, 0].map((d) => shiftDate(today, d));
+    const soonYear = soonDays.find((d) => soonDays.filter((x) => x.slice(0, 4) === d.slice(0, 4)).length >= 2)!.slice(0, 4);
+    const [firstSoon, secondSoon] = soonDays.filter((d) => d.slice(0, 4) === soonYear) as [string, string];
+    await setBirthday(m, `1992-${firstSoon.slice(5)}`);
+    expect(await birthdayGrants(m)).toEqual([expect.objectContaining({ reason: 'event', eventKey: `birthday:${soonYear}`, quantity: 1 })]);
+    await setBirthday(m, `1992-${secondSoon.slice(5)}`);
+    await setBirthday(m, `1992-${shiftDate(today, 40).slice(5)}`);
     expect(await runBenefitsDaily({ sql: ctx.sql, config: ctx.config }, noonOf(today))).toBeNull();
     expect(await birthdayGrants(m)).toHaveLength(1);
     await allChecksOk();

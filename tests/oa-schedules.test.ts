@@ -162,9 +162,13 @@ describe('OA-05 排班', () => {
       r = await save([{ staffId: a.id, date: d2, shiftIds: [early, late], consecutive: true, expected: EMPTY }]);
       expect(r.status, JSON.stringify(r.body)).toBe(200);
       expect((await week()).cells).toContainEqual({ staffId: a.id, date: d2, shiftIds: [early, late], consecutive: true, unpublished: true });
-      // 清空 = 休息
-      r = await save([{ staffId: a.id, date: d2, shiftIds: [], expected: { shiftIds: [late, early], consecutive: true } }]);
-      expect(r.body).toEqual({ changed: 1, saved: { id: groupId } });
+      // 清空 = 休息（一并清空 b 的 d2/d3 草稿，避免 12 月末跨年残留撞上下一个用例的 '2027-01-01' 夜班）
+      r = await save([
+        { staffId: a.id, date: d2, shiftIds: [], expected: { shiftIds: [late, early], consecutive: true } },
+        { staffId: b.id, date: d2, shiftIds: [], expected: { shiftIds: [late], consecutive: false } },
+        { staffId: b.id, date: d3, shiftIds: [], expected: { shiftIds: [night], consecutive: true } },
+      ]);
+      expect(r.body).toEqual({ changed: 3, saved: { id: groupId } });
     });
 
     await step('隔一天的两条排班打卡时段也可能重叠（提前、延后都放到 12 小时）：分两次保存也拒绝', async () => {
@@ -234,11 +238,12 @@ describe('OA-05 排班', () => {
       expect(mine.days.find((d) => d.date === tomorrow)!.items).toEqual([]);
       expect((await api(ctx.app, a.cookie, 'GET', '/api/oa/me/schedule?month=2026-12')).body).toMatchObject({ month: '2026-12' });
       expect(((await api(ctx.app, a.cookie, 'GET', '/api/oa/me/schedule?month=2026-12')).body as MySchedule).days).toHaveLength(31);
-      // 下个月 1 号的也带上（00:00 上班的在这个月最后一天提醒）
+      // 下个月 1 号的也带上（00:00 上班的在这个月最后一天提醒）；验证完清理，避免污染后续跨年或 1 月用例
       await ctx.sql`INSERT INTO oa_schedules (staff_id, work_date, shift_id) VALUES (${b.id}, '2027-01-01', ${night})`;
       const dec = (await api(ctx.app, b.cookie, 'GET', '/api/oa/me/schedule?month=2026-12')).body as MySchedule;
       expect(dec.following).toEqual({ date: '2027-01-01', items: [{ shiftId: night, name: '夜班', startMinute: 0, endMinute: 480, inAdvanceMinutes: 120, consecutive: false }] });
       expect(dec.days.some((d) => d.date === '2027-01-01')).toBe(false);
+      await ctx.sql`DELETE FROM oa_schedules WHERE staff_id = ${b.id} AND work_date = '2027-01-01' AND shift_id = ${night}`;
     });
 
     await step('我的排班的四种状态（排班优化第 4 条）：上班、休息、请假（审批通过的覆盖，半天也算）、缺勤（有一班结算成旷工）', async () => {
