@@ -239,6 +239,12 @@ test('系统更新了：空闲两分钟自动刷新，有没提交的内容时�
   await expect(page.getByRole('heading', { name: '钟房' }).first()).toBeVisible({ timeout: 20_000 });
   await clickNav(page, '会员');
   await expect(page.getByRole('heading', { name: '会员工作台' })).toBeVisible({ timeout: 20_000 });
+  // #1119：从浏览器端数主文档请求，旧页面销毁时不轮询它的执行环境。
+  const memberUrl = page.url();
+  const documents: string[] = [];
+  page.on('request', (request) => {
+    if (request.isNavigationRequest() && request.frame() === page.mainFrame()) documents.push(request.url());
+  });
   await page.evaluate(() => ((window as unknown as { __beforeReload: number }).__beforeReload = 1));
   const marker = () => page.evaluate(() => (window as unknown as { __beforeReload?: number }).__beforeReload ?? 0);
   // 搜索框里敲了字、还留着，而且是在发现更新以前、换了页面以后敲的（PR #901 审查 P1：发现更新时按换过页面把这一页的也清掉了）：等多久都不刷
@@ -251,14 +257,16 @@ test('系统更新了：空闲两分钟自动刷新，有没提交的内容时�
   await page.clock.fastForward('03:00');
   await page.clock.fastForward('00:20');
   expect(await marker()).toBe(1);
+  expect(documents).toEqual([]);
 
   // 清空以后、没人碰满两分钟：自己刷新
   await page.getByLabel('搜索会员').fill('');
   await page.getByLabel('搜索会员').blur();
-  await page.clock.fastForward('03:00');
-  await page.clock.fastForward('00:20');
-  await expect.poll(marker, { timeout: 15_000 }).toBe(0);
+  // 刷新由时钟触发，先监听再推进。即使地址不变也要等新文档提交，再检查页面与原标记。
+  await Promise.all([page.waitForEvent('framenavigated', { predicate: (frame) => frame === page.mainFrame() && frame.url() === memberUrl, timeout: 15_000 }), page.clock.fastForward('03:20')]);
   await expect(page.getByRole('heading', { name: '会员工作台' })).toBeVisible({ timeout: 30_000 });
+  expect(documents).toEqual([memberUrl]);
+  expect(await marker()).toBe(0);
 
   // 刷新以后服务器还说是那个新入口（例如缓存给回了旧页）：提示照旧在，不再自动刷
   await page.evaluate(() => ((window as unknown as { __beforeReload: number }).__beforeReload = 2));
@@ -268,6 +276,7 @@ test('系统更新了：空闲两分钟自动刷新，有没提交的内容时�
   await page.clock.fastForward('03:00');
   await page.clock.fastForward('00:20');
   expect(await marker()).toBe(2);
+  expect(documents).toEqual([memberUrl]);
 });
 
 // #649：页面上的钟点按门店时区显示（docs/CONVENTIONS.md 第 7 节），这台设备的时区设成纽约也一样。
