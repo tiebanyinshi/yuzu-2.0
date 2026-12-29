@@ -418,6 +418,47 @@ describe('FR-04 物料批量导入', () => {
   const header = '编码,名称,分类,规格,库存单位,小数位,采购单位,换算,参考价（元）,默认供应商编码,低库存提醒,条形码,库位,管效期,保质期天数,备注';
   const file = (rows: string[]) => ({ fileName: 'materials.csv', csv: [header, ...rows].join('\n'), encoding: 'UTF-8' });
 
+  it('旧表同名单位不能写入不同换算，按表更新用原来未填的值一起核对，其他有效行照写', async () => {
+    await material('UF01');
+    const body = {
+      ...file(['UF01,不应该改名,,,瓶,0,瓶,,,,,,,,,', 'UF02,不应该新增,,,瓶,0,瓶,12,,,,,,,,', 'UF03,合成手套,,,双,0,箱,25,,,,,,,,']),
+      mode: 'update',
+    };
+    const pv = await api(ctx.app, ctx.owner, 'POST', '/api/inventory/material-imports/preview', body);
+    expect(pv.status, JSON.stringify(pv.body)).toBe(200);
+    const bad = [2, 3].map((row) => expect.objectContaining({ row, message: expect.stringContaining('采购换算要填 1') }));
+    expect(pv.body.failed).toEqual(bad);
+    const ap = await api(ctx.app, ctx.owner, 'POST', '/api/inventory/material-imports', { ...body, clientKey: randomUUID() });
+    expect(ap.status, JSON.stringify(ap.body)).toBe(201);
+    expect(ap.body.import.failed).toEqual(bad);
+    expect(await ctx.sql`SELECT code,name,purchase_unit,purchase_factor_milli::int AS factor FROM materials WHERE code IN ('UF01','UF02','UF03') ORDER BY code`).toEqual([
+      { code: 'UF01', name: '物料UF01', purchaseUnit: '箱', factor: 12000 },
+      { code: 'UF03', name: '合成手套', purchaseUnit: '箱', factor: 25000 },
+    ]);
+  });
+
+  it('降低小数位前也核对表中没填的原采购换算、领用换算及低库存提醒', async () => {
+    const m = await api(ctx.app, ctx.owner, 'POST', '/api/inventory/materials', {
+      code: 'UF04',
+      name: '合成洗衣液',
+      inventoryUnit: '升',
+      decimals: 2,
+      purchaseUnit: '瓶',
+      purchaseFactorMilli: 750,
+      issueUnit: '杯',
+      issueFactorMilli: 250,
+      lowStockMilli: 500,
+    });
+    expect(m.status, JSON.stringify(m.body)).toBe(201);
+    const pv = await api(ctx.app, ctx.owner, 'POST', '/api/inventory/material-imports/preview', {
+      ...file(['UF04,合成洗衣液,,,升,0,,,,,,,,,,']),
+      mode: 'update',
+    });
+    expect(pv.status, JSON.stringify(pv.body)).toBe(200);
+    expect(pv.body.failed).toHaveLength(1);
+    for (const field of ['采购换算', '领用换算', '低库存提醒']) expect(pv.body.failed[0].message).toContain(field + '的小数位');
+  });
+
   it('模板能下载；没有维护物料档案权限的不能导入', async () => {
     const t = await ctx.app.inject({ method: 'GET', url: '/api/inventory/material-imports/template', headers: { cookie: ctx.owner } });
     expect(t.statusCode).toBe(200);
