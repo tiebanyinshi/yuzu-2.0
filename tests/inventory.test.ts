@@ -442,6 +442,47 @@ test('职责权限', async ({ step }) => {
 });
 
 describe('数据自检', () => {
+  it('同款同价也要核对采购行、原单行和累计退回，不能只看库存合计', async () => {
+    const m = await material('M083');
+    const po = await approvedPo(m.id, q(1), 18000);
+    const other = await approvedPo(m.id, q(1), 18000);
+    const receipt = await okDoc(keeper, receiptBody(po, { deliveredMilli: q(100), acceptedMilli: q(100) }));
+    const another = await okDoc(keeper, receiptBody(other, { deliveredMilli: q(100), acceptedMilli: q(100) }));
+    const supplier = await okDoc(keeper, {
+      docType: 'supplier_return',
+      sourceDocId: receipt.id,
+      note: '合成退货',
+      lines: [{ sourceLineId: receipt.lines[0].id, qtyMilli: q(1) }],
+    });
+    expect(supplier.status).toBe('awaiting_supplier');
+    const issue = await okDoc(keeper, { docType: 'issue', departmentId: deptId, handler: '小林', lines: [{ materialId: m.id, qtyMilli: q(10) }] });
+    const back = () => okDoc(keeper, { docType: 'issue_return', sourceDocId: issue.id, lines: [{ sourceLineId: issue.lines[0].id, qtyMilli: q(4) }] });
+    const first = await back();
+    const second = await back();
+    await ctx.sql.begin(async (tx) => {
+      await tx`CREATE TEMP TABLE inv_doc_lines ON COMMIT DROP AS SELECT * FROM inv_doc_lines`;
+      await tx`ALTER TABLE pg_temp.inv_doc_lines ADD PRIMARY KEY (id)`;
+      const item = async (key: string) => (await inventoryChecks(tx)).find((i) => i.key === key);
+      const mismatch = (no: string) => ({ ok: false, detail: expect.stringContaining(no) });
+      expect(await item('receipt_source')).toMatchObject({ ok: true });
+      expect(await item('return_source')).toMatchObject({ ok: true });
+      await tx`UPDATE pg_temp.inv_doc_lines SET po_line_id = ${other.lines[0]!.id} WHERE doc_id = ${receipt.id}`;
+      expect(await item('receipt_source')).toMatchObject(mismatch(receipt.docNo));
+      await tx`UPDATE pg_temp.inv_doc_lines SET po_line_id = ${po.lines[0]!.id}, factor_milli = factor_milli + 1 WHERE doc_id = ${receipt.id}`;
+      expect(await item('receipt_source')).toMatchObject(mismatch(receipt.docNo));
+      await tx`UPDATE pg_temp.inv_doc_lines SET source_line_id = ${another.lines[0].id} WHERE doc_id = ${supplier.id}`;
+      expect(await item('return_source')).toMatchObject(mismatch(supplier.docNo));
+      await tx`UPDATE pg_temp.inv_doc_lines SET source_line_id = ${receipt.lines[0].id} WHERE doc_id = ${supplier.id}`;
+      await tx`UPDATE pg_temp.inv_doc_lines SET factor_milli = factor_milli - 1 WHERE doc_id = ${receipt.id}`;
+      expect(await item('return_source')).toMatchObject({ ok: true });
+      await tx`UPDATE pg_temp.inv_doc_lines SET inventory_unit = '箱' WHERE doc_id = ${first.id}`;
+      expect(await item('return_source')).toMatchObject(mismatch(first.docNo));
+      await tx`UPDATE pg_temp.inv_doc_lines SET inventory_unit = '双' WHERE doc_id = ${first.id}`;
+      await tx`UPDATE pg_temp.inv_doc_lines SET qty_milli = ${q(7)} WHERE doc_id = ${second.id}`;
+      expect(await item('return_source')).toMatchObject(mismatch(second.docNo));
+    });
+  });
+
   it('同单两种 SKU 的流水不能记串或抵消，逐行复核冲销和数量', async () => {
     const a = await material('M081');
     const b = await material('M082');

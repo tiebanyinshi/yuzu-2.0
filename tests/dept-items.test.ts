@@ -5,6 +5,7 @@ import { beforeAll, describe, expect, it } from 'vitest';
 import { expiryState, looksLikePassword, type DeptReturn, type VirtualAssetDetail } from '../src/shared/dept-items';
 import { shiftDate } from '../src/shared/labels';
 import { todayIn } from '../src/server/modules/inventory/common';
+import { inventorySourceChecks } from '../src/server/modules/inventory/source-checks';
 import { createStaff } from '../src/server/modules/staff';
 import { sweepVirtualAssetExpiry } from '../src/server/modules/virtual-assets';
 import { api, login, PASSWORD, setup, type TestContext, milli as q } from './helpers';
@@ -277,6 +278,16 @@ describe('部门退库', () => {
     expect((await act(keeper, ret.id, { action: 'reject', note: '晚了一步' })).status).toBe(409);
     const view = await api(ctx.app, keeper, 'GET', `/api/inventory/docs/${done.body.deptReturn.returnDoc.id}`);
     expect(view.body).toMatchObject({ docType: 'issue_return', status: 'confirmed' });
+    // 不改实际申请和库存。把实收偷换成申请数或移掉实收行，哪怕流水总额仍对也要报警。
+    await ctx.sql.begin(async (tx) => {
+      await tx`CREATE TEMP TABLE dept_return_lines ON COMMIT DROP AS SELECT * FROM dept_return_lines`;
+      const check = async () => (await inventorySourceChecks(tx)).find((item) => item.key === 'dept_return_source');
+      expect(await check()).toMatchObject({ ok: true });
+      await tx`UPDATE pg_temp.dept_return_lines SET received_milli = qty_milli WHERE return_id = ${ret.id}`;
+      expect(await check()).toMatchObject({ ok: false, detail: expect.stringContaining(view.body.docNo) });
+      await tx`DELETE FROM pg_temp.dept_return_lines WHERE return_id = ${ret.id}`;
+      expect(await check()).toMatchObject({ ok: false, detail: expect.stringContaining(view.body.docNo) });
+    });
     const v = await api(ctx.app, ctx.owner, 'POST', `/api/inventory/docs/${done.body.deptReturn.returnDoc.id}/void`, { reason: '点错了' });
     expect(v.status, JSON.stringify(v.body)).toBe(200);
     expect([await central(m), await dept(m)]).toEqual([q(12), q(8)]);

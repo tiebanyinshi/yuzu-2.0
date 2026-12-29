@@ -4,6 +4,7 @@
 import type { FastifyInstance } from 'fastify';
 import { approvalChecks } from '../approvals/engine';
 import { holdChecks } from './holds';
+import { inventorySourceChecks } from './source-checks';
 import { z } from 'zod';
 import { currentStoreId } from '../../lib/store-context';
 import {
@@ -312,6 +313,7 @@ export async function inventoryChecks(db: Db): Promise<CheckItem[]> {
       AND d.created_at >= (SELECT applied_at FROM schema_migrations WHERE version = '029_warehouses.sql')
     UNION ALL
     SELECT d.doc_no FROM inv_docs d WHERE d.urgent AND (d.urgent_cap_cents IS NULL OR d.amount_cents > d.urgent_cap_cents)`;
+  items.push(...(await inventorySourceChecks(db)));
   items.push(checkItem('receipt_po', '收货都有采购单，没有的是急采（不超过上限）或库管入库', noPo, (o) => o.docNo));
 
   // 台面日耗品（#14，v0.7.13）：部门小仓没有结存；领料、急采里的自动耗用要么没有、要么正好是这一行的数量，且只在部门小仓
