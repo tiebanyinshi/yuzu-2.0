@@ -26,13 +26,14 @@ function Change({ pct }: { pct: number | null }) {
 
 export function ComparePage() {
   const can = useCan();
+  const allowed = can('inventory.read') || can('purchase.manage');
   const session = useSession();
   const [to, setTo] = useState(session.calendarToday);
   const [from, setFrom] = useState(shiftDate(session.calendarToday, -(COMPARE_DEFAULT_DAYS - 1)));
   const [category, setCategory] = useState('');
   const qs = new URLSearchParams(Object.entries({ from, to, category }).filter(([, v]) => v) as [string, string][]).toString();
-  const data = useQuery({ queryKey: ['inv', 'purchase-compare', qs], queryFn: () => api.get<SupplierCompare>(`/api/purchase-compare?${qs}`), enabled: !!from && !!to });
-  if (!can('inventory.read') && !can('purchase.manage')) return <Navigate to="/purchasing" replace />;
+  const data = useQuery({ queryKey: ['inv', 'purchase-compare', qs], queryFn: () => api.get<SupplierCompare>(`/api/purchase-compare?${qs}`), enabled: allowed && !!from && !!to });
+  if (!allowed) return <Navigate to="/erp" replace />;
 
   // 按物料分组：同一物料的几家供应商放在一起（平均单价低的在前）
   const groups = new Map<number, SupplierCompareRow[]>();

@@ -3,12 +3,12 @@
 
 import { PurchasingTabs } from './PurchasingTabs';
 import { useState } from 'react';
-import { Link, Navigate } from 'react-router';
+import { Link } from 'react-router';
 import { Download, FileSpreadsheet, PackageSearch } from 'lucide-react';
 import { ORDERED_STATE_LABELS, type OrderedLine } from '@shared/purchase-ledger';
 import { poLineDue } from '@shared/purchasing';
 import { formatQty } from '@shared/quantity';
-import { useCan, useSession } from '../../lib/session';
+import { useSession } from '../../lib/session';
 import { cn } from '../../lib/utils';
 import { PageHeader } from '../../components/AppShell';
 import { EmptyState } from '../../components/EmptyState';
@@ -26,7 +26,6 @@ type StateFilter = 'all' | 'open' | 'overdue' | 'received';
 const STATE_TONE: Record<OrderedLine['state'], 'neutral' | 'yuzu' | 'pine' | 'clay'> = { open: 'neutral', partial: 'yuzu', received: 'pine', closed: 'clay' };
 
 export function OrderedPage() {
-  const can = useCan();
   const session = useSession();
   const suppliers = useSuppliers(true);
   const [range, setRange] = useState(() => ({ from: minusDays(session.calendarToday, 30), to: session.calendarToday }));
@@ -34,7 +33,6 @@ export function OrderedPage() {
   const [state, setState] = useState<StateFilter>('open');
   const filters = { from: range.from, to: range.to, supplierId: supplierId || undefined, state };
   const list = useOrderedLines(filters, range.from <= range.to);
-  if (!can('inventory.read')) return <Navigate to="/crm" replace />;
   const lines = list.data?.lines ?? [];
 
   return (

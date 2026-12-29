@@ -4,7 +4,7 @@
 // 8.1.10 急采后补合同（docs/ERP_V8110.md 第 1 节）：多一栏「待补合同」，写着期限；点开补单采购单补合同，还没补采购单的先补单。
 
 import { PurchasingTabs } from './PurchasingTabs';
-import { Link, Navigate } from 'react-router';
+import { Link } from 'react-router';
 import { useQuery, type UseQueryResult } from '@tanstack/react-query';
 import { Plus } from 'lucide-react';
 import type { InvDocSummary } from '@shared/inventory';
@@ -60,7 +60,6 @@ export function UrgentPage() {
   const docs = useInvDocs({ urgent: '1' }, can('inventory.read'));
   const rules = usePurchaseRules(can('inventory.read'));
 
-  if (!can('inventory.read')) return <Navigate to="/purchasing" replace />;
   const all = docs.data ?? [];
   const count = (f: Filter) => all.filter(MATCH[f]).length;
   const rows = all.filter(MATCH[filter]);

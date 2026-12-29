@@ -8,7 +8,7 @@ import { AutoReplenishCard } from './AutoReplenishCard';
 import { PurchasingTabs } from './PurchasingTabs';
 import { useEffect, useMemo, useState } from 'react';
 import { useQuery } from '@tanstack/react-query';
-import { Navigate, useNavigate } from 'react-router';
+import { useNavigate } from 'react-router';
 import { ChevronDown, CloudOff, FilePlus2, FileSearch, Lightbulb } from 'lucide-react';
 import { REPLENISH_MODE_LABELS, type Material, type ReplenishMode } from '@shared/inventory';
 import { describeDate } from '@shared/labels';
@@ -35,7 +35,6 @@ export function SuggestionsPage() {
   const can = useCan();
   const data = useSuggestions();
   const modeOps = useReplenishModeOps();
-  if (!can('inventory.read')) return <Navigate to="/crm" replace />;
   const d = data.data;
   return (
     <>

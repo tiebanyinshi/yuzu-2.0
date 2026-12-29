@@ -5,7 +5,7 @@
 
 import { PurchasingTabs } from './PurchasingTabs';
 import { useMemo, useState } from 'react';
-import { Link, Navigate, useNavigate, useParams, useSearchParams } from 'react-router';
+import { Link, useNavigate, useParams, useSearchParams } from 'react-router';
 import { Award, CloudOff, FileSearch, FileText, Plus, Scale, Trash2 } from 'lucide-react';
 import type { Material } from '@shared/inventory';
 import { centsToInput, formatAmount, parseYuan } from '@shared/money';
@@ -47,7 +47,6 @@ export function SourcingPage() {
   const status = params.get('status') ?? '';
   const list = useSourcingList({ status: status || undefined });
   const [creating, setCreating] = useState(false);
-  if (!can('inventory.read')) return <Navigate to="/crm" replace />;
   const gate = rules.data?.quoteThresholdCents ?? 0;
   return (
     <>
@@ -280,11 +279,9 @@ export function SourcingCreateDialog({ open, onClose, initial }: { open: boolean
 // ───────────────────────── 详情：比价、报价、定标、转采购单 ─────────────────────────
 
 export function SourcingDetailPage() {
-  const can = useCan();
   const { id } = useParams();
   const eventId = Number(id) || null;
   const ev = useSourcing(eventId);
-  if (!can('inventory.read')) return <Navigate to="/crm" replace />;
   return (
     <>
       <PageHeader

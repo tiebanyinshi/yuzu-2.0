@@ -21,11 +21,12 @@ const pct = (bp: number | null) => (bp === null ? '—' : `${(bp / 100).toFixed(
 
 export function ScoresPage() {
   const can = useCan();
+  const allowed = can('inventory.read') || can('purchase.manage');
   const session = useSession();
   const quarters = recentQuarters(session.calendarToday, 8);
   const [quarter, setQuarter] = useState(quarters[0]!);
-  const data = useQuery({ queryKey: ['inv', 'supplier-scores', quarter], queryFn: () => api.get<SupplierScoreReport>(`/api/purchase-compare/scores?quarter=${quarter}`) });
-  if (!can('inventory.read') && !can('purchase.manage')) return <Navigate to="/purchasing" replace />;
+  const data = useQuery({ queryKey: ['inv', 'supplier-scores', quarter], enabled: allowed, queryFn: () => api.get<SupplierScoreReport>(`/api/purchase-compare/scores?quarter=${quarter}`) });
+  if (!allowed) return <Navigate to="/erp" replace />;
   const rows = data.data?.rows ?? [];
   const watch = rows.filter((r) => r.watch);
   return (

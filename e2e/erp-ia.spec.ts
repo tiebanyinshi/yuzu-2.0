@@ -8,6 +8,9 @@
 import { readFile } from 'node:fs/promises';
 import { expect, test, type Page } from '@playwright/test';
 import { passPortal } from './portal';
+import { ALL_PERMISSIONS } from '../src/shared/permissions';
+import { positionDefaults } from '../src/shared/positions';
+import type { SessionInfo } from '../src/shared/types';
 
 const PASSWORD = 'yuzu2026';
 
@@ -19,6 +22,59 @@ async function login(page: Page, username: string) {
   await passPortal(page);
   await page.waitForURL((u) => !u.pathname.startsWith('/login'));
 }
+
+// 只在浏览器里替换合成会话，服务端的岗位和个人权限不动。
+test('财务员工可看需求单和应付，采购旧链接回 ERP 首页且不发起采购查询', async ({ page }) => {
+  await login(page, 'linlan');
+  const session: SessionInfo = await (await page.request.get('/api/auth/me')).json();
+  session.permissions = positionDefaults('finance.staff', ALL_PERMISSIONS);
+  session.staff = { ...session.staff, role: 'backoffice', position: 'finance.staff', duties: [] };
+  session.headOf = [];
+  await page.route('**/api/auth/me', (route) => route.fulfill({ json: session }));
+  const queries: string[] = [];
+  page.on('request', (request) => {
+    const path = new URL(request.url()).pathname;
+    if (/^\/api\/(purchase-|inventory\/(suppliers|settings))/.test(path)) queries.push(path);
+  });
+
+  await page.goto('/erp');
+  await expect(page.getByTestId('erp-card-payables')).toBeVisible();
+  await expect(page.getByTestId('erp-card-requests')).toBeVisible();
+  for (const prefix of ['erp-nav', 'erp-tab', 'erp-card']) await expect(page.getByTestId(prefix + '-purchasing')).toHaveCount(0);
+  await page.goto('/crm');
+  await expect(page.getByRole('heading', { name: '采购需求单', exact: true })).toBeVisible();
+  await expect(page).toHaveURL(/\/erp\/requests$/);
+
+  for (const path of [
+    '/purchasing?po=1',
+    '/purchasing/ordered',
+    '/purchasing/suggestions',
+    '/purchasing/sourcing',
+    '/purchasing/sourcing/1',
+    '/purchasing/urgent',
+    '/purchasing/compare',
+    '/purchasing/scores',
+  ]) {
+    await page.goto(path);
+    await expect(page.getByTestId('erp-card-requests')).toBeVisible();
+    await expect(page).toHaveURL(/\/erp$/);
+  }
+  await page.getByTestId('erp-card-payables').click();
+  await expect(page.getByRole('heading', { name: '货款', exact: true })).toBeVisible();
+  session.permissions = ['inventory.cost'];
+  await page.goto('/crm');
+  await expect(page.getByTestId('cost-export')).toBeVisible();
+  await expect(page).toHaveURL(/\/inventory\/cost$/);
+  expect(queries).toEqual([]);
+
+  // 单独授权的采购子页仍然能用，不能因为没有库存读取权限就把整个模块封掉。
+  session.permissions = ['purchase.manage'];
+  await page.goto('/purchasing/compare');
+  await expect(page.getByTestId('compare-link')).toHaveAttribute('aria-current', 'page');
+  await expect(page.getByTestId('purchasing-tab-orders')).toHaveCount(0);
+  await page.getByTestId('scores-link').click();
+  await expect(page.getByTestId('scores-link')).toHaveAttribute('aria-current', 'page');
+});
 
 test.describe('8.0.18 ERP 的信息架构', () => {
   test.skip(({ viewport }) => (viewport?.width ?? 0) < 1280, '宽屏的侧栏与页签，只在门店电脑尺寸跑一次');
