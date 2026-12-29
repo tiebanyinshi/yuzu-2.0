@@ -1,18 +1,18 @@
 import { useEffect, useState } from 'react';
-import { INV_DOC_META, INV_DOC_TYPES, INV_STATUS_LABELS, type InvDocStatus, type InvDocType } from '@shared/inventory';
+import { INV_DOC_META, INV_DOC_TYPES, INV_STATUS_LABELS, type InvDocStatus, type InvDocType, type Warehouse } from '@shared/inventory';
 import { DOC_ROW_WIDE } from '../../lib/docRow';
 import { errorMessage } from '../../lib/api';
 import { cn, formatDateTime } from '../../lib/utils';
 import { EmptyState } from '../../components/EmptyState';
 import { Money } from '../../components/Money';
-import { Badge, Input, Notice, Select, Skeleton } from '../../components/ui';
+import { Badge, Button, Input, Notice, Select, Skeleton } from '../../components/ui';
 import { DocSheet } from './DocSheet';
 import { DocTypeChip, StatusChip } from './parts';
-import { useInvDocs, useWarehouses } from './queries';
+import { useInvDocs } from './queries';
 import { ValueOptions } from './formParts';
 import { SearchBox, useUrlPatch } from './listParts';
 
-export function DocsTab() {
+export function DocsTab({ warehouses }: { warehouses: Warehouse[] }) {
   const [params, update] = useUrlPatch();
   const [q, setQ] = useState(params.get('q') ?? '');
   const filter = {
@@ -26,23 +26,36 @@ export function DocsTab() {
     urgent: params.get('urgent') ?? undefined,
     unsigned: params.get('unsigned') ?? undefined,
   };
-  const warehouses = useWarehouses();
-  const centralName = warehouses.data?.find((w) => w.kind === 'central')?.name;
+  const centralName = warehouses.find((w) => w.kind === 'central')?.name;
   const docs = useInvDocs(filter);
   const openId = Number(params.get('doc')) || null;
 
   const urlQ = params.get('q') ?? '';
+  const filtered = !!q || Object.values(filter).some(Boolean);
+  const clear = () => {
+    setQ('');
+    update({ type: null, status: null, from: null, to: null, warehouseId: null, urgent: null, unsigned: null, q: null });
+  };
   useEffect(() => {
     if (q.trim() === urlQ) return;
     const t = setTimeout(() => update({ q: q.trim() || null }), 250);
     return () => clearTimeout(t);
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [q, urlQ]);
+  }, [q, urlQ, params]);
 
   return (
     <>
-      <div className="flex shrink-0 flex-wrap items-center gap-2 border-b border-line px-5 py-3 md:px-7">
-        <Select fullWidth={false} value={filter.type ?? ''} onChange={(e) => update({ type: e.target.value || null })} className="h-9 min-w-[128px] text-[13px]" aria-label="单据类型">
+      <div className="scroll-thin flex max-h-[45%] shrink-0 flex-wrap items-center gap-2 overflow-y-auto border-b border-line px-5 py-3 md:px-7">
+        <Select
+          fullWidth={false}
+          value={filter.type ?? ''}
+          onChange={(e) => {
+            const type = e.target.value || null;
+            update({ type, ...(type && type !== 'receipt' ? { urgent: null } : {}), ...(type && type !== 'issue' ? { unsigned: null } : {}) });
+          }}
+          className="h-9 min-w-[128px] text-[13px]"
+          aria-label="单据类型"
+        >
           <option value="">全部类型</option>
           {INV_DOC_TYPES.map((t) => (
             <option key={t} value={t}>
@@ -54,10 +67,10 @@ export function DocsTab() {
           <option value="">全部状态</option>
           <ValueOptions values={Object.keys(INV_STATUS_LABELS) as InvDocStatus[]} labels={INV_STATUS_LABELS} />
         </Select>
-        {(warehouses.data?.length ?? 0) > 1 && (
+        {warehouses.length > 1 && (
           <Select fullWidth={false} value={filter.warehouseId ?? ''} onChange={(e) => update({ warehouseId: e.target.value || null })} className="h-9 min-w-[128px] text-[13px]" aria-label="仓库">
             <option value="">全部仓库</option>
-            {warehouses.data!.map((w) => (
+            {warehouses.map((w) => (
               <option key={w.id} value={w.id}>
                 {w.kind === 'central' ? `总仓 · ${w.name}` : w.name}
               </option>
@@ -69,17 +82,29 @@ export function DocsTab() {
             type="button"
             onClick={() => update({ urgent: null, unsigned: null })}
             className="tap relative flex h-9 items-center gap-1 rounded-full bg-yuzu-soft px-3 text-[12.5px] font-bold text-yuzu-deep"
-            aria-label="清除筛选"
+            aria-label={filter.urgent ? '移除急采筛选' : '移除未签收筛选'}
           >
-            {filter.urgent ? '只看急采' : '只看部门没签收的领料'} ×
+            {filter.urgent === '1' ? '只看急采' : filter.urgent === '0' ? '不含急采' : '只看部门没签收的领料'} ×
           </button>
         )}
-        <span className="flex items-center gap-1.5 text-[13px] text-ink-3">
-          <Input fullWidth={false} type="date" value={filter.from ?? ''} onChange={(e) => update({ from: e.target.value || null })} className="h-9 w-[150px] text-[13px]" aria-label="开始日期" />
+        <span className="flex max-w-full items-center gap-1.5 text-[13px] text-ink-3">
+          <Input
+            fullWidth={false}
+            type="date"
+            value={filter.from ?? ''}
+            onChange={(e) => update({ from: e.target.value || null })}
+            className="h-9 min-w-0 w-[150px] text-[13px]"
+            aria-label="开始日期"
+          />
           至
-          <Input fullWidth={false} type="date" value={filter.to ?? ''} onChange={(e) => update({ to: e.target.value || null })} className="h-9 w-[150px] text-[13px]" aria-label="结束日期" />
+          <Input fullWidth={false} type="date" value={filter.to ?? ''} onChange={(e) => update({ to: e.target.value || null })} className="h-9 min-w-0 w-[150px] text-[13px]" aria-label="结束日期" />
         </span>
         <SearchBox value={q} onChange={setQ} placeholder="单号 / 供应商 / 部门 / 经办" label="搜索单据" />
+        {filtered && (
+          <Button size="sm" onClick={clear}>
+            清空筛选
+          </Button>
+        )}
       </div>
 
       <div className="scroll-thin min-h-0 flex-1 overflow-y-auto px-5 py-4 md:px-7">
@@ -92,7 +117,11 @@ export function DocsTab() {
             ))}
           </div>
         ) : docs.data.length === 0 ? (
-          <EmptyState art="calm" title="没有符合条件的单据" description="换个类型、状态或日期试试。" className="rounded-lg border border-dashed border-line-strong" />
+          <EmptyState
+            art="calm"
+            title={filter.type === 'receipt' && filter.status === 'draft' ? '没有符合条件的收货草稿' : '没有符合条件的单据'}
+            className="rounded-lg border border-dashed border-line-strong"
+          />
         ) : (
           <ul className="overflow-hidden rounded-lg border border-line bg-card shadow-card">
             {docs.data.map((d) => (
