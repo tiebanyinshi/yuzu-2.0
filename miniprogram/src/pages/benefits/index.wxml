@@ -46,11 +46,11 @@
       </block>
 
       <view class="bf-go" hover-class="tap" bindtap="onMemberLevel">
-        <text>查看我的会员等级页（L0–L5 切换预览）</text>
+        <text>查看我的会员等级页（全档切换预览）</text>
         <text class="go">去看看</text>
       </view>
       <view class="bf-go" hover-class="tap" bindtap="onCompareTiers">
-        <text>对比 L1 至 L5 全部会员权益</text>
+        <text>对比全部会员等级与规则</text>
         <text class="go">去对比</text>
       </view>
       <view class="bf-go" hover-class="tap" bindtap="onMemberGuide">

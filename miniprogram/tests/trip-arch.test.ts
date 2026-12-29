@@ -158,6 +158,77 @@ describe('v0.6.1 行程中心（在店手牌 + 我的预约三态筛选 + 二期
     expect(page.data.phase2Open).toBe(false);
     expect(navs).toContain('/pages/support/index');
   });
+
+  it('切离页面（onHide）、出错或迟到响应到达时不残留、不覆盖他人手牌与预约数据', async () => {
+    let billOk = true;
+    let bookingsOk = true;
+    const { page } = await mountPage('../src/pages/trip/index', {
+      '/v1/food/bill': () =>
+        billOk
+          ? {
+              status: 200,
+              data: { open: true, notice: null, tagCode: 'A009', checkedInAt: '2026-12-29T02:00:00.000Z', lines: [{ name: '拿铁', quantity: 1, amount: 3800, postedAt: '2026-12-29T02:10:00.000Z', status: 'served' }], total: 3800 },
+            }
+          : { status: 503, data: { error: { code: 'STORE_OFFLINE', message: '门店系统连接中' } } },
+      '/v1/bookings': () =>
+        bookingsOk
+          ? {
+              status: 200,
+              data: {
+                open: true,
+                notice: null,
+                bindVersion: 4,
+                bound: true,
+                canBook: true,
+                bookNotice: null,
+                items: [],
+                spaces: [],
+                durations: [60],
+                dates: ['2026-12-29'],
+                rules: { maxOpen: 3, cancelLeadMinutes: 120, confirmLeadMinutes: 60, noShowMinutes: 30, minLeadMinutes: 90 },
+                bookings: [{ id: 9, bookingNo: 'BK9', kind: 'technician', status: 'pending', title: '足道', startsAt: '2026-12-29T12:00:00.000Z', endsAt: '2026-12-29T13:00:00.000Z', guests: 1, cancelReason: null, cancellable: true }],
+              },
+            }
+          : { status: 503, data: { error: { code: 'STORE_OFFLINE', message: '门店系统连接中' } } },
+      '/v1/reminders/options': { status: 200, data: { enabled: false, templates: { membership: '', grace: '', coupon: '', booking: '' }, existing: [] } },
+    });
+
+    page.onLoad!();
+    await page.load!();
+    expect(page.data.tagCode).toBe('A009');
+    expect(page.data.allBookings).toHaveLength(1);
+
+    // 1. 离开页面立即清空上一位会员的手牌、账单与预约
+    page.onHide!();
+    expect(page.data.bound).toBe(false);
+    expect(page.data.billOpen).toBe(false);
+    expect(page.data.tagCode).toBe('');
+    expect(page.data.billLines).toEqual([]);
+    expect(page.data.billTotal).toBe('');
+    expect(page.data.allBookings).toEqual([]);
+    expect(page.data.filteredBookings).toEqual([]);
+
+    // 2. 切回后重新发起加载，但立刻 onHide：在途响应返回时必须被丢弃，不得回写
+    page.onShow!();
+    page.onHide!();
+    await new Promise((r) => setTimeout(r, 25));
+    expect(page.data.tagCode).toBe('');
+    expect(page.data.allBookings).toEqual([]);
+
+    // 3. 切回加载成功后遭遇离线错误，旧手牌与预约数据必须清空
+    page.onShow!();
+    await new Promise((r) => setTimeout(r, 25));
+    expect(page.data.tagCode).toBe('A009');
+    billOk = false;
+    bookingsOk = false;
+    await page.load!();
+    expect(page.data.state).toBe('offline');
+    expect(page.data.tagCode).toBe('');
+    expect(page.data.billLines).toEqual([]);
+    expect(page.data.allBookings).toEqual([]);
+
+    page.onUnload!();
+  });
 });
 
 describe('v0.6.1 会籍中心、会员码双页签、价目快捷预约与券包诚实转赠', () => {

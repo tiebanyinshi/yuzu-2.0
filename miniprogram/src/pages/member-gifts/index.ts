@@ -1,41 +1,65 @@
-// 待领取礼遇列表（需求六）：
-// 会员关闭充值成功页后，仍可在此查看所有待领取与已领取礼遇；点击任意礼遇直达独立整页核销码。
-import { envVersion } from '../../config/env';
-import { loadMemberPerks, recordRechargeCompletion } from '../../utils/member-perks';
+// 待领取礼遇列表（直连门店 /v1/coupons 真实持久化券记录，严禁在本地编造未入库礼遇或核销码）：
+// 点击任意礼遇直达独立整页核销码，前台可直接扫码或手输核销。
+import { isApiError, isOffline, messageOf } from '../../utils/api';
+import { fetchServerGifts } from '../../utils/member-perks';
 import type { MemberGiftItem } from '../../utils/member-perks';
 import { currentThemeStyle } from '../../utils/studio';
+
+type PageState = 'loading' | 'ready' | 'unbound' | 'offline' | 'error';
 
 Page({
   data: {
     themeStyle: '',
+    state: 'loading' as PageState,
+    message: '',
     tab: 'pending' as 'pending' | 'claimed',
     pendingList: [] as MemberGiftItem[],
     claimedList: [] as MemberGiftItem[],
     currentList: [] as MemberGiftItem[],
-    isTrialEnv: false,
   },
 
   onLoad() {
-    this.setData({
-      themeStyle: currentThemeStyle(),
-      isTrialEnv: envVersion() !== 'release',
-    });
+    this.setData({ themeStyle: currentThemeStyle() });
   },
 
   onShow() {
     this.refresh();
   },
 
-  refresh() {
-    const perks = loadMemberPerks();
-    const pendingList = perks.gifts.filter((g) => g.status === 'pending');
-    const claimedList = perks.gifts.filter((g) => g.status === 'claimed');
-    const tab = this.data.tab;
-    this.setData({
-      pendingList,
-      claimedList,
-      currentList: tab === 'pending' ? pendingList : claimedList,
-    });
+  onHide() {
+    this.setData({ state: 'loading', pendingList: [], claimedList: [], currentList: [] });
+  },
+
+  onPullDownRefresh() {
+    this.refresh().then(() => wx.stopPullDownRefresh());
+  },
+
+  async refresh() {
+    try {
+      const gifts = await fetchServerGifts();
+      const pendingList = gifts.filter((g) => g.status === 'pending');
+      const claimedList = gifts.filter((g) => g.status === 'claimed');
+      const tab = this.data.tab;
+      this.setData({
+        state: 'ready',
+        message: '',
+        pendingList,
+        claimedList,
+        currentList: tab === 'pending' ? pendingList : claimedList,
+      });
+    } catch (e) {
+      if (isApiError(e) && e.code === 'MP_NOT_BOUND') {
+        this.setData({ state: 'unbound', pendingList: [], claimedList: [], currentList: [] });
+      } else {
+        this.setData({
+          state: isOffline(e) ? 'offline' : 'error',
+          message: messageOf(e),
+          pendingList: [],
+          claimedList: [],
+          currentList: [],
+        });
+      }
+    }
   },
 
   onTab(e: WechatMiniprogram.TouchEvent) {
@@ -51,22 +75,11 @@ Page({
     wx.navigateTo({ url: id ? `/pages/gift-verify/index?id=${encodeURIComponent(id)}` : '/pages/gift-verify/index' });
   },
 
-  onGoRecharge() {
-    wx.navigateTo({ url: '/pages/recharge/index' });
+  onGoBind() {
+    wx.switchTab({ url: '/pages/me/index' });
   },
 
-  /** 体验版便捷演示：无真实充值记录时一键生成首充入档礼遇，直接查看整页核销码 */
-  onDemoGrant() {
-    recordRechargeCompletion({
-      orderNo: 'DEMO' + String(Date.now()).slice(-8),
-      prevGrade: 0,
-      afterGrade: 2,
-      amountCents: 1500000,
-      bonusCents: 120000,
-      referrerName: '王客户经理',
-    });
-    this.setData({ tab: 'pending' });
-    this.refresh();
-    wx.showToast({ title: '已生成演示待领取礼遇', icon: 'none' });
+  onGoRecharge() {
+    wx.navigateTo({ url: '/pages/recharge/index' });
   },
 });

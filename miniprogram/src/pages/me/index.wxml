@@ -44,7 +44,7 @@
           <view class="studio-mcard-links">
             <text wx:if="{{supportOpen}}" class="studio-link" bindtap="onSupport">客服咨询{{supportUnread > 0 ? ' (' + supportUnread + ')' : ''}}</text>
             <text class="studio-link" bindtap="onCompareTiers">对比会员权益</text>
-            <text class="studio-link" bindtap="onPreviewLevels">浏览 L0–L5 等级</text>
+            <text class="studio-link" bindtap="onPreviewLevels">浏览全部等级</text>
             <text class="studio-link" bindtap="onMemberGuide">《会员服务须知》</text>
           </view>
         </view>
@@ -238,7 +238,7 @@
               <text class="pk-arrow">›</text>
             </view>
             <text class="pk-title">联系会员管家</text>
-            <text class="pk-sub">{{butlerUnlocked ? '官方企微团队接待' : '储值后统一接待'}}</text>
+            <text class="pk-sub">{{butlerUnlocked ? '会员管家团队接待' : '储值后统一接待'}}</text>
           </view>
           <view class="perk-card right" hover-class="tap" bindtap="onMemberGifts">
             <view class="pk-top">
@@ -338,7 +338,7 @@
           </view>
           <view class="mi" hover-class="tap" data-key="corp" bindtap="onPhase2Tap"><text>ToB 企业尊享双身份</text><text class="mv">二期筹备中</text></view>
           <view class="mi" hover-class="tap" bindtap="onMemberLevel"><text>我的会员等级</text><text class="mv">{{card.code}} {{card.gradeName}} · 查看其他等级</text></view>
-          <view class="mi" hover-class="tap" bindtap="onCompareTiers"><text>对比 L1–L5 会员权益</text><text class="mv">一页看全</text></view>
+          <view class="mi" hover-class="tap" bindtap="onCompareTiers"><text>对比全部会员等级</text><text class="mv">一页看全</text></view>
           <view class="mi" hover-class="tap" bindtap="onMemberGuide"><text>《会员服务须知》</text><text class="mv">权益与到店说明</text></view>
           <view class="mi" hover-class="tap" bindtap="onAgreement"><text>《会员储值服务协议》</text><text class="mv">条款与订单记录</text></view>
           <view class="mi" hover-class="tap" bindtap="onUnbind"><text>解绑与换号</text><text class="mv"></text></view>
@@ -386,9 +386,9 @@
             <text class="gct-s">领取好友分享的到店礼遇</text>
           </view>
           <view class="gc-tile" hover-class="tap" bindtap="onCompareTiers">
-            <text class="gct-tag jade">L1 – L5</text>
+            <text class="gct-tag jade">L1 – L6</text>
             <text class="gct-t">对比会员权益</text>
-            <text class="gct-s">门槛、单笔赠金与阶位全览</text>
+            <text class="gct-s">累计门槛、赠金比例与升阶规则</text>
           </view>
         </view>
 
@@ -421,8 +421,8 @@
             </view>
             <text class="mv accent">官方在线 · 可转人工</text>
           </view>
-          <view class="mi" hover-class="tap" bindtap="onPreviewLevels"><text>浏览全部等级</text><text class="mv">L0 青溪至 L5 归墟</text></view>
-          <view class="mi" hover-class="tap" bindtap="onButler"><text>联系会员管家</text><text class="mv">{{butlerUnlocked ? '官方企微' : '充值后联系'}}</text></view>
+          <view class="mi" hover-class="tap" bindtap="onPreviewLevels"><text>浏览全部等级</text><text class="mv">L0 青溪至 L6 归墟</text></view>
+          <view class="mi" hover-class="tap" bindtap="onButler"><text>联系会员管家</text><text class="mv">{{butlerUnlocked ? '管家团队接待' : '充值后联系'}}</text></view>
           <view class="mi" hover-class="tap" bindtap="onMemberGifts"><text>待领取礼遇</text><text class="mv">{{pendingGifts ? pendingGifts + ' 份待领' : '查看领礼记录'}}</text></view>
           <view class="mi" hover-class="tap" bindtap="onMemberGuide"><text>《会员服务须知》</text><text class="mv">权益与使用说明</text></view>
         </view>

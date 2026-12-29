@@ -2,7 +2,7 @@
 // 合二为一整合「在店智慧手牌卡」（直连 /v1/food/bill）与「我的预约」（直连 /v1/bookings，支持待确认 / 待到店 / 历史筛选、取消与到店提醒）。
 // 二期能力（多人手牌切换、在店一键加钟、0 秒预退房、免费停车录车牌，关联主线 Issue #1083）仅作诚实引导入口，绝不造假数据或假提交。
 import type { MpBookingHome, MpFoodBill, MpHome, MpReminderOptions } from '../../../../src/shared/mp';
-import { isOffline, member, messageOf, show } from '../../utils/api';
+import { isOffline, latestBindVersion, member, messageOf, show, watchBindVersion } from '../../utils/api';
 import { bookingItemView, readBookingPending, resolveBookingPending, sendCancel } from '../../utils/bookings';
 import type { BookingItemView, BookingOutcome } from '../../utils/bookings';
 import { billLines } from '../../utils/food';
@@ -85,8 +85,12 @@ Page({
   bindVersion: -1,
   reminders: null as MpReminderOptions | null,
   hasPickedFilter: false,
+  shown: true,
+  loadSeq: 0,
+  stopWatch: null as (() => void) | null,
 
   onLoad() {
+    this.stopWatch = watchBindVersion((v) => this.onBindVersion(v));
     this.setData({ themeStyle: currentThemeStyle() });
     show<MpHome>('/v1/home')
       .then(({ data }) => {
@@ -101,19 +105,71 @@ Page({
       .catch(() => undefined);
   },
 
+  onUnload() {
+    if (this.stopWatch) this.stopWatch();
+    this.stopWatch = null;
+    this.shown = false;
+    this.loadSeq += 1;
+  },
+
   onShow() {
+    this.shown = true;
     this.setData({ themeStyle: currentThemeStyle() });
     refreshStudio().catch(() => undefined);
     if (!this.data.busy) this.load();
+  },
+
+  onHide() {
+    this.shown = false;
+    this.loadSeq += 1;
+    this.clearMemberState('loading');
+  },
+
+  onBindVersion(v: number) {
+    if (this.bindVersion >= 0 && this.bindVersion < v) {
+      this.loadSeq += 1;
+      this.clearMemberState('loading');
+      if (this.shown && !this.data.busy) this.load();
+    }
+  },
+
+  clearMemberState(nextState?: PageState, message = '') {
+    this.bindVersion = -1;
+    this.reminders = null;
+    const patch: Record<string, unknown> = {
+      bound: false,
+      bookingOpen: false,
+      canBook: false,
+      bookingNotice: '',
+      billOpen: false,
+      billNotice: '',
+      tagCode: '',
+      checkedInText: '',
+      billLines: [] as BillLineView[],
+      billTotal: '',
+      billExpanded: false,
+      allBookings: [] as BookingRow[],
+      filteredBookings: [] as BookingRow[],
+      pendingCount: 0,
+      confirmedCount: 0,
+      historyCount: 0,
+    };
+    if (nextState) {
+      patch.state = nextState;
+      patch.message = message;
+    }
+    this.setData(patch);
   },
 
   onPullDownRefresh() {
     this.load().then(() => wx.stopPullDownRefresh());
   },
 
-  async load() {
+  async load(retry = false) {
+    const seq = ++this.loadSeq;
     if (readBookingPending().state !== 'none') {
       const outcome = await resolveBookingPending();
+      if (seq !== this.loadSeq || !this.shown) return;
       if (outcome && this.afterBookingOutcome(outcome)) return;
     }
 
@@ -126,6 +182,13 @@ Page({
         member<MpBookingHome>('GET', '/v1/bookings'),
         loadReminders(),
       ]);
+
+      if (seq !== this.loadSeq || !this.shown) return;
+      if (bookingRes.bindVersion < latestBindVersion()) {
+        this.clearMemberState('loading');
+        if (!retry) this.load(true);
+        return;
+      }
 
       this.bindVersion = bookingRes.bindVersion;
       this.reminders = reminders;
@@ -171,7 +234,8 @@ Page({
         historyCount,
       });
     } catch (e) {
-      this.setData({ state: isOffline(e) ? 'offline' : 'error', message: messageOf(e) });
+      if (seq !== this.loadSeq || !this.shown) return;
+      this.clearMemberState(isOffline(e) ? 'offline' : 'error', messageOf(e));
     }
   },
 
@@ -217,11 +281,12 @@ Page({
       return false;
     }
     if (out.kind === 'pending') {
-      this.setData({ state: 'pending', message: out.message, flying: !!out.flying });
+      this.clearMemberState('pending', out.message);
+      this.setData({ flying: !!out.flying });
       return true;
     }
     if (out.kind === 'unreadable') {
-      this.setData({ state: 'unreadable' });
+      this.clearMemberState('unreadable');
       return true;
     }
     if (out.kind === 'abandoned') {

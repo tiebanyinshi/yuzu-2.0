@@ -1,6 +1,6 @@
 // 小程序在线客服数据层（方案 B 全自研闭环）：
-//   · 优先对接网关 /v1/support/* 实时接口（智能初诊、排队转人工、人工专员对话、评价与回访工单）；
-//   · 网关暂未升级或门店离线时，自动平滑降级为本地智能问答与留言暂存模式，保证页面永远可用不白屏。
+//   · 对接网关 /v1/support/* 实时接口（智能初诊、排队转人工、人工专员对话、评价与回访工单）；
+//   · 门店或网关暂不可达时，仅提供本地常见问答参考，绝不在本机编造未入库的假工单号或明文留存手机号。
 
 import type {
   MpSupportCard,
@@ -46,13 +46,13 @@ const FALLBACK_FAQS: FallbackFaq[] = [
     id: 'ticket',
     question: '门票价格、过夜与儿童政策怎么算？',
     answer:
-      '池里宝安店门票按在店时长计费：12 小时 / 24 小时浴票按门店当日公示单价结算；1 米以下儿童免门票（随成人进入对应宾区）。会员享免费延时留宿权益（L1 云润 2 小时、L2 观澜及以上 4 小时）。',
+      '池里宝安店门票按在店时长计费：12 小时 / 24 小时浴票按门店当日公示单价结算；1 米以下儿童免门票（随成人进入对应宾区）。会员延时留宿等礼遇以门店当前权益清单为准。',
     keywords: ['门票', '浴票', '票价', '过夜', '儿童', '孩子', '价格', '多少钱'],
     card: {
       kind: 'guide',
       kicker: '价目与权益直达',
       title: '查看门店最新公示价目',
-      desc: '含门票、SPA 疗愈与晚餐自助公示价',
+      desc: '含门票、SPA 疗愈与餐饮公示价',
       primaryLabel: '看门店价目',
       primaryAction: 'open_prices',
       secondaryLabel: '转人工咨询',
@@ -63,22 +63,22 @@ const FALLBACK_FAQS: FallbackFaq[] = [
     id: 'balance',
     question: '会员卡余额和赠金怎么扣款？',
     answer:
-      '储值会员卡消费按门店扣款规则从本金与赠金账户自动扣减，消费明细可在「我的 → 余额与流水」随时查看。赠金按单笔实充档位发放（L1 赠 5%、L2 赠 8%、L3 赠 10%）。',
+      '储值会员卡消费按门店扣款规则从本金与赠金账户自动扣减，消费明细可在「我的 → 余额与流水」随时查看。充值赠金按充值后所在会员档级及门店当前生效规则自动核算，以到账时为准。',
     keywords: ['余额', '赠金', '本金', '扣款', '充值', '续充', '会员卡'],
   },
   {
     id: 'gift',
     question: '我的待领取礼遇和券码怎么用？',
     answer:
-      '入档礼与首次入会迎宾礼可在「我的 → 待领取礼遇」查看核销码，到店后在池里宝安店前厅礼宾台出示核销码领取（核销即失效）。',
+      '门店发放的可用礼券与礼遇可在「我的 → 我的券」或「待领取礼遇」查看真实核销码与有效期，到店后向前厅出示核销使用。',
     keywords: ['礼遇', '礼品', '核销', '券', '白茶', '迎宾礼'],
     card: {
       kind: 'gift',
       kicker: '礼遇核销',
-      title: '查看待领取礼遇与核销码',
-      desc: '池里宝安店 · 前厅礼宾台出示核销',
-      primaryLabel: '待领取礼遇',
-      primaryAction: 'open_gifts',
+      title: '查看门店可用礼券与核销码',
+      desc: '池里宝安店 · 到店向前厅出示核销',
+      primaryLabel: '查看我的券',
+      primaryAction: 'open_coupons',
       secondaryLabel: '转人工咨询',
       secondaryAction: 'transfer',
     },
@@ -87,7 +87,7 @@ const FALLBACK_FAQS: FallbackFaq[] = [
     id: 'dining',
     question: '晚餐自助和店内点餐时间是什么时候？',
     answer:
-      '门店提供时令简餐、单点餐食及晚餐自助（¥399/位）。在店就餐可扫桌码点单并挂至手牌统一结算；L2 观澜及以上会员每月获赠臻选晚餐券。',
+      '门店提供时令简餐、单点餐食及晚餐自助，具体餐品与公示价可在价目表查看。在店就餐可扫桌码点单并挂至手牌统一结算；达标档级会员按门店当前权益清单获赠对应餐饮礼券。',
     keywords: ['晚餐', '自助', '吃饭', '点餐', '餐饮', '水果'],
   },
   {
@@ -110,13 +110,22 @@ const FALLBACK_FAQS: FallbackFaq[] = [
       desc: '支持同步您的会员档案与账单，专员第一时间核实处理',
       primaryLabel: '立即转人工',
       primaryAction: 'transfer',
-      secondaryLabel: '提交留言单',
-      secondaryAction: 'leave_msg',
+      secondaryLabel: '拨打门店电话',
+      secondaryAction: 'call_store',
     },
   },
 ];
 
-const LOCAL_TICKETS_KEY = 'tq_support_local_tickets_v1';
+const LEGACY_LOCAL_TICKETS_KEY = 'tq_support_local_tickets_v1';
+
+/** 清理早期版本遗留在本地的离线留言缓存（避免明文手机号与未入库假工单残留） */
+export function clearLegacyLocalTickets(): void {
+  try {
+    wx.removeStorageSync(LEGACY_LOCAL_TICKETS_KEY);
+  } catch {
+    // 忽略测试环境无 storage
+  }
+}
 
 export function formatClock(iso: string): string {
   if (!iso) return '';
@@ -153,14 +162,14 @@ export function defaultUnread(): MpSupportUnread {
 }
 
 export function buildFallbackSession(storePhone: string): MpSupportSessionView {
-  const localTickets = readLocalTickets();
+  clearLegacyLocalTickets();
   return {
     open: true,
     notice: '',
     humanOnline: true,
     humanHours: '10:00–24:00',
-    welcomeText: '欢迎致询池里宝安店官方客服部。点击下方高频问题即刻获取答案，也可直接输入提问或随时转接人工专员。',
-    offlineHint: '当前为非人工服务时段（人工在线 10:00–24:00），您可提交留言，客服部上班后将优先回电处理。',
+    welcomeText: '门店客服系统连接中，当前仅展示常见问答参考；转人工与提交留言需网络恢复后使用，或直接致电前厅。',
+    offlineHint: '门店客服系统暂时不可达，请稍后重试或直接致电门店前厅。',
     storePhone: storePhone || '',
     faqs: FALLBACK_FAQS.map((f) => ({ id: f.id, question: f.question })),
     session: {
@@ -178,7 +187,7 @@ export function buildFallbackSession(storePhone: string): MpSupportSessionView {
     },
     member: null,
     messages: [],
-    openTicketsCount: localTickets.filter((t) => t.status !== 'resolved').length,
+    openTicketsCount: 0,
   };
 }
 
@@ -186,16 +195,14 @@ export function buildLocalBotReply(text: string, faqId?: string): { text: string
   const clean = text.trim();
   if (!faqId && /转人工|人工客服|人工|真人|经理|主管/.test(clean)) {
     return {
-      text: '好的，马上为您安排池里客服部人工专员接待（在线时段 10:00–24:00）。点击下方按钮即可发起转接或提交留电回访：',
+      text: '门店客服系统当前暂时连不上，暂无法在线转接人工或提交留言工单。请稍后重试，或直接拨打门店电话联系前厅。',
       card: {
         kind: 'transfer',
-        kicker: '人工服务通道',
-        title: '转接池里客服部人工专员',
-        desc: '当前网络处于本地预演模式，也可直接提交留言或拨打门店电话',
-        primaryLabel: '立即转人工',
-        primaryAction: 'transfer',
-        secondaryLabel: '提交留言单',
-        secondaryAction: 'leave_msg',
+        kicker: '门店实时坐席暂不可达',
+        title: '请稍后重试或致电门店前厅',
+        desc: '待网络恢复后可重新接入人工专员或提交留言单',
+        primaryLabel: '拨打门店电话',
+        primaryAction: 'call_store',
       },
     };
   }
@@ -206,54 +213,16 @@ export function buildLocalBotReply(text: string, faqId?: string): { text: string
     return { text: hit.answer, card: hit.card || null };
   }
   return {
-    text: '关于「' + clean.slice(0, 18) + (clean.length > 18 ? '…' : '') + '」，我暂未匹配到标准条款。建议直接点击下方转人工或提交留言单，由池里客服部专员为您一对一核实。',
+    text: '关于「' + clean.slice(0, 18) + (clean.length > 18 ? '…' : '') + '」，本地问答暂未匹配到标准条目，且门店客服系统当前暂不可达。请稍后重试接入人工，或直接致电门店前厅。',
     card: {
       kind: 'transfer',
-      kicker: '人工服务通道',
-      title: '一键转接客服部人工专员',
-      desc: '您的对话记录将完整保留，无需重复描述',
-      primaryLabel: '立即转人工',
-      primaryAction: 'transfer',
-      secondaryLabel: '提交留言单',
-      secondaryAction: 'leave_msg',
+      kicker: '门店实时坐席暂不可达',
+      title: '请稍后重试或致电门店前厅',
+      desc: '待门店系统恢复连接后，可接入人工专员为您一对一核实',
+      primaryLabel: '拨打门店电话',
+      primaryAction: 'call_store',
     },
   };
-}
-
-export function readLocalTickets(): MpSupportTicket[] {
-  try {
-    const raw = wx.getStorageSync(LOCAL_TICKETS_KEY) as MpSupportTicket[] | '';
-    return Array.isArray(raw) ? raw : [];
-  } catch {
-    return [];
-  }
-}
-
-export function saveLocalTicket(input: { source: MpSupportTicketSource; topic: MpSupportTopic; phone: string; content: string }): MpSupportTicket {
-  const now = new Date();
-  const pad = (n: number) => (n < 10 ? '0' + n : String(n));
-  const day = '' + now.getFullYear() + pad(now.getMonth() + 1) + pad(now.getDate());
-  const suffix = String(Math.floor(Math.random() * 900) + 100);
-  const ticket: MpSupportTicket = {
-    id: Date.now(),
-    ticketNo: 'CS-' + day + '-' + suffix,
-    source: input.source,
-    topic: input.topic,
-    phone: input.phone,
-    content: input.content,
-    status: 'open',
-    handlerName: '已登记至客服部',
-    handleNote: '',
-    handledAt: null,
-    createdAt: now.toISOString(),
-  };
-  const next = [ticket].concat(readLocalTickets()).slice(0, 30);
-  try {
-    wx.setStorageSync(LOCAL_TICKETS_KEY, next);
-  } catch {
-    // 存储空间不足时忽略持久化，仅内存返回
-  }
-  return ticket;
 }
 
 export function topicLabel(topic: MpSupportTopic): string {

@@ -36,7 +36,7 @@ export const CURRENT_AGREEMENT: AgreementDoc = {
     },
     {
       title: '二、本金与赠金使用顺序及扣款比例',
-      body: '储值赠金按单笔实充金额对应档位发放（累计升档不补赠）。店内消费结账时，按门店当前公示的扣款规则（默认「先本金、后赠金」或系统公示的本金/赠金扣款比例）执行；每笔消费明细及余额变动均可在小程序「余额与流水」随时核对。',
+      body: '储值赠金按门店当前公示的会员体系规则及充值后所在档级自动核算，以到账时为准。店内消费结账时，按门店当前公示的扣款规则（默认「先本金、后赠金」或系统公示的本金/赠金扣款比例）执行；每笔消费明细及余额变动均可在小程序「余额与流水」随时核对。',
     },
     {
       title: '三、使用限制说明',
@@ -93,11 +93,19 @@ export function listAgreementRecords(): OrderAgreementRecord[] {
   }
 }
 
-export function saveOrderAgreementRecord(record: Omit<OrderAgreementRecord, 'version' | 'doc'>): OrderAgreementRecord {
+export function saveOrderAgreementRecord(
+  record: Omit<OrderAgreementRecord, 'version' | 'doc'>,
+  opts: { overwrite?: boolean; doc?: AgreementDoc } = {},
+): OrderAgreementRecord {
+  const existing = findOrderAgreementRecord(record.orderNo);
+  if (existing && opts.overwrite !== true) {
+    return existing;
+  }
+  const doc = opts.doc || CURRENT_AGREEMENT;
   const full: OrderAgreementRecord = {
     ...record,
-    version: CURRENT_AGREEMENT.version,
-    doc: CURRENT_AGREEMENT,
+    version: doc.version,
+    doc,
   };
   try {
     const list = listAgreementRecords().filter((r) => r.orderNo !== record.orderNo);

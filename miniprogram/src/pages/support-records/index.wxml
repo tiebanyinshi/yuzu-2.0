@@ -8,6 +8,12 @@
 
     <view wx:if="{{loading}}" class="sr-empty"><text class="sub">正在加载咨询记录…</text></view>
 
+    <view wx:elif="{{offline || errorMsg}}" class="panel sr-empty">
+      <text class="sr-empty-t">{{offline ? '门店系统连接中' : '记录加载失败'}}</text>
+      <text class="sub">{{errorMsg}}</text>
+      <button class="btn primary block sr-cta" hover-class="btn-hover" bindtap="load">再试一次</button>
+    </view>
+
     <view wx:elif="{{tickets.length === 0}}" class="panel sr-empty">
       <text class="sr-empty-t">暂无留言或回访记录</text>
       <text class="sub">如需协助核对账单、预约服务或反馈建议，可随时在客服咨询页联系我们。</text>

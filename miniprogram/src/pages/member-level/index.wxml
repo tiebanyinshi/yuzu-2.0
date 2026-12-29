@@ -2,7 +2,7 @@
   <view class="view ml-view">
     <view wx:if="{{loading}}" class="wait">正在打开会籍中心…</view>
     <block wx:else>
-      <!-- 常驻 L0–L5 切换胶囊 -->
+      <!-- 常驻生效档位切换胶囊（L0–L6，按门店当前规则生成） -->
       <scroll-view class="ml-tabs" scroll-x="true" enable-flex="true" show-scrollbar="false">
         <view
           wx:for="{{allTiers}}"
@@ -41,17 +41,10 @@
 
           <!-- L0 青溪 -->
           <block wx:if="{{tier.grade === 0}}">
-            <text class="ml-hero-sub">免费注册会员身份 · 随时可储值升档解锁礼遇</text>
+            <text class="ml-hero-sub">免费注册会员身份 · 累计储值达标自动升档</text>
           </block>
 
-          <!-- L1 云润 -->
-          <block wx:elif="{{tier.grade === 1}}">
-            <text class="ml-hero-sub">本档不分阶 · 入档即享全部权益</text>
-            <text wx:if="{{isMine && myCycleEnd}}" class="ml-hero-sub">会籍有效期至 {{myCycleEnd}}</text>
-            <text wx:elif="{{!isMine}}" class="ml-hero-sub">{{tier.thresholdText}} · {{tier.bonusText}}</text>
-          </block>
-
-          <!-- L2 观澜 至 L5 归墟 -->
+          <!-- L1 及以上储值档位 -->
           <block wx:else>
             <text wx:if="{{isMine}}" class="ml-hero-sub">
               当前阶位：{{myStageName || '初阶'}}{{myCycleEnd ? ' · 会籍有效期至 ' + myCycleEnd : ''}}
@@ -60,13 +53,13 @@
 
             <view wx:if="{{isMine && nextStageHint}}" class="ml-progress-box">
               <block wx:if="{{nextStageHint.reachedMax}}">
-                <text class="ml-prog-line">您已达到本档最高阶位「尊阶」，可享全部尊阶礼遇。</text>
+                <text class="ml-prog-line">您已达到本档最高阶位「尊阶」，周期届满自动保级。</text>
                 <view class="ml-bar-track"><view class="ml-bar-fill" style="width: 100%;" /></view>
               </block>
               <block wx:else>
-                <text class="ml-prog-line">距离升入「{{nextStageHint.nextName}}」还差：{{nextStageHint.visitsText}}本人到店消费，或累计消费 {{nextStageHint.spendText}}</text>
+                <text class="ml-prog-line">距离升入「{{nextStageHint.nextName}}」还差本周期储值消费 {{nextStageHint.spendText}}</text>
                 <view class="ml-bar-track"><view class="ml-bar-fill" style="width: {{nextStageHint.progressPct}}%;" /></view>
-                <text class="ml-prog-note">任一条件达标即可升阶</text>
+                <text class="ml-prog-note">按本周期净储值消费自动核算升阶</text>
               </block>
             </view>
           </block>
@@ -75,7 +68,7 @@
         <view class="ml-deck-s2" />
       </view>
 
-      <!-- 三大快捷入口：本月可享实况 / 对比 L1–L5 全部权益 / 在线充值 -->
+      <!-- 三大快捷入口：本月可享实况 / 对比全部档级规则 / 在线充值 -->
       <view class="ml-quick-grid">
         <view class="ml-qk" hover-class="tap" bindtap="onGoBenefits">
           <view class="ml-qk-ic"><text class="ml-qk-sym">享</text></view>
@@ -85,20 +78,20 @@
         <view class="ml-qk" hover-class="tap" bindtap="onGoCompare">
           <view class="ml-qk-ic"><text class="ml-qk-sym">比</text></view>
           <text class="ml-qk-t">对比权益</text>
-          <text class="ml-qk-s">L1–L5 全览</text>
+          <text class="ml-qk-s">全档规则</text>
         </view>
         <view class="ml-qk" hover-class="tap" bindtap="onGoRecharge">
           <view class="ml-qk-ic accent"><text class="ml-qk-sym">充</text></view>
           <text class="ml-qk-t">在线充值</text>
-          <text class="ml-qk-s">享单笔赠金</text>
+          <text class="ml-qk-s">按档享赠金</text>
         </view>
       </view>
 
       <!-- L0 青溪专属引导卡片 -->
       <view wx:if="{{tier.grade === 0}}" class="panel ml-l0-cta">
-        <text class="h3">升级储值会员，解锁 L1–L5 礼遇</text>
-        <text class="sub">在同一页看清五档充值门槛、单笔赠金与阶位权益，再决定充哪一档。</text>
-        <button class="btn primary block ml-cta-btn" hover-class="btn-hover" bindtap="onGoCompare">对比 L1–L5 全部会员权益</button>
+        <text class="h3">升级储值会员，解锁各档礼遇</text>
+        <text class="sub">在同一页看清门店当前生效的累计充值门槛、赠金比例与升阶规则，再决定充哪一档。</text>
+        <button class="btn primary block ml-cta-btn" hover-class="btn-hover" bindtap="onGoCompare">查看全部会员等级规则</button>
       </view>
 
       <!-- 双列权益矩阵：亮瓷白已解锁 vs 柔砂虚线待升阶 -->

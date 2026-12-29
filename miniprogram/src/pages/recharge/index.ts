@@ -2,13 +2,18 @@
 // （页面自己再查，最多 1 分钟，之后可以离开，入账后在「余额与流水」里能看到）。赠金、档阶都是预估，以到账时为准。
 // 同一位会员同时只有一张待支付的单：有的话先接着付或取消。下单「结果待确认」以门店系统的回答为准（utils/recharge.ts）。
 // 模拟微信支付（只在演示库）：不调 wx.requestPayment，点「模拟支付」。
-import type { MpMe, MpPayParams, MpRechargeCreated, MpRechargeEstimate, MpRechargeOptions, MpRechargeOrder } from '../../../../src/shared/mp';
+import type { MpPayParams, MpRechargeCreated, MpRechargeEstimate, MpRechargeOptions, MpRechargeOrder } from '../../../../src/shared/mp';
+import { resolveOfficialButler } from '../../config/butler-catalog';
 import type { OfficialButlerConfig } from '../../config/butler-catalog';
-import { matchTierByRechargeCents, normalizeToFiveTierGrade } from '../../config/membership-catalog';
-import { CURRENT_AGREEMENT, formatConfirmTime, saveOrderAgreementRecord } from '../../utils/agreement';
+import {
+  CURRENT_AGREEMENT,
+  findOrderAgreementRecord,
+  formatConfirmTime,
+  saveOrderAgreementRecord,
+} from '../../utils/agreement';
 import { isApiError, isOffline, member, messageOf } from '../../utils/api';
 import { yuan } from '../../utils/format';
-import { loadMemberPerks, recordRechargeCompletion } from '../../utils/member-perks';
+import { clearLegacyLocalPerks, fetchServerGifts } from '../../utils/member-perks';
 import type { MemberGiftItem } from '../../utils/member-perks';
 import { orderCard, optionsView, parseCustomAmount, readRechargePending, resolveRechargePending, sendCreate } from '../../utils/recharge';
 import type { CreateOutcome, OptionsView, OrderCard } from '../../utils/recharge';
@@ -27,6 +32,13 @@ interface Choice {
   tierHint: string;
   estimate: string;
   coupons: string;
+}
+
+interface PayOrderOpts {
+  /** 仅在明确确认过协议的新建单或显式重新确认变更条款时保存协议快照；重试支付（接着付）默认不覆写原快照 */
+  recordAgreement?: boolean;
+  overwriteAgreement?: boolean;
+  bonusCentsOverride?: number;
 }
 
 /** 付完以后等门店系统入账：2 秒查一次，最多 30 次（1 分钟） */
@@ -61,9 +73,9 @@ Page({
     agreementChecked: false,
     agreementVersion: CURRENT_AGREEMENT.version,
     confirmedAgreementOrderNo: '',
-    /** 需求六：推荐客户经理（选填，可填姓名或跳过） */
+    /** 推荐客户经理（选填） */
     referrerName: '',
-    /** 充值完成后可联系官方会员管家团队，以及本次新获礼遇 */
+    /** 充值完成后可联系官方会员管家团队，以及门店系统真实发放的新增券码 */
     officialButler: null as OfficialButlerConfig | null,
     newGifts: [] as MemberGiftItem[],
     linkedReferrer: '',
@@ -74,12 +86,13 @@ Page({
   polls: 0,
   /** 从《会员储值服务协议》页返回时保留所选金额与推荐客户经理，不重新拉取重置 */
   returningFromAgreement: false,
-  /** 充值前会员等级（用于入账后判定首次入档 / 升档新礼与管家分配） */
-  gradeBeforeRecharge: 0,
-  /** 避免同一笔单重复触发礼遇结算 */
+  /** 充值前账户内已有服务端券码集合（用于在入账后识别本次新发放的真实服务端券） */
+  couponCodesBefore: null as Record<string, true> | null,
+  /** 避免同一笔单重复刷新入账后礼遇 */
   settledOrderNo: '',
 
   onShow() {
+    clearLegacyLocalPerks();
     if (this.returningFromAgreement) {
       this.returningFromAgreement = false;
       return;
@@ -119,13 +132,11 @@ Page({
     try {
       const o = await member<MpRechargeOptions>('GET', '/v1/recharge');
       this.loaded = o;
-      // 顺带同步当前会员等级，用于充值到账后判断是否首次入档或升档
-      member<MpMe>('GET', '/v1/me')
-        .then((me) => {
-          if (me.bound && me.member) {
-            this.gradeBeforeRecharge = normalizeToFiveTierGrade(me.member.grade.grade, me.member.grade.gradeName);
-            loadMemberPerks(this.gradeBeforeRecharge);
-          }
+      fetchServerGifts()
+        .then((list) => {
+          const map: Record<string, true> = {};
+          for (const g of list) map[g.code] = true;
+          this.couponCodesBefore = map;
         })
         .catch(() => undefined);
       this.setData({ state: 'ready', view: optionsView(o), choice: null, customError: '' });
@@ -146,7 +157,6 @@ Page({
       wx.showToast({ title: p.blocked, icon: 'none' });
       return;
     }
-    const matchedTier = matchTierByRechargeCents(p.amount);
     this.setData({
       state: 'confirm',
       agreementChecked: false,
@@ -158,7 +168,7 @@ Page({
         amountText: yuan(p.amount),
         bonusText: p.bonus > 0 ? yuan(p.bonus) : '¥0.00',
         totalText: yuan(p.amount + p.bonus),
-        tierHint: matchedTier ? `对应 ${matchedTier.code} ${matchedTier.name}（${matchedTier.bonusNote}）` : '赠金对应单笔实充金额，累计升档不补赠',
+        tierHint: '赠金按充完后所在档与门店当前规则核算，以到账时为准',
         estimate: (p.bonus > 0 ? '预估赠 ' + yuan(p.bonus) + '，' : '') + '充完 ' + p.label,
         coupons: p.coupons.length ? '另送 ' + p.coupons.join('、') : '',
       },
@@ -180,7 +190,6 @@ Page({
     this.setData({ busy: true });
     try {
       const est = await member<MpRechargeEstimate>('GET', '/v1/recharge/preview?amount=' + r.cents);
-      const matchedTier = matchTierByRechargeCents(r.cents);
       this.setData({
         state: 'confirm',
         agreementChecked: false,
@@ -192,7 +201,7 @@ Page({
           amountText: yuan(r.cents),
           bonusText: est.bonus > 0 ? yuan(est.bonus) : '¥0.00',
           totalText: yuan(r.cents + est.bonus),
-          tierHint: matchedTier ? `对应 ${matchedTier.code} ${matchedTier.name}（${matchedTier.bonusNote}）` : '赠金对应单笔实充金额，累计升档不补赠',
+          tierHint: '赠金按充完后所在档与门店当前规则核算，以到账时为准',
           estimate: (est.bonus > 0 ? '预估赠 ' + yuan(est.bonus) + '，' : '') + '充完 ' + est.label,
           coupons: '',
         },
@@ -257,12 +266,12 @@ Page({
     // 带上这一页显示时的绑定版本号：确认之后才解绑、换绑的，门店系统不建单（不会记到换绑以后的会员上）
     const outcome = await sendCreate({ planId: c.planId, amount: c.planId === null ? c.amount : null, bindVersion: this.loaded ? this.loaded.bindVersion : -1 }, uuid());
     this.setData({ busy: false });
-    await this.afterCreate(outcome);
+    await this.afterCreate(outcome, true);
   },
 
-  async afterCreate(outcome: CreateOutcome) {
+  async afterCreate(outcome: CreateOutcome, fromConfirm = false) {
     if (outcome.kind === 'created') {
-      await this.payOrder(outcome.created);
+      await this.payOrder(outcome.created, { recordAgreement: fromConfirm && this.data.agreementChecked });
     } else if (outcome.kind === 'existing') {
       // 原来那次已经建了单：显示在充值页最上面，接着付或取消
       wx.showToast({ title: '上次已经下了单，可以接着付', icon: 'none' });
@@ -279,18 +288,25 @@ Page({
   },
 
   /** 拿到支付参数以后调起微信支付（模拟的点「模拟支付」）；付完等门店系统入账 */
-  async payOrder(created: MpRechargeCreated) {
+  async payOrder(created: MpRechargeCreated, opts: PayOrderOpts = {}) {
     const order = created.order;
     const c = this.data.choice;
-    saveOrderAgreementRecord({
-      orderNo: order.orderNo,
-      amountCents: order.amount,
-      bonusCents: c ? c.bonus : 0,
-      confirmedAt: formatConfirmTime(),
-    });
-    this.setData({ order: orderCard(order), confirmedAgreementOrderNo: order.orderNo });
+    if (opts.recordAgreement) {
+      const bonusCents = typeof opts.bonusCentsOverride === 'number' ? opts.bonusCentsOverride : c ? c.bonus : order.estBonus;
+      saveOrderAgreementRecord(
+        {
+          orderNo: order.orderNo,
+          amountCents: order.amount,
+          bonusCents,
+          confirmedAt: formatConfirmTime(),
+        },
+        { overwrite: opts.overwriteAgreement === true },
+      );
+    }
+    const recorded = findOrderAgreementRecord(order.orderNo);
+    this.setData({ order: orderCard(order), confirmedAgreementOrderNo: recorded ? order.orderNo : '' });
     if (order.status !== 'pending') {
-      this.setData({ state: 'done' });
+      this.show(order);
       return;
     }
     if (created.mock) {
@@ -333,15 +349,37 @@ Page({
     }
   },
 
-  /** 有待支付的单：接着付（重新拿支付参数） */
+  /** 有待支付的单：接着付（重新拿支付参数；严格保留原订单确认过的协议快照，仅当协议版本变化并经客人明确确认后才更新） */
   async onContinue() {
     const o = this.loaded;
     if (!o || !o.pending || this.data.busy) return;
+    const existing = findOrderAgreementRecord(o.pending.orderNo);
+    let recordAgreement = false;
+    let overwriteAgreement = false;
+    let bonusCentsOverride: number | undefined;
+
+    if (existing && existing.version !== CURRENT_AGREEMENT.version) {
+      const acceptedNew = await new Promise<boolean>((resolve) =>
+        wx.showModal({
+          title: '协议版本已更新',
+          content: `《会员储值服务协议》已从 ${existing.version} 更新至 ${CURRENT_AGREEMENT.version}。是否同意按最新版本继续支付本笔订单？`,
+          confirmText: '同意并继续',
+          cancelText: '先不付',
+          success: (r) => resolve(!!r.confirm),
+          fail: () => resolve(false),
+        }),
+      );
+      if (!acceptedNew) return;
+      recordAgreement = true;
+      overwriteAgreement = true;
+      bonusCentsOverride = existing.bonusCents || o.pending.estBonus;
+    }
+
     this.setData({ busy: true });
     try {
       const created = await member<MpRechargeCreated>('POST', '/v1/recharge/orders/' + o.pending.orderNo + '/pay', {});
       this.setData({ busy: false });
-      await this.payOrder(created);
+      await this.payOrder(created, { recordAgreement, overwriteAgreement, bonusCentsOverride });
     } catch (e) {
       this.setData({ busy: false });
       wx.showModal({ title: '没能接着付', content: messageOf(e), showCancel: false });
@@ -405,25 +443,19 @@ Page({
     const card = orderCard(o);
     let officialButler = this.data.officialButler;
     let newGifts = this.data.newGifts;
-    let linkedReferrer = this.data.linkedReferrer;
 
-    // 充值成功入账后：解锁官方会员管家联系入口、关联推荐客户经理，并判定首次入会礼 / 升档新礼
+    // 充值成功入账后：展示官方会员管家联系入口，并从门店系统实时拉取真实发放的新增券码（绝不在本地编造假核销码）
     if (card.result && this.settledOrderNo !== o.orderNo) {
       this.settledOrderNo = o.orderNo;
-      const matched = matchTierByRechargeCents(o.amount);
-      const afterFromOrder = matched ? matched.grade : this.gradeBeforeRecharge;
-      const afterGrade = Math.max(this.gradeBeforeRecharge, afterFromOrder);
-      const res = recordRechargeCompletion({
-        orderNo: o.orderNo,
-        prevGrade: this.gradeBeforeRecharge,
-        afterGrade,
-        amountCents: o.amount,
-        bonusCents: this.data.choice ? this.data.choice.bonus : 0,
-        referrerName: this.data.referrerName,
-      });
-      officialButler = res.butlerUnlocked ? res.officialButler : null;
-      newGifts = res.newGifts;
-      linkedReferrer = res.referrerName;
+      officialButler = resolveOfficialButler();
+      newGifts = [];
+      const before = this.couponCodesBefore;
+      fetchServerGifts()
+        .then((list) => {
+          const fresh = before ? list.filter((g) => g.usable && !before[g.code]) : [];
+          if (fresh.length) this.setData({ newGifts: fresh });
+        })
+        .catch(() => undefined);
     }
 
     this.setData({
@@ -431,7 +463,7 @@ Page({
       order: card,
       officialButler,
       newGifts,
-      linkedReferrer,
+      linkedReferrer: '',
     });
   },
 
@@ -441,7 +473,7 @@ Page({
     this.setData({ busy: true });
     const outcome = await resolveRechargePending();
     this.setData({ busy: false });
-    if (outcome) await this.afterCreate(outcome);
+    if (outcome) await this.afterCreate(outcome, false);
     else await this.load();
   },
 

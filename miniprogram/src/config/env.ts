@@ -26,27 +26,12 @@ export function envVersion(): EnvVersion {
   }
 }
 
-function devicePlatform(): string {
-  try {
-    if (typeof wx.getDeviceInfo === 'function') return wx.getDeviceInfo().platform || '';
-  } catch {
-    // 低版本基础库兜底到 getSystemInfoSync
-  }
-  try {
-    return wx.getSystemInfoSync().platform || '';
-  } catch {
-    return '';
-  }
-}
-
+/**
+ * 严格按小程序运行版本选择网关（docs/MINIPROGRAM.md 第 6 节）：
+ * 开发版始终走显式配置的 DEV_GATEWAY，严禁按真机平台隐式回落到正式网关（release），防止开发与测试流量误打生产库。
+ */
 export function gatewayBase(): string {
-  const v = envVersion();
-  if (v === 'develop' && DEV_GATEWAY === 'http://127.0.0.1:8300') {
-    const p = devicePlatform();
-    // 微信代码审核在审核员真手机上 envVersion 为 develop，真机连不到 127.0.0.1，自动走正式网关
-    if (p === 'android' || p === 'ios') return GATEWAYS.release;
-  }
-  return GATEWAYS[v];
+  return GATEWAYS[envVersion()];
 }
 
 /** 版本号（正式版、体验版有；开发版为空），显示在「我的」页底部 */

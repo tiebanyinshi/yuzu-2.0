@@ -239,17 +239,20 @@ describe('模拟微信', () => {
     expect(fake.requests[0]!.url).toBe('https://sys.yuzusystem.xyz/trial/v1/health');
   });
 
-  it('微信审核环境（envVersion=develop 但真机平台为 android/ios）：自动走正式网关，避免连 127.0.0.1 失败', async () => {
-    const fake = installWx((req) => {
-      const p = path(req.url);
-      if (p === '/v1/health') return { status: 200, data: { ok: true, mockWechat: false } };
-      if (p === '/v1/login') return { status: 200, data: { token: 'v1.t', expiresAt: future() } };
-      return { status: 200, data: { bound: false, member: null } };
-    }, 'develop');
-    (globalThis as unknown as { wx: Record<string, unknown> }).wx.getDeviceInfo = () => ({ platform: 'android' });
-    const api = await loadApi();
-    await api.member('GET', '/v1/me');
-    expect(fake.requests[0]!.url).toBe('https://sys.yuzusystem.xyz/v1/health');
+  it('开发版在 android / ios 真机上严格走 DEV_GATEWAY，严禁隐式回落到正式网关（release）', async () => {
+    for (const platform of ['android', 'ios']) {
+      const fake = installWx((req) => {
+        const p = path(req.url);
+        if (p === '/v1/health') return { status: 200, data: { ok: true, mockWechat: false } };
+        if (p === '/v1/login') return { status: 200, data: { token: 'v1.t', expiresAt: future() } };
+        return { status: 200, data: { bound: false, member: null } };
+      }, 'develop');
+      (globalThis as unknown as { wx: Record<string, unknown> }).wx.getDeviceInfo = () => ({ platform });
+      const api = await loadApi();
+      await api.member('GET', '/v1/me');
+      expect(fake.requests[0]!.url).toBe('http://127.0.0.1:8300/v1/health');
+      expect(fake.requests.every((r) => r.url.startsWith('http://127.0.0.1:8300/'))).toBe(true);
+    }
   });
 });
 

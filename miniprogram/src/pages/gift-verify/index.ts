@@ -1,20 +1,25 @@
-// 礼遇核销码独立整页（需求六 + 隐奢美学升级版）：
-// - 整页高留白布局：品牌印章 → 艺术字礼遇名 → Code128C 条形码 + 核销号与复制 → 大尺寸二维码与左右切换 → 待使用共 N 张胶囊 → 刷新可用券码
-// - 打开自动调亮屏幕不息屏，离开恢复；核销后状态变为「已领取」，码置灰并盖「已核销」印章不可复用。
-import { envVersion } from '../../config/env';
+// 礼遇核销码独立整页（直连门店 /v1/coupons 真实持久化券码与核销状态）：
+// - 条形码（Code 128B/C）与二维码（ISO Alphanumeric/Numeric）均编码门店系统真实持久化券码，前台可直接扫码核销；
+// - 刷新操作实时回查门店系统状态，严禁在本地编造或篡改核销码与核销状态；
+// - 打开自动调亮屏幕不息屏，离开恢复并清理内存态。
+import { isApiError, isOffline, messageOf } from '../../utils/api';
 import { drawBarcode } from '../../utils/barcode';
-import { loadMemberPerks, redeemGift, refreshGiftCode } from '../../utils/member-perks';
+import { fetchServerGifts } from '../../utils/member-perks';
 import type { MemberGiftItem } from '../../utils/member-perks';
-import { drawQr, encodeDigits } from '../../utils/qr';
+import { drawQr, encodeCode } from '../../utils/qr';
 import { currentThemeStyle } from '../../utils/studio';
 
 const BAR_W_RPX = 520;
 const BAR_H_RPX = 96;
 const QR_RPX = 368;
 
+type PageState = 'loading' | 'ready' | 'unbound' | 'offline' | 'error';
+
 Page({
   data: {
     themeStyle: '',
+    state: 'loading' as PageState,
+    message: '',
     gifts: [] as MemberGiftItem[],
     index: 0,
     current: null as MemberGiftItem | null,
@@ -24,7 +29,6 @@ Page({
     barW: 260,
     barH: 48,
     qrPx: 184,
-    isTrialEnv: false,
   },
   requestedId: '',
   brightness: -1,
@@ -43,7 +47,6 @@ Page({
       barW: Math.round((BAR_W_RPX * width) / 750),
       barH: Math.round((BAR_H_RPX * width) / 750),
       qrPx: Math.round((QR_RPX * width) / 750),
-      isTrialEnv: envVersion() !== 'release',
     });
   },
 
@@ -56,6 +59,7 @@ Page({
   onHide() {
     this.visible = false;
     this.screen(false);
+    this.setData({ state: 'loading', gifts: [], current: null, pendingCount: 0 });
   },
 
   onUnload() {
@@ -79,37 +83,54 @@ Page({
     }
   },
 
-  syncList() {
-    const perks = loadMemberPerks();
-    const gifts = perks.gifts;
-    let index = this.data.index;
-    if (this.requestedId) {
-      const found = gifts.findIndex((g) => g.id === this.requestedId);
-      if (found >= 0) index = found;
-      this.requestedId = '';
-    }
-    if (index >= gifts.length) index = Math.max(0, gifts.length - 1);
-    const current = gifts[index] || null;
-    const pendingCount = gifts.filter((g) => g.status === 'pending').length;
+  async syncList(showRefreshToast = false) {
+    try {
+      const gifts = await fetchServerGifts();
+      if (!this.visible) return;
+      let index = this.data.index;
+      if (this.requestedId) {
+        const found = gifts.findIndex((g) => g.id === this.requestedId);
+        if (found >= 0) index = found;
+        this.requestedId = '';
+      }
+      if (index >= gifts.length) index = Math.max(0, gifts.length - 1);
+      const current = gifts[index] || null;
+      const pendingCount = gifts.filter((g) => g.usable).length;
 
-    this.setData(
-      {
-        gifts,
-        index,
-        current,
-        pendingCount,
-        canPrev: index > 0,
-        canNext: index < gifts.length - 1,
-      },
-      () => {
-        if (current) this.drawCodes(current);
-      },
-    );
+      this.setData(
+        {
+          state: 'ready',
+          message: '',
+          gifts,
+          index,
+          current,
+          pendingCount,
+          canPrev: index > 0,
+          canNext: index < gifts.length - 1,
+        },
+        () => {
+          if (current) this.drawCodes(current);
+        },
+      );
+      if (showRefreshToast) wx.showToast({ title: '已同步最新核销状态', icon: 'none' });
+    } catch (e) {
+      if (!this.visible) return;
+      if (isApiError(e) && e.code === 'MP_NOT_BOUND') {
+        this.setData({ state: 'unbound', gifts: [], current: null, pendingCount: 0 });
+      } else {
+        this.setData({
+          state: isOffline(e) ? 'offline' : 'error',
+          message: messageOf(e),
+          gifts: [],
+          current: null,
+          pendingCount: 0,
+        });
+      }
+    }
   },
 
   drawCodes(gift: MemberGiftItem) {
-    const isClaimed = gift.status === 'claimed';
-    const fg = isClaimed ? '#ACA298' : '#1D1915';
+    const fg = !gift.usable ? '#ACA298' : '#1D1915';
     let dpr = 2;
     try {
       dpr = wx.getWindowInfo().pixelRatio || 2;
@@ -138,7 +159,7 @@ Page({
           qrRes.node.width = Math.round(qpx * dpr);
           qrRes.node.height = Math.round(qpx * dpr);
           const qctx = qrRes.node.getContext('2d');
-          if (qctx) drawQr(qctx, encodeDigits(gift.code), qrRes.node.width, fg, '#FFFFFF');
+          if (qctx) drawQr(qctx, encodeCode(gift.code), qrRes.node.width, fg, '#FFFFFF');
         }
       });
   },
@@ -172,7 +193,7 @@ Page({
 
   onCopy() {
     const c = this.data.current;
-    if (!c || c.status === 'claimed') return;
+    if (!c || !c.usable) return;
     wx.setClipboardData({
       data: c.code,
       success: () => wx.showToast({ title: '已复制核销码', icon: 'none' }),
@@ -180,35 +201,11 @@ Page({
   },
 
   onRefresh() {
-    const c = this.data.current;
-    if (!c) return;
-    if (c.status === 'claimed') {
-      wx.showToast({ title: '该礼遇已核销失效', icon: 'none' });
-      return;
-    }
-    const updated = refreshGiftCode(c.id);
-    if (!updated) return;
-    this.syncList();
-    wx.showToast({ title: '已刷新可用券码', icon: 'none' });
+    this.syncList(true);
   },
 
-  /** 体验版演示前厅扫码核销，验证核销后状态变更为「已领取」且码立即失效 */
-  onDemoRedeem() {
-    const c = this.data.current;
-    if (!c || c.status === 'claimed') return;
-    wx.showModal({
-      title: '模拟前厅扫码核销',
-      content: `确认核销「${c.name}」？核销后状态立即更新为「已领取」，核销码将失效且不可再次使用。`,
-      confirmText: '确认核销',
-      success: (r) => {
-        if (!r.confirm) return;
-        const res = redeemGift(c.id);
-        if (res.ok) {
-          this.syncList();
-          wx.showToast({ title: '已核销，码已失效', icon: 'success' });
-        }
-      },
-    });
+  onGoBind() {
+    wx.switchTab({ url: '/pages/me/index' });
   },
 
   onGoRecharge() {

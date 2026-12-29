@@ -130,3 +130,33 @@
 .bt-cta {
   margin-top: 56rpx !important;
 }
+
+.bt-alt-btn {
+  margin-top: 24rpx !important;
+}
+
+.bt-unavail {
+  margin-top: 44rpx;
+  width: 100%;
+  padding: 40rpx 36rpx;
+  border-radius: 32rpx;
+  background: #FFFFFF;
+  box-shadow: 0 20rpx 56rpx rgba(35, 25, 18, 0.07);
+  box-sizing: border-box;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+}
+
+.bt-unavail-title {
+  font-family: var(--font-art);
+  font-size: 36rpx;
+  color: var(--wood-dark);
+}
+
+.bt-unavail-sub {
+  margin-top: 16rpx;
+  font-size: 26rpx;
+  line-height: 1.75;
+  color: var(--muted);
+}

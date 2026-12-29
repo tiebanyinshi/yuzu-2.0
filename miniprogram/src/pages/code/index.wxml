@@ -38,12 +38,28 @@
       </block>
     </block>
 
-    <!-- 页签二：到店领礼核销码 -->
+    <!-- 页签二：到店领礼核销码（直连门店真实 /v1/coupons） -->
     <block wx:else>
-      <view wx:if="{{!giftCurrent}}" class="panel wait gift-empty">
+      <view wx:if="{{giftState === 'loading'}}" class="wait">正在同步核销码…</view>
+
+      <view wx:elif="{{giftState === 'unbound'}}" class="panel wait gift-empty">
         <text class="eyebrow">Gift Verification</text>
-        <text class="h3">暂无待领取核销码</text>
-        <text class="gift-empty-sub">首次入档或升至新档位后，到店领礼核销码会自动同步在这里</text>
+        <text class="h3">先绑定会员</text>
+        <text class="gift-empty-sub">绑定门店会员档案后，即可查看门店发放的可核销礼券码</text>
+        <button class="btn primary" hover-class="btn-hover" bindtap="onBind">去绑定</button>
+      </view>
+
+      <view wx:elif="{{giftState === 'offline' || giftState === 'error'}}" class="panel wait gift-empty">
+        <text class="eyebrow">Gift Verification</text>
+        <text class="h3">{{giftState === 'offline' ? '门店系统连接中' : giftMessage}}</text>
+        <text class="gift-empty-sub">暂时无法同步核销码，请稍后再试或到前台报手机号</text>
+        <button class="btn ghost" hover-class="btn-hover" bindtap="onGiftRefresh">再试一次</button>
+      </view>
+
+      <view wx:elif="{{!giftCurrent}}" class="panel wait gift-empty">
+        <text class="eyebrow">Gift Verification</text>
+        <text class="h3">暂无待核销券码</text>
+        <text class="gift-empty-sub">门店发放的会员礼遇与赠券核销码会自动同步在这里</text>
         <view class="gift-empty-acts">
           <button class="btn ghost" hover-class="btn-hover" bindtap="onGoGiftsList">查看领礼记录</button>
           <button class="btn primary" hover-class="btn-hover" bindtap="onGoRecharge">去在线充值</button>
@@ -54,9 +70,9 @@
         <view class="panel code-card">
           <text class="eyebrow">Gift Verify Code</text>
           <text class="gift-name">{{giftCurrent.name}}</text>
-          <text class="who">{{giftCurrent.source}} · {{giftCurrent.store}}</text>
+          <text class="who">{{giftCurrent.source}}{{giftCurrent.validText ? ' · ' + giftCurrent.validText : ''}}</text>
 
-          <view class="g-bar-wrap {{giftCurrent.status === 'claimed' ? 'used' : ''}}">
+          <view class="g-bar-wrap {{!giftCurrent.usable ? 'used' : ''}}">
             <canvas
               id="code-gift-barcode"
               type="2d"
@@ -66,8 +82,8 @@
           </view>
 
           <view class="g-code-row">
-            <text class="digits sm {{giftCurrent.status === 'claimed' ? 'used' : ''}}">{{giftCurrent.displayCode}}</text>
-            <text wx:if="{{giftCurrent.status !== 'claimed'}}" class="g-copy" hover-class="tap" bindtap="onGiftCopy">复制</text>
+            <text class="digits sm {{!giftCurrent.usable ? 'used' : ''}}">{{giftCurrent.displayCode}}</text>
+            <text wx:if="{{giftCurrent.usable}}" class="g-copy" hover-class="tap" bindtap="onGiftCopy">复制</text>
           </view>
 
           <view class="g-qr-row">
@@ -79,21 +95,21 @@
                 style="width: {{giftQrPx}}px; height: {{giftQrPx}}px;"
                 aria-label="礼遇核销二维码"
               ></canvas>
-              <view wx:if="{{giftCurrent.status === 'claimed'}}" class="g-used-mask">
-                <view class="g-stamp"><text>已核销</text></view>
+              <view wx:if="{{!giftCurrent.usable}}" class="g-used-mask">
+                <view class="g-stamp"><text>{{giftCurrent.rawState === 'used' ? '已核销' : giftCurrent.rawState === 'pending' ? '未生效' : '已失效'}}</text></view>
               </view>
             </view>
             <view class="g-arrow {{giftCanNext ? '' : 'off'}}" hover-class="tap" bindtap="onGiftNext"><text>›</text></view>
           </view>
 
-          <text class="timer">{{giftCurrent.status === 'claimed' ? ('核销于 ' + giftCurrent.claimedAt + ' · 已失效') : '前厅礼宾台出示此码核销，核销即失效'}}</text>
+          <text class="timer">{{giftCurrent.usable ? '前厅出示此核销码扫码核销，核销即失效' : giftCurrent.statusLabel}}</text>
 
           <view class="g-btns">
-            <button wx:if="{{giftCurrent.status !== 'claimed'}}" class="btn ghost g-btn" hover-class="btn-hover" bindtap="onGiftRefresh">刷新核销码</button>
+            <button class="btn ghost g-btn" hover-class="btn-hover" bindtap="onGiftRefresh">刷新状态</button>
             <button class="btn primary g-btn" hover-class="btn-hover" bindtap="onOpenGiftFull">全屏出示核销码</button>
           </view>
         </view>
-        <text class="sub hint" hover-class="tap" bindtap="onGoGiftsList">查看全部待领取与已领取礼遇 ›</text>
+        <text class="sub hint" hover-class="tap" bindtap="onGoGiftsList">查看全部待核销与已核销礼遇 ›</text>
       </block>
     </block>
   </view>

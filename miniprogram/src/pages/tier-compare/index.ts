@@ -1,7 +1,9 @@
-// 充值前，五个等级在同一页看全（模块一）：
-// L1 云润至 L5 归墟按金额从低到高纵向排布，顶部保留档位导航；支持原页展开全部权益、收起或跳至下一档。
-import { RECHARGE_TIERS } from '../../config/membership-catalog';
+// 会员等级与规则总览：
+// 档名、累计充值门槛、赠金比例与升阶/保级周期消费门槛均从门店生效规则 /v1/membership-rules 实时生成，确保与后台充值入账算法完全一致。
+import type { MpMembershipRules } from '../../../../src/shared/mp';
+import { DEFAULT_SERVER_MEMBERSHIP_RULES, buildMembershipTiers } from '../../config/membership-catalog';
 import type { MembershipTierConfig } from '../../config/membership-catalog';
+import { show } from '../../utils/api';
 import { appData } from '../../utils/app-state';
 import { currentThemeStyle } from '../../utils/studio';
 
@@ -11,9 +13,10 @@ interface CompareTierItem extends MembershipTierConfig {
   nextLabel: string;
 }
 
-function buildItems(expandedMap: Record<number, boolean>): CompareTierItem[] {
-  return RECHARGE_TIERS.map((tier, idx) => {
-    const next = RECHARGE_TIERS[idx + 1] || null;
+function buildItems(rules: MpMembershipRules, expandedMap: Record<number, boolean>): CompareTierItem[] {
+  const list = buildMembershipTiers(rules).slice(1);
+  return list.map((tier, idx) => {
+    const next = list[idx + 1] || null;
     return {
       ...tier,
       expanded: !!expandedMap[tier.grade],
@@ -28,22 +31,54 @@ Page({
     themeStyle: '',
     activeGrade: 1,
     scrollTarget: '',
-    tiers: buildItems({ 1: true }),
+    cycleDays: DEFAULT_SERVER_MEMBERSHIP_RULES.cycleDays,
+    enjoyPct: DEFAULT_SERVER_MEMBERSHIP_RULES.enjoyPct,
+    honorPct: DEFAULT_SERVER_MEMBERSHIP_RULES.honorPct,
+    rulesStale: false,
+    tiers: buildItems(DEFAULT_SERVER_MEMBERSHIP_RULES, { 1: true }),
   },
   expandedMap: { 1: true } as Record<number, boolean>,
+  activeRules: DEFAULT_SERVER_MEMBERSHIP_RULES as MpMembershipRules,
 
   onLoad(options: { grade?: string }) {
     const targetGrade = Number(options && options.grade);
-    if (targetGrade >= 1 && targetGrade <= 5) {
+    const maxGrade = this.activeRules.grades.length - 1;
+    if (targetGrade >= 1 && targetGrade <= maxGrade) {
       this.expandedMap = { [targetGrade]: true };
       this.setData({
         themeStyle: currentThemeStyle(),
         activeGrade: targetGrade,
-        tiers: buildItems(this.expandedMap),
+        tiers: buildItems(this.activeRules, this.expandedMap),
         scrollTarget: 'tier-' + targetGrade,
       });
     } else {
       this.setData({ themeStyle: currentThemeStyle() });
+    }
+    this.loadServerRules();
+  },
+
+  onShow() {
+    this.loadServerRules();
+  },
+
+  async loadServerRules() {
+    try {
+      const { data, stale } = await show<MpMembershipRules>('/v1/membership-rules');
+      if (data && Array.isArray(data.grades) && data.grades.length > 1) {
+        this.activeRules = data;
+        const maxGrade = data.grades.length - 1;
+        const activeGrade = Math.max(1, Math.min(maxGrade, this.data.activeGrade));
+        this.setData({
+          activeGrade,
+          cycleDays: data.cycleDays,
+          enjoyPct: data.enjoyPct,
+          honorPct: data.honorPct,
+          rulesStale: stale,
+          tiers: buildItems(data, this.expandedMap),
+        });
+      }
+    } catch {
+      // 网关未升级或离线时沿用与后端默认规则一致的兜底表
     }
   },
 
@@ -51,13 +86,16 @@ Page({
     const grade = Number((e.currentTarget.dataset as { grade?: number }).grade);
     if (!grade) return;
     this.expandedMap[grade] = true;
-    this.setData({
-      activeGrade: grade,
-      tiers: buildItems(this.expandedMap),
-      scrollTarget: '',
-    }, () => {
-      this.setData({ scrollTarget: 'tier-' + grade });
-    });
+    this.setData(
+      {
+        activeGrade: grade,
+        tiers: buildItems(this.activeRules, this.expandedMap),
+        scrollTarget: '',
+      },
+      () => {
+        this.setData({ scrollTarget: 'tier-' + grade });
+      },
+    );
   },
 
   onToggleTier(e: WechatMiniprogram.TouchEvent) {
@@ -66,7 +104,7 @@ Page({
     this.expandedMap[grade] = !this.expandedMap[grade];
     this.setData({
       activeGrade: grade,
-      tiers: buildItems(this.expandedMap),
+      tiers: buildItems(this.activeRules, this.expandedMap),
     });
   },
 
@@ -74,13 +112,16 @@ Page({
     const nextGrade = Number((e.currentTarget.dataset as { next?: number }).next);
     if (!nextGrade) return;
     this.expandedMap[nextGrade] = true;
-    this.setData({
-      activeGrade: nextGrade,
-      tiers: buildItems(this.expandedMap),
-      scrollTarget: '',
-    }, () => {
-      this.setData({ scrollTarget: 'tier-' + nextGrade });
-    });
+    this.setData(
+      {
+        activeGrade: nextGrade,
+        tiers: buildItems(this.activeRules, this.expandedMap),
+        scrollTarget: '',
+      },
+      () => {
+        this.setData({ scrollTarget: 'tier-' + nextGrade });
+      },
+    );
   },
 
   onViewLevelPage(e: WechatMiniprogram.TouchEvent) {

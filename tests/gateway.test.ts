@@ -106,11 +106,14 @@ describe('登录与会话', () => {
 });
 
 describe('整条链路：小程序 → 网关 → yuzu', () => {
-  it('不登录也能看门店信息、价目、导览', async () => {
+  it('不登录也能看门店信息、价目、会员规则、导览', async () => {
     const home = await gw.inject({ method: 'GET', url: '/v1/home' });
     expect(home.statusCode).toBe(200);
     expect(home.json().stores.map((s: { code: string }) => s.code)).toEqual(['baoan', 'futian']);
     expect((await gw.inject({ method: 'GET', url: '/v1/prices' })).json().tickets.length).toBeGreaterThan(0);
+    const rules = await gw.inject({ method: 'GET', url: '/v1/membership-rules' });
+    expect(rules.statusCode).toBe(200);
+    expect(rules.json().grades[1]).toMatchObject({ grade: 1, name: '云涧', thresholdCents: 500_000, bonusBp: 0 });
     expect((await gw.inject({ method: 'GET', url: '/v1/guide' })).statusCode).toBe(200);
   });
 

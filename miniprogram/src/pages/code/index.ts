@@ -1,16 +1,18 @@
-// 会员码页（v0.6.1 双页签升级）：
+// 会员码页（双页签）：
 //   · 「会员码」页签：门店系统签发，每 60 秒换一次（前一分钟的也认），到前台出示认人；
-//   · 「到店领礼核销码」页签：复用真实到店礼遇核销码（Code128C 条形码 + 二维码 + 左右切换 + 复制 + 刷新 + 独立核销整页）。
-// 打开时调亮屏幕、不息屏，离开时恢复原来的亮度（离开后才回来的亮度回调不再调亮）。
+//   · 「到店领礼核销码」页签：直连门店系统 /v1/coupons 真实持久化核销券码（Code128B/C 条形码 + ISO 二维码），严禁本地编造假码。
+// 打开时调亮屏幕、不息屏，离开时恢复原来的亮度并清理码数据（离开后才回来的亮度回调不再调亮）。
 import type { MpMe, MpMemberCode } from '../../../../src/shared/mp';
 import { isApiError, isOffline, member, messageOf } from '../../utils/api';
 import { drawBarcode } from '../../utils/barcode';
 import { groupCode } from '../../utils/format';
-import { loadMemberPerks, refreshGiftCode } from '../../utils/member-perks';
+import { fetchServerGifts } from '../../utils/member-perks';
 import type { MemberGiftItem } from '../../utils/member-perks';
-import { drawQr, encodeDigits } from '../../utils/qr';
+import { drawQr, encodeCode, encodeDigits } from '../../utils/qr';
 
 type CodeTab = 'member' | 'gift';
+type GiftState = 'loading' | 'ready' | 'unbound' | 'offline' | 'error';
+
 const QR_RPX = 440;
 const GIFT_BAR_W_RPX = 500;
 const GIFT_BAR_H_RPX = 90;
@@ -25,7 +27,9 @@ Page({
     left: 60,
     who: '',
     qrPx: 220,
-    /** 到店领礼核销码双页签数据 */
+    /** 到店领礼核销码双页签数据（直连 /v1/coupons 真实券码） */
+    giftState: 'loading' as GiftState,
+    giftMessage: '',
     gifts: [] as MemberGiftItem[],
     giftIndex: 0,
     giftCurrent: null as MemberGiftItem | null,
@@ -84,6 +88,13 @@ Page({
     if (this.timer) clearInterval(this.timer);
     this.timer = 0;
     this.screen(false);
+    this.setData({
+      digits: '',
+      gifts: [],
+      giftCurrent: null,
+      pendingGiftCount: 0,
+      giftState: 'loading',
+    });
   },
 
   screen(on: boolean) {
@@ -124,6 +135,10 @@ Page({
     this.busy = true;
     try {
       const c = await member<MpMemberCode>('POST', '/v1/code', {});
+      if (!this.visible) {
+        this.busy = false;
+        return;
+      }
       let ms = Date.parse(c.expiresAt) - Date.now();
       if (!isFinite(ms) || ms < 5000 || ms > c.refreshSeconds * 1000) ms = c.refreshSeconds * 1000;
       this.refreshAt = Date.now() + ms;
@@ -132,8 +147,10 @@ Page({
       });
     } catch (e) {
       this.refreshAt = Date.now() + 15000;
-      if (isApiError(e) && e.code === 'MP_NOT_BOUND') this.setData({ state: 'unbound' });
-      else this.setData({ state: isOffline(e) ? 'offline' : 'error', message: messageOf(e) });
+      if (this.visible) {
+        if (isApiError(e) && e.code === 'MP_NOT_BOUND') this.setData({ state: 'unbound', digits: '' });
+        else this.setData({ state: isOffline(e) ? 'offline' : 'error', message: messageOf(e), digits: '' });
+      }
     }
     this.busy = false;
   },
@@ -166,35 +183,53 @@ Page({
       });
   },
 
-  // ── 到店领礼核销码 ──
+  // ── 到店领礼核销码（门店真实 /v1/coupons）──
 
-  syncGifts() {
-    const perks = loadMemberPerks();
-    const gifts = perks.gifts;
-    let idx = this.data.giftIndex;
-    if (idx >= gifts.length) idx = Math.max(0, gifts.length - 1);
-    const firstPending = gifts.findIndex((g) => g.status === 'pending');
-    if (!this.data.giftCurrent && firstPending >= 0) idx = firstPending;
-    const giftCurrent = gifts[idx] || null;
-    const pendingGiftCount = gifts.filter((g) => g.status === 'pending').length;
+  async syncGifts(showToast = false) {
+    try {
+      const gifts = await fetchServerGifts();
+      if (!this.visible) return;
+      let idx = this.data.giftIndex;
+      if (idx >= gifts.length) idx = Math.max(0, gifts.length - 1);
+      const firstUsable = gifts.findIndex((g) => g.usable);
+      if (!this.data.giftCurrent && firstUsable >= 0) idx = firstUsable;
+      const giftCurrent = gifts[idx] || null;
+      const pendingGiftCount = gifts.filter((g) => g.usable).length;
 
-    this.setData(
-      {
-        gifts,
-        giftIndex: idx,
-        giftCurrent,
-        pendingGiftCount,
-        giftCanPrev: idx > 0,
-        giftCanNext: idx < gifts.length - 1,
-      },
-      () => {
-        if (this.data.activeTab === 'gift' && giftCurrent) this.drawGiftCodes(giftCurrent);
-      },
-    );
+      this.setData(
+        {
+          giftState: 'ready',
+          giftMessage: '',
+          gifts,
+          giftIndex: idx,
+          giftCurrent,
+          pendingGiftCount,
+          giftCanPrev: idx > 0,
+          giftCanNext: idx < gifts.length - 1,
+        },
+        () => {
+          if (this.data.activeTab === 'gift' && giftCurrent) this.drawGiftCodes(giftCurrent);
+        },
+      );
+      if (showToast) wx.showToast({ title: '已同步最新核销状态', icon: 'none' });
+    } catch (e) {
+      if (!this.visible) return;
+      if (isApiError(e) && e.code === 'MP_NOT_BOUND') {
+        this.setData({ giftState: 'unbound', giftMessage: '', gifts: [], giftCurrent: null, pendingGiftCount: 0 });
+      } else {
+        this.setData({
+          giftState: isOffline(e) ? 'offline' : 'error',
+          giftMessage: messageOf(e),
+          gifts: [],
+          giftCurrent: null,
+          pendingGiftCount: 0,
+        });
+      }
+    }
   },
 
   drawGiftCodes(gift: MemberGiftItem) {
-    const fg = gift.status === 'claimed' ? '#ACA298' : '#1D1915';
+    const fg = !gift.usable ? '#ACA298' : '#1D1915';
     let dpr = 2;
     try {
       dpr = wx.getWindowInfo().pixelRatio || 2;
@@ -222,7 +257,7 @@ Page({
           qrRes.node.width = Math.round(qpx * dpr);
           qrRes.node.height = Math.round(qpx * dpr);
           const qctx = qrRes.node.getContext('2d');
-          if (qctx) drawQr(qctx, encodeDigits(gift.code), qrRes.node.width, fg, '#FFFFFF');
+          if (qctx) drawQr(qctx, encodeCode(gift.code), qrRes.node.width, fg, '#FFFFFF');
         }
       });
   },
@@ -256,7 +291,7 @@ Page({
 
   onGiftCopy() {
     const c = this.data.giftCurrent;
-    if (!c || c.status === 'claimed') return;
+    if (!c || !c.usable) return;
     wx.setClipboardData({
       data: c.code,
       success: () => wx.showToast({ title: '已复制核销码', icon: 'none' }),
@@ -264,16 +299,12 @@ Page({
   },
 
   onGiftRefresh() {
-    const c = this.data.giftCurrent;
-    if (!c || c.status === 'claimed') return;
-    refreshGiftCode(c.id);
-    this.syncGifts();
-    wx.showToast({ title: '已刷新核销码', icon: 'none' });
+    this.syncGifts(true);
   },
 
   onOpenGiftFull() {
     const c = this.data.giftCurrent;
-    wx.navigateTo({ url: c ? `/pages/gift-verify/index?id=${c.id}` : '/pages/gift-verify/index' });
+    wx.navigateTo({ url: c ? `/pages/gift-verify/index?id=${encodeURIComponent(c.id)}` : '/pages/gift-verify/index' });
   },
 
   onGoGiftsList() {

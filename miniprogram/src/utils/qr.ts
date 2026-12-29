@@ -1,6 +1,6 @@
-// 会员码的二维码（MP9）：只编码数字（数字模式），纠错等级 M，版本 1–3（最多 101 位数字；会员码 16 或 19 位，版本 1 就够）。
-// 按 ISO/IEC 18004 生成：数据位 → 补齐 → 里德-所罗门纠错码 → 功能图形 → 之字形摆放 → 8 种掩模里挑扣分最少的 → 格式信息。
-// 前台的扫码盒扫出来就是这串数字（与手输一样进会员查找框，见 docs/MINIPROGRAM.md 第 12 节）。
+// 会员码与核销券码的二维码（MP9）：支持数字模式（会员码 16/19 位）与字母数字模式（门店核销券码 12 位），
+// 纠错等级 M，版本 1–3。按 ISO/IEC 18004 生成：数据位 → 补齐 → 里德-所罗门纠错码 → 功能图形 → 之字形摆放 → 8 种掩模里挑扣分最少的 → 格式信息。
+// 前台的扫码盒扫出来就是这串编码（与手输一样进查找框或核销框，见 docs/MINIPROGRAM.md 第 12 节）。
 
 export interface QrMatrix {
   size: number;
@@ -85,34 +85,70 @@ function maskHit(mask: number, x: number, y: number): boolean {
   }
 }
 
+const ALPHANUM_CHARS = '0123456789ABCDEFGHIJKLMNOPQRSTUVWXYZ $%*+-./:';
+
+function pushBits(bits: number[], value: number, len: number): void {
+  for (let i = len - 1; i >= 0; i--) bits.push((value >>> i) & 1);
+}
+
+function selectVersion(needBits: number): Version {
+  for (const c of VERSIONS) {
+    if (needBits <= c.dataCodewords * 8) return c;
+  }
+  throw new Error('内容太长，二维码放不下');
+}
+
 /** 编码一串数字；超过 101 位时报错 */
 export function encodeDigits(digits: string): QrMatrix {
   if (!/^\d+$/.test(digits)) throw new Error('二维码只编码数字');
   const n = digits.length;
   // 模式指示（4 位）+ 字符数（10 位）+ 每 3 位数字 10 位、余 2 位 7 位、余 1 位 4 位
   const needBits = 4 + 10 + Math.floor(n / 3) * 10 + [0, 4, 7][n % 3]!;
-  let v: Version | undefined;
-  for (const c of VERSIONS) {
-    if (needBits <= c.dataCodewords * 8) {
-      v = c;
-      break;
-    }
-  }
-  if (!v) throw new Error('数字太长，二维码放不下');
+  const v = selectVersion(needBits);
 
-  // 数据位
   const bits: number[] = [];
-  const push = (value: number, len: number) => {
-    for (let i = len - 1; i >= 0; i--) bits.push((value >>> i) & 1);
-  };
-  push(0b0001, 4);
-  push(n, 10);
+  pushBits(bits, 0b0001, 4);
+  pushBits(bits, n, 10);
   for (let i = 0; i < n; i += 3) {
     const chunk = digits.slice(i, i + 3);
-    push(parseInt(chunk, 10), chunk.length * 3 + 1);
+    pushBits(bits, parseInt(chunk, 10), chunk.length * 3 + 1);
   }
+  return buildQrMatrix(v, bits);
+}
+
+/** ISO/IEC 18004 字母数字模式（用于门店真实 12 位券码，如 2-9 与大写字母）；最多 61 字符 */
+export function encodeAlphanumeric(text: string): QrMatrix {
+  if (!text) throw new Error('二维码内容不能为空');
+  const vals: number[] = [];
+  for (let i = 0; i < text.length; i++) {
+    const idx = ALPHANUM_CHARS.indexOf(text.charAt(i));
+    if (idx < 0) throw new Error('二维码含不支持的字符');
+    vals.push(idx);
+  }
+  const n = vals.length;
+  // 模式指示（4 位）+ 字符数（版本 1–9 为 9 位）+ 每 2 字符 11 位、余 1 字符 6 位
+  const needBits = 4 + 9 + Math.floor(n / 2) * 11 + (n % 2 ? 6 : 0);
+  const v = selectVersion(needBits);
+
+  const bits: number[] = [];
+  pushBits(bits, 0b0010, 4);
+  pushBits(bits, n, 9);
+  for (let i = 0; i < n; i += 2) {
+    if (i + 1 < n) pushBits(bits, vals[i]! * 45 + vals[i + 1]!, 11);
+    else pushBits(bits, vals[i]!, 6);
+  }
+  return buildQrMatrix(v, bits);
+}
+
+/** 自动选择数字模式或字母数字模式（纯数字走数字模式，含大写字母走字母数字模式） */
+export function encodeCode(text: string): QrMatrix {
+  if (/^\d+$/.test(text)) return encodeDigits(text);
+  return encodeAlphanumeric(text.toUpperCase());
+}
+
+function buildQrMatrix(v: Version, bits: number[]): QrMatrix {
   const capacity = v.dataCodewords * 8;
-  push(0, Math.min(4, capacity - bits.length));
+  pushBits(bits, 0, Math.min(4, capacity - bits.length));
   while (bits.length % 8) bits.push(0);
   const data: number[] = [];
   for (let i = 0; i < bits.length; i += 8) {
