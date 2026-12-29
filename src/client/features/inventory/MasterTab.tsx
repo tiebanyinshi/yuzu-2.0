@@ -53,6 +53,7 @@ import { BatchClassifyButton, classifyForm, ClassifyFields, MaterialPartsDialog,
 import { useCategoryWrite, useMaterialCategories } from './categories/useCategories';
 import { FillDialog } from './old-stock/FillDialog';
 import { isIssuedCode, MANAGE_MODE_LABELS } from '@shared/material-categories';
+import { materialReview } from './materialReview';
 import { skuProblems } from '@shared/material-rules';
 import type { SimilarMaterial } from '@shared/material-similar';
 import { ErpPendingPanel } from '../../components/ErpPendingPanel';
@@ -135,6 +136,16 @@ function Materials({ editable, quotes }: { editable: boolean; quotes?: MaterialQ
   const [filling, setFilling] = useState<Material | null>(null);
   const fillCount = pool.filter((m) => m.infoPending).length;
   const fillOn = fillOnly && fillCount > 0;
+  const [reviewOnly, setReviewOnly] = useState(false);
+  const review = useMemo(() => {
+    const rows = new Map<number, string>();
+    for (const m of pool) {
+      if (!m.tracked) continue;
+      const reasons = materialReview(m);
+      if (reasons.length) rows.set(m.id, reasons.join('；'));
+    }
+    return rows;
+  }, [pool]);
   // 有没有商品图（店主 2026-12-27）：筛出没图的，照着去补
   const [photo, setPhoto] = useState<PhotoFilter>('all');
   const [viewing, setViewing] = useState<Material | null>(null);
@@ -143,8 +154,11 @@ function Materials({ editable, quotes }: { editable: boolean; quotes?: MaterialQ
   const [priceFilter, setPriceFilter] = useState<RefPriceFilter>('');
   const inCat = pool.filter((m) => inCategory(m.category, cat));
   const unsetCount = inCat.filter((m) => inRefPriceFilter(m, 'unset')).length;
-  const filtered = !!q.trim() || !!cat || pendingOn || fillOn || inactiveOn || !!priceFilter || photo !== 'all';
-  const list = inCat.filter((m) => (!pendingOn || hasPendingCode(m.note)) && (!fillOn || m.infoPending) && inRefPriceFilter(m, priceFilter) && matchesPhoto(m, photo) && matchesMaterial(m, q));
+  const filtered = !!q.trim() || !!cat || pendingOn || fillOn || reviewOnly || inactiveOn || !!priceFilter || photo !== 'all';
+  const list = inCat.filter(
+    (m) =>
+      (!pendingOn || hasPendingCode(m.note)) && (!fillOn || m.infoPending) && (!reviewOnly || review.has(m.id)) && inRefPriceFilter(m, priceFilter) && matchesPhoto(m, photo) && matchesMaterial(m, q),
+  );
   const allPriced = priceFilter === 'unset' && unsetCount === 0;
   const custom = useCustomListValues(
     'material',
@@ -222,6 +236,19 @@ function Materials({ editable, quotes }: { editable: boolean; quotes?: MaterialQ
             新编号待确认 {pendingCount}
           </button>
         )}
+        <button
+          type="button"
+          aria-pressed={reviewOnly}
+          disabled={!materials.data}
+          onClick={() => setReviewOnly((v) => !v)}
+          data-testid="material-review-filter"
+          className={cn(
+            'tap relative h-9 rounded-md px-3 text-[13px] font-semibold whitespace-nowrap transition-colors',
+            reviewOnly ? 'bg-ink text-paper' : 'border border-line text-ink-2 hover:border-ink-3',
+          )}
+        >
+          SKU 待核对 {review.size}
+        </button>
         {fillCount > 0 && (
           <button
             type="button"
@@ -258,6 +285,11 @@ function Materials({ editable, quotes }: { editable: boolean; quotes?: MaterialQ
           )}
         </div>
       </div>
+      {reviewOnly && (
+        <p className="mb-2 text-[13px] text-ink-2" role="status">
+          按新建标准核对{inactiveOn ? '已停用' : '在用'}库存物料，当前显示 <span className="num">{list.length}</span> 项。旧档案缺项仅作提醒，领料、出库仍按库存单位。
+        </p>
+      )}
       <DataTable
         onPage
         tableClassName="min-w-[920px]"
@@ -287,6 +319,7 @@ function Materials({ editable, quotes }: { editable: boolean; quotes?: MaterialQ
                 setCatPick('');
                 setPendingOnly(false);
                 setFillOnly(false);
+                setReviewOnly(false);
                 setStatus('active');
                 setPriceFilter('');
                 setPhoto('all');
@@ -333,6 +366,11 @@ function Materials({ editable, quotes }: { editable: boolean; quotes?: MaterialQ
                   {m.location && <span className="ml-2">库位 {m.location}</span>}
                   {m.barcode && <span className="num ml-2">条码 {m.barcode}</span>}
                 </p>
+                {reviewOnly && (
+                  <p className="mt-1 text-[13px] whitespace-normal text-ink-2 [overflow-wrap:anywhere]" data-testid={`material-review-${m.id}`}>
+                    {review.get(m.id)}
+                  </p>
+                )}
                 <CustomFieldInline data={custom.data} id={m.id} />
                 {m.infoPending && editable && (
                   <Button

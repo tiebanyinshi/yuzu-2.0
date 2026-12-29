@@ -3,6 +3,7 @@
 import { describe, expect, it } from 'vitest';
 import { formulaError, formulaErrorWhy } from '../src/shared/formula-errors';
 import { skuProblems, unitProblems } from '../src/shared/material-rules';
+import { materialReview } from '../src/client/features/inventory/materialReview';
 import { SameItemIndex } from '../src/shared/material-similar';
 import { resolveDuplicateRows } from '../src/server/modules/inventory/material-import-sku';
 import type { ImportLine } from '../src/server/spreadsheets/inventory/material-import-format';
@@ -19,6 +20,14 @@ describe('规则（纯函数）', () => {
     expiryTracked: false,
     shelfLifeDays: null,
   };
+  it('主档复核逐项列出缺漏、同名异倍率、效期和精度，选填项不影响结果', () => {
+    const base = { ...ok, code: '11000101', categoryId: 1, decimals: 0 };
+    expect(materialReview(base)).toEqual([]);
+    expect(materialReview({ ...base, categoryId: null, issueUnit: '', specification: '', issueFactorMilli: undefined }).join('、')).toMatch(/建档小类.*规格型号.*领用单位/);
+    expect(materialReview({ ...base, issueUnit: '箱', issueFactorMilli: 11000, expiryTracked: true }).join('、')).toMatch(/换算要相等.*保质期/);
+    expect(materialReview({ ...base, issueUnit: '包', issueFactorMilli: 1500, purchaseFactorMilli: 12500 }).join('、')).toMatch(/采购换算.*领用换算/);
+    expect(materialReview({ ...base, issueUnit: '包', issueFactorMilli: 1500, purchaseFactorMilli: 12500, decimals: 1 })).toEqual([]);
+  });
   it('填齐了没有问题；缺的一次说全', () => {
     expect(skuProblems(ok)).toEqual([]);
     const all = skuProblems({ ...ok, name: ' ', specification: '', inventoryUnit: '', purchaseUnit: '', issueUnit: '', purchaseFactorMilli: null, issueFactorMilli: 0 }).join('；');

@@ -245,3 +245,38 @@ test.describe('分类与编码', () => {
     await expect(page.getByText(of(mop.id).code).first()).toBeVisible();
   });
 });
+
+test('SKU 待核对列出旧档案缺项，能与搜索及停用筛选一起用，触屏看得全', async ({ page }) => {
+  await login(page, 'linlan', '会员工作台');
+  const code = `AUD${stamp()}`;
+  const made = await page.request.post('/api/inventory/materials', { data: { code, name: `验收档案${code}`, category: '旧类', inventoryUnit: '个', purchaseUnit: '个', purchaseFactorMilli: 1000 } });
+  expect(made.ok()).toBe(true);
+  const { id } = (await made.json()) as { id: number };
+  await page.goto('/erp/info');
+  const filter = page.getByTestId('material-review-filter');
+  await expect(filter).toBeEnabled({ timeout: 20_000 });
+  const q = page.getByLabel('搜索物品资料');
+  await q.fill(code);
+  await filter.focus();
+  await page.keyboard.press('Enter');
+  await expect(filter).toHaveAttribute('aria-pressed', 'true');
+  const reason = page.getByTestId(`material-review-${id}`);
+  await expect(reason).toContainText('没选建档小类');
+  await expect(reason).toContainText('没填规格型号');
+  await expect(reason).toContainText('领用单位');
+  for (const [width, height] of [
+    [1920, 1080],
+    [1280, 720],
+    [1355, 903],
+    [360, 800],
+  ] as const) {
+    await page.setViewportSize({ width, height });
+    await expect(reason).toBeVisible();
+    await expect.poll(() => page.evaluate(() => document.documentElement.scrollWidth)).toBeLessThanOrEqual(width);
+  }
+  await page.getByTestId('material-status-filter').selectOption('inactive');
+  await expect(reason).toHaveCount(0);
+  await page.getByTestId('material-filter-clear').click();
+  await expect(filter).toHaveAttribute('aria-pressed', 'false');
+  await expect(q).toHaveValue('');
+});
