@@ -149,6 +149,11 @@ test.describe('ERP 供应链：浮层与小部件不压别的图层（2026-12-14
       ]) {
         await page.setViewportSize(size);
         await page.goto(`/inventory/new/receipt?po=${a.id}`);
+        // 再开链接会保留同一员工的未提交明细，先验证两张都在，再还原单张起点。
+        if (size.width === 1280) {
+          await expect(page.getByTestId('receipt-po-chip')).toHaveCount(2);
+          await page.getByRole('button', { name: `移出采购单 ${b.docNo}` }).click();
+        }
         await expect(page.getByTestId('receipt-po-chip')).toHaveCount(1);
         await page.getByTestId('receipt-po').selectOption(String(b.id));
         const chips = page.getByTestId('receipt-po-chip');
