@@ -74,32 +74,76 @@
   </studio-screen>
 
   <block wx:else>
-    <!-- 隐奢木邸 · 四层空间景深沉浸式头图 -->
+    <!-- 隐奢木邸 · 头图 3 帧冬日汤泉主题光影轮播（后台未配轮播图时兜底）+ 金色拱门暗纹 + 印章框品牌排版 -->
     <view class="hero">
-      <swiper wx:if="{{banners.length}}" class="hero-media" autoplay="{{banners.length > 1}}" circular="{{banners.length > 1}}" interval="5000" duration="600" bindchange="onBannerChange">
+      <swiper
+        wx:if="{{banners.length}}"
+        class="hero-media"
+        autoplay="{{banners.length > 1}}"
+        circular="{{banners.length > 1}}"
+        interval="5200"
+        duration="600"
+        current="{{current}}"
+        bindchange="onBannerChange"
+      >
         <swiper-item wx:for="{{banners}}" wx:key="id" data-index="{{index}}" bindtap="onBanner">
           <image class="hero-img" src="{{item.src}}" mode="aspectFill" aria-label="{{item.title}}" />
         </swiper-item>
       </swiper>
-      <image wx:elif="{{heroImage}}" class="hero-media hero-img" src="{{heroImage}}" mode="aspectFill" />
+      <swiper
+        wx:else
+        class="hero-media"
+        autoplay="true"
+        circular="true"
+        interval="5200"
+        duration="600"
+        current="{{current}}"
+        bindchange="onBannerChange"
+      >
+        <swiper-item wx:for="{{heroSlides}}" wx:key="id">
+          <view class="hero-slide {{item.cls}}" />
+        </swiper-item>
+      </swiper>
+
+      <image class="hero-arch" src="/assets/decor/hero-arch-gold.png" mode="aspectFit" />
       <view class="hero-shade" />
+
       <view wx:if="{{store}}" class="hero-pill" style="top: {{statusBar + 10}}px;" bindtap="onContact">
         <view class="hp-dot {{store.isHome ? 'live' : ''}}" />
-        <text class="hp-name">{{store.name}}{{stores.length > 1 ? ' · 门店' : ''}}</text>
+        <text class="hp-name">{{store.name}}{{stores.length > 1 ? ' · 24h' : ''}}</text>
       </view>
+
+      <!-- 左下印章框 + 横排标题（保留 .wordmark .wm-logo 满足 e2e/smoke.mjs 校验） -->
       <view class="hero-body">
-        <view class="wordmark" aria-label="汤崎 TOUCHILL">
-          <image class="wm-logo" src="/assets/brand/logo-stacked-light.png" mode="aspectFit" />
-          <image class="wm-en" src="/assets/brand/touchill-light.png" mode="aspectFit" />
+        <view class="h-brand-row">
+          <view class="h-seal wordmark" aria-label="汤崎 TOUCHILL">
+            <image class="wm-logo" src="/assets/brand/logo-stacked-light.png" mode="aspectFit" />
+          </view>
+          <view class="h-brand-txt">
+            <text class="h-b-en">{{banners.length ? 'CHILI · TOUCHILL' : heroSlides[current].kicker}}</text>
+            <text class="h-b-zh">{{banners.length ? banners[current].title : heroSlides[current].title}}</text>
+            <text class="h-b-sub">{{banners.length ? '都市新旅 · 隐于木石汤泉间' : heroSlides[current].sub}}</text>
+          </view>
         </view>
-        <view class="hero-line" />
-        <text class="hero-tag">都市新旅 · 隐于木石汤泉间</text>
-        <text class="hero-en">YOUR NEXT URBAN PLEASURE</text>
-      </view>
-      <view wx:if="{{banners.length}}" class="hero-foot">
-        <text class="hero-cap">{{banners[current].title}}</text>
-        <view wx:if="{{banners.length > 1}}" class="dots">
-          <view wx:for="{{banners}}" wx:key="id" class="dot {{index === current ? 'on' : ''}}" />
+        <view class="h-dots">
+          <block wx:if="{{banners.length}}">
+            <view
+              wx:for="{{banners}}"
+              wx:key="id"
+              class="h-dot {{index === current ? 'on' : ''}}"
+              data-index="{{index}}"
+              bindtap="onDotTap"
+            />
+          </block>
+          <block wx:else>
+            <view
+              wx:for="{{heroSlides}}"
+              wx:key="id"
+              class="h-dot {{index === current ? 'on' : ''}}"
+              data-index="{{index}}"
+              bindtap="onDotTap"
+            />
+          </block>
         </view>
       </view>
     </view>
@@ -114,17 +158,17 @@
       </view>
 
       <block wx:else>
-        <!-- L3 焦点浮岛：华住会式雕塑感悬浮切角预订舱 -->
+        <!-- L3 焦点浮岛：华住会式悬浮切角预订舱 -->
         <view class="hz-book-card">
           <view class="hz-tabs">
             <view class="hz-tab {{bookTab === 'technician' ? 'on' : ''}}" data-tab="technician" bindtap="onBookTab">
               <text>约技师 / SPA</text>
             </view>
             <view class="hz-tab {{bookTab === 'space' ? 'on' : ''}}" data-tab="space" bindtap="onBookTab">
-              <text>约派对包房</text>
+              <text>派对包房</text>
             </view>
             <view class="hz-tab {{bookTab === 'instore' ? 'on' : ''}}" data-tab="instore" bindtap="onBookTab">
-              <text>在店 / 行程</text>
+              <text>到店留柜报备</text>
             </view>
           </view>
 
@@ -144,7 +188,7 @@
               </view>
             </view>
 
-            <!-- 跨店隔离兜底：非会员本营门店（如福田店）禁用线上预约并引导导航/回主店 -->
+            <!-- 跨店隔离兜底：非会员本营门店禁用线上预约并引导导航/回主店 -->
             <block wx:if="{{!store.isHome}}">
               <view class="hz-well warn-well">
                 <text class="hz-well-title">跨店规则提示</text>
@@ -157,69 +201,59 @@
               <button class="btn primary block hz-main-cta" hover-class="btn-hover" bindtap="onSwitchHomeStore">切回{{homeName}}办理预约与会员</button>
             </block>
 
-            <!-- 会员本营门店（宝安店）：三类核心动作凹槽 -->
+            <!-- 会员本营门店：华住会式左右大字双列选择槽 + 金色竖线权益前置丝带 -->
             <block wx:else>
-              <block wx:if="{{bookTab === 'technician'}}">
-                <view class="hz-well" hover-class="tap" bindtap="onBookAction">
-                  <view class="hz-well-row">
-                    <view class="hz-well-col">
-                      <text class="hz-well-k">预约服务</text>
-                      <text class="hz-well-v">理疗推拿 · SPA 芳疗</text>
-                    </view>
-                    <view class="hz-well-pill">
-                      <text>免订金</text>
+              <view class="hz-well">
+                <view class="hz-date-row">
+                  <view class="hz-dt-col" hover-class="tap" bindtap="onCycleDate">
+                    <text class="hz-dt-k">计划到店（点切换）</text>
+                    <view class="hz-dt-v">
+                      <text class="hz-dt-main">{{bookDateLabel}}</text>
+                      <text class="hz-dt-sub">{{bookDateSub}}</text>
                     </view>
                   </view>
-                  <text class="hz-well-sub">{{store.hours ? '营业时间 ' + store.hours + ' · ' : ''}}可自选项目、时段与心仪技师</text>
+                  <view class="hz-dur-pill">
+                    <text>{{bookTab === 'space' ? '灵活时长' : (bookTab === 'instore' ? '留 VIP 柜' : '免订金')}}</text>
+                  </view>
+                  <view class="hz-dt-col r" hover-class="tap" bindtap="onCycleTime">
+                    <text class="hz-dt-k">预计到达（点切换）</text>
+                    <view class="hz-dt-v">
+                      <text class="hz-dt-main num">{{bookTimeValue}}</text>
+                      <text class="hz-dt-sub">{{bookGuestsValue}}位</text>
+                    </view>
+                  </view>
                 </view>
-                <button class="btn primary block hz-main-cta" hover-class="btn-hover" bindtap="onBookAction">立即预约技师 / SPA</button>
-              </block>
+              </view>
 
-              <block wx:elif="{{bookTab === 'space'}}">
-                <view class="hz-well" hover-class="tap" bindtap="onBookAction">
-                  <view class="hz-well-row">
-                    <view class="hz-well-col">
-                      <text class="hz-well-k">私密空间</text>
-                      <text class="hz-well-v">派对房 · 棋牌 · 影院包间</text>
-                    </view>
-                    <view class="hz-well-pill">
-                      <text>灵活时长</text>
-                    </view>
-                  </view>
-                  <text class="hz-well-sub">按人数与时段在线锁房，提交后由前厅确认留房</text>
-                </view>
-                <button class="btn primary block hz-main-cta" hover-class="btn-hover" bindtap="onBookAction">立即预约派对包房</button>
-              </block>
+              <view class="wait-inline">
+                <text class="wi-ok">● 官方直营公示价</text>
+                <text class="wi-sep">·</text>
+                <text>预约免订金</text>
+                <text class="wi-sep">·</text>
+                <text class="wi-ok">到店前免费取消</text>
+              </view>
 
-              <block wx:else>
-                <view class="hz-well" hover-class="tap" bindtap="onTrip">
-                  <view class="hz-well-row">
-                    <view class="hz-well-col">
-                      <text class="hz-well-k">到店随行服务</text>
-                      <text class="hz-well-v">在店手牌账单 · 全部预约</text>
-                    </view>
-                    <view class="hz-well-pill live">
-                      <text>直连门店</text>
-                    </view>
-                  </view>
-                  <text class="hz-well-sub">前往行程中心统一查看在店手牌、扫码点餐与待确认预约</text>
-                </view>
+              <!-- 金色竖线「权益前置丝带」 -->
+              <view class="hz-perk-strip" hover-class="tap" bindtap="onPerkStripTap">
+                <text wx:if="{{memberBound && homeCard}}" class="hps-txt">✦ {{homeCard.code}} {{homeCard.gradeName}} · 您当前有 <text class="hps-strong num">{{homeCard.coupons}}</text> 张可用礼券，到店核销可用</text>
+                <text wx:else class="hps-txt">✦ 绑定会员或兑换好友体验码，解锁专属储值礼遇</text>
+                <text class="hps-arr">›</text>
+              </view>
+
+              <block wx:if="{{bookTab === 'instore'}}">
                 <view class="hz-btn-pair">
                   <button class="btn ghost hz-sub-btn" hover-class="btn-hover" bindtap="onTrip">行程中心</button>
                   <button class="btn primary hz-sub-btn" hover-class="btn-hover" bindtap="onBill">在店手牌账单</button>
                 </view>
               </block>
-
-              <view class="hz-trust">
-                <text class="hz-trust-i">· 官方公示明码价</text>
-                <text class="hz-trust-i">· 预约不收订金</text>
-                <text class="hz-trust-i">· 到店前免费取消</text>
-              </view>
+              <button wx:else class="btn primary block hz-main-cta" hover-class="btn-hover" bindtap="onBookAction">
+                {{bookTab === 'space' ? '查询并预约派对包房' : '立即预约技师 / SPA'}}
+              </button>
             </block>
           </view>
         </view>
 
-        <!-- L3 真实动态黑胡桃木会员资产压舱条（已绑定展示真实档位/余额/券数；未绑定展示游客破冰双浮卡） -->
+        <!-- 黑胡桃动态会员条 / 游客双浮卡 -->
         <view wx:if="{{memberBound && homeCard}}" class="member-bar">
           <view class="mb-left" hover-class="tap" bindtap="onMemberLevel">
             <view class="mb-top">
@@ -233,12 +267,13 @@
             </view>
           </view>
           <view class="mb-code" hover-class="btn-hover" bindtap="onCode">
-            <text class="mb-code-t">亮会员码</text>
+            <image class="mb-code-ic" src="/assets/icons/qr-dark.png" mode="aspectFit" />
+            <text class="mb-code-t">会员码</text>
           </view>
         </view>
         <view wx:else class="guest-bridge">
           <view class="gb-card" hover-class="tap" bindtap="onInviteClaim">
-            <text class="gb-tag">好友礼遇</text>
+            <text class="gb-tag">线上体验通道</text>
             <text class="gb-t">兑换好友体验码</text>
             <text class="gb-d">领取专属到店体验资格 ›</text>
           </view>
@@ -249,48 +284,53 @@
           </view>
         </view>
 
-        <!-- 在店动态快捷提示条（在店有单时直达行程中心） -->
+        <!-- 在店实时动态浮条（细线 PNG 图标，零单字方块） -->
         <view wx:if="{{inStoreOpen}}" class="h-trip-bar" hover-class="tap" bindtap="onTrip">
           <view class="htb-l">
-            <view class="htb-ic"><text class="htb-sym">牌</text></view>
+            <view class="htb-ic">
+              <image class="htb-img" src="/assets/icons/calendar-jade.png" mode="aspectFit" />
+            </view>
             <view class="htb-txt">
-              <text class="htb-t">在店中 · 手牌 {{inStoreTag}}</text>
-              <text class="htb-s">原价明细合计 {{inStoreTotal}} · 可点餐与亮码</text>
+              <text class="htb-t">在店体验中 · 手牌 {{inStoreTag}}</text>
+              <text class="htb-s">挂账原价合计 {{inStoreTotal}} · 可点餐与亮码</text>
             </view>
           </view>
           <text class="htb-go">看行程 ›</text>
         </view>
 
-        <!-- 5 宫格金刚区：门店价目、扫码点餐、我的券包、楼层导览、邀请好友 -->
+        <!-- 5 宫格高定 1.6px 细线图标金刚区（门店价目 / 扫码点餐 / 我的券包 / 楼层导览 / 官方客服） -->
         <view class="sec k-grid">
           <view class="ki" hover-class="tap" bindtap="onPrices">
-            <view class="ki-ic"><text class="ki-sym">目</text></view>
+            <view class="ki-ic"><image class="ki-img" src="/assets/icons/price-wood.png" mode="aspectFit" /></view>
             <text class="ki-lb">门店价目</text>
           </view>
           <view class="ki" hover-class="tap" bindtap="onFood">
-            <view class="ki-ic"><text class="ki-sym">膳</text></view>
+            <view class="ki-ic"><image class="ki-img" src="/assets/icons/food-wood.png" mode="aspectFit" /></view>
             <text class="ki-lb">扫码点餐</text>
           </view>
           <view class="ki" hover-class="tap" bindtap="onCoupons">
-            <view class="ki-ic"><text class="ki-sym">券</text></view>
+            <view class="ki-ic"><image class="ki-img" src="/assets/icons/ticket-wood.png" mode="aspectFit" /></view>
             <text class="ki-lb">我的券包</text>
           </view>
           <view class="ki" hover-class="tap" bindtap="onGuide">
-            <view class="ki-ic"><text class="ki-sym">境</text></view>
+            <view class="ki-ic"><image class="ki-img" src="/assets/icons/map-wood.png" mode="aspectFit" /></view>
             <text class="ki-lb">楼层导览</text>
           </view>
-          <view class="ki" hover-class="tap" bindtap="onInvite">
-            <view class="ki-ic"><text class="ki-sym">邀</text></view>
-            <text class="ki-lb">邀请好友</text>
+          <view class="ki" hover-class="tap" bindtap="onSupport">
+            <view class="ki-ic">
+              <image class="ki-img" src="/assets/icons/cs-wood.png" mode="aspectFit" />
+              <view wx:if="{{supportUnread > 0}}" class="ki-dot" />
+            </view>
+            <text class="ki-lb">官方客服</text>
           </view>
         </view>
 
-        <!-- 「当季精选」横滑推荐卡（直连真实 /v1/prices 公示价） -->
+        <!-- 01 · MEMBER PICKS 当季精选 · 会员优享横滑卡（带拱门/汤泉/自助细线暗纹） -->
         <view wx:if="{{featuredPicks.length}}" class="sec">
           <view class="sec-h">
             <view>
-              <text class="eyebrow">Seasonal Picks</text>
-              <text class="h3">当季精选</text>
+              <text class="eyebrow">01 · MEMBER PICKS</text>
+              <text class="h3">当季精选 · 会员优享</text>
             </view>
             <text class="sub" hover-class="tap" bindtap="onPrices">全部价目 ›</text>
           </view>
@@ -305,6 +345,7 @@
               bindtap="onPickFeatured"
             >
               <view class="dc-vis {{item.theme}}">
+                <image class="dc-decor" src="{{item.decor}}" mode="aspectFit" />
                 <text class="dc-tag">{{item.tag}}</text>
                 <text class="dc-hint">官方公示价</text>
               </view>
@@ -318,42 +359,14 @@
                     <text class="dc-price num">{{item.priceText}}</text>
                     <text wx:if="{{item.unit}}" class="dc-unit">{{item.unit}}</text>
                   </view>
-                  <text class="dc-go">{{item.itemId && item.category !== '餐饮' ? '去预约' : '看价目'}}</text>
+                  <text class="dc-go">{{item.itemId && item.category !== '餐饮' ? '去预约' : '查看'}}</text>
                 </view>
               </view>
             </view>
           </scroll-view>
         </view>
 
-        <!-- 杂志感不对称 Bento 体验区：三境漫游 -->
-        <view class="sec">
-          <view class="sec-h">
-            <view>
-              <text class="eyebrow">Experiences</text>
-              <text class="h3">三境漫游</text>
-            </view>
-            <text class="sub">点击探索 ›</text>
-          </view>
-          <view class="bento">
-            <view class="bento-card bento-wide bento-wellness" hover-class="tap" data-p="wellness" bindtap="onPillar">
-              <text class="bc-en">WELLNESS · 01</text>
-              <text class="bc-zh">汤泉与东方疗愈 SPA</text>
-              <text class="bc-desc">天然汤池 · 沉香精油推拿 · 24h 全日制</text>
-            </view>
-            <view class="bento-card bento-taste" hover-class="tap" data-p="taste" bindtap="onPillar">
-              <text class="bc-en">TASTE</text>
-              <text class="bc-zh">深夜食肆</text>
-              <text class="bc-desc">现熬花胶鸡 · 特调</text>
-            </view>
-            <view class="bento-card bento-exp" hover-class="tap" data-p="experience" bindtap="onPillar">
-              <text class="bc-en">LOUNGE</text>
-              <text class="bc-zh">派对与书吧</text>
-              <text class="bc-desc">私密包房 · 静谧阅读</text>
-            </view>
-          </view>
-        </view>
-
-        <!-- 门店雅致信息卡 -->
+        <!-- 底部门店雅致信息卡 -->
         <view class="sec store-card" id="store">
           <view wx:if="{{stores.length > 1}}" class="tabs store-tabs">
             <view wx:for="{{stores}}" wx:key="code" class="tab {{index === storeIndex ? 'on' : ''}}" data-index="{{index}}" bindtap="onStore">{{item.name}}</view>
@@ -380,9 +393,11 @@
     </view>
   </block>
 
-  <!-- 右下角悬浮「池里管家」快捷气泡（直达 0.6.0 在线客服） -->
+  <!-- 右下角悬浮「池里管家」快捷气泡（高定细线 PNG 图标，直达在线客服） -->
   <view wx:if="{{supportOpen}}" class="ai-fab" hover-class="btn-hover" bindtap="onSupport">
-    <view class="ai-fab-dot"><text>管</text></view>
+    <view class="ai-fab-dot">
+      <image class="ai-fab-img" src="/assets/icons/butler-gold.png" mode="aspectFit" />
+    </view>
     <text class="ai-fab-t">池里管家</text>
     <text wx:if="{{supportUnread > 0}}" class="ai-fab-badge">{{supportUnread}}</text>
   </view>

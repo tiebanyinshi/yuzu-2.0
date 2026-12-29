@@ -263,11 +263,9 @@
   background: linear-gradient(145deg, #F6E9D2 0%, #EAD3AE 100%);
 }
 
-.ml-qk-sym {
-  font-family: var(--font-serif);
-  font-size: 28rpx;
-  font-weight: 600;
-  color: var(--wood-deep);
+.ml-qk-img {
+  width: 34rpx;
+  height: 34rpx;
 }
 
 .ml-qk-t {

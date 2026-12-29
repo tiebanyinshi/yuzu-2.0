@@ -399,4 +399,37 @@ describe('首页悬浮预订舱与跨店隔离保护', () => {
       '/pages/booking/index?kind=technician&itemId=11',
     ]);
   });
+
+  it('快捷切换营业日与预计到店时段/人数后，主 CTA 携带真实参数跳转预约页；默认展示 3 帧冬日汤泉主题光影轮播', async () => {
+    const navigated: string[] = [];
+    const { page } = await loadPage({
+      '/v1/home': () => ({ status: 200, data: { stores: STORES, banners: [] } }),
+    });
+    (globalThis as unknown as { wx: { navigateTo: (o: { url: string }) => void } }).wx.navigateTo = (o) => navigated.push(o.url);
+    const hp = page as unknown as HomePage & {
+      load(): Promise<void>;
+      onCycleDate(): void;
+      onCycleTime(): void;
+      onBookAction(): void;
+      onDotTap(e: { currentTarget: { dataset: { index: number } } }): void;
+      onPerkStripTap(): void;
+    };
+    await hp.load();
+    const slides = hp.data.heroSlides as { title: string }[];
+    expect(slides.map((s) => s.title)).toEqual(['冬日汤泉 · 24h 栖居', '东方疗愈 · 颂钵归心', '深夜食肆 · 臻选自助']);
+
+    hp.onDotTap({ currentTarget: { dataset: { index: 2 } } });
+    expect(hp.data.current).toBe(2);
+
+    hp.onCycleDate();
+    hp.onCycleTime();
+    expect(hp.data.bookDateLabel).toBe('明天');
+    expect(hp.data.bookTimeValue).toBe('21:00');
+    hp.onBookAction();
+    expect(navigated[0]).toMatch(/^\/pages\/booking\/index\?kind=technician&date=\d{4}-\d{2}-\d{2}&time=21%3A00&guests=2$/);
+
+    // 游客态点击权益前置丝带跳转好友体验码兑换页
+    hp.onPerkStripTap();
+    expect(navigated[1]).toBe('/pages/invite-claim/index');
+  });
 });

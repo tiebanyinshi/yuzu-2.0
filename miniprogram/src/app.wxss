@@ -1,10 +1,12 @@
 /*
  * 汤崎 TOUCHILL：照品牌书与 VI（docs/MINIPROGRAM.md 第 13 节）升级「隐奢木邸 · 四层空间景深」：
  * L0 沉稳暖石宣纸底（#EEE8DD）→ L1 温润瓷白浮卡（#FEFCF9 / #FFFFFF）→ L2 卡内柔砂内嵌槽（#F4EFE6 / #E4DBC9）→ L3 黑曜胡桃压舱锚点。
- * 主色沿用木与麻的木色 #937051（六色阶），配合细线、顶部高光勾边与多层物理投影拉开清晰视觉层次；
- * 英文小标题大写、加字距。正文用系统字体，英文用 Helvetica / Didot。
+ * 引入 SIL OFL 1.1 免费开源可商用展示字体本地子集（Cormorant Garamond / ZCOOL XiaoWei），零外网请求、零闪动；
+ * 正文保持清晰无衬线字体，小标题用宋体 "Songti SC", "STSong", serif。
  * 严格不用 flex 的 gap（老 iOS 不认），间距全部使用 grid-gap 或外边距。
  */
+@import "./styles/fonts.wxss";
+
 page {
   --bg: #EEE8DD;
   --tray: #E4DBC9;
@@ -48,11 +50,11 @@ page {
   --shadow-soft: 0 2rpx 4rpx rgba(28, 19, 12, 0.045), 0 14rpx 34rpx -12rpx rgba(28, 19, 12, 0.11);
   --shadow-float: 0 6rpx 16rpx rgba(28, 19, 12, 0.07), 0 28rpx 56rpx -18rpx rgba(28, 19, 12, 0.22);
   --shadow-wood: 0 10rpx 26rpx rgba(22, 14, 8, 0.18), 0 28rpx 56rpx -18rpx rgba(22, 14, 8, 0.36);
-  --font-zh: "HarmonyOS Sans SC", "HarmonyOS Sans", "PingFang SC", -apple-system, "Helvetica Neue", "Microsoft YaHei", sans-serif;
+  --font-zh: "PingFang SC", "HarmonyOS Sans SC", "HarmonyOS Sans", -apple-system, "Helvetica Neue", "Microsoft YaHei", sans-serif;
   --font-serif: "Songti SC", "STSong", "Noto Serif CJK SC", Georgia, serif;
-  --font-art: "Kaiti SC", "STKaiti", "Songti SC", "STSong", Georgia, serif;
-  --font-lux: "Didot", "Baskerville", "Georgia", "Times New Roman", serif;
-  --font-en: "Helvetica Neue", Helvetica, Arial, sans-serif;
+  --font-art: "ZCOOL XiaoWei", "Songti SC", "STSong", Georgia, serif;
+  --font-lux: "Cormorant Garamond", "Didot", "Baskerville", Georgia, serif;
+  --font-en: "Cormorant Garamond", "Helvetica Neue", Helvetica, Arial, sans-serif;
   background-color: var(--bg);
   color: var(--ink);
   font-family: var(--font-zh);
@@ -134,10 +136,10 @@ button::after {
 /* ── 字 ── */
 .eyebrow {
   display: block;
-  font-family: var(--font-en);
-  font-size: 20rpx;
-  font-weight: 700;
-  letter-spacing: 0.2em;
+  font-family: var(--font-lux);
+  font-size: 22rpx;
+  font-weight: 600;
+  letter-spacing: 0.22em;
   text-transform: uppercase;
   color: var(--wood);
 }
@@ -156,8 +158,8 @@ button::after {
 }
 .num,
 .en {
-  font-family: var(--font-en);
-  font-variant-numeric: tabular-nums;
+  font-family: var(--font-lux);
+  font-variant-numeric: lining-nums tabular-nums;
 }
 .center {
   text-align: center;

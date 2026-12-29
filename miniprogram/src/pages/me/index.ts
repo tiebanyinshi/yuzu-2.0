@@ -415,6 +415,12 @@ Page({
   onCoupons() {
     wx.navigateTo({ url: '/pages/coupons/index' });
   },
+  onPrices() {
+    wx.navigateTo({ url: '/pages/prices/index' });
+  },
+  onGuide() {
+    wx.navigateTo({ url: '/pages/guide/index' });
+  },
   onUnbind() {
     wx.navigateTo({ url: '/pages/unbind/index' });
   },
