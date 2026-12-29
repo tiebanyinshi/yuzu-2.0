@@ -65,6 +65,9 @@ test('价格表：加一行、改房号、单间设置、试算、改动记录�
     await rd.getByTestId('rpt-plan-hourPrice').fill('88');
     await rd.getByTestId('rpt-plan-capPrice').fill('799');
     await rd.getByTestId('rpt-plan-capHours').fill('12');
+    await rd.getByTestId('rpt-row-more-toggle').click();
+    await expect(rd.getByTestId('rpt-revenue')).toBeVisible();
+    await expect(rd.getByText(/开房时问不问计费|做按摩开的房免房费|超人数拦住/)).toHaveCount(0);
     await page.getByTestId('rpt-row-save').click();
     await expect(rd).toHaveCount(0);
     const tr = section.getByTestId(`rpt-row-${row}`);

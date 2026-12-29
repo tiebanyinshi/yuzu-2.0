@@ -349,7 +349,6 @@ export function InventoryRules() {
   const qc = useQueryClient();
   const toast = useToast();
   const [draft, setDraft] = useState<InventorySettings | null>(null);
-  const [capText, setCapText] = useState('');
   const [thresholdText, setThresholdText] = useState('');
   const [windowText, setWindowText] = useState('');
   // 称重容差与盘点、对账提醒（#14、#23，v0.7.13）
@@ -368,7 +367,6 @@ export function InventoryRules() {
   const { busy: saving, error, setError, run } = useSaving();
   if (settings.data && !draft) {
     setDraft(settings.data);
-    setCapText(centsToInput(settings.data.urgentCapCents));
     setThresholdText(centsToInput(settings.data.approvalThresholdCents));
     setWindowText(String(settings.data.usageWindowDays));
     setCycle(Object.fromEntries(CYCLE_FIELDS.map((f) => [f.key, String(settings.data![f.key])])) as Record<CycleKey, string>);
@@ -377,8 +375,6 @@ export function InventoryRules() {
   if (!draft) return <Skeleton className="h-48" />;
 
   const save = async () => {
-    const urgentCapCents = parseYuan(capText);
-    if (!urgentCapCents || urgentCapCents < 100) return setError('请填写急采上限（至少 1 元）');
     const approvalThresholdCents = thresholdText.trim() === '' ? 0 : parseYuan(thresholdText);
     if (approvalThresholdCents === null || approvalThresholdCents < 0) return setError('免确认门槛要是不小于 0 的金额（0 表示全部要负责人确认）');
     const usageWindowDays = Number(windowText);
@@ -392,7 +388,7 @@ export function InventoryRules() {
     const countBigCents = parseYuan(bigCentsText);
     if (!countBigCents || countBigCents < 100 || countBigCents > 10_000_000) return setError('盘点大差异的金额要在 ¥1 到 ¥10 万之间');
     await run(async () => {
-      const next = await api.put<InventorySettings>('/api/inventory/settings', { ...draft, urgentCapCents, approvalThresholdCents, usageWindowDays, ...cycleValues, countBigCents });
+      const next = await api.put<InventorySettings>('/api/inventory/settings', { ...draft, approvalThresholdCents, usageWindowDays, ...cycleValues, countBigCents });
       qc.setQueryData(['inv', 'settings'], next);
       toast({ tone: 'success', title: '库存与采购规则已保存', body: '只影响之后提交的单据。' });
     });
@@ -403,7 +399,7 @@ export function InventoryRules() {
     <Card className="p-5">
       <SectionTitle aside={<PendingBadge />}>库存与采购</SectionTitle>
       <p className="mt-1 text-[12.5px] text-ink-3">
-        库存范围、价格口径、急采上限与负责人确认（没有审批规则命中时的默认规则；多级审批在
+        库存范围、价格口径与负责人确认（没有审批规则命中时的默认规则；多级审批在
         ERP「审批中心」设）。常规领料、收货、退回不需要逐笔审批；总仓的盘点调整固定需要确认，部门小仓只有大差异的要审批。采购单另有两条先算：需求单转的看「采购规则」里的开关，自购的一定要审批。
       </p>
       <div className="mt-4 grid gap-4 md:grid-cols-3">
@@ -412,9 +408,6 @@ export function InventoryRules() {
         </Field>
         <Field label="价格口径" htmlFor="i-basis" hint="比价只比较同规格、同单位、同口径">
           <Input id="i-basis" value={draft.priceBasis} maxLength={20} onChange={(e) => setDraft({ ...draft, priceBasis: e.target.value })} />
-        </Field>
-        <Field label="急采上限" htmlFor="i-urgent-cap" hint="这里改了不生效，保存后还是原来的数。现在的上限取自采购规则里的急采分级，后台暂时没有页面能改">
-          <MoneyInput id="i-urgent-cap" value={capText} onChange={(e) => setCapText(e.target.value)} />
         </Field>
         <Field label="免确认门槛" htmlFor="i-threshold" hint="下面勾选的单据，金额不超过这个数的提交即生效（报损按参考价估算）；填 0 全部要确认">
           <MoneyInput id="i-threshold" value={thresholdText} onChange={(e) => setThresholdText(e.target.value)} />

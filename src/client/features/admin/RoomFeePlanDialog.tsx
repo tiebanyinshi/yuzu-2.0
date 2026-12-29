@@ -4,7 +4,7 @@
 import { useState } from 'react';
 import { Plus, X } from 'lucide-react';
 import type { RoomCategoriesAdmin, RoomCategory } from '@shared/room-center';
-import { FEE_MODE_LABELS, FEE_MODES_BY_SOURCE, MAX_FEE_PACKAGES, OPEN_ASK_LABELS, OPEN_ASKS, type RoomFeePlanView } from '@shared/room-fees';
+import { FEE_MODE_LABELS, FEE_MODES_BY_SOURCE, MAX_FEE_PACKAGES, type RoomFeePlanView } from '@shared/room-fees';
 import { api } from '../../lib/api';
 import { Dialog } from '../../components/Overlay';
 import { useToast } from '../../components/Toast';
@@ -132,24 +132,9 @@ export function FeePlanDialog({ category, plan, onClose, onSaved }: { category: 
             满额自动转：按小时累计到套餐价，改按套餐收；套餐用完接着按小时
           </ConfirmCheck>
         )}
-        {charged && (
-          <Field label="开房时默认" hint="现在不起作用：选哪个，开房后都会问">
-            <Segmented ariaLabel="开房时默认" value={draft.openAsk} onChange={(v) => set({ openAsk: v })} options={OPEN_ASKS.map((a) => ({ value: a, label: OPEN_ASK_LABELS[a] }))} />
-          </Field>
-        )}
-        {charged && category.source !== 'party' && (
-          <ConfirmCheck checked={draft.freeForService} onChange={(v) => set({ freeForService: v })}>
-            为做按摩开的房不计费（现在不起作用：勾不勾，都要前台点「开始计费」才收房费）
-          </ConfirmCheck>
-        )}
-        {category.source !== 'hall' && category.source !== 'hotel' && (
+        {category.source === 'service' && (
           <ConfirmCheck checked={draft.corkage} onChange={(v) => set({ corkage: v })}>
-            {category.source === 'party' ? '能挂开瓶费（现在不起作用：轰趴房、棋牌房这类房挂不了）' : '能挂开瓶费'}
-          </ConfirmCheck>
-        )}
-        {category.source !== 'hall' && (
-          <ConfirmCheck checked={draft.capacityBlock} onChange={(v) => set({ capacityBlock: v })}>
-            超人数拦住（现在不起作用：技师服务的房拦不拦，看「规则」页的「按房间核定人数拦」）
+            能挂开瓶费
           </ConfirmCheck>
         )}
       </fieldset>
