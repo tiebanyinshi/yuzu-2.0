@@ -52,7 +52,7 @@ beforeAll(async () => {
   // 旧「房间价格」：足浴两间写了房号，399 元含 2 小时、超时 199 元 / 小时（与轰趴房同一份在用的价目表）
   await ctx.sql`
     INSERT INTO price_catalog_entries (set_id, sheet, kind, name, price_mode, price_cents, duration_minutes, extra_price_cents, extra_minutes, room_numbers, sort_order)
-    SELECT id, 'room', 'room_type', '旧足浴包房', 'single', 39900, 120, 19900, 60, ${ctx.sql.array(['F331', 'F332'])}, 2 FROM price_catalog_sets WHERE status = 'active'`;
+    SELECT id, 'room', 'room_type', '旧足浴包房', 'single', 39900, 120, 19900, 60, ${['F331', 'F332']}, 2 FROM price_catalog_sets WHERE status = 'active'`;
 });
 afterAll(async () => ctx?.close());
 

@@ -294,7 +294,8 @@ describe('卡住的事务（WL11）', () => {
         await new Promise((r) => setTimeout(r, 1000)); // 开着不动
         await tx`SELECT 2`;
       });
-      await expect(stuck).rejects.toMatchObject({ code: 'CONNECTION_CLOSED' });
+      // 保留数据库精确的事务空闲超时代码，其他形式的断线不算通过。
+      await expect(stuck).rejects.toMatchObject({ code: '25P03' });
     } finally {
       await plain.end({ timeout: 1 });
       await short.end({ timeout: 1 });

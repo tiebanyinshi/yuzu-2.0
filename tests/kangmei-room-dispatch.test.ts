@@ -77,7 +77,7 @@ beforeAll(async () => {
     INSERT INTO price_catalog_sets (status, title, created_by, activated_by, activated_at) VALUES ('active', '合成价目表', ${ctx.ownerId}, ${ctx.ownerId}, now()) RETURNING id`;
   await ctx.sql`
     INSERT INTO price_catalog_entries (set_id, sheet, kind, name, price_mode, price_cents, duration_minutes, extra_price_cents, extra_minutes, cap_cents, room_numbers, sort_order)
-    VALUES (${set!.id}, 'room', 'room_type', '足浴房', 'single', 39900, 120, 19900, 60, 99900, ${ctx.sql.array(['F711'])}, 1)`;
+    VALUES (${set!.id}, 'room', 'room_type', '足浴房', 'single', 39900, 120, 19900, 60, 99900, ${['F711']}, 1)`;
   // 新建的康美部员工：岗位模板默认有「房间调度」（迁移 762 的建议权限）
   const made = await api(ctx.app, ctx.owner, 'POST', '/api/staff', { username: USERNAME, displayName: '合成康美部员工', position: 'kangmei.staff', password: PASSWORD });
   expect(made.status, JSON.stringify(made.body)).toBe(201);
