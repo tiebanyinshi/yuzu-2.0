@@ -270,10 +270,40 @@ export async function inventoryChecks(db: Db): Promise<CheckItem[]> {
                 <> CASE WHEN d.doc_type = 'issue' THEN l.qty_milli ELSE -l.qty_milli END))))`;
   items.push(checkItem('move_warehouse', '流水记在单据的仓（领料、退回是总仓与部门小仓一出一进；台面日耗品的自动耗用不计）', wrongWh, (o) => o.docNo));
 
-  const voidNet = await db<{ docNo: string }[]>`
-    SELECT DISTINCT d.doc_no FROM inv_docs d JOIN stock_moves sm ON sm.doc_id = d.id
-    WHERE d.status = 'voided' GROUP BY d.id, sm.warehouse_id HAVING sum(sm.qty_delta_milli) <> 0`;
-  items.push(checkItem('void_net_zero', '已冲销单据对各仓库存的净影响为 0', voidNet, (o) => o.docNo));
+  // 单头有流水并不代表每行都记对了。按明细键聚合，串单或串 SKU 也要报出。
+  // 领退的另一端上面按仓核对。自动耗用另查，价格补差同一行一进一出（无在库余量时没有数量流水）。
+  const lineMoves = await db<{ docNo: string; lineNo: number; code: string }[]>`
+    WITH posted AS (
+      SELECT d.id AS doc_id, d.doc_no, d.doc_type, d.status, d.price_fix_of,
+             l.id AS line_id, l.line_no, l.material_id,
+             CASE WHEN d.doc_type IN ('issue', 'issue_return') THEN 1 ELSE coalesce(d.warehouse_id, 1) END AS wh,
+             CASE WHEN d.doc_type = 'count' THEN 'count_adjust' ELSE d.doc_type END AS kind,
+             CASE WHEN d.doc_type IN ('issue', 'direct_use', 'damage', 'supplier_return', 'transfer_out')
+                  THEN -l.qty_milli ELSE l.qty_milli END AS expected
+      FROM inv_docs d JOIN inv_doc_lines l ON l.doc_id = d.id WHERE d.status IN ('confirmed', 'voided')
+    ), bad AS (
+      SELECT p.doc_no, p.line_no, p.material_id FROM posted p LEFT JOIN stock_moves sm ON sm.doc_line_id = p.line_id
+      GROUP BY p.line_id, p.doc_no, p.line_no, p.material_id, p.expected, p.price_fix_of
+      HAVING bool_or(sm.doc_id <> p.doc_id OR sm.material_id <> p.material_id
+                     OR (sm.move_type = 'void' AND p.status <> 'voided')
+                     OR (sm.move_type NOT IN ('void', p.kind)
+                         AND NOT (sm.move_type = 'direct_use' AND p.doc_type IN ('receipt','issue'))
+                         AND NOT (sm.move_type = 'receipt' AND p.price_fix_of IS NOT NULL)))
+          OR (p.price_fix_of IS NULL AND count(sm.id) FILTER (WHERE sm.warehouse_id = p.wh AND sm.move_type = p.kind)
+              <> CASE WHEN p.expected = 0 THEN 0 ELSE 1 END)
+          OR coalesce(sum(sm.qty_delta_milli) FILTER (WHERE sm.warehouse_id = p.wh AND sm.move_type <> 'void'
+                       AND NOT (sm.move_type = 'direct_use' AND p.doc_type IN ('receipt','issue'))), 0) <> p.expected
+    )
+    SELECT b.doc_no, b.line_no, m.code FROM bad b JOIN materials m ON m.id = b.material_id ORDER BY b.doc_no, b.line_no`;
+  items.push(checkItem('line_moves', '每行库存流水与原单、SKU、方向及数量一致', lineMoves, (r) => `${r.docNo} 第 ${r.lineNo} 行（${r.code}）`));
+
+  const voidNet = await db<{ docNo: string; lineNo: number; code: string }[]>`
+    SELECT DISTINCT d.doc_no, l.line_no, m.code FROM inv_docs d JOIN stock_moves sm ON sm.doc_id = d.id
+    JOIN inv_doc_lines l ON l.id = sm.doc_line_id JOIN materials m ON m.id = sm.material_id
+    WHERE d.status = 'voided'
+    GROUP BY d.id, l.id, m.id, sm.warehouse_id HAVING sum(sm.qty_delta_milli) <> 0
+    ORDER BY d.doc_no, l.line_no, m.code`;
+  items.push(checkItem('void_net_zero', '已冲销单据的每行 SKU 对各仓库存的净影响为 0', voidNet, (r) => `${r.docNo} 第 ${r.lineNo} 行（${r.code}）`));
 
   // #19：迁移 029 以后生效的收货都按采购单，没有采购单的只能是急采（合计不超过登记时的上限）或库管入库（8.1.9）；急采、库管入库后补单另在待办里提醒
   const noPo = await db<{ docNo: string }[]>`
