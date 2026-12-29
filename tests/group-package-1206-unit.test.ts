@@ -2,6 +2,7 @@
 
 import { describe, expect, it } from 'vitest';
 import { test } from './steps';
+import { rulesOf } from '../src/server/modules/frontdesk/group-cover-rules';
 import { quotaCover, quotaText, quotaTotal, teamPayText, type GroupQuotaLine, type QuotaCharge } from '../src/shared/group-reception';
 
 const TICKET: GroupQuotaLine = { kind: 'ticket', refId: 1, tier: null, name: '含餐门票', qty: 1, unitCents: 29900 };
@@ -11,6 +12,20 @@ const QUOTA = [TICKET, SPA, FOOT];
 
 const item = (refId: number | null, tier: QuotaCharge['tier'], quantity: number, amount: number): QuotaCharge => ({ kind: 'item', refId, tier, quantity, amount });
 const ticket = (refId: number, amount: number): QuotaCharge => ({ kind: 'ticket', refId, tier: null, quantity: 1, amount });
+
+describe('预订里的主手牌付款规则', () => {
+  it('旧预订没有清单时继续按范围判断，空清单仍按清单判断', () => {
+    expect(rulesOf(null)).toStrictEqual({ coverTicket: true, includedItemIds: [], includedCategories: [], selfPayItemIds: [] });
+    expect(rulesOf({ coverTicket: false, includedCategories: ['门票'] })).toStrictEqual({ coverTicket: false, includedItemIds: [], includedCategories: ['门票'], selfPayItemIds: [] });
+    expect(rulesOf({ lines: [] }).lines).toEqual([]);
+  });
+
+  it('清单保留预订时的档位、名称和单价，跳过数量无效的行', () => {
+    const rules = rulesOf({ lines: [TICKET, { ...FOOT, qty: 0 }, SPA] });
+    expect(rules.lines).toEqual([TICKET, SPA]);
+    expect(quotaTotal(rules.lines!)).toBe(69700);
+  });
+});
 
 describe('套餐清单的合计与文字', () => {
   it('每人套餐价 = 单价 × 数量 之和；一行字写清含什么', () => {
