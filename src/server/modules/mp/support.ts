@@ -104,7 +104,7 @@ function canonicalCard(card: MpSupportCard | null | undefined): string {
   if (!card) return '';
   const entries = Object.entries(card)
     .filter(([, v]) => v !== undefined)
-    .sort(([a], [b]) => a.localeCompare(b));
+    .sort(([a], [b]) => (a < b ? -1 : a > b ? 1 : 0));
   return JSON.stringify(Object.fromEntries(entries));
 }
 
@@ -1207,6 +1207,7 @@ function isMatchingStaffReply(dup: StaffReplyDupRow, sessionId: number, staffId:
   return (
     Number(dup.sessionId) === sessionId &&
     dup.senderRole === 'staff' &&
+    dup.senderStaffId !== null &&
     Number(dup.senderStaffId) === staffId &&
     dup.content === input.content &&
     canonicalCard(dup.card) === canonicalCard(input.card)

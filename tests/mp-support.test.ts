@@ -420,6 +420,51 @@ describe('小程序在线客服：client_key 归属与载荷防重（阻断跨�
       card: replyCard,
     });
     expect(rMissing.status).toBe(404);
+
+    // 并发唯一键冲突（23505）：工单、顾客消息、坐席回复三处均只允许一方成功，另一方必须 409 CLIENT_KEY_REUSED 且零泄露
+    const raceTicketKey = randomUUID();
+    const [rt1, rt2] = await Promise.all([
+      mpReq('POST', '/api/mp/support/tickets', userA, {
+        clientKey: raceTicketKey,
+        source: 'callback_request',
+        topic: 'bill',
+        phone: '13111110001',
+        content: '并发工单秘密A',
+      }),
+      mpReq('POST', '/api/mp/support/tickets', userB, {
+        clientKey: raceTicketKey,
+        source: 'callback_request',
+        topic: 'booking',
+        phone: '13222220002',
+        content: '并发工单秘密B',
+      }),
+    ]);
+    expect([rt1.statusCode, rt2.statusCode].sort()).toEqual([201, 409]);
+    const rtLoser = rt1.statusCode === 409 ? rt1 : rt2;
+    expect(rtLoser.json().error.code).toBe('CLIENT_KEY_REUSED');
+    expect(rtLoser.body).not.toContain('并发工单秘密');
+
+    const raceMsgKey = randomUUID();
+    const [rm1, rm2] = await Promise.all([
+      mpReq('POST', '/api/mp/support/messages', userA, { clientKey: raceMsgKey, content: '并发相同文案' }),
+      mpReq('POST', '/api/mp/support/messages', userB, { clientKey: raceMsgKey, content: '并发相同文案' }),
+    ]);
+    expect([rm1.statusCode, rm2.statusCode].sort()).toEqual([201, 409]);
+    expect((rm1.statusCode === 409 ? rm1 : rm2).json().error.code).toBe('CLIENT_KEY_REUSED');
+
+    const raceReplyKey = randomUUID();
+    const [rr1, rr2] = await Promise.all([
+      api(ctx.app, supportOnly, 'POST', `/api/admin/mp/support/sessions/${sessA}/reply`, {
+        clientKey: raceReplyKey,
+        content: '并发坐席相同回复',
+      }),
+      api(ctx.app, supportPeer, 'POST', `/api/admin/mp/support/sessions/${sessB}/reply`, {
+        clientKey: raceReplyKey,
+        content: '并发坐席相同回复',
+      }),
+    ]);
+    expect([rr1.status, rr2.status].sort()).toEqual([200, 409]);
+    expect((rr1.status === 409 ? rr1.body : rr2.body).error.code).toBe('CLIENT_KEY_REUSED');
   });
 
   it('脱敏手机号兜底、评价后正确保留评价确认视图、解绑后评价不挂旧会员，以及客服关闭时拦截新建工单', async () => {

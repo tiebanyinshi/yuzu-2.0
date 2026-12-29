@@ -8,7 +8,7 @@
 //     邀请码一行 → 主线的入口（它自己的编号锁 → 两位会员一行）→ 绑定记录 → 记下领取。结果不确定时请门店系统确认作废这个编号。
 // 不动钱；赠送会籍（QY-042）先不放进小程序（MP31）。
 
-import { randomInt } from 'node:crypto';
+import { createHash, randomInt, timingSafeEqual } from 'node:crypto';
 import { z } from 'zod';
 import {
   MP_INVITE_CODE,
@@ -43,6 +43,16 @@ import { loadInviteRules } from './rules';
 const CODE_CHARS = '23456789ABCDEFGHJKLMNPQRSTUVWXYZ';
 const newCode = () => Array.from({ length: 10 }, () => CODE_CHARS[randomInt(CODE_CHARS.length)]).join('');
 
+/** 领取人身份摘要：不存原始 openid，且每笔随机 claim_client_key 不同，避免跨邀请关联 */
+const claimOpenidHash = (clientKey: string, openid: string) =>
+  createHash('sha256').update(`mp_invite_claim:v1:${clientKey}:${openid}`).digest('hex');
+
+const sameClaimHash = (storedHex: string, clientKey: string, openid: string): boolean => {
+  const actual = Buffer.from(storedHex, 'hex');
+  const expected = Buffer.from(claimOpenidHash(clientKey, openid), 'hex');
+  return actual.length === expected.length && timingSafeEqual(actual, expected);
+};
+
 /** 名字只露第一个字：「王*」 */
 const maskName = (name: string | null | undefined) => {
   const chars = [...(name ?? '').trim()];
@@ -68,6 +78,7 @@ interface InviteRow {
   expiresAt: string;
   status: 'open' | 'used' | 'revoked';
   claimClientKey: string | null;
+  claimOpenidHash: string | null;
   inviteeMemberId: number | null;
   inviteeBindingId: number | null;
   trialId: number | null;
@@ -308,15 +319,18 @@ export async function claimInvite(deps: Deps, openid: string, code: string, raw:
       const [r] = await tx<InviteRow[]>`SELECT * FROM mp_invites WHERE code = ${code} FOR UPDATE`;
       if (!r) throw notFound('邀请不存在');
       if (r.claimClientKey === input.clientKey) {
-        // 同一个编号重提：必须核对领取归属（同一微信绑定且同一手机号；未绑该微信时核对同一手机号），防止跨用户越权重放
+        // 同一个编号重提：必须核对原领取人身份（优先用 claim_openid_hash，兼容无绑定领取；旧版已绑定行回退核对绑定 openid）与同一手机号，防止跨用户越权重放
         const [owner] = await tx<{ openid: string | null; phone: string | null }[]>`
           SELECT b.openid, m.phone
           FROM mp_invites i
           LEFT JOIN mp_bindings b ON b.id = i.invitee_binding_id
           LEFT JOIN members m ON m.id = i.invitee_member_id
           WHERE i.id = ${r.id}`;
-        const owned = r.inviteeBindingId !== null ? owner?.openid === openid && owner?.phone === input.phone : owner?.phone === input.phone;
-        if (!owned) throw conflict('CLIENT_KEY_REUSED', '这次领取的编号已经用过，请重新领取');
+        const sameClaimant =
+          r.claimOpenidHash !== null
+            ? sameClaimHash(r.claimOpenidHash, input.clientKey, openid)
+            : r.inviteeBindingId !== null && owner?.openid === openid;
+        if (!sameClaimant || owner?.phone !== input.phone) throw conflict('CLIENT_KEY_REUSED', '这次领取的编号已经用过，请重新领取');
         return claimedView(tx, r, true);
       }
       if (state.version !== input.bindVersion) throw conflict('BIND_STALE', '这个微信的绑定刚变过，请刷新后再领取');
@@ -350,8 +364,9 @@ export async function claimInvite(deps: Deps, openid: string, code: string, raw:
         }
       }
       const [used] = await tx<InviteRow[]>`
-        UPDATE mp_invites SET status = 'used', claim_client_key = ${input.clientKey}, invitee_member_id = ${memberId},
-          invitee_binding_id = ${bindingId}, trial_id = ${result.trial.id}, used_at = now()
+        UPDATE mp_invites SET status = 'used', claim_client_key = ${input.clientKey},
+          claim_openid_hash = ${claimOpenidHash(input.clientKey, openid)},
+          invitee_member_id = ${memberId}, invitee_binding_id = ${bindingId}, trial_id = ${result.trial.id}, used_at = now()
         WHERE id = ${r.id} RETURNING *`;
       return claimedView(tx, used!, false, notice);
     });
@@ -378,7 +393,11 @@ export async function abandonInviteClaim(deps: Deps, openid: string, raw: unknow
       LEFT JOIN mp_bindings b ON b.id = i.invitee_binding_id
       WHERE i.claim_client_key = ${clientKey}`;
     if (r) {
-      if (r.inviteeOpenid !== openid) throw conflict('CLIENT_KEY_REUSED', '这次领取的编号已经用过，请重新领取');
+      const owned =
+        r.claimOpenidHash !== null
+          ? sameClaimHash(r.claimOpenidHash, clientKey, openid)
+          : r.inviteeBindingId !== null && r.inviteeOpenid === openid;
+      if (!owned) throw conflict('CLIENT_KEY_REUSED', '这次领取的编号已经用过，请重新领取');
       return { status: 'claimed' as const, claimed: await claimedView(tx, r, true) };
     }
     await tx`INSERT INTO mp_op_fences (key, op_type, openid) VALUES (${clientKey}, 'mp_invite', ${openid}) ON CONFLICT (key, op_type) DO NOTHING`;
