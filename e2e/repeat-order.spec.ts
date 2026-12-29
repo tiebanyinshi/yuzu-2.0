@@ -153,7 +153,10 @@ test.describe('重复下单提醒（防并发 BK7）', () => {
       await expect(card).toContainText('重复下单提醒填 1–30 的整数分钟');
       await expect(save).toBeDisabled();
       await minutes.fill('5');
+      const patch = page.waitForRequest((r) => r.method() === 'PUT' && new URL(r.url()).pathname === '/api/frontdesk/rules');
       await save.click();
+      // 隐藏的授权开关不应跟着提醒时长写回，避免覆盖其他页面的设置。
+      expect((await patch).postDataJSON()).not.toHaveProperty('ticketDowngradeRequireAuth');
       await expect.poll(saved).toBe(5);
       await page.getByTestId('rules-repeat-on').uncheck();
       await expect(minutes).toBeDisabled();

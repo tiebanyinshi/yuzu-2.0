@@ -161,7 +161,7 @@ export function CashierRulesCard({ rules, onSaved }: { rules: FrontdeskRules | u
         deskHold: hold,
         unplacedReminder: unplaced,
         billUnlockRequireAuth: unlockAuth,
-        ticketDowngradeRequireAuth: downgradeAuth,
+        ...(TICKET_AUTH_ENABLED && { ticketDowngradeRequireAuth: downgradeAuth }),
         invoiceQrBaseUrl: qrBase.trim(),
       });
       onSaved();
@@ -172,15 +172,13 @@ export function CashierRulesCard({ rules, onSaved }: { rules: FrontdeskRules | u
       <SectionTitle
         aside={
           <Link to="/admin/positions" className="text-[12.5px] font-semibold text-pine hover:underline" data-testid="cashier-rules-positions-link">
-            去「岗位权限」配置谁能发起 / 授权
+            岗位权限
           </Link>
         }
       >
-        收银台：优惠权限（WCP 四层级）与押金
+        收银台规则
       </SectionTitle>
-      <p className="mt-1 text-[12.5px] leading-relaxed text-ink-3">
-        按每单（或合并结账全组）统一总额池核对（算服务费之前）：单项打折/赠送、门票打折/改价/赠送、整单打折/减免/免单全部累加，同时满足最低折扣比例与单笔最高优惠金额（两者取较低者）。谁能发起看「岗位权限」的收银结账，谁能当场授权看「当场授权优惠」；技术支持部保留后台配置权，默认不列入门店前台收银优惠当场授权人名单。
-      </p>
+      <p className="mt-1 text-[12.5px] leading-relaxed text-ink-3">服务费前合计整单或合并组的全部优惠。折扣和单笔上限取更严的一项。发起需收银结账权限，现场批准需当场授权优惠权限。</p>
       <div className="mt-3 overflow-x-auto rounded-lg border border-line" data-testid="wcp-discount-policy-table">
         <div className="min-w-[640px] text-[13px]">
           <div className="grid grid-cols-[minmax(160px,1.15fr)_minmax(220px,2fr)_144px_180px] gap-3 border-b border-line bg-paper-2/70 px-3 py-2 text-[12px] font-semibold text-ink-3">
@@ -234,16 +232,16 @@ export function CashierRulesCard({ rules, onSaved }: { rules: FrontdeskRules | u
         </div>
       </div>
       <div className="mt-4 grid gap-4 sm:grid-cols-2">
-        <Field label="手牌押金先填好的金额（元）" hint="收押金时先填好，可以改；填 0 不预填">
+        <Field label="手牌默认押金（元）" hint="可改，填 0 不预填">
           <MoneyInput value={deposit} onChange={(e) => setDeposit(e.target.value)} aria-label="手牌押金默认金额" data-testid="rules-tag-deposit" />
         </Field>
-        <Field label="一笔押金 / 预付最多多少（元）" hint="预付当前消费按此刻应收收，大团队可能很多；空着 = 不限金额，需要防手滑可手动填上限">
+        <Field label="单笔押金或预付上限（元）" hint="留空不限。预付按当前应收计算">
           <MoneyInput value={depositMax} onChange={(e) => setDepositMax(e.target.value)} placeholder="空着 = 不限" aria-label="一笔押金上限" data-testid="rules-tag-deposit-max" />
         </Field>
-        <Field label="港元汇率（1 港元折多少人民币）" hint="例如 0.92；空着 = 不收港元。结账时记下当时的汇率，以后改不影响已结的单">
+        <Field label="港元汇率（1 港元折多少人民币）" hint="留空不收港元。已结单保留原汇率">
           <Input value={rate} onChange={(e) => setRate(e.target.value)} inputMode="decimal" className="num" aria-label="港元汇率" data-testid="rules-hkd-rate" />
         </Field>
-        <Field label="大额找零要多确认一次（元）" hint="现金找零超过这个数，或超过这笔的 2 倍，结账时要再按一次「确认结清」">
+        <Field label="找零确认门槛（元）" hint="超过门槛或本单金额的 2 倍时须再次确认">
           <MoneyInput value={bigChange} onChange={(e) => setBigChange(e.target.value)} aria-label="大额找零门槛" data-testid="rules-big-change" />
         </Field>
         <RuleCheck title="交班盲点" checked={blind} onChange={setBlind} testId="rules-shift-blind">
@@ -274,14 +272,13 @@ export function CashierRulesCard({ rules, onSaved }: { rules: FrontdeskRules | u
           </label>
         </div>
         <RuleCheck title="正在操作标签" checked={presence} onChange={setPresence} testId="rules-presence-on">
-          ：显示谁正在给哪张手牌（哪一桌）结账、加单；别处正在结账时加单先问一句，可以照样加。每台机器叫什么（例如 收银台1）在那台机器的「头像 → 网络与同步」里起
+          ：显示正在结账或加单的员工。其他人结账时，加单会提醒，仍可继续
         </RuleCheck>
         <RuleCheck title="先占住" checked={hold} onChange={setHold} testId="rules-hold-on">
-          ：谁先选中一间房、一张手牌，就先替谁占着。别人的房态和发卡台上几秒内看得到「某某 正在开房」，点到同一间时当场说一声，可以换一间，也可以「我来接手」；自动排房、自动分牌会跳过。做完、断网约 45
-          秒、3 分钟没动作就放开
+          ：选中房间或手牌后自动分配会跳过，其他员工可接手。办完、断网约 45 秒或闲置 3 分钟后释放
         </RuleCheck>
         <RuleCheck title="没加上的单一直提醒" checked={unplaced} onChange={setUnplaced} testId="rules-unplaced-on">
-          ：加项目、点单、加钟被拒绝以后（例如客人刚被别处结了账），那台设备顶上一直列着，直到加上了或员工点「不用加了」。改了以后各台设备刷新一次生效
+          ：加项目、点单或加钟被拒后，提醒保留到成功或放弃。刷新生效
         </RuleCheck>
         <RuleCheck title="解开结账锁单要经理授权" checked={unlockAuth} onChange={setUnlockAuth} testId="rules-unlock-auth">
           ：关着时收银员写原因就能解；打开以后要部门负责人、总经办成员或总裁当场授权
@@ -292,11 +289,7 @@ export function CashierRulesCard({ rules, onSaved }: { rules: FrontdeskRules | u
             ：关着时降一档写原因就行（记进敏感操作），累计降超过一档才要授权；打开以后每降一档都要
           </RuleCheck>
         )}
-        <Field
-          label="结账单开票码的对外地址"
-          hint="客人手机能打开的柚子地址，例如 https://yuzu.example.com；填了以后结清的结账单（能开票的金额大于 0）在签字栏下面打一个开票码，客人扫码填抬头申请开票。空着不打；「财务 → 开票」开了通联开票码时，打的是通联的码，不看这里"
-          className="sm:col-span-2"
-        >
+        <Field label="结账单开票码的对外地址" hint="填写顾客可访问的地址，留空不印码。已启用通联开票码时以通联为准" className="sm:col-span-2">
           <Input value={qrBase} onChange={(e) => setQrBase(e.target.value)} placeholder="空着 = 不打开票码" aria-label="开票码的对外地址" data-testid="rules-invoice-qr-base" />
         </Field>
       </div>
