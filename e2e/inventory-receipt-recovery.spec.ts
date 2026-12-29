@@ -14,6 +14,8 @@ async function add(page: Page, code: string) {
 }
 test.describe('收货草稿和送达确认', () => {
   test.beforeEach(async ({ page }) => {
+    // 不写验收照片或采购单，数量、查回和本机录入仍走真实页面。
+    await page.route('**/api/inventory/receipt-photos', (route) => route.fulfill({ status: 201, json: { id: 90002 } }));
     await page.goto('/login');
     await page.fill('#username', 'linlan');
     await page.fill('#password', 'yuzu2026');
@@ -97,20 +99,30 @@ test.describe('收货草稿和送达确认', () => {
     await expect(confirm).toBeDisabled();
   });
   test('采购链接不覆盖新单，换供应商先确认，只移出采购单行', async ({ page }) => {
-    const today = (await (await page.request.get('/api/auth/me')).json()).calendarToday;
     const supplier = (await (await page.request.get('/api/inventory/suppliers')).json())[0];
-    const mats = (await (await page.request.get('/api/inventory/materials')).json()) as { id: number; code: string }[];
-    const made = await page.request.post('/api/purchase-orders', {
-      data: {
-        clientKey: crypto.randomUUID(),
-        supplierId: supplier.id,
-        orderDate: today,
-        approveNow: true,
-        lines: [{ materialId: mats.find((m) => m.code === 'M006')!.id, purchaseQtyMilli: 1000, priceCents: 1000 }],
-      },
-    });
-    expect(made.status(), await made.text()).toBe(201);
-    const { po } = await made.json();
+    const mats = (await (await page.request.get('/api/inventory/materials')).json()) as { id: number; code: string; inventoryUnit: string }[];
+    const item = mats.find((m) => m.code === 'M006')!;
+    const po = {
+      id: 90001,
+      docNo: 'CG-90001',
+      status: 'approved',
+      supplier,
+      lines: [
+        {
+          id: 90001,
+          materialId: item.id,
+          inventoryUnit: item.inventoryUnit,
+          images: [],
+          baseQtyMilli: 1000,
+          receivedMilli: 0,
+          factorMilli: 1000,
+          priceCents: 1000,
+          breakdown: { reject: { state: 'none' } },
+        },
+      ],
+    };
+    await page.route('**/api/purchase-orders/90001', (route) => route.fulfill({ json: po }));
+    await page.route('**/api/purchase-orders/90001/supplier-portal', (route) => route.fulfill({ json: { notices: [] } }));
     await page.goto(receipt);
     await page.locator('#note').fill('先核对这张单');
     await page.goto(receipt + '?po=' + po.id);
