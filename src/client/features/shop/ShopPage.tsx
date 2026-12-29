@@ -60,7 +60,10 @@ import { useInfoArchives } from './useInfoArchives';
 import { SUBSTITUTE_URL_RE } from './ShopStock';
 import { DISPLAY_TONE, RequestDetail } from './ShopRequestDetail';
 import { RowOptions, ValueOptions } from '../inventory/formParts';
+import { usePickGroups } from '../../lib/pickGroups';
 import { useErpSubmit } from '../inventory/useErpSubmit';
+import { ShopCategoryDialog, ShopCategorySidebar, ShopCategoryToolbar } from './ShopCategoryNav';
+import { buildShopIndex, filterShopCatalog, majorLabel, parseLegacyCategory, type ShopCategoryScope } from './shopCatalogFilter';
 
 const ShopComparePage = lazyPage(() => import('./ShopComparePage').then((m) => m.ShopComparePage));
 const ShopSuppliersPage = lazyPage(() => import('./ShopMasterPages').then((m) => m.ShopSuppliersPage));
@@ -72,6 +75,7 @@ const SUBMIT_URL = '/api/erp/shop/requests';
 /** 按原单再提（8.2.38）的提交地址：结果待确认的同样在上方查回、原样重提或作废（Codex 审查 #86） */
 const REORDER_URL_RE = /^\/api\/erp\/shop\/requests\/\d+\/reorder$/;
 const CATALOG_RESTORE_KEY = 'yuzu.shop.catalogRestore';
+const SIDEBAR_COLLAPSED_KEY = 'yuzu.shop.sidebarCollapsed';
 const catalogKey = (storeId: number | null) => ['shop', 'catalog', storeId] as const;
 
 // ───────────────────────── 本机的清单与待确认的提交 ─────────────────────────
@@ -281,7 +285,10 @@ export function ShopPage() {
 // ───────────────────────── 目录 ─────────────────────────
 
 interface CatalogSavedState {
-  cat: string | null;
+  /** 新版大类 / 小类定位；同时保留对旧版扁平 cat 的读取兼容 */
+  scope?: ShopCategoryScope;
+  cat?: string | null;
+  onlyQuoted?: boolean;
   kw: string;
   scrollTop: number;
   winY: number;
@@ -319,12 +326,50 @@ function Home({ c, setStore, updatedAt, cart, setCart }: { c: ShopCatalog; setSt
     const saved = readSavedCatalog();
     if (saved) restored.current = saved;
   }
-  const [cat, setCatRaw] = useState<string | null>(() => restored.current?.cat ?? null);
+  const [scope, setScopeRaw] = useState<ShopCategoryScope>(() => {
+    const saved = restored.current;
+    if (!saved) return null;
+    return saved.scope !== undefined ? saved.scope : parseLegacyCategory(saved.cat);
+  });
+  const [onlyQuoted, setOnlyQuotedRaw] = useState<boolean>(() => !!restored.current?.onlyQuoted);
   const [kw, setKwRaw] = useState(() => restored.current?.kw ?? '');
+  const [sidebarCollapsed, setSidebarCollapsed] = useState<boolean>(() => store.get(SIDEBAR_COLLAPSED_KEY) === '1');
+  const [expandedMajors, setExpandedMajors] = useState<Set<string>>(() => new Set(scope ? [scope.major] : []));
+  const [catDialogOpen, setCatDialogOpen] = useState(false);
   // 物品资料都进商城以后（ES37）几千样：先排一页，往下翻到底再接着排；换分类、搜索从第一页排
   const [shown, setShown] = useState(() => Math.max(SHOP_CATALOG_PAGE, restored.current?.shown ?? 0));
-  const setCat = (v: string | null) => (setCatRaw(v), setShown(SHOP_CATALOG_PAGE));
+  const selectScope = (next: ShopCategoryScope) => {
+    setScopeRaw(next);
+    setShown(SHOP_CATALOG_PAGE);
+    if (next) {
+      setExpandedMajors((prev) => {
+        if (prev.has(next.major)) return prev;
+        const copy = new Set(prev);
+        copy.add(next.major);
+        return copy;
+      });
+    }
+  };
+  const toggleMajorExpanded = (major: string) => {
+    setExpandedMajors((prev) => {
+      const copy = new Set(prev);
+      if (copy.has(major)) copy.delete(major);
+      else copy.add(major);
+      return copy;
+    });
+  };
+  const setCollapsed = (next: boolean) => {
+    store.set(SIDEBAR_COLLAPSED_KEY, next ? '1' : '0');
+    setSidebarCollapsed(next);
+  };
   const setKw = (v: string) => (setKwRaw(v), setShown(SHOP_CATALOG_PAGE));
+  const toggleOnlyQuoted = () => (setOnlyQuotedRaw((v) => !v), setShown(SHOP_CATALOG_PAGE));
+  const resetFilters = () => {
+    setScopeRaw(null);
+    setOnlyQuotedRaw(false);
+    setKwRaw('');
+    setShown(SHOP_CATALOG_PAGE);
+  };
   const [previewItem, setPreviewItem] = useState<ShopItem | null>(null);
 
   // 返回商品列表时恢复进入比价页前的滚动位置（ERP 主内容区在 <main> 里滚动，同时兼容窗口滚动）
@@ -342,23 +387,19 @@ function Home({ c, setStore, updatedAt, cart, setCart }: { c: ShopCatalog; setSt
   const rememberPosition = () => {
     try {
       const scroller = rootRef.current?.closest('main');
-      const payload: CatalogSavedState = { cat, kw, scrollTop: scroller?.scrollTop ?? 0, winY: window.scrollY, shown };
+      const payload: CatalogSavedState = { scope: filtered.effectiveScope, onlyQuoted, kw, scrollTop: scroller?.scrollTop ?? 0, winY: window.scrollY, shown };
       sessionStorage.setItem(CATALOG_RESTORE_KEY, JSON.stringify(payload));
     } catch {
       // 隐私模式无法写 sessionStorage 时静默降级
     }
   };
 
-  const items = useMemo(() => {
-    const k = kw.trim().toLowerCase();
-    return c.items.filter(
-      (i) =>
-        (!cat || (i.material.category || '未分类') === cat) &&
-        (!k || `${i.material.name} ${i.material.code} ${i.material.formerCodes?.join(' ') ?? ''} ${i.material.specification} ${i.material.category}`.toLowerCase().includes(k)),
-    );
-  }, [c.items, cat, kw]);
-  const visible = items.slice(0, shown);
-  const more = items.length - visible.length;
+  // 与 ERP 其他选物料处共用统一大小类（按 material_categories 编码排序并补条码/旧编码），取不到时自动按物料自身分类兜底
+  const groupsQ = usePickGroups('materials');
+  const index = useMemo(() => buildShopIndex(c.items, groupsQ.data), [c.items, groupsQ.data]);
+  const filtered = useMemo(() => filterShopCatalog(index, { scope, kw, onlyQuoted }), [index, scope, kw, onlyQuoted]);
+  const visible = filtered.entries.slice(0, shown);
+  const more = filtered.entries.length - visible.length;
   const moreRef = useRef<HTMLDivElement>(null);
   // 底下那一条进了屏幕（提前 800 像素）就接着排；排完还在屏幕里的，换一个观察者马上再排一页
   useEffect(() => {
@@ -369,6 +410,7 @@ function Home({ c, setStore, updatedAt, cart, setCart }: { c: ShopCatalog; setSt
     return () => io.disconnect();
   }, [shown, more]);
   const orderable = useMemo(() => c.items.filter((i) => i.purchasable > 0).length, [c.items]);
+  const hasFilter = !!(filtered.effectiveScope || onlyQuoted || kw.trim());
 
   const previewCompare = useMemo(() => {
     if (!previewItem) return null;
@@ -441,11 +483,21 @@ function Home({ c, setStore, updatedAt, cart, setCart }: { c: ShopCatalog; setSt
             <input
               value={kw}
               onChange={(e) => setKw(e.target.value)}
-              placeholder="搜索物料名称 / 规格 / 编码"
+              placeholder="搜索物料名称 / 规格 / 编码 / 拼音首字母"
               aria-label="搜索"
               data-testid="shop-search"
-              className="h-12 w-full rounded-full bg-white/12 pr-4 pl-11 text-[14.5px] text-paper ring-1 ring-white/25 backdrop-blur-xl outline-none placeholder:text-paper/50 focus:bg-white/18 focus:ring-white/50"
+              className="h-12 w-full rounded-full bg-white/12 pr-10 pl-11 text-[14.5px] text-paper ring-1 ring-white/25 backdrop-blur-xl outline-none placeholder:text-paper/50 focus:bg-white/18 focus:ring-white/50"
             />
+            {kw && (
+              <button
+                type="button"
+                onClick={() => setKw('')}
+                aria-label="清空搜索"
+                className="tap absolute top-1/2 right-2.5 inline-flex size-7 -translate-y-1/2 items-center justify-center rounded-full bg-white/15 text-paper hover:bg-white/25"
+              >
+                <X className="size-3.5" aria-hidden />
+              </button>
+            )}
           </div>
           <label className="flex h-12 items-center gap-2 rounded-full bg-white/12 pr-2 pl-4 ring-1 ring-white/25 backdrop-blur-xl" htmlFor="shop-store">
             <span className="text-[12.5px] text-paper/65">门店（业态）</span>
@@ -462,129 +514,191 @@ function Home({ c, setStore, updatedAt, cart, setCart }: { c: ShopCatalog; setSt
         </div>
       </section>
 
-      {/* 分类：玻璃质感的一条，往下翻时贴在上面 */}
-      <div className="sticky top-0 z-10 -mx-1 rounded-2xl bg-paper/70 px-1 py-2 ring-1 ring-line/50 backdrop-blur-xl" data-testid="shop-categories">
-        <div className="scroll-thin flex gap-1.5 overflow-x-auto px-1">
-          <CatChip on={cat === null} onClick={() => setCat(null)}>
-            全部（{c.items.length}）
-          </CatChip>
-          {c.categories.map((x) => (
-            <CatChip key={x.name} on={cat === x.name} onClick={() => setCat(x.name)}>
-              {x.name}（{x.count}）
-            </CatChip>
-          ))}
+      {/* 分类树 + 商品网格：桌面端支持左侧大类/小类手风琴树一键收起，收起后商品网格自动加宽；移动端收敛为顶部触发栏与两栏弹窗 */}
+      <div className="flex items-start gap-4" data-testid="shop-categories">
+        {!sidebarCollapsed && (
+          <ShopCategorySidebar
+            majors={filtered.majors}
+            allCount={filtered.allCount}
+            scope={filtered.effectiveScope}
+            expandedMajors={expandedMajors}
+            onToggleMajor={toggleMajorExpanded}
+            onSelect={selectScope}
+            onCollapse={() => setCollapsed(true)}
+          />
+        )}
+
+        <div className="min-w-0 flex-1 space-y-3.5">
+          <ShopCategoryToolbar
+            majorsCount={filtered.majors.length}
+            scope={filtered.effectiveScope}
+            resultCount={filtered.entries.length}
+            orderable={orderable}
+            onlyQuoted={onlyQuoted}
+            hasFilter={hasFilter}
+            sidebarCollapsed={sidebarCollapsed}
+            onExpandSidebar={() => setCollapsed(false)}
+            onOpenDialog={() => setCatDialogOpen(true)}
+            onSelect={selectScope}
+            onReset={resetFilters}
+            onToggleOnlyQuoted={toggleOnlyQuoted}
+          />
+
+          {kw.trim() && filtered.effectiveScope && filtered.elsewhereCount > 0 && filtered.entries.length > 0 && (
+            <div className="flex flex-wrap items-center justify-between gap-2 rounded-xl border border-yuzu-deep/30 bg-yuzu-soft/60 px-3.5 py-2 text-[12.5px] text-ink">
+              <span>
+                当前限定在「{majorLabel(filtered.effectiveScope.major)}
+                {filtered.effectiveScope.minor ? ` › ${filtered.effectiveScope.minor}` : ''}」；其他分类里还有 <strong className="num">{filtered.elsewhereCount}</strong> 样匹配
+              </span>
+              <button type="button" onClick={() => selectScope(null)} data-testid="shop-cat-elsewhere" className="tap relative shrink-0 font-semibold text-pine hover:underline">
+                切到全部一起看 →
+              </button>
+            </div>
+          )}
+
+          {filtered.entries.length === 0 ? (
+            <Card className="space-y-2.5 p-6 text-center text-[13.5px] text-ink-3">
+              <p className="font-semibold text-ink">
+                {filtered.effectiveScope
+                  ? `「${majorLabel(filtered.effectiveScope.major)}${filtered.effectiveScope.minor ? ` / ${filtered.effectiveScope.minor}` : ''}」下没有找到匹配商品`
+                  : '没有找到匹配商品'}
+              </p>
+              {filtered.elsewhereCount > 0 && (
+                <p className="text-[12.5px] text-ink-2">
+                  其他分类里还有 <strong className="num">{filtered.elsewhereCount}</strong> 样符合当前条件。
+                </p>
+              )}
+              <div className="flex flex-wrap items-center justify-center gap-2 pt-1">
+                {filtered.elsewhereCount > 0 && (
+                  <Button size="sm" variant="primary" onClick={() => selectScope(null)} data-testid="shop-cat-elsewhere">
+                    在全部商品中查看（{filtered.elsewhereCount} 样）
+                  </Button>
+                )}
+                {hasFilter && (
+                  <Button size="sm" variant="secondary" onClick={resetFilters}>
+                    清空筛选
+                  </Button>
+                )}
+                <Link to={`${BASE}/custom`} className="ml-1 font-bold text-pine hover:underline">
+                  发起自主申请 →
+                </Link>
+              </div>
+            </Card>
+          ) : (
+            <ul
+              className={cn('grid grid-cols-2 gap-3 sm:gap-4', sidebarCollapsed ? 'sm:grid-cols-3 xl:grid-cols-4 2xl:grid-cols-5' : 'sm:grid-cols-3 md:grid-cols-2 lg:grid-cols-3 2xl:grid-cols-4')}
+              data-testid="shop-items"
+            >
+              {visible.map(({ item: i, group }) => {
+                const meta = catalogCardSummary(i);
+                // 还没有报价的（ES37）照样列、写「暂无报价」；这家门店没有能下单报价的（ES38）直接按物品加进清单，不再走自主申请
+                const quoted = i.offers.length > 0;
+                const direct = i.purchasable === 0;
+                const cardTag = group.minor || (group.major ? group.major : '');
+                return (
+                  <li key={i.material.id}>
+                    <div className="group flex h-full flex-col overflow-hidden rounded-[22px] bg-card shadow-[0_1px_2px_rgb(28_35_31/0.06),0_12px_32px_-18px_rgb(28_35_31/0.28)] ring-1 ring-line/60 transition-[transform,box-shadow] duration-300 hover:-translate-y-1 hover:shadow-[0_2px_4px_rgb(28_35_31/0.06),0_28px_48px_-22px_rgb(28_35_31/0.38)]">
+                      <Link to={`${BASE}/item/${i.material.id}`} onClick={rememberPosition} className="flex flex-1 flex-col" data-testid={`shop-item-${i.material.id}`}>
+                        <div className="relative aspect-square overflow-hidden">
+                          <ProductImage
+                            imageIds={i.material.imageIds}
+                            name={i.material.name}
+                            category={i.material.category}
+                            rounded="rounded-none"
+                            className="size-full transition-transform duration-300 ease-out group-hover:scale-[1.045]"
+                          />
+                          <span className="absolute top-2.5 left-2.5 rounded-full bg-card/85 px-2.5 py-1 text-[12px] font-semibold text-ink ring-1 ring-line/70 backdrop-blur-md">
+                            {quoted ? `${i.purchasable} 家比价` : '暂无报价'}
+                          </span>
+                          {meta.hasFreeShipping && <span className="absolute top-2.5 right-2.5 rounded-full bg-pine/85 px-2.5 py-1 text-[12px] font-semibold text-paper backdrop-blur-md">包邮</span>}
+                        </div>
+                        <div className="flex flex-1 flex-col px-3.5 pt-3">
+                          {cardTag && filtered.effectiveScope?.minor === undefined && (
+                            <span className="mb-1 inline-block max-w-full self-start truncate rounded bg-paper-2 px-1.5 py-0.5 text-[12px] text-ink-3">{cardTag}</span>
+                          )}
+                          <span className="line-clamp-2 min-h-[38px] text-[14px] leading-[19px] font-semibold text-ink">{i.material.name}</span>
+                          <span className="mt-0.5 line-clamp-1 text-[12px] text-ink-3">
+                            {i.material.specification || `采购单位：${i.material.unit}`} · {i.material.code}
+                          </span>
+                          <div className="mt-2 flex items-baseline gap-1">
+                            {!c.me.seesPrices && i.purchasable > 0 ? (
+                              // 看不到价的人（店主 2026-12-13）：不出价格，写一句由采购确认
+                              <span className="text-[13px] font-semibold text-ink-3" data-testid={`shop-card-price-hidden-${i.material.id}`}>
+                                {PRICE_HIDDEN_TEXT}
+                              </span>
+                            ) : i.fromGrossCents !== null ? (
+                              <>
+                                <Price cents={i.fromGrossCents} />
+                                <span className="text-[12px] text-ink-3">/ {i.material.unit} 起</span>
+                              </>
+                            ) : (
+                              <span className="text-[13px] font-semibold text-ink-3">{quoted ? '暂无可采购价' : '暂无报价'}</span>
+                            )}
+                          </div>
+                          <div className="mt-1 flex min-h-[20px] flex-wrap items-center gap-1.5 text-[12px]" data-testid={`shop-card-meta-${i.material.id}`}>
+                            {meta.fastestLeadDays !== null ? (
+                              <span className="text-ink-2">最快 {meta.fastestLeadDays} 天到</span>
+                            ) : (
+                              <span className="text-ink-3">{quoted ? '当前门店暂无可下单报价' : '还没有供应商报价'}</span>
+                            )}
+                          </div>
+                        </div>
+                      </Link>
+                      {!direct ? (
+                        <div className="mt-2.5 flex items-center justify-between gap-2 border-t border-line/60 px-3.5 py-2.5">
+                          <button
+                            type="button"
+                            onClick={() => setPreviewItem(i)}
+                            className="tap relative inline-flex items-center gap-1 text-[12px] text-ink-3 hover:text-ink"
+                            aria-label={`快捷预览 ${i.material.name} 报价`}
+                            data-testid={`shop-preview-btn-${i.material.id}`}
+                          >
+                            <Eye className="size-3.5" />
+                            快捷预览
+                          </button>
+                          <Link
+                            to={`${BASE}/compare/${i.material.id}?from=catalog&storeId=${c.storeId}`}
+                            onClick={rememberPosition}
+                            className="tap relative inline-flex items-center text-[12.5px] font-semibold text-pine hover:underline"
+                            data-testid={`shop-compare-link-${i.material.id}`}
+                          >
+                            {i.purchasable} 家可选 →
+                          </Link>
+                        </div>
+                      ) : (
+                        <div className="mt-2.5 flex items-center justify-between gap-2 border-t border-line/60 px-3.5 py-2.5">
+                          {/* 手机上两列卡片很窄：只留「加入清单」，不挤成两行 */}
+                          <span className="hidden truncate text-[12px] text-ink-3 sm:inline">先核库 · 采购定价</span>
+                          <button
+                            type="button"
+                            onClick={() => addByMaterial(i)}
+                            className="tap relative ml-auto inline-flex shrink-0 items-center gap-1 text-[12.5px] font-semibold whitespace-nowrap text-pine hover:underline"
+                            aria-label={`加入清单 ${i.material.name}`}
+                            data-testid={`shop-add-material-${i.material.id}`}
+                          >
+                            <ShoppingCart className="size-3.5" aria-hidden />
+                            加入清单
+                          </button>
+                        </div>
+                      )}
+                    </div>
+                  </li>
+                );
+              })}
+            </ul>
+          )}
+
+          {more > 0 && (
+            <div ref={moreRef} className="flex justify-center" data-testid="shop-items-more">
+              <Button variant="secondary" onClick={() => setShown((n) => n + SHOP_CATALOG_PAGE)}>
+                再显示 {Math.min(more, SHOP_CATALOG_PAGE)} 样（还有 {more} 样）
+              </Button>
+            </div>
+          )}
         </div>
       </div>
-      {items.length === 0 ? (
-        <Card className="p-6 text-center text-[13.5px] text-ink-3">
-          没有找到。
-          <Link to={`${BASE}/custom`} className="ml-1 font-bold text-pine hover:underline">
-            发起自主申请 →
-          </Link>
-        </Card>
-      ) : (
-        <ul className="grid grid-cols-2 gap-3 sm:grid-cols-3 sm:gap-4 xl:grid-cols-4 2xl:grid-cols-5" data-testid="shop-items">
-          {visible.map((i) => {
-            const meta = catalogCardSummary(i);
-            // 还没有报价的（ES37）照样列、写「暂无报价」；这家门店没有能下单报价的（ES38）直接按物品加进清单，不再走自主申请
-            const quoted = i.offers.length > 0;
-            const direct = i.purchasable === 0;
-            return (
-              <li key={i.material.id}>
-                <div className="group flex h-full flex-col overflow-hidden rounded-[22px] bg-card shadow-[0_1px_2px_rgb(28_35_31/0.06),0_12px_32px_-18px_rgb(28_35_31/0.28)] ring-1 ring-line/60 transition duration-300 hover:-translate-y-1 hover:shadow-[0_2px_4px_rgb(28_35_31/0.06),0_28px_48px_-22px_rgb(28_35_31/0.38)]">
-                  <Link to={`${BASE}/item/${i.material.id}`} onClick={rememberPosition} className="flex flex-1 flex-col" data-testid={`shop-item-${i.material.id}`}>
-                    <div className="relative aspect-square overflow-hidden">
-                      <ProductImage
-                        imageIds={i.material.imageIds}
-                        name={i.material.name}
-                        category={i.material.category}
-                        rounded="rounded-none"
-                        className="size-full transition duration-500 ease-out group-hover:scale-[1.045]"
-                      />
-                      <span className="absolute top-2.5 left-2.5 rounded-full bg-white/70 px-2.5 py-1 text-[12px] font-semibold text-ink ring-1 ring-white/70 backdrop-blur-md">
-                        {quoted ? `${i.purchasable} 家比价` : '暂无报价'}
-                      </span>
-                      {meta.hasFreeShipping && <span className="absolute top-2.5 right-2.5 rounded-full bg-pine/85 px-2.5 py-1 text-[12px] font-semibold text-paper backdrop-blur-md">包邮</span>}
-                    </div>
-                    <div className="flex flex-1 flex-col px-3.5 pt-3">
-                      <span className="line-clamp-2 min-h-[38px] text-[14px] leading-[19px] font-semibold text-ink">{i.material.name}</span>
-                      <span className="mt-0.5 line-clamp-1 text-[12px] text-ink-3">
-                        {i.material.specification || `采购单位：${i.material.unit}`} · {i.material.code}
-                      </span>
-                      <div className="mt-2 flex items-baseline gap-1">
-                        {!c.me.seesPrices && i.purchasable > 0 ? (
-                          // 看不到价的人（店主 2026-12-13）：不出价格，写一句由采购确认
-                          <span className="text-[13px] font-semibold text-ink-3" data-testid={`shop-card-price-hidden-${i.material.id}`}>
-                            {PRICE_HIDDEN_TEXT}
-                          </span>
-                        ) : i.fromGrossCents !== null ? (
-                          <>
-                            <Price cents={i.fromGrossCents} />
-                            <span className="text-[12px] text-ink-3">/ {i.material.unit} 起</span>
-                          </>
-                        ) : (
-                          <span className="text-[13px] font-semibold text-ink-3">{quoted ? '暂无可采购价' : '暂无报价'}</span>
-                        )}
-                      </div>
-                      <div className="mt-1 flex min-h-[20px] flex-wrap items-center gap-1.5 text-[12px]" data-testid={`shop-card-meta-${i.material.id}`}>
-                        {meta.fastestLeadDays !== null ? (
-                          <span className="text-ink-2">最快 {meta.fastestLeadDays} 天到</span>
-                        ) : (
-                          <span className="text-ink-3">{quoted ? '当前门店暂无可下单报价' : '还没有供应商报价'}</span>
-                        )}
-                      </div>
-                    </div>
-                  </Link>
-                  {!direct ? (
-                    <div className="mt-2.5 flex items-center justify-between gap-2 border-t border-line/60 px-3.5 py-2.5">
-                      <button
-                        type="button"
-                        onClick={() => setPreviewItem(i)}
-                        className="tap relative inline-flex items-center gap-1 text-[12px] text-ink-3 hover:text-ink"
-                        aria-label={`快捷预览 ${i.material.name} 报价`}
-                        data-testid={`shop-preview-btn-${i.material.id}`}
-                      >
-                        <Eye className="size-3.5" />
-                        快捷预览
-                      </button>
-                      <Link
-                        to={`${BASE}/compare/${i.material.id}?from=catalog&storeId=${c.storeId}`}
-                        onClick={rememberPosition}
-                        className="tap relative inline-flex items-center text-[12.5px] font-semibold text-pine hover:underline"
-                        data-testid={`shop-compare-link-${i.material.id}`}
-                      >
-                        {i.purchasable} 家可选 →
-                      </Link>
-                    </div>
-                  ) : (
-                    <div className="mt-2.5 flex items-center justify-between gap-2 border-t border-line/60 px-3.5 py-2.5">
-                      {/* 手机上两列卡片很窄：只留「加入清单」，不挤成两行 */}
-                      <span className="hidden truncate text-[12px] text-ink-3 sm:inline">先核库 · 采购定价</span>
-                      <button
-                        type="button"
-                        onClick={() => addByMaterial(i)}
-                        className="tap relative ml-auto inline-flex shrink-0 items-center gap-1 text-[12.5px] font-semibold whitespace-nowrap text-pine hover:underline"
-                        aria-label={`加入清单 ${i.material.name}`}
-                        data-testid={`shop-add-material-${i.material.id}`}
-                      >
-                        <ShoppingCart className="size-3.5" aria-hidden />
-                        加入清单
-                      </button>
-                    </div>
-                  )}
-                </div>
-              </li>
-            );
-          })}
-        </ul>
-      )}
-      {more > 0 && (
-        <div ref={moreRef} className="flex justify-center" data-testid="shop-items-more">
-          <Button variant="secondary" onClick={() => setShown((n) => n + SHOP_CATALOG_PAGE)}>
-            再显示 {Math.min(more, SHOP_CATALOG_PAGE)} 样（还有 {more} 样）
-          </Button>
-        </div>
-      )}
+
+      <ShopCategoryDialog open={catDialogOpen} onClose={() => setCatDialogOpen(false)} majors={filtered.majors} allCount={filtered.allCount} scope={filtered.effectiveScope} onSelect={selectScope} />
       <Card className="flex flex-wrap items-center justify-between gap-3 p-4">
         <span className="text-[13px] text-ink-2">物品资料里没有（没录入）的？写清名称、规格、数量和理由，采购同事寻源报价。</span>
         <Link to={`${BASE}/custom`}>

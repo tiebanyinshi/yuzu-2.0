@@ -273,4 +273,49 @@ test.describe('采购商城', () => {
     await quote.locator('[data-testid^="shop-quote-confirm-"]').click();
     await expect(quote).toContainText('部门已确认');
   });
+
+  test('分类树（大类→小类逐级查找与侧边栏收起/展开）', async ({ page }) => {
+    await login(page);
+    // POST /api/inventory/materials 的 category 上限为 16 字符，保持「大类/小类」在 12 字符内
+    const stamp = Date.now().toString(36).slice(-4).toUpperCase();
+    const majorA = `类A${stamp}`;
+    const minorA1 = `甲${stamp}`;
+    const majorB = `类B${stamp}`;
+    const minorB1 = `乙${stamp}`;
+    const createMat = async (code: string, name: string, category: string) => {
+      const r = await page.request.post('/api/inventory/materials', {
+        data: { code, name, category, specification: '测试规格', inventoryUnit: '个', purchaseUnit: '个', purchaseFactorMilli: 1000 },
+      });
+      expect(r.status()).toBe(201);
+      return ((await r.json()) as { id: number }).id;
+    };
+    const idA = await createMat(`CTA${stamp}`, `分类测试甲 ${stamp}`, `${majorA}/${minorA1}`);
+    const idB = await createMat(`CTB${stamp}`, `分类测试乙 ${stamp}`, `${majorB}/${minorB1}`);
+
+    await page.goto('/erp/shop');
+    await expect(page.getByTestId('shop-cat-sidebar')).toBeVisible();
+    // 按分类名快速过滤并逐级选大类 -> 小类
+    await page.getByTestId('shop-cat-tree-search').fill(majorA);
+    await page.getByTestId(`shop-cat-major-${majorA}`).click();
+    await expect(page.getByTestId(`shop-cat-minor-${majorA}/${minorA1}`)).toBeVisible();
+    await page.getByTestId(`shop-cat-minor-${majorA}/${minorA1}`).click();
+    await expect(page.getByTestId(`shop-item-${idA}`)).toBeVisible();
+    await expect(page.getByTestId(`shop-item-${idB}`)).toHaveCount(0);
+
+    // 在大类 A 下搜大类 B 的商品：提示其他分类有匹配，一键切全部
+    await page.getByTestId('shop-search').fill(`CTB${stamp}`);
+    await expect(page.getByTestId('shop-cat-elsewhere')).toBeVisible();
+    await page.getByTestId('shop-cat-elsewhere').click();
+    await expect(page.getByTestId(`shop-item-${idB}`)).toBeVisible();
+
+    // 侧边栏收起 -> 显示吸顶展开按钮与快速切类 -> 恢复展开
+    await page.getByTestId('shop-cat-collapse').click();
+    await expect(page.getByTestId('shop-cat-sidebar')).toHaveCount(0);
+    await expect(page.getByTestId('shop-cat-expand')).toBeVisible();
+    await page.getByTestId('shop-cat-quick').click();
+    await expect(page.getByTestId('shop-cat-dialog-search')).toBeVisible();
+    await page.keyboard.press('Escape');
+    await page.getByTestId('shop-cat-expand').click();
+    await expect(page.getByTestId('shop-cat-sidebar')).toBeVisible();
+  });
 });
