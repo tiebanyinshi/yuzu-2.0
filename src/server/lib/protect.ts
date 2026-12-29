@@ -214,8 +214,8 @@ export function createProtection(cfg: ProtectionConfig, rejectionCodes?: WeakMap
   let inFlight = 0;
   let waiting = 0;
   const counters = { shed: 0, limited: 0, denied: 0 };
-  // 可等待请求最多用 15/16 的名额（默认给写入和查回留 16）。关闭或上限小于 16 时沿用立即判定。
-  const reserve = Math.floor(cfg.maxInFlight / 16);
+  // 首屏不能用光核价、写入、查回的名额。默认 256 并发时留 48 个，小实例仍按原比例留位。
+  const reserve = Math.floor(cfg.maxInFlight / 16) + Math.min(32, Math.max(0, Math.floor((cfg.maxInFlight - 128) / 4)));
   const backgroundLimit = cfg.maxInFlight - reserve;
   const queueLimit = reserve ? Math.min(cfg.maxInFlight, 256) : 0;
   const queue = new Set<(admit: boolean) => void>();
