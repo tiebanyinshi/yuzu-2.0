@@ -22,7 +22,11 @@ vi.mock('../src/client/lib/api', () => {
   };
 });
 import { ApiError, UncertainError } from '../src/client/lib/api';
-import { conciergeFetch, pendingRequests, setConciergeActor, loadReceipt, loadWorkspace, unresolvedPending, retryPending } from '../src/client/features/concierge/api';
+import { conciergeFetch, forgetPending, pendingRequests, setConciergeActor, loadReceipt, loadWorkspace, unresolvedPending, retryPending } from '../src/client/features/concierge/api';
+import { receiptSubmission } from '../src/client/features/concierge/receipt-submission';
+import { createWorkspaceRequestIds } from '../src/client/features/concierge/workspace-request';
+import { applyDraftCatalog, inputReceiptItems } from '../src/client/features/concierge/receipt-input';
+import type { CatalogItem } from '../src/client/features/concierge/types';
 let actor = 1000;
 let storage = new Map<string, string>();
 beforeEach(() => {
@@ -179,5 +183,81 @@ describe('管家持久操作编号与按需详情', () => {
     storage.set(`yuzu:concierge:pending:${actor}`, JSON.stringify({ broken: true }));
     expect(pendingRequests()).toEqual([]);
     expect(unresolvedPending()).toEqual([]);
+  });
+});
+
+describe('管家工作台的编辑与重试', () => {
+  it('结果未明时允许原样重试，拒绝改填或换动作；解除后改填只取一次新编号', async () => {
+    const nextId = vi.fn(() => 'corrected-id');
+    const reserve = createWorkspaceRequestIds((id) => pendingRequests().some((p) => p.requestId === id), nextId);
+    const data = { name: '合成客户', cardNo: 'QA' };
+    const edited = { ...data, cardNo: 'QA-2' };
+    const key = 'original-id';
+    expect(reserve(key, 'createMember', data)).toBe(key);
+    mocks.request.mockRejectedValueOnce(new UncertainError('timeout'));
+    await expect(conciergeFetch('/api/concierge/workspace', input())).rejects.toThrow('结果待确认');
+    expect(reserve(key, 'createMember', edited)).toBeNull();
+    expect(reserve(key, 'updateMember', data)).toBeNull();
+    expect(reserve(key, 'createMember', { ...data })).toBe(key);
+    expect(nextId).not.toHaveBeenCalled();
+    forgetPending(key);
+    expect(reserve(key, 'createMember', edited)).toBe('corrected-id');
+    expect(reserve(key, 'createMember', { ...edited })).toBe('corrected-id');
+    expect(nextId).toHaveBeenCalledTimes(1);
+  });
+});
+
+describe('管家凭证的目录匹配与金额转换', () => {
+  const item: CatalogItem = {
+    id: 'water',
+    name: '瓶装水',
+    spec: '1.5L',
+    aliases: ['饮用水1.5L'],
+    code: 'QA',
+    packageIncluded: true,
+    active: true,
+    version: 1,
+    createdByName: '',
+    updatedByName: '',
+    createdAt: '',
+    updatedAt: '',
+  };
+  it('别名命中时只规范名称，保留识别原文、套餐标记与票面金额', () => {
+    const original = { name: '饮用水 1.5L', ocrName: '饮用水 1.5l', rawText: '饮用水 1.5l x2', quantity: '2', unitPrice: '6.05', amount: '12.10' };
+    const [draft] = applyDraftCatalog([Object.freeze(original)], [item]);
+    expect(draft).toEqual({ ...original, name: '瓶装水 1.5L', catalogItemId: 'water', packageIncluded: true });
+    expect(inputReceiptItems([draft!])[0]).toMatchObject({ unitPriceCents: 605, amountCents: 1210, rawText: original.rawText, ocrName: original.ocrName, packageIncluded: true });
+  });
+  it('规格冲突不保留旧目录关联，空白、超精度与超范围金额都留待核对', () => {
+    const draft = applyDraftCatalog(
+      [
+        { name: '瓶装水 15L', quantity: '1', amount: '6.009', catalogItemId: 'water' },
+        { name: '其他', quantity: '1', unitPrice: '9007199254740992', amount: '0.00' },
+      ],
+      [item],
+    );
+    const [conflict, other] = inputReceiptItems(draft);
+    expect(conflict).toMatchObject({ name: '瓶装水 15L', ocrName: '瓶装水 15L', catalogItemId: '', unitPriceCents: null, amountCents: null, packageIncluded: false });
+    expect(other).toMatchObject({ unitPriceCents: null, amountCents: 0 });
+  });
+});
+
+describe('管家凭证提交前校验', () => {
+  const input = { mode: 'confirm', kind: '结算单', status: '待核对', manager: false, reason: '', pendingCount: 0, summaryConfirmed: true, keepLegacyItems: false } as const;
+  it('确认先核异常再核整单；旧凭证保留原明细时仍需整单确认', () => {
+    const pending = { ...input, pendingCount: 2, summaryConfirmed: false };
+    expect(receiptSubmission(pending)).toEqual({ error: expect.stringContaining('还有2项异常') });
+    const legacy = { ...pending, previousStatus: '已确认', status: '已确认', keepLegacyItems: true } as const;
+    expect(receiptSubmission(legacy)).toEqual({ error: expect.stringContaining('确认整单') });
+    expect(receiptSubmission({ ...legacy, summaryConfirmed: true })).toEqual({ status: '已确认' });
+    expect(receiptSubmission({ ...pending, mode: 'draft' })).toEqual({ status: '待核对' });
+  });
+  it('退款草稿只进入待复核，作废必须有经理权限和非空原因', () => {
+    expect(receiptSubmission({ ...input, mode: 'draft', kind: '退款单' })).toEqual({ status: '待复核' });
+    expect(receiptSubmission({ ...input, kind: '退款单' })).toEqual({ error: expect.stringContaining('只保存待复核') });
+    const voided = { ...input, status: '已作废', reason: '重复' } as const;
+    expect(receiptSubmission(voided)).toEqual({ error: expect.stringContaining('管理员') });
+    expect(receiptSubmission({ ...voided, manager: true, reason: '  ' })).toEqual({ error: expect.stringContaining('填写原因') });
+    expect(receiptSubmission({ ...voided, manager: true })).toEqual({ status: '已作废' });
   });
 });
