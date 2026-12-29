@@ -99,6 +99,15 @@ function formatYuanCents(cents: number): string {
   return `¥${v.toLocaleString('zh-CN', { minimumFractionDigits: cents % 100 === 0 ? 0 : 2, maximumFractionDigits: 2 })}`;
 }
 
+/** 规范化卡片 JSON（忽略 undefined 并按键名排序），避免 PostgreSQL jsonb 键重排导致幂等误判 */
+function canonicalCard(card: MpSupportCard | null | undefined): string {
+  if (!card) return '';
+  const entries = Object.entries(card)
+    .filter(([, v]) => v !== undefined)
+    .sort(([a], [b]) => (a < b ? -1 : a > b ? 1 : 0));
+  return JSON.stringify(Object.fromEntries(entries));
+}
+
 const lockSupportOpenid = (tx: Tx, openid: string) => tx`SELECT pg_advisory_xact_lock(hashtext(${`mp_support:${openid}`}))`;
 
 interface SessionRow {
@@ -426,6 +435,55 @@ export async function getSupportUnread(deps: Deps, openid: string): Promise<MpSu
   };
 }
 
+async function buildSupportSessionView(
+  deps: Deps,
+  openid: string,
+  rules: MpSupportRules,
+  store: { name: string; hours: string; address: string; phone: string },
+  session: SessionRow,
+): Promise<MpSupportSessionView> {
+  const humanOnline = isHumanOnlineAt(rules, deps.config.timezone);
+  const humanHours = formatHumanHours(rules);
+  const [messages, queuePosition, agent, binding, ticketCount] = await Promise.all([
+    deps.sql<MessageRow[]>`
+      SELECT id, session_id, sender_role, sender_name, content, card, feedback, created_at
+      FROM mp_support_messages WHERE session_id = ${session.id} ORDER BY id ASC LIMIT 120`,
+    queuePositionOf(deps.sql, session),
+    staffDisplay(deps.sql, session.assignedStaffId),
+    activeBinding(deps.sql, openid),
+    deps.sql<{ n: number }[]>`SELECT count(*)::int AS n FROM mp_support_tickets WHERE openid = ${openid} AND status <> 'resolved'`,
+  ]);
+  // 解绑后历史会话仍留存绑定关联供客服部追溯，但顾客端仅在当前绑定仍有效且匹配时返回会员摘要
+  const member = binding && session.memberId === binding.memberId ? await loadMemberSummary(deps, binding.memberId) : null;
+
+  return {
+    open: rules.enabled,
+    notice: rules.enabled ? '' : '在线客服暂未开放，如需协助请拨打门店电话或前往前厅礼宾台。',
+    humanOnline,
+    humanHours,
+    welcomeText: rules.welcomeText,
+    offlineHint: rules.offlineHint,
+    storePhone: store.phone,
+    faqs: rules.faqs.map((f) => ({ id: f.id, question: f.question })),
+    session: {
+      id: Number(session.id),
+      mode: session.mode,
+      topic: session.topic,
+      syncProfile: session.syncProfile,
+      queuePosition,
+      agentName: agent?.name ?? null,
+      agentCode: agent?.code ?? null,
+      rated: session.ratedAt !== null,
+      ratingScore: session.ratingScore,
+      ratingCallback: session.ratingCallback,
+      closedAt: session.closedAt,
+    },
+    member,
+    messages: messages.map(toMessage),
+    openTicketsCount: ticketCount[0]?.n ?? 0,
+  };
+}
+
 /** 打开客服咨询页 / 轮询拉取最新消息（自动清零顾客端未读数） */
 export async function getSupportSession(deps: Deps, openid: string): Promise<MpSupportSessionView> {
   const [rules, store] = await Promise.all([loadSupportRules(deps.sql), homeStoreBrief(deps.sql)]);
@@ -458,44 +516,7 @@ export async function getSupportSession(deps: Deps, openid: string): Promise<MpS
     return s;
   });
 
-  const [messages, queuePosition, agent, binding, ticketCount] = await Promise.all([
-    deps.sql<MessageRow[]>`
-      SELECT id, session_id, sender_role, sender_name, content, card, feedback, created_at
-      FROM mp_support_messages WHERE session_id = ${session.id} ORDER BY id ASC LIMIT 120`,
-    queuePositionOf(deps.sql, session),
-    staffDisplay(deps.sql, session.assignedStaffId),
-    activeBinding(deps.sql, openid),
-    deps.sql<{ n: number }[]>`SELECT count(*)::int AS n FROM mp_support_tickets WHERE openid = ${openid} AND status <> 'resolved'`,
-  ]);
-  // 解绑后历史会话仍留存绑定关联供客服部追溯，但顾客端仅在当前绑定仍有效且匹配时返回会员摘要
-  const member = binding && session.memberId === binding.memberId ? await loadMemberSummary(deps, binding.memberId) : null;
-
-  return {
-    open: true,
-    notice: '',
-    humanOnline,
-    humanHours,
-    welcomeText: rules.welcomeText,
-    offlineHint: rules.offlineHint,
-    storePhone: store.phone,
-    faqs: rules.faqs.map((f) => ({ id: f.id, question: f.question })),
-    session: {
-      id: Number(session.id),
-      mode: session.mode,
-      topic: session.topic,
-      syncProfile: session.syncProfile,
-      queuePosition,
-      agentName: agent?.name ?? null,
-      agentCode: agent?.code ?? null,
-      rated: session.ratedAt !== null,
-      ratingScore: session.ratingScore,
-      ratingCallback: session.ratingCallback,
-      closedAt: session.closedAt,
-    },
-    member,
-    messages: messages.map(toMessage),
-    openTicketsCount: ticketCount[0]?.n ?? 0,
-  };
+  return buildSupportSessionView(deps, openid, rules, store, session);
 }
 
 const CardInput = z
@@ -530,48 +551,68 @@ export async function sendMemberSupportMessage(deps: Deps, openid: string, raw: 
   const memberSummary = binding ? await loadMemberSummary(deps, binding.memberId) : null;
 
   let replayed = false;
-  await deps.sql.begin(async (tx) => {
-    await setTxTimeouts(tx);
-    await lockSupportOpenid(tx, openid);
-    const [existing] = await tx<{ id: number }[]>`SELECT id FROM mp_support_messages WHERE client_key = ${input.clientKey}`;
-    if (existing) {
-      replayed = true;
-      return;
-    }
-    const session = await ensureOpenSession(tx, openid);
-    const senderName = memberSummary ? memberSummary.name : '小程序访客';
-    const cardJson = input.card ? tx.json(input.card as never) : null;
-    await tx`
-      INSERT INTO mp_support_messages (session_id, client_key, sender_role, sender_name, content, card)
-      VALUES (${session.id}, ${input.clientKey}, 'member', ${senderName}, ${input.content}, ${cardJson})`;
+  try {
+    await deps.sql.begin(async (tx) => {
+      await setTxTimeouts(tx);
+      await lockSupportOpenid(tx, openid);
+      const [existing] = await tx<
+        { id: number; openid: string; senderRole: MpSupportMessage['senderRole']; content: string; card: MpSupportCard | null }[]
+      >`
+        SELECT m.id, s.openid, m.sender_role, m.content, m.card
+        FROM mp_support_messages m
+        JOIN mp_support_sessions s ON s.id = m.session_id
+        WHERE m.client_key = ${input.clientKey}`;
+      if (existing) {
+        // 同一个编号重提：只认同一个微信发出的、角色和内容完全一致的消息，防止跨用户撞号静默吞请求
+        const same =
+          existing.openid === openid &&
+          existing.senderRole === 'member' &&
+          existing.content === input.content &&
+          canonicalCard(existing.card) === canonicalCard(input.card);
+        if (!same) throw conflict('CLIENT_KEY_REUSED', '这条消息的编号已经用过，请重新发送');
+        replayed = true;
+        return;
+      }
+      const session = await ensureOpenSession(tx, openid);
+      const senderName = memberSummary ? memberSummary.name : '小程序访客';
+      const cardJson = input.card ? tx.json(input.card as never) : null;
+      await tx`
+        INSERT INTO mp_support_messages (session_id, client_key, sender_role, sender_name, content, card)
+        VALUES (${session.id}, ${input.clientKey}, 'member', ${senderName}, ${input.content}, ${cardJson})`;
 
-    if (session.mode === 'bot') {
-      const bot = matchSupportBotReply({
-        text: input.content,
-        faqId: input.faqId,
-        rules,
-        humanOnline,
-        store,
-        member: memberSummary,
-      });
-      const botCard = bot.card ? tx.json(bot.card as never) : null;
-      await tx`
-        INSERT INTO mp_support_messages (session_id, sender_role, sender_name, content, card)
-        VALUES (${session.id}, 'bot', '池里官方客服', ${bot.text}, ${botCard})`;
-      await tx`
-        UPDATE mp_support_sessions
-        SET last_message_at = now(), last_message_preview = ${previewText(bot.text)}, updated_at = now()
-        WHERE id = ${session.id}`;
-    } else {
-      await tx`
-        UPDATE mp_support_sessions
-        SET staff_unread_count = staff_unread_count + 1,
-            last_message_at = now(),
-            last_message_preview = ${previewText(input.content)},
-            updated_at = now()
-        WHERE id = ${session.id}`;
+      if (session.mode === 'bot') {
+        const bot = matchSupportBotReply({
+          text: input.content,
+          faqId: input.faqId,
+          rules,
+          humanOnline,
+          store,
+          member: memberSummary,
+        });
+        const botCard = bot.card ? tx.json(bot.card as never) : null;
+        await tx`
+          INSERT INTO mp_support_messages (session_id, sender_role, sender_name, content, card)
+          VALUES (${session.id}, 'bot', '池里官方客服', ${bot.text}, ${botCard})`;
+        await tx`
+          UPDATE mp_support_sessions
+          SET last_message_at = now(), last_message_preview = ${previewText(bot.text)}, updated_at = now()
+          WHERE id = ${session.id}`;
+      } else {
+        await tx`
+          UPDATE mp_support_sessions
+          SET staff_unread_count = staff_unread_count + 1,
+              last_message_at = now(),
+              last_message_preview = ${previewText(input.content)},
+              updated_at = now()
+          WHERE id = ${session.id}`;
+      }
+    });
+  } catch (error) {
+    if (isUniqueViolation(error, 'mp_support_messages_client_key_key')) {
+      throw conflict('CLIENT_KEY_REUSED', '这条消息的编号已经用过，请重新发送');
     }
-  });
+    throw error;
+  }
 
   return { session: await getSupportSession(deps, openid), replayed };
 }
@@ -716,10 +757,10 @@ async function generateTicketNo(tx: Tx, timeZone: string, startHour: number): Pr
 
 export async function rateSupportSession(deps: Deps, openid: string, raw: unknown): Promise<{ session: MpSupportSessionView; callbackTicketNo: string | null }> {
   const input = parse(RateInput, raw);
-  const settings = await loadSettings(deps.sql);
+  const [rules, store, settings] = await Promise.all([loadSupportRules(deps.sql), homeStoreBrief(deps.sql), loadSettings(deps.sql)]);
   let callbackTicketNo: string | null = null;
 
-  await deps.sql.begin(async (tx) => {
+  const ratedSession = await deps.sql.begin(async (tx) => {
     await setTxTimeouts(tx);
     await lockSupportOpenid(tx, openid);
     const [session] = await tx<SessionRow[]>`
@@ -728,35 +769,41 @@ export async function rateSupportSession(deps: Deps, openid: string, raw: unknow
              last_message_at, last_message_preview, rating_score, rating_tags, rating_callback, rated_at, created_at
       FROM mp_support_sessions WHERE id = ${input.sessionId} AND openid = ${openid} FOR UPDATE`;
     if (!session) throw notFound('会话不存在');
-    if (session.ratedAt) return;
-    await tx`
+    if (session.ratedAt) return session;
+    if (session.mode !== 'closed') throw conflict('SESSION_NOT_CLOSED', '请先结束本次会话后再评价');
+    const [updated] = await tx<SessionRow[]>`
       UPDATE mp_support_sessions
       SET rating_score = ${input.score}, rating_tags = ${tx.json(input.tags as never)},
           rating_callback = ${input.needCallback}, rated_at = now(), updated_at = now()
-      WHERE id = ${session.id}`;
+      WHERE id = ${session.id}
+      RETURNING id, openid, binding_id, member_id, mode, topic, sync_profile, assigned_staff_id,
+                queued_at, claimed_at, closed_at, member_unread_count, staff_unread_count,
+                last_message_at, last_message_preview, rating_score, rating_tags, rating_callback, rated_at, created_at`;
     if (input.needCallback) {
-      let phone = (input.phone ?? '').trim();
-      if (!phone && session.memberId) {
-        // 仅在当前仍处于同一有效绑定时自动回填档案手机号，防止解绑后泄漏前会员号码
-        const binding = await activeBinding(tx, openid);
-        if (binding && Number(binding.memberId) === Number(session.memberId)) {
-          const [m] = await tx<{ phone: string | null }[]>`SELECT phone FROM members WHERE id = ${session.memberId}`;
-          phone = m?.phone ?? '';
-        }
+      // 过滤带星号的脱敏手机号，仅在当前仍处于同一有效绑定时关联会员并回填真实档案手机号
+      const rawPhone = (input.phone ?? '').trim();
+      let phone = rawPhone.includes('*') ? '' : rawPhone;
+      const binding = await activeBinding(tx, openid);
+      const matchedBinding = binding && session.memberId !== null && Number(binding.memberId) === Number(session.memberId) ? binding : null;
+      if (!phone && matchedBinding) {
+        const [m] = await tx<{ phone: string | null }[]>`SELECT phone FROM members WHERE id = ${matchedBinding.memberId}`;
+        phone = (m?.phone ?? '').trim();
       }
       const no = await generateTicketNo(tx, deps.config.timezone, settings.businessDayStartHour);
       callbackTicketNo = no;
       const content = `会话 #${session.id} 评分 ${input.score} 星（${input.tags.join('、') || '需进一步跟进'}），顾客申请客服部主管电话回访`;
       await tx`
         INSERT INTO mp_support_tickets (ticket_no, openid, binding_id, member_id, session_id, source, topic, phone, content)
-        VALUES (${no}, ${openid}, ${session.bindingId}, ${session.memberId}, ${session.id}, 'low_rating', ${session.topic}, ${phone}, ${content})`;
+        VALUES (${no}, ${openid}, ${matchedBinding?.id ?? null}, ${matchedBinding?.memberId ?? null}, ${session.id}, 'low_rating', ${session.topic}, ${phone}, ${content})`;
       await tx`
         INSERT INTO mp_support_messages (session_id, sender_role, sender_name, content)
         VALUES (${session.id}, 'system', '系统', ${`已登记客服部主管回访单 ${no}，我们将在工作时段 30 分钟内致电您`})`;
     }
+    return updated!;
   });
 
-  return { session: await getSupportSession(deps, openid), callbackTicketNo };
+  // 返回刚评价完成的这条会话视图（展示感谢卡片与主管回访单号），待顾客点「发起新咨询」或下次进入再建新会话
+  return { session: await buildSupportSessionView(deps, openid, rules, store, ratedSession), callbackTicketNo };
 }
 
 const TicketCreateInput = z.object({
@@ -772,36 +819,75 @@ export async function createSupportTicket(deps: Deps, openid: string, raw: unkno
   const settings = await loadSettings(deps.sql);
 
   let replayed = false;
-  const ticketId = await deps.sql.begin(async (tx) => {
-    await setTxTimeouts(tx);
-    await lockSupportOpenid(tx, openid);
-    const [prev] = await tx<{ id: number }[]>`SELECT id FROM mp_support_tickets WHERE client_key = ${input.clientKey}`;
-    if (prev) {
-      replayed = true;
-      return Number(prev.id);
+  let ticketId: number;
+  try {
+    ticketId = await deps.sql.begin(async (tx) => {
+      await setTxTimeouts(tx);
+      await lockSupportOpenid(tx, openid);
+      const binding = await activeBinding(tx, openid);
+      // 兜底处理脱敏手机号（如旧端预填本人 138****6219）：仅当与当前有效绑定会员档案号脱敏一致时回填真号，否则拒绝入库
+      let resolvedPhone = input.phone;
+      if (resolvedPhone.includes('*')) {
+        let memberPhone = '';
+        if (binding) {
+          const [m] = await tx<{ phone: string | null }[]>`SELECT phone FROM members WHERE id = ${binding.memberId}`;
+          memberPhone = (m?.phone ?? '').trim();
+        }
+        if (memberPhone.length < 6 || memberPhone.includes('*') || maskPhone(memberPhone) !== resolvedPhone) {
+          throw badRequest('请填写完整有效的联系电话，不要包含星号');
+        }
+        resolvedPhone = memberPhone;
+      }
+
+      const [prev] = await tx<
+        { id: number; openid: string; source: MpSupportTicketSource; topic: MpSupportTopic; phone: string; content: string }[]
+      >`
+        SELECT id, openid, source, topic, phone, content
+        FROM mp_support_tickets WHERE client_key = ${input.clientKey}`;
+      if (prev) {
+        // 同一个编号重提：只认同一个微信、同一份留言内容，防止跨用户越权泄漏工单（IDOR）或静默吞单
+        const same =
+          prev.openid === openid &&
+          prev.source === input.source &&
+          prev.topic === input.topic &&
+          prev.phone === resolvedPhone &&
+          prev.content === input.content;
+        if (!same) throw conflict('CLIENT_KEY_REUSED', '这份留言的编号已经用过，请重新提交');
+        replayed = true;
+        return Number(prev.id);
+      }
+
+      const rules = await loadSupportRules(tx);
+      if (!rules.enabled) throw new AppError(403, 'SUPPORT_DISABLED', '在线客服暂未开放');
+
+      const [openSess] = await tx<{ id: number }[]>`SELECT id FROM mp_support_sessions WHERE openid = ${openid} AND mode <> 'closed' LIMIT 1`;
+      const no = await generateTicketNo(tx, deps.config.timezone, settings.businessDayStartHour);
+      const [inserted] = await tx<{ id: number }[]>`
+        INSERT INTO mp_support_tickets (ticket_no, client_key, openid, binding_id, member_id, session_id, source, topic, phone, content)
+        VALUES (${no}, ${input.clientKey}, ${openid}, ${binding?.id ?? null}, ${binding?.memberId ?? null}, ${openSess?.id ?? null},
+                ${input.source}, ${input.topic}, ${resolvedPhone}, ${input.content})
+        RETURNING id`;
+      if (openSess) {
+        await tx`
+          INSERT INTO mp_support_messages (session_id, sender_role, sender_name, content)
+          VALUES (${openSess.id}, 'system', '系统', ${`留言已提交，客服部工单号 ${no}，专员将在工作时段尽快致电联系您`})`;
+      }
+      return Number(inserted!.id);
+    });
+  } catch (error) {
+    if (isUniqueViolation(error, 'mp_support_tickets_client_key_key')) {
+      throw conflict('CLIENT_KEY_REUSED', '这份留言的编号已经用过，请重新提交');
     }
-    const binding = await activeBinding(tx, openid);
-    const [openSess] = await tx<{ id: number }[]>`SELECT id FROM mp_support_sessions WHERE openid = ${openid} AND mode <> 'closed' LIMIT 1`;
-    const no = await generateTicketNo(tx, deps.config.timezone, settings.businessDayStartHour);
-    const [inserted] = await tx<{ id: number }[]>`
-      INSERT INTO mp_support_tickets (ticket_no, client_key, openid, binding_id, member_id, session_id, source, topic, phone, content)
-      VALUES (${no}, ${input.clientKey}, ${openid}, ${binding?.id ?? null}, ${binding?.memberId ?? null}, ${openSess?.id ?? null},
-              ${input.source}, ${input.topic}, ${input.phone}, ${input.content})
-      RETURNING id`;
-    if (openSess) {
-      await tx`
-        INSERT INTO mp_support_messages (session_id, sender_role, sender_name, content)
-        VALUES (${openSess.id}, 'system', '系统', ${`留言已提交，客服部工单号 ${no}，专员将在工作时段尽快致电联系您`})`;
-    }
-    return Number(inserted!.id);
-  });
+    throw error;
+  }
 
   const [row] = await deps.sql<(MpSupportTicket & { handlerName: string | null })[]>`
     SELECT t.id, t.ticket_no, t.source, t.topic, t.phone, t.content, t.status,
            s.display_name AS handler_name, t.handle_note, t.handled_at, t.created_at
     FROM mp_support_tickets t LEFT JOIN staff s ON s.id = t.handled_by
-    WHERE t.id = ${ticketId}`;
-  return { ticket: { ...row!, id: Number(row!.id), phone: maskPhone(row!.phone) }, replayed };
+    WHERE t.id = ${ticketId} AND t.openid = ${openid}`;
+  if (!row) throw notFound('工单不存在');
+  return { ticket: { ...row, id: Number(row.id), phone: maskPhone(row.phone) }, replayed };
 }
 
 export async function listMemberSupportTickets(deps: Deps, openid: string): Promise<MpSupportTicket[]> {
@@ -1108,15 +1194,42 @@ const StaffReplyInput = z.object({
   card: CardInput,
 });
 
+interface StaffReplyDupRow {
+  id: number;
+  sessionId: number;
+  senderRole: MpSupportMessage['senderRole'];
+  senderStaffId: number | null;
+  content: string;
+  card: MpSupportCard | null;
+}
+
+function isMatchingStaffReply(dup: StaffReplyDupRow, sessionId: number, staffId: number, input: z.infer<typeof StaffReplyInput>): boolean {
+  return (
+    Number(dup.sessionId) === sessionId &&
+    dup.senderRole === 'staff' &&
+    dup.senderStaffId !== null &&
+    Number(dup.senderStaffId) === staffId &&
+    dup.content === input.content &&
+    canonicalCard(dup.card) === canonicalCard(input.card)
+  );
+}
+
 export async function replySupportSession(deps: Deps, sessionId: number, raw: unknown, ctx: OpContext): Promise<MpSupportAdminSessionDetail> {
   const input = parse(StaffReplyInput, raw);
   try {
     await deps.sql.begin(async (tx) => {
       await setTxTimeouts(tx);
-      const [dup] = await tx<{ id: number }[]>`SELECT id FROM mp_support_messages WHERE client_key = ${input.clientKey}`;
-      if (dup) return;
       const [session] = await tx<SessionRow[]>`SELECT * FROM mp_support_sessions WHERE id = ${sessionId} FOR UPDATE`;
       if (!session) throw notFound('客服会话不存在');
+      const [dup] = await tx<StaffReplyDupRow[]>`
+        SELECT id, session_id, sender_role, sender_staff_id, content, card
+        FROM mp_support_messages WHERE client_key = ${input.clientKey}`;
+      if (dup) {
+        if (!isMatchingStaffReply(dup, sessionId, ctx.actor.id, input)) {
+          throw conflict('CLIENT_KEY_REUSED', '这条回复的编号已经用过，请重新发送');
+        }
+        return;
+      }
       if (session.mode === 'closed') throw conflict('SESSION_CLOSED', '该会话已结束，不能继续发送消息');
       const cardJson = input.card ? tx.json(input.card as never) : null;
       await tx`
@@ -1144,7 +1257,13 @@ export async function replySupportSession(deps: Deps, sessionId: number, raw: un
     });
   } catch (error) {
     if (isUniqueViolation(error, 'mp_support_messages_client_key_key')) {
-      return supportAdminSessionDetail(deps, sessionId);
+      const [dup] = await deps.sql<StaffReplyDupRow[]>`
+        SELECT id, session_id, sender_role, sender_staff_id, content, card
+        FROM mp_support_messages WHERE client_key = ${input.clientKey}`;
+      if (dup && isMatchingStaffReply(dup, sessionId, ctx.actor.id, input)) {
+        return supportAdminSessionDetail(deps, sessionId);
+      }
+      throw conflict('CLIENT_KEY_REUSED', '这条回复的编号已经用过，请重新发送');
     }
     throw error;
   }

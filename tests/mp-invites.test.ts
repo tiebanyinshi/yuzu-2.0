@@ -242,11 +242,91 @@ describe('邀请好友', () => {
     expect([r1.statusCode, r2.statusCode].sort()).toEqual([201, 409]);
     const winner = r1.statusCode === 201 ? g : h;
     const winnerKey = randomUUID();
-    // 领到了以后作废：回领到的那一次（用领取的编号）
+    // 领到了以后作废：回领到的那一次（用领取的编号）；别的微信拿同一个编号既领不了也不能借作废接口套出邀请码与体验信息
     const [row] = await ctx.sql<{ claimClientKey: string }[]>`SELECT claim_client_key FROM mp_invites WHERE code = ${code}`;
     const done = await call('POST', '/api/mp/invites/claim/abandon', winner.openid, { clientKey: row!.claimClientKey });
     expect(done.json()).toMatchObject({ status: 'claimed', claimed: { code, replayed: true } });
+
+    const loser = winner === g ? h : g;
+    const crossClaim = await claim(loser.openid, code, { phone: loser.phone, clientKey: row!.claimClientKey });
+    expect([crossClaim.statusCode, crossClaim.json().error.code]).toEqual([409, 'CLIENT_KEY_REUSED']);
+    const diffPhoneReplay = await claim(winner.openid, code, { phone: loser.phone, clientKey: row!.claimClientKey });
+    expect([diffPhoneReplay.statusCode, diffPhoneReplay.json().error.code]).toEqual([409, 'CLIENT_KEY_REUSED']);
+    const crossAbandon = await call('POST', '/api/mp/invites/claim/abandon', loser.openid, { clientKey: row!.claimClientKey });
+    expect([crossAbandon.statusCode, crossAbandon.json().error.code]).toEqual([409, 'CLIENT_KEY_REUSED']);
+    expect(crossAbandon.body).not.toContain(code);
     void winnerKey;
+  });
+
+  it('无绑定领取（会员已绑其他微信）：原领取人可正常确认恢复与原样重提，攻击者即使知悉手机号与编号也一律 409', async () => {
+    const inviter = await member('演示·无绑定领取邀请人', 10000);
+    const code = (await create(inviter.openid)).json().code as string;
+    const boundMember = await member('演示·无绑定领取会员', 0);
+    const claimerOpenid = `openid-invite-unbound-owner-${randomUUID().slice(0, 8)}`;
+    const attackerOpenid = `openid-invite-unbound-atk-${randomUUID().slice(0, 8)}`;
+    const claimKey = randomUUID();
+
+    const first = await claim(claimerOpenid, code, { phone: boundMember.phone, clientKey: claimKey });
+    expect(first.statusCode, first.body).toBe(201);
+    expect(first.json()).toMatchObject({ code, bound: false, replayed: false });
+
+    const [saved] = await ctx.sql<{ inviteeBindingId: number | null; claimOpenidHash: string | null }[]>`
+      SELECT invitee_binding_id, claim_openid_hash FROM mp_invites WHERE code = ${code}`;
+    expect(saved!.inviteeBindingId).toBeNull();
+    expect(saved!.claimOpenidHash).toMatch(/^[0-9a-f]{64}$/);
+    expect(saved!.claimOpenidHash).not.toContain(claimerOpenid);
+
+    // 原领取人丢失回包后走 abandon 确认：必须返回 claimed，不得误判为已放弃
+    const ownerRecover = await call('POST', '/api/mp/invites/claim/abandon', claimerOpenid, { clientKey: claimKey });
+    expect(ownerRecover.statusCode).toBe(200);
+    expect(ownerRecover.json()).toMatchObject({ status: 'claimed', claimed: { code, bound: false, replayed: true } });
+
+    // 原领取人原样重提：幂等返回
+    const ownerReplay = await claim(claimerOpenid, code, { phone: boundMember.phone, clientKey: claimKey });
+    expect(ownerReplay.statusCode).toBe(200);
+    expect(ownerReplay.json()).toMatchObject({ code, bound: false, replayed: true });
+
+    // 攻击者即使同时拿到手机号与 claimKey，也不能借 claim 或 abandon 套取邀请结果
+    const atkClaim = await claim(attackerOpenid, code, { phone: boundMember.phone, clientKey: claimKey });
+    expect([atkClaim.statusCode, atkClaim.json().error.code]).toEqual([409, 'CLIENT_KEY_REUSED']);
+    expect(atkClaim.body).not.toContain(code);
+    const atkAbandon = await call('POST', '/api/mp/invites/claim/abandon', attackerOpenid, { clientKey: claimKey });
+    expect([atkAbandon.statusCode, atkAbandon.json().error.code]).toEqual([409, 'CLIENT_KEY_REUSED']);
+    expect(atkAbandon.body).not.toContain(code);
+
+    // 旧版历史记录（claim_openid_hash 为空）：已绑定记录仍允许原微信恢复；无绑定记录默认拒绝（fail-closed）
+    const legacyMember = await member('演示·历史无摘要会员', 0);
+    const unboundLegacyMember = await member('演示·历史无绑定无摘要', 0);
+    const [invRow] = await ctx.sql<{ inviterBindingId: number }[]>`SELECT inviter_binding_id FROM mp_invites WHERE code = ${code}`;
+    const legacyBoundCode = 'LGCY234567';
+    const legacyUnboundCode = 'LGCY234568';
+    const legacyBoundKey = randomUUID();
+    const legacyUnboundKey = randomUUID();
+    const hashStub = '0'.repeat(64);
+    const [t1] = await ctx.sql<{ id: number }[]>`
+      INSERT INTO member_trials (member_id, kind, grade, tier, starts_on, ends_on, inviter_id, business_date, staff_id, client_key, request_hash, status, ended_on)
+      SELECT ${legacyMember.id}, 'invite', 1, 0, '2026-12-29', '2027-01-05', ${inviter.id}, '2026-12-29', id, ${randomUUID()}, ${hashStub}, 'active', NULL
+      FROM staff LIMIT 1 RETURNING id`;
+    const [t2] = await ctx.sql<{ id: number }[]>`
+      INSERT INTO member_trials (member_id, kind, grade, tier, starts_on, ends_on, inviter_id, business_date, staff_id, client_key, request_hash, status, ended_on)
+      SELECT ${unboundLegacyMember.id}, 'invite', 1, 0, '2026-12-29', '2027-01-05', ${inviter.id}, '2026-12-29', id, ${randomUUID()}, ${hashStub}, 'active', NULL
+      FROM staff LIMIT 1 RETURNING id`;
+    const [legacyBind] = await ctx.sql<{ id: number }[]>`SELECT id FROM mp_bindings WHERE member_id = ${legacyMember.id} AND unbound_at IS NULL LIMIT 1`;
+    await ctx.sql`
+      INSERT INTO mp_invites (code, client_key, inviter_member_id, inviter_binding_id, label, expires_at, status, claim_client_key, claim_openid_hash, invitee_member_id, invitee_binding_id, trial_id, used_at)
+      VALUES (${legacyBoundCode}, ${randomUUID()}, ${inviter.id}, ${invRow!.inviterBindingId}, 'L1 云涧 · 初', now() + interval '7 days', 'used', ${legacyBoundKey}, NULL, ${legacyMember.id}, ${legacyBind!.id}, ${t1!.id}, now())`;
+    await ctx.sql`
+      INSERT INTO mp_invites (code, client_key, inviter_member_id, inviter_binding_id, label, expires_at, status, claim_client_key, claim_openid_hash, invitee_member_id, invitee_binding_id, trial_id, used_at)
+      VALUES (${legacyUnboundCode}, ${randomUUID()}, ${inviter.id}, ${invRow!.inviterBindingId}, 'L1 云涧 · 初', now() + interval '7 days', 'used', ${legacyUnboundKey}, NULL, ${unboundLegacyMember.id}, NULL, ${t2!.id}, now())`;
+
+    const legacyBoundRecover = await call('POST', '/api/mp/invites/claim/abandon', legacyMember.openid, { clientKey: legacyBoundKey });
+    expect(legacyBoundRecover.statusCode).toBe(200);
+    expect(legacyBoundRecover.json()).toMatchObject({ status: 'claimed', claimed: { code: legacyBoundCode, bound: true, replayed: true } });
+
+    const legacyUnboundBlocked = await call('POST', '/api/mp/invites/claim/abandon', attackerOpenid, { clientKey: legacyUnboundKey });
+    expect([legacyUnboundBlocked.statusCode, legacyUnboundBlocked.json().error.code]).toEqual([409, 'CLIENT_KEY_REUSED']);
+    const legacyUnboundClaimBlocked = await claim(attackerOpenid, legacyUnboundCode, { phone: unboundLegacyMember.phone, clientKey: legacyUnboundKey });
+    expect([legacyUnboundClaimBlocked.statusCode, legacyUnboundClaimBlocked.json().error.code]).toEqual([409, 'CLIENT_KEY_REUSED']);
   });
 
   it('发出去了、回答路上丢了，之后又换过绑定：原样重提照样回那个码（码占着本月的次数，不能说成没发出）；别的微信用不了这个编号', async () => {

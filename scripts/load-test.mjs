@@ -13,6 +13,7 @@ import { checkoutMatches, loadResults, verifySales, loadDish } from './load-resu
 
 const { values: opt } = parseArgs({
   options: {
+    'till-pause-ms': { type: 'string', default: '1500' },
     seed: { type: 'string', default: '1046' },
     json: { type: 'boolean', default: false },
     base: { type: 'string', default: 'http://127.0.0.1:8080' },
@@ -25,6 +26,8 @@ const { values: opt } = parseArgs({
 const [users, ramp, secs, tills] = [opt.users, opt.ramp, opt.secs, opt.tills].map(Number);
 if (![users, ramp, secs, tills].every((n) => Number.isSafeInteger(n) && n >= 0) || secs === 0 || users + tills === 0)
   throw new Error('人数与时间用非负整数，持续秒数要大于零，至少有一个在线用户或收银台');
+const tillPauseMs = Number(opt['till-pause-ms']);
+if (!/^\d+$/.test(opt['till-pause-ms']) || !Number.isSafeInteger(tillPauseMs) || tillPauseMs > 60000) throw new Error('收银间隔上限要填 0 到 60000 之间的整数毫秒');
 const base = new URL(opt.base);
 const db = new URL(process.env.DATABASE_URL ?? '');
 for (const u of [base, db]) if (!['127.0.0.1', 'localhost'].includes(u.hostname)) throw new Error(`只连本机，不连 ${u.hostname}`);
@@ -199,7 +202,7 @@ async function sale(cookie, tag) {
 }
 
 async function till({ cookie }, index) {
-  for (let step = 0; Date.now() < end; await sleep(delay('till/' + index + '/' + step++, 1.5))) {
+  for (let step = 0; Date.now() < end; step++) {
     const tag = freeTags.shift();
     const finish = stats.beginSale(index);
     if (!tag) return finish('没有可用手牌');
@@ -207,10 +210,11 @@ async function till({ cookie }, index) {
     finish(problem);
     // 只有收到本人本次的结清确认，手牌才能归还给下一单。
     if (!problem) freeTags.push(tag);
+    if (tillPauseMs) await sleep(delay('till/' + index + '/' + step, tillPauseMs / 1000));
   }
 }
 
-console.log(`${users} 人在 ${ramp} 秒里陆续打开页面，再持续 ${secs} 秒；${tills} 个收银台同时写单`);
+console.log(`${users} 人在 ${ramp} 秒里陆续打开页面，再持续 ${secs} 秒；${tills} 个收银台同时写单，单间随机等待上限 ${tillPauseMs} 毫秒`);
 await Promise.race([Promise.all([...people.map(person), ...cashiers.map(till)]), new Promise((r) => setTimeout(r, Math.max(0, end - Date.now()) + 1000))]);
 stopped = true;
 const report = stats.summary(tills, users);
@@ -230,10 +234,11 @@ console.table(report.routes.slice(0, 12));
 if (Object.keys(report.errors).length) console.log('异常计数（请求和流程分开统计）', report.errors);
 console.log(`普通请求发出 ${report.started}，完成 ${report.all?.count ?? 0}，未完成 ${report.pending}；长轮询完成 ${report.polls}，仍在等 ${report.waiting}`);
 console.log(`收银台完成首单 ${report.tillsDone}/${tills}，尝试 ${report.attempts} 单，结清 ${report.completed} 单，途中 ${report.unfinished} 单`);
+if (tills && elapsedMs > 0) console.log('收银台办单时间占比（含请求等待）', ((report.tillBusyMs * 100) / (tills * elapsedMs)).toFixed(2) + '%');
 if (report.sales) console.log('整单毫秒', report.sales);
 if (report.firstSales) console.log('每台首单毫秒', report.firstSales);
 if (report.laterSales) console.log('后续整单毫秒', report.laterSales);
 if (report.all) console.log('普通请求毫秒', report.all);
 console.log(ok ? '✓ 达标' : '✗ 没达标');
-if (opt.json) console.log(JSON.stringify({ ...report, ok, consistent, elapsedMs, rate, seed: opt.seed, users, tills, secs, ramp }));
+if (opt.json) console.log(JSON.stringify({ ...report, ok, consistent, elapsedMs, rate, seed: opt.seed, users, tills, secs, ramp, tillPauseMs }));
 process.exitCode = ok ? 0 : 1;

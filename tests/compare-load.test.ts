@@ -34,6 +34,18 @@ function sample(seed: string, p95 = 50) {
 }
 
 describe('收银整单性能对照', () => {
+  it('只允许相同收银间隔的压测互相比，旧文件对应原 1500 毫秒上限', () => {
+    const old = sample('a');
+    const continuous = { ...old, tillPauseMs: 0 };
+    expect(compareLoad([old], [{ ...old, tillPauseMs: 1500 }]).pairs).toBe(1);
+    expect(compareLoad([continuous], [continuous]).pairs).toBe(1);
+    expect(() => compareLoad([old], [continuous])).toThrow(/收银间隔/);
+    expect(() => compareLoad([continuous, sample('b')], [continuous, sample('b')])).toThrow(/收银间隔/);
+    for (const v of [null, -1, '0', 0.5, 60001]) {
+      const x = { ...old, tillPauseMs: v };
+      expect(() => compareLoad([x], [x])).toThrow(/收银间隔/);
+    }
+  });
   it('快速轮询不能掩盖整单变慢。按种子计算各对差值，不能把两列中位数直接相减', () => {
     const a = [sample('a', 50), sample('b', 100), sample('c', 60)];
     const b = [sample('c', 65), sample('a', 80), sample('b', 103)];

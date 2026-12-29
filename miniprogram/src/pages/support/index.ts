@@ -209,7 +209,6 @@ Page({
       showRateCard,
       rated: s.rated,
       ratingCallback: s.ratingCallback,
-      leavePhone: this.data.leavePhone || (view.member ? view.member.phoneMasked : ''),
       scrollAnchor: nextAnchor,
     });
     this.syncPollTimer();
@@ -421,8 +420,8 @@ Page({
     if (this.data.leaving) return;
     const phone = (this.data.leavePhone || '').trim();
     const content = (this.data.leaveContent || '').trim();
-    if (phone.length < 6) {
-      wx.showToast({ title: '请填写方便接听的联系电话', icon: 'none' });
+    if (phone.length < 6 || phone.indexOf('*') >= 0) {
+      wx.showToast({ title: '请填写方便接听的完整联系电话', icon: 'none' });
       return;
     }
     if (content.length < 2) {
@@ -580,12 +579,13 @@ Page({
     if (this.data.ratingSubmitting || !this.data.sessionId) return;
     this.setData({ ratingSubmitting: true });
     try {
+      const cleanPhone = (this.data.leavePhone || '').trim();
       const res = await postSupportRate({
         sessionId: this.data.sessionId,
         score: this.data.rateScore,
         tags: this.data.ratePicked,
         needCallback: this.data.rateScore <= 3 && this.data.rateNeedCallback,
-        phone: this.data.leavePhone || undefined,
+        phone: cleanPhone && cleanPhone.indexOf('*') < 0 ? cleanPhone : undefined,
       });
       this.setData({ ratingSubmitting: false });
       this.applySessionView(res.session, true);

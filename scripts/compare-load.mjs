@@ -58,11 +58,15 @@ function median(values) {
 /** 先用相同种子配对，再统计每一对的变化；绝不删除失败轮次或把不同负载凑在一起。 */
 export function compareLoad(before, after) {
   if (!before.length || before.length !== after.length) throw new Error('两组轮次必须相等且非空');
+  // 旧脚本只支持 0–1500 毫秒的随机间隔。不能拿连续收银和模拟人工节奏互比。
+  const pause = (run) => (Object.hasOwn(run, 'tillPauseMs') ? run.tillPauseMs : 1500);
   const [a, b] = [before, after].map((runs) => {
     const matched = new Map();
     for (const run of runs) {
       const values = checkRun(run);
       if (['users', 'tills', 'ramp', 'secs'].some((k) => run[k] !== before[0][k])) throw new Error('人数、收银台、进场和持续时间必须一致');
+      const ms = pause(run);
+      if (!Number.isSafeInteger(ms) || ms < 0 || ms > 60000 || ms !== pause(before[0])) throw new Error('收银间隔上限必须有效且各轮一致');
       if (matched.has(run.seed)) throw new Error('同组种子重复');
       matched.set(run.seed, values);
     }

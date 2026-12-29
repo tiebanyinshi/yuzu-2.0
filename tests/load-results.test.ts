@@ -3,6 +3,19 @@ import { describe, expect, it } from 'vitest';
 import { checkoutMatches, latencies, loadResults, verifySales, loadDish } from '../scripts/load-results.mjs';
 
 describe('容量验收', () => {
+  it('单独累计每台办理整单的时间，失败也计入忙时，重复结算不重复计时', () => {
+    const run = loadResults();
+    const a = run.beginSale(0);
+    const b = run.beginSale(1);
+    a();
+    b('核价');
+    const out = run.summary(2);
+    expect(out.tillBusyMs).toBeGreaterThanOrEqual(out.sales.p50);
+    b();
+    expect(run.summary(2).tillBusyMs).toBe(out.tillBusyMs);
+    expect(out.completed).toBe(1);
+    expect(out.ok).toBe(false);
+  });
   it('无普通请求、没有结完单、只有开牌时都不能报达标', () => {
     const run = loadResults();
     expect(run.summary(0).ok).toBe(false);
