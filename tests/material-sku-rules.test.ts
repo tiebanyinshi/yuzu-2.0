@@ -164,6 +164,45 @@ describe('新建', () => {
   });
 });
 
+describe('修改 SKU 的单位与换算', () => {
+  it('同一领用单位没带换算时沿用原值，换成新的独立单位要明确换算，拒绝后原值不动', async () => {
+    const id = await old('OLD-BOX', '成箱纸杯', { issue_unit: '包', issue_factor_milli: 50000 });
+    const before = (await get('OLD-BOX'))!;
+    const put = (over: Body) => api<Material>(ctx.app, ctx.owner, 'PUT', `${M}/${id}`, { ...before, issueFactorMilli: undefined, ...over });
+    const unchanged = await put({ note: '只改备注' });
+    expect(unchanged.body).toMatchObject({ issueUnit: '包', issueFactorMilli: 50000, note: '只改备注' });
+    expect((await put({ issueUnit: '箱' })).status).toBe(422);
+    expect(await get('OLD-BOX')).toMatchObject({ issueUnit: '包', issueFactorMilli: 50000 });
+    expect((await put({ issueUnit: '个' })).body).toMatchObject({ issueUnit: '个', issueFactorMilli: 1000 });
+  });
+  it('带编号的修改也不能让同名单位出现不同换算。旧界面省略的换算仍须符合修改后的精度', async () => {
+    const c = await cat('0907');
+    const m = (
+      await create({
+        ...GOOD_BODY,
+        name: '按千克领用的香料',
+        categoryId: c.id,
+        inventoryUnit: '千克',
+        decimals: 3,
+        purchaseUnit: '袋',
+        purchaseFactorMilli: 2500,
+        issueUnit: '克',
+        issueFactorMilli: 1,
+      })
+    ).body;
+    expect(m.id).toBeTruthy();
+    const put = (over: Body) => api<Material>(ctx.app, ctx.owner, 'PUT', `${M}/${m.id}`, { ...m, clientKey: randomUUID(), categoryId: c.id, ...over });
+    expect((await put({ issueUnit: '袋', issueFactorMilli: 3000 })).status).toBe(422);
+    expect((await put({ purchaseUnit: '千克' })).status).toBe(422);
+    expect((await put({ decimals: 1, issueUnit: undefined, issueFactorMilli: undefined })).status).toBe(422);
+    expect(await get(m.code)).toMatchObject({ decimals: 3, issueUnit: '克', issueFactorMilli: 1 });
+    const clientKey = randomUUID();
+    const edit = { clientKey, issueUnit: '袋', issueFactorMilli: 2500 };
+    expect((await put(edit)).status).toBe(200);
+    expect((await put(edit)).body).toMatchObject({ issueUnit: '袋', issueFactorMilli: 2500 });
+  });
+});
+
 describe('按《SKU 录入》表导入', () => {
   it('必填的列少了，整份不收，写明少哪几列', async () => {
     const f = book(

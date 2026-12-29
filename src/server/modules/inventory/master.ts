@@ -3,6 +3,7 @@
 import type { FastifyInstance } from 'fastify';
 import { z } from 'zod';
 import { REPLENISH_MODE_LABELS, REPLENISH_MODES, type Material, type Supplier } from '@shared/inventory';
+import { unitProblems } from '@shared/material-rules';
 import { fitsDecimals, formatQty } from '@shared/quantity';
 import { notifyErpReview } from '../govflow/index';
 import { isUniqueViolation, type Db, type Sql, type Tx } from '../../db';
@@ -337,6 +338,10 @@ export async function updateMaterial(tx: Tx, id: number, m: MaterialData, extra:
   const [before] = await tx<
     {
       inventoryUnit: string;
+      purchaseUnit: string;
+      purchaseFactorMilli: number;
+      issueUnit: string;
+      issueFactorMilli: number;
       decimals: number;
       hasMoves: boolean;
       tracked: boolean;
@@ -348,7 +353,7 @@ export async function updateMaterial(tx: Tx, id: number, m: MaterialData, extra:
       mergedIntoId: number | null;
     }[]
   >`
-    SELECT code, category, category_id, inventory_unit, decimals, (last_move_id IS NOT NULL OR EXISTS (SELECT 1 FROM stock_moves WHERE material_id = ${id})) AS has_moves,
+    SELECT code, category, category_id, inventory_unit, purchase_unit, purchase_factor_milli, issue_unit, issue_factor_milli, decimals, (last_move_id IS NOT NULL OR EXISTS (SELECT 1 FROM stock_moves WHERE material_id = ${id})) AS has_moves,
            tracked, counter_use, replenish_mode, merged_into_id
     FROM materials WHERE id = ${id} FOR UPDATE`;
   if (!before) throw notFound('物料不存在');
@@ -375,6 +380,25 @@ export async function updateMaterial(tx: Tx, id: number, m: MaterialData, extra:
       );
     }
   }
+  // 在物料行锁里合并本次带来的字段和旧值。旧页面可能没带领用单位，不能把“一包 50 个”悄悄改成 1 个。
+  const issueUnit = m.issueUnit ?? (before.issueUnit === before.inventoryUnit ? m.inventoryUnit : before.issueUnit);
+  const issueFactor =
+    m.issueUnit === undefined
+      ? before.issueFactorMilli
+      : (m.issueFactorMilli ?? (!issueUnit || issueUnit === m.inventoryUnit ? 1000 : issueUnit === before.issueUnit ? before.issueFactorMilli : null));
+  // 没有领用单位的历史档案按库存单位领。只核对本次变动的单位组合，单改名称、备注不用补旧资料。
+  if (
+    before.inventoryUnit !== m.inventoryUnit ||
+    before.purchaseUnit !== m.purchaseUnit ||
+    before.purchaseFactorMilli !== m.purchaseFactorMilli ||
+    before.issueUnit !== issueUnit ||
+    before.issueFactorMilli !== issueFactor ||
+    m.decimals < before.decimals
+  ) {
+    const problems = unitProblems({ ...m, issueUnit: issueUnit || m.inventoryUnit, issueFactorMilli: issueFactor });
+    if (problems.length) throw unprocessable('SKU_UNIT_MISMATCH', problems.join('；'));
+    if (issueFactor !== null && !fitsDecimals(issueFactor, m.decimals)) throw unprocessable('SKU_UNIT_MISMATCH', '领用换算的小数位超过了库存单位允许的精度');
+  }
   // 换了编码：旧编码记下来，按旧编码照样搜得到；归了类的，文字分类由小类决定，旧页面带来的那段字不算
   if (before.code !== m.code) {
     if (!extra.recoded) await assertCodeNotIssued(tx, before.code);
@@ -397,9 +421,7 @@ export async function updateMaterial(tx: Tx, id: number, m: MaterialData, extra:
            replenish_rev = replenish_rev + ${m.replenishMode !== undefined && before && m.replenishMode !== before.replenishMode ? 1 : 0},
            active = ${m.active}, note = ${m.note}, location = coalesce(${m.location ?? null}, location),
            barcode = ${m.barcode === undefined ? tx`barcode` : m.barcode}, brand = coalesce(${m.brand ?? null}, brand),
-           -- 不带领用单位的（旧页面、别处的调用）保持原样；原来和库存单位一样的，跟着新的库存单位走
-           issue_unit = ${m.issueUnit === undefined ? tx`CASE WHEN issue_unit = inventory_unit THEN ${m.inventoryUnit} ELSE issue_unit END` : m.issueUnit},
-           issue_factor_milli = ${m.issueUnit === undefined ? tx`issue_factor_milli` : m.issueUnit ? (m.issueFactorMilli ?? 1000) : 1000},
+           issue_unit = ${issueUnit}, issue_factor_milli = ${issueFactor},
            low_stock_remind_at = ${m.lowStockRemindAt === undefined ? tx`low_stock_remind_at` : m.lowStockRemindAt},
            expiry_remind_days = ${m.expiryRemindDays === undefined ? tx`expiry_remind_days` : m.expiryRemindDays}, updated_at = now()
     WHERE id = ${id}`;
