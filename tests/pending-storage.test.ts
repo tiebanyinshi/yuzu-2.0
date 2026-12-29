@@ -1,4 +1,5 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { pendingView } from '../src/client/lib/pendingView';
 import { reconcilePending, type FrontdeskPendingOp } from '../src/client/features/frontdesk/pending';
 import { api, ApiError, UncertainError } from '../src/client/lib/api';
 import { findPending, PendingStoreError, removePending, savePending, type PendingOp } from '../src/client/lib/pendingOps';
@@ -34,6 +35,40 @@ afterEach(() => {
   vi.unstubAllGlobals();
 });
 describe('本机结果待确认', () => {
+  it('同一个存储键只监听一次，跨页清空也刷新；认领只隐藏顶部提醒', () => {
+    const tab = new EventTarget();
+    vi.stubGlobal('window', tab);
+    const invalidate = vi.fn();
+    const rows = ['a', 'b'];
+    const view = pendingView(
+      wallet,
+      () => rows,
+      invalidate,
+      (key) => key,
+    );
+    const first = vi.fn();
+    const last = vi.fn();
+    const off = view.subscribe(first);
+    const stop = view.subscribe(last);
+    const visible = view.snapshot();
+    view.setClaimed('a', true);
+    expect(view.snapshot()).toBe(visible);
+    expect(view.bannerSnapshot()).toEqual(['b']);
+    view.setInFlight(['a', 'b'], true);
+    expect(view.snapshot()).toEqual([]);
+    const change = (key: string | null) => tab.dispatchEvent(Object.assign(new Event('storage'), { key }));
+    change(erp);
+    expect(invalidate).not.toHaveBeenCalled();
+    change(wallet);
+    expect(invalidate).toHaveBeenCalledTimes(1);
+    off();
+    change(null);
+    expect(last.mock.calls.length).toBe(first.mock.calls.length + 1);
+    stop();
+    change(wallet);
+    expect(invalidate).toHaveBeenCalledTimes(2);
+  });
+
   it('上一次只读失败，后面能写时，也不能把别人的原始记录覆盖成空表', () => {
     const original = JSON.stringify([{ ...member, key: 'earlier' }]);
     records.set(wallet, original);
