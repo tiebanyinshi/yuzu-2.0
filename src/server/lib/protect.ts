@@ -1,6 +1,6 @@
 // 服务端的防护（8.1.3，docs/RESILIENCE_V813.md 第 3.5 节，WL8–WL10）：访问网段、过载保护、频率限制。
 //
-// 照 fastify/under-pressure（事件循环卡顿、同时处理的请求太多时，请求一进来就回 503 + Retry-After）与
+// 照 fastify/under-pressure（事件循环卡顿、超过有界等候能力时，在进入业务前回 503 + Retry-After）与
 // fastify/fastify-rate-limit（令牌桶，超了回 429 + Retry-After）的做法自己写，没有引入它们：要按我们的会话算
 // （门店几台电脑共用一个出口 IP，登录了的不能按 IP 限）、回我们的错误格式，而且这几种拒绝都发生在处理之前——
 // 页面据此判断「确定没处理」，带原操作编号自动重发（WL5，src/client/lib/api.ts）。
@@ -136,11 +136,16 @@ export class TokenBuckets {
 }
 
 /** 不受过载保护、频率限制、访问网段影响的：页面问「连不连得上」、健康检查 */
-// 只限制能自动刷新的整板读取。收银核价、按操作编号查回、明细和所有写入仍用原总上限。
-const BOARD_READS = new Set(['/api/frontdesk/board', '/api/room-center', '/api/clockroom', '/api/dining/tables', '/api/kitchen', '/api/usages/board']);
 const PROBE_PATHS = new Set(['/api/ping', '/api/health', '/api/canteen/ping']);
 /** 访问网段放行的：供应商、对账链接（对外） */
 const PUBLIC_PREFIX = '/api/public/';
+
+// 首屏、自动刷新和在岗报到碰到瞬时拥堵可以稍等。核价、按操作编号查回和其余写入不排队。
+function canWait(method: string, path: string): boolean {
+  if (method !== 'GET') return method === 'POST' && path === '/api/frontdesk/presence';
+  return !path.startsWith(PUBLIC_PREFIX) && !path.endsWith('/checkout-preview') && !path.startsWith('/api/operations/') && !path.includes('/ops/');
+}
+const BURST_WAIT_MS = 400;
 
 export interface ProtectionStats {
   inFlight: number;
@@ -209,20 +214,68 @@ export function createProtection(cfg: ProtectionConfig, rejectionCodes?: WeakMap
   let inFlight = 0;
   let waiting = 0;
   const counters = { shed: 0, limited: 0, denied: 0 };
-  // 仅在看板自身占满绝大多数名额时让出 1/16（默认 256 留 16）。小于 16 和关闭保护时维持原行为。
-  const boardLimit = cfg.maxInFlight - Math.floor(cfg.maxInFlight / 16);
-  let boards = 0;
+  // 可等待请求最多用 15/16 的名额（默认给写入和查回留 16）。关闭或上限小于 16 时沿用立即判定。
+  const reserve = Math.floor(cfg.maxInFlight / 16);
+  const backgroundLimit = cfg.maxInFlight - reserve;
+  const queueLimit = reserve ? Math.min(cfg.maxInFlight, 256) : 0;
+  const queue = new Set<(admit: boolean) => void>();
+  let background = 0;
   const counted = new WeakMap<FastifyRequest, boolean>();
-  const release = (req: FastifyRequest) => {
-    const board = counted.get(req);
-    if (board === undefined) return false;
+  const lagging = () => lag !== null && lag.current() > cfg.maxLagMs;
+  const overloaded = () => (cfg.maxInFlight > 0 && inFlight >= cfg.maxInFlight) || lagging();
+  const full = (low: boolean) => overloaded() || (low && reserve > 0 && background >= backgroundLimit);
+  function admit(req: FastifyRequest, reply: FastifyReply, low: boolean) {
+    inFlight++;
+    if (low) background++;
+    counted.set(req, low);
+    // 流式返回中途断开也只减一次，长轮询挂起后立即让出名额。
+    reply.raw.once('close', () => {
+      release(req);
+    });
+    parkers.set(req, () => {
+      if (!release(req)) return;
+      waiting++;
+      reply.raw.once('close', () => waiting--);
+    });
+  }
+  function release(req: FastifyRequest) {
+    const low = counted.get(req);
+    if (low === undefined) return false;
     counted.delete(req);
-    inFlight -= 1;
-    if (board) boards -= 1;
+    inFlight--;
+    if (low) background--;
+    // 同步占位再唤醒，连续多个响应结束也不会把同一名额交给两个请求。
+    for (const wake of queue) {
+      if (full(true)) break;
+      wake(true);
+    }
     return true;
-  };
-
-  const overloaded = () => (cfg.maxInFlight > 0 && inFlight >= cfg.maxInFlight) || (lag !== null && lag.current() > cfg.maxLagMs);
+  }
+  function waitForSlot(req: FastifyRequest, reply: FastifyReply) {
+    const deadline = performance.now() + BURST_WAIT_MS;
+    return new Promise<boolean>((resolve) => {
+      const stop = () => wake(false);
+      const timer = setTimeout(stop, BURST_WAIT_MS);
+      function wake(available: boolean) {
+        if (!queue.delete(wake)) return;
+        clearTimeout(timer);
+        reply.raw.off('close', stop);
+        if (reply.raw.destroyed || req.raw.aborted) {
+          reply.hijack();
+          resolve(false);
+          return;
+        }
+        if (!available || performance.now() >= deadline) {
+          resolve(false);
+          return;
+        }
+        admit(req, reply, true);
+        resolve(true);
+      }
+      queue.add(wake);
+      reply.raw.once('close', stop);
+    });
+  }
 
   return {
     async gate(req, reply) {
@@ -233,26 +286,23 @@ export function createProtection(cfg: ProtectionConfig, rejectionCodes?: WeakMap
         req.log.warn({ ip: req.ip, path }, '不在允许的网段里，拒绝');
         return reject(reply, 403, 'ACCESS_DENIED', '这个网络不能使用系统（店主设了只有门店等指定的网络能用），请换到门店的网络再试');
       }
-      const board = req.method === 'GET' && BOARD_READS.has(path);
-      if (overloaded() || (board && boardLimit > 0 && boards >= boardLimit)) {
-        counters.shed += 1;
-        req.log.warn({ inFlight, boards, lagMs: Math.round(lag?.current() ?? 0), path }, '系统正忙，这次没处理');
-        return reject(reply, 503, 'OVERLOADED', '系统正忙，这次没有处理，页面会自动稍后再试', 2);
+      const low = canWait(req.method, path);
+      if (!full(low)) {
+        admit(req, reply, low);
+        return undefined;
       }
-      inFlight += 1;
-      if (board) boards += 1;
-      counted.set(req, board);
-      // 连接一断也减（Codex 安全审查）：边读边送的回应（素材文件、导出）在送到一半时被取消，onResponse 不触发、onRequestAbort 也不算
-      // （请求本身已经收完），只靠那两个钩子会漏减、攒多了所有接口都 503。每个请求只减一次（counted）
-      reply.raw.once('close', () => {
-        release(req);
-      });
-      parkers.set(req, () => {
-        if (!release(req)) return;
-        waiting += 1;
-        reply.raw.once('close', () => (waiting -= 1));
-      });
-      return undefined;
+      if (low && !lagging() && queue.size < queueLimit) {
+        const entered = await waitForSlot(req, reply);
+        if (reply.sent || reply.raw.destroyed || req.raw.aborted) {
+          if (entered) release(req);
+          if (!reply.sent) reply.hijack();
+          return undefined;
+        }
+        if (entered) return undefined;
+      }
+      counters.shed += 1;
+      req.log.warn({ inFlight, background, queued: queue.size, lagMs: Math.round(lag?.current() ?? 0), path }, '系统正忙，这次没处理');
+      return reject(reply, 503, 'OVERLOADED', '系统正忙，这次没有处理，页面会自动稍后再试', 2);
     },
 
     async done(req) {
@@ -276,6 +326,7 @@ export function createProtection(cfg: ProtectionConfig, rejectionCodes?: WeakMap
     },
 
     close() {
+      for (const wake of queue) wake(false);
       clearInterval(sweeper);
       lag?.stop();
     },
