@@ -19,6 +19,39 @@ async function login(page: Page, username = 'linlan') {
   await expect(page.getByRole('navigation', { name: '主导航' })).toBeVisible({ timeout: 30_000 });
 }
 
+test('快捷原因：按需展开，收起保留草稿，明确拒绝后能核对原输入', async ({ page }) => {
+  await login(page);
+  await page.goto('/admin/dictionaries');
+  const card = page.getByTestId('dict-voidReasons');
+  const toggle = card.locator('summary');
+  const input = page.getByTestId('dict-voidReasons-add');
+  await expect(toggle).toBeVisible();
+  await expect(input).toBeHidden();
+  await toggle.press('Enter');
+  await input.fill('临时原因');
+  await input.press('Enter');
+  await toggle.click();
+  await expect(toggle).toContainText('未保存');
+  await toggle.click();
+  await expect(card.locator('ol input').last()).toHaveValue('临时原因');
+  let release!: () => void;
+  const held = new Promise<void>((resolve) => (release = resolve));
+  await page.route('**/api/settings', async (route) => {
+    if (route.request().method() !== 'PUT') return route.continue();
+    await held;
+    await route.fulfill({ status: 422, json: { error: { code: 'BAD_INPUT', message: '合成拒绝' } } });
+  });
+  try {
+    await page.getByTestId('dict-voidReasons-save').click();
+    await expect(input).toBeDisabled();
+    await expect(card.locator('ol input').last()).toBeDisabled();
+  } finally {
+    release();
+  }
+  await expect(toggle).toContainText('请核对保存结果');
+  await expect(card.locator('ol input').last()).toHaveValue('临时原因');
+});
+
 test.describe('8.0.21 数据字典与自定义字段', () => {
   test.beforeEach(({}, info) => {
     test.skip(info.project.name !== '门店电脑', '会写数据的流程只在门店电脑组执行');

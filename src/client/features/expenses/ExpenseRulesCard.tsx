@@ -122,7 +122,7 @@ export function ExpenseRulesCard() {
         <Field label="打款后超过几天没平账标红" htmlFor="er-days" hint="默认 7 天">
           <Input id="er-days" inputMode="numeric" value={draft.overdueDays} onChange={(e) => setDraft({ ...draft, overdueDays: e.target.value })} className="h-10" />
         </Field>
-        <Field label="预算用到百分之几亮黄灯" htmlFor="er-warn" hint="8.0.3 费用预算：50–100，默认 80">
+        <Field label="预算用到百分之几亮黄灯" htmlFor="er-warn" hint="50–100，默认 80">
           <Input id="er-warn" inputMode="numeric" value={draft.warnPercent} onChange={(e) => setDraft({ ...draft, warnPercent: e.target.value })} className="h-10" data-testid="er-warn" />
         </Field>
         <Field label="要认证的发票开票后几天内认证" htmlFor="er-certify" hint="发票台账：0 = 不设期限，默认 360 天">

@@ -131,7 +131,7 @@ export function AnnouncementsSection() {
       ) : q.isError && !q.data ? (
         <LoadFailed title="公告列表没有取回来" onRetry={() => q.refetch()} retrying={q.isFetching} />
       ) : q.data.length === 0 ? (
-        <EmptyState title="还没有发布过公告" description="点右上角「发布公告」，向全员或指定部门推送通知。" />
+        <EmptyState title="还没有发布过公告" />
       ) : (
         <div className="space-y-3" data-testid="admin-ann-list">
           {q.data.map((a) => (
