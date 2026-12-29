@@ -19,6 +19,7 @@ export function loadResults() {
   let waiting = 0;
   let polls = 0;
   let attempts = 0;
+  let tillBusyMs = 0;
   let finished = 0;
   function failed(key) {
     errors.set(key, (errors.get(key) ?? 0) + 1);
@@ -57,10 +58,12 @@ export function loadResults() {
       if (done) return;
       done = true;
       finished++;
+      const duration = performance.now() - at;
+      tillBusyMs += duration;
       if (problem) failed('收银中断 ' + problem);
       else {
         tillsDone.add(index);
-        samples.push(performance.now() - at);
+        samples.push(duration);
       }
     };
   }
@@ -79,6 +82,7 @@ export function loadResults() {
       polls,
       waiting,
       attempts,
+      tillBusyMs,
       unfinished: attempts - finished,
       completed: firstSales.length + laterSales.length,
       sales: latencies([...firstSales, ...laterSales]),
