@@ -81,7 +81,7 @@ function ReasonsBody() {
   return (
     <div className="max-w-[1024px] space-y-4">
       <p className="text-[13px] text-ink-3">
-        每份最多 {MAX_DICTIONARY_ITEMS} 条、每条最多 {MAX_DICTIONARY_ITEM_LENGTH} 个字。删掉或改名只影响以后的快捷选项：已经记下的原因是文字，照原样留着；页面上照样可以手填别的原因。
+        每组最多 {MAX_DICTIONARY_ITEMS} 条，每条 {MAX_DICTIONARY_ITEM_LENGTH} 字以内。修改不影响历史记录。
       </p>
       <div className="grid gap-4 lg:grid-cols-2">
         {DICTIONARY_KEYS.map((k) => (
@@ -129,35 +129,31 @@ function ReasonListCard({ dictKey, saved }: { dictKey: DictionaryKey; saved: str
       toast({ tone: 'success', title: `${meta.title}已保存` });
     });
   return (
-    <Card className="p-4" data-testid={`dict-${dictKey}`}>
-      <SectionTitle
-        aside={
-          <Button size="sm" variant="ghost" disabled={saving} onClick={() => setDraft(DEFAULT_DICTIONARIES[dictKey])}>
-            恢复默认
-          </Button>
-        }
-      >
-        {meta.title}
-      </SectionTitle>
-      <p className="mt-0.5 text-[12.5px] text-ink-3">{meta.where}</p>
+    <details className="self-start rounded-lg border border-line bg-card px-4 open:pb-4" data-testid={`dict-${dictKey}`}>
+      <summary className="cursor-pointer py-3 text-[14px] font-semibold text-ink">
+        {meta.title} <span className="num text-ink-3">{draft.length}</span>
+        {(error || dirty || adding.trim()) && <span className="ml-2 text-[12px] text-clay">{error ? '请核对保存结果' : '未保存'}</span>}
+      </summary>
+      <p className="text-[12.5px] text-ink-3">{meta.where}</p>
       <ol className="mt-3 divide-y divide-line/70 overflow-hidden rounded-lg border border-line">
         {draft.map((r, i) => (
           <li key={i} className="flex items-center gap-1 py-1 pl-2 pr-1">
             <span className="num w-5 shrink-0 text-right text-[12px] text-ink-4">{i + 1}</span>
             <Input
               value={r}
+              disabled={saving}
               maxLength={MAX_DICTIONARY_ITEM_LENGTH}
               onChange={(e) => setDraft(draft.map((x, j) => (j === i ? e.target.value : x)))}
               className="h-8 min-w-0 flex-1 border-transparent px-2 text-[13.5px] hover:border-line"
               aria-label={`${meta.title} 第 ${i + 1} 条`}
             />
-            <IconButton label="上移" disabled={i === 0} onClick={() => move(i, -1)} className="size-8 shrink-0">
+            <IconButton label="上移" disabled={saving || i === 0} onClick={() => move(i, -1)} className="size-8 shrink-0">
               <ArrowUp className="size-4" />
             </IconButton>
-            <IconButton label="下移" disabled={i === draft.length - 1} onClick={() => move(i, 1)} className="size-8 shrink-0">
+            <IconButton label="下移" disabled={saving || i === draft.length - 1} onClick={() => move(i, 1)} className="size-8 shrink-0">
               <ArrowDown className="size-4" />
             </IconButton>
-            <IconButton label={`删掉「${r}」`} onClick={() => setDraft(draft.filter((_, j) => j !== i))} className="size-8 shrink-0 hover:text-clay">
+            <IconButton label={`删掉「${r}」`} disabled={saving} onClick={() => setDraft(draft.filter((_, j) => j !== i))} className="size-8 shrink-0 hover:text-clay">
               <X className="size-4" />
             </IconButton>
           </li>
@@ -177,21 +173,23 @@ function ReasonListCard({ dictKey, saved }: { dictKey: DictionaryKey; saved: str
           }}
           placeholder="新的原因，回车添加"
           className="h-9"
-          disabled={draft.length >= MAX_DICTIONARY_ITEMS}
+          disabled={saving || draft.length >= MAX_DICTIONARY_ITEMS}
           aria-label={`给${meta.title}添加一条`}
           data-testid={`dict-${dictKey}-add`}
         />
-        <AddButton label="添加" disabled={!adding.trim() || draft.length >= MAX_DICTIONARY_ITEMS} onClick={add} />
+        <AddButton label="添加" disabled={saving || !adding.trim() || draft.length >= MAX_DICTIONARY_ITEMS} onClick={add} />
       </div>
       {error && <Notice tone="error" title={error} className="mt-3" />}
       <div className="mt-3 flex flex-wrap items-center justify-end gap-3">
         {problem && <span className="text-[13px] text-clay">{problem}</span>}
-        {dirty && !problem && <span className="text-[12.5px] text-ink-3">有未保存的修改</span>}
+        <Button size="sm" variant="ghost" disabled={saving} onClick={() => setDraft(DEFAULT_DICTIONARIES[dictKey])}>
+          恢复默认
+        </Button>
         <Button size="sm" variant="primary" loading={saving} disabled={!dirty || !!problem} onClick={save} data-testid={`dict-${dictKey}-save`}>
           保存
         </Button>
       </div>
-    </Card>
+    </details>
   );
 }
 

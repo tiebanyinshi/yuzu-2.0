@@ -69,11 +69,7 @@ export function SettingsTab({ mealsOnly = false }: { mealsOnly?: boolean }) {
 
         <div>
           <SectionTitle>员工入口地址</SectionTitle>
-          <Field
-            label="staff 域名的地址"
-            className="mt-3"
-            hint="8.2.47 起只用来印巡场场所的二维码（地址 + #patrol=场所码，员工小程序「扫一扫」认）；柚子饭堂网页已停用，这个地址打开只有一张提示页。一般填 https://staff.你的域名，已经贴出去的码不用重印。"
-          >
+          <Field label="staff 域名的地址" className="mt-3" hint="仅用于巡场二维码。员工用小程序扫码，已贴出的码无需重印。">
             <Input
               value={form.portalUrl}
               onChange={(e) => setForm({ ...form, portalUrl: e.target.value })}

@@ -253,7 +253,7 @@ export function BlacklistPane() {
           {errorMessage(list.error)}
         </LoadFailed>
       ) : list.data!.length === 0 ? (
-        <EmptyState art="calm" title={all ? '还没有登记过黑名单' : '黑名单是空的'} description="点右上角「加入黑名单」按会员或手机号登记。" />
+        <EmptyState art="calm" title={all ? '还没有登记过黑名单' : '黑名单是空的'} />
       ) : (
         <ul className="mt-3 space-y-2" data-testid="blacklist-list">
           {list.data!.map((e) => (

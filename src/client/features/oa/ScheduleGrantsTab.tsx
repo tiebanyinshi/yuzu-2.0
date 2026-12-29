@@ -143,7 +143,7 @@ export function ScheduleGrantsTab() {
       </div>
 
       {rows.length === 0 ? (
-        <EmptyState title="还没有排班授权记录" description="点右上角「新增授权」，可把本范围的排班查看、编排或发布权限授给主管或指定同事。" />
+        <EmptyState title="还没有排班授权记录" />
       ) : (
         <DataTable
           columns={[
