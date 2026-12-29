@@ -212,11 +212,13 @@ export function assertSettled(payments: CheckoutPaymentInput[], total: number) {
 export async function snapshotCheckoutItems(tx: Tx, checkoutId: number) {
   // 普通门票和价目项目没有优惠时，无需做分摊、排序和补尾差。只认这次结账实际写入的行，
   // 整单都符合才写入，任一行需要特殊归类或分摊就整单沿用 1169 的函数，不能只快照一部分。
+  // 先取本单的账单号再按 bill_id 找明细，避免统计信息滞后时从全店有效明细反查本单。
   const plain = await tx`
     WITH lines AS MATERIALIZED (
       SELECT l.id, l.source, l.charge_kind, l.ticket_type_id, l.item_id, l.name, l.quantity, l.amount
-      FROM checkout_bills cb JOIN bill_lines l ON l.bill_id = cb.bill_id
-      WHERE cb.checkout_id = ${checkoutId} AND l.status = 'active'
+      FROM bill_lines l
+      WHERE l.bill_id = ANY(ARRAY(SELECT bill_id FROM checkout_bills WHERE checkout_id = ${checkoutId}))
+        AND l.status = 'active'
     )
     INSERT INTO checkout_items (checkout_id, category, name, quantity, amount, discount)
     SELECT ${checkoutId}, CASE WHEN l.ticket_type_id IS NOT NULL THEN '门票' ELSE coalesce(nullif(si.category, ''), '未分类') END,
