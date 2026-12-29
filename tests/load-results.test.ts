@@ -1,8 +1,19 @@
 import { describe, expect, it } from 'vitest';
 // @ts-expect-error 脚本是 .mjs，没有类型声明
-import { checkoutMatches, latencies, loadResults, verifySales, loadDish } from '../scripts/load-results.mjs';
+import { checkoutMatches, latencies, loadResults, verifySales, loadDish, reconcileCheckouts } from '../scripts/load-results.mjs';
 
 describe('容量验收', () => {
+  it('所有发出的结清请求都要查库，回包中断或落库记录缺明细不能报告相符', () => {
+    const receipts = [{ key: 'a', id: 1, visit: 2, amount: 3000 }];
+    const paid = { client_key: 'a', id: '1', visit_id: '2', total_amount: '3000', paid_amount: '3000', status: 'completed' };
+    const lost = { ...paid, id: '2', client_key: 'b', visit_id: '3' };
+    expect(reconcileCheckouts([], [], [])).toEqual({ submitted: 0, stored: 0, unacknowledged: 0, consistent: true });
+    expect(reconcileCheckouts(['a'], receipts, [paid])).toEqual({ submitted: 1, stored: 1, unacknowledged: 0, consistent: true });
+    expect(reconcileCheckouts(['a', 'b'], receipts, [paid, lost])).toEqual({ submitted: 2, stored: 2, unacknowledged: 1, consistent: false });
+    expect(reconcileCheckouts(['b'], [], [{ ...lost, visit_id: null }])).toEqual({ submitted: 1, stored: 1, unacknowledged: 1, consistent: false });
+    for (const keys of [['a', 'b'], ['a', 'a'], ['b']]) expect(reconcileCheckouts(keys, receipts, [paid]).consistent).toBe(false);
+    expect(reconcileCheckouts(['a'], receipts, [paid, paid]).consistent).toBe(false);
+  });
   it('单独累计每台办理整单的时间，失败也计入忙时，重复结算不重复计时', () => {
     const run = loadResults();
     const a = run.beginSale(0);

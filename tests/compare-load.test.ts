@@ -101,6 +101,10 @@ describe('收银整单性能对照', () => {
     const r = sample('x');
     for (const bad of [
       { consistent: false },
+      { submitted: 101, stored: 100, unacknowledged: 0 },
+      { submitted: 100, stored: 101, unacknowledged: 1 },
+      { submitted: 100, stored: 100, unacknowledged: 1 },
+      { unacknowledged: 0 },
       { errors: { 拒绝: 1 } },
       { unfinished: 1 },
       { pending: 1 },
