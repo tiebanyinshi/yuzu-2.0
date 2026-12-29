@@ -52,7 +52,7 @@ import { AskPanel, typeIntoInput, useAsk } from './deskKit';
 import { defaultSwipeTarget, useDeskCardSwipe, type CardMessage, type DeskCardHit } from './deskCard';
 import { useAskHold } from './deskDigitPick';
 import { swipePaused } from './deskTagText';
-import { canSeeRooms } from './FrontlineNav';
+import { canSeeRooms } from '../../components/storeNav';
 import { FRONTLINE_PATHS, LEISURE_ROOMS_PATH } from './frontlinePaths';
 import { LeisureSwitch } from './LeisureSwitch';
 import { FloorMapView, type MapAction } from '../floormap/FloorMap';
@@ -1060,7 +1060,7 @@ export function RoomDeskPage({ dept = 'kangmei' }: { dept?: RoomDepartment }) {
   }, [sel?.key]);
 
   // 8.3.23 起在原地址，门店外壳照侧栏「房态中心」的入口拦；这里再拦一次（规矩同那个入口）
-  if (!canSeeRooms(session, can)) return <Navigate to="/crm" replace />;
+  if (!canSeeRooms(session)) return <Navigate to="/crm" replace />;
   // 第一份文档时休闲娱乐是这一页里的一个开关（?dept=leisure）：旧地址跳到休闲娱乐的「房间」，别的查询参数照带
   if (leaving) {
     const rest = new URLSearchParams(params);

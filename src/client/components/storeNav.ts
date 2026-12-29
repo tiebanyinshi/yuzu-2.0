@@ -87,6 +87,10 @@ export interface StoreNavDomain {
 /** 房态中心里前台、钟房、收银那几样岗位的权限：有其中一样的不看客房功能开没开都有入口 */
 const ROOM_CENTER_DESK_PERMISSIONS: readonly Permission[] = ['room.session', 'room.operate', 'technician.dispatch', 'frontdesk.checkout', 'dining.orderWater', 'dining.orderFruit'];
 
+export function canSeeRooms(s: Session): boolean {
+  return ROOM_CENTER_DESK_PERMISSIONS.some((p) => s.permissions.includes(p)) || (s.rooms && s.permissions.includes('room.housekeep'));
+}
+
 const STORE_NAV: StoreNavDomain[] = [
   {
     key: 'frontdesk',
@@ -145,8 +149,8 @@ const STORE_NAV: StoreNavDomain[] = [
         label: '康美养生',
         icon: BedDouble,
         // 回测整改 P08：能在水吧、果吧下单的（康美部）也有入口，在「在用」的房间上点单
-        perm: ['room.session', 'room.operate', 'room.housekeep', 'technician.dispatch', 'frontdesk.checkout', 'dining.orderWater', 'dining.orderFruit'],
-        when: (s) => s.rooms || ROOM_CENTER_DESK_PERMISSIONS.some((p) => s.permissions.includes(p)),
+        perm: [...ROOM_CENTER_DESK_PERMISSIONS, 'room.housekeep'],
+        when: canSeeRooms,
         section: 'kangmei',
       },
     ],

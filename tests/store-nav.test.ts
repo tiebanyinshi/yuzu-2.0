@@ -4,7 +4,7 @@ import { describe, expect, it } from 'vitest';
 import { test } from './steps';
 import { ALL_PERMISSIONS, type Permission } from '../src/shared/permissions';
 import { positionDefaults } from '../src/shared/positions';
-import { isStoreWorkPage, storeDomainOf, storePageDenied, storePageOf, visibleStoreNav } from '../src/client/components/storeNav';
+import { canSeeRooms, isStoreWorkPage, storeDomainOf, storePageDenied, storePageOf, visibleStoreNav } from '../src/client/components/storeNav';
 import { visibleAdminSections } from '../src/shared/admin';
 
 type Session = Parameters<typeof visibleStoreNav>[1];
@@ -75,6 +75,11 @@ test('主导航的业务域', async ({ step }) => {
     ]);
     // 后勤（库存、采购、财务也是后勤，都有「客房打扫、维修」）：客房功能没开时没有房态中心，只用 ERP 的人不多出门店入口（CI e2e/inventory.spec.ts）
     expect(visibleStoreNav(canOf(housekeep), session({ rooms: false, permissions: housekeep }))).toEqual([]);
+    expect(canSeeRooms(session({ rooms: false, permissions: housekeep }))).toBe(false);
+    const roomSession = session({ rooms: false, permissions: ['room.session'] });
+    expect(canSeeRooms(roomSession)).toBe(true);
+    expect(visibleStoreNav(canOf(roomSession.permissions), roomSession).map((d) => d.key)).toContain('kangmei');
+    expect(storePageDenied('/crm/leisure/rooms', canOf(['room.session']))).toBe(true);
     const kitchen: Permission[] = ['room.housekeep', 'dining.kitchen'];
     expect(visibleStoreNav(canOf(kitchen), session({ rooms: false, dining: false, permissions: kitchen }))).toEqual([]);
     // 钟房、收银的岗位客房功能没开也有

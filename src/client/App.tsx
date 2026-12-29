@@ -2,19 +2,7 @@ import { useEffect, useRef, useSyncExternalStore, type ReactNode } from 'react';
 import { createBrowserRouter, Navigate, Outlet, useLocation, useNavigate, useParams, useSearchParams, type RouteObject } from 'react-router';
 // 带 ReactDOM.flushSync 的那一个：跳转时传 flushSync 才生效（收银台换手牌，同一下的状态一起画，不闪一帧）；别的跳转照旧
 import { RouterProvider } from 'react-router/dom';
-import {
-  FRONTLINE_PAGES,
-  FRONTLINE_PATHS,
-  isSwitched,
-  GROUP_TAB,
-  LOCKER_TAB,
-  MASTER_TAB,
-  MERGE_PAGES,
-  oldAddressTarget,
-  SCREEN_PATHS,
-  type FrontlineKey,
-  type MergeKey,
-} from './features/frontline/frontlinePaths';
+import { FRONTLINE_PAGES, FRONTLINE_PATHS, GROUP_TAB, LOCKER_TAB, MASTER_TAB, MERGE_PAGES, oldAddressTarget, SCREEN_PATHS, type MergeKey } from './features/frontline/frontlinePaths';
 import { QueryClient, QueryClientProvider, useQueryClient } from '@tanstack/react-query';
 import { ApiError, onAuthError, queryRetryDelay, shouldRetryQuery } from './lib/api';
 import { qk, useSessionQuery } from './lib/queries';
@@ -59,12 +47,9 @@ const RoomArrangePage = lazyPage(() => import('./features/frontline/RoomArrangeP
 const RoomRecordsPage = lazyPage(() => import('./features/frontline/RoomRecordsPage').then((m) => m.RoomRecordsPage));
 // 前端线第三波第 1 组：休闲娱乐、沽清整页换新，先放 /crm/new/*
 const LeisureDeskPage = lazyPage(() => import('./features/frontline/LeisureDeskPage').then((m) => m.LeisureDeskPage));
-const SoldoutDeskPage = lazyPage(() => import('./features/frontline/SoldoutDeskPage').then((m) => m.SoldoutDeskPage));
 // 前端线第三波第 2–4 组：客诉台账、餐厅入口、桌台、平板点餐与上菜、后厨出品整页换新，先放 /crm/new/*
 const CsBoardPage = lazyPage(() => import('./features/cs-reviews/CsBoardPage').then((m) => m.CsBoardPage));
 const ComplaintDeskPage = lazyPage(() => import('./features/frontline/ComplaintDeskPage').then((m) => m.ComplaintDeskPage));
-const MealGateDeskPage = lazyPage(() => import('./features/frontline/MealGateDeskPage').then((m) => m.MealGateDeskPage));
-const TabletDeskPage = lazyPage(() => import('./features/frontline/TabletDeskPage').then((m) => m.TabletDeskPage));
 // 前端线第三波第 5–6 组：柜况、泡池、大屏（上钟播报、上钟轮播、导览；8.3.55 换到旧版三页的原地址，旧版删了）、吧台整页换新，先放 /crm/new/*
 const LockerDeskPage = lazyPage(() => import('./features/frontline/LockerDeskPage').then((m) => m.LockerDeskPage));
 const GroupDeskPage = lazyPage(() => import('./features/frontline/GroupDeskPage').then((m) => m.GroupDeskPage));
@@ -72,7 +57,6 @@ const MasterTagsDeskPage = lazyPage(() => import('./features/frontline/MasterTag
 const GroupBookingsPage = lazyPage(() => import('./features/frontdesk/GroupBookingsPage').then((m) => m.GroupBookingsPage));
 const PoolDeskPage = lazyPage(() => import('./features/frontline/PoolDeskPage').then((m) => m.PoolDeskPage));
 const ScreenDeskPage = lazyPage(() => import('./features/frontline/ScreenDeskPage').then((m) => m.ScreenDeskPage));
-const BarDeskPage = lazyPage(() => import('./features/frontline/BarDeskPage').then((m) => m.BarDeskPage));
 const RefundRequestsPage = lazyPage(() => import('./features/refund-approval/RefundRequestsPage').then((m) => m.RefundRequestsPage));
 const CashierRequestsPage = lazyPage(() => import('./features/frontdesk/CashierRequests').then((m) => m.CashierRequestsPage));
 const ComplaintsPrintPage = lazyPage(() => import('./features/print/ComplaintsPrintPage').then((m) => m.ComplaintsPrintPage));
@@ -421,14 +405,6 @@ function CrmGate() {
   return orig ? <Navigate to={{ pathname: orig, search, hash }} replace /> : <AuthGate />;
 }
 
-/**
- * 餐饮几页、吧台、平板上菜的 /crm/new/*：换进餐饮页签以后跳到那个页签（查询参数照带），没换的照旧画新版。
- * 换进页签以后新版由餐饮页（DiningPage）在页签下面画。
- */
-function newAtRoute(key: Exclude<FrontlineKey, MergeKey>, newPage: ReactNode): RouteObject {
-  return { path: FRONTLINE_PAGES[key].newAt.replace(/^\/crm\//, ''), element: isSwitched(key) ? <KeepQueryNavigate to={FRONTLINE_PATHS[key]} /> : newPage };
-}
-
 function RoomsMoved() {
   const { search } = useLocation();
   const next = new URLSearchParams(search);
@@ -765,18 +741,15 @@ const router = createBrowserRouter([
       ...replacedRoutes('leisure', <LeisureDeskPage />),
       // 第二份文档需求 3（店主 2026-12-09）：休闲娱乐的房间（轰趴房、电竞房……），与「康美养生」同一个页面、只看休闲娱乐部门
       { path: 'leisure/rooms', element: <RoomDeskPage dept="leisure" /> },
-      newAtRoute('soldout', <SoldoutDeskPage />),
-      newAtRoute('mealgate', <MealGateDeskPage />),
-      newAtRoute('tablet', <TabletDeskPage />),
       ...replacedRoutes('pool', <PoolDeskPage />),
       // 大屏（8.3.55 换过去、旧版删了，店主 2026-12-04 QM15）：一页三块屏，各占旧版一页的原地址，选哪块屏看地址；
       // 换屏只换地址、页面不重新画（播报终端、全屏投屏照旧），所以几个地址挂在同一个页面下面；/crm/new/screens 由页面跳到这台电脑上次看的那块
       { element: <ScreenDeskPage />, children: [...Object.values(SCREEN_PATHS), FRONTLINE_PAGES.screens.newAt].map((p) => ({ path: p.replace(/^\/crm\//, '') })) },
-      newAtRoute('bar', <BarDeskPage />),
-      // 8.3.24 点单、厨房出品，8.3.25 桌台换进餐饮的原页签、旧版删了（QM9、QM10）：/crm/new/* 跳到页签上（查询参数照带），新版由餐饮页画
-      { path: 'new/order', element: <KeepQueryNavigate to={FRONTLINE_PATHS.order} /> },
-      { path: 'new/kitchen', element: <KeepQueryNavigate to={FRONTLINE_PATHS.kitchen} /> },
-      { path: 'new/tables', element: <KeepQueryNavigate to={FRONTLINE_PATHS.tables} /> },
+      // 餐饮的旧书签直达对应页签，保留查询参数和锚点。
+      ...(['order', 'kitchen', 'tables', 'soldout', 'mealgate', 'tablet', 'bar'] as const).map((key) => ({
+        path: FRONTLINE_PAGES[key].newAt.replace(/^\/crm\//, ''),
+        element: <KeepQueryNavigate to={FRONTLINE_PATHS[key]} />,
+      })),
       // 上钟播报（回测整改 P03）从钟房里移出来以前的地址：跳到大屏的「上钟播报」那块屏
       { path: 'clockroom/announcer', element: <Navigate to={SCREEN_PATHS.call} replace /> },
       { path: 'dining/:tab?', element: <DiningPage /> },

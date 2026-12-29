@@ -31,7 +31,7 @@ import { PendingPanel, ROOM_WAIT_URL, useFrontdeskOp } from '../frontdesk/pendin
 import { PrintButton } from '../print/PrintButton';
 import { lookupCard } from '../frontdesk/TagCardInput';
 import { useDeskCardSwipe } from './deskCard';
-import { canSeeRooms } from './FrontlineNav';
+import { canSeeRooms } from '../../components/storeNav';
 import { FRONTLINE_PATHS } from './frontlinePaths';
 import { canHost, fitsItem, isDual, prefersItem, roomItemsFor, roomName, waitFound } from './roomDeskModel';
 import { useRefreshRoomCenter, useRoomCenter } from './roomQueries';
@@ -60,7 +60,7 @@ export function RoomWaitsPage() {
     void refetchBoard();
   }, [refetchBoard]);
 
-  const canEnter = canSeeRooms(session, can) || can('room.arrange') || can('room.dispatch');
+  const canEnter = canSeeRooms(session) || can('room.arrange') || can('room.dispatch');
   const canOp = can('room.arrange') || (can('technician.dispatch') && can('frontdesk.operate'));
   const vipEnabled = board?.vipQueue?.enabled !== false;
 

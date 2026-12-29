@@ -107,7 +107,7 @@ export function ClockCallsTable({ log, failed, onPickTech }: { log: CallLog | nu
           stickyHeader
           rowClassName={(r) => (r.late ? 'bg-clay/5' : undefined)}
           rowTestId={(r) => `call-${r.sessionNo}`}
-          empty="今天还没有叫号（派钟在房态新版做）"
+          empty="今天还没有叫号"
           caption="今天的叫号记录"
           tableClassName="w-full min-w-[760px]"
         />
