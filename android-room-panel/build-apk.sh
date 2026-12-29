@@ -19,8 +19,8 @@ set -euo pipefail
 #   OUT_DIR             输出目录，默认 android-room-panel/dist
 #   COPY_TO_DOWNLOADS   设为 1 时顺带复制一份中文命名 APK 到 ~/Downloads/
 
-VERSION_NAME="2.1.0"
-VERSION_CODE="201000"
+VERSION_NAME="2.1.1"
+VERSION_CODE="201100"
 
 APP_DIR="$(cd "$(dirname "$0")" && pwd)"
 REPO_ROOT="$(cd "${APP_DIR}/.." && pwd)"
@@ -118,11 +118,11 @@ echo "[1/7] 运行纯 JVM 核心逻辑单元测试 (PanelLogicCheck)..."
 run_checks
 
 rm -rf "${BUILD_DIR}"
-mkdir -p "${BUILD_DIR}/merged_assets/audio" "${BUILD_DIR}/merged_assets/demo" \
+mkdir -p "${BUILD_DIR}/merged_assets/audio" \
   "${BUILD_DIR}/res_flat" "${BUILD_DIR}/gen" "${BUILD_DIR}/classes" \
   "${BUILD_DIR}/dex" "${BUILD_DIR}/apk" "${DIST_DIR}"
 
-echo "[2/7] 汇总 7 条定制品牌女声资产与离线演示回退页..."
+echo "[2/7] 汇总 7 条定制品牌女声资产..."
 for clip in rem_5 start_16 start_generic extend_single extend_double finish_normal finish_early; do
   src_clip="${AUDIO_SRC_DIR}/${clip}.m4a"
   if [ ! -f "${src_clip}" ]; then
@@ -131,7 +131,6 @@ for clip in rem_5 start_16 start_generic extend_single extend_double finish_norm
   fi
   cp -f "${src_clip}" "${BUILD_DIR}/merged_assets/audio/${clip}.m4a"
 done
-cp -f "${APP_DIR}/assets/demo/index.html" "${BUILD_DIR}/merged_assets/demo/index.html"
 
 echo "[3/7] 编译并链接 Android 资源（aapt2 · minSdk=21 · targetSdk=30）..."
 aapt2 compile --dir "${APP_DIR}/res" -o "${BUILD_DIR}/res_flat/compiled.zip"

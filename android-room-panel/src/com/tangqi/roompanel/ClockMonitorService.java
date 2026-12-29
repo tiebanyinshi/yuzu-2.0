@@ -270,7 +270,7 @@ public final class ClockMonitorService extends Service {
         long pollInterval = sUiForeground
                 ? (awaitingPair ? POLL_PAIRING_MS : POLL_FOREGROUND_MS)
                 : POLL_BACKGROUND_MS;
-        if (!PanelConfig.MODE_DEMO.equals(config.getEffectiveMode()) && (nowWall - lastPollAtMs) >= pollInterval) {
+        if ((nowWall - lastPollAtMs) >= pollInterval) {
             syncTerminalAsync();
         }
         if ((nowWall - lastRemoteCfgAtMs) >= REMOTE_CFG_INTERVAL_MS) {
