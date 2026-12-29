@@ -41,7 +41,7 @@ import { csvReply, toCsv } from '../../lib/csv';
 import { badRequest, conflict, forbidden, notFound } from '../../lib/errors';
 import { lockOpKey } from '../../lib/fences';
 import { hashRequest } from '../../lib/idempotency';
-import { currentStoreId, DEFAULT_STORE_ID, runInStore } from '../../lib/store-context';
+import { currentStoreId, staffInStore, runInStore } from '../../lib/store-context';
 import { longPoll } from '../../lib/long-poll';
 import { idParam, parse } from '../../lib/validate';
 import { lockerControllerFor } from '../lockers';
@@ -119,11 +119,6 @@ const LiveQuery = z.object({
 const EventKeyParam = z.object({
   eventKey: z.uuid('事件编号格式不正确'),
 });
-
-const staffInStore = (db: Db, store: number) => db`(
-  EXISTS (SELECT 1 FROM staff_stores x WHERE x.staff_id = s.id AND x.store_id = ${store})
-  OR (NOT EXISTS (SELECT 1 FROM staff_stores x WHERE x.staff_id = s.id) AND ${store}::bigint = ${DEFAULT_STORE_ID}::bigint)
-)`;
 
 /** 在已持有本店 lockCardBindings 锁的前提下，核对芯片号未被手牌、技师工牌、权限卡、按摩解锁卡或其他万能卡占用 */
 async function assertCardUidFreeForMaster(tx: Tx, uid: string, excludeMasterId?: number): Promise<void> {

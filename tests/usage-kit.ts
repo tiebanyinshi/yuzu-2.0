@@ -57,7 +57,7 @@ export async function setupPartyRoom(ctx: TestContext) {
     INSERT INTO price_catalog_sets (status, title, created_by, activated_by, activated_at) VALUES ('active', '合成价目表', ${ctx.ownerId}, ${ctx.ownerId}, now()) RETURNING id`;
   await ctx.sql`
     INSERT INTO price_catalog_entries (set_id, sheet, kind, name, price_mode, price_cents, duration_minutes, room_numbers, variants, sort_order)
-    VALUES (${set!.id}, 'room', 'party_room', '轰趴房', 'single', 299900, 360, ${ctx.sql.array(['P301'])}, ${ctx.sql.json(PARTY_VARIANTS)}, 1)`;
+    VALUES (${set!.id}, 'room', 'party_room', '轰趴房', 'single', 299900, 360, ${['P301']}, ${ctx.sql.json(PARTY_VARIANTS)}, 1)`;
   // 价格表：「轰趴房」一组、一行只卖套餐，P301 归这一行
   const [owner] = await ctx.sql<{ id: number }[]>`SELECT id FROM staff WHERE username = 'owner'`;
   const [g] = await ctx.sql<{ id: number }[]>`INSERT INTO room_groups (name, department, created_by, updated_by) VALUES ('轰趴房', 'leisure', ${owner!.id}, ${owner!.id}) RETURNING id`;

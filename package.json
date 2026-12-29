@@ -1,6 +1,6 @@
 {
   "name": "yuzu",
-  "version": "8.5.262",
+  "version": "8.5.266",
   "private": true,
   "description": "柚子 yuzu · 汤泉门店经营系统（会员充值、消费、撤销、流水与日结）",
   "type": "module",
@@ -56,7 +56,7 @@
     "jpeg-js": "0.4.4",
     "onnxruntime-web": "1.31.1",
     "pdfjs-dist": "6.5.438",
-    "postgres": "^3.4.9",
+    "postgres": "4.4.0",
     "uqr": "0.1.3",
     "zod": "^4.6.7"
   },

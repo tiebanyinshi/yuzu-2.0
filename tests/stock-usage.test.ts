@@ -635,3 +635,30 @@ describe('还没流水的用料', () => {
     expect((await save({ expectedInventoryUnit: '瓶' })).status).toBe(200);
   });
 });
+
+it('扣料恢复不能把同编号、数量不符的耗用单认成销售出库，也不能重复扣', async () => {
+  const v = await enter();
+  await charge(v.id, item['矿泉水']!, 1, 500);
+  const checkoutId = await pay(v.id);
+  const [batch] = await ctx.sql`INSERT INTO stock_usage_batches (kind, warehouse_id, doc_date, line_count) VALUES ('sale', 1, ${today}, 1) RETURNING id, client_key`;
+  await ctx.sql`UPDATE stock_usage_events SET batch_id = ${batch!.id} WHERE checkout_id = ${checkoutId}`;
+  const materialId = mat['瓶装水']!;
+  const made = await doc(keeper, { clientKey: batch!.clientKey, docType: 'direct_use', note: '人工耗用', lines: [{ materialId, qtyMilli: q(2) }] });
+  expect(made.status, JSON.stringify(made.body)).toBe(201);
+  const before = await stock(materialId);
+  await run();
+  await run();
+  const [event] = await ctx.sql`
+    SELECT e.state, b.status, b.inv_doc_id, b.error FROM stock_usage_events e JOIN stock_usage_batches b ON b.id = e.batch_id
+    WHERE e.checkout_id = ${checkoutId} AND b.id = ${batch!.id}`;
+  expect(event).toMatchObject({ state: 'pending', status: 'posting', invDocId: null, error: expect.stringContaining('核对') });
+  expect(await stock(materialId)).toBe(before);
+
+  // 冲回同一笔疑单不抵另一位客人的正常销售。
+  expect((await api(ctx.app, ctx.owner, 'POST', `/api/frontdesk/checkouts/${checkoutId}/void`, { reason: '冲回原单' })).status).toBe(200);
+  const next = await enter();
+  await charge(next.id, item['矿泉水']!, 1, 500);
+  await pay(next.id);
+  await run();
+  expect(await stock(materialId)).toBe(before - q(1));
+});

@@ -41,21 +41,7 @@ export function ReceiptPoPicker({
   const full = chosen.length >= max;
   const placeholder = chosen.length === 0 ? (directReceipt ? '不关联采购单' : '请选择采购单') : full ? `最多一起收 ${max} 张` : '再加一张（同一供应商）';
   return (
-    <Field
-      label={directReceipt ? '关联采购单（选填，可选几张）' : '采购单（可选几张）'}
-      htmlFor="po"
-      hint={
-        editing
-          ? '修改收货单时不能再换、再加采购单'
-          : chosen.length > 1
-            ? '同一供应商的几张一起验收；提交后按采购单和入库仓库各生成一张收货单'
-            : directReceipt
-              ? '不选按库管入库登记，直接加物品；选了带出采购单的明细，同一供应商的可以再加几张一起收'
-              : hasSupplier
-                ? '没有采购单不能收货；同一供应商的可以选几张一起收'
-                : '先选供应商'
-      }
-    >
+    <Field label={directReceipt ? '关联采购单（选填）' : '采购单（可多选）'} htmlFor="po" hint={editing ? '修改时不能更换采购单' : !directReceipt && !hasSupplier ? '先选供应商' : undefined}>
       {chosen.length > 0 && (
         // 小标签不超出这一格（2026-12-14：单号折成两行、整块压到右边的「入库仓库」）：单号不折行，摘要放不下就截断，悬停看全文
         <div className="mb-2 flex min-w-0 flex-wrap gap-1.5" data-testid="receipt-po-chosen">

@@ -17,10 +17,9 @@ export const INTRO: Record<InvDocType, string> = {
 };
 
 /** 本部门小仓的说明（v0.7.11） */
-export const DIRECT_INTRO =
-  '库管入库：没有采购单的到货直接入库（直接选物料、填数量，照票据填价；看不到价格的不用填，按参考价记账），其余与收货入库一样：按合格数量入库、挂账供应商记应付、现付的货款走报销。之后可以在单据上「补采购单」。';
+export const DIRECT_INTRO = '没有采购单时，按合格实收数量入库。请核对供应商和票据，收货后可补采购单。';
 
-export const URGENT_INTRO = '急采：没有采购单、临时给部门买的东西，由采购登记。合计不超过急采上限；提交后按金额分级审批，批了以后仓库到部门验收、进部门小仓，之后补采购单（提交即确认）。';
+export const URGENT_INTRO = '临时为部门采购，审批后由仓库到部门验收。';
 
 export const DEPT_INTRO: Partial<Record<InvDocType, string>> = {
   direct_use: '用掉的在后面填数量，没用的不用管。耐用的东西和商品不在这里填。',

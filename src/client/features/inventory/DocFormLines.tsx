@@ -476,11 +476,11 @@ function ReceiptCells({
               {/* 按单收货（v0.7.8）：采购单行的规格与图片，库管核对实物 */}
               {row.poLine?.spec && <span className="block font-semibold text-ink-2">规格：{row.poLine.spec}</span>}
               {row.poLine && row.poLine.images.length > 0 && <ImageThumbs images={row.poLine.images} size={36} className="my-1" />}
-              现库存 <Qty milli={m.stockMilli} unit={m.inventoryUnit} />
-              {row.after != null && (
+              总仓现有 <Qty milli={m.stockMilli} unit={m.inventoryUnit} />
+              {row.accepted?.milli != null && (
                 <>
                   {' '}
-                  → 入库后 <Qty milli={row.after} unit={m.inventoryUnit} className="font-semibold text-pine" />
+                  · 本行实收 <Qty milli={row.accepted.milli} unit={m.inventoryUnit} className="font-semibold text-pine" />
                 </>
               )}
             </>

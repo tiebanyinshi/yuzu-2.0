@@ -12,6 +12,7 @@
 // 不能说明上次那次已经处理完——批量是一张一张处理的，上次那批可能还在服务端往下走——记录留着、写上这次的原因（Codex 自动审查 3ed02db）。
 // 读回时审批单已经结束（通过、退回、撤回）也删掉：上次那次已经改变不了什么（生效了的在审批记录里）。
 
+import { pendingView } from '../../lib/pendingView';
 import { useEffect, useMemo, useSyncExternalStore } from 'react';
 import type { ApprovalStatus, BatchApproveResult } from '@shared/approvals';
 import { api, ApiError, errorMessage, UncertainError } from '../../lib/api';
@@ -44,15 +45,10 @@ export interface SentApproval {
 const CONCLUSIVE = new Set(['APPROVAL_MOVED', 'INVALID_STATE', 'BATCH_OVER_LIMIT', 'APPROVAL_NO_BATCH', 'LEGAL_CHECKLIST_REQUIRED', 'LEGAL_CHECKLIST_REVISE', 'LEGAL_CHECKLIST_NOTE']);
 
 const STORAGE_KEY = 'yuzu.approvalPending.v1';
-const listeners = new Set<() => void>();
-/** 本页正在发的（请求还没返回时不算「结果待确认」） */
-const inFlight = new Set<string>();
 /** 已经有明确结果、但本机删不掉的：本页先不显示 */
 const settled = new Set<string>();
 let cachedRaw: string | null | undefined;
 let cachedList: SentApproval[] = [];
-let snap: { source: SentApproval[]; result: SentApproval[] } | null = null;
-
 const keyOf = (s: { staffId: number; requestId: number }) => `${s.staffId}:${s.requestId}`;
 
 /** 本机存不了「结果待确认」的记录：没收到结果时就不知道原来发的是第几级，这次不发 */
@@ -107,12 +103,6 @@ function persist(list: SentApproval[]): boolean {
   }
 }
 
-function notify() {
-  cachedRaw = undefined;
-  snap = null;
-  listeners.forEach((fn) => fn());
-}
-
 /** 发出之前存进本机；存不了抛 ApprovalStoreError，调用方不发请求 */
 function save(records: SentApproval[]) {
   const list = readAll();
@@ -139,31 +129,19 @@ function note(reasons: Map<string, string>) {
   notify();
 }
 
-function snapshot(): SentApproval[] {
-  const all = readAll();
-  if (snap && snap.source === all) return snap.result;
-  snap = { source: all, result: all.filter((p) => !inFlight.has(keyOf(p))) };
-  return snap.result;
-}
-
-function subscribe(fn: () => void) {
-  listeners.add(fn);
-  const onStorage = (e: StorageEvent) => {
-    if (e.key === STORAGE_KEY) notify();
-  };
-  window.addEventListener('storage', onStorage);
-  return () => {
-    listeners.delete(fn);
-    window.removeEventListener('storage', onStorage);
-  };
-}
-
-/** 本页开始发这几张 / 发完了：发着的时候不算「结果待确认」 */
-function flight(keys: string[], active: boolean) {
-  keys.forEach((k) => (active ? inFlight.add(k) : inFlight.delete(k)));
-  snap = null;
-  listeners.forEach((fn) => fn());
-}
+const {
+  subscribe,
+  snapshot,
+  notify,
+  setInFlight: flight,
+} = pendingView(
+  STORAGE_KEY,
+  readAll,
+  () => {
+    cachedRaw = undefined;
+  },
+  keyOf,
+);
 
 export interface UncertainApprovals {
   staffId: number;

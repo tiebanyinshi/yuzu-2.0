@@ -16,6 +16,9 @@ export interface RecipeLine {
   materialId: number;
   materialCode: string;
   materialName: string;
+  available: boolean;
+  /** 有看成本权限但这项成本还没有依据时，平均成本为空。 */
+  estimated: boolean | null;
   inventoryUnit: string;
   decimals: number;
   /** 一份用多少（库存单位的千分之一） */
@@ -28,6 +31,8 @@ export interface RecipeLine {
 
 export interface ItemRecipe {
   itemId: number;
+  skuCode: string | null;
+  recipeId: number | null;
   itemName: string;
   category: string;
   price: number;

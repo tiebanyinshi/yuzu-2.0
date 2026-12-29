@@ -12,7 +12,8 @@ import type { Actor, Deps } from '../lib/context';
 import { AppError, badRequest, unauthorized, unprocessable } from '../lib/errors';
 import { homeDepartmentSql } from '../lib/dept-warehouse';
 import { parse } from '../lib/validate';
-import { loadSettings, loadSettingsWith } from '../modules/settings';
+import { businessDay, loadSettings, loadSettingsWith } from '../modules/settings';
+import { sharedRead } from '../lib/shared-read';
 import { loadTechnicianRules } from '../modules/technicians';
 import { loadDiningRules } from '../modules/dining';
 import { loadRoomRules } from '../modules/rooms';
@@ -43,17 +44,34 @@ export async function buildSessionInfo(deps: Deps, actor: Actor): Promise<Sessio
   return runInStore(actor.storeId ?? DEFAULT_STORE_ID, () => sessionInfoInStore(deps, actor));
 }
 
-async function sessionInfoInStore({ sql, config }: Deps, actor: Actor): Promise<SessionInfo> {
+/** 首屏的门店公共数据。每批只合并到达后才开始的读取，身份、权限、能去的门店和负责的部门仍逐人取。 */
+async function sessionStoreInfo(sql: Deps['sql']) {
   const { settings, rows } = await loadSettingsWith(sql, ['technician_rules', 'dining_rules', 'room_rules', 'emenu_rules', 'erp_modules', 'frontdesk_rules', MP_RULES_KEY]);
   const mp = rows.row<Partial<MpRules> | null>(MP_RULES_KEY)?.value;
+  const [synthetic] = await sql<
+    { exists: boolean }[]
+  >`SELECT (EXISTS (SELECT 1 FROM members WHERE is_synthetic) OR EXISTS (SELECT 1 FROM materials WHERE is_synthetic) OR EXISTS (SELECT 1 FROM hand_tags WHERE is_synthetic)) AS exists`;
+  return {
+    settings,
+    hasSyntheticData: synthetic?.exists ?? false,
+    technicians: (await loadTechnicianRules(rows)).enabled,
+    dining: (await loadDiningRules(rows)).enabled,
+    unplacedReminder: rows.row<Partial<FrontdeskRules> | null>('frontdesk_rules')?.value?.unplacedReminder ?? DEFAULT_FRONTDESK_RULES.unplacedReminder,
+    rooms: (await loadRoomRules(rows)).enabled,
+    emenu: await emenuEnabled(rows),
+    erpModules: [...(await enabledErpModules(rows))],
+    miniProgram: { ...DEFAULT_MP_RULES, ...mp }.enabled,
+    customDepartments: await sql<{ key: string; name: string }[]>`SELECT key, name FROM org_departments WHERE key ~ '^x[a-z]{9}$' ORDER BY sort, key`,
+  };
+}
+
+async function sessionInfoInStore({ sql, config }: Deps, actor: Actor): Promise<SessionInfo> {
+  const { settings, ...common } = await sharedRead(sql, 'session:store', () => sessionStoreInfo(sql));
   const stores = await allowedStores(sql, actor);
   const storeId = actor.storeId ?? DEFAULT_STORE_ID;
   const [current] = stores.some((s) => s.id === storeId)
     ? stores.filter((s) => s.id === storeId)
     : await sql<{ id: number; code: string; name: string }[]>`SELECT id, code, name FROM stores WHERE id = ${storeId}`;
-  const [synthetic] = await sql<
-    { exists: boolean }[]
-  >`SELECT (EXISTS (SELECT 1 FROM members WHERE is_synthetic) OR EXISTS (SELECT 1 FROM materials WHERE is_synthetic) OR EXISTS (SELECT 1 FROM hand_tags WHERE is_synthetic)) AS exists`;
   const { storeName, ...rules } = settings;
   return {
     staff: {
@@ -79,16 +97,8 @@ async function sessionInfoInStore({ sql, config }: Deps, actor: Actor): Promise<
     version: config.version,
     commit: config.commit,
     instance: config.instance,
-    hasSyntheticData: synthetic?.exists ?? false,
-    technicians: (await loadTechnicianRules(rows)).enabled,
-    dining: (await loadDiningRules(rows)).enabled,
-    unplacedReminder: rows.row<Partial<FrontdeskRules> | null>('frontdesk_rules')?.value?.unplacedReminder ?? DEFAULT_FRONTDESK_RULES.unplacedReminder,
-    rooms: (await loadRoomRules(rows)).enabled,
-    emenu: await emenuEnabled(rows),
-    erpModules: [...(await enabledErpModules(rows))],
+    ...common,
     headOf: (await sql<{ id: number }[]>`SELECT id FROM departments WHERE head_id = ${actor.id} ORDER BY sort_order, id`).map((d) => Number(d.id)),
-    miniProgram: { ...DEFAULT_MP_RULES, ...mp }.enabled,
-    customDepartments: await sql<{ key: string; name: string }[]>`SELECT key, name FROM org_departments WHERE key ~ '^x[a-z]{9}$' ORDER BY sort, key`,
   };
 }
 
@@ -196,9 +206,8 @@ export function registerAuthRoutes(app: FastifyInstance, deps: Deps) {
   });
   // 当前营业日（8.0.8，A02）：页面上的「今天」跟着服务端走，过了营业日切换时间不用重新登录就换到新的一天
   app.get('/api/business-day', { preHandler: sessionOnly }, async () => {
-    const settings = await loadSettings(deps.sql);
     const now = new Date();
-    return { today: businessDateOf(now, deps.config.timezone, settings.businessDayStartHour), calendarToday: businessDateOf(now, deps.config.timezone, 0) };
+    return { today: await businessDay(deps.sql, deps.config.timezone, now), calendarToday: businessDateOf(now, deps.config.timezone, 0) };
   });
 
   // 老账号第一次登录选新岗位（8.1.18，GW7）：能选的部门与岗位按原来的岗位与职责限定（selfSelectablePositions，店主定方案 B），选完不再提示；

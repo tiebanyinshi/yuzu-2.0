@@ -29,14 +29,13 @@ import {
 } from '@shared/oa';
 import { can } from '@shared/permissions';
 import { ORG_DEPARTMENTS, type OrgDepartment } from '@shared/positions';
-import { DEFAULT_STORE_ID } from '@shared/stores';
-import type { Db, Fragment } from '../../db';
+import type { Db } from '../../db';
 import { guard } from '../../auth/guard';
 import { writeAudit } from '../../lib/audit';
 import type { Actor, Deps } from '../../lib/context';
 import { conflict, forbidden, notFound, unprocessable } from '../../lib/errors';
 import { hashRequest } from '../../lib/idempotency';
-import { currentStoreId } from '../../lib/store-context';
+import { currentStoreId, staffInStore } from '../../lib/store-context';
 import { withTx } from '../../lib/tx';
 import { idParam, parse } from '../../lib/validate';
 import { claimOp, saveErpOp } from '../../lib/op-keys';
@@ -49,11 +48,6 @@ const REF = 'oa_announcement';
 const VALID_DEPTS = new Set<string>(ORG_DEPARTMENTS.map((d) => d.key));
 const iso = (d: Date | string) => new Date(d).toISOString();
 
-/** 员工是否属于指定门店（与 attendance-setup.ts 一致：有 staff_stores 按其判定，没填归默认门店） */
-const inStore = (db: Db, storeId: number): Fragment =>
-  db`(EXISTS (SELECT 1 FROM staff_stores x WHERE x.staff_id = s.id AND x.store_id = ${storeId})
-      OR (NOT EXISTS (SELECT 1 FROM staff_stores x WHERE x.staff_id = s.id) AND ${storeId} = ${DEFAULT_STORE_ID}))`;
-
 /** 员工岗位所在部门 */
 async function myDepartment(db: Db, staffId: number): Promise<OrgDepartment | null> {
   const [row] = await db<{ department: string }[]>`
@@ -65,7 +59,7 @@ async function myDepartment(db: Db, staffId: number): Promise<OrgDepartment | nu
 async function isEmployeeInStore(db: Db, staffId: number, storeId: number): Promise<boolean> {
   const [row] = await db<{ id: number }[]>`
     SELECT s.id FROM staff s LEFT JOIN staff_profiles p ON p.staff_id = s.id
-    WHERE s.id = ${staffId} AND ${onDuty(db)} AND ${inStore(db, storeId)}`;
+    WHERE s.id = ${staffId} AND ${onDuty(db)} AND ${staffInStore(db, storeId)}`;
   return !!row;
 }
 
@@ -124,7 +118,7 @@ async function targetStaffIds(db: Db, storeId: number, scope: AnnouncementScope,
     LEFT JOIN staff_profiles p ON p.staff_id = s.id
     LEFT JOIN position_catalog pc ON pc.key = s.position
     WHERE ${onDuty(db)}
-      AND ${inStore(db, storeId)}
+      AND ${staffInStore(db, storeId)}
       ${scope === 'dept' ? db`AND pc.department = ANY(${[...targetDepts]}::text[])` : db``}
     ORDER BY s.id`;
   return rows.map((r) => Number(r.id));
@@ -185,7 +179,7 @@ async function attachMeta(db: Db, rows: AnnouncementRow[], includeStats: boolean
       FROM staff s
       LEFT JOIN staff_profiles p ON p.staff_id = s.id
       LEFT JOIN position_catalog pc ON pc.key = s.position
-      WHERE ${onDuty(db)} AND ${inStore(db, storeId)}
+      WHERE ${onDuty(db)} AND ${staffInStore(db, storeId)}
       GROUP BY pc.department`;
     for (const row of tc) {
       allTargetCount += Number(row.n);
@@ -244,7 +238,7 @@ export function registerOaAnnouncementRoutes(app: FastifyInstance, { sql }: Deps
           AND oa_notifications.ref_id = a.id
           AND a.status = 'published'
           AND ${onDuty(db)}
-          AND ${inStore(db, currentStoreId())}
+          AND ${staffInStore(db)}
           AND a.store_id = ${currentStoreId()}
           AND (a.scope = 'all' OR (pc.department IS NOT NULL AND pc.department = ANY(a.target_depts)))
       )`,

@@ -9,7 +9,7 @@
 // · 记事件在结账 / 出品事务的末尾，只插入；结账单一行、出品单一行调用方已经锁住，同一来源的事件是串行的，部分唯一索引兜底。
 // · 改用料先取「项目用料」的咨询锁（同一个项目串行），带页面看到的版本号，对不上拒绝（RECIPE_CHANGED）；同一项目同时只有一份在用靠部分唯一索引。
 // · 任务先取「扣料任务」的咨询锁（会话级，同一时刻只有一个在跑）；批次带自己的操作编号开耗用单（库存单据原来的锁），
-//   开了单没记下结果的下一轮按操作编号对账：已经开出来的认下，没开的放回去重来。
+//   开了单没记下结果的下一轮按操作编号、单据和物料净数对账，结果不明的不重复扣。
 
 import type { FastifyInstance } from 'fastify';
 import { z } from 'zod';
@@ -85,7 +85,7 @@ const RulesInput = z.object({
 const canSeeCost = (actor: Actor) => can(actor, 'inventory.cost');
 
 /** 全部价目项目与它在用的用料（没设的 version = 0） */
-export async function listRecipes(db: Db, actor: Actor): Promise<ItemRecipe[]> {
+export async function listRecipes(db: Db, actor: Actor, scope: 'all' | 'catalog' = 'all'): Promise<ItemRecipe[]> {
   // 餐饮开没开（不从 dining 模块引，它要反过来引这里记扣料）
   const dr = await settingRow<{ enabled?: boolean }>(db, 'dining_rules');
   const dining = { enabled: dr?.value?.enabled ?? DEFAULT_DINING_RULES.enabled };
@@ -98,6 +98,7 @@ export async function listRecipes(db: Db, actor: Actor): Promise<ItemRecipe[]> {
       price: number;
       active: boolean;
       kitchen: boolean;
+      skuCode: string | null;
       recipeId: number | null;
       version: number | null;
       warehouseId: number | null;
@@ -106,19 +107,35 @@ export async function listRecipes(db: Db, actor: Actor): Promise<ItemRecipe[]> {
       createdBy: string | null;
     }[]
   >`
-    SELECT i.id, i.name, i.category, i.price, i.active,
+    SELECT i.id, i.name, i.category, i.price, (i.active AND i.dish_deleted_at IS NULL) AS active, p.sku_code,
            (i.station_id IS NOT NULL AND NOT i.technician_required AND COALESCE(ks.active, false)) AS kitchen,
            r.id AS recipe_id, r.version, r.warehouse_id, r.note, r.created_at, st.display_name AS created_by
     FROM service_items i
+    LEFT JOIN product_skus p ON p.source_kind = 'service_item' AND p.source_key = i.id::text AND NOT p.gone
     LEFT JOIN kitchen_stations ks ON ks.id = i.station_id
     LEFT JOIN item_recipes r ON r.item_id = i.id AND r.status = 'active'
     LEFT JOIN staff st ON st.id = r.created_by
+    WHERE (${scope === 'all'} OR i.dish_deleted_at IS NULL)
     ORDER BY (r.id IS NULL), i.category, i.sort_order, i.id`;
   const recipeIds = items.map((i) => i.recipeId).filter((x): x is number => x !== null);
-  type LineRow = { recipeId: number; materialId: number; code: string; name: string; inventoryUnit: string; decimals: number; qtyMilli: number; lossBp: number; avgCostE4: number; costKnown: boolean };
+  type LineRow = {
+    recipeId: number;
+    materialId: number;
+    code: string;
+    name: string;
+    inventoryUnit: string;
+    decimals: number;
+    qtyMilli: number;
+    lossBp: number;
+    avgCostE4: number;
+    costKnown: boolean;
+    available: boolean;
+    estimated: boolean;
+  };
   const lines: LineRow[] = recipeIds.length
     ? await db<LineRow[]>`
         SELECT l.recipe_id, l.material_id, m.code, m.name, m.inventory_unit, m.decimals, l.qty_milli, l.loss_bp,
+               (m.active AND m.tracked AND m.merged_into_id IS NULL) AS available, m.cost_estimated AS estimated,
                -- 还没有成本的物料（平均成本是 0 而且还是估的）按参考价起算，与入库时的起算一样；成本真的是 0 的就是 0
                (CASE WHEN m.avg_cost_e4 > 0 OR NOT m.cost_estimated THEN m.avg_cost_e4
                      WHEN m.ref_price_cents IS NOT NULL AND m.purchase_factor_milli > 0 THEN round(m.ref_price_cents::numeric * 10000000 / m.purchase_factor_milli)
@@ -127,7 +144,12 @@ export async function listRecipes(db: Db, actor: Actor): Promise<ItemRecipe[]> {
         FROM item_recipe_lines l JOIN materials m ON m.id = l.material_id WHERE l.recipe_id IN ${db(recipeIds)} ORDER BY l.id`
     : [];
   const byRecipe = new Map<number, LineRow[]>();
-  for (const l of lines) byRecipe.set(Number(l.recipeId), [...(byRecipe.get(Number(l.recipeId)) ?? []), l]);
+  for (const l of lines) {
+    const id = Number(l.recipeId);
+    const group = byRecipe.get(id);
+    if (group) group.push(l);
+    else byRecipe.set(id, [l]);
+  }
   return items.map((i) => {
     const own = i.recipeId === null ? [] : (byRecipe.get(Number(i.recipeId)) ?? []);
     const recipeLines: RecipeLine[] = own.map((l) => ({
@@ -138,13 +160,17 @@ export async function listRecipes(db: Db, actor: Actor): Promise<ItemRecipe[]> {
       decimals: l.decimals,
       qtyMilli: Number(l.qtyMilli),
       lossBp: l.lossBp,
-      avgCostE4: cost ? Number(l.avgCostE4) : null,
+      available: l.available,
+      estimated: cost && l.costKnown ? l.estimated : null,
+      avgCostE4: cost && l.costKnown ? Number(l.avgCostE4) : null,
     }));
     // 一份的理论成本：各样用料（含损耗，按物料的小数位向上取整——与卖一份实际扣的一样）× 现在的平均成本；有物料还没有成本的不给数
     const complete = own.length > 0 && own.every((l) => l.costKnown);
     const unitCostCents = cost && complete ? own.reduce((sum, l) => sum + moveCostCents(usageMilli(Number(l.qtyMilli), 1, l.lossBp, l.decimals), Number(l.avgCostE4)), 0) : null;
     return {
       itemId: Number(i.id),
+      skuCode: i.skuCode,
+      recipeId: i.recipeId === null ? null : Number(i.recipeId),
       itemName: i.name,
       category: i.category,
       price: Number(i.price),
@@ -417,10 +443,11 @@ export async function processStockUsage(deps: Pick<Deps, 'sql' | 'config'>, opts
       if (!got?.ok) return run;
     }
     try {
-      await reconcileBatches(sql, run);
+      const stuck = await sql<{ id: number }[]>`SELECT id FROM stock_usage_batches WHERE status = 'posting' ORDER BY id`;
+      for (const b of stuck) await reconcileBatch(sql, Number(b.id), run);
       await reverseBatchedWaste(deps, run);
       const groups = await sql<{ kind: StockUsageKind; warehouseId: number }[]>`
-        SELECT DISTINCT kind, warehouse_id FROM stock_usage_events WHERE state = 'pending' ORDER BY kind, warehouse_id`;
+        SELECT DISTINCT kind, warehouse_id FROM stock_usage_events WHERE state = 'pending' AND batch_id IS NULL ORDER BY kind, warehouse_id`;
       if (groups.length === 0) return run;
       const actor = await systemStockActor(sql);
       for (const g of groups) await postGroup(deps, g.kind, Number(g.warehouseId), actor, todayIn(config.timezone), run);
@@ -453,18 +480,32 @@ export async function pendingUsageCount(sql: Deps['sql']): Promise<number> {
   return Number(r?.n ?? 0);
 }
 
-/** 上一轮开了单没记下结果的批次：按操作编号对账——单已经生效的认下，没有的把事件放回去 */
-async function reconcileBatches(sql: Deps['sql'], run: StockUsageRun) {
-  const stuck = await sql<{ id: number; clientKey: string }[]>`SELECT id, client_key FROM stock_usage_batches WHERE status = 'posting' ORDER BY id`;
-  for (const b of stuck) {
-    const [doc] = await sql<{ id: number; status: string }[]>`SELECT id, status FROM inv_docs WHERE client_key = ${b.clientKey}`;
-    if (doc?.status === 'confirmed') {
-      await finishBatch(sql, Number(b.id), Number(doc.id));
-      run.reconciled += 1;
-    } else {
-      await releaseBatch(sql, Number(b.id), doc ? `耗用单是「${doc.status}」，没有生效` : '耗用单没有开出来');
-      run.released += 1;
-    }
+// 开单结果不明时，重放和下次任务都走同一套对账。操作编号只能定位候选单，不能证明实际扣的料相符。
+async function reconcileBatch(sql: Deps['sql'], batchId: number, run: StockUsageRun, attempt?: { lines: number; cause?: string }) {
+  const [doc] = await sql<{ id: number; status: string; matches: boolean }[]>`
+    SELECT d.id, d.status, d.doc_type = 'direct_use' AND coalesce(d.warehouse_id, ${CENTRAL_WAREHOUSE_ID}) = b.warehouse_id
+      AND d.doc_date = b.doc_date AND b.line_count > 0
+      AND NOT EXISTS (SELECT 1 FROM stock_usage_events e WHERE e.batch_id = b.id
+                      AND (e.kind <> b.kind OR e.warehouse_id <> b.warehouse_id OR e.state <> 'pending'))
+      AND b.line_count = (SELECT count(*) FROM inv_doc_lines WHERE doc_id = d.id)
+      AND ARRAY(SELECT (l.material_id, l.qty_milli) FROM inv_doc_lines l WHERE l.doc_id = d.id ORDER BY l.material_id)
+        = ARRAY(SELECT (e.material_id, sum(e.sign * e.qty_milli)::bigint)
+                FROM stock_usage_events e WHERE e.batch_id = b.id GROUP BY e.material_id
+                ORDER BY e.material_id) AS matches
+    FROM stock_usage_batches b JOIN inv_docs d ON d.client_key = b.client_key WHERE b.id = ${batchId}`;
+  if (!doc || doc.status === 'cancelled' || doc.status === 'voided') {
+    await releaseBatch(sql, batchId, attempt?.cause ?? (doc ? `耗用单是「${doc.status}」，没有生效` : '耗用单没有开出来'));
+    run.released += 1;
+  } else if (doc.status === 'confirmed' && doc.matches) {
+    await finishBatch(sql, batchId, Number(doc.id));
+    if (attempt) {
+      run.docs += 1;
+      run.lines += attempt.lines;
+    } else run.reconciled += 1;
+  } else {
+    // 状态未定或内容不符，原批次继续占用这些事件，不另开单，也不覆盖原单。
+    const error = '请核对同一操作编号的耗用单状态、日期、仓库和用料明细';
+    await sql`UPDATE stock_usage_batches SET error = ${error} WHERE id = ${batchId} AND status = 'posting' AND error IS DISTINCT FROM ${error}`;
   }
 }
 
@@ -589,7 +630,9 @@ async function postGroup(deps: Pick<Deps, 'sql' | 'config'>, kind: StockUsageKin
              (CASE WHEN ${warehouseId} = ${CENTRAL_WAREHOUSE_ID} THEN m.stock_milli
                    ELSE COALESCE((SELECT ws.stock_milli FROM warehouse_stock ws WHERE ws.warehouse_id = ${warehouseId} AND ws.material_id = e.material_id), 0) END)::bigint AS stock
       FROM stock_usage_events e JOIN materials m ON m.id = e.material_id
-      WHERE e.state = 'pending' AND e.kind = ${kind} AND e.warehouse_id = ${warehouseId}
+      WHERE e.state = 'pending' AND e.batch_id IS NULL AND e.kind = ${kind} AND e.warehouse_id = ${warehouseId}
+        -- 原事件还在对账，冲回也不能拿去抵别的销售。
+        AND NOT EXISTS (SELECT 1 FROM stock_usage_events o WHERE o.id = e.reverses_id AND o.state = 'pending' AND o.batch_id IS NOT NULL)
         -- 已入账的损耗由原批次冲销。恢复失败或本轮刚到的冲回，不能先被另一笔损耗抵掉。
         AND NOT (e.kind = 'waste' AND e.sign = -1 AND EXISTS (
           SELECT 1 FROM stock_usage_events o WHERE o.id = e.reverses_id AND o.state = 'batched'
@@ -622,7 +665,7 @@ async function postGroup(deps: Pick<Deps, 'sql' | 'config'>, kind: StockUsageKin
   if (!claimed) return;
   // 2. 开耗用单（库存单据原来的事务与锁）；批次的操作编号就是单据的操作编号，重来不会开两张
   try {
-    const { doc } = await createDoc(
+    const { doc, replayed } = await createDoc(
       deps as Deps,
       {
         clientKey: claimed.clientKey,
@@ -638,21 +681,12 @@ async function postGroup(deps: Pick<Deps, 'sql' | 'config'>, kind: StockUsageKin
       },
       actor,
     );
-    if (doc.status !== 'confirmed') throw new Error(`耗用单 ${doc.docNo} 是「${doc.status}」，没有生效`);
+    if (replayed || doc.status !== 'confirmed') return reconcileBatch(sql, claimed.batchId, run, { lines: claimed.lines.length });
     await finishBatch(sql, claimed.batchId, doc.id);
     run.docs += 1;
     run.lines += claimed.lines.length;
   } catch (error) {
-    // 开单失败（多半是这一刻库存又不够了）：单没有开出来才放回去；说不清的留给下一轮按操作编号对账
-    const [doc] = await sql<{ id: number; status: string }[]>`SELECT id, status FROM inv_docs WHERE client_key = ${claimed.clientKey}`;
-    if (doc?.status === 'confirmed') {
-      await finishBatch(sql, claimed.batchId, Number(doc.id));
-      run.docs += 1;
-      run.lines += claimed.lines.length;
-    } else {
-      await releaseBatch(sql, claimed.batchId, error instanceof Error ? error.message : String(error));
-      run.released += 1;
-    }
+    await reconcileBatch(sql, claimed.batchId, run, { lines: claimed.lines.length, cause: error instanceof Error ? error.message : String(error) });
   }
 }
 
@@ -715,7 +749,7 @@ export async function stockUsageOverview(db: Db, actor: Actor): Promise<StockUsa
 
 export function registerStockUsageRoutes(app: FastifyInstance, deps: Deps) {
   const { sql } = deps;
-  app.get('/api/inventory/recipes', { preHandler: guard('inventory.read') }, async (req) => readSnapshot(sql, (tx) => listRecipes(tx, req.actor)));
+  app.get('/api/inventory/recipes', { preHandler: guard('inventory.read') }, async (req) => readSnapshot(sql, (tx) => listRecipes(tx, req.actor, 'catalog')));
   app.put('/api/inventory/recipes/:id', { preHandler: guard('inventory.master') }, async (req) => {
     const { id } = parse(idParam, req.params);
     return saveRecipe(deps, id, req.body, ctxOf(req));

@@ -12,7 +12,7 @@ import { createHash } from 'node:crypto';
 import type { FastifyInstance, FastifyReply, FastifyRequest } from 'fastify';
 import { z } from 'zod';
 import { ATTACHMENT_MAX_BYTES, ATTACHMENT_THUMB_MAX_BYTES, type OaAttachment } from '@shared/oa';
-import type { Db, Sql, Tx } from '../../db';
+import type { Db, TransactionSource, Tx } from '../../db';
 import { guard } from '../../auth/guard';
 import type { Actor, Deps } from '../../lib/context';
 import { AppError, conflict, notFound, unprocessable } from '../../lib/errors';
@@ -204,7 +204,7 @@ export function registerOaAttachmentRoutes(app: FastifyInstance, { sql, config }
         return toView(already);
       }
 
-      const writeInTx = (db: Sql, storage: 'db' | 'external') =>
+      const writeInTx = (db: TransactionSource, storage: 'db' | 'external') =>
         db.begin(async (tx) => {
           // 同一个人的上传串行：限额按库里现在的样子核对，几个请求同时到也不会一起越过
           await tx`SELECT pg_advisory_xact_lock(hashtextextended('oa_attachment_upload', ${actor}))`;

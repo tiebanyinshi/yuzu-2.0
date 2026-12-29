@@ -1,6 +1,6 @@
 import { useEffect, useRef, useState } from 'react';
 import { useQuery, useQueryClient } from '@tanstack/react-query';
-import { Eye, FileUp, KeyRound, Lock, Nfc, Plus, ShieldCheck, Trash2, Wrench } from 'lucide-react';
+import { Eye, FileUp, KeyRound, Lock, Nfc, Plus, Trash2, Wrench } from 'lucide-react';
 import { Link } from 'react-router';
 import { masterTagLabel, type MasterTagListView } from '@shared/master-tags';
 import {
@@ -27,7 +27,6 @@ import {
   type Zone,
 } from '@shared/frontdesk';
 import { CARD_UID_PATTERN, normalizeCardUid, type FrontdeskRiskRules } from '@shared/frontdesk-risk';
-import { MAX_OVERTIME_HOURLY_CENTS } from '@shared/frontdesk-v8117';
 import { parseHandTagCsv, type HandTagCsvResult, type HandTagImportReport } from '@shared/hand-tag-import';
 import { formatYuan, parseYuan } from '@shared/money';
 import { api, errorMessage, UncertainError } from '../../lib/api';
@@ -38,7 +37,7 @@ import { cn, uuid } from '../../lib/utils';
 import { Dialog } from '../../components/Overlay';
 import { ErpPendingPanel } from '../../components/ErpPendingPanel';
 import { useToast } from '../../components/Toast';
-import { Badge, Button, Card, ConfirmCheck, Field, Input, MoneyInput, Notice, PendingBadge, SectionTitle, Segmented, Select, Skeleton } from '../../components/ui';
+import { Badge, Button, Card, ConfirmCheck, Field, Input, Notice, PendingBadge, SectionTitle, Segmented, Select, Skeleton } from '../../components/ui';
 import { groupTags, tagKindText, TAG_SERVICE_STYLE, VipChip, ZoneChip, ZONE_STYLE } from '../frontdesk/parts';
 import { BlacklistPane } from '../frontdesk/blacklist';
 import { ReaderStatusLine, useCardReader, type CardMessage } from '../frontdesk/TagCardInput';
@@ -625,8 +624,6 @@ function RulesCard({ rules, onSaved }: { rules: FrontdeskRules | undefined; onSa
   const [minutes, setMinutes] = useState('');
   const [fee, setFee] = useState('');
   const [grace, setGrace] = useState('0');
-  /** 超时加收：每超 1 小时多少（元，8.1.17 BW-1）；0 = 不算价 */
-  const [hourly, setHourly] = useState('0');
   /** 上下柜提示（8.3.36 I10）：没设上柜 / 下柜的牌按单双号提示 */
   const [parity, setParity] = useState<CabinetParity>('none');
   const { busy, error, run } = useSaving();
@@ -635,24 +632,14 @@ function RulesCard({ rules, onSaved }: { rules: FrontdeskRules | undefined; onSa
     setMinutes(String(rules.selfVoidMinutes));
     setFee(yuan(rules.lostTagFeeCents));
     setGrace(String(rules.overtimeGraceMinutes ?? 0));
-    setHourly(yuan(rules.overtimeSurchargeHourlyCents ?? 0));
     setParity(rules.cabinetParity ?? 'none');
   }, [rules]);
 
   const n = Number(minutes);
   const g = Number(grace);
   const feeCents = parseYuan(fee);
-  const hourlyCents = hourly.trim() === '' ? 0 : parseYuan(hourly);
   const problem =
-    !Number.isInteger(n) || n < 0 || n > 120
-      ? '更正时限应为 0–120 分钟'
-      : !Number.isInteger(g) || g < 0 || g > 120
-        ? '跳档宽限应为 0–120 分钟'
-        : feeCents === null
-          ? '丢牌赔偿金额不正确'
-          : hourlyCents === null || hourlyCents < 0 || hourlyCents > MAX_OVERTIME_HOURLY_CENTS
-            ? `超时加收每小时填 0 到 ${formatYuan(MAX_OVERTIME_HOURLY_CENTS)}`
-            : null;
+    !Number.isInteger(n) || n < 0 || n > 120 ? '更正时限应为 0–120 分钟' : !Number.isInteger(g) || g < 0 || g > 120 ? '跳档宽限应为 0–120 分钟' : feeCents === null ? '丢牌赔偿金额不正确' : null;
 
   const save = () =>
     run(async () => {
@@ -660,7 +647,6 @@ function RulesCard({ rules, onSaved }: { rules: FrontdeskRules | undefined; onSa
         selfVoidMinutes: n,
         lostTagFeeCents: feeCents,
         overtimeGraceMinutes: g,
-        overtimeSurchargeHourlyCents: hourlyCents,
         cabinetParity: parity,
       });
       onSaved();
@@ -687,16 +673,6 @@ function RulesCard({ rules, onSaved }: { rules: FrontdeskRules | undefined; onSa
           <Input value={grace} onChange={(e) => setGrace(e.target.value)} inputMode="numeric" className="num" aria-label="门票跳档宽限" data-testid="rules-grace" />
         </Field>
         <Field
-          label={
-            <span className="flex items-center gap-1.5">
-              超时加收：每超 1 小时（元） <PendingBadge title="8.1.17 BW1：默认 0（不算价）；超过 12 小时以后不足 1 小时按 1 小时算，待确认" />
-            </span>
-          }
-          hint="现在不起作用：发卡台点「超时加收」时金额由员工自己填，不会按这个价先填好，也不自动收钱"
-        >
-          <MoneyInput value={hourly} onChange={(e) => setHourly(e.target.value)} aria-label="超时加收每小时" data-testid="rules-overtime-hourly" />
-        </Field>
-        <Field
           label="柜子类型提示"
           hint="发卡台柜况与手牌池上给没单独设类型的牌按规则标出：VIP 柜为通柜，普通柜按牌号末位单双号分上柜 / 下柜（只做提示，发牌不按它自动分）；单张牌在「手牌池」里点开可单独指定"
         >
@@ -704,18 +680,6 @@ function RulesCard({ rules, onSaved }: { rules: FrontdeskRules | undefined; onSa
             {optionList(CABINET_PARITIES, (p) => [p, CABINET_PARITY_LABELS[p]])}
           </Select>
         </Field>
-      </div>
-
-      {/* VIP 柜（8.0.4 起归「会员权益」，docs/MEMBERSHIP_V804.md 第 2 节）：原来这里的当场授权开关搬过去了，这里只留跳转 */}
-      <div className="mt-5 flex flex-wrap items-center gap-3 rounded-lg border border-line bg-paper/60 p-4" data-testid="vip-moved">
-        <ShieldCheck className="size-5 shrink-0 text-pine" />
-        <div className="min-w-0 flex-1">
-          <p className="text-[13.5px] font-bold text-ink">VIP 柜已移到「会员权益」</p>
-          <p className="mt-0.5 text-[12.5px] text-ink-3">各档能用到几级 VIP 柜、当场授权散客或等级不够的会员使用 VIP 柜，都在「会员权益 → VIP 柜」设置；原来的设置已原样搬过去。</p>
-        </div>
-        <Link to="/admin/vip-lockers" className="inline-flex h-9 items-center rounded-full bg-pine px-4 text-[13px] font-semibold text-paper hover:bg-pine/90" data-testid="vip-moved-link">
-          去设置
-        </Link>
       </div>
 
       <div className="mt-4 flex flex-wrap items-center gap-3">
