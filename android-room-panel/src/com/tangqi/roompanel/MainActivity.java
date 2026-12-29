@@ -355,7 +355,7 @@ public final class MainActivity extends Activity implements ClockMonitorService.
     @Override
     public boolean dispatchTouchEvent(MotionEvent ev) {
         if (ev != null && ev.getAction() == MotionEvent.ACTION_DOWN) {
-            if (ev.getX() <= dp(130) && ev.getY() <= dp(84)) {
+            if (ev.getX() <= dp(160) && ev.getY() <= dp(96)) {
                 long now = SystemClock.uptimeMillis();
                 if (firstSecretTapMs == 0L || (now - firstSecretTapMs) > SECRET_TAP_WINDOW_MS) {
                     firstSecretTapMs = now;
@@ -425,7 +425,7 @@ public final class MainActivity extends Activity implements ClockMonitorService.
         updateOtaBanner();
     }
 
-    // ───────────────────────── 模式切换：纯原生 / 云端热页 / 离线演示 ─────────────────────────
+    // ───────────────────────── 模式切换：纯原生 / 云端热页 ─────────────────────────
 
     private void applyEffectiveRenderMode(boolean initial) {
         String desired = config.getEffectiveMode();
@@ -442,8 +442,7 @@ public final class MainActivity extends Activity implements ClockMonitorService.
         } else {
             nativeRoot.setVisibility(View.GONE);
             webHost.setVisibility(View.VISIBLE);
-            String url = PanelConfig.MODE_DEMO.equals(desired) ? PanelConfig.LOCAL_DEMO_URL : config.getCloudWebUrl();
-            initAndLoadWebView(url);
+            initAndLoadWebView(config.getCloudWebUrl());
         }
     }
 
@@ -454,7 +453,7 @@ public final class MainActivity extends Activity implements ClockMonitorService.
         nativeRoot.setOrientation(LinearLayout.VERTICAL);
         nativeRoot.setBackgroundColor(C_BG_PANEL);
 
-        // 顶栏（54dp）
+        // 顶栏（92dp：右侧功能按钮放大 1 倍至 72dp 便于 7 寸面板盲点，左侧同步微调放大保持平衡）
         LinearLayout topBar = new LinearLayout(this);
         topBar.setOrientation(LinearLayout.HORIZONTAL);
         topBar.setGravity(Gravity.CENTER_VERTICAL);
@@ -464,29 +463,29 @@ public final class MainActivity extends Activity implements ClockMonitorService.
         TextView mark = new TextView(this);
         mark.setText("汤崎");
         mark.setTextColor(C_INK_ON_GOLD);
-        mark.setTextSize(13f);
+        mark.setTextSize(16f);
         mark.setTypeface(Typeface.DEFAULT_BOLD);
         mark.setGravity(Gravity.CENTER);
-        mark.setBackground(roundRect(C_GOLD_MID, dp(10), 0, 0));
-        LinearLayout.LayoutParams markLp = new LinearLayout.LayoutParams(dp(42), dp(34));
-        markLp.rightMargin = dp(12);
+        mark.setBackground(roundRect(C_GOLD_MID, dp(12), 0, 0));
+        LinearLayout.LayoutParams markLp = new LinearLayout.LayoutParams(dp(56), dp(46));
+        markLp.rightMargin = dp(14);
         topBar.addView(mark, markLp);
 
         tvRoomTitle = new TextView(this);
         tvRoomTitle.setText("包房钟控");
         tvRoomTitle.setTextColor(C_GOLD_HI);
-        tvRoomTitle.setTextSize(19f);
+        tvRoomTitle.setTextSize(22f);
         tvRoomTitle.setTypeface(Typeface.DEFAULT_BOLD);
         topBar.addView(tvRoomTitle);
 
         tvSyncBadge = new TextView(this);
         tvSyncBadge.setText("● 连接中");
         tvSyncBadge.setTextColor(C_OK);
-        tvSyncBadge.setTextSize(12f);
-        tvSyncBadge.setPadding(dp(10), dp(4), dp(10), dp(4));
+        tvSyncBadge.setTextSize(14f);
+        tvSyncBadge.setPadding(dp(12), dp(6), dp(12), dp(6));
         tvSyncBadge.setBackground(roundRect(C_OK_BG, dp(99), dp(1), C_LINE));
         LinearLayout.LayoutParams syncLp = new LinearLayout.LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT);
-        syncLp.leftMargin = dp(12);
+        syncLp.leftMargin = dp(14);
         topBar.addView(tvSyncBadge, syncLp);
 
         View spacer = new View(this);
@@ -495,13 +494,16 @@ public final class MainActivity extends Activity implements ClockMonitorService.
         tvServerClock = new TextView(this);
         tvServerClock.setText("--:--:--");
         tvServerClock.setTextColor(C_INK);
-        tvServerClock.setTextSize(17f);
+        tvServerClock.setTextSize(26f);
         tvServerClock.setTypeface(Typeface.MONOSPACE, Typeface.BOLD);
         LinearLayout.LayoutParams clkLp = new LinearLayout.LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT);
-        clkLp.rightMargin = dp(14);
+        clkLp.rightMargin = dp(16);
         topBar.addView(tvServerClock, clkLp);
 
-        Button btnRefresh = makeButton("刷新", false, 13f);
+        Button btnRefresh = makeButton("刷新", false, 22f);
+        btnRefresh.setTypeface(Typeface.DEFAULT_BOLD);
+        btnRefresh.setPadding(dp(24), dp(6), dp(24), dp(6));
+        btnRefresh.setBackground(roundRect(C_BG_CARD_HI, dp(14), dp(1), C_LINE));
         btnRefresh.setOnClickListener(new View.OnClickListener() {
             @Override
             public void onClick(View v) {
@@ -510,20 +512,23 @@ public final class MainActivity extends Activity implements ClockMonitorService.
                 showNotice("正在同步康美与钟房最新状态…", C_BG_CARD_HI, C_GOLD_HI);
             }
         });
-        LinearLayout.LayoutParams topBtnLp = new LinearLayout.LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT, dp(36));
-        topBtnLp.rightMargin = dp(8);
+        LinearLayout.LayoutParams topBtnLp = new LinearLayout.LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT, dp(72));
+        topBtnLp.rightMargin = dp(12);
         topBar.addView(btnRefresh, topBtnLp);
 
-        Button btnBackXiaowei = makeButton("返回小为", false, 13f);
+        Button btnBackXiaowei = makeButton("返回小为", false, 22f);
+        btnBackXiaowei.setTypeface(Typeface.DEFAULT_BOLD);
+        btnBackXiaowei.setPadding(dp(24), dp(6), dp(24), dp(6));
+        btnBackXiaowei.setBackground(roundRect(C_BG_CARD_HI, dp(14), dp(1), C_LINE));
         btnBackXiaowei.setOnClickListener(new View.OnClickListener() {
             @Override
             public void onClick(View v) {
                 moveTaskToBack(true);
             }
         });
-        topBar.addView(btnBackXiaowei, new LinearLayout.LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT, dp(36)));
+        topBar.addView(btnBackXiaowei, new LinearLayout.LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT, dp(72)));
 
-        nativeRoot.addView(topBar, new LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, dp(54)));
+        nativeRoot.addView(topBar, new LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, dp(92)));
 
         View topDiv = new View(this);
         topDiv.setBackgroundColor(C_LINE);
@@ -975,7 +980,7 @@ public final class MainActivity extends Activity implements ClockMonitorService.
         }
 
         TextView tip = new TextView(this);
-        tip.setText("提示：左上角区域连续点击 5 下可打开设备诊断、切换服务器地址、重新领码或离线演示。");
+        tip.setText("提示：左上角区域连续点击 5 下可打开设备诊断、切换服务器地址或重新领码。");
         tip.setTextColor(C_INK_3);
         tip.setTextSize(12f);
         tip.setGravity(Gravity.CENTER);
@@ -1980,7 +1985,7 @@ public final class MainActivity extends Activity implements ClockMonitorService.
         evalJsSafe("(function(){if(window.__onNativeCardScanned){window.__onNativeCardScanned(" + quoted + ");}})();");
     }
 
-    // ───────────────────────── 按需轻量 WebView 容器（云端热页 / 离线 Demo） ─────────────────────────
+    // ───────────────────────── 按需轻量 WebView 容器（云端热页） ─────────────────────────
 
     @SuppressLint({"SetJavaScriptEnabled", "AddJavascriptInterface"})
     private void initAndLoadWebView(final String url) {
@@ -2215,38 +2220,6 @@ public final class MainActivity extends Activity implements ClockMonitorService.
                 cbAutoOta.setChecked(config.isAutoUpdateEnabled());
                 box.addView(cbAutoOta);
 
-                // 快捷试听与切服行
-                LinearLayout row1 = new LinearLayout(MainActivity.this);
-                row1.setOrientation(LinearLayout.HORIZONTAL);
-                row1.setPadding(0, dp(8), 0, dp(4));
-                addDialogMiniBtn(row1, "填正式服", new Runnable() {
-                    @Override
-                    public void run() {
-                        etOrigin.setText(PanelConfig.PROD_ORIGIN);
-                    }
-                });
-                addDialogMiniBtn(row1, "填演示服", new Runnable() {
-                    @Override
-                    public void run() {
-                        etOrigin.setText(PanelConfig.DEMO_ORIGIN);
-                    }
-                });
-                addDialogMiniBtn(row1, "试听5分女声", new Runnable() {
-                    @Override
-                    public void run() {
-                        ClockMonitorService s = ClockMonitorService.getInstance();
-                        if (s != null && s.getVoicePlayer() != null) s.getVoicePlayer().play("rem_5");
-                    }
-                });
-                addDialogMiniBtn(row1, "试听到点女声", new Runnable() {
-                    @Override
-                    public void run() {
-                        ClockMonitorService s = ClockMonitorService.getInstance();
-                        if (s != null && s.getVoicePlayer() != null) s.getVoicePlayer().play("finish_normal");
-                    }
-                });
-                box.addView(row1);
-
                 final AlertDialog dlg = new AlertDialog.Builder(MainActivity.this)
                         .setTitle("包房钟控 v" + PanelConfig.APP_VERSION_NAME + " · 诊断与云端管理")
                         .setView(scroll)
@@ -2285,17 +2258,17 @@ public final class MainActivity extends Activity implements ClockMonitorService.
                         .setNegativeButton("关闭", null)
                         .create();
 
-                LinearLayout row2 = new LinearLayout(MainActivity.this);
-                row2.setOrientation(LinearLayout.HORIZONTAL);
-                addDialogMiniBtn(row2, "离线Demo", new Runnable() {
+                // 精简运维快捷行（仅保留正式运维必需项，防误切演示服或离线模式）
+                LinearLayout actionRow = new LinearLayout(MainActivity.this);
+                actionRow.setOrientation(LinearLayout.HORIZONTAL);
+                actionRow.setPadding(0, dp(10), 0, dp(4));
+                addDialogMiniBtn(actionRow, "填正式服", new Runnable() {
                     @Override
                     public void run() {
-                        dlg.dismiss();
-                        config.setLocalMode(PanelConfig.MODE_DEMO);
-                        applyEffectiveRenderMode(false);
+                        etOrigin.setText(PanelConfig.PROD_ORIGIN);
                     }
                 });
-                addDialogMiniBtn(row2, "纯原生云端", new Runnable() {
+                addDialogMiniBtn(actionRow, "纯原生云端", new Runnable() {
                     @Override
                     public void run() {
                         dlg.dismiss();
@@ -2303,7 +2276,7 @@ public final class MainActivity extends Activity implements ClockMonitorService.
                         applyEffectiveRenderMode(false);
                     }
                 });
-                addDialogMiniBtn(row2, "重新领设备码", new Runnable() {
+                addDialogMiniBtn(actionRow, "重新领设备码", new Runnable() {
                     @Override
                     public void run() {
                         dlg.dismiss();
@@ -2311,14 +2284,14 @@ public final class MainActivity extends Activity implements ClockMonitorService.
                     }
                 });
                 if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O && !updater.canRequestInstall()) {
-                    addDialogMiniBtn(row2, "开启更新权限", new Runnable() {
+                    addDialogMiniBtn(actionRow, "开启更新权限", new Runnable() {
                         @Override
                         public void run() {
                             openUnknownAppsPermissionSettings();
                         }
                     });
                 }
-                box.addView(row2);
+                box.addView(actionRow);
 
                 dlg.show();
             }
@@ -2329,7 +2302,7 @@ public final class MainActivity extends Activity implements ClockMonitorService.
         Button b = new Button(this);
         b.setText(label);
         b.setAllCaps(false);
-        b.setTextSize(11.5f);
+        b.setTextSize(12.5f);
         b.setOnClickListener(new View.OnClickListener() {
             @Override
             public void onClick(View v) {

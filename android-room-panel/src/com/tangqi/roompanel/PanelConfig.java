@@ -11,7 +11,7 @@ import java.util.List;
 import java.util.UUID;
 
 /**
- * 汤崎「包房钟控」持久化配置与云端热同步配置（v2.1.0）：
+ * 汤崎「包房钟控」持久化配置与云端热同步配置（v2.1.1）：
  * - 免账号登录：持久化 1 年期设备钥匙 yuzu_panel_device（同步 commit 落盘，重启/升级/改终端号密码均不掉绑）；
  * - 兼容从 v2.0.0 覆盖升级：保留旧 yuzu_sid / yuzu_room_terminal 供首次启动自动调用 /panel-device/adopt 平滑转为设备钥匙；
  * - 支持从同源 /apps/room-panel/config.json 热同步语音节点、文案、渲染模式（native / cloud_web）、OTA 巡检频率与云端总开关；
@@ -19,16 +19,13 @@ import java.util.UUID;
  */
 public final class PanelConfig {
 
-    public static final String APP_VERSION_NAME = "2.1.0";
-    public static final int APP_VERSION_CODE = 201000;
+    public static final String APP_VERSION_NAME = "2.1.1";
+    public static final int APP_VERSION_CODE = 201100;
 
     public static final String MODE_NATIVE = "native";
     public static final String MODE_CLOUD_WEB = "cloud_web";
-    public static final String MODE_DEMO = "demo";
 
-    public static final String LOCAL_DEMO_URL = "file:///android_asset/demo/index.html";
     public static final String PROD_ORIGIN = "https://sys.yuzusystem.xyz";
-    public static final String DEMO_ORIGIN = "https://demo.yuzusystem.xyz";
     public static final String DEFAULT_WEB_PATH = "/room-terminal";
 
     private static final String PREF_NAME = "tangqi_room_panel_cfg";
@@ -93,12 +90,8 @@ public final class PanelConfig {
         return prefs;
     }
 
-    /** 有效渲染模式：优先尊重云端热配置下发的 renderMode（除非管理员手动切到离线 Demo） */
+    /** 有效渲染模式：优先尊重云端热配置下发的 renderMode，旧版残留的 demo 值自动归回纯原生 */
     public String getEffectiveMode() {
-        String local = getLocalMode();
-        if (MODE_DEMO.equals(local)) {
-            return MODE_DEMO;
-        }
         String remote = prefs.getString(KEY_REMOTE_RENDER_MODE, "");
         if (MODE_CLOUD_WEB.equals(remote) && !getRemoteWebUrl().isEmpty()) {
             return MODE_CLOUD_WEB;
@@ -106,21 +99,19 @@ public final class PanelConfig {
         if (MODE_NATIVE.equals(remote)) {
             return MODE_NATIVE;
         }
-        return local;
+        return getLocalMode();
     }
 
     public String getLocalMode() {
         String m = prefs.getString(KEY_MODE, MODE_NATIVE);
-        if (MODE_CLOUD_WEB.equals(m) || MODE_DEMO.equals(m)) {
+        if (MODE_CLOUD_WEB.equals(m)) {
             return m;
         }
         return MODE_NATIVE;
     }
 
     public void setLocalMode(String mode) {
-        String clean = MODE_NATIVE;
-        if (MODE_CLOUD_WEB.equals(mode)) clean = MODE_CLOUD_WEB;
-        else if (MODE_DEMO.equals(mode)) clean = MODE_DEMO;
+        String clean = MODE_CLOUD_WEB.equals(mode) ? MODE_CLOUD_WEB : MODE_NATIVE;
         prefs.edit().putString(KEY_MODE, clean).commit();
     }
 
