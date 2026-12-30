@@ -282,6 +282,43 @@ describe('模拟微信', () => {
     }
   });
 
+  it('微信审核环境（envVersion=develop 真机兜底正式网关）仅允许只读 GET 与 /v1/login，拦截全部业务写 POST 防止误写正式门店', async () => {
+    for (const platform of ['android', 'ios', 'ohos']) {
+      const fake = installWx((req) => {
+        const p = path(req.url);
+        if (p === '/v1/home') return { status: 200, data: { stores: [{ code: 'baoan' }], banners: [] } };
+        return { status: 200, data: { ok: true, mockWechat: false } };
+      }, 'develop');
+      (globalThis as unknown as { wx: Record<string, unknown> }).wx.getDeviceInfo = () => ({ platform });
+      const api = await loadApi();
+      // 公开展示读取正常走正式网关
+      await api.show('/v1/home');
+      expect(fake.requests[0]!.url).toBe('https://sys.yuzusystem.xyz/v1/home');
+      const countBefore = fake.requests.length;
+      // 所有业务写 POST 在本机直接拦截，不发任何网络请求（也不触发 /v1/login）
+      for (const writePath of ['/v1/food/orders', '/v1/recharge/orders', '/v1/bind', '/v1/bookings', '/v1/coupon-claims']) {
+        await expect(api.member('POST', writePath, { clientKey: 'k1' })).rejects.toMatchObject({ code: 'DEV_READONLY_ON_RELEASE', status: 403 });
+      }
+      expect(fake.requests.length).toBe(countBefore);
+    }
+    // 正式版与体验版不触发只读拦截
+    for (const [env, expectedUrl] of [
+      ['release', 'https://sys.yuzusystem.xyz/v1/food/orders'],
+      ['trial', 'https://sys.yuzusystem.xyz/trial/v1/food/orders'],
+    ] as const) {
+      const fake = installWx((req) => {
+        const p = path(req.url);
+        if (p === '/v1/health') return { status: 200, data: { ok: true, mockWechat: false } };
+        if (p === '/v1/login') return { status: 200, data: { token: 'v1.ok', expiresAt: future() } };
+        return { status: 200, data: { ordered: true } };
+      }, env);
+      (globalThis as unknown as { wx: Record<string, unknown> }).wx.getDeviceInfo = () => ({ platform: 'android' });
+      const api = await loadApi();
+      await api.member('POST', '/v1/food/orders', { clientKey: 'k1' });
+      expect(fake.requests.some((r) => r.url === expectedUrl)).toBe(true);
+    }
+  });
+
   it('trial 与 release 严格分别走 /trial 与正式网关', async () => {
     for (const [env, expectedBase] of [
       ['trial', 'https://sys.yuzusystem.xyz/trial'],

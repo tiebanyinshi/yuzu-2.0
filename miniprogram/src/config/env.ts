@@ -43,20 +43,24 @@ function devicePlatform(): string {
 }
 
 /**
- * 按小程序运行版本选择网关（docs/MINIPROGRAM.md 第 6 节）：
+ * 是否处于「真机 develop + 默认 DEV_GATEWAY（127.0.0.1:8300）」自动回落正式网关的只读保护模式。
  * - 2026-12-30 0.6.2 正式版审核驳回教训（常见拒绝情形 3.3）：提交 712f63ca3 曾误删 96848c94e 的真机 develop 兜底，
  *   导致微信审核员在真手机（android / ios / ohos）打开提审包（envVersion='develop'）时请求本机 http://127.0.0.1:8300 必然失败，
  *   首页门店卡片报错。且 trial 演示服门店资料不全，故真机 develop + 默认 DEV_GATEWAY 时必须自动回落到正式网关 GATEWAYS.release。
+ * - 同时响应 Codex P1（PR #1192）：当此兜底生效时，api.ts 仅放行只读 GET 与无状态的 /v1/login，
+ *   拦截所有业务写 POST（下单、充值、绑定、预约、领券、客服等），防止开发者默认真机预览误向正式门店写入。
  * - 桌面微信开发者工具模拟器（devtools）、mac/windows 桌面端，以及开发者显式修改 DEV_GATEWAY 为局域网地址时仍严格走 DEV_GATEWAY。
  * - 严禁再次删除此兜底逻辑。
  */
+export function isReleaseFallback(v: EnvVersion = envVersion()): boolean {
+  if (v !== 'develop' || DEV_GATEWAY !== 'http://127.0.0.1:8300') return false;
+  const p = devicePlatform().toLowerCase();
+  return p === 'android' || p === 'ios' || p === 'ohos';
+}
+
 export function gatewayBase(): string {
   const v = envVersion();
-  if (v === 'develop' && DEV_GATEWAY === 'http://127.0.0.1:8300') {
-    const p = devicePlatform().toLowerCase();
-    if (p === 'android' || p === 'ios' || p === 'ohos') return GATEWAYS.release;
-  }
-  return GATEWAYS[v];
+  return isReleaseFallback(v) ? GATEWAYS.release : GATEWAYS[v];
 }
 
 /** 版本号（正式版、体验版有；开发版为空），显示在「我的」页底部 */
