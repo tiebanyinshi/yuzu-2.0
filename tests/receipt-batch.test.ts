@@ -75,11 +75,12 @@ beforeAll(async () => {
 afterAll(async () => ctx.close());
 
 test('几张采购单一起验收、逐行选仓', async ({ step }) => {
-  await step('两张采购单一起收、一行进部门小仓、另加一行：拆成三张收货单一起生效，几张互相列出，原样重提与查回都是整批', async () => {
+  await step('两张采购单一起收、一行进部门小仓：拆成三张收货单一起生效，几张互相列出，原样重提与查回都是整批', async () => {
     const [a, b, c, x] = [mats[0]!, mats[1]!, mats[2]!, mats[3]!];
     const p1 = await po(supplierId, [
       { m: a, qty: 10, price: 500 },
       { m: b, qty: 4, price: 300 },
+      { m: x, qty: 2, price: 150 },
     ]);
     const p2 = await po(supplierId, [{ m: c, qty: 6, price: 200 }]);
     const before = { a: await stock(a.id), b: await stock(b.id), bDept: await deptStock(b.id), c: await stock(c.id), x: await stock(x.id) };
@@ -90,8 +91,7 @@ test('几张采购单一起验收、逐行选仓', async ({ step }) => {
         { materialId: a.id, poLineId: p1.lineOf(a), deliveredMilli: q(10), acceptedMilli: q(8), rejectReason: '破损', warehouseId: CENTRAL_WAREHOUSE_ID, shelf: 'A-1' },
         { materialId: b.id, poLineId: p1.lineOf(b), deliveredMilli: q(4), acceptedMilli: q(4), warehouseId: deptWarehouseId },
         { materialId: c.id, poLineId: p2.lineOf(c), deliveredMilli: q(6), acceptedMilli: q(6), warehouseId: CENTRAL_WAREHOUSE_ID },
-        // 采购单以外另加：跟着总仓里的第一张采购单 p1
-        { materialId: x.id, poLineId: null, deliveredMilli: q(2), acceptedMilli: q(2), warehouseId: CENTRAL_WAREHOUSE_ID },
+        { materialId: x.id, poLineId: p1.lineOf(x), deliveredMilli: q(2), acceptedMilli: q(2), warehouseId: CENTRAL_WAREHOUSE_ID },
       ],
     };
     const res = await receive(body, key);
@@ -113,7 +113,7 @@ test('几张采购单一起验收、逐行选仓', async ({ step }) => {
           .map((o) => o.id)
           .sort(),
       );
-    // 金额各算各的（物资经办看不到单价，从库里读）；另加的一行记在 p1 的总仓那张上
+    // 金额各算各的（物资经办看不到单价，从库里读）
     expect(await amountOf(docs[0]!.id)).toBe(8 * 500 + 2 * 150);
     expect(await amountOf(docs[1]!.id)).toBe(4 * 300);
     expect(await amountOf(docs[2]!.id)).toBe(6 * 200);
@@ -123,8 +123,8 @@ test('几张采购单一起验收、逐行选仓', async ({ step }) => {
     expect(await deptStock(b.id)).toBe(before.bDept + q(4));
     expect(await stock(c.id)).toBe(before.c + q(6));
     expect(await stock(x.id)).toBe(before.x + q(2));
-    // 采购单的到货：p1 收了 8 + 4，p2 收了 6；另加的不算
-    expect(await received(p1.id)).toBe(q(12));
+    // 采购单的到货：p1 收了 8 + 4 + 2，p2 收了 6
+    expect(await received(p1.id)).toBe(q(14));
     expect(await received(p2.id)).toBe(q(6));
     // 同一次记同一个分组（就是那次的操作编号）
     const groups = await ctx.sql<{ g: string }[]>`SELECT DISTINCT receipt_group::text AS g FROM inv_docs WHERE id IN ${ctx.sql(docs.map((d) => d.id))}`;
@@ -145,23 +145,36 @@ test('几张采购单一起验收、逐行选仓', async ({ step }) => {
     expect(back.body.found).toBe(true);
     expect((back.body.docs as { id: number }[]).map((d) => d.id)).toEqual(docs.map((d) => d.id));
   });
-  await step('不关联采购单（库管入库）分两个仓：按仓拆成两张；只进一个仓的照旧一张、没有分组', async () => {
+  await step('一张采购单分两个仓：按仓拆成两张；只进一个仓的照旧一张、没有分组；无采购单（direct）拒收', async () => {
     const [a, b] = [mats[4]!, mats[5]!];
-    const res = await receive({
+    const directOff = await receive({
       direct: true,
       lines: [
         { materialId: a.id, deliveredMilli: q(1), acceptedMilli: q(1), warehouseId: deptWarehouseId },
         { materialId: b.id, deliveredMilli: q(1), acceptedMilli: q(1), warehouseId: CENTRAL_WAREHOUSE_ID },
       ],
     });
-    expect(res.status, JSON.stringify(res.body)).toBe(201);
-    expect((res.body.docs as { warehouse: { id: number }; direct: boolean }[]).map((d) => [d.warehouse.id, d.direct])).toEqual([
-      [CENTRAL_WAREHOUSE_ID, true],
-      [deptWarehouseId, true],
+    expect([directOff.status, directOff.body.error.code]).toEqual([422, 'DIRECT_RECEIPT_OFF']);
+    const pSplit = await po(supplierId, [
+      { m: a, qty: 1, price: 100 },
+      { m: b, qty: 1, price: 100 },
     ]);
+    const res = await receive({
+      purchaseOrderId: pSplit.id,
+      lines: [
+        { materialId: a.id, poLineId: pSplit.lineOf(a), deliveredMilli: q(1), acceptedMilli: q(1), warehouseId: deptWarehouseId },
+        { materialId: b.id, poLineId: pSplit.lineOf(b), deliveredMilli: q(1), acceptedMilli: q(1), warehouseId: CENTRAL_WAREHOUSE_ID },
+      ],
+    });
+    expect(res.status, JSON.stringify(res.body)).toBe(201);
+    expect((res.body.docs as { warehouse: { id: number }; purchaseOrder: { id: number } }[]).map((d) => [d.warehouse.id, d.purchaseOrder.id])).toEqual([
+      [CENTRAL_WAREHOUSE_ID, pSplit.id],
+      [deptWarehouseId, pSplit.id],
+    ]);
+    const pSingle = await po(supplierId, [{ m: a, qty: 1, price: 100 }]);
     const single = await receive({
-      direct: true,
-      lines: [{ materialId: a.id, deliveredMilli: q(1), acceptedMilli: q(1), warehouseId: deptWarehouseId }],
+      purchaseOrderId: pSingle.id,
+      lines: [{ materialId: a.id, poLineId: pSingle.lineOf(a), deliveredMilli: q(1), acceptedMilli: q(1), warehouseId: deptWarehouseId }],
       warehouseId: deptWarehouseId,
     });
     expect(single.status, JSON.stringify(single.body)).toBe(201);

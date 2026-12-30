@@ -15,7 +15,7 @@ import { shiftDate } from '../src/shared/labels';
 import { todayIn } from '../src/server/modules/inventory/common';
 import { docRequestHashes, parseDocRequest } from '../src/server/modules/inventory/docs';
 import { createStaff } from '../src/server/modules/staff';
-import { api, login, PASSWORD, setup, type TestContext, milli as q, ok } from './helpers';
+import { api, login, PASSWORD, setup, type TestContext, useLegacyQuoteThreshold, milli as q, ok } from './helpers';
 
 let ctx: TestContext;
 let today: string;
@@ -41,6 +41,7 @@ const whStock = async (wh: number, id: number) =>
 
 beforeAll(async () => {
   ctx = await setup();
+  await useLegacyQuoteThreshold(ctx);
   today = todayIn(ctx.config.timezone);
   const d = await api(ctx.app, ctx.owner, 'POST', '/api/inventory/departments', { name: 'P03 厨房' });
   deptId = d.body.find((x: { name: string }) => x.name === 'P03 厨房').id;
@@ -57,8 +58,20 @@ beforeAll(async () => {
 afterAll(async () => ctx.close());
 
 test('需求 3 收货入库位置可选', async ({ step }) => {
-  const receipt = (lines: Record<string, unknown>[], extra: Record<string, unknown> = {}, who = () => keeper) =>
-    api(ctx.app, who(), 'POST', '/api/inventory/docs', { clientKey: randomUUID(), docType: 'receipt', docDate: today, supplierId, direct: true, lines, ...extra });
+  const receipt = async (lines: Record<string, unknown>[], extra: Record<string, unknown> = {}, who = () => keeper) => {
+    const mids = [...new Set(lines.map((l) => l.materialId as number))];
+    const poRes = await api(ctx.app, ctx.owner, 'POST', '/api/purchase-orders', {
+      clientKey: randomUUID(),
+      supplierId,
+      orderDate: today,
+      approveNow: true,
+      lines: mids.map((materialId) => ({ materialId, purchaseQtyMilli: q(10), priceCents: 200 })),
+    });
+    expect(poRes.status, JSON.stringify(poRes.body)).toBe(201);
+    const po = poRes.body.po as { id: number; lines: { id: number; materialId: number }[] };
+    const withPo = lines.map((l) => ({ ...l, poLineId: po.lines.find((pl) => pl.materialId === l.materialId)!.id }));
+    return api(ctx.app, who(), 'POST', '/api/inventory/docs', { clientKey: randomUUID(), docType: 'receipt', docDate: today, supplierId, purchaseOrderId: po.id, lines: withPo, ...extra });
+  };
   const line = (materialId: number, n: number, over: Record<string, unknown> = {}) => ({ materialId, deliveredMilli: q(n), acceptedMilli: q(n), ...over });
 
   await step('库管收货选部门小仓：数量记到那个小仓、总仓不动；单据记着这个仓；按仓查库存查得到', async () => {
@@ -113,7 +126,7 @@ test('需求 3 收货入库位置可选', async ({ step }) => {
     expect(urgent.status).toBe(400);
   });
   await step('请求摘要：不选仓（总仓）时与升级前的请求一样', () => {
-    const raw = { clientKey: randomUUID(), docType: 'receipt', docDate: today, supplierId, direct: true, lines: [line(1, 1)] };
+    const raw = { clientKey: randomUUID(), docType: 'receipt', docDate: today, supplierId, purchaseOrderId: 2, lines: [line(1, 1, { poLineId: 3 })] };
     const before = parseDocRequest(raw);
     const now = parseDocRequest({ ...raw, warehouseId: null });
     expect(docRequestHashes(now.body, now.meta).requestHash).toBe(docRequestHashes(before.body, before.meta).requestHash);
