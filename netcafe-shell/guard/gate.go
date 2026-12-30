@@ -16,7 +16,7 @@ import (
 	"time"
 )
 
-const version = "0.5.0"
+const version = "0.6.0"
 const maxAge = 12 * time.Second
 
 type config struct {
@@ -177,7 +177,7 @@ func openServer(c config, host string) (*server, error) {
 }
 
 // 与装机工具相同，先匿名核对实例，再验证门店、电脑、设备、网卡和已绑定台位。
-func (s *server) check(ctx context.Context) bool {
+func (s *server) ping(ctx context.Context) bool {
 	req, err := http.NewRequestWithContext(ctx, "GET", s.Origin+"/api/ping", nil)
 	if err != nil {
 		return false
@@ -193,6 +193,13 @@ func (s *server) check(ctx context.Context) bool {
 	}
 	data, err := io.ReadAll(io.LimitReader(resp.Body, 16385))
 	if err != nil || resp.StatusCode != 200 || len(data) > 16384 || json.Unmarshal(data, &ping) != nil || !ping.OK || ping.Instance != s.Instance {
+		return false
+	}
+	return true
+}
+
+func (s *server) check(ctx context.Context) bool {
+	if !s.ping(ctx) {
 		return false
 	}
 	payload, _ := json.Marshal(map[string]any{"mac": s.MAC, "hostname": s.hostname, "storeId": s.StoreID})

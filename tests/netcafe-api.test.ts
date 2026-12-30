@@ -26,6 +26,15 @@ async function send(path: string, payload: object, headers: Record<string, strin
   const res = await ctx.app.inject({ method: 'POST', url: '/api/netcafe/seat/' + path, headers: { 'x-netcafe-instance': ctx.config.instance, ...headers }, payload });
   return { status: res.statusCode, body: res.json() };
 }
+// 单独模拟装机电脑的请求来源，避免和已有装机限流用例互相消耗额度。
+const installation = (which = one) =>
+  ctx.app.inject({
+    method: 'POST',
+    url: '/api/netcafe/seat/check',
+    remoteAddress: '127.0.0.7',
+    headers: { 'x-netcafe-instance': ctx.config.instance, ...which.keys },
+    payload: { mac: which.report.mac, hostname: which.report.hostname, storeId: 1, install: true },
+  });
 const report = (which = one) => ok<NetcafePoll>(send('poll', which.report, which.keys));
 const admin = (path: string, data: object) => api(ctx.app, ctx.owner, 'POST', '/api/admin/netcafe/' + path, data);
 const view = () => ok<NetcafeView>(api(ctx.app, ctx.owner, 'GET', '/api/admin/netcafe'));
@@ -67,6 +76,7 @@ it('默认关闭，正式、影子及未知实例不能用；场地、电脑、�
 });
 
 it('装机预检不登记机位，门店、实例、凭据与下机权限均须核对', async () => {
+  expect((await installation()).statusCode).toBe(401);
   expect(await ok(check(one))).toEqual({ instance: ctx.config.instance, registered: false, spaceCode: null, tariff: null, endEnabled: true });
   expect((await check(one, 2)).status).toBe(401);
   expect((await check({ ...one, keys: { ...one.keys, authorization: 'Bearer ' + secret() } })).status).toBe(401);
@@ -154,6 +164,10 @@ it('游戏库拒绝任意路径、指令或伪造封面，重复保存只新增�
   const add = await ok(admin('games', game));
   expect(await ok(admin('games', game))).toEqual(add);
   expect((await admin('games', { ...game, name: '改名' })).status).toBe(409);
+  const machines = (await view()).machines;
+  expect((await installation()).json()).toEqual({ instance: ctx.config.instance, registered: true, spaceCode: 'NB01', executables: [game.executable] });
+  expect((await installation({ ...one, keys: two.keys })).statusCode).toBe(409);
+  expect((await view()).machines).toEqual(machines);
   const files = await ok(send('inventory', { bindingVersion: 2 }));
   expect(files).toEqual([{ id: add.id, version: 1, executable: game.executable }]);
   const games = (await view()).games;
@@ -165,6 +179,7 @@ it('只能操作自己的在用单，机位核对后才可启动，重复报数�
   const v = await view();
   const guest = await enterWithBill(ctx, seqTag('N', 1));
   const open = await ok<UsageDetail>(api(ctx.app, ctx.clerk, 'POST', '/api/usages', { clientKey: randomUUID(), spaceId: v.spaces[0]!.id, tagCode: guest.tagCode }));
+  expect((await installation()).statusCode).toBe(409);
   const context = { usageId: open.id, bindingVersion: 2 };
   ctx.config.netcafe!.operatorId = ctx.ownerId;
   expect((await report()).endEnabled).toBe(false);
