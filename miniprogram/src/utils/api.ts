@@ -5,7 +5,7 @@
 //   · 网关是「模拟微信」时（只在开发版、体验版，正式版一律不用）：登录用 mock-<名字>，绑定用手动填的手机号。
 // 网关与门店系统返回的错误文字面向顾客，原样显示。
 
-import { envVersion, gatewayBase } from '../config/env';
+import { envVersion, gatewayBase, isReleaseFallback } from '../config/env';
 
 export interface ApiError {
   readonly api: true;
@@ -44,7 +44,16 @@ interface Raw {
   retryAfterMs?: number;
 }
 
+const READONLY_FALLBACK_ERR = () =>
+  apiError('DEV_READONLY_ON_RELEASE', '当前为开发版真机预览（未配置开发网关），已开启只读保护，不会向正式门店提交下单或变更', 403);
+
+function isBlockedFallbackWrite(method: 'GET' | 'POST', path: string): boolean {
+  const pathname = path.split('?')[0];
+  return method !== 'GET' && pathname !== '/v1/login' && isReleaseFallback();
+}
+
 function send(method: 'GET' | 'POST', path: string, body: Record<string, unknown> | undefined, token: string | null): Promise<Raw> {
+  if (isBlockedFallbackWrite(method, path)) return Promise.reject(READONLY_FALLBACK_ERR());
   return new Promise((resolve, reject) => {
     const header: Record<string, string> = { 'content-type': 'application/json' };
     if (token) header.authorization = 'Bearer ' + token;
@@ -269,6 +278,7 @@ export function ensureSession(): Promise<string> {
 
 /** 会员相关的接口：带网关会话；会话失效时重新登录、重发一次；门店正忙（确定没处理）时带原编号短暂自动重发 */
 export async function member<T>(method: 'GET' | 'POST', path: string, body?: Record<string, unknown>): Promise<T> {
+  if (isBlockedFallbackWrite(method, path)) throw READONLY_FALLBACK_ERR();
   let r = await sendWithBusyRetry(method, path, body, await ensureSession());
   if (r.status === 401 && errorOf(r).code === 'SESSION_REQUIRED') {
     clearSession();
