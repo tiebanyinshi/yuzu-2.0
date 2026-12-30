@@ -55,16 +55,11 @@ import {
   registerInboundRoutes,
   registerInTransitRoutes,
   registerMaterialCategoryRoutes,
-  registerMaterialMergeRoutes,
-  registerOldStockRoutes,
-  registerOldStockOutRoutes,
   registerMaterialSaveRoutes,
   registerPickGroupRoutes,
   registerReceiptPriceRoutes,
   registerRequestStopRoutes,
 } from './modules/inventory';
-import { registerReceiptImportRoutes } from './modules/inventory/direct-import';
-import { registerLedgerImportRoutes } from './modules/inventory/ledger-import';
 import { registerMasterRoutes } from './modules/inventory/master';
 import { registerPayableRoutes } from './modules/inventory/payables';
 import { registerCycleRoutes } from './modules/inventory/cycles';
@@ -636,16 +631,10 @@ export async function buildApp(sql: Sql, config: AppConfig): Promise<FastifyInst
   registerMaterialSaveRoutes(app, deps);
   registerPickGroupRoutes(app, deps);
   registerMaterialCategoryRoutes(app, deps);
-  registerOldStockRoutes(app, deps);
-  registerOldStockOutRoutes(app, deps);
-  registerMaterialMergeRoutes(app, deps);
   registerDeptCostRoutes(app, deps);
   registerDocRoutes(app, deps);
   registerInboundRoutes(app, deps);
   registerInTransitRoutes(app, deps);
-  // 8.1.9 库管入库的台账模板与一键导入（docs/ERP_V819.md 第 3.2 节）
-  registerReceiptImportRoutes(app, deps);
-  registerLedgerImportRoutes(app, deps);
   registerReportRoutes(app, deps);
   registerDeptStockRoutes(app, deps);
   // 部门自己的东西（docs/DEPT_ITEMS.md）：退库、虚拟资产

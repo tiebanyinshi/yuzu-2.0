@@ -71,7 +71,8 @@ export function CupLabelPrinterCard({ data, queryKey, editable }: { data: Dining
     <Card className="p-5" data-testid="dining-cup-printer">
       <SectionTitle>水吧杯贴</SectionTitle>
       <p className="mt-1 text-[12.5px] text-ink-3">
-        水吧的单下好以后，杯贴自动打到这台标签机（一杯一张，写取餐号、第几杯、品名、做法；打包的写「打包」）。不选就不自动出，吧台照旧选中一单按 F7 打。各店各选。
+        水吧、果吧共用这台标签机：单子下好以后，杯贴与果盒贴自动打到这台标签机（一杯/一份一张，水吧写取餐号，果吧写房号或手牌桌号，写品名与做法；打包的写「打包」）。不选就不自动出，吧台照旧选中一单按
+        F7 打。各店各选。
       </p>
       <div className="mt-3 flex flex-wrap items-center gap-3">
         <Select

@@ -16,10 +16,11 @@ import android.widget.TextView;
 import android.widget.Toast;
 
 import java.nio.charset.Charset;
+import java.util.List;
 
 /**
- * 外壳设置（左上角连点 5 下或按菜单键）：看状态、改这台设备的硬件设置、检查更新。门店系统地址改走 MainActivity.showSetup（要重新核对实例）。
- * 只改这台设备，不碰门店系统里的任何数据。
+ * 外壳设置（左上角连点 5 下或按菜单键）：看状态、改这台设备的硬件设置（含商米 D3 外接 USB 打印机与自动出单中继）、检查更新。
+ * 门店系统地址改走 MainActivity.showSetup（要重新核对实例）。只改这台设备，不碰门店系统里的任何数据。
  */
 final class SettingsDialog {
     private SettingsDialog() {
@@ -49,11 +50,45 @@ final class SettingsDialog {
         EditText format = field(a, box, "卡号格式：auto 自动 / text 原样文字 / hex 十六进制", c.cardFormat(), false);
         EditText bridgePort = field(a, box, "设备服务端口（页面「本机终端」里的地址要一致）", String.valueOf(c.bridgePort()), true);
 
-        box.addView(section(a, "机身打印机"));
-        CheckBox silent = check(a, box, "页面上点打印时，小票、标签直接打到机身打印机（A4 照旧弹系统打印）", c.silentPrint());
-        CheckBox relay = check(a, box, "打印中继：服务器直连时把机身打印机当网口打印机（后台登记 IP 与端口）", c.relayEnabled());
-        EditText relayPort = field(a, box, "中继端口", String.valueOf(c.relayPort()), true);
+        box.addView(section(a, "打印机与自动出单中继（机身 / 商米 D3 外接 USB）"));
+        CheckBox silent = check(a, box, "页面上点打印时，小票、标签直接静默打到机身或外接 USB 小票机（A4 照旧弹系统打印）", c.silentPrint());
+        CheckBox relay = check(a, box, "开启打印中继（系统下单自动出单）：把机身或外接 USB 打印机转为网口打印机，后台「设备」填本机局域网 IP + 端口", c.relayEnabled());
+        EditText relayPort = field(a, box, "中继起始端口（默认 9100；同一台接多台 USB 打印机时依次 9100、9101…）", String.valueOf(c.relayPort()), true);
+        EditText relayMap = field(a, box, "固定端口映射（选填，防多台 USB 打印机重启对调，例 9100=04B8:0E28;9101=0FE6:811E，空 = 自动分配）", c.relayMap(), false);
         EditText relayAllow = field(a, box, "只收这些服务器 IP（逗号隔开，空 = 不限）", c.relayAllow(), false);
+
+        box.addView(action(a, "一键固定当前已连接打印机的端口分配", () -> {
+            int base = parseInt(relayPort, StoreConfig.DEFAULT_RELAY_PORT, 65535);
+            String suggested = hw.buildCurrentRelayMap(base);
+            if (suggested.isEmpty()) {
+                Toast.makeText(a, "当前还没检测到机身或外接 USB 打印机，请插好开机后再点", Toast.LENGTH_LONG).show();
+            } else {
+                relayMap.setText(suggested);
+                Toast.makeText(a, "已填入固定映射：" + suggested + "（点右下角「保存」生效）", Toast.LENGTH_LONG).show();
+            }
+        }));
+        box.addView(action(a, "重新扫描 / 申请外接 USB 打印机权限", () -> {
+            UsbPrinters up2 = hw.usbPrinters();
+            if (up2 != null) up2.rescan(true);
+            a.getWindow().getDecorView().postDelayed(() -> status.setText(hw.statusText() + "\n外壳更新：" + up.status()), 600);
+            Toast.makeText(a, "已触发 USB 打印机扫描，若弹出系统授权请勾选「默认」并点允许", Toast.LENGTH_LONG).show();
+        }));
+        if (hw.printer().available()) {
+            box.addView(action(a, "机身打印机打一张测试单", () -> new Thread(() -> {
+                String err = hw.printer().printRaw(testSlip(c, "机身打印机"));
+                a.runOnUiThread(() -> Toast.makeText(a, err == null ? "机身测试单已打出" : "没打出：" + err, Toast.LENGTH_LONG).show());
+            }, "yuzu-test-inner-print").start()));
+        }
+        UsbPrinters usbList = hw.usbPrinters();
+        List<UsbPrinters.Entry> entries = usbList == null ? null : usbList.listEntries();
+        if (entries != null) {
+            for (final UsbPrinters.Entry entry : entries) {
+                box.addView(action(a, "外接测试打印：" + entry.info.label, () -> new Thread(() -> {
+                    String err = usbList.printRawTo(entry, testSlip(c, entry.info.label));
+                    a.runOnUiThread(() -> Toast.makeText(a, err == null ? "测试单已发往 " + entry.info.label : "没打出：" + err, Toast.LENGTH_LONG).show());
+                }, "yuzu-test-usb-print").start()));
+            }
+        }
 
         box.addView(section(a, "这台设备"));
         CheckBox autostart = check(a, box, "开机自动打开", c.autostart());
@@ -71,10 +106,6 @@ final class SettingsDialog {
             holder[0].dismiss();
             a.reloadPage();
         }));
-        box.addView(action(a, "机身打印机打一张测试", () -> new Thread(() -> {
-            String err = hw.printer().printRaw(testSlip(c));
-            a.runOnUiThread(() -> Toast.makeText(a, err == null ? "测试单已打出" : "没打出：" + err, Toast.LENGTH_LONG).show());
-        }, "yuzu-test-print").start()));
         box.addView(action(a, "检查外壳更新", () -> {
             up.checkIfDue(true);
             Toast.makeText(a, "正在检查，过一会儿再打开设置看结果", Toast.LENGTH_SHORT).show();
@@ -108,6 +139,7 @@ final class SettingsDialog {
                             .putBoolean("silent_print", silent.isChecked())
                             .putBoolean("relay", relay.isChecked())
                             .putInt("relay_port", parseInt(relayPort, StoreConfig.DEFAULT_RELAY_PORT, 65535))
+                            .putString("relay_map", relayMap.getText().toString().trim())
                             .putString("relay_allow", relayAllow.getText().toString().trim())
                             .putBoolean("autostart", autostart.isChecked())
                             .putBoolean("keep_screen_on", screenOn.isChecked())
@@ -144,17 +176,19 @@ final class SettingsDialog {
         }
     }
 
-    /** 测试单：ESC/POS，GB18030 汉字 */
-    static byte[] testSlip(StoreConfig c) {
-        String text = "柚子门店 测试单\n外壳 " + BuildConfig.VERSION_NAME + "\n终端 " + c.terminalName() + "\n" + BridgeServer.isoNow() + "\n\n\n";
+    /** 测试单：ESC/POS，GB18030 汉字 + 切刀 */
+    static byte[] testSlip(StoreConfig c, String targetLabel) {
+        String text = "柚子门店 测试单\n外壳 " + BuildConfig.VERSION_NAME + "\n终端 " + c.terminalName()
+                + "\n打印机 " + targetLabel + "\n" + BridgeServer.isoNow() + "\n\n\n\n";
         byte[] body = text.getBytes(Charset.forName("GB18030"));
-        byte[] out = new byte[body.length + 5];
+        byte[] out = new byte[body.length + 6];
         out[0] = 0x1b;
         out[1] = 0x40;
         System.arraycopy(body, 0, out, 2, body.length);
-        out[out.length - 3] = 0x1d;
-        out[out.length - 2] = 0x56;
-        out[out.length - 1] = 0x01;
+        out[out.length - 4] = 0x1d;
+        out[out.length - 3] = 0x56;
+        out[out.length - 2] = 0x42;
+        out[out.length - 1] = 0x00;
         return out;
     }
 

@@ -118,7 +118,7 @@ test('新建 SKU：物料一级一级点大类、小类，也能搜；供应商�
 });
 
 test('收货单：弹窗里扫码只加一行；领料单：「按分类选」加一行接着敲数量，加过的不能再选', async ({ page }) => {
-  await open(page, '/inventory/new/receipt');
+  await open(page, '/purchasing/urgent/new');
   const { one, other } = await sorted(page);
   await page.reload();
   const dialog = page.getByTestId('by-category-dialog');

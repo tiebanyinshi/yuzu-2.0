@@ -83,7 +83,7 @@ export function TicketDetail({
       <div className="mt-2.5">
         <ActRow acts={acts} where="side" />
       </div>
-      {t.outlet === 'water' && t.state !== 'gone' && (
+      {(t.outlet === 'water' || t.outlet === 'fruit') && t.state !== 'gone' && (
         <div className="mt-2 flex flex-wrap items-center gap-2 text-[12px] text-ink-3">
           <PrintButton path={`/print/cup-labels/${encodeURIComponent(t.orderNo)}`} size="sm" testId="bar-cup-print">
             打这一单杯贴

@@ -39,6 +39,12 @@ const layout = z.object({
       z.object({
         id: z.string().regex(/^[a-zA-Z0-9-]{1,60}$/),
         role: z.enum(Object.keys(printNames) as (keyof typeof printNames)[]),
+        field: z
+          .string()
+          .regex(/^[a-z0-9_]{1,40}$/)
+          .optional(),
+        hidden: z.boolean().optional(),
+        split: z.boolean().optional(),
         x: z.number().min(0).max(72),
         y: z.number().min(0).max(70),
         w: z.number().min(0.25).max(72),
@@ -57,7 +63,7 @@ const layout = z.object({
       }),
     )
     .min(1)
-    .max(26),
+    .max(48),
 });
 const input = z.object({ ...publicationFields, storeId: z.number().int().positive(), version: z.number().int().nonnegative(), action: z.enum(['save', 'publish', 'restore', 'disable']), layout });
 async function load(db: Db, type: PrintType): Promise<PrintRevision> {

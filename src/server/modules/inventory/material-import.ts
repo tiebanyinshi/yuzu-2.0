@@ -58,7 +58,7 @@ import {
 import { effectiveManageMode, isIssuedCode, ownCodeIn, type ManageMode } from '@shared/material-categories';
 import { isExportedSheet, unitProblems } from '@shared/material-rules';
 import { SIMILAR_LIMIT, specKey } from '@shared/material-similar';
-import { sameUnit, tidyName } from '@shared/old-stock';
+import { sameUnit, tidyName } from '@shared/material-rules';
 import { can } from '@shared/permissions';
 import { SHOP_SKU_STATUS_LABELS, type ShopSkuStatus } from '@shared/shop';
 import { parseYuan } from '@shared/money';

@@ -1,5 +1,5 @@
 import { encode } from 'uqr';
-import { isLabel, printWidth, type PaperData, type PrintBlock, type PrintLayout } from './print-design';
+import { isLabel, printFieldDef, printWidth, type PaperData, type PrintBlock, type PrintLayout, type PrintType } from './print-design';
 import { touchillMarkVector } from './touchill-print';
 
 export const dot = (value: number) => Math.round(value * 8);
@@ -9,10 +9,103 @@ export const families = {
   round: '"Arial Rounded MT Bold", "Hiragino Maru Gothic Pro", "Noto Sans CJK SC", "Zhuque Fangsong (technical preview)", sans-serif',
   mono: '"Courier New", "PT Mono", "Heiti TC", "Noto Sans CJK SC", "Zhuque Fangsong (technical preview)", monospace',
 };
+
+/** 按前缀标签与排版模式格式化字段内容；值为空时返回空数组（实际打单自动折叠不留空行） */
+export function formatFieldLines(raw: string | string[] | undefined, prefix: string, split?: boolean): string[] {
+  const list = (Array.isArray(raw) ? raw : raw ? [raw] : []).map((s) => s.trim()).filter(Boolean);
+  if (list.length === 0) return [];
+  const p = prefix.trim();
+  if (!p) return list;
+  if (p.includes('{{v}}')) return list.map((line) => p.replaceAll('{{v}}', line));
+  const sep = split && !list[0]!.includes('\t') ? '\t' : p.endsWith('：') || p.endsWith(':') ? '' : ' ';
+  return [`${p}${sep}${list[0]!}`, ...list.slice(1)];
+}
+
+const isItemFieldBlock = (type: PrintType, b: PrintBlock) => b.role === 'field' && !!b.field && printFieldDef(type, b.field)?.scope === 'item';
+
+interface PaintedBox {
+  entry: PrintBlock;
+  words: string[];
+  left: number;
+  top: number;
+  width: number;
+  height: number;
+  rowHeight: number;
+  system?: boolean;
+}
+
+const NOTICE_BLOCK: PrintBlock = {
+  id: 'sys-notice',
+  role: 'custom',
+  x: 1,
+  y: 0.6,
+  w: 70,
+  h: 4.8,
+  size: 3.2,
+  bold: true,
+  face: 'sans',
+  align: 'center',
+  invert: true,
+  value: '',
+};
+
 export function rectangles(layout: PrintLayout, values: PaperData) {
   const fixed = isLabel(layout.type);
   let cursor = 12;
-  const boxes = layout.blocks.map((entry) => {
+  const boxes: PaintedBox[] = [];
+
+  const pushBox = (entry: PrintBlock, words: string[], system = false) => {
+    const left = dot(entry.x);
+    const width = dot(entry.w);
+    const rowHeight = dot(entry.h);
+    const top = fixed ? dot(entry.y) : cursor + dot(entry.y);
+    const height = fixed ? rowHeight : rowHeight * words.length;
+    cursor = top + height;
+    boxes.push({ entry, words, left, top, width, height, rowHeight, system });
+  };
+
+  if (!fixed && values.notice?.trim()) {
+    pushBox(NOTICE_BLOCK, [values.notice.trim()], true);
+  }
+
+  for (let i = 0; i < layout.blocks.length; ) {
+    const entry = layout.blocks[i]!;
+    if (entry.hidden) {
+      i += 1;
+      continue;
+    }
+
+    // 80mm 重复明细字段：把相邻的明细字段收成一组，按实际 rows 逐条重复绘制
+    if (!fixed && isItemFieldBlock(layout.type, entry)) {
+      const group: PrintBlock[] = [];
+      let j = i;
+      while (j < layout.blocks.length) {
+        const cur = layout.blocks[j]!;
+        if (isItemFieldBlock(layout.type, cur)) {
+          if (!cur.hidden) group.push(cur);
+          j += 1;
+        } else {
+          break;
+        }
+      }
+      const rows = values.rows ?? [];
+      for (const row of rows) {
+        for (const itemEntry of group) {
+          const words = formatFieldLines(row[itemEntry.field!], itemEntry.value, itemEntry.split);
+          if (words.length > 0) pushBox(itemEntry, words);
+        }
+      }
+      i = j;
+      continue;
+    }
+
+    if (entry.role === 'field') {
+      const words = formatFieldLines(values.fields?.[entry.field ?? ''], entry.value, entry.split);
+      if (words.length > 0) pushBox(entry, words);
+      i += 1;
+      continue;
+    }
+
     const { role } = entry;
     const raw = values[role] ?? '';
     const rows = typeof raw === 'string' ? [raw] : raw;
@@ -24,16 +117,13 @@ export function rectangles(layout: PrintLayout, values: PaperData) {
           : rows.length
             ? rows
             : [''];
-    const left = dot(entry.x),
-      width = dot(entry.w);
-    const rowHeight = dot(entry.h);
-    const top = fixed ? dot(entry.y) : cursor + dot(entry.y);
-    const height = fixed ? rowHeight : rowHeight * words.length;
-    cursor = top + height;
-    return { entry, words, left, top, width, height, rowHeight };
-  });
+    pushBox(entry, words);
+    i += 1;
+  }
+
   return { boxes, width: dot(printWidth(layout.type)), height: fixed ? dot(layout.type === 'compact' ? 30 : 70) : cursor + 24 };
 }
+
 function drawMark(context: CanvasRenderingContext2D, entry: PrintBlock, width: number, height: number, Path: typeof Path2D) {
   if (entry.vector) {
     const {
@@ -61,6 +151,7 @@ function drawMark(context: CanvasRenderingContext2D, entry: PrintBlock, width: n
     for (const d of touchillMarkVector.paths) context.fill(new Path(d));
   }
 }
+
 export function paint(context: CanvasRenderingContext2D, layout: PrintLayout, values: PaperData, Path: typeof Path2D, resolveFont?: ((text: string) => string) | null) {
   const frame = rectangles(layout, values);
   context.fillStyle = '#fff';
@@ -107,7 +198,7 @@ export function paint(context: CanvasRenderingContext2D, layout: PrintLayout, va
           context.font = (entry.bold ? '700 ' : '400 ') + size + 'px ' + family;
         };
         setFont();
-        while (context.measureText(text).width > available && size > 16) {
+        while (context.measureText(text).width > available && size > 14) {
           size--;
           setFont();
         }

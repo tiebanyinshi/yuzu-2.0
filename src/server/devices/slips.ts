@@ -285,7 +285,42 @@ export function buildCheckoutSlip(d: CheckoutPrint, meta: SlipMeta, capture?: Pa
   if (d.note) s.text(`备注：${d.note}`);
   if (d.status === 'completed' && d.remainingMates.length > 0) s.text(`同行仍在店：${d.remainingMates.join('、')}（另行结账）`);
   if (custom) {
-    const fields = { brand: meta.storeName, ...rows };
+    const granularRows: Array<Record<string, string | string[]>> = [];
+    for (const b of d.bills) {
+      for (const l of b.lines) {
+        const view = l.lineDiscount ? checkoutLineView(l) : null;
+        const details = [view?.detail ?? '', l.lineDiscount?.note ?? '', l.technician ? `技师 ${l.technician}` : '', l.quantity > 1 ? `${l.quantity} × ${yuan(l.unitPrice)}` : ''].filter(Boolean);
+        granularRows.push({
+          item_name: `${view ? (view.mark ?? '【套餐内】') : ''}${l.name}${perkMarks(l.perks)} ×${l.quantity}\t${yuan(view ? view.amount : l.amount)}`,
+          item_detail: details.join(' · '),
+        });
+      }
+    }
+    const guestHead = d.bills.map((b) => `${b.tableName !== null ? `桌台 ${b.tableName}` : `手牌 ${b.tagCode}`}\t${b.memberName ? `会员 ${b.memberName}` : b.guestLabel || '散客'}`);
+    const stayInfo = d.bills.map((b) => `${b.tableName !== null ? `用餐 ${b.guests} 人 · ` : '在店 '}${Math.floor(b.stayMinutes / 60)} 小时 ${b.stayMinutes % 60} 分`);
+    const perksLines = d.perks.map((k) => `${perkTitle(k)}\t-${yuan(k.amount)}`);
+    const paymentLines = tenders.map((p) => `${methodLabel(p.method)}${p.method === 'wallet' && p.memberName ? ` · ${p.memberName}` : ''}\t${yuan(p.amount)}`);
+    const walletBalances = tenders.filter((p) => p.method === 'wallet' && p.balance).map((p) => `扣后 本金 ${yuan(p.balance!.after.principal)} / 赠金 ${yuan(p.balance!.after.bonus)}`);
+    const fields: PaperData = {
+      brand: meta.storeName,
+      notice: meta.production ? undefined : `【${meta.instanceLabel} · 不是正式服】`,
+      fields: {
+        checkout_no: d.checkoutNo,
+        business_date: d.businessDate,
+        checkout_time: stampTextOf(d.createdAt, tz),
+        operator: d.operatorName,
+        guest_head: guestHead,
+        stay_info: stayInfo,
+        total_amount: yuan(d.totalAmount),
+        perks_detail: perksLines,
+        paid_amount: paid !== null ? yuan(paid) : '',
+        payments_list: paymentLines.length ? paymentLines : [d.perks.length > 0 ? '优惠后应付为 0，未收款' : '应收为 0，未收款'],
+        wallet_balance: walletBalances,
+        checkout_note: [d.note ?? '', d.status === 'voided' ? `已反结账作废：${d.voidReason ?? ''}` : ''].filter(Boolean).join(' · '),
+      },
+      rows: granularRows,
+      ...rows,
+    };
     if (capture) Object.assign(capture, fields);
     const image = meta.layout && renderReceipt(meta.layout, fields);
     if (image) {
@@ -312,14 +347,30 @@ export function buildCheckoutSlip(d: CheckoutPrint, meta: SlipMeta, capture?: Pa
 export function buildRefundSlip(d: RefundDetail, meta: SlipMeta): Buffer {
   const tz = meta.timeZone;
   if (meta.layout && meta.paperWidth !== 58) {
+    const target = [...d.tagCodes, ...d.tableNames].join('、');
     const fields: PaperData = {
       brand: meta.storeName,
+      notice: !meta.production ? `【${meta.instanceLabel} · 不是正式服】` : d.status === 'voided' ? '【已作废 · 本单不算】' : undefined,
+      fields: {
+        refund_no: d.refundNo,
+        checkout_no: d.checkoutNo,
+        target_code: target,
+        refund_time: stampTextOf(d.createdAt, tz),
+        operator: d.operatorName,
+        refund_total: `-${yuan(d.amount)}`,
+        refund_payments: d.payments.map((p) => `${payLabel(p.method)}\t${yuan(p.amount)}`),
+        refund_reason: d.reason,
+      },
+      rows: d.items.map((i) => ({
+        item_name: `${i.name}\t${yuan(i.amount)}`,
+        item_detail: `${i.category} · ${i.quantity > 0 ? `退 ${i.quantity} 份` : '只退钱、不退份数'}`,
+      })),
       meta: [
         ...(!meta.production ? [`【${meta.instanceLabel} · 不是正式服】`] : []),
         ...(d.status === 'voided' ? ['【已作废 · 本单不算】'] : []),
         `单号\t${d.refundNo}`,
         `原结账单\t${d.checkoutNo}`,
-        ...(d.tagCodes.length > 0 || d.tableNames.length > 0 ? [`${d.tableNames.length ? '桌台' : '手牌'}\t${[...d.tagCodes, ...d.tableNames].join('、')}`] : []),
+        ...(target ? [`${d.tableNames.length ? '桌台' : '手牌'}\t${target}`] : []),
         `营业日\t${d.businessDate}`,
         `退款时间\t${stampTextOf(d.createdAt, tz)}`,
         `经办\t${d.operatorName}`,
@@ -379,6 +430,22 @@ export function buildShiftSlip(r: ShiftRecord, meta: SlipMeta): Buffer {
     const diff = closed && r.countedCash !== null ? r.countedCash - expectedCash : null;
     const fields: PaperData = {
       brand: meta.storeName,
+      notice: !meta.production ? `【${meta.instanceLabel} · 不是正式服】` : !closed ? '当班中，尚未交班（预览）' : undefined,
+      fields: {
+        shift_no: r.shiftNo,
+        business_date: r.businessDate,
+        staff_or_drawer: r.drawerName ?? r.staffName,
+        shift_period: `${stampTextOf(r.startedAt, tz)} – ${r.endedAt ? stampTextOf(r.endedAt, tz) : '当班中'}`,
+        opening_cash: yuan(r.openingCash),
+        checkout_summary: [`前台结账 ${sum.checkouts.count} 张\t${yuan(sum.checkouts.total)}`, ...sum.checkoutByMethod.map((m) => `  ${methodLabel(m.method)} ${m.count}笔\t${yuan(m.amount)}`)],
+        recharge_summary: [`会员充值 ${sum.recharges.count} 笔\t${yuan(sum.recharges.paid)}`, ...sum.recharges.byMethod.map((m) => `  ${payLabel(m.method)} ${m.count}笔\t${yuan(m.amount)}`)],
+        deposit_summary: [...(sum.cash.deposit ? [`押金现金净额\t${yuan(sum.cash.deposit)}`] : []), ...(sum.cash.countCard ? [`次卡现金净额\t${yuan(sum.cash.countCard)}`] : [])],
+        wallet_summary: [`储值消费 ${sum.walletConsumes.count} 笔\t${yuan(sum.walletConsumes.total)}`],
+        cash_expected: yuan(expectedCash),
+        cash_counted: closed && r.countedCash !== null ? yuan(r.countedCash) : '',
+        cash_diff: diff !== null ? (diff === 0 ? '账实相符' : diff > 0 ? `长款 +${yuan(diff)}` : `短款 -${yuan(-diff)}`) : '',
+        shift_note: r.note ?? '',
+      },
       meta: [
         ...(!meta.production ? [`【${meta.instanceLabel} · 不是正式服】`] : []),
         ...(!closed ? ['当班中，尚未交班（预览）'] : []),

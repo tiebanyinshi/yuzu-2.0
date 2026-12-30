@@ -96,7 +96,7 @@ export function labelGrid(opts: Pick<CupLabelPrintOptions, 'labelLanguage' | 'la
 export function cupLabelLines(d: CupLabels, label: CupLabels['labels'][number], grid: { cols: number; rows: number }, timeZone: string): CupLabelLine[] {
   const { cols, rows } = grid;
   const seq = `${label.seq}/${d.total}`;
-  const head = d.pickupNo !== null ? `取餐号 ${pickupLabel(d.pickupNo)}` : d.where || d.orderNo;
+  const head = d.pickupNo !== null ? `取餐号 ${pickupLabel(d.pickupNo)}` : [d.deliverRoom ? `房 ${d.deliverRoom}` : '', d.where].filter(Boolean).join(' ') || d.orderNo;
   const out: CupLabelLine[] = [];
   const tallHead = rows >= 6;
   out.push({ text: clipByWidth(head, cols - textWidth(seq) - 1), right: seq, tall: tallHead, bold: true });

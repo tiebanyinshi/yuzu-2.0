@@ -267,7 +267,7 @@ function BarDesk() {
     setSelKey(null);
     ord.setGroup('');
     if (mode === 'order') info(`换到${BAR_OUTLET_LABELS[next]}`, `菜单只列${BAR_OUTLET_LABELS[next]}的，单里已点的都留着`);
-    else if (next === 'fruit') info('制作屏换到果吧', '果吧不发取餐号、不打杯贴，做好了送到客人那里');
+    else if (next === 'fruit') info('制作屏换到果吧', '果吧不发取餐号，杯贴与水吧共用标签机自动出，做好了送到客人那里');
   };
   const turnTab = (delta: number) => {
     const i = BAR_TABS.indexOf(selTab);
@@ -608,9 +608,8 @@ function BarDesk() {
 
   /** F7：选中的这一单在右栏「没打出来」里的，补打到标签机（同右栏「补打」）；别的重打这一单（现成的打印页，同右栏「打这一单杯贴」） */
   const printLabels = (t: BarCard | null) => {
-    if (!t) return info('先选中水吧的一单再按 F7', '↑↓ 选单，或点一下');
+    if (!t) return info(`先选中${BAR_OUTLET_LABELS[outlet]}的一单再按 F7`, '↑↓ 选单，或点一下');
     if (t.kind === 'part') return info('子项单不打杯贴', '套餐是餐厅的单，随套餐上');
-    if (t.outlet === 'fruit') return info('果吧的单不打杯贴');
     if (t.state === 'gone') return info(`${labelOf(t)} 已经撤了，不打杯贴`);
     const missed = cups?.tickets.find((x) => x.orderNo === t.orderNo);
     if (missed) return void reprintMissed(t, missed);
@@ -939,7 +938,7 @@ function BarDesk() {
   };
   const sideActs = (t: BarCard): BarAct[] => [
     ...cardActs(t).reverse(),
-    ...(t.kind === 'ticket' && t.outlet === 'water' && t.state !== 'gone' ? [{ key: 'F7', name: '打杯贴', run: () => printLabels(t) }] : []),
+    ...(t.kind === 'ticket' && (t.outlet === 'water' || t.outlet === 'fruit') && t.state !== 'gone' ? [{ key: 'F7', name: '打杯贴', run: () => printLabels(t) }] : []),
     { key: 'F8', name: '点菜单', run: () => void openSheet(), off: canOrder ? false : '点菜单要「餐饮点单」权限' },
   ];
   const cartActs: BarAct[] = [
@@ -1171,8 +1170,8 @@ function BarDesk() {
               <TicketDetail t={sel} label={labelOf(sel)} now={now} warnMinutes={warn} late={late(sel)} station={station === 'all' && stations.length > 1} acts={sideActs(sel)} />
             ))}
           {mode === 'order' && ord.target && <GuestDrinks who={whoOf(ord.target)} list={guestList} labelOf={labelOf} />}
-          {outlet === 'water' && !missedCups && cupCard}
-          {outlet === 'fruit' && <SideNote>果吧不发取餐号、不打杯贴、不赠饮（柚子只给水吧）；做好了送到客人那里，送到了按空格记已取</SideNote>}
+          {!missedCups && cupCard}
+          {outlet === 'fruit' && <SideNote>果吧不发取餐号、不赠饮（柚子只给水吧），杯贴与水吧共用标签机自动出；做好了送到客人那里，送到了按空格记已取</SideNote>}
           {busy && <SideNote>正在提交…</SideNote>}
         </aside>
       </main>

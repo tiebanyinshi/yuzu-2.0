@@ -81,7 +81,7 @@ interface RowContext {
   materials: ReadonlyMap<number, Material>;
   source?: InvDoc;
   scope: Pick<FormScope, 'kind'>;
-  data: Pick<ReturnType<typeof useScopeData>, 'countBig' | 'weighTolerancePct' | 'directReceipt'>;
+  data: Pick<ReturnType<typeof useScopeData>, 'countBig' | 'weighTolerancePct'>;
   sameIds: ReadonlySet<number>;
   poLines: ReadonlyMap<number, PoLine>;
   pos: readonly PurchaseOrder[];
@@ -172,10 +172,10 @@ export function resolveDocRows(lines: readonly LineDraft[], { type, materials, s
         // 单价：急采填成交价；看得到入库价格的，没有采购单的按票据填（空着按参考价），按采购单收的只在和送货单不一样时填实际价
         price = urgent || (showPrice && (!pl || l.priceMode === 'differs')) ? parseYuan(l.price) : null;
         errorText = mi.error ?? delivered.error ?? accepted.error;
-        // 关联采购单后另加的行（IB7）：不能是采购单里有的物料（绕过采购单价与未到数量），库管入库关着时不能另加（服务端同样核对）
+        // 关联采购单后另加的行（IB7）：采购单以外的物品不能另加（服务端同样核对）
         if (!pl && posReady) {
           if (orderedMaterials?.has(m.id)) errorText = '这个物品在采购单里，请在采购单带出的那一行收';
-          else if (!data.directReceipt) errorText = '库管入库已关：采购单以外的物品不能另加，请让采购补开采购单';
+          else errorText = '采购单以外的物品不能另加，请让采购补开采购单';
         }
         if (pl) {
           // 称重物料按实际称重收货，可以比订购数量多出容差（v0.7.13）

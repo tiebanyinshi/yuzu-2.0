@@ -10,8 +10,7 @@ import { useMemo } from 'react';
  * 或急采（8.0.1 起由采购在「采购 → 急采」登记，CG05：数据按总仓，给哪个部门买的在表头选）
  */
 export interface FormScope {
-  /** direct：库管入库（8.1.9，docs/ERP_V819.md 第 3 节）：与总仓收货一样，只是不选采购单、直接选物料（单价由系统取，页面不填，2026-12-13） */
-  kind: 'central' | 'dept' | 'urgent' | 'direct';
+  kind: 'central' | 'dept' | 'urgent';
   dept: { id: number; name: string; warehouseId: number } | null;
   /** 单据接口 */
   api: string;
@@ -37,16 +36,6 @@ export const URGENT_SCOPE: FormScope = {
   home: '/purchasing/urgent',
   docLink: (id) => `/purchasing/urgent?doc=${id}`,
   newLink: () => '/purchasing/urgent/new',
-};
-
-/** 库管入库（8.1.9，KR1）：走库存单据接口（带 direct），回到库存 */
-export const DIRECT_SCOPE: FormScope = {
-  kind: 'direct',
-  dept: null,
-  api: '/api/inventory/docs',
-  home: '/inventory',
-  docLink: (id) => `/inventory/docs?doc=${id}`,
-  newLink: () => '/inventory/direct/new',
 };
 
 export function deptScope(dept: { id: number; name: string; warehouseId: number }): FormScope {
@@ -121,8 +110,6 @@ export function useScopeData(scope: FormScope) {
     urgentCapCents: central ? settingsQ.data?.urgentCapCents : meta.data?.urgentCapCents,
     /** 称重收货容差（%，v0.7.13）：按采购单收货只在总仓 */
     weighTolerancePct: central ? (settingsQ.data?.weighTolerancePct ?? 10) : 10,
-    /** 库管入库开着（8.1.9）：总仓收货可以不关联采购单（2026-12-07 P02，IB8） */
-    directReceipt: central ? settingsQ.data?.directReceipt === true : false,
     /** 耗用经办人能选的员工（8.0.7 2.3，部门小仓；总仓的耗用默认是自己） */
     staff: central ? undefined : meta.data?.staff,
     /** 盘点大差异（v0.7.30，A8） */

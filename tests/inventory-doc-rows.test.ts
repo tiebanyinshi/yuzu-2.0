@@ -11,7 +11,7 @@ const context = (type: InvDocType, over: Partial<Context> = {}): Context => ({
   type,
   materials: new Map([[7, material]]),
   scope: { kind: 'central' },
-  data: { countBig: { countBigPct: 2, countBigCents: 50000 }, directReceipt: true, weighTolerancePct: 10 },
+  data: { countBig: { countBigPct: 2, countBigCents: 50000 }, weighTolerancePct: 10 },
   sameIds: new Set(),
   poLines: new Map(),
   pos: [],

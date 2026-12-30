@@ -40,7 +40,8 @@ import {
   type MenuDish,
 } from '@shared/dining';
 import { MAX_DIRTY_ALERT_MINUTES } from '@shared/frontdesk-v8117';
-import { registerDiningV8139Routes, stationWindowsOf } from './dining-v8139';
+import { registerDiningV8139Routes, loadDiningOutlets, stationWindowsOf } from './dining-v8139';
+import { isEntBarStaff } from '@shared/store-sections';
 import { MAX_SERVICE_FEE_BP } from '@shared/table-charges';
 import { MAX_RETURN_WINDOW_MINUTES } from '@shared/dining-v8224';
 import { minuteOfDay } from '@shared/business-date';
@@ -894,9 +895,16 @@ export async function setDishLimit(deps: Deps, itemId: number, raw: unknown, ctx
   await deps.sql.begin(async (tx) => {
     const at = ctx.at ?? new Date();
     const today = await businessDate(tx, deps, at);
-    const [item] = await tx<{ name: string; stationId: number | null }[]>`SELECT name, station_id FROM service_items WHERE id = ${itemId}`;
+    const [item] = await tx<{ name: string; stationId: number | null; diningOutlet: string | null; diningGroup: string; category: string; stationName: string | null }[]>`
+      SELECT i.name, i.station_id, i.dining_outlet, i.dining_group, i.category, s.name AS station_name
+      FROM service_items i LEFT JOIN kitchen_stations s ON s.id = i.station_id
+      WHERE i.id = ${itemId}`;
     if (!item) throw notFound('菜品不存在');
     if (item.stationId === null) throw unprocessable('DISH_NOT_KITCHEN', `「${item.name}」不进厨房，不用沽清`);
+    if (isEntBarStaff(ctx.actor) && !can(ctx.actor, 'dish.restaurant')) {
+      const slot = diningSlotOf({ outlet: item.diningOutlet, group: item.diningGroup, category: item.category, stationName: item.stationName }, await loadDiningOutlets(tx));
+      if (slot.outlet === 'restaurant') throw forbidden('娱乐部仅管理水吧、果吧沽清，不能修改餐厅菜品沽清');
+    }
     if (remaining === null) {
       await tx`DELETE FROM dish_limits WHERE item_id = ${itemId}`;
     } else {

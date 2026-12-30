@@ -51,7 +51,6 @@ import { MaterialImagesSection, MaterialShopPending, MaterialShopToolbar } from 
 import { lacksPhoto, matchesPhoto, MaterialExportButton, MaterialPhotoDialog, MaterialThumb, type PhotoFilter } from './MaterialPhotos';
 import { BatchClassifyButton, classifyForm, ClassifyFields, MaterialPartsDialog, similarOf, SimilarNotice, willRecode, type ClassifyForm } from './categories/MaterialClassify';
 import { useCategoryWrite, useMaterialCategories } from './categories/useCategories';
-import { FillDialog } from './old-stock/FillDialog';
 import { isIssuedCode, MANAGE_MODE_LABELS } from '@shared/material-categories';
 import { materialReview } from './materialReview';
 import { skuProblems } from '@shared/material-rules';
@@ -131,11 +130,6 @@ function Materials({ editable, quotes }: { editable: boolean; quotes?: MaterialQ
   const [pendingOnly, setPendingOnly] = useState(false);
   const pendingCount = pool.filter((m) => hasPendingCode(m.note)).length;
   const pendingOn = pendingOnly && pendingCount > 0;
-  // 待补资料（docs/OLD_STOCK.md 第 4 节）：旧货入库时自动新建的，小类、参考价、供应商还没填齐
-  const [fillOnly, setFillOnly] = useState(false);
-  const [filling, setFilling] = useState<Material | null>(null);
-  const fillCount = pool.filter((m) => m.infoPending).length;
-  const fillOn = fillOnly && fillCount > 0;
   const [reviewOnly, setReviewOnly] = useState(false);
   const review = useMemo(() => {
     const rows = new Map<number, string>();
@@ -154,11 +148,8 @@ function Materials({ editable, quotes }: { editable: boolean; quotes?: MaterialQ
   const [priceFilter, setPriceFilter] = useState<RefPriceFilter>('');
   const inCat = pool.filter((m) => inCategory(m.category, cat));
   const unsetCount = inCat.filter((m) => inRefPriceFilter(m, 'unset')).length;
-  const filtered = !!q.trim() || !!cat || pendingOn || fillOn || reviewOnly || inactiveOn || !!priceFilter || photo !== 'all';
-  const list = inCat.filter(
-    (m) =>
-      (!pendingOn || hasPendingCode(m.note)) && (!fillOn || m.infoPending) && (!reviewOnly || review.has(m.id)) && inRefPriceFilter(m, priceFilter) && matchesPhoto(m, photo) && matchesMaterial(m, q),
-  );
+  const filtered = !!q.trim() || !!cat || pendingOn || reviewOnly || inactiveOn || !!priceFilter || photo !== 'all';
+  const list = inCat.filter((m) => (!pendingOn || hasPendingCode(m.note)) && (!reviewOnly || review.has(m.id)) && inRefPriceFilter(m, priceFilter) && matchesPhoto(m, photo) && matchesMaterial(m, q));
   const allPriced = priceFilter === 'unset' && unsetCount === 0;
   const custom = useCustomListValues(
     'material',
@@ -172,12 +163,7 @@ function Materials({ editable, quotes }: { editable: boolean; quotes?: MaterialQ
       <MaterialShopPending />
       {/* 新增 / 编辑的窗口开着时，由窗口里那一份查回（查到了要接着往下走） */}
       {editing === null && (
-        <ErpPendingPanel
-          types={['material_save', 'material_category', 'material_merge']}
-          filter={(op) => op.staffId === session.staff.id}
-          onFound={() => void invalidate()}
-          className="mb-3 space-y-2"
-        />
+        <ErpPendingPanel types={['material_save', 'material_category']} filter={(op) => op.staffId === session.staff.id} onFound={() => void invalidate()} className="mb-3 space-y-2" />
       )}
       <div className="mb-3 flex flex-wrap items-center gap-2">
         <SearchBox value={q} onChange={setQ} placeholder="编码（旧编码也行）/ 名称 / 拼音首字母" label="搜索物品资料" />
@@ -249,20 +235,6 @@ function Materials({ editable, quotes }: { editable: boolean; quotes?: MaterialQ
         >
           SKU 待核对 {review.size}
         </button>
-        {fillCount > 0 && (
-          <button
-            type="button"
-            aria-pressed={fillOn}
-            onClick={() => setFillOnly((v) => !v)}
-            data-testid="material-fill-filter"
-            className={cn(
-              'tap relative h-9 rounded-md px-3 text-[13px] font-semibold whitespace-nowrap transition-colors',
-              fillOn ? 'bg-ink text-paper' : 'border border-yuzu/60 bg-yuzu-soft/50 text-ink-2 hover:border-ink-3',
-            )}
-          >
-            待补资料 {fillCount}
-          </button>
-        )}
         {/* 操作按钮一组靠右：一行放不下时整组换到下一行，不会单掉一个。用自动外边距，多出来的宽度先给搜索框（flex-1 会和它对半分，提示字放不下） */}
         <div className="ml-auto flex flex-wrap items-center gap-2">
           {classifies && <BatchClassifyButton picked={picked} onDone={() => setPicked([])} />}
@@ -318,7 +290,6 @@ function Materials({ editable, quotes }: { editable: boolean; quotes?: MaterialQ
                 setQ('');
                 setCatPick('');
                 setPendingOnly(false);
-                setFillOnly(false);
                 setReviewOnly(false);
                 setStatus('active');
                 setPriceFilter('');
@@ -372,19 +343,6 @@ function Materials({ editable, quotes }: { editable: boolean; quotes?: MaterialQ
                   </p>
                 )}
                 <CustomFieldInline data={custom.data} id={m.id} />
-                {m.infoPending && editable && (
-                  <Button
-                    size="sm"
-                    className="mt-1.5"
-                    onClick={(e) => {
-                      e.stopPropagation();
-                      setFilling(m);
-                    }}
-                    data-testid={`material-fill-${m.id}`}
-                  >
-                    补资料
-                  </Button>
-                )}
               </>
             ),
           },
@@ -466,14 +424,12 @@ function Materials({ editable, quotes }: { editable: boolean; quotes?: MaterialQ
                 {m.weighed && <Badge tone="lake">称重</Badge>}
                 {m.isSynthetic && <Badge tone="ember">合成</Badge>}
                 {hasPendingCode(m.note) && <Badge tone="yuzu">新编号待确认</Badge>}
-                {m.infoPending && <Badge tone="yuzu">资料待补</Badge>}
               </span>
             ),
           },
         ]}
       />
       <MaterialPhotoDialog material={viewing} onClose={() => setViewing(null)} />
-      <FillDialog item={filling} onClose={() => setFilling(null)} />
       <MaterialPartsDialog material={partly && editing !== 'new' ? editing : null} onClose={() => setEditing(null)} />
       <MaterialDialog
         editing={partly ? null : editing}

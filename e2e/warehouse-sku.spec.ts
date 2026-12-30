@@ -32,7 +32,7 @@ async function openReceipt(page: Page, url: string) {
 }
 
 test('收货按方向键选择同前缀的另一种包装，回车加入高亮项', async ({ page }) => {
-  const picker = await openReceipt(page, '/inventory/new/receipt');
+  const picker = await openReceipt(page, '/purchasing/urgent/new');
   const choices = page.getByTestId('inbound-option');
   await picker.fill('PACK');
   await expect(choices).toHaveCount(10);
@@ -55,7 +55,7 @@ test('收货按方向键选择同前缀的另一种包装，回车加入高亮�
 });
 
 test('库管入库用中文输入法选字时不会提前加行，按条码连续扫码仍可分多行', async ({ page }) => {
-  const picker = await openReceipt(page, '/inventory/direct/new');
+  const picker = await openReceipt(page, '/purchasing/urgent/new');
   await picker.fill('690280100002'.slice(1));
   await picker.press('Enter');
   await expect(page.getByTestId('receipt-place')).toHaveCount(0);
@@ -85,7 +85,7 @@ test('库管入库用中文输入法选字时不会提前加行，按条码连�
 });
 
 test('同名或原编号重叠时不自动加入首行，核对后点选可保留实际编号', async ({ page }) => {
-  const picker = await openReceipt(page, '/inventory/direct/new');
+  const picker = await openReceipt(page, '/purchasing/urgent/new');
   await page.setViewportSize({ width: 360, height: 800 });
   await picker.scrollIntoViewIfNeeded();
   const choices = page.getByTestId('inbound-option');

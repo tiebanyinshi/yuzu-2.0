@@ -4,8 +4,6 @@ import { readImportSheet, readMaterialSheet, readPayrollSheet } from './import-s
 import { readCatalog, readCostCards } from './catalog-imports';
 import { readTechnicians } from './technicians';
 import { readCategories } from './inventory/category';
-import { readLedger } from './inventory/ledger';
-import { readOldStockTable } from './inventory/old-stock';
 import { readSuppliers } from './inventory/suppliers';
 import { readDrinkSheet, readTables, readDishSheet } from './dining';
 import { readShopImages } from './shop-images';
@@ -32,8 +30,6 @@ const handlers = {
   technicians: readTechnicians,
   import: readImportSheet,
   categories: readCategories,
-  ledger: readLedger,
-  oldStock: readOldStockTable,
   suppliers: readSuppliers,
   drinks: readDrinkSheet,
   dishes: readDishSheet,
