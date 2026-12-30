@@ -135,6 +135,31 @@ public final class PanelLogicCheck {
         assertTrue("force prompt by flag", PanelLogic.isForceUpdatePrompt(200100, 0, true));
         assertTrue("no force prompt", !PanelLogic.isForceUpdatePrompt(200100, 200000, false));
 
+        // 8b. OTA 自动安装防重入、待确认拦截、失败冷却与前台空闲守护
+        long nowMono = 2_000_000L;
+        assertTrue("bg api32 allowed when idle and clear",
+                PanelLogic.shouldAutoTriggerOtaInstall(32, true, 0L, false, nowMono, 0L, 0L, 201300, -1L, 0));
+        assertTrue("bg api30 blocked",
+                !PanelLogic.shouldAutoTriggerOtaInstall(30, true, 300_000L, false, nowMono, 0L, 0L, 201300, -1L, 0));
+        assertTrue("bg api32 blocked when waiting user confirm (prevent session spam)",
+                !PanelLogic.shouldAutoTriggerOtaInstall(32, true, 0L, true, nowMono, 0L, 0L, 201300, -1L, 0));
+        assertTrue("in-flight guard blocks 1s re-entry",
+                !PanelLogic.shouldAutoTriggerOtaInstall(32, true, 0L, false, nowMono, nowMono - 1_000L, 0L, 201300, -1L, 0));
+        assertTrue("in-flight guard expires after 2m for stuck recovery",
+                PanelLogic.shouldAutoTriggerOtaInstall(32, true, 0L, false, nowMono, nowMono - PanelLogic.OTA_INSTALL_INFLIGHT_GUARD_MS, 0L, 201300, -1L, 0));
+        assertTrue("failure cooldown blocks retry within 15m for same version",
+                !PanelLogic.shouldAutoTriggerOtaInstall(32, true, 0L, false, nowMono, 0L, nowMono - 60_000L, 201300, 201300, 1));
+        assertTrue("failure cooldown allows retry after 15m",
+                PanelLogic.shouldAutoTriggerOtaInstall(32, true, 0L, false, nowMono, 0L, nowMono - PanelLogic.OTA_FAILURE_RETRY_COOLDOWN_MS, 201300, 201300, 1));
+        assertTrue("failure cooldown does not block newer version",
+                PanelLogic.shouldAutoTriggerOtaInstall(32, true, 0L, false, nowMono, 0L, nowMono - 60_000L, 201400, 201300, 3));
+        assertTrue("fg blocked when user recently interacted (<2m)",
+                !PanelLogic.shouldAutoTriggerOtaInstall(30, false, 30_000L, false, nowMono, 0L, 0L, 201300, -1L, 0));
+        assertTrue("fg allowed after 2m idle",
+                PanelLogic.shouldAutoTriggerOtaInstall(30, false, PanelLogic.OTA_FOREGROUND_IDLE_MS, false, nowMono, 0L, 0L, 201300, -1L, 0));
+        assertTrue("blocked when failed 3 times",
+                !PanelLogic.shouldAutoTriggerOtaInstall(32, true, 0L, false, nowMono, 0L, nowMono - PanelLogic.OTA_FAILURE_RETRY_COOLDOWN_MS, 201300, 201300, 3));
+
         // 9. v2.0.0 旧凭证平滑迁移结果待确认分类与云端热页 ?panel=1 附加
         assertEq("adopt confirmed", PanelLogic.AdoptOutcome.CONFIRMED,
                 PanelLogic.classifyAdoptResult(200, false, "", true, "bound"));

@@ -11,7 +11,7 @@ import java.util.List;
 import java.util.UUID;
 
 /**
- * 汤崎「包房钟控」持久化配置与云端热同步配置（v2.1.2）：
+ * 汤崎「包房钟控」持久化配置与云端热同步配置（v2.1.3）：
  * - 免账号登录：持久化 1 年期设备钥匙 yuzu_panel_device（同步 commit 落盘，重启/升级/改终端号密码均不掉绑）；
  * - 兼容从 v2.0.0 覆盖升级：保留旧 yuzu_sid / yuzu_room_terminal 供首次启动自动调用 /panel-device/adopt 平滑转为设备钥匙；
  * - 支持从同源 /apps/room-panel/config.json 热同步语音节点、文案、渲染模式（native / cloud_web）、OTA 巡检频率与云端总开关；
@@ -19,8 +19,8 @@ import java.util.UUID;
  */
 public final class PanelConfig {
 
-    public static final String APP_VERSION_NAME = "2.1.2";
-    public static final int APP_VERSION_CODE = 201200;
+    public static final String APP_VERSION_NAME = "2.1.3";
+    public static final int APP_VERSION_CODE = 201300;
 
     public static final String MODE_NATIVE = "native";
     public static final String MODE_CLOUD_WEB = "cloud_web";

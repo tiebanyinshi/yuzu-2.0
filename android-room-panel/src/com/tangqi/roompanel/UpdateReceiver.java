@@ -17,25 +17,17 @@ public final class UpdateReceiver extends BroadcastReceiver {
     public void onReceive(Context context, Intent intent) {
         if (context == null || intent == null) return;
         int status = intent.getIntExtra(PackageInstaller.EXTRA_STATUS, PackageInstaller.STATUS_FAILURE);
+        int sessionId = intent.getIntExtra(PackageInstaller.EXTRA_SESSION_ID, -1);
         if (status == PackageInstaller.STATUS_PENDING_USER_ACTION) {
             Intent confirm = intent.getParcelableExtra(Intent.EXTRA_INTENT);
-            if (confirm != null) {
-                confirm.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK);
-                PanelUpdater.pendingConfirmIntent = confirm;
-                try {
-                    context.startActivity(confirm);
-                    PanelUpdater.pendingConfirmIntent = null;
-                } catch (Throwable ignored) {
-                }
-            }
+            PanelUpdater.get(context).recordPendingUserAction(sessionId, confirm);
             return;
         }
         if (status == PackageInstaller.STATUS_SUCCESS) {
-            PanelUpdater.pendingConfirmIntent = null;
             PanelUpdater.get(context).recordInstallSuccess();
             return;
         }
         String msg = intent.getStringExtra(PackageInstaller.EXTRA_STATUS_MESSAGE);
-        PanelUpdater.get(context).recordInstallFailure(msg != null ? msg : ("status=" + status));
+        PanelUpdater.get(context).recordInstallFailure(sessionId, -1L, msg != null ? msg : ("status=" + status));
     }
 }

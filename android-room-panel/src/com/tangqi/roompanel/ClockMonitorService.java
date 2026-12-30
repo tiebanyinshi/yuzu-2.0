@@ -11,6 +11,7 @@ import android.os.Build;
 import android.os.Handler;
 import android.os.IBinder;
 import android.os.Looper;
+import android.os.SystemClock;
 
 import java.util.ArrayList;
 import java.util.List;
@@ -75,12 +76,15 @@ public final class ClockMonitorService extends Service {
 
     private static volatile ClockMonitorService sInstance;
     private static volatile boolean sUiForeground = false;
+    private static volatile boolean sUiUndoActive = false;
+    private static volatile long sLastUserInteractionElapsedMs = 0L;
     private static volatile StateListener sListener;
 
     private final Handler mainHandler = new Handler(Looper.getMainLooper());
     private final ExecutorService netExecutor = Executors.newSingleThreadExecutor();
 
     private PanelConfig config;
+    private PendingOpStore pendingOpStore;
     private RoomApiClient api;
     private VoicePlayer voicePlayer;
     private PanelUpdater updater;
@@ -118,10 +122,31 @@ public final class ClockMonitorService extends Service {
 
     public static void setUiForeground(boolean foreground) {
         sUiForeground = foreground;
+        if (foreground) {
+            noteUserInteraction();
+        }
         ClockMonitorService inst = sInstance;
         if (inst != null && foreground) {
             inst.triggerImmediateSync();
         }
+    }
+
+    public static boolean isUiForeground() {
+        return sUiForeground;
+    }
+
+    public static void setUiUndoActive(boolean active) {
+        sUiUndoActive = active;
+    }
+
+    public static void noteUserInteraction() {
+        sLastUserInteractionElapsedMs = SystemClock.elapsedRealtime();
+    }
+
+    public static long getForegroundIdleMs() {
+        long last = sLastUserInteractionElapsedMs;
+        if (last <= 0L) return 0L;
+        return Math.max(0L, SystemClock.elapsedRealtime() - last);
     }
 
     public static void setListener(StateListener listener) {
@@ -141,6 +166,7 @@ public final class ClockMonitorService extends Service {
         super.onCreate();
         sInstance = this;
         config = new PanelConfig(this);
+        pendingOpStore = new PendingOpStore(this);
         api = new RoomApiClient(config);
         voicePlayer = new VoicePlayer(this, null);
         updater = PanelUpdater.get(this);
@@ -279,11 +305,17 @@ public final class ClockMonitorService extends Service {
         evaluateScheduledVoices();
         if (updater != null) {
             updater.checkIfDue(false);
-            boolean hasActiveSession = hasServingSession();
-            if (!hasActiveSession) {
-                updater.maybeInstall(!sUiForeground);
+            if (!hasServingSession() && !sUiUndoActive && !hasPendingCriticalOp()) {
+                updater.maybeInstall(!sUiForeground, getForegroundIdleMs());
             }
         }
+    }
+
+    private boolean hasPendingCriticalOp() {
+        if (pendingOpStore == null || config == null) return false;
+        String origin = config.getServerOrigin();
+        return pendingOpStore.load(PendingOpStore.KIND_EXTEND, origin) != null
+                || pendingOpStore.load(PendingOpStore.KIND_CALL, origin) != null;
     }
 
     private boolean hasServingSession() {

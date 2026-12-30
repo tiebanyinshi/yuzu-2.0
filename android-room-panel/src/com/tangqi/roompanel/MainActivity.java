@@ -309,6 +309,7 @@ public final class MainActivity extends Activity implements ClockMonitorService.
         Intent pendingInstall = PanelUpdater.pendingConfirmIntent;
         if (pendingInstall != null) {
             PanelUpdater.pendingConfirmIntent = null;
+            updater.markPendingConfirmLaunched();
             try {
                 startActivity(pendingInstall);
             } catch (Throwable ignored) {
@@ -331,6 +332,7 @@ public final class MainActivity extends Activity implements ClockMonitorService.
 
     @Override
     protected void onDestroy() {
+        ClockMonitorService.setUiUndoActive(false);
         PanelUpdater.get(this).setListener(null);
         ClockMonitorService.setListener(null);
         mainHandler.removeCallbacksAndMessages(null);
@@ -353,6 +355,7 @@ public final class MainActivity extends Activity implements ClockMonitorService.
     @Override
     public boolean dispatchTouchEvent(MotionEvent ev) {
         if (ev != null && ev.getAction() == MotionEvent.ACTION_DOWN) {
+            ClockMonitorService.noteUserInteraction();
             if (ev.getX() <= dp(160) && ev.getY() <= dp(96)) {
                 long now = SystemClock.uptimeMillis();
                 if (firstSecretTapMs == 0L || (now - firstSecretTapMs) > SECRET_TAP_WINDOW_MS) {
@@ -374,6 +377,9 @@ public final class MainActivity extends Activity implements ClockMonitorService.
 
     @Override
     public boolean dispatchKeyEvent(KeyEvent event) {
+        if (event != null && event.getAction() == KeyEvent.ACTION_DOWN) {
+            ClockMonitorService.noteUserInteraction();
+        }
         if (usbCardReader != null && usbCardReader.handleKeyEvent(event)) {
             return true;
         }
@@ -1591,6 +1597,7 @@ public final class MainActivity extends Activity implements ClockMonitorService.
         undoSession = s;
         undoExtendOpt = opt;
         undoSecondsLeft = 5;
+        ClockMonitorService.setUiUndoActive(true);
         forceRenderNativeBody();
         mainHandler.postDelayed(undoTickTask, 1000L);
     }
@@ -1601,6 +1608,7 @@ public final class MainActivity extends Activity implements ClockMonitorService.
         undoSession = null;
         undoExtendOpt = null;
         undoSecondsLeft = 0;
+        ClockMonitorService.setUiUndoActive(false);
     }
 
     private String formatUndoBannerText() {

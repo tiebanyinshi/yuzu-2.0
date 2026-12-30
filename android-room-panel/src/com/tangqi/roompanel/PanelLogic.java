@@ -21,6 +21,9 @@ import java.util.regex.Pattern;
 public final class PanelLogic {
 
     public static final int MAX_AUTO_UPDATE_FAILURES = 3;
+    public static final long OTA_INSTALL_INFLIGHT_GUARD_MS = 120_000L;
+    public static final long OTA_FAILURE_RETRY_COOLDOWN_MS = 15 * 60_000L;
+    public static final long OTA_FOREGROUND_IDLE_MS = 120_000L;
     public static final long TIME_UP_GRACE_WINDOW_MS = 180_000L;
     public static final long REM5_MIN_LEFT_MS = 15_000L;
 
@@ -425,5 +428,46 @@ public final class PanelLogic {
 
     public static boolean isForceUpdatePrompt(long installedVersionCode, long minVersionCode, boolean forcePrompt) {
         return forcePrompt || (minVersionCode > 0L && installedVersionCode < minVersionCode);
+    }
+
+    /**
+     * 判定当前时刻是否允许自动触发已校验就绪的 OTA 安装（手动点顶栏「立即升级」不受空闲与冷却限制）：
+     * 1. 未超过同版本自动安装失败上限（MAX_AUTO_UPDATE_FAILURES = 3）；
+     * 2. 当前未处于「后台被系统降级为待人工确认」的等待态（防每秒重复建 PackageInstaller 会话）；
+     * 3. 距上次发起安装会话已满 OTA_INSTALL_INFLIGHT_GUARD_MS（防系统安装中或确认窗打开期间重入）；
+     * 4. 上次同版本自动安装失败或取消后需满足 OTA_FAILURE_RETRY_COOLDOWN_MS 冷却；
+     * 5. Android 11 及以下（sdkInt < 31）不在后台自动拉起；
+     * 6. 前台自动触发需满足连续无触控/按键空闲满 OTA_FOREGROUND_IDLE_MS，不打断正在操作的技师。
+     */
+    public static boolean shouldAutoTriggerOtaInstall(
+            int sdkInt,
+            boolean inBackground,
+            long foregroundIdleMs,
+            boolean waitingUserConfirm,
+            long nowElapsedMs,
+            long installAttemptStartedAtMs,
+            long lastFailureElapsedMs,
+            long offeredVersionCode,
+            long failedVersionCode,
+            int failedCount) {
+        if (!mayAutoInstallOta(offeredVersionCode, failedVersionCode, failedCount)) {
+            return false;
+        }
+        if (waitingUserConfirm) {
+            return false;
+        }
+        if (installAttemptStartedAtMs > 0L && nowElapsedMs >= installAttemptStartedAtMs
+                && (nowElapsedMs - installAttemptStartedAtMs) < OTA_INSTALL_INFLIGHT_GUARD_MS) {
+            return false;
+        }
+        if (lastFailureElapsedMs > 0L && offeredVersionCode == failedVersionCode
+                && nowElapsedMs >= lastFailureElapsedMs
+                && (nowElapsedMs - lastFailureElapsedMs) < OTA_FAILURE_RETRY_COOLDOWN_MS) {
+            return false;
+        }
+        if (inBackground) {
+            return sdkInt >= 31;
+        }
+        return foregroundIdleMs >= OTA_FOREGROUND_IDLE_MS;
     }
 }
