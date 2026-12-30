@@ -783,7 +783,11 @@ export async function recharge(deps: Deps, raw: RechargeInputData, ctx: OpContex
 
 // ───────────────────────── 消费 ─────────────────────────
 
-export async function consume(deps: Deps, raw: ConsumeInputData, ctx: OpContext): Promise<OperationResult> {
+/**
+ * 会员消费入账。options.history 只给演示数据（seed，补的是以前的消费，客人不在场）用，接口不传：
+ * 不核对储值付款的当场凭证（亮会员码结账 LM19），和充值的 history、补历史结账单一样；别的核对照旧
+ */
+export async function consume(deps: Deps, raw: ConsumeInputData, ctx: OpContext, options: { history?: boolean } = {}): Promise<OperationResult> {
   const input = parse(ConsumeInput, raw);
   // 当场凭证编号不进请求摘要：同一笔原样重提，换了一张凭证也是同一笔
   const { idempotencyKey: key, proofId, ...payload } = input;
@@ -843,7 +847,7 @@ export async function consume(deps: Deps, raw: ConsumeInputData, ctx: OpContext)
     assertWithinSpendQuota(await spendQuotaOf(tx, member.id, businessDate, spendRuleOf(settings)), total, member.name);
     // 亮会员码结账 LM3：后台打开「储值付款要当场凭证」以后，会员工作台直接扣储值也要客人当场亮会员码 / 刷卡 / 经理授权
     // （会员一行已锁；这里照旧不问消费密码）。金额、余额都核对过了再核销，免得客人白亮一次码
-    await redeemWalletProof(tx, deps, { memberId: member.id, proofId, actor: ctx.actor, op: 'consume', ref: key, amount: total, at, ip: ctx.ip });
+    if (!options.history) await redeemWalletProof(tx, deps, { memberId: member.id, proofId, actor: ctx.actor, op: 'consume', ref: key, amount: total, at, ip: ctx.ip });
     // 超过单笔上限：其余核对都通过后再核销授权
     // 8.1.37：手动金额（不在项目列表里的「其他金额」）合计超过本人能扣的上限、本人又没有撤销会员消费权限的（店员），同样要当场授权
     const manual = input.customLines.reduce((sum, l) => sum + l.amount, 0);

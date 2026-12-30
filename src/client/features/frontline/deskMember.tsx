@@ -272,7 +272,7 @@ export function usePinPrompt(toast: ReturnType<typeof useToast>) {
       />
     </>
   );
-  return { askPin, askPins, node };
+  return { askPin, askPins, askProof: proof.askProof, offerProof: proof.offer, node };
 }
 
 /** 当场授权的两种（按手机号挂、撤下会员）：授权以后接着办 */
@@ -302,13 +302,21 @@ export function useDeskMember(o: {
   const detachOp = useVisitOp('member_detach', o.visitId, o.staffName);
   const fail = (e: unknown, title: string) => toast({ tone: 'error', title, body: errorMessage(e) });
 
-  /** 挂会员的请求：服务端幂等（同一位再挂原样返回），结果不确定时原样再发一次 */
-  const post = async (x: MemberVisit, body: Record<string, unknown>, what: string) => {
-    const send = () => api.post<{ member: { name: string } | null }>(`/api/frontdesk/visits/${x.id}/member`, body);
+  /**
+   * 挂会员的请求：服务端幂等（同一位再挂原样返回），结果不确定时原样再发一次。
+   * pay（第二批 LM12）：选了会员卡付款才来挂的——扫的码、刷的卡顺手换一张储值付款的当场凭证，接着收时不用客人再亮一次
+   */
+  const post = async (x: MemberVisit, body: Record<string, unknown>, what: string, pay?: string) => {
+    const send = () => api.post<{ member: { id: number; name: string } | null }>(`/api/frontdesk/visits/${x.id}/member`, body);
     try {
       const r = await send().catch((e: unknown) => (e instanceof UncertainError ? send() : Promise.reject(e)));
+      if (pay && r.member) await prompt.offerProof(r.member.id, pay);
       o.onChanged([x.id]);
-      toast({ tone: 'success', title: `会员「${r.member?.name ?? ''}」${what}挂到手牌 ${x.tag.code}`, body: '储值、会员折扣、券按会员重新算' });
+      toast({
+        tone: 'success',
+        title: `会员「${r.member?.name ?? ''}」${what}挂到手牌 ${x.tag.code}`,
+        body: pay ? '储值、会员折扣、券按会员重新算；算好以后再按回车用储值收' : '储值、会员折扣、券按会员重新算',
+      });
       return true;
     } catch (e) {
       if (!isRejected(e)) toast({ tone: 'error', title: `不确定挂到手牌 ${x.tag.code} 上没有`, body: `${errorMessage(e)}；看一下手牌抬头有没有会员名，没有就再刷一次（重复挂不会出错）` });
@@ -349,25 +357,32 @@ export function useDeskMember(o: {
     });
   };
 
-  /** 挂会员（CX60）：刷卡、扫码；敲手机号的走授权（CX62） */
-  const attach = async (x: MemberVisit) => {
-    const term = await ask({
-      title: '挂会员',
-      prompt: `手牌 ${x.tag.code}：请客人刷会员卡，或扫小程序会员码；都没带的敲手机号（要值班经理授权）`,
-      placeholder: '刷卡 / 扫会员码 / 手机号',
-      swipe: 'off',
-    });
+  /**
+   * 挂会员（CX60）：刷卡、扫码；敲手机号的走授权（CX62）。
+   * pay（第二批 LM12）：选了会员卡付款、手牌上还没会员时来挂的；scanned 是结账区已经扫到的会员码（不用再问）
+   */
+  const attach = async (x: MemberVisit, pay?: { scanned?: string }) => {
+    const term =
+      pay?.scanned ??
+      (await ask({
+        title: pay ? '用会员卡付款：先挂会员' : '挂会员',
+        prompt: pay
+          ? `手牌 ${x.tag.code} 上还没有会员：请客人亮小程序会员码扫一下，或刷会员卡；都没带的敲手机号（要值班经理授权）`
+          : `手牌 ${x.tag.code}：请客人刷会员卡，或扫小程序会员码；都没带的敲手机号（要值班经理授权）`,
+        placeholder: '刷卡 / 扫会员码 / 手机号',
+        swipe: 'off',
+      }));
     if (!term?.trim()) return;
     const proof = memberProofOf(term.trim());
-    if (proof.kind === 'mp_code') return void post(x, { via: 'mp_code', code: proof.code }, '扫码');
+    if (proof.kind === 'mp_code') return void (await post(x, { via: 'mp_code', code: proof.code }, '扫码', pay && proof.code));
     if (proof.kind === 'other') return toast({ tone: 'error', title: '挂会员只能刷会员卡或扫小程序会员码', body: '按名字查到的不能直接挂；没带卡也没手机的敲手机号，请值班经理授权' });
     if (proof.kind === 'phone') {
       // 11 位以 1 开头的也可能是卡号：先只读地当卡号认一下，认不出再按手机号走授权（不先报一句「卡号不对」）
       const asCard = await api.get<CashierMemberHit>(`/api/frontdesk/member-proof?card=${proof.phone}`).catch(() => null);
-      if (asCard) return void post(x, { via: 'card', cardNo: proof.phone }, '刷卡');
+      if (asCard) return void (await post(x, { via: 'card', cardNo: proof.phone }, '刷卡', pay && proof.phone));
       return void byPhone(x, proof.phone);
     }
-    const r = await post(x, { via: 'card', cardNo: proof.cardNo }, '刷卡');
+    const r = await post(x, { via: 'card', cardNo: proof.cardNo }, '刷卡', pay && proof.cardNo);
     if (r instanceof ApiError && r.status === 404 && o.newCard && o.canCreate) {
       const n = await ask({ title: '会员', prompt: `卡号 ${proof.cardNo} 不是在用的会员卡`, options: [{ label: '新客办卡', sub: '建档后挂到这张手牌上', value: 'new' }] });
       if (n === 'new') o.newCard(x, '');
@@ -440,7 +455,7 @@ export function useDeskMember(o: {
     </>
   );
   const pending = [{ name: '撤下会员', op: detachOp }];
-  return { attach, detach, setPin, askPin: prompt.askPin, askPins: prompt.askPins, node, pending, detachOp };
+  return { attach, detach, setPin, askPin: prompt.askPin, askPins: prompt.askPins, askProof: prompt.askProof, node, pending, detachOp };
 }
 
 /** 押金、预付的请求并进消费密码（CX61）、当场凭证编号（亮会员码结账）；都没有时不并 */

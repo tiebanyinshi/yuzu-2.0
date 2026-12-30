@@ -8,7 +8,7 @@
  *   · 手机后 4 位对不上时授权没有用掉：改对了接着用，不用再请值班经理来一次。
  * 桌台结账、收银台、发卡台、会员工作台的「消费」共用（deskMember 的 usePinPrompt 在问消费密码之前先走这里）。
  */
-import { useRef, useState, type ReactNode } from 'react';
+import { useEffect, useRef, useState, type ReactNode } from 'react';
 import type { WalletPayGrantRequest } from '@shared/grants';
 import { phoneLast4Of, type WalletProof, type WalletProofRequest, type WalletProofState } from '@shared/wallet-proof';
 import { AuthorizeDialog } from '../../components/AuthorizeDialog';
@@ -19,7 +19,16 @@ import { api, ApiError, errorMessage, isRejected, UncertainError } from '../../l
 import { uuid } from '../../lib/utils';
 import { memberProofOf } from './memberProof';
 
-type ProofAsk = { memberId: number; name: string; resolve: (proof: WalletProof | null) => void };
+/** scanned：结账区已经扫到的会员码（第二批 LM12）——框一打开就拿它核对，不用客人再亮一次 */
+type ProofAsk = { memberId: number; name: string; scanned?: string; resolve: (proof: WalletProof | null) => void };
+
+/** 扫到的会员码、刷到的卡号换凭证的请求（手机后 4 位的走授权，不在这里） */
+const requestOf = (raw: string, memberId: number): WalletProofRequest | null => {
+  const hit = memberProofOf(raw);
+  if (hit.kind === 'mp_code') return { id: uuid(), via: 'mp_code', code: hit.code, memberId };
+  if (hit.kind === 'card') return { id: uuid(), via: 'card', cardNo: hit.cardNo, memberId };
+  return null;
+};
 
 /** 请客人亮会员码的框：一个输入框收三样——扫到的会员码、刷到的卡号、敲的手机后 4 位；回车核对 */
 function WalletProofDialog({ ask, onClose }: { ask: ProofAsk | null; onClose: (proof: WalletProof | null) => void }) {
@@ -67,6 +76,16 @@ function WalletProofDialog({ ask, onClose }: { ask: ProofAsk | null; onClose: (p
     }
   };
 
+  // 结账区已经扫到会员码的：框一打开就核对这个码（同一次询问只发一回）
+  const sentFor = useRef<ProofAsk | null>(null);
+  useEffect(() => {
+    if (!ask?.scanned || sentFor.current === ask) return;
+    sentFor.current = ask;
+    const req = requestOf(ask.scanned, ask.memberId);
+    if (req) void send(req);
+    // eslint-disable-next-line react-hooks/exhaustive-deps -- 只跟着这一次询问走
+  }, [ask]);
+
   const submit = () => {
     if (!ask || busy) return;
     const raw = text.trim();
@@ -77,9 +96,8 @@ function WalletProofDialog({ ask, onClose }: { ask: ProofAsk | null; onClose: (p
       setError(null);
       return setGrantFor(last4);
     }
-    const hit = memberProofOf(raw);
-    if (hit.kind === 'mp_code') return void send({ id: uuid(), via: 'mp_code', code: hit.code, memberId: ask.memberId });
-    if (hit.kind === 'card') return void send({ id: uuid(), via: 'card', cardNo: hit.cardNo, memberId: ask.memberId });
+    const req = requestOf(raw, ask.memberId);
+    if (req) return void send(req);
     setError(raw ? '没认出来：请扫小程序会员码、刷会员卡；都没带的敲手机号后 4 位' : '请客人亮小程序会员码扫一下，或刷会员卡');
     input.current?.focus();
   };
@@ -165,7 +183,7 @@ export function useWalletProof(toast: ReturnType<typeof useToast>) {
   const [ask, setAsk] = useState<ProofAsk | null>(null);
   /** 会员 → 手里那张凭证的编号（上一笔被拒时留下的；能不能接着用由服务端说） */
   const held = useRef(new Map<number, string>());
-  const askProof = async (memberId: number): Promise<WalletProof | null | undefined> => {
+  const askProof = async (memberId: number, scanned?: string): Promise<WalletProof | null | undefined> => {
     let s: WalletProofState;
     try {
       const had = held.current.get(memberId);
@@ -175,11 +193,27 @@ export function useWalletProof(toast: ReturnType<typeof useToast>) {
       return null;
     }
     if (!s.required) return undefined;
-    if (s.proof) return s.proof;
-    held.current.delete(memberId);
-    const got = await new Promise<WalletProof | null>((resolve) => setAsk({ memberId, name: s.memberName, resolve }));
+    // 手里那张还能用：没有新扫到的码就接着用。又扫到一个码的先核对这个码——是别人的、过期的要在框里说出来，
+    // 不能看都不看就记到这一位头上；就是这一位刚才那个码的，服务端原样返回同一张。没核对上的，手里那张留着
+    if (s.proof && !scanned) return s.proof;
+    if (!s.proof) held.current.delete(memberId);
+    const got = await new Promise<WalletProof | null>((resolve) => setAsk({ memberId, name: s.memberName, ...(scanned ? { scanned } : {}), resolve }));
     if (got) held.current.set(memberId, got.id);
     return got;
+  };
+  /**
+   * 挂会员时扫的码、刷的卡顺手换一张凭证（第二批 LM12：选了会员卡付款、手牌上还没会员，扫码先挂上的那一次）：
+   * 换到的留在手里，接着用储值收时不用客人再亮一次。没换到（开关关着、码过期了）不提示，收的时候照常请客人亮码
+   */
+  const offer = async (memberId: number, raw: string): Promise<void> => {
+    const req = requestOf(raw, memberId);
+    if (!req) return;
+    try {
+      const s = await api.get<WalletProofState>(`/api/frontdesk/wallet-proofs/state?memberId=${memberId}`);
+      if (s.required) held.current.set(memberId, (await api.post<WalletProof>('/api/frontdesk/wallet-proofs', req)).id);
+    } catch {
+      // 没换到：手里原来那张不动，收的时候照常请客人亮码
+    }
   };
   const node: ReactNode = (
     <WalletProofDialog
@@ -190,5 +224,5 @@ export function useWalletProof(toast: ReturnType<typeof useToast>) {
       }}
     />
   );
-  return { askProof, node };
+  return { askProof, offer, node };
 }

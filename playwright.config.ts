@@ -20,6 +20,8 @@ const testIgnore = [
 export default defineConfig({
   testDir: 'e2e',
   testIgnore,
+  // 默认开的「储值付款要当场凭证」先关上、跑完改回（e2e/global-setup.ts）；演示数据的核对要求库里什么都不变，不走这一步
+  ...(process.env.E2E_DEMO_SHOWCASE ? {} : { globalSetup: './e2e/global-setup.ts' }),
   timeout: 60_000,
   // 与后端测试同时运行或机器较慢时，登录与提交结果可能超过默认 5 秒
   expect: { timeout: 10_000 },

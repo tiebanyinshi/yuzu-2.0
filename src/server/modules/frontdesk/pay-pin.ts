@@ -165,10 +165,16 @@ export async function assertPinInTx(tx: Tx, memberId: number, proofs: PinProofs 
 
 /**
  * 业务事务里、钱包锁住会员一行以后，储值付款的两道核对（结账、桌台结账、收预付、锁牌外出、团员离场都走这里）：
- * 先核销这位会员的当场凭证（后台没打开「储值付款要当场凭证」时不核对）；扫小程序会员码换的凭证免消费密码（LM1），
- * 别的照旧核对消费密码（LM8）
+ * 先核销这位会员的当场凭证（后台「储值付款要当场凭证」关着时不核对）；扫小程序会员码换的凭证免消费密码（LM1），
+ * 别的照旧核对消费密码（LM8）。history：演示数据补的历史结账单（只由 seed 经 checkout 的 options.history 传，接口不传），
+ * 客人不在场，不核对当场凭证（LM19），消费密码照旧
  */
-export async function assertWalletPayInTx(tx: Tx, deps: Deps, a: { memberId: number; amount: number; proofs: PinProofs | undefined; actor: Actor; at: Date; ip?: string | undefined }) {
+export async function assertWalletPayInTx(
+  tx: Tx,
+  deps: Deps,
+  a: { memberId: number; amount: number; proofs: PinProofs | undefined; actor: Actor; at: Date; ip?: string | undefined; history?: boolean | undefined },
+) {
+  if (a.history) return assertPinInTx(tx, a.memberId, a.proofs);
   const via = await redeemWalletProof(tx, deps, {
     memberId: a.memberId,
     proofId: a.proofs?.walletProofs.get(a.memberId),

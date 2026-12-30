@@ -15,6 +15,9 @@ let date: string;
 
 beforeAll(async () => {
   ctx = await setup();
+  // 演示库按程序默认（储值付款要当场凭证默认开，LM4），不是 setup 给旧用例关上的那样：补的历史单里有一笔会员储值，
+  // 拦的缺陷：演示数据补历史单时被「没有当场凭证」拒掉（LM19：补的历史单不核对）
+  await ctx.sql`UPDATE settings SET value = value - 'walletProofRequired' WHERE key = 'frontdesk_rules'`;
   // 演示里的班次在 5 小时前开班、结账在 1 小时之内：营业日切换（06:00）后 5 个半小时内挪到 05:30（demoSeedTime），都落在同一个营业日
   const now = demoSeedTime();
   await seedFrontdeskDemo(ctx.sql, ctx.config, { now });

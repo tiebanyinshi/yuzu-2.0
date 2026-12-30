@@ -184,7 +184,8 @@ async function seedMemberDemo(sql: Sql, config: AppConfig, options: { force?: bo
     const lines = [...chosen].map(([itemId, quantity]) => ({ itemId, quantity }));
     const total = lines.reduce((s, l) => s + items.find((i) => i.id === l.itemId)!.price * l.quantity, 0);
     try {
-      return await consume(deps, { idempotencyKey: randomUUID(), memberId, lines, expectedTotal: total, note: '' }, { actor, at });
+      // 补的是以前的消费：不核对储值付款的当场凭证（history，亮会员码结账 LM19）
+      return await consume(deps, { idempotencyKey: randomUUID(), memberId, lines, expectedTotal: total, note: '' }, { actor, at }, { history: true });
     } catch {
       return null; // 余额不足时跳过
     }
