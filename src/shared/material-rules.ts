@@ -96,3 +96,32 @@ export function skuProblems(m: SkuBasics): string[] {
   if (m.expiryTracked === false && m.shelfLifeDays !== null) out.push('不管效期的不用填保质期天数');
   return out;
 }
+
+/** 比名称用：全角半角、大小写、空格、括号、乘号的写法不同都算一样 */
+export function tidyName(text: string): string {
+  return text
+    .normalize('NFKC')
+    .toLowerCase()
+    .replace(/[×✕✖]/g, '*')
+    .replace(/[\s()[\]【】]/g, '');
+}
+
+const UNIT_WORDS: Record<string, string> = { kg: '公斤', 千克: '公斤', g: '克', l: '升', ml: '毫升', m: '米' };
+const unitKey = (unit: string) => {
+  const u = tidyName(unit);
+  return UNIT_WORDS[u] ?? u;
+};
+export const sameUnit = (a: string, b: string) => unitKey(a) === unitKey(b);
+/** 按重量、长度记的：可以填小数，新建时留两位小数 */
+export const isMeasuredUnit = (unit: string) => ['公斤', '斤', '克', '两', '升', '毫升', '米'].includes(unitKey(unit));
+
+/** 表里写的小类：「0201 饮用水」「0201」「饮用水」「饮品/饮用水」都认；同名的小类有几个时要写编码 */
+export function matchCategory<T extends { code: string; majorName: string; name: string }>(text: string, categories: readonly T[]): T | null {
+  const t = text.normalize('NFKC').trim();
+  if (!t) return null;
+  const code = /^\d{4}(?!\d)/.exec(t)?.[0];
+  if (code) return categories.find((c) => c.code === code) ?? null;
+  const last = tidyName(t.split('/').at(-1)!);
+  const named = categories.filter((c) => tidyName(c.name) === last && (!t.includes('/') || tidyName(c.majorName) === tidyName(t.split('/')[0]!)));
+  return named.length === 1 ? named[0]! : null;
+}

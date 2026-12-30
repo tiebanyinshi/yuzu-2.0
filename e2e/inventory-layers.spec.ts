@@ -182,12 +182,12 @@ test.describe('ERP 供应链：浮层与小部件不压别的图层（2026-12-14
     test.setTimeout(90_000);
     await login(page);
     await page.setViewportSize({ width: 1280, height: 720 });
-    for (const url of ['/inventory/new/issue', '/inventory/new/count', '/inventory/direct/new']) {
+    for (const url of ['/inventory/new/issue', '/inventory/new/count', '/purchasing/urgent/new']) {
       await page.goto(url);
       const input = page.getByRole('combobox', { name: '添加物料' });
       await input.scrollIntoViewIfNeeded();
       await input.focus();
-      if (url === '/inventory/direct/new') await input.fill('一次性');
+      if (url === '/purchasing/urgent/new') await input.fill('一次性');
       const list = page.getByRole('listbox');
       await expect(list).toBeVisible();
       await expect(list.getByRole('option').first()).toBeVisible();

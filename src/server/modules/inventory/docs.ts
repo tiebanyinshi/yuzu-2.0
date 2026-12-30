@@ -31,7 +31,6 @@ import { writeAudit } from '../../lib/audit';
 import { withTx } from '../../lib/tx';
 import { approveCurrent, closeApproval, returnCurrent } from '../approvals';
 import { ReasonInput, ReturnInput } from '../../lib/approval-input';
-import { oldStockEnteredOn, retireVoided } from './old-stock';
 import { SYSTEM_STOCK_USERNAME } from '../system-staff';
 import { lockOpKey } from '../../lib/fences';
 import { storeTimeZone } from '../../lib/dates';
@@ -40,7 +39,7 @@ import { docPriceGuard as priceGuard } from './price-guard';
 import { guard } from '../../auth/guard';
 import { receiptContractDue } from './contract-due';
 import { replyOnce } from '../../lib/replies';
-export { type DocBodyInput, type CreateDocInput, docRequestHashes, parseDocRequest, docRequestHashesOf } from './doc-request';
+export { type DocBodyInput, type CreateDocInput, docRequestHashes, parseDocRequest } from './doc-request';
 export { assertCanOperate, warehouseRef } from './doc-access';
 export { getDoc, listDocs } from './doc-read';
 export { assertNoCounterUse } from './doc-prepare';
@@ -95,11 +94,8 @@ async function insertDocRow(
   return Number(row!.id);
 }
 
-/** 收货单的单号（库管入库台账导入先按日期把单号取好，再锁物料，与新建单据的加锁顺序一致：单号计数 → 物料） */
+/** 收货单的单号（先按日期把单号取好，再锁物料，与新建单据的加锁顺序一致：单号计数 → 物料） */
 export const nextReceiptNo = (tx: Tx, docDate: string) => nextDocNo(tx, 'inv_receipt', INV_DOC_META.receipt.prefix, docDate);
-
-/** 部门领料的单号（出入库台账导入先按日期把单号取好，再锁物料） */
-export const nextIssueNo = (tx: Tx, docDate: string) => nextDocNo(tx, 'inv_issue', INV_DOC_META.issue.prefix, docDate);
 
 /**
  * 系统代建、建好就要生效的单据：记下新建、提交并马上生效；按审批规则要人确认的不能留在半路，整笔不写。
@@ -110,23 +106,6 @@ async function takeEffect(tx: Tx, deps: Deps, docId: number, staff: Actor, note:
   await submitLocked(tx, await lockDoc(tx, docId), staff, false, deps.config.timezone, holds);
   const [d] = await tx<{ status: string }[]>`SELECT status FROM inv_docs WHERE id = ${docId}`;
   if (d?.status !== 'confirmed') throw conflict(refused.code, refused.message);
-}
-
-/**
- * 台账导入（入库台账 8.1.9，docs/ERP_V819.md 第 3.2 节；出入库台账 8.1.20，docs/ERP_V8120.md 第 3 节）：
- * 在调用方的事务里建一张库管入库或部门领料并马上生效，要审批的（按审批规则）整份不写。
- * 调用方已经取了操作编号与文件的锁、按日期取好单号、按 id 升序锁住这次要动的全部物料（之后每张单再锁同一批物料不会等；
- * 部门领料再锁部门小仓的结存行与部门行，与平时登记领料同一顺序）。
- */
-export async function createImportedDoc(tx: Tx, deps: Deps, raw: DocBodyInput, actor: Actor, o: { docNo: string; importId: number | null; ledgerImportId?: number; note: string; refused: string }) {
-  const body = parse(DocBody, raw);
-  if (!((body.docType === 'receipt' && body.direct) || body.docType === 'issue')) throw badRequest('台账导入只生成库管入库与部门领料');
-  const wh = await warehouseOfBody(tx, body);
-  await assertCanOperate(tx, actor, body.docType, wh, urgentOf(body));
-  const prepared = await prepare(tx, deps, body, null, wh, actor);
-  const newId = await insertDocRow(tx, body, prepared, { docNo: o.docNo, clientKey: randomUUID(), staffId: actor.id, importId: o.importId, ledgerImportId: o.ledgerImportId });
-  await insertLines(tx, newId, prepared.lines, actor.id);
-  await takeEffect(tx, deps, newId, actor, o.note, { code: 'IMPORT_NOT_CONFIRMED', message: `${o.docNo} ${o.refused}` });
 }
 
 /**
@@ -280,7 +259,6 @@ export async function createDeptInboundDoc(
   let prepared: Prepared;
   if (self) {
     const settings = await loadInventorySettings(tx);
-    if (!settings.directReceipt) throw unprocessable('DIRECT_RECEIPT_OFF', '库管入库已在库存设置里关掉，自己买的不能补入库');
     const mats = await loadMaterials(tx, o.lines);
     const lines = body.lines.map((l, i): PreparedLine => {
       const m = mats.get(l.materialId)!;
@@ -317,7 +295,7 @@ export async function createDeptInboundDoc(
       useHandlerId: null,
       lines,
     };
-  } else prepared = await prepare(tx, deps, body, null, wh, staff);
+  } else prepared = await prepare(tx, deps, body, null, wh, staff, { allowDirect: true });
   const docNo = await nextReceiptNo(tx, docDate);
   await lockDirectLines(tx, o.purchaseOrderId === null ? [] : [o.purchaseOrderId], [o.warehouseId]);
   const newId = await insertDocRow(tx, body, prepared, { docNo, clientKey: randomUUID(), staffId: staff.id, importId: null, deptInboundId: o.inboundId });
@@ -627,7 +605,7 @@ async function voidDocLocked(tx: Tx, doc: Awaited<ReturnType<typeof lockDoc>>, r
   if (doc.status === 'voided') return;
   // #21：当月发生的当月冲销完，跨月不能冲销；退供应商按供应商同意（生效）的日期算（v0.7.12）
   const voidBy = doc.docType === 'supplier_return' && doc.supplierAnswerDate ? doc.supplierAnswerDate : doc.docDate;
-  await assertSameMonth(tx, (await oldStockEnteredOn(tx, docId, timeZone)) ?? voidBy, timeZone);
+  await assertSameMonth(tx, voidBy, timeZone);
   // 退供应商、入库差价单：锁住原收货单再核对，与采购确认入库价格、退货出库串行
   if (doc.docType === 'supplier_return' || doc.docType === 'receipt') await tx`SELECT id FROM inv_docs WHERE id = ${doc.sourceDocId} FOR UPDATE`;
   // 锁顺序：单据 → 原收货单 → 采购单 → 物料；锁住采购单再查报销，与「按采购单报销」（采购单 → 报销单）串行
@@ -681,7 +659,6 @@ async function voidDocLocked(tx: Tx, doc: Awaited<ReturnType<typeof lockDoc>>, r
   await tx`UPDATE inv_docs SET status = 'voided', voided_by = ${actor.id}, voided_at = now(), void_reason = ${reason}, updated_at = now() WHERE id = ${docId}`;
   await logApproval(tx, 'inv_doc', docId, 'void', actor.id, reason);
   await afterDocVoided(tx, docId, actor);
-  if (doc.docType === 'opening') await retireVoided(tx, docId);
   // 冲销领料单、直接送到部门的收货单：那几行申购又差着了，照原来的排队号重新留（docs/DEPT_ASSETS.md 第 7 节）
   const issuedLines = await tx<{ id: number }[]>`SELECT request_line_id AS id FROM request_line_issues WHERE inv_doc_id = ${docId}`;
   await settleHolds(
@@ -789,7 +766,6 @@ export async function signIssue(deps: Deps, docId: number, raw: unknown, actor: 
     if (cur?.signedAt) return; // 幂等
     if (doc.status !== 'confirmed') throw conflict('INVALID_STATE', '领料单还没生效或已冲销，不能签收');
     if (doc.warehouseId === null) throw conflict('INVALID_STATE', '迁移前的领料没有进部门小仓，不用签收');
-    if (await oldStockEnteredOn(tx, docId, deps.config.timezone)) throw conflict('INVALID_STATE', '旧货出库是补录以前领走的，不用签收');
     if (!(await canOperateDept(tx, actor, doc.departmentId, doc.warehouseId))) throw forbidden('只有领料部门的部门申购可以签收');
     await tx`
       UPDATE inv_docs SET dept_signed_by = ${actor.id}, dept_signed_at = now(), dept_sign_note = ${signNote}, updated_at = now()

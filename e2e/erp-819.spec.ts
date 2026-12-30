@@ -10,8 +10,6 @@ import { randomUUID } from 'node:crypto';
 import { expect, test, type Page } from '@playwright/test';
 import { deputyApproveClaim, makeDeputy } from './deputy';
 import { passPortal } from './portal';
-import { addReceiptPhoto } from './receipt-photo';
-import { pickNth } from './pick-item';
 
 const PASSWORD = 'yuzu2026';
 
@@ -115,30 +113,5 @@ test.describe('8.1.9 ERP 供应链', () => {
     await expect(after).toContainText('已确认');
     await bossCtx.close();
     await buyerCtx.close();
-  });
-
-  test('库管入库：不选采购单，直接选物料、填数量，单价空着按参考价，确认入库', async ({ page }) => {
-    await login(page, 'lixiao');
-    await page.goto('/inventory');
-    await page.getByTestId('inv-direct-new').click();
-    await expect(page).toHaveURL(/\/inventory\/direct\/new/);
-    await expect(page.getByRole('heading', { name: /库管入库/ })).toBeVisible();
-    await expect(page.getByLabel('采购单')).toHaveCount(0);
-    await pickNth(page, 'receipt-supplier', 0);
-    await page.getByLabel('添加物料').fill('抽纸');
-    await page.keyboard.press('Enter');
-    await page.keyboard.type('3');
-    // 库管照票据填价（店主 2026-12-25，docs/DEPT_ASSETS.md 第 6 节）；这里空着，按参考价
-    await expect(page.getByLabel(/^单价（元\//)).toHaveAttribute('placeholder', /^参考 /);
-    // 验收拍照（8.3.13 FR-07）：演示库默认确认收货至少 1 张
-    await addReceiptPhoto(page);
-    await page.getByRole('button', { name: /确认收货/ }).click();
-    await expect(page.getByRole('heading', { name: '库管入库已生效' })).toBeVisible();
-    await page.getByRole('button', { name: '查看单据' }).click();
-    await expect(page).toHaveURL(/\/inventory\/docs\?doc=\d+/);
-    const docId = Number(new URL(page.url()).searchParams.get('doc'));
-    const doc = (await (await page.request.get(`/api/inventory/docs/${docId}`)).json()) as { status: string; direct: boolean; noPo: boolean };
-    expect(doc).toMatchObject({ status: 'confirmed', direct: true, noPo: true });
-    await expect(page.getByText('库管入库').first()).toBeVisible();
   });
 });

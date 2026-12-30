@@ -340,6 +340,7 @@ export async function prepare(
   } | null,
   wh: WarehouseRef | null,
   actor: Actor,
+  opts: { allowDirect?: boolean } = {},
 ): Promise<Prepared> {
   assertNotFuture(body.docDate, deps.config.timezone);
   if (body.docType === 'receipt' && body.arrivedOn && body.arrivedOn > body.docDate) {
@@ -539,16 +540,15 @@ export async function prepare(
       const capText = `¥${(settings.urgentCapCents / 100).toFixed(2)}`;
       // #19：不允许没开采购单先收货；没有采购单只能由部门登记急采（进部门小仓，不超过上限）
       if (body.urgent && (body.purchaseOrderId || body.purchaseOrderIds.length > 0)) throw badRequest('急采是没有采购单的收货；有采购单请按采购单收货');
-      // 库管入库（8.1.9，KR1、KR6）：不选采购单，其余与按采购单收货一样；库存设置里关掉以后不能再用
       if (body.direct) {
         if (body.urgent) throw badRequest('库管入库不是急采；急采请在「采购 → 急采」登记');
         if (body.purchaseOrderId || body.purchaseOrderIds.length > 0) throw badRequest('库管入库不选采购单；有采购单请按采购单收货');
-        if (!settings.directReceipt) throw unprocessable('DIRECT_RECEIPT_OFF', '库管入库已在库存设置里关掉，请按采购单收货');
+        if (!opts.allowDirect) throw unprocessable('DIRECT_RECEIPT_OFF', '已取消无采购单的库管入库，请按采购单收货');
       }
       // 几张采购单一起收（2026-12-12）在 insertReceiptBatch 里先拆成一张一张再到这里；走到这里还带着几张的是拆单以外的路径（修改、导入）
       if (body.purchaseOrderIds.length > 0) throw badRequest('几张采购单一起收货要新建时一次提交；修改收货单时不能再加采购单');
       if (!body.urgent && !body.direct && !body.purchaseOrderId) {
-        throw unprocessable('PO_REQUIRED', `收货必须对应已确认的采购单；没有采购单的用「库管入库」，或由采购登记急采（合计不超过 ${capText}）`);
+        throw unprocessable('PO_REQUIRED', `收货必须对应已确认的采购单；临时采购请由采购登记急采（合计不超过 ${capText}）`);
       }
       // #17：按采购单收货，采购和仓库一起第一次验收。店主 2026-11-10（CG10）：采购不参与库管收货——一起验收的采购改成选填，
       // 仓库自己验收即可；选了的照旧核对（在职的采购经办、不能选自己）
@@ -581,9 +581,9 @@ export async function prepare(
           FROM purchase_order_lines WHERE po_id = ${body.purchaseOrderId}`;
         poLines = new Map(rows.map((r) => [r.id, r]));
         received = await receivedByPoLine(db, body.purchaseOrderId, existing?.id ?? null);
-        // 另加采购单以外的物品（IB7）等于这几行按库管入库收：库存设置里关掉库管入库后不能另加（基线 #332 ib7-po-extra-line）
-        if (!settings.directReceipt && body.lines.some((l) => l.poLineId === null)) {
-          throw unprocessable('DIRECT_RECEIPT_OFF', '库管入库已在库存设置里关掉：采购单以外的物品不能另加，请让采购补开采购单后按采购单收货');
+        // 另加采购单以外的物品（IB7，基线 #332 ib7-po-extra-line）：采购单以外的物品一律不能另加
+        if (body.lines.some((l) => l.poLineId === null)) {
+          throw unprocessable('DIRECT_RECEIPT_OFF', '采购单以外的物品不能另加，请让采购补开采购单后按采购单收货');
         }
         poMaterialIds = new Set(rows.map((r) => Number(r.materialId)));
       }

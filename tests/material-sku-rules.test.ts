@@ -490,22 +490,12 @@ describe('按《SKU 录入》表导入', () => {
     await old('0410009002', '有流水的水桶', { ref_price_cents: 700 });
     await old('0410009003', '有流水的公斤货', { inventory_unit: '公斤', purchase_unit: '公斤', decimals: 2 });
     const [a, b] = [(await get('0410009002'))!, (await get('0410009003'))!];
-    const entered = await api(ctx.app, ctx.owner, 'POST', '/api/inventory/old-stock', {
+    const entered = await api(ctx.app, ctx.owner, 'POST', '/api/inventory/docs', {
       clientKey: randomUUID(),
-      fileName: '',
-      rows: [a, b].map((m, i) => ({
-        row: i + 1,
-        materialId: m.id,
-        name: m.name,
-        spec: '',
-        unit: m.inventoryUnit,
-        categoryId: null,
-        qtyMilli: 3000,
-        location: '',
-        date: null,
-        priceE4: null,
-        again: false,
-      })),
+      docType: 'opening',
+      docDate: '2026-12-26',
+      approveNow: true,
+      lines: [a, b].map((m) => ({ materialId: m.id, qtyMilli: 3000 })),
     });
     expect(entered.status, JSON.stringify(entered.body)).toBe(201);
     const f = book([

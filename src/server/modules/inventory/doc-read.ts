@@ -6,7 +6,6 @@ import { priceChangePercent } from '@shared/quantity';
 import { approvalBrief } from '../approvals';
 import { receiptAttachments } from './attachments';
 import { docProcurement } from '../request-reissue';
-import { oldStockEnteredOn } from './old-stock';
 import { currentMonths } from '../settings';
 import { priceVoidBlock } from './receipt-price';
 
@@ -226,8 +225,8 @@ export async function voidability(db: Db, doc: InvDoc, timeZone?: string): Promi
   }
   // 调拨生成的调出、调入（8.0.22）：在途的在「调拨」里撤回；调入以后要退回，另开一张反方向的调拨单
   if (doc.docType === 'transfer_out' || doc.docType === 'transfer_in') return { ok: false, reason: '调拨生成的单据不能单独冲销：在途的到「调拨」里撤回，调入以后要退回请另开一张反方向的调拨单' };
-  // 退供应商按供应商同意（生效）那天算月份（v0.7.12）；旧货入库、出库是补录的，按录进来那天（docs/OLD_STOCK.md）
-  const effectiveDate = (timeZone && (await oldStockEnteredOn(db, doc.id, timeZone))) || effectiveDateOf(doc);
+  // 退供应商按供应商同意（生效）那天算月份（v0.7.12）
+  const effectiveDate = effectiveDateOf(doc);
   // 「当月」按营业日算（8.2.46）
   if (timeZone && !(await currentMonths(db, timeZone)).has(effectiveDate.slice(0, 7))) {
     return { ok: false, reason: `单据日期在 ${Number(effectiveDate.slice(5, 7))} 月，跨月不能冲销；请用本月的单据更正` };

@@ -258,8 +258,3 @@ export function normalizeReceipt(raw: ParsedDocBody): ParsedDocBody {
 export function parseDocRequest(raw: unknown) {
   return { body: parse(DocBody, raw), meta: parse(CreateInput, raw) };
 }
-
-/** 测试用：按页面原样提交的请求算出两种摘要（模拟 8.2.6 补丁前写进库的摘要） */
-export function docRequestHashesOf(raw: unknown) {
-  return docRequestHashes(parse(DocBody, raw), parse(CreateInput, raw));
-}

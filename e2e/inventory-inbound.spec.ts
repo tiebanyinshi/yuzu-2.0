@@ -13,7 +13,6 @@ import { expect, test, type Page } from '@playwright/test';
 import { swipe } from './card-reader';
 import { passPortal } from './portal';
 import { addReceiptPhoto } from './receipt-photo';
-import { pickNth } from './pick-item';
 
 const getJson = async <T>(page: Page, url: string) => (await (await page.request.get(url)).json()) as T;
 
@@ -29,16 +28,36 @@ async function login(page: Page) {
 test.describe('库存入库优化（2026-12-07）', () => {
   test.skip(({ viewport }) => (viewport?.width ?? 0) < 1280, '会登记单据的流程只在门店电脑尺寸执行一次');
 
-  test('不关联采购单收货（查找、扫码加行、批量填货架位置）→ 按货架查库存', async ({ page }) => {
+  test('按采购单收货（查找、扫码加行、批量填货架位置）→ 按货架查库存', async ({ page }) => {
     test.setTimeout(120_000);
     const tag = String(Date.now()).slice(-5);
     const places = [`E${tag} 干货架一层`, `E${tag} 冷库二层`];
     await login(page);
-    // ① 收货：不关联采购单
-    await page.goto('/inventory/new/receipt');
-    await pickNth(page, 'receipt-supplier', 1);
-    await expect(page.getByTestId('receipt-po')).toHaveValue('');
-    await expect(page.getByTestId('receipt-po').locator('option').first()).toHaveText('不关联采购单');
+    const me = await getJson<{ calendarToday: string }>(page, '/api/auth/me');
+    const supplier = (await getJson<{ id: number; code: string }[]>(page, '/api/inventory/suppliers')).find((s) => s.code === 'S001')!;
+    const mats = await getJson<{ id: number; code: string }[]>(page, '/api/inventory/materials');
+    const poRes = await page.request.post('/api/purchase-orders', {
+      data: {
+        clientKey: crypto.randomUUID(),
+        supplierId: supplier.id,
+        orderDate: me.calendarToday,
+        approveNow: true,
+        lines: [
+          { materialId: mats.find((m) => m.code === 'M006')!.id, purchaseQtyMilli: 3000, priceCents: 1250 },
+          { materialId: mats.find((m) => m.code === 'M007')!.id, purchaseQtyMilli: 1000, priceCents: 2000 },
+        ],
+      },
+    });
+    expect(poRes.status(), await poRes.text()).toBe(201);
+    const po = (await poRes.json()).po as { id: number };
+
+    // ① 收货：关联采购单后先删掉自动带出的两行，再通过搜索与扫码重新加回采购单行
+    await page.goto(`/inventory/new/receipt?po=${po.id}`);
+    await expect(page.getByTestId('receipt-place')).toHaveCount(2);
+    await page.getByRole('button', { name: '删除这一行' }).first().click();
+    await page.getByRole('button', { name: '删除这一行' }).first().click();
+    await expect(page.getByTestId('receipt-place')).toHaveCount(0);
+
     const picker = page.getByLabel('添加物料');
     await picker.fill(`没有这个物品${tag}`);
     await expect(page.getByTestId('inbound-not-found')).toContainText('物品未建档，请先到物品档案建档');
@@ -56,8 +75,6 @@ test.describe('库存入库优化（2026-12-07）', () => {
     await expect(qty.first()).toHaveValue('3');
     await expect(qty.nth(1)).toBeFocused();
     await qty.nth(1).fill('1');
-    // 单价空着：按物料参考价入账
-    await expect(page.getByLabel(/^单价（元\//)).toHaveCount(2);
     await addReceiptPhoto(page);
 
     // ② 货架位置选填：没填也能提交；勾选两行批量填，再单独改第 2 行
@@ -70,7 +87,7 @@ test.describe('库存入库优化（2026-12-07）', () => {
     await page.getByTestId('receipt-shelf').nth(1).fill(places[1]!);
     await expect(page.getByTestId('receipt-warehouse').first()).toContainText('总仓');
     await page.getByRole('button', { name: /确认收货/ }).click();
-    await expect(page.getByRole('heading', { name: '库管入库已生效' })).toBeVisible();
+    await expect(page.getByRole('heading', { name: '收货入库已生效' })).toBeVisible();
     await page.getByRole('button', { name: '查看单据' }).click();
     await expect(page.getByTestId('doc-line-shelf').first()).toContainText(`货架 ${places[0]}`);
     await expect(page.getByTestId('doc-line-shelf').nth(1)).toContainText(`货架 ${places[1]}`);

@@ -10,7 +10,6 @@
 import { expect, test, type Page } from '@playwright/test';
 import { passPortal } from './portal';
 import { addReceiptPhoto } from './receipt-photo';
-import { pickNth } from './pick-item';
 
 const getJson = async <T>(page: Page, url: string) => (await (await page.request.get(url)).json()) as T;
 
@@ -26,21 +25,30 @@ async function login(page: Page) {
 test.describe('收货怎么点数（2026-12-13）', () => {
   test.skip(({ viewport }) => (viewport?.width ?? 0) < 1280, '会登记单据的流程只在门店电脑尺寸执行一次');
 
-  test('库管入库：单价空着按参考价；选自定义单位、按袋填数量，入库按库存单位记，单据上写明换算', async ({ page }) => {
+  test('按采购单收货：选自定义单位、按袋填数量，入库按库存单位记，单据上写明换算', async ({ page }) => {
     test.setTimeout(120_000);
     await login(page);
+    const mats = await getJson<{ id: number; code: string; stockMilli: number }[]>(page, '/api/inventory/materials');
+    const m007 = mats.find((m) => m.code === 'M007')!;
     const stockOf = async () => (await getJson<{ code: string; stockMilli: number }[]>(page, '/api/inventory/materials')).find((m) => m.code === 'M007')!.stockMilli;
-    const before = await stockOf();
+    const before = m007.stockMilli;
+    const supplier = (await getJson<{ id: number; active: boolean; admission: string }[]>(page, '/api/inventory/suppliers')).find((x) => x.active && x.admission === 'approved')!;
+    const me = await getJson<{ calendarToday: string }>(page, '/api/auth/me');
+    const poRes = await page.request.post('/api/purchase-orders', {
+      data: {
+        clientKey: crypto.randomUUID(),
+        supplierId: supplier.id,
+        orderDate: me.calendarToday,
+        approveNow: true,
+        lines: [{ materialId: m007.id, purchaseQtyMilli: 1_000, priceCents: 2_000 }],
+      },
+    });
+    expect(poRes.status(), await poRes.text()).toBe(201);
+    const po = (await poRes.json()).po as { id: number };
 
-    await page.goto('/inventory/direct/new');
-    await expect(page.getByRole('heading', { name: /库管入库/ })).toBeVisible();
-    await pickNth(page, 'receipt-supplier', 0);
-    await page.getByLabel('添加物料').fill('一次性内裤');
-    await expect(page.getByTestId('inbound-option').first()).toContainText('M007');
-    await page.keyboard.press('Enter');
-
-    // 照票据填价；空着按参考价（占位里写着）
-    await expect(page.getByLabel(/^单价（元\//)).toHaveAttribute('placeholder', /^参考 /);
+    await page.goto(`/inventory/new/receipt?po=${po.id}`);
+    await expect(page.getByRole('heading', { name: /新建收货入库/ })).toBeVisible();
+    await expect(page.getByTestId('receipt-place')).toHaveCount(1);
 
     // 三种点数方式；默认按物料推断（条 → 按条数）
     await expect(page.getByTestId('receipt-measure-count')).toHaveText('按条数');
@@ -64,10 +72,11 @@ test.describe('收货怎么点数（2026-12-13）', () => {
     const qty = page.getByRole('textbox', { name: '送达数量（袋）' });
     await expect(qty).toBeVisible();
     await qty.fill('2');
+    await page.getByTestId('receipt-po-confirm').click();
     await expect(confirm).toBeEnabled();
 
     await confirm.click();
-    await expect(page.getByRole('heading', { name: '库管入库已生效' })).toBeVisible();
+    await expect(page.getByRole('heading', { name: '收货入库已生效' })).toBeVisible();
     await page.getByRole('button', { name: '查看单据' }).click();
     await expect(page).toHaveURL(/\/inventory\/docs\?doc=\d+/);
     await expect(page.getByTestId('doc-line-measure').first()).toHaveText('自定义单位（袋）：1 袋 = 10 条，送达 2 袋、合格实收 2 袋');
@@ -100,6 +109,17 @@ test.describe('收货怎么点数（2026-12-13）', () => {
     const materialId = ((await made.json()) as { id: number }).id;
     const supplier = (await getJson<{ id: number; active: boolean; admission: string }[]>(page, '/api/inventory/suppliers')).find((x) => x.active && x.admission === 'approved')!;
     const me = await getJson<{ calendarToday: string }>(page, '/api/auth/me');
+    const poRes = await page.request.post('/api/purchase-orders', {
+      data: {
+        clientKey: crypto.randomUUID(),
+        supplierId: supplier.id,
+        orderDate: me.calendarToday,
+        approveNow: true,
+        lines: [{ materialId, purchaseQtyMilli: 2_000, priceCents: 30_000 }],
+      },
+    });
+    expect(poRes.status(), await poRes.text()).toBe(201);
+    const po = (await poRes.json()).po as { id: number; lines: { id: number }[] };
     // 12.5 kg 按斤点：25 斤、1 斤 = 0.5 kg
     const created = await page.request.post('/api/inventory/docs', {
       data: {
@@ -107,18 +127,18 @@ test.describe('收货怎么点数（2026-12-13）', () => {
         docDate: me.calendarToday,
         docType: 'receipt',
         supplierId: supplier.id,
-        direct: true,
+        purchaseOrderId: po.id,
         action: 'save',
-        lines: [{ materialId, deliveredMilli: 12_500, acceptedMilli: 12_500, measure: 'weight', measureUnit: '斤', measureFactorMilli: 500 }],
+        lines: [{ materialId, poLineId: po.lines[0]!.id, deliveredMilli: 12_500, acceptedMilli: 12_500, measure: 'weight', measureUnit: '斤', measureFactorMilli: 500 }],
       },
     });
     expect(created.status(), await created.text()).toBe(201);
     const docId = ((await created.json()) as { doc: { id: number } }).doc.id;
 
     // 修改服务端草稿不应删掉另一张尚未提交的本机新单。
-    await page.goto('/inventory/direct/new');
+    await page.goto('/inventory/new/receipt');
     await page.locator('#note').fill(`另单 ${run}`);
-    await page.goto(`/inventory/direct/${docId}/edit`);
+    await page.goto(`/inventory/docs/${docId}/edit`);
     await expect(page.getByTestId('receipt-measure-weight')).toHaveAttribute('aria-pressed', 'true');
     await expect(page.getByTestId('receipt-measure-unit-name')).toHaveValue('斤');
     await expect(page.getByTestId('receipt-measure-factor')).toHaveValue('0.5');
@@ -134,7 +154,7 @@ test.describe('收货怎么点数（2026-12-13）', () => {
     );
     expect(doc.lines).toHaveLength(1);
     expect(doc.lines[0]).toMatchObject({ qtyMilli: 12_500, deliveredMilli: 12_500, measure: 'weight', measureUnit: '斤', measureFactorMilli: 500 });
-    await page.goto('/inventory/direct/new');
+    await page.goto('/inventory/new/receipt');
     await expect(page.locator('#note')).toHaveValue(`另单 ${run}`);
   });
 
@@ -149,16 +169,22 @@ test.describe('收货怎么点数（2026-12-13）', () => {
     expect(made.status(), await made.text()).toBe(201);
     const materialId = ((await made.json()) as { id: number }).id;
     const supplier = (await getJson<{ id: number; active: boolean; admission: string }[]>(page, '/api/inventory/suppliers')).find((x) => x.active && x.admission === 'approved')!;
+    const dept = (await getJson<{ id: number; active: boolean }[]>(page, '/api/inventory/departments')).find((x) => x.active)!;
     const me = await getJson<{ calendarToday: string }>(page, '/api/auth/me');
-    // 看得到单价的人从接口登记（导入、采购登记那样带成交价）：1 箱 18 元、2 箱 22 元、3 箱 26 元
-    const line = (boxes: number, priceCents: number) => ({ materialId, deliveredMilli: boxes * 12_000, acceptedMilli: boxes * 12_000, priceCents });
+    const line = (boxes: number, priceCents: number) => ({
+      materialId,
+      deliveredMilli: boxes * 12_000,
+      acceptedMilli: boxes * 12_000,
+      priceCents,
+    });
     const created = await page.request.post('/api/inventory/docs', {
       data: {
         clientKey: crypto.randomUUID(),
         docDate: me.calendarToday,
         docType: 'receipt',
         supplierId: supplier.id,
-        direct: true,
+        urgent: true,
+        departmentId: dept.id,
         action: 'save',
         lines: [line(1, 1_800), line(2, 2_200), line(3, 2_600)],
       },
@@ -166,7 +192,7 @@ test.describe('收货怎么点数（2026-12-13）', () => {
     expect(created.status(), await created.text()).toBe(201);
     const docId = ((await created.json()) as { doc: { id: number } }).doc.id;
 
-    await page.goto(`/inventory/direct/${docId}/edit`);
+    await page.goto(`/purchasing/urgent/${docId}/edit`);
     const remove = page.getByRole('button', { name: '删除这一行' });
     const delivered = () => page.getByRole('textbox', { name: /送达数量/ }).evaluateAll((els) => els.map((e) => (e as HTMLInputElement).value));
     await expect(remove).toHaveCount(3);

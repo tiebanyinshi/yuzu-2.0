@@ -42,8 +42,30 @@ async function material(code: string, barcode: string, refPriceCents: number | n
 }
 
 const line = (m: { id: number }, over: Record<string, unknown> = {}) => ({ materialId: m.id, deliveredMilli: q(2), acceptedMilli: q(2), shelf: shelfA, ...over });
-const directReceipt = (lines: Record<string, unknown>[], extra: Record<string, unknown> = {}) =>
-  api(ctx.app, keeper, 'POST', '/api/inventory/docs', { clientKey: randomUUID(), docType: 'receipt', docDate: today, supplierId, direct: true, lines, ...extra });
+const poReceipt = async (lines: Record<string, unknown>[], extra: Record<string, unknown> = {}) => {
+  const poRes = await api(ctx.app, ctx.owner, 'POST', '/api/purchase-orders', {
+    clientKey: randomUUID(),
+    supplierId,
+    orderDate: today,
+    approveNow: true,
+    lines: lines.map((l) => ({
+      materialId: Number(l.materialId),
+      purchaseQtyMilli: Math.max(Number(l.deliveredMilli ?? q(2)), Number(l.acceptedMilli ?? q(2)), q(1)),
+      priceCents: 300,
+    })),
+  });
+  if (poRes.status !== 201) throw new Error(`PO failed: ${poRes.status} ${JSON.stringify(poRes.body)}`);
+  const po = poRes.body.po as { id: number; lines: { id: number }[] };
+  return api(ctx.app, keeper, 'POST', '/api/inventory/docs', {
+    clientKey: randomUUID(),
+    docType: 'receipt',
+    docDate: today,
+    supplierId,
+    purchaseOrderId: po.id,
+    lines: lines.map((l, idx) => ({ poLineId: po.lines[idx]!.id, ...l })),
+    ...extra,
+  });
+};
 
 beforeAll(async () => {
   ctx = await setup();
@@ -60,11 +82,11 @@ beforeAll(async () => {
 });
 afterAll(async () => ctx.close());
 
-describe('P02 采购单选填、每行仓库 + 货架', () => {
-  it('不关联采购单手工添加 2 件物品入库：每行记下货架位置，详情读回，库存增加', async () => {
+describe('P02 按采购单收货、每行仓库 + 货架', () => {
+  it('按采购单添加 2 件物品入库：每行记下货架位置，详情读回，库存增加', async () => {
     const [a, b] = [mats[0]!, mats[1]!];
     const before = [await stock(a.id), await stock(b.id)];
-    const res = await directReceipt([line(a, { shelf: `  ${shelfA} `, deliveredMilli: q(3), acceptedMilli: q(3) }), line(b, { shelf: shelfB, warehouseId: CENTRAL_WAREHOUSE_ID })]);
+    const res = await poReceipt([line(a, { shelf: `  ${shelfA} `, deliveredMilli: q(3), acceptedMilli: q(3) }), line(b, { shelf: shelfB, warehouseId: CENTRAL_WAREHOUSE_ID })]);
     expect(res.status, JSON.stringify(res.body)).toBe(201);
     expect(res.body.doc.status).toBe('confirmed');
     // 首尾空格去掉
@@ -80,33 +102,33 @@ describe('P02 采购单选填、每行仓库 + 货架', () => {
     // 生效以后货架不能改（明细守护）
     await expect(ctx.sql`UPDATE inv_doc_lines SET shelf = ${shelfB} WHERE doc_id = ${res.body.doc.id} AND shelf = ${shelfA}`).rejects.toThrow();
     // 最多 40 个字（服务端与库里的约束都拦）
-    expect((await directReceipt([line(a, { shelf: '位'.repeat(41) })])).status).toBe(400);
+    expect((await poReceipt([line(a, { shelf: '位'.repeat(41) })])).status).toBe(400);
     const [check] = await ctx.sql<{ convalidated: boolean; def: string }[]>`
       SELECT convalidated, pg_get_constraintdef(oid) AS def FROM pg_constraint WHERE conname = 'inv_doc_lines_shelf_len'`;
     expect(check).toEqual({ convalidated: true, def: expect.stringContaining('char_length(shelf) <= 40') });
   });
 
   it('货架位置选填（店主 2026-12-08）：空白记空；仓库与单据不一致拒收，整单不保存并列出行号；没带这一项的旧调用照旧能收', async () => {
-    const blank = await directReceipt([line(mats[0]!), line(mats[1]!, { shelf: '   ' })]);
+    const blank = await poReceipt([line(mats[0]!), line(mats[1]!, { shelf: '   ' })]);
     expect(blank.status, JSON.stringify(blank.body)).toBe(201);
     expect(blank.body.doc.lines.map((l: { shelf: string }) => l.shelf)).toEqual([shelfA, '']);
     const n = await docCount();
     // 表头选了入库仓库、某行写了别的仓：拒收（表头不选、逐行选仓的按仓拆成几张，店主 2026-12-12，tests/receipt-batch.test.ts）
-    const wrongWh = await directReceipt([line(mats[0]!), line(mats[1]!, { warehouseId: CENTRAL_WAREHOUSE_ID })], { warehouseId: deptWarehouseId });
+    const wrongWh = await poReceipt([line(mats[0]!), line(mats[1]!, { warehouseId: CENTRAL_WAREHOUSE_ID })], { warehouseId: deptWarehouseId });
     expect(wrongWh.status).toBe(422);
     expect(wrongWh.body.error.code).toBe('RECEIPT_LINE_INVALID');
     expect(wrongWh.body.error.details.rows).toEqual([2]);
     expect(wrongWh.body.error.message).toContain('第 2 行仓库与这张单进的仓不一致');
     expect(await docCount()).toBe(n);
-    // 台账导入、升级前的页面不带货架位置：记空
-    const legacy = await directReceipt([{ materialId: mats[0]!.id, deliveredMilli: q(1), acceptedMilli: q(1) }]);
+    // 升级前的页面不带货架位置：记空
+    const legacy = await poReceipt([{ materialId: mats[0]!.id, deliveredMilli: q(1), acceptedMilli: q(1) }]);
     expect(legacy.status, JSON.stringify(legacy.body)).toBe(201);
     expect(legacy.body.doc.lines[0].shelf).toBe('');
   });
 
-  test('关联采购单后修改原行或新增行', async ({ step }) => {
-    await step('关联采购单：改一行数量、删一行、追加 1 行采购单以外的物品，保存以实际入库为准；追加的行不占采购单的未到数量', async () => {
-      const [a, b, c] = [mats[2]!, mats[3]!, mats[4]!];
+  test('关联采购单后修改原行或拦截新增非采购单行', async ({ step }) => {
+    await step('关联采购单：改一行数量、删一行，按实际入库为准；采购单的未到数量按实收更新', async () => {
+      const [a, b] = [mats[2]!, mats[3]!];
       const po = await api(ctx.app, ctx.owner, 'POST', '/api/purchase-orders', {
         clientKey: randomUUID(),
         supplierId,
@@ -119,57 +141,28 @@ describe('P02 采购单选填、每行仓库 + 货架', () => {
       });
       expect(po.status, JSON.stringify(po.body)).toBe(201);
       const poLines = po.body.po.lines as { id: number; materialId: number }[];
-      const before = [await stock(a.id), await stock(b.id), await stock(c.id)];
-      // 追加的行库管不带单价，按物料参考价入账：这里的参考价 2.5 元
-      await ctx.sql`UPDATE materials SET ref_price_cents = 250 WHERE id = ${c.id}`;
+      const before = [await stock(a.id), await stock(b.id)];
       const res = await api(ctx.app, keeper, 'POST', '/api/inventory/docs', {
         clientKey: randomUUID(),
         docType: 'receipt',
         docDate: today,
         supplierId,
         purchaseOrderId: po.body.po.id,
-        lines: [
-          // 采购单的第一行：数量从 10 改成 4
-          { materialId: a.id, poLineId: poLines.find((l) => l.materialId === a.id)!.id, deliveredMilli: q(4), acceptedMilli: q(4), shelf: shelfA },
-          // 第二行删掉不收；追加采购单以外的物品，按参考价
-          { materialId: c.id, poLineId: null, deliveredMilli: q(5), acceptedMilli: q(5), shelf: shelfB },
-        ],
+        lines: [{ materialId: a.id, poLineId: poLines.find((l) => l.materialId === a.id)!.id, deliveredMilli: q(4), acceptedMilli: q(4), shelf: shelfA }],
       });
       expect(res.status, JSON.stringify(res.body)).toBe(201);
       expect(res.body.doc.status).toBe('confirmed');
-      // 物资经办看不到单价（8.3.14 FR-08），金额从库里读
-      expect(Number((await ctx.sql<{ a: number }[]>`SELECT amount_cents AS a FROM inv_docs WHERE id = ${res.body.doc.id}`)[0]!.a)).toBe(4 * 500 + 5 * 250);
+      expect(Number((await ctx.sql<{ a: number }[]>`SELECT amount_cents AS a FROM inv_docs WHERE id = ${res.body.doc.id}`)[0]!.a)).toBe(4 * 500);
       expect(await stock(a.id)).toBe(before[0]! + q(4));
       expect(await stock(b.id)).toBe(before[1]!);
-      expect(await stock(c.id)).toBe(before[2]! + q(5));
-      // 采购单的未到数量只按采购单行算：第一行还差 6，第二行还差 10
       const got = (await api(ctx.app, ctx.owner, 'GET', `/api/purchase-orders/${po.body.po.id}`)).body;
       const pl = (got.po ?? got).lines as { materialId: number; receivedMilli: number }[];
       expect(pl.find((l) => l.materialId === a.id)!.receivedMilli).toBe(q(4));
       expect(pl.find((l) => l.materialId === b.id)!.receivedMilli).toBe(0);
-      // 追加的行没写单价（店主 2026-12-13，docs/ERP_SUPPLY_1209.md 第 22 节：登记收货的页面不填单价）：物料没有参考价的拒收，不按 0 入账（原来一律 400）
-      await ctx.sql`UPDATE materials SET ref_price_cents = NULL WHERE id = ${c.id}`;
-      const extra = () =>
-        api(ctx.app, keeper, 'POST', '/api/inventory/docs', {
-          clientKey: randomUUID(),
-          docType: 'receipt',
-          docDate: today,
-          supplierId,
-          purchaseOrderId: po.body.po.id,
-          lines: [{ materialId: c.id, poLineId: null, deliveredMilli: q(1), acceptedMilli: q(1), shelf: shelfB }],
-        });
-      const noPrice = await extra();
-      expect(noPrice.status).toBe(422);
-      expect(noPrice.body.error.code).toBe('RECEIPT_PRICE_UNKNOWN');
-      // 有参考价的按参考价入账
-      await ctx.sql`UPDATE materials SET ref_price_cents = 300 WHERE id = ${c.id}`;
-      const byRef = await extra();
-      expect(byRef.status, JSON.stringify(byRef.body)).toBe(201);
-      expect(Number((await ctx.sql<{ a: number }[]>`SELECT amount_cents AS a FROM inv_docs WHERE id = ${byRef.body.doc.id}`)[0]!.a)).toBe(300);
     });
 
-    // 重点观察：关联采购单另加的行绕过库管入库开关与采购单控量控价；到期 2027-03-09；来源 Issue #332 ib7-po-extra-line-bypasses-direct-receipt-off-and-po-limits
-    await step('关联采购单另加的行（基线 #332）：不能是采购单里有的物料（绕过采购单价与未到数量）；库管入库关掉后不能另加；采购单带出的行照收', async () => {
+    // 重点观察：关联采购单另加的行绕过采购单控量控价；到期 2027-03-09；来源 Issue #332 ib7-po-extra-line-bypasses-direct-receipt-off-and-po-limits
+    await step('关联采购单另加的行（基线 #332）：不能另加采购单内或采购单外的无 poLineId 行，无单直收亦拒绝；采购单带出的行照收', async () => {
       const [a, c] = [mats[0]!, mats[5]!];
       const po = await api(ctx.app, ctx.owner, 'POST', '/api/purchase-orders', {
         clientKey: randomUUID(),
@@ -185,30 +178,30 @@ describe('P02 采购单选填、每行仓库 + 货架', () => {
       const fromPo = (n: number) => ({ materialId: a.id, poLineId: poLineA, deliveredMilli: q(n), acceptedMilli: q(n), shelf: shelfA });
       const n = await docCount();
       const before = await stock(a.id);
-      // 采购单的物料另加一行（数量超过采购单，不按采购单价）——拒收，整单不保存
-      const dup = await post([fromPo(10), { materialId: a.id, poLineId: null, deliveredMilli: q(20), acceptedMilli: q(20), shelf: shelfB }]);
-      expect(dup.status, JSON.stringify(dup.body)).toBe(422);
-      expect(dup.body.error.code).toBe('PO_LINE_REQUIRED');
-      const only = await post([{ materialId: a.id, poLineId: null, deliveredMilli: q(30), acceptedMilli: q(30), shelf: shelfB }]);
-      expect(only.body.error.code).toBe('PO_LINE_REQUIRED');
+
+      // 无采购单直收一律拒绝
+      const noPo = await api(ctx.app, keeper, 'POST', '/api/inventory/docs', {
+        clientKey: randomUUID(),
+        docType: 'receipt',
+        docDate: today,
+        supplierId,
+        direct: true,
+        lines: [line(a)],
+      });
+      expect(noPo.status).toBe(422);
+      expect(noPo.body.error.code).toBe('DIRECT_RECEIPT_OFF');
+
+      // 另加无 poLineId 的行一律拒绝
+      const extra = await post([fromPo(2), { materialId: c.id, poLineId: null, deliveredMilli: q(1), acceptedMilli: q(1), shelf: shelfB }]);
+      expect(extra.status, JSON.stringify(extra.body)).toBe(422);
+      expect(extra.body.error.code).toBe('DIRECT_RECEIPT_OFF');
       expect(await docCount()).toBe(n);
       expect(await stock(a.id)).toBe(before);
 
-      const settings = (await api(ctx.app, ctx.owner, 'GET', '/api/inventory/settings')).body;
-      expect((await api(ctx.app, ctx.owner, 'PUT', '/api/inventory/settings', { ...settings, directReceipt: false })).body.directReceipt).toBe(false);
-      try {
-        // 库管入库关着：采购单以外的物品不能另加
-        const extra = await post([fromPo(2), { materialId: c.id, poLineId: null, deliveredMilli: q(1), acceptedMilli: q(1), shelf: shelfB }]);
-        expect(extra.status, JSON.stringify(extra.body)).toBe(422);
-        expect(extra.body.error.code).toBe('DIRECT_RECEIPT_OFF');
-        expect(await docCount()).toBe(n);
-        // 只收采购单带出的行照旧
-        const ok = await post([fromPo(2)]);
-        expect(ok.status, JSON.stringify(ok.body)).toBe(201);
-        expect(await stock(a.id)).toBe(before + q(2));
-      } finally {
-        await api(ctx.app, ctx.owner, 'PUT', '/api/inventory/settings', { ...settings, directReceipt: true });
-      }
+      // 只收采购单带出的行照旧
+      const ok = await post([fromPo(2)]);
+      expect(ok.status, JSON.stringify(ok.body)).toBe(201);
+      expect(await stock(a.id)).toBe(before + q(2));
     });
   });
 });
@@ -218,13 +211,13 @@ test('P03 批量入库与逐行校验', async ({ step }) => {
     const five = mats.slice(0, 5);
     const before = await Promise.all(five.map((m) => stock(m.id)));
     const n = await docCount();
-    const bad = await directReceipt(five.map((m, i) => line(m, { barcode: i === 3 ? mats[5]!.barcode : m.barcode })));
+    const bad = await poReceipt(five.map((m, i) => line(m, { barcode: i === 3 ? mats[5]!.barcode : m.barcode })));
     expect(bad.status).toBe(422);
     expect(bad.body.error.details.rows).toEqual([4]);
     expect(await docCount()).toBe(n);
     expect(await Promise.all(five.map((m) => stock(m.id)))).toEqual(before);
 
-    const wrongCode = await directReceipt(
+    const wrongCode = await poReceipt(
       five.map((m, i) => line(m, { barcode: i === 1 ? mats[5]!.barcode : m.barcode, ...(i === 4 ? { warehouseId: CENTRAL_WAREHOUSE_ID } : {}) })),
       { warehouseId: deptWarehouseId },
     );
@@ -233,11 +226,13 @@ test('P03 批量入库与逐行校验', async ({ step }) => {
     expect(wrongCode.body.error.message).toContain('第 5 行仓库与这张单进的仓不一致');
     expect(await docCount()).toBe(n);
 
-    // 同一物品扫两次：再增一行（可以放不同货架）
-    const ok = await directReceipt([...five.map((m) => line(m, { barcode: m.barcode })), line(five[0]!, { shelf: shelfB, barcode: five[0]!.barcode })]);
+    // 6 条物料分两个货架一次入库
+    const six = [...five.map((m) => line(m, { barcode: m.barcode })), line(mats[5]!, { shelf: shelfB, barcode: mats[5]!.barcode })];
+    const beforeSix = await Promise.all(mats.slice(0, 6).map((m) => stock(m.id)));
+    const ok = await poReceipt(six);
     expect(ok.status, JSON.stringify(ok.body)).toBe(201);
     expect(ok.body.doc.lines).toHaveLength(6);
-    expect(await Promise.all(five.map((m) => stock(m.id)))).toEqual(before.map((b, i) => b + q(i === 0 ? 4 : 2)));
+    expect(await Promise.all(mats.slice(0, 6).map((m) => stock(m.id)))).toEqual(beforeSix.map((b) => b + q(2)));
   });
   await step('原样重提认得出：没带货架位置、仓库、条码的请求摘要与升级前一样', () => {
     const raw = { clientKey: randomUUID(), docType: 'receipt', docDate: today, supplierId, direct: true, lines: [{ materialId: 1, deliveredMilli: q(1), acceptedMilli: q(1), priceCents: 100 }] };
@@ -269,8 +264,9 @@ describe('按货架看库存（先进先出推算）', () => {
       approveNow: true,
     });
     expect(opening.status, JSON.stringify(opening.body)).toBe(201);
-    expect((await directReceipt([line(m, { deliveredMilli: q(4), acceptedMilli: q(4) }), line(m, { deliveredMilli: q(6), acceptedMilli: q(6) })])).status).toBe(201);
-    expect((await directReceipt([line(m, { deliveredMilli: q(5), acceptedMilli: q(5), shelf: shelfB })])).status).toBe(201);
+    expect((await poReceipt([line(m, { deliveredMilli: q(4), acceptedMilli: q(4) })])).status).toBe(201);
+    expect((await poReceipt([line(m, { deliveredMilli: q(6), acceptedMilli: q(6) })])).status).toBe(201);
+    expect((await poReceipt([line(m, { deliveredMilli: q(5), acceptedMilli: q(5), shelf: shelfB })])).status).toBe(201);
     const view = async (warehouseId: number) =>
       (await api(ctx.app, keeper, 'GET', `/api/inventory/shelf-stock?warehouseId=${warehouseId}`)).body as { materialId: number; shelf: string; qtyMilli: number }[];
     const mine = async () => (await view(CENTRAL_WAREHOUSE_ID)).filter((r) => r.materialId === m.id);
