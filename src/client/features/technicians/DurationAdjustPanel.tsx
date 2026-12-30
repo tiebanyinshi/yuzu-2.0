@@ -20,6 +20,7 @@ import {
 } from '@shared/technician-duration-adjust';
 import { CALL_TYPE_LABELS } from '@shared/technicians';
 import { api, errorMessage, isRejected, notSentAsRejection } from '../../lib/api';
+import { PENDING_NOT_SENT } from '../../lib/pendingStorage';
 import { createLocalList } from '../../lib/localList';
 import { formatDateTime, uuid } from '../../lib/utils';
 import { DataTable, type DataColumn } from '../../components/DataTable';
@@ -341,7 +342,7 @@ function AdjustDialog({
     if (!savePendingOp(op)) {
       setNotice({
         tone: 'error',
-        text: '本机浏览器无法保存「结果待确认」操作编号（存储空间已满或被禁用），为防止断网后重复提交，本次未发送。请清理浏览器存储或换一台电脑操作。',
+        text: PENDING_NOT_SENT,
       });
       return;
     }

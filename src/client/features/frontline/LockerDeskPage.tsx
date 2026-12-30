@@ -26,6 +26,7 @@ import { UNLOCK_PERMISSIONS } from '@shared/guest-pending';
 import { lockerState, LOCKER_STATE_LABELS } from '@shared/lockers';
 import { maskMasterCardUid, MASTER_TAG_OPEN_REASONS, masterTagLabel } from '@shared/master-tags';
 import { api, isRejected, notSentAsRejection } from '../../lib/api';
+import { PENDING_STORAGE_HELP } from '../../lib/pendingStorage';
 import { useLivePoll } from '../../lib/livePoll';
 import { useServerNow } from '../../lib/serverClock';
 import { useCan, useSession } from '../../lib/session';
@@ -81,7 +82,6 @@ import { autoFocusField } from '../../lib/keysMode';
 
 const exKey = ['frontdesk', 'tag-exceptions'] as const;
 const NEED_TAGS = '要「维护手牌池」权限（店长、值班经理）';
-const NOT_SAVED = '本机记不下待核对记录，没有发：浏览器存不了数据（隐私窗口或存满了），换个普通窗口再试';
 const sexText = (z: TagZone) => ZONE_LABELS[z].title;
 const IDLE_SORT_PREF = 'yuzu.lockers.idleSort';
 
@@ -225,7 +225,7 @@ function LockerDesk() {
   const doTagOp = async (op: TagOp, t: BoardTag, reason: string) => {
     const req = tagOpRequest(op, t.id, reason);
     const p: LockerDeskPending = { id: uuid(), storeId, staffId, staffName: session.staff.displayName.slice(0, 40), tagId: t.id, code: t.code, op, reason, at: new Date().toISOString() };
-    if (!lockerDeskPending.add(p)) return say({ title: `没有${TAG_OP_LABELS[op]} ${t.code}`, body: NOT_SAVED, code: t.code, tone: 'error' });
+    if (!lockerDeskPending.add(p)) return say({ title: `没有${TAG_OP_LABELS[op]} ${t.code}`, body: PENDING_STORAGE_HELP, code: t.code, tone: 'error' });
     setBusy(true);
     try {
       await api.post(req.url, req.body);

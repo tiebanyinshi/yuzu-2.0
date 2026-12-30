@@ -9,6 +9,7 @@ import { useSyncExternalStore } from 'react';
 import { LOCKER_LOCK_KINDS, type LockerLockKind } from '@shared/lockers';
 import type { MasterTagOpLookupResult, MasterTagSwipeResult } from '@shared/master-tags';
 import { api, ApiError, errorMessage, isRejected, notSentAsRejection } from '../../lib/api';
+import { PENDING_NOT_SENT } from '../../lib/pendingStorage';
 import { createLocalList } from '../../lib/localList';
 import { uuid } from '../../lib/utils';
 
@@ -33,7 +34,7 @@ export interface MasterSwipePending {
   at: string;
 }
 
-export const MASTER_SWIPE_NOT_SAVED = '本机浏览器无法保存「结果待确认」记录（存储已满或被禁用），为防断网后重复开柜，这次没有发出。请清理浏览器数据或换终端再试';
+export const MASTER_SWIPE_NOT_SAVED = PENDING_NOT_SENT;
 
 export function isMasterSwipePending(v: unknown): v is MasterSwipePending {
   if (!v || typeof v !== 'object') return false;

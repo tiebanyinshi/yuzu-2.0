@@ -2,6 +2,10 @@
 // 读不出来、格式错误和真正的空表必须分开，否则下一次成功写入可能把旧单据整张覆盖。
 import { writeLocal } from './localValue';
 
+// 只说明本次没发出。之前没收到结果的请求可能已生效，查回时还要用本机的原编号。
+export const PENDING_STORAGE_HELP = '本机无法保存记录。请保留浏览器数据，先核对之前没收到结果的操作。';
+export const PENDING_NOT_SENT = `这次没有提交。${PENDING_STORAGE_HELP}`;
+
 export interface StoredRequest {
   key: string;
   type: string;
