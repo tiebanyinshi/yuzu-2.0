@@ -969,7 +969,7 @@ AW4 定的是「会员卡跟团员结账那几种一起接进收款区」。下�
 
 ### 22.3 规矩
 
-- **开关**（LM4）：后台「手牌与前台 → 收银台」的「储值付款要当场凭证」（`frontdesk_rules.walletProofRequired`，按店），**默认开**（店主 2026-12-30；`docs/CONVENTIONS.md` 第 1 节「功能开关默认开」。第一批 v8.5.276 做成了默认关，第二批改回来）：没保存过这一项的门店，升级以后下一笔储值付款就要凭证。关着时入账不看凭证（带来的也不看），页面什么都不问，一切照旧；改了以后下一笔立即生效。门店系统没配 `MP_CODE_SECRET` 时扫码回「门店系统还没有配小程序会员码」，刷卡、授权照常（LM17）。已经保存成关的门店不动（LM18）。演示数据补的历史消费、历史结账不核对凭证（`consume`、`checkout` 的 `options.history`，只有写演示数据的命令传，LM19）。用例从「不要凭证」开始：集成用例在 `tests/store-fixture.ts` 关上，浏览器验收在 `e2e/global-setup.ts` 关上，默认值由 `tests/wallet-pay-proof.test.ts` 核对、开着的页面行为由 `e2e/wallet-proof.spec.ts` 自己打开了验证。
+- **开关**（LM4）：后台「手牌与前台 → 收银台」的「储值付款要当场凭证」（`frontdesk_rules.walletProofRequired`，按店），**默认开**（店主 2026-12-30；`docs/CONVENTIONS.md` 第 1 节「功能开关默认开」。第一批 v8.5.276 做成了默认关，第二批改回来）：没保存过这一项的门店，升级以后下一笔储值付款就要凭证。关着时入账不看凭证（带来的也不看），页面什么都不问，一切照旧；改了以后下一笔立即生效。门店系统没配 `MP_CODE_SECRET` 时扫码回「门店系统还没有配小程序会员码」，刷卡、授权照常（LM17）。已经保存成关的门店不动（LM18）。演示数据补的历史消费、历史结账不核对凭证（`consume`、`checkout` 的 `options.history`，只有写演示数据的命令传，LM19）。用例从「不要凭证」开始：集成用例在 `tests/store-fixture.ts` 关上，浏览器验收在 `e2e/global-setup.ts` 关上，默认值由 `tests/wallet-pay-proof.test.ts` 核对，旧库升级上来没存过这一项也是开着的由 `tests/upgrade.test.ts` 核对，开着的页面行为由 `e2e/wallet-proof.spec.ts` 自己打开了验证。
 - **哪些入口**（LM3）：手牌结账、桌台结账（`recordPayments`）、收押金 / 预付、锁牌外出收预售、几人一起外出、团员结账离场（`insertDeposit`）、会员工作台的「消费」（`consume`）。都在钱包锁住会员一行以后调 `redeemWalletProof`。
 - **换凭证**（`POST /api/frontdesk/wallet-proofs`，表 `wallet_pay_proofs`，迁移 1189）：凭证认会员、签发的收银员、门店，5 分钟有效。编号由页面生成，同一个编号、同样的内容重提拿回同一张（按编号查回排最前）。带了要扣的会员而码、卡不是这一位的拒绝（`WALLET_PROOF_OTHER_MEMBER`），这个码不算用过。
 - **一码一付**（LM6）：同一个会员码只换一张凭证。同一位收银员再扫，那张还没用、没过期的原样拿回；付过一笔的、别的收银员扫过的回 `MP_CODE_USED`，请客人等码换新。
