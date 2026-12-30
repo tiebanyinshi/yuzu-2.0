@@ -1,19 +1,8 @@
 // 后厨总览（店主 2026-12-05，docs/KITCHEN_OVERVIEW.md）：餐饮页签「后厨总览」只读地画出后厨、水吧果吧、自助餐（员工食堂按 ERP 模块开关）；
 // 区块标题点进对应的台。只读：不改设置、不下单；餐饮功能关着的库上跳过。集成：tests/kitchen-overview、kitchen-overview-unit。
 
-import { expect, test, type Page } from '@playwright/test';
-import { passPortal } from './portal';
-
-const PASSWORD = 'yuzu2026';
-
-async function login(page: Page, username: string) {
-  await page.goto('/login');
-  await page.fill('#username', username);
-  await page.fill('#password', PASSWORD);
-  await page.getByRole('button', { name: '登录' }).click();
-  await passPortal(page);
-  await expect(page.getByRole('navigation', { name: '主导航' })).toBeVisible({ timeout: 30_000 });
-}
+import { expect, test } from '@playwright/test';
+import { loginToMain as login } from './portal';
 
 test.describe('后厨总览', () => {
   test('页签在吧台后面；后厨、水吧果吧、自助餐都画出来，数字与横条有读屏的整句；标题点进厨房出品', async ({ page }) => {

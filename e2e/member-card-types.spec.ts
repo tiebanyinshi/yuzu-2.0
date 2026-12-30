@@ -7,27 +7,12 @@
 //   ⑤ 三台目标设备的尺寸上对话框不横向滚动、「建档」按钮点得到。
 // 依赖演示数据（仅独立演示库）；账号：店主 linlan，密码 yuzu2026。每次新建会员、新的卡号，可重复执行。
 import { expect, test, type Page } from '@playwright/test';
+import { getJson } from './api';
 import { ensureShift } from './shift';
-import { passPortal } from './portal';
+import { loginToMain as login } from './portal';
 
-const PASSWORD = 'yuzu2026';
 const run = Date.now().toString(36).toUpperCase().slice(-6);
 const uniquePhone = (prefix: string) => `${prefix}${String(Date.now()).slice(-8)}`;
-
-async function login(page: Page, username: string) {
-  await page.goto('/login');
-  await page.fill('#username', username);
-  await page.fill('#password', PASSWORD);
-  await page.getByRole('button', { name: '登录' }).click();
-  await passPortal(page);
-  await expect(page.getByRole('navigation', { name: '主导航' })).toBeVisible({ timeout: 30_000 });
-}
-
-async function getJson<T>(page: Page, url: string): Promise<T> {
-  const res = await page.request.get(url);
-  expect(res.ok(), `${url} → ${res.status()}`).toBe(true);
-  return (await res.json()) as T;
-}
 
 interface FormRules {
   cardDeposit: number;

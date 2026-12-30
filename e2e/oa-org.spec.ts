@@ -1,19 +1,8 @@
 // OA-01 浏览器验收：后台「人员与行政 → 组织架构」（docs/OA.md 第 4 节）。
 // 依赖演示数据（仅独立演示库），账号：店主 linlan，密码 yuzu2026。会新建一个员工账号（每次用新的名字）、
 // 给它填档案、办理离职再复职；部门树只读不改，可重复执行。
-import { expect, test, type Page } from '@playwright/test';
-import { passPortal } from './portal';
-
-const PASSWORD = 'yuzu2026';
-
-async function login(page: Page, username: string) {
-  await page.goto('/login');
-  await page.fill('#username', username);
-  await page.fill('#password', PASSWORD);
-  await page.getByRole('button', { name: '登录' }).click();
-  await passPortal(page);
-  await page.waitForURL((u) => !u.pathname.startsWith('/login'));
-}
+import { expect, test } from '@playwright/test';
+import { loginAndCheckRedirect as login } from './portal';
 
 test.describe('OA-01 组织架构与员工档案', () => {
   test('部门树带主管与人数；员工档案能填、能搜；办理离职后账号停用，复职恢复', async ({ page }) => {

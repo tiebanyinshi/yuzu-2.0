@@ -10,15 +10,15 @@
 // 菜品不真删：每次用不同的后缀建菜，结束时都下架、删除；专用档口（E2E 菜品 开头）留着下次沿用；餐饮功能的开关恢复成开始时的样子。
 import { randomUUID } from 'node:crypto';
 import { expect, test, type Page } from '@playwright/test';
+import { getJson } from './api';
 import type { DiningAdmin, DiningMenu, KitchenBoard, KitchenItem, KitchenPartItem } from '../src/shared/dining';
 import type { DishRow, DishSaveResult, DishesBoard } from '../src/shared/dishes';
 import type { EmenuMenu } from '../src/shared/emenu';
 import { closeOrderTable, ensureOrderTable, orderAtTable, prepareOrderTable } from './dining-table';
 import { expectFits } from './fits';
 import { enterViaDesk, mockDesk } from './emenu-tablet';
-import { passPortal } from './portal';
+import { loginToMainOrErp as login } from './portal';
 
-const PASSWORD = 'yuzu2026';
 const HOT = 'E2E 菜品 热菜';
 const TABLE = 'E2E补完桌';
 const BAR = 'E2E 菜品 水吧';
@@ -31,21 +31,6 @@ const JUICE = `橙汁 ${RUN}`;
 const SET = `午餐套餐 ${RUN}`;
 const FRUIT_A = `果盘甲 ${RUN}`;
 const FRUIT_B = `果盘乙 ${RUN}`;
-
-async function login(page: Page, username: string) {
-  await page.goto('/login');
-  await page.fill('#username', username);
-  await page.fill('#password', PASSWORD);
-  await page.getByRole('button', { name: '登录' }).click();
-  await passPortal(page);
-  await expect(page.getByRole('navigation', { name: /主导航|ERP 导航/ })).toBeVisible({ timeout: 30_000 });
-}
-
-async function getJson<T>(page: Page, url: string): Promise<T> {
-  const res = await page.request.get(url);
-  expect(res.ok(), `${url} → ${res.status()}`).toBe(true);
-  return (await res.json()) as T;
-}
 
 async function send<T = unknown>(page: Page, method: 'post' | 'put', url: string, data?: unknown): Promise<T> {
   const res = await page.request[method](url, data === undefined ? {} : { data });

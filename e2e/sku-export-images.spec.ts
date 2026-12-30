@@ -6,18 +6,9 @@ import { readFile } from 'node:fs/promises';
 import { expect, test, type Page } from '@playwright/test';
 import { readXlsx } from '../src/server/lib/xlsx-read';
 import { png, wpsSheet, type WpsCell } from '../tests/wps-sheet';
-import { passPortal } from './portal';
+import { loginToMainOrErp as login } from './portal';
 
 const XLSX = 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet';
-
-async function login(page: Page) {
-  await page.goto('/login');
-  await page.fill('#username', 'linlan');
-  await page.fill('#password', 'yuzu2026');
-  await page.getByRole('button', { name: '登录' }).click();
-  await passPortal(page);
-  await expect(page.getByRole('navigation', { name: /主导航|ERP 导航/ })).toBeVisible({ timeout: 30_000 });
-}
 
 /** 建几样归好类的物料，返回编码；名称带上这一次的记号，好搜 */
 async function addMaterials(page: Page, mark: string, n: number): Promise<{ id: number; code: string; name: string }[]> {
@@ -60,7 +51,7 @@ test.describe('SKU 导出、带图导入', () => {
   });
 
   test('未有商品图的导出来，补上图导回去：列表上看得到图，「没有图」里不再有它', async ({ page }) => {
-    await login(page);
+    await login(page, 'linlan');
     const mark = `图${Date.now().toString(36).slice(-5)}`;
     const [a, b] = await addMaterials(page, mark, 2);
     await page.goto('/erp/info');
@@ -100,7 +91,7 @@ test.describe('SKU 导出、带图导入', () => {
   });
 
   test('全部的导出来改一格，按表更新导回去：预览写明改了什么，没改的不动；选追加时说该选哪个', async ({ page }) => {
-    await login(page);
+    await login(page, 'linlan');
     const mark = `改${Date.now().toString(36).slice(-5)}`;
     const [a] = await addMaterials(page, mark, 2);
     await page.goto('/erp/info');
@@ -125,7 +116,7 @@ test.describe('SKU 导出、带图导入', () => {
   });
 
   test('有图传不上去：先不写，写明是哪一行；可以不带它继续', async ({ page }) => {
-    await login(page);
+    await login(page, 'linlan');
     const mark = `断${Date.now().toString(36).slice(-5)}`;
     const [a] = await addMaterials(page, mark, 1);
     await page.goto('/erp/info');

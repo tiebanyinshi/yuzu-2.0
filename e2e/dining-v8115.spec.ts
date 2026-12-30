@@ -8,13 +8,13 @@
 // 专用菜品、档口、桌台（E2E 8115 开头）留着下次沿用；开始时把这两张桌收拾成空闲，结束时退菜、撤销来访，可重复执行。
 import { randomUUID } from 'node:crypto';
 import { expect, test, type Page } from '@playwright/test';
+import { getJson } from './api';
 import type { DiningAdmin, TableSessionDetail, TablesAdmin, TablesBoard } from '../src/shared/dining';
 import type { BoardTag } from '../src/shared/frontdesk';
 import { ensureDish } from './dish-fixture';
 import { ensureShift } from './shift';
-import { passPortal } from './portal';
+import { loginThroughPortal as login } from './portal';
 
-const PASSWORD = 'yuzu2026';
 const DISHES = [
   { name: 'E2E 8115 炒饭', category: 'E2E 8115 餐饮', price: 2800, station: 'E2E 8115 热菜', slot: 'restaurant:餐饮' },
   { name: 'E2E 8115 柠檬茶', category: 'E2E 8115 饮品', price: 1800, station: 'E2E 8115 水吧', slot: 'water:手作饮料' },
@@ -23,20 +23,6 @@ const DISHES = [
 const [RICE, TEA, FRUIT] = DISHES;
 const MAIN = 'E2E 8115 甲';
 const SUB = 'E2E 8115 乙';
-
-async function login(page: Page, username: string, password = PASSWORD) {
-  await page.goto('/login');
-  await page.fill('#username', username);
-  await page.fill('#password', password);
-  await page.getByRole('button', { name: '登录', exact: true }).click();
-  await passPortal(page);
-}
-
-async function getJson<T>(page: Page, url: string): Promise<T> {
-  const res = await page.request.get(url);
-  expect(res.ok(), `${url} → ${res.status()}`).toBe(true);
-  return (await res.json()) as T;
-}
 
 async function send<T = unknown>(page: Page, method: 'post' | 'put', url: string, data?: unknown): Promise<T> {
   const res = await page.request[method](url, data === undefined ? {} : { data });

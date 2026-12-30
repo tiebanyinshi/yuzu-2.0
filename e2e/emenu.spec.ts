@@ -13,6 +13,7 @@
 // 专用的菜品、档口、分类（E2E 开头）与平板账号 e2epad 留着下次沿用；结束时关掉平板点餐与餐饮、停用平板账号，可重复执行。
 import { randomUUID } from 'node:crypto';
 import { expect, test, type Browser, type Page } from '@playwright/test';
+import { getJson } from './api';
 import type { DiningAdmin, KitchenBoard } from '../src/shared/dining';
 import type { DishesBoard } from '../src/shared/dishes';
 import { readFileSync } from 'node:fs';
@@ -24,10 +25,9 @@ import type { StaffRecord } from '../src/shared/types';
 import { closeOrderTable, prepareOrderTable } from './dining-table';
 import { ensureDish } from './dish-fixture';
 import { fillOpen, handTable, mockDesk, tapWelcome, unlockDesk } from './emenu-tablet';
-import { afterPasswordChange, passPortal } from './portal';
+import { afterPasswordChange, loginThroughPortal as login } from './portal';
 import { logoutByApi } from './session';
 
-const PASSWORD = 'yuzu2026';
 const PAD = { username: 'e2epad', password: 'e2e-pad-2026' };
 const CATEGORY = 'E2E 平板点餐';
 const STATION = 'E2E 热菜';
@@ -41,23 +41,9 @@ const FISH = { name: 'E2E 平板砂锅鱼', nameEn: 'E2E Casserole Fish', specs:
 const PORK = { name: 'E2E 平板小炒肉', nameEn: 'E2E Stir Fried Pork', specs: [ITEMS[2]] };
 const TEA = { name: 'E2E 平板柠檬茶', nameEn: 'E2E Lemon Tea', specs: [ITEMS[3]] };
 
-async function login(page: Page, username: string, password = PASSWORD) {
-  await page.goto('/login');
-  await page.fill('#username', username);
-  await page.fill('#password', password);
-  await page.getByRole('button', { name: '登录' }).click();
-  await passPortal(page);
-}
-
 async function loginStaff(page: Page, username: string) {
   await login(page, username);
   await expect(page.getByRole('navigation', { name: '主导航' })).toBeVisible({ timeout: 30_000 });
-}
-
-async function getJson<T>(page: Page, url: string): Promise<T> {
-  const res = await page.request.get(url);
-  expect(res.ok(), `${url} → ${res.status()}`).toBe(true);
-  return (await res.json()) as T;
 }
 
 async function send<T = unknown>(page: Page, method: 'post' | 'put', url: string, data?: unknown): Promise<T> {

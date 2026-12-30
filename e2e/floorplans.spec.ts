@@ -8,18 +8,7 @@ import { expect, test, type Page } from '@playwright/test';
 import type { SpaceLedger } from '../src/shared/spaces';
 import expected from '../src/server/demo/floorplan-expected.json' with { type: 'json' };
 import { floorplanSampleDxf, floorplanSamplePdf } from '../src/server/demo/floorplan-sample';
-import { passPortal } from './portal';
-
-const PASSWORD = 'yuzu2026';
-
-async function login(page: Page, username: string) {
-  await page.goto('/login');
-  await page.fill('#username', username);
-  await page.fill('#password', PASSWORD);
-  await page.getByRole('button', { name: '登录' }).click();
-  await passPortal(page);
-  await expect(page.getByRole('navigation', { name: '主导航' })).toBeVisible({ timeout: 30_000 });
-}
+import { loginToMain as login } from './portal';
 
 const dxf = (variant: 1 | 2, stamp: string) => Buffer.from(`999\nE2E ${stamp}\n${floorplanSampleDxf(variant)}`, 'utf8');
 const choose = (page: Page, name: string, buffer: Buffer) => page.getByTestId('floorplan-file').setInputFiles({ name, mimeType: 'application/dxf', buffer });

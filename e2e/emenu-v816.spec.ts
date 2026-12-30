@@ -9,6 +9,7 @@
 //      别的用例改成设计稿原样时按原样），用例读出是哪一档再核对，不靠用例的先后。
 // 只要 seed-demo 的店主 linlan（密码 yuzu2026）。可重复执行。
 import { expect, test, type Browser, type Page } from '@playwright/test';
+import { getJson } from './api';
 import type { EmenuMenu } from '../src/shared/emenu';
 import { defaultStudioDoc, DocSchema, EMENU_HEADER_LAYOUT, findSlotDef, resolveSlot, slotDefault, slotSpot, type EmenuSlotMode, type StudioDoc, type StudioState } from '../src/shared/studio';
 import { enterPreview, enterViaDesk, fillOpen, tapWelcome, handTable, mockDesk, unlockDesk } from './emenu-tablet';
@@ -27,12 +28,6 @@ async function login(page: Page, username = 'linlan') {
   await page.getByRole('button', { name: '登录' }).click();
   await passPortal(page);
   await page.waitForURL((u) => !u.pathname.startsWith('/login'));
-}
-
-async function getJson<T>(page: Page, url: string): Promise<T> {
-  const res = await page.request.get(url);
-  expect(res.ok(), `${url} → ${res.status()}`).toBe(true);
-  return (await res.json()) as T;
 }
 
 async function send<T = unknown>(page: Page, method: 'post' | 'put', url: string, data?: unknown): Promise<T> {

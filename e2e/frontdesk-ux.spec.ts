@@ -19,19 +19,11 @@ import { checkoutRoundOff, checkoutServiceFee, withServiceFees } from '../src/sh
 import { formatYuan } from '../src/shared/money';
 import { waivedOf } from '../src/shared/tag-deposit';
 import { pinBusinessDayAwayFromNow } from './business-day-pin';
-import { passPortal } from './portal';
+import { loginThroughPortal as login } from './portal';
 import { ensureShift } from './shift';
 
 /** 人手敲字的间隔：快于 50 毫秒的一串会被认成读卡器（同 frontline-cashier.spec.ts 的 HAND_DELAY） */
 const HAND_DELAY = 90;
-
-async function login(page: Page) {
-  await page.goto('/login');
-  await page.fill('#username', 'linlan');
-  await page.fill('#password', 'yuzu2026');
-  await page.getByRole('button', { name: '登录' }).click();
-  await passPortal(page);
-}
 
 /** 空闲的男宾普通柜：从空牌的八分之一处挑（别的用例从八分之三、中间、八分之五、四分之三挑，不撞） */
 async function freeTags(page: Page, n: number) {
@@ -93,7 +85,7 @@ async function openTag(page: Page, tag: string) {
 test('02、09：一走一留——结清汇总、确认按钮、完成页都写一共收的；下一位列出剩下两张、都不勾', async ({ page }, info) => {
   test.skip(info.project.name !== '门店电脑', '会收钱、改数据：只在门店电脑尺寸跑一次');
   await page.setViewportSize({ width: 1280, height: 720 });
-  await login(page);
+  await login(page, 'linlan');
   await ensureShift(page);
   const tags = await freeTags(page, 3);
   expect(tags).toHaveLength(3);
@@ -167,7 +159,7 @@ test('02、09：一走一留——结清汇总、确认按钮、完成页都写�
 test('01、07：登记到一半按 Esc 先问、退回账单留着、F12 带回来；F4 减免写清基数与减免后的应收', async ({ page }, info) => {
   test.skip(info.project.name !== '门店电脑', '会改数据：只在门店电脑尺寸跑一次');
   await page.setViewportSize({ width: 1280, height: 720 });
-  await login(page);
+  await login(page, 'linlan');
   await ensureShift(page);
   const [tag] = await freeTags(page, 1);
   expect(tag).toBeTruthy();
@@ -238,7 +230,7 @@ test('10：客诉台账按标签筛着按 F9——先问打哪些，默认当前
     window.print = () => {};
     window.close = () => {};
   });
-  await login(page);
+  await login(page, 'linlan');
   await ensureShift(page);
   const [tag] = await freeTags(page, 1);
   expect(tag).toBeTruthy();
@@ -321,7 +313,7 @@ test('10：客诉台账按标签筛着按 F9——先问打哪些，默认当前
 test('TY13：同组点另一张、账还没取回来——⇧空格、空格、回车、F12 当场说正在取哪张的账；取到了不补办，再按才算', async ({ page }, info) => {
   test.skip(info.project.name !== '门店电脑', '会收钱、改数据：只在门店电脑尺寸跑一次');
   await page.setViewportSize({ width: 1280, height: 720 });
-  await login(page);
+  await login(page, 'linlan');
   await ensureShift(page);
   const tags = await freeTags(page, 2);
   expect(tags).toHaveLength(2);
@@ -377,7 +369,7 @@ test('TY13：同组点另一张、账还没取回来——⇧空格、空格、�
 test('TY14：放下再打开同一张、别处刚收了押金——新的核对没到先不写旧应收、不能记收款；到了带上押金抵扣', async ({ page }, info) => {
   test.skip(info.project.name !== '门店电脑', '会收钱、改数据：只在门店电脑尺寸跑一次');
   await page.setViewportSize({ width: 1280, height: 720 });
-  await login(page);
+  await login(page, 'linlan');
   await ensureShift(page);
   const [tag] = await freeTags(page, 1);
   expect(tag).toBeTruthy();
@@ -437,7 +429,7 @@ test.describe('03 团队接待换团搜索', () => {
 
   test('03：搜着别的、选中的团不在结果里时右边只能看；扫了一半的牌按团留着，选回原团带回来，没有发出去', async ({ page }, info) => {
     test.skip(info.project.name !== '门店电脑', '会建团队预订：只在门店电脑尺寸跑一次');
-    await login(page);
+    await login(page, 'linlan');
     const tags = await freeTags(page, 2);
     expect(tags).toHaveLength(2);
     const mark = `E2E换团${Date.now() % 100000}`;
@@ -507,7 +499,7 @@ test.describe('03 团队接待换团搜索', () => {
 test('04：标了「儿童」的牌在收银台左栏、同组区块、账单抬头都标出来，门票行写现在按哪种票多少钱、没有自动免票', async ({ page }, info) => {
   test.skip(info.project.name !== '门店电脑', '会发牌、结账：只在门店电脑尺寸跑一次');
   await page.setViewportSize({ width: 1280, height: 720 });
-  await login(page);
+  await login(page, 'linlan');
   await ensureShift(page);
   const tags = await freeTags(page, 2);
   expect(tags).toHaveLength(2);
@@ -547,7 +539,7 @@ test.describe('06 历史账单主金额', () => {
   test('06：先付 ¥60、减免 ¥10 的单结清后，历史账单和结账记录主金额写实付，原合计、优惠、先付与这次收另列', async ({ page }, info) => {
     test.skip(info.project.name !== '门店电脑', '会收钱、改数据：只在门店电脑尺寸跑一次');
     await page.setViewportSize({ width: 1280, height: 720 });
-    await login(page);
+    await login(page, 'linlan');
     await ensureShift(page);
     const [tag] = await freeTags(page, 1);
     expect(tag).toBeTruthy();

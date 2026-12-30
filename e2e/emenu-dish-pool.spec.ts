@@ -10,32 +10,18 @@
 // 会写演示库的菜品与电子菜单（专用的几道菜与分类，用完分类停用、三道菜都下架）。可重复执行：每轮开始把新菜下架、清掉它的英文名、删掉它上一轮建的图文。只在独立演示库。
 import { randomUUID } from 'node:crypto';
 import { expect, test, type Page } from '@playwright/test';
+import { getJson } from './api';
 import type { EmenuAdmin } from '../src/shared/emenu';
 import type { EmenuMenuAdmin } from '../src/shared/emenu-menus';
 import type { DishesBoard } from '../src/shared/dishes';
-import { passPortal } from './portal';
+import { loginThroughPortal as login } from './portal';
 
-const PASSWORD = 'yuzu2026';
 const STATION = 'E2E 1213 档口';
 const CATEGORY = 'E2E 1213 午市';
 const MENU = 'E2E 1213 午市菜单';
 const LUNCH = 'E2E1213午市牛仔骨';
 const BREAKFAST = 'E2E1213早市粥';
 const FRESH = 'E2E1213新上架鱼';
-
-async function login(page: Page) {
-  await page.goto('/login');
-  await page.fill('#username', 'linlan');
-  await page.fill('#password', PASSWORD);
-  await page.getByRole('button', { name: '登录' }).click();
-  await passPortal(page);
-}
-
-async function getJson<T>(page: Page, url: string): Promise<T> {
-  const res = await page.request.get(url);
-  expect(res.ok(), `${url} → ${res.status()}`).toBe(true);
-  return (await res.json()) as T;
-}
 
 async function send<T = unknown>(page: Page, method: 'post' | 'put', url: string, data: unknown = {}): Promise<T> {
   const res = await page.request[method](url, { data });
@@ -118,7 +104,7 @@ test.describe('2026-12-13 品牌部菜单需求：选菜的来源提示、实时
   test('来源提示 → 默认只列本餐段、能搜 → 另一个标签页在菜品管理上架 → 不刷新就选得到、照菜品管理建图文 → 保存', async ({ page, context }, info) => {
     test.skip(info.project.name !== '门店电脑', '会写菜品与电子菜单的流程只在门店电脑这一组执行一次');
     test.setTimeout(180_000);
-    await login(page);
+    await login(page, 'linlan');
     const { freshId, menuId } = await prepare(page);
     try {
       // 标签页甲：分类与版面，选只管午餐的那份菜单、点分类，加一页（封面，1 个位置）

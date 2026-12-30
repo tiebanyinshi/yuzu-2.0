@@ -8,6 +8,7 @@
 import { randomUUID } from 'node:crypto';
 import { readFile } from 'node:fs/promises';
 import { expect, test, type Page } from '@playwright/test';
+import { getJson } from './api';
 import type { DiningAdmin, DiningMenu, KitchenBoard } from '../src/shared/dining';
 import type { DishRow, DishSaveResult, DishesBoard } from '../src/shared/dishes';
 import { closeOrderTable, ensureOrderTable, orderAtTable, prepareOrderTable } from './dining-table';
@@ -38,12 +39,6 @@ async function login(page: Page, username: string) {
 async function relogin(page: Page, username: string) {
   await logoutByApi(page);
   await login(page, username);
-}
-
-async function getJson<T>(page: Page, url: string): Promise<T> {
-  const res = await page.request.get(url);
-  expect(res.ok(), `${url} → ${res.status()}`).toBe(true);
-  return (await res.json()) as T;
 }
 
 async function send<T = unknown>(page: Page, method: 'post' | 'put', url: string, data?: unknown): Promise<T> {

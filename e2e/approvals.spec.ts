@@ -8,19 +8,8 @@
 // 规则用一个别的用例碰不到的金额区间，用完停用，不影响其他用例的默认规则。
 import { randomUUID } from 'node:crypto';
 import { expect, test, type Page } from '@playwright/test';
-import { passPortal } from './portal';
+import { loginToMainOrErp as login } from './portal';
 import { logoutByApi } from './session';
-
-const PASSWORD = 'yuzu2026';
-
-async function login(page: Page, username: string) {
-  await page.goto('/login');
-  await page.fill('#username', username);
-  await page.fill('#password', PASSWORD);
-  await page.getByRole('button', { name: '登录' }).click();
-  await passPortal(page);
-  await expect(page.getByRole('navigation', { name: /主导航|ERP 导航/ })).toBeVisible({ timeout: 30_000 });
-}
 
 // 先离开页面再退出见 ./session；这里另外清掉 Cookie（main 4d3ecc1 那次的修法照旧）。
 async function logout(page: Page) {

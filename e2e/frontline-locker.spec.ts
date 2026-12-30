@@ -17,12 +17,12 @@
 // 依赖演示数据（seed-demo、seed-frontdesk-demo：店主 linlan，密码 yuzu2026；仅独立演示库）。
 // 专用的两张柜用完解绑、解锁、恢复正常并删除（删除是软删，下次按清单导入同一个号会恢复），可重复执行。
 import { expect, test, type Browser, type Page } from '@playwright/test';
+import { getJson } from './api';
 import type { BoardTag } from '../src/shared/frontdesk';
 import type { LockerControllerInfo } from '../src/shared/lockers';
 import { expectFits } from './fits';
-import { passPortal } from './portal';
+import { loginToMain as login } from './portal';
 
-const PASSWORD = 'yuzu2026';
 const BASE = process.env.E2E_BASE_URL ?? 'http://localhost:8080';
 // 8.3.18 起新版换到原地址（docs/FRONTLINE_MERGE.md），8.3.23 起旧版删了
 // 8.3.36（I10）起柜况是发卡台的「柜况」页签，原地址 /crm/lockers 跳过来
@@ -40,21 +40,6 @@ const DEVICES = [
 
 /** 人手敲字的间隔：慢于读卡器（deskCard.ts：8 位以下的一串要 50 毫秒以内才当刷卡） */
 const HAND_DELAY = 90;
-
-async function login(page: Page, username: string) {
-  await page.goto('/login');
-  await page.fill('#username', username);
-  await page.fill('#password', PASSWORD);
-  await page.getByRole('button', { name: '登录', exact: true }).click();
-  await passPortal(page);
-  await expect(page.getByRole('navigation', { name: '主导航' })).toBeVisible({ timeout: 30_000 });
-}
-
-async function getJson<T>(page: Page, url: string): Promise<T> {
-  const res = await page.request.get(url);
-  expect(res.ok(), `${url} → ${res.status()}`).toBe(true);
-  return (await res.json()) as T;
-}
 
 async function send(page: Page, method: 'post' | 'put', url: string, data: unknown = {}) {
   const res = await page.request[method](url, { data });

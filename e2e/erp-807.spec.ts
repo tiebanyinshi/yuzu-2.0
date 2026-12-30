@@ -5,19 +5,8 @@
 //   ④ 经营规则「可调的数值」：两个页面同时开着各改一项，后保存的不把先保存的改回去；企业微信推送一行显示机器人地址配没配（CI 没配：「发一条试试」不能点）。
 // 依赖演示数据（只在独立演示库）；账号：店主 linlan，密码 yuzu2026。会登记单据，只在门店电脑尺寸执行。
 // 每次用新的编码、名称，不改演示数据里已有的档案。
-import { expect, test, type Page } from '@playwright/test';
-import { passPortal } from './portal';
-
-const PASSWORD = 'yuzu2026';
-
-async function login(page: Page, username: string, password = PASSWORD) {
-  await page.goto('/login');
-  await page.fill('#username', username);
-  await page.fill('#password', password);
-  await page.getByRole('button', { name: '登录' }).click();
-  await passPortal(page);
-  await expect(page.getByRole('navigation', { name: /主导航|ERP 导航/ })).toBeVisible({ timeout: 30_000 });
-}
+import { expect, test } from '@playwright/test';
+import { loginToMainOrErp as login } from './portal';
 
 test.describe('8.0.7 供应链收尾与 ERP P2', () => {
   test.skip(({ viewport }) => (viewport?.width ?? 0) < 1280, '会登记单据的流程只在门店电脑尺寸执行一次');

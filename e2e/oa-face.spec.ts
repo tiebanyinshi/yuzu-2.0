@@ -6,18 +6,9 @@
 // 打卡页点「改拍一张自拍」走自拍（假摄像头画面在配了密钥时会认不出人）。
 // 批量（店主 2026-12-08）：三位新员工用接口交录入，后台勾两位「通过选中的」、一位「退回选中的」写原因，员工那边看得到退回原因。
 import { randomUUID } from 'node:crypto';
-import { expect, test, type Page } from '@playwright/test';
+import { expect, test } from '@playwright/test';
 import { FACE_CONSENT_VERSION } from '../src/shared/oa-face';
-import { passPortal } from './portal';
-
-async function login(page: Page, username: string) {
-  await page.goto('/login');
-  await page.fill('#username', username);
-  await page.fill('#password', 'yuzu2026');
-  await page.getByRole('button', { name: '登录' }).click();
-  await passPortal(page);
-  await page.waitForURL((u) => !u.pathname.startsWith('/login'));
-}
+import { loginAndCheckRedirect as login } from './portal';
 
 // 假摄像头：Chromium 自带的测试画面，自动允许用摄像头
 test.use({

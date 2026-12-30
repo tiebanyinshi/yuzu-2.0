@@ -1,19 +1,8 @@
 // 技师项目与提成 12.08 第 1 批浏览器验收（docs/TECH_COMMISSION_1208.md 第 4 节）：后台提成卡片切到「按分钟」，
 // 「按正式表填好」带出三个板块；技师管理多一个「扩钟提成」页签。只看页面、不保存（不改演示库的提成规则）。
 // 依赖演示数据（仅独立演示库）；账号：店主 linlan，密码 yuzu2026。
-import { expect, test, type Page } from '@playwright/test';
-import { passPortal } from './portal';
-
-const PASSWORD = 'yuzu2026';
-
-async function login(page: Page, username: string) {
-  await page.goto('/login');
-  await page.fill('#username', username);
-  await page.fill('#password', PASSWORD);
-  await page.getByRole('button', { name: '登录' }).click();
-  await passPortal(page);
-  await expect(page.getByRole('navigation', { name: '主导航' })).toBeVisible({ timeout: 30_000 });
-}
+import { expect, test } from '@playwright/test';
+import { loginToMain as login } from './portal';
 
 test('提成按分钟：按正式表填好带出三个板块，不保存；技师管理有「扩钟提成」页签', async ({ page }) => {
   await login(page, 'linlan');

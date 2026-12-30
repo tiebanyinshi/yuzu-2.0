@@ -7,16 +7,7 @@ import { expect, test, type Page } from '@playwright/test';
 import type { RoomCategoriesAdmin } from '../src/shared/room-center';
 import type { SpaceLedger } from '../src/shared/spaces';
 import type { UsageRules } from '../src/shared/usages';
-import { passPortal } from './portal';
-
-async function login(page: Page) {
-  await page.goto('/login');
-  await page.fill('#username', 'linlan');
-  await page.fill('#password', 'yuzu2026');
-  await page.getByRole('button', { name: '登录', exact: true }).click();
-  await passPortal(page);
-  await expect(page.getByRole('navigation', { name: '主导航' })).toBeVisible({ timeout: 30_000 });
-}
+import { loginToMain as login } from './portal';
 
 async function call<T>(page: Page, method: 'get' | 'post' | 'put', url: string, data?: unknown): Promise<T> {
   const res = await page.request[method](url, data === undefined ? undefined : { data });
@@ -29,7 +20,7 @@ const tabNamed = (page: Page, name: string) => page.getByTestId('room-tabs').get
 test.describe('房型的大类与板块（店主 2026-12-10）', () => {
   test('后台按板块、大类列房型，改板块；房态页签按大类合并、下面一行细分房型，没有「其他」', async ({ page }, info) => {
     test.skip(info.project.name !== '门店电脑', '会建房型、改板块（做完停用），只在门店电脑尺寸跑一次');
-    await login(page);
+    await login(page, 'linlan');
     const s = String(Date.now()).slice(-4);
     const [G, A, B, E] = [`E2E大类${s}`, `E2E甲${s}`, `E2E乙${s}`, `E2E空${s}`];
     const made: number[] = [];
@@ -154,7 +145,7 @@ test.describe('房型的大类与板块（店主 2026-12-10）', () => {
 test.describe('房态房型树（店主 2026-12-10）', () => {
   test('树上搜到房间：改房号（旧房号留作别名）、按房号归房型再改回；台位里设上这种业态、树上多出来，再去掉', async ({ page }, info) => {
     test.skip(info.project.name !== '门店电脑', '会建空间、改台位的业态（做完停用、还原），只在门店电脑尺寸跑一次');
-    await login(page);
+    await login(page, 'linlan');
     const s = String(Date.now()).slice(-4);
     const [type, code, recoded, name] = [`E台${s}`, `E${s}`, `EX${s}`, `E2E台位${s}`];
     const rules = await call<UsageRules>(page, 'get', '/api/admin/usage-rules');

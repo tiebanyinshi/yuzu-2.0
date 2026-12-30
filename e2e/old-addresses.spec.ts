@@ -4,18 +4,9 @@
 // /crm/new/* 跳回原地址（站内通知、书签里还有）；餐饮不带页签的落到第一个能用的页签。
 // 不写业务数据；餐饮没开时那一条先开、结束时恢复，技师没开的那几页只核对没被挡回去。只在「门店电脑」跑一次。
 import { expect, test, type Page } from '@playwright/test';
-import { passPortal } from './portal';
+import { loginToMain as login } from './portal';
 
 const PASSWORD = 'yuzu2026';
-
-async function login(page: Page, username: string) {
-  await page.goto('/login');
-  await page.fill('#username', username);
-  await page.fill('#password', PASSWORD);
-  await page.getByRole('button', { name: '登录', exact: true }).click();
-  await passPortal(page);
-  await expect(page.getByRole('navigation', { name: '主导航' })).toBeVisible({ timeout: 30_000 });
-}
 
 type Me = { permissions: string[]; dining: boolean; technicians: boolean };
 const me = async (page: Page) => (await (await page.request.get('/api/auth/me')).json()) as Me;

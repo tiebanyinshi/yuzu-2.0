@@ -1,22 +1,13 @@
 // 回测整改 P02（回测 2-1，docs/YUZU_REQ_V820.md 第 3 节）：门店页面左侧主导航固定、内容区独立滚动；收起时悬停弹出二级入口；
 // 窄屏（1024 以下）展开是盖在内容上的抽屉，点遮罩收回。只读，不写数据。
-import { expect, test, type Page } from '@playwright/test';
-import { passPortal } from './portal';
-
-async function login(page: Page) {
-  await page.goto('/login');
-  await page.fill('#username', 'linlan');
-  await page.fill('#password', 'yuzu2026');
-  await page.getByRole('button', { name: '登录' }).click();
-  await passPortal(page);
-  await expect(page.getByRole('navigation', { name: '主导航' })).toBeVisible({ timeout: 30_000 });
-}
+import { expect, test } from '@playwright/test';
+import { loginToMain as login } from './portal';
 
 test.describe('回测整改 侧边栏固定，内容区独立滚动', () => {
   test('内容区滚动时导航与页头不动，整页不滚；收起时悬停弹出二级入口', async ({ page }, testInfo) => {
     test.skip(testInfo.project.name !== '门店电脑', '桌面宽度的鼠标操作');
     await page.setViewportSize({ width: 1366, height: 600 });
-    await login(page);
+    await login(page, 'linlan');
     await page.goto('/crm/room-center');
     const rail = page.getByTestId('store-rail');
     await expect(rail).toBeVisible();
@@ -71,7 +62,7 @@ test.describe('回测整改 侧边栏固定，内容区独立滚动', () => {
   test('窄屏：展开是盖在内容上的抽屉，点遮罩收回', async ({ page }, testInfo) => {
     test.skip(testInfo.project.name !== '门店电脑', '用桌面浏览器缩窄测一次');
     await page.setViewportSize({ width: 900, height: 900 });
-    await login(page);
+    await login(page, 'linlan');
     await page.goto('/crm/room-center');
     const rail = page.getByTestId('store-rail');
     await expect(rail).toHaveAttribute('data-mode', 'collapsed');

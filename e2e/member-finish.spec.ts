@@ -9,6 +9,7 @@
 
 import { randomUUID } from 'node:crypto';
 import { expect, test, type Page } from '@playwright/test';
+import { getJson } from './api';
 import { ensureShift } from './shift';
 import { passPortal } from './portal';
 
@@ -22,12 +23,6 @@ async function login(page: Page, username: string) {
   await page.getByRole('button', { name: '登录' }).click();
   await passPortal(page);
   await expect(page.getByRole('navigation', { name: '主导航' })).toBeVisible({ timeout: 30_000 });
-}
-
-async function getJson<T>(page: Page, url: string): Promise<T> {
-  const res = await page.request.get(url);
-  expect(res.ok(), `${url} → ${res.status()}`).toBe(true);
-  return (await res.json()) as T;
 }
 
 async function postJson<T>(page: Page, url: string, data: unknown): Promise<T> {

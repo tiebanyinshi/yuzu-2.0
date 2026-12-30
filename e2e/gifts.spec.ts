@@ -6,6 +6,7 @@
 // 每次用新的名称，不改演示数据里已有的档案。
 import { randomUUID } from 'node:crypto';
 import { expect, test, type Page } from '@playwright/test';
+import { getJson } from './api';
 import { passPortal } from './portal';
 import { pickStaff } from './pick-staff';
 
@@ -18,12 +19,6 @@ async function login(page: Page, username: string) {
   await page.getByRole('button', { name: '登录' }).click();
   await passPortal(page);
   await expect(page.getByRole('navigation', { name: /主导航|ERP 导航|后台导航/ }).first()).toBeVisible({ timeout: 30_000 });
-}
-
-async function getJson<T>(page: Page, url: string): Promise<T> {
-  const res = await page.request.get(url);
-  expect(res.ok(), `${url} → ${res.status()}`).toBe(true);
-  return (await res.json()) as T;
 }
 
 async function postJson<T>(page: Page, url: string, data: unknown): Promise<T> {

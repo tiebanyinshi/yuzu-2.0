@@ -7,22 +7,12 @@
 import { expect, test, type Page } from '@playwright/test';
 import type { TechnicianAdminView } from '../src/shared/technician-admin';
 import type { TechnicianRankingAdmin } from '../src/shared/technician-ranking';
-import { passPortal } from './portal';
+import { loginToMain as login } from './portal';
 
-const PASSWORD = 'yuzu2026';
 const NO = 'RB01';
 const NAME = '榜单资料';
 // 最小的有效 PNG（1×1）；另一张多一个字节（仍以 PNG 文件头开头）
 const PNG = Buffer.from('iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mP8z8BQDwAEhQGAhKmMIQAAAABJRU5ErkJggg==', 'base64');
-
-async function login(page: Page, username: string) {
-  await page.goto('/login');
-  await page.fill('#username', username);
-  await page.fill('#password', PASSWORD);
-  await page.getByRole('button', { name: '登录' }).click();
-  await passPortal(page);
-  await expect(page.getByRole('navigation', { name: '主导航' })).toBeVisible({ timeout: 30_000 });
-}
 
 async function send<T = unknown>(page: Page, method: 'get' | 'post' | 'put', url: string, data?: unknown): Promise<T> {
   const res = await page.request[method](url, data === undefined ? undefined : { data });

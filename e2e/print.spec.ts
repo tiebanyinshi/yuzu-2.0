@@ -3,9 +3,7 @@
 import { readFileSync } from 'node:fs';
 import { expect, test, type Page } from '@playwright/test';
 import { clickNav } from './nav';
-import { passPortal } from './portal';
-
-const PASSWORD = 'yuzu2026';
+import { loginToMain as login } from './portal';
 
 /** 交班表的金额以固定预期为准（资金轨改了交班口径时随演示数据一起更新） */
 const expectedShift = (
@@ -14,15 +12,6 @@ const expectedShift = (
   }
 ).shift;
 const yuan = (cents: number) => `¥${(cents / 100).toLocaleString('en-US', { minimumFractionDigits: 2, maximumFractionDigits: 2 })}`;
-
-async function login(page: Page, username: string) {
-  await page.goto('/login');
-  await page.fill('#username', username);
-  await page.fill('#password', PASSWORD);
-  await page.getByRole('button', { name: '登录' }).click();
-  await passPortal(page);
-  await expect(page.getByRole('navigation', { name: '主导航' })).toBeVisible({ timeout: 30_000 });
-}
 
 interface Summary {
   id: number;

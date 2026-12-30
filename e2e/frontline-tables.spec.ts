@@ -20,6 +20,7 @@
 // 用完从档口拿下、下架，档口停用（留在库里下次沿用）。
 import { randomUUID } from 'node:crypto';
 import { expect, request, test, type APIRequestContext, type Browser, type Page } from '@playwright/test';
+import { getJson } from './api';
 import { DEFAULT_OUTLET_GROUPS, type DiningAdmin, type DiningMenu, type MenuDish, type TableSessionDetail, type TablesAdmin, type TablesBoard } from '../src/shared/dining';
 import type { CheckoutDetail } from '../src/shared/checkout';
 import type { BoardTag, VisitDetail } from '../src/shared/frontdesk';
@@ -62,12 +63,6 @@ async function login(page: Page, username: string) {
   await page.getByRole('button', { name: '登录', exact: true }).click();
   await passPortal(page);
   await expect(page.getByRole('navigation', { name: '主导航' })).toBeVisible({ timeout: 30_000 });
-}
-
-async function getJson<T>(page: Page, url: string): Promise<T> {
-  const res = await page.request.get(url);
-  expect(res.ok(), `${url} → ${res.status()}`).toBe(true);
-  return (await res.json()) as T;
 }
 
 async function send<T = unknown>(page: Page, method: 'post' | 'put', url: string, data?: unknown): Promise<T> {

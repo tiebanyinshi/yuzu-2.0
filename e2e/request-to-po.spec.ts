@@ -5,16 +5,7 @@
 // 数据自己备（接口提单、核库都转采购、通过、转采购单），可以重复跑；依赖演示数据的物料与供应商。账号：店主 linlan。只在门店电脑尺寸执行。
 import { randomUUID } from 'node:crypto';
 import { expect, test, type Page } from '@playwright/test';
-import { passPortal } from './portal';
-
-async function login(page: Page) {
-  await page.goto('/login');
-  await page.fill('#username', 'linlan');
-  await page.fill('#password', 'yuzu2026');
-  await page.getByRole('button', { name: '登录' }).click();
-  await passPortal(page);
-  await expect(page.getByRole('navigation', { name: /主导航|ERP 导航/ })).toBeVisible({ timeout: 30_000 });
-}
+import { loginToMainOrErp as login } from './portal';
 
 type Req = { id: number; docNo: string; stockCheck: string; lines: { id: number }[] };
 
@@ -51,7 +42,7 @@ test.describe('8.3.8 需求单转采购单', () => {
   test.skip(({ viewport }) => (viewport?.width ?? 0) < 1280, '会登记单据的流程只在门店电脑尺寸执行一次');
 
   test('待转采购单的筛选与视图；列表行、详情的「转采购单」；转完后「已转采购单」、采购单号、不能再转', async ({ page }) => {
-    await login(page);
+    await login(page, 'linlan');
     const { req, material } = await approvedRequest(page);
 
     // 视图「待转采购单」：点了切到待转的行

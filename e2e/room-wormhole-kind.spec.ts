@@ -6,16 +6,7 @@ import { expect, test, type Page } from '@playwright/test';
 import type { RoomCategoriesAdmin, RoomCenterBoard } from '../src/shared/room-center';
 import type { RoomCenterRules } from '../src/shared/room-center-rules';
 import type { SpaceLedger } from '../src/shared/spaces';
-import { passPortal } from './portal';
-
-async function login(page: Page) {
-  await page.goto('/login');
-  await page.fill('#username', 'linlan');
-  await page.fill('#password', 'yuzu2026');
-  await page.getByRole('button', { name: '登录', exact: true }).click();
-  await passPortal(page);
-  await expect(page.getByRole('navigation', { name: '主导航' })).toBeVisible({ timeout: 30_000 });
-}
+import { loginToMain as login } from './portal';
 
 async function call<T>(page: Page, method: 'get' | 'post' | 'put', url: string, data?: unknown): Promise<T> {
   const res = await page.request[method](url, data === undefined ? undefined : { data });
@@ -25,7 +16,7 @@ async function call<T>(page: Page, method: 'get' | 'post' | 'put', url: string, 
 
 test('房型种类改成虫洞：树上写虫洞，房间是虫洞位，规则那一格写明不用再写', async ({ page }, info) => {
   test.skip(info.project.name !== '门店电脑', '会建一间房、一个房型（做完停用），只在门店电脑尺寸跑一次');
-  await login(page);
+  await login(page, 'linlan');
   const s = String(Date.now()).slice(-4);
   const name = `E2E虫洞${s}`;
   const type = `胶囊${s}`;

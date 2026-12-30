@@ -15,11 +15,10 @@ import type { BoardTag } from '../src/shared/frontdesk';
 import type { RoomCenterBoard } from '../src/shared/room-center';
 import type { SpaceLedger } from '../src/shared/spaces';
 import { pinBusinessDayAwayFromNow } from './business-day-pin';
-import { passPortal } from './portal';
+import { loginToMain as login } from './portal';
 
 pinBusinessDayAwayFromNow();
 
-const PASSWORD = 'yuzu2026';
 const BASE = process.env.E2E_BASE_URL ?? 'http://localhost:8080';
 /** 两间单人的、一间双人的 */
 const [ONE, TWO, PAIR] = ['Q361', 'Q362', 'Q363'] as const;
@@ -33,14 +32,6 @@ const PRESENCE = '**/api/frontdesk/presence';
 /** 别处 3 秒报到一次 */
 const SOON = { timeout: 12_000 };
 
-async function login(page: Page, username: string) {
-  await page.goto('/login');
-  await page.fill('#username', username);
-  await page.fill('#password', PASSWORD);
-  await page.getByRole('button', { name: '登录', exact: true }).click();
-  await passPortal(page);
-  await expect(page.getByRole('navigation', { name: '主导航' })).toBeVisible({ timeout: 30_000 });
-}
 /** 另一台机器（另一份登录） */
 async function another(browser: Browser, username: string): Promise<Page> {
   const context = await browser.newContext({ baseURL: BASE, viewport: { width: 1440, height: 900 } });

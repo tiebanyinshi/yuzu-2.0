@@ -2,19 +2,8 @@
 // 新账号登录后按岗位的权限（外联部员工进 ERP 的库存）；「岗位权限」第一个页签按岗位逐项开关。
 // 老账号第一次登录选岗要改库里的标记，浏览器用例不做，接口与级别封顶见 tests/positions-api.test.ts。
 
-import { expect, test, type Page } from '@playwright/test';
-import { afterPasswordChange, passPortal } from './portal';
-
-const PASSWORD = 'yuzu2026';
-
-async function login(page: Page, username: string, password = PASSWORD) {
-  await page.goto('/login');
-  await page.fill('#username', username);
-  await page.fill('#password', password);
-  await page.getByRole('button', { name: '登录' }).click();
-  await passPortal(page);
-  await page.waitForURL((u) => !u.pathname.startsWith('/login'));
-}
+import { expect, test } from '@playwright/test';
+import { afterPasswordChange, loginAndCheckRedirect as login } from './portal';
 
 test.describe('8.1.18 组织架构与岗位', () => {
   test('添加员工：选外联部 → 员工，套用管理员级别；新账号改完密码直接进 ERP 的库存', async ({ page, browser }, info) => {

@@ -8,27 +8,18 @@
 // 依赖演示数据（seed-demo 与 seed-inventory-demo：店主 linlan，密码 yuzu2026）。会登记单据，只在门店电脑尺寸执行；
 // 只收一次性内裤（M007，别的用例不看它的结存），重跑不撞。
 import { expect, test, type Page } from '@playwright/test';
-import { passPortal } from './portal';
+import { loginToMainOrErp as login } from './portal';
 import { addReceiptPhoto } from './receipt-photo';
 import { pickNth } from './pick-item';
 
 const getJson = async <T>(page: Page, url: string) => (await (await page.request.get(url)).json()) as T;
-
-async function login(page: Page) {
-  await page.goto('/login');
-  await page.fill('#username', 'linlan');
-  await page.fill('#password', 'yuzu2026');
-  await page.getByRole('button', { name: '登录' }).click();
-  await passPortal(page);
-  await expect(page.getByRole('navigation', { name: /主导航|ERP 导航/ })).toBeVisible({ timeout: 30_000 });
-}
 
 test.describe('收货怎么点数（2026-12-13）', () => {
   test.skip(({ viewport }) => (viewport?.width ?? 0) < 1280, '会登记单据的流程只在门店电脑尺寸执行一次');
 
   test('库管入库：单价空着按参考价；选自定义单位、按袋填数量，入库按库存单位记，单据上写明换算', async ({ page }) => {
     test.setTimeout(120_000);
-    await login(page);
+    await login(page, 'linlan');
     const stockOf = async () => (await getJson<{ code: string; stockMilli: number }[]>(page, '/api/inventory/materials')).find((m) => m.code === 'M007')!.stockMilli;
     const before = await stockOf();
 
@@ -81,7 +72,7 @@ test.describe('收货怎么点数（2026-12-13）', () => {
   // Codex 审查 1875829：库存单位本身是重量单位的物料（kg），接口按斤登记的草稿；编辑页原来丢掉「斤」，按斤带回的 25 被当成 25 箱
   test('编辑按斤登记的 kg 物料草稿：照原单位与换算带回，只改备注存草稿，数量、单位与换算都不变', async ({ page }) => {
     test.setTimeout(120_000);
-    await login(page);
+    await login(page, 'linlan');
     const run = Date.now().toString(36).slice(-5).toUpperCase();
     const made = await page.request.post('/api/inventory/materials', {
       data: {
@@ -141,7 +132,7 @@ test.describe('收货怎么点数（2026-12-13）', () => {
   // #549：页面不带单价、请求里的行原来也不带原明细编号，删掉同一样物料中间的一行，后面那行按顺序对上了中间那行的价
   test('编辑同一样物料三行不同价的草稿：删掉中间那行存草稿，剩下两行照旧是自己的价', async ({ page }) => {
     test.setTimeout(120_000);
-    await login(page);
+    await login(page, 'linlan');
     const run = Date.now().toString(36).slice(-5).toUpperCase();
     const made = await page.request.post('/api/inventory/materials', {
       data: { code: `E2E-549-${run}`, name: `E2E 三行三个价 ${run}`, category: 'E2E', inventoryUnit: '瓶', purchaseUnit: '箱', purchaseFactorMilli: 12_000, refPriceCents: 2_000 },

@@ -11,20 +11,11 @@
 // 不改别的用例要看的「上次价格」。会登记单据，只在门店电脑尺寸执行；货架位置带时间戳，重跑不撞。
 import { expect, test, type Page } from '@playwright/test';
 import { swipe } from './card-reader';
-import { passPortal } from './portal';
+import { loginToMainOrErp as login } from './portal';
 import { addReceiptPhoto } from './receipt-photo';
 import { pickNth } from './pick-item';
 
 const getJson = async <T>(page: Page, url: string) => (await (await page.request.get(url)).json()) as T;
-
-async function login(page: Page) {
-  await page.goto('/login');
-  await page.fill('#username', 'linlan');
-  await page.fill('#password', 'yuzu2026');
-  await page.getByRole('button', { name: '登录' }).click();
-  await passPortal(page);
-  await expect(page.getByRole('navigation', { name: /主导航|ERP 导航/ })).toBeVisible({ timeout: 30_000 });
-}
 
 test.describe('库存入库优化（2026-12-07）', () => {
   test.skip(({ viewport }) => (viewport?.width ?? 0) < 1280, '会登记单据的流程只在门店电脑尺寸执行一次');
@@ -33,7 +24,7 @@ test.describe('库存入库优化（2026-12-07）', () => {
     test.setTimeout(120_000);
     const tag = String(Date.now()).slice(-5);
     const places = [`E${tag} 干货架一层`, `E${tag} 冷库二层`];
-    await login(page);
+    await login(page, 'linlan');
     // ① 收货：不关联采购单
     await page.goto('/inventory/new/receipt');
     await pickNth(page, 'receipt-supplier', 1);
@@ -88,7 +79,7 @@ test.describe('库存入库优化（2026-12-07）', () => {
 
   test('同一供应商两张采购单一起收、逐行选仓、与采购单对不上的提醒 → 按采购单 × 仓生成两张收货单', async ({ page }) => {
     test.setTimeout(120_000);
-    await login(page);
+    await login(page, 'linlan');
     const me = await getJson<{ calendarToday: string }>(page, '/api/auth/me');
     const supplier = (await getJson<{ id: number; code: string }[]>(page, '/api/inventory/suppliers')).find((s) => s.code === 'S001')!;
     const mats = await getJson<{ id: number; code: string }[]>(page, '/api/inventory/materials');

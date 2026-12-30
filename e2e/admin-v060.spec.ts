@@ -1,21 +1,10 @@
 // v0.6.0 浏览器验收：管理后台（与前台分开）、岗位权限可配置、会员渠道来源与等级、按岗位的数据看板。
 // 依赖四套演示数据（仅独立演示库）；账号：店主 linlan、值班经理 zhangjl、前台 xiaozhou，密码 yuzu2026。
 // 会改规则的流程只在门店电脑尺寸执行，结束时恢复（渠道停用、岗位权限恢复默认），可重复执行。
-import { expect, test, type Page } from '@playwright/test';
+import { expect, test } from '@playwright/test';
 import { clickNav, navItem } from './nav';
-import { passPortal } from './portal';
+import { loginToMain as login } from './portal';
 import { logoutByApi } from './session';
-
-const PASSWORD = 'yuzu2026';
-
-async function login(page: Page, username: string) {
-  await page.goto('/login');
-  await page.fill('#username', username);
-  await page.fill('#password', PASSWORD);
-  await page.getByRole('button', { name: '登录' }).click();
-  await passPortal(page);
-  await expect(page.getByRole('navigation', { name: '主导航' })).toBeVisible({ timeout: 30_000 });
-}
 
 test.describe('v0.6.0 管理后台', () => {
   test.skip(({ viewport }) => (viewport?.width ?? 0) < 1280, '会改规则的流程只在门店电脑尺寸执行一次');

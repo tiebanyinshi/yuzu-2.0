@@ -9,19 +9,10 @@ import { randomUUID } from 'node:crypto';
 import { expect, test, type Page } from '@playwright/test';
 import type { RoomPriceTableView } from '../src/shared/room-groups';
 import type { SpaceLedger } from '../src/shared/spaces';
-import { passPortal } from './portal';
+import { loginToMain as login } from './portal';
 import { dropPriceRow, makePriceRow, priceTag, setNewRoomFee } from './price-room';
 import { readXlsx } from '../src/server/lib/xlsx-read';
 import { buildWorkbook } from '../src/server/lib/xlsx';
-
-async function login(page: Page) {
-  await page.goto('/login');
-  await page.fill('#username', 'linlan');
-  await page.fill('#password', 'yuzu2026');
-  await page.getByRole('button', { name: '登录', exact: true }).click();
-  await passPortal(page);
-  await expect(page.getByRole('navigation', { name: '主导航' })).toBeVisible({ timeout: 30_000 });
-}
 
 async function call<T>(page: Page, method: 'get' | 'post' | 'put', url: string, data?: unknown): Promise<T> {
   const res = await page.request[method](url, data === undefined ? undefined : { data });
@@ -31,7 +22,7 @@ async function call<T>(page: Page, method: 'get' | 'post' | 'put', url: string, 
 
 test('价格表：加一行、改房号、单间设置、试算、改动记录改回去', async ({ page }, info) => {
   test.skip(info.project.name !== '门店电脑', '会建一个房间类型（做完删掉），只在门店电脑尺寸跑一次');
-  await login(page);
+  await login(page, 'linlan');
   const s = String(Date.now()).slice(-4);
   const group = `E2E组${s}`;
   const row = `E2E包房${s}`;
@@ -159,7 +150,7 @@ test('价格表：加一行、改房号、单间设置、试算、改动记录�
 
 test('价格表导入：只预览（以表为准会停用演示库里的房，不在这里真导）；中文房号给建议编号、斯诺克标黄', async ({ page }, info) => {
   test.skip(info.project.name !== '门店电脑', '只读的预览，门店电脑尺寸跑一次');
-  await login(page);
+  await login(page, 'linlan');
   await page.goto('/admin/rooms/types');
   const card = page.getByTestId('room-price-table-card');
   await card.getByTestId('rpt-import').click();
@@ -186,7 +177,7 @@ test('价格表导入：只预览（以表为准会停用演示库里的房，�
 // 「确认导入」灰着时按钮旁边写还差什么；选过的文件框清空（改完表再选同一个文件也重新读）。只预览不导（理由同上）
 test('价格表导入：有问题的格子在框里改；上一次没收到结果的在框里处理；按钮旁写还差什么', async ({ page }, info) => {
   test.skip(info.project.name !== '门店电脑', '只读的预览（作废的是一笔从没发出去的编号），门店电脑尺寸跑一次');
-  await login(page);
+  await login(page, 'linlan');
   // 一笔没收到结果的价格表导入（编号从没发到服务器）
   const stale = randomUUID();
   await page.evaluate(
@@ -255,7 +246,7 @@ test('价格表导入：有问题的格子在框里改；上一次没收到结�
 // 1920、1280 两个宽度都走一遍（弹窗不溢出、这一块看得到）
 test('价格表导入：第二张「单间设置」改了的在预览里列出来（1920、1280）', async ({ page }, info) => {
   test.skip(info.project.name !== '门店电脑', '会建一个房间类型（做完删掉），门店电脑这一组里换两个宽度跑');
-  await login(page);
+  await login(page, 'linlan');
   const s = String(Date.now()).slice(-4);
   const group = `E2E单间${s}`;
   const row = `E2E单间房${s}`;
@@ -386,7 +377,7 @@ test('价格表导入：第二张「单间设置」改了的在预览里列出�
 
 test('价格表：定了价、房费还没照价格表收的技师房顶上列出来，打开「新房费计价」以后没有', async ({ page }, info) => {
   test.skip(info.project.name !== '门店电脑', '会建一个房间类型、开关「新房费计价」（做完改回），只在门店电脑尺寸跑一次');
-  await login(page);
+  await login(page, 'linlan');
   const s = priceTag();
   const def = { group: `E2E旧价${s}`, row: `E2E踩背房${s}`, businessType: '踩背', room: `V${s}1`, plan: { mode: 'hourly', startPrice: 18800, startHours: 2, hourPrice: 8800 } as const };
   const ctx = page.request;

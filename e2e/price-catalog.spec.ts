@@ -7,12 +7,12 @@
 //   旧的「零点菜品价格」一张：整张跳过、提示去菜品管理，不算条数、不进草稿、不能单独导出。
 //   第四批：对接一个收银项目（价格换成价目表的价）；旧版收银台的「价目试算」8.3.23 随旧版删了（店主 2026-12-03 QM9）。
 // 店主 linlan（密码 yuzu2026）。导入只替换草稿，不影响正在用的价格；可重复执行。只在门店电脑尺寸跑。
-import { expect, request, type Locator, type Page } from '@playwright/test';
+import { expect, request, type Locator } from '@playwright/test';
 import type { RoomCategoriesAdmin } from '../src/shared/room-center';
 import { buildWorkbook, type WbSheet } from '../src/server/lib/xlsx';
 import { restoreItemRoomGroupsAfterEach } from './item-room-groups-restore';
 import { diningTest } from './dining-setup';
-import { passPortal } from './portal';
+import { passPortal, loginToMainOrAdmin as login } from './portal';
 
 /**
  * 切换生效会照价目表重设全店「房型能做哪几类项目」：整份跑完换回原来的。留着的话，同一通道里后面的用例
@@ -136,15 +136,6 @@ test.describe('价目表录入 第二批：列表与搜索', () => {
   });
 });
 
-async function login(page: Page) {
-  await page.goto('/login');
-  await page.fill('#username', 'linlan');
-  await page.fill('#password', 'yuzu2026');
-  await page.getByRole('button', { name: '登录' }).click();
-  await passPortal(page);
-  await expect(page.getByRole('navigation', { name: /主导航|后台/ }).first()).toBeVisible({ timeout: 30_000 });
-}
-
 /** 导入合成的那份成草稿（页面随即看草稿） */
 async function importDraft(root: Locator) {
   await root.getByTestId('price-catalog-file').setInputFiles({ name: '演练价目表.xlsx', mimeType: 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet', buffer: book() });
@@ -162,7 +153,7 @@ test.describe('价目表录入 第三批：编辑与校验', () => {
   restoreItemRoomGroupsAfterEach();
 
   test('改价留痕、校验、补价、新增、停用、切换生效、整体回滚', async ({ page }) => {
-    await login(page);
+    await login(page, 'linlan');
     await page.goto('/admin/catalog/full');
     const root = page.getByTestId('price-catalog');
     await importDraft(root);
@@ -285,7 +276,7 @@ test.describe('价目表录入 第四批：对接收银项目', () => {
   restoreItemRoomGroupsAfterEach();
 
   test('对接收银项目后价格换成价目表的价', async ({ page }) => {
-    await login(page);
+    await login(page, 'linlan');
     await page.goto('/admin/catalog/full');
     const root = page.getByTestId('price-catalog');
     // 前面两批没跑过（单独跑这一条）时先导一份、切换生效
@@ -344,7 +335,7 @@ test.describe('价目表模板替换（店主 2026-11-24）：各模块单独导
   test.skip(({ viewport }) => (viewport?.width ?? 0) < 1280, '会导入草稿，只在门店电脑尺寸执行一次');
 
   test('只导「娱乐价格」（用这一份导出的文件改价再导回）→ 草稿里只换了娱乐，别的表照原样；房间价格入口已下线', async ({ page }) => {
-    await login(page);
+    await login(page, 'linlan');
     // 先有一份草稿（整份）
     await page.goto('/admin/catalog/full');
     const root = page.getByTestId('price-catalog');

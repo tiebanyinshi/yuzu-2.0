@@ -13,6 +13,7 @@
 // 依赖演示数据（店主 linlan，密码 yuzu2026；仅独立演示库）。会写数据，只在门店电脑跑一次；走完撤掉钟、点单与来访，房间收拾成空闲。
 import { randomUUID } from 'node:crypto';
 import { expect, test, type Browser, type Page } from '@playwright/test';
+import { getJson } from './api';
 import type { ClockroomBoard } from '../src/shared/clockroom';
 import type { DiningAdmin } from '../src/shared/dining';
 import type { BoardTag } from '../src/shared/frontdesk';
@@ -21,10 +22,9 @@ import type { RoomCenterBoard, RoomGuestLookup } from '../src/shared/room-center
 import type { SpaceLedger } from '../src/shared/spaces';
 import { ensureDish } from './dish-fixture';
 import { clickNav, navItem } from './nav';
-import { afterPasswordChange, passPortal } from './portal';
+import { afterPasswordChange, loginThroughPortal as login } from './portal';
 import { ensureShift } from './shift';
 
-const PASSWORD = 'yuzu2026';
 const ROOM = 'Q398';
 const ITEM = { name: 'E2E康美部开房足疗', category: 'E2E 康美部', price: 8800, durationMinutes: 60, technicianRequired: true };
 const TECH = { techNo: 'R98', name: 'E2E 康美部技师' };
@@ -32,20 +32,6 @@ const TECH = { techNo: 'R98', name: 'E2E 康美部技师' };
 const DRINK = { name: 'E2E康美部柠檬水', category: '手作饮料', price: 1600 };
 /** 看不到消费（#635）：这位客人这次点过的一项，不要技师 */
 const SPEND = { name: 'E2E康美部看消费', category: 'E2E 康美部', price: 6600, technicianRequired: false };
-
-async function login(page: Page, username: string, password = PASSWORD) {
-  await page.goto('/login');
-  await page.fill('#username', username);
-  await page.fill('#password', password);
-  await page.getByRole('button', { name: '登录', exact: true }).click();
-  await passPortal(page);
-}
-
-async function getJson<T>(page: Page, url: string): Promise<T> {
-  const res = await page.request.get(url);
-  expect(res.ok(), `${url} → ${res.status()}`).toBe(true);
-  return (await res.json()) as T;
-}
 
 async function send<T = unknown>(page: Page, method: 'post' | 'put', url: string, data?: unknown): Promise<T> {
   const res = await page.request[method](url, data === undefined ? {} : { data });

@@ -3,28 +3,19 @@
 // 在「已停用」里列；列表只列在用的，菜品理顺 LS13，店主 2026-12-13）。
 // 服务端的规矩（对接了价目表的不能在这里删、再删不重复记、审计）见 tests/catalog-items-delete.test.ts。
 
-import { expect, type Page } from '@playwright/test';
+import { expect } from '@playwright/test';
 import { diningTest } from './dining-setup';
-import { passPortal } from './portal';
+import { loginToMainOrAdmin as login } from './portal';
 
 // 「菜在菜品管理」那句点过去要餐饮功能开着
 const test = diningTest();
 const RUN = Date.now().toString(36).slice(-5).toUpperCase();
 const NAME = `删改试菜 ${RUN}`;
 
-async function login(page: Page) {
-  await page.goto('/login');
-  await page.fill('#username', 'linlan');
-  await page.fill('#password', 'yuzu2026');
-  await page.getByRole('button', { name: '登录' }).click();
-  await passPortal(page);
-  await expect(page.getByRole('navigation', { name: /主导航|后台/ }).first()).toBeVisible({ timeout: 30_000 });
-}
-
 test.describe('消费项目：搜索、删除与恢复（店主 2026-12-11）', () => {
   test('搜到 → 编辑框里删除（确认）→ 列表不再列 → 已删除的项目 → 恢复（仍是停用，在「已停用」里）', async ({ page }, info) => {
     test.skip(info.project.name !== '门店电脑', '会改消费项目，只在门店电脑这一组执行一次');
-    await login(page);
+    await login(page, 'linlan');
     const created = await page.request.post('/api/items', { data: { name: NAME, category: '小吃', price: 1800 } });
     expect(created.ok(), await created.text()).toBe(true);
 
@@ -72,7 +63,7 @@ test.describe('消费项目：搜索、删除与恢复（店主 2026-12-11）', 
 
   test('两个标签页都开着消费项目：一个里改名，另一个不刷新就跟上（按领域失效，lib/queryDomains.ts）', async ({ page, context }, info) => {
     test.skip(info.project.name !== '门店电脑', '会改消费项目，只在门店电脑这一组执行一次');
-    await login(page);
+    await login(page, 'linlan');
     const before = `联动试菜 ${RUN}`;
     const after = `联动改名 ${RUN}`;
     const created = await page.request.post('/api/items', { data: { name: before, category: '小吃', price: 1900 } });
