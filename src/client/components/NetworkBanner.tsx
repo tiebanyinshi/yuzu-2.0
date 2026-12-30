@@ -4,8 +4,8 @@
 // - 系统更新过：页面空闲时会自己刷新（店主 2026-12-20，lib/autoRefresh.ts：正在用、有没提交的内容时不刷）；也可以现在点「刷新」，或先「稍后」。
 // 电子菜单上缩成右下角一个小提示，不盖住版面（对客导览大屏 8.3.55 起是新版大屏按 F10 全屏投屏：浏览器全屏里只有那一块，这条盖不上去）。
 
-import { useEffect, useState } from 'react';
-import { CircleCheck, RefreshCw, Sparkles, WifiOff } from 'lucide-react';
+import { useEffect, useLayoutEffect, useRef, useState } from 'react';
+import { CircleCheck, CloudUpload, RefreshCw, Sparkles, WifiOff } from 'lucide-react';
 import { probe, useConnection } from '../lib/connection';
 import { cn, formatTime } from '../lib/utils';
 
@@ -13,6 +13,44 @@ const RECOVERED_SHOW_MS = 4_000;
 const COMPACT_PREFIXES = ['/emenu'];
 
 const hhmm = (at: number) => formatTime(at);
+
+/** 浏览器顶层覆盖整个文档（含挂到 body 的弹窗和全屏页），不卸载原来正在填的表单。 */
+function UpgradeScreen() {
+  const ref = useRef<HTMLDialogElement>(null);
+  useLayoutEffect(() => {
+    const dialog = ref.current!;
+    if (dialog.showModal) dialog.showModal();
+    else dialog.open = true;
+    const stop = (e: Event) => {
+      if (e.cancelable) e.preventDefault();
+      e.stopImmediatePropagation();
+    };
+    const types = ['touchstart', 'touchend', 'wheel'];
+    for (const type of types) window.addEventListener(type, stop, { capture: true, passive: false });
+    return () => {
+      for (const type of types) window.removeEventListener(type, stop, true);
+      dialog.close?.();
+    };
+  }, []);
+  return (
+    <dialog
+      ref={ref}
+      aria-labelledby="upgrade-title"
+      onCancel={(e) => e.preventDefault()}
+      data-testid="upgrade-screen"
+      className="fixed inset-0 z-[2147483647] m-0 h-full max-h-none w-full max-w-none touch-none border-0 bg-paper/90 p-0 text-ink backdrop-blur-sm backdrop:bg-transparent"
+    >
+      <div className="flex h-full flex-col items-center justify-center gap-4" role="status">
+        <span className="grid size-14 place-items-center rounded-full bg-pine/10 text-pine">
+          <CloudUpload aria-hidden="true" className="size-7" strokeWidth={1.6} />
+        </span>
+        <p id="upgrade-title" className="text-[18px] font-semibold">
+          系统正在升级中
+        </p>
+      </div>
+    </dialog>
+  );
+}
 
 /** path：当前地址；openNetwork：在页面里（不重新加载）打开「网络与同步」——断网时整页重新加载会打不开 */
 export function NetworkBanner({ path, openNetwork }: { path: string; openNetwork: () => void }) {
@@ -29,6 +67,8 @@ export function NetworkBanner({ path, openNetwork }: { path: string; openNetwork
     const t = setTimeout(() => setNow(Date.now()), left + 50);
     return () => clearTimeout(t);
   }, [conn.recoveredAt]);
+
+  if (conn.state === 'upgrading') return <UpgradeScreen />;
 
   // 打印页不显示；「网络与同步」页自己写着连接状态与版本，不再盖一条在标题上
   if (path.startsWith('/print') || path === '/network') return null;

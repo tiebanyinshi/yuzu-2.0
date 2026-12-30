@@ -99,6 +99,13 @@ describe.skipIf(!hasCompose && !process.env.CI)('compose.yaml：已有实例的 
     expect([on.COOKIE_SECURE, on.TRUST_PROXY]).toEqual(['true', '172.18.0.1,10.0.0.0/8']);
   });
 
+  it('应用只读挂载专用通知目录，按项目名找标记，不挂载维护与回退记录', () => {
+    const { volumes, environment } = app({});
+    expect(environment.YUZU_UPGRADE_FILE).toBe('/run/yuzu-upgrade/yuzu-compose-check.active');
+    expect(volumes?.find((v) => v.target === '/run/yuzu-upgrade')).toMatchObject({ type: 'bind', source: expect.stringMatching(/[/\\]\.upgrade$/), read_only: true });
+    expect(volumes?.some((v) => v.source.includes('.deploy'))).toBe(false);
+  });
+
   it('授权的品牌字体（8.1.5）：compose.yaml 旁边的 brand-fonts 只读挂到容器的 /app/brand-fonts；BRAND_FONT_DIR 可以换目录', () => {
     const mount = (vars: Record<string, string>) => app(vars).volumes?.find((v) => v.target === '/app/brand-fonts');
     const byDefault = mount({})!;

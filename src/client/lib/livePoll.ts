@@ -33,6 +33,7 @@ export function useLivePoll(task: (isLive: () => boolean) => Promise<void>, deps
     const isLive = () => live;
     const run = async () => {
       if (!live || inFlight || (document.hidden && !optsRef.current.whenHidden?.())) return;
+      if (connectionSnapshot().state === 'upgrading') return;
       if (connectionSnapshot().state === 'offline') {
         optsRef.current.onOffline?.();
         return;

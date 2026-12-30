@@ -60,9 +60,38 @@ mkdir -p .deploy
   echo "UPDATED_AT=$(date '+%Y-%m-%d %H:%M:%S')"
 } > .deploy/last-update
 prune_sha_tags "$image" "$prev" "$commit"
+# 备份、构建完再通知。单独的空文件只供 Web 心跳读取，不把维护原因、回退记录挂进应用；
+# 按实际 Compose 配置区分同一目录里的不同项目。切回尚无此功能的旧版时沿用原流程。
+signal_file=
+if [[ -f .upgrade/.gitignore ]]; then
+  # 两处 config 提取都要读到末尾。pipefail 下提早退出会让大配置的上游收到 SIGPIPE。
+  signal_path=$(docker compose config | awk '$1 == "YUZU_UPGRADE_FILE:" {path=$2} END {print path}')
+  if [[ ! "$signal_path" =~ ^/run/yuzu-upgrade/[a-z0-9][a-z0-9_-]*\.active$ ]]; then
+    echo "✗ 无法确认升级通知文件，未切换服务" >&2
+    exit 1
+  fi
+  signal_file=".upgrade/${signal_path##*/}"
+  if [[ -L "$signal_file" || -s "$signal_file" ]]; then
+    echo "✗ 升级通知文件异常，未切换服务" >&2
+    exit 1
+  fi
+  touch "$signal_file"
+  # 只在旧容器仍在运行、支持通知且确实看得见标记时等待。探测只读，不输出容器环境。
+  if [[ -n "$running" ]] && docker compose exec -T app node -e '
+    const file = process.env.YUZU_UPGRADE_FILE;
+    process.exit(file && require("node:fs").existsSync(file) ? 0 : 1);
+  '; then
+    # 一轮前台心跳（60 秒）另留 10 秒给在途请求；旧容器继续服务。
+    echo "· 已通知门店页面，70 秒后切换服务"
+    sleep 70
+  fi
+  touch "$signal_file"
+fi
 docker compose up -d
 if wait_for_app; then
   docker compose exec -T app node dist/server/cli.js check
+  # 自检通过才解锁。失败时沿用维护标记，Web 通知另有时限，不会永久锁住页面。
+  if [[ -n "$signal_file" ]]; then rm -f "$signal_file"; fi
   echo "✓ 已更新到 $target"
   exit 0
 fi

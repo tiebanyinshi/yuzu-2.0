@@ -1,7 +1,7 @@
 import type { ApiErrorBody } from '@shared/types';
 import { NOT_APPLIED_CODES } from '@shared/resilience';
 import { noteProblem } from './clientLog';
-import { ensureReachable, noteNetworkFailure, noteResponse, requestSeq } from './connection';
+import { connectionSnapshot, ensureReachable, noteNetworkFailure, noteResponse, requestSeq } from './connection';
 import { noteServerTime } from './serverClock';
 
 export class ApiError extends Error {
@@ -42,6 +42,7 @@ export class UncertainError extends Error {
 export class OfflineError extends UncertainError {
   constructor() {
     super('offline');
+    if (connectionSnapshot().state === 'upgrading') this.message = '系统升级期间这次没有发出去，请在升级结束后核对';
   }
 }
 

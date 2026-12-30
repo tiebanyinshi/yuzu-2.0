@@ -1,5 +1,8 @@
 // 8.1.3 服务端防护（docs/RESILIENCE_V813.md 第 3.5 节，WL8–WL11）：/api/ping、过载保护、频率限制、访问网段、
 // 死锁与串行化冲突当「系统忙」、页面报错接口。防护的拒绝都发生在处理之前，页面据此原样自动重发。
+import { mkdtemp, rm, writeFile } from 'node:fs/promises';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
 import { Readable } from 'node:stream';
 import { gunzipSync } from 'node:zlib';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
@@ -39,6 +42,27 @@ async function appWith(protection: Partial<ProtectionConfig>, more: Parameters<t
 }
 
 describe('页面问「连不连得上」：/api/ping', () => {
+  it('升级心跳只增加剩余时间，健康检查照常，不能读出维护原因或内部路径', async () => {
+    const dir = await mkdtemp(join(tmpdir(), 'yuzu-ping-'));
+    try {
+      process.env.YUZU_UPGRADE_FILE = join(dir, 'test.active');
+      await writeFile(process.env.YUZU_UPGRADE_FILE, '');
+      const app = await appWith({});
+      const ping = await app.inject('/api/ping');
+      expect(ping.statusCode).toBe(200);
+      expect(ping.headers['cache-control']).toBe('no-store');
+      const { upgradeRemainingMs, time, ...rest } = ping.json();
+      expect(upgradeRemainingMs).toBeGreaterThan(0);
+      expect(typeof time).toBe('string');
+      const ordinary = (await ctx.app.inject('/api/ping')).json();
+      expect(rest).toEqual({ ...ordinary, time: undefined });
+      expect((await app.inject('/api/health')).statusCode).toBe(200);
+    } finally {
+      delete process.env.YUZU_UPGRADE_FILE;
+      await rm(dir, { recursive: true, force: true });
+    }
+  });
+
   it('不读会话、不查库：数据库断了以后 /api/ping 照常回版本，/api/health 报错', async () => {
     const own = createSql(ctx.config.databaseUrl, { max: 1 });
     const config = loadConfig({ databaseUrl: ctx.config.databaseUrl, env: 'test', logLevel: 'silent', integrations: { mock: true, liveConfigured: [] } });
