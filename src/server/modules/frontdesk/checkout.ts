@@ -205,7 +205,8 @@ async function postGroupDeal(
 }
 
 /**
- * options.history：演示数据补的历史单（只由 seed 传，接口不传），和钱包充值的 history 一样，不受「扫码通道正常时不能手工登记微信 / 支付宝」（CX74）
+ * options.history：演示数据补的历史单（只由 seed 传，接口不传），和钱包充值的 history 一样，不受「扫码通道正常时不能手工登记微信 / 支付宝」（CX74），
+ * 储值那几笔不核对当场凭证（亮会员码结账 LM19：补的是以前的单，客人不在场）
  */
 export async function checkout(deps: Deps, raw: CheckoutInputData, ctx: OpContext, options: { history?: boolean } = {}): Promise<CheckoutDetail> {
   const input = parse(CheckoutInput, raw);
@@ -717,6 +718,7 @@ export async function checkout(deps: Deps, raw: CheckoutInputData, ctx: OpContex
       companyScope: { visitIds: ids, tableSessionIds: [] },
       heldCoupons,
       skipScanGate: !!backfill || !!options.history,
+      history: !!options.history,
       scanOver: scan.scanOver,
       overScanRefunds,
       stayScan: peeled.scanExtra,

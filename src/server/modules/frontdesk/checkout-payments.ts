@@ -266,6 +266,8 @@ export async function recordCheckoutPayments(
     heldCoupons?: ReadonlyMap<number, number>;
     /** 补录纸质单、演示数据补的历史单：不管扫码通道此刻正不正常（CX74 只管当场收款） */
     skipScanGate?: boolean;
+    /** 演示数据补的历史结账单（checkout 的 options.history）：储值那几笔不核对当场凭证（亮会员码结账 LM19） */
+    history?: boolean;
     /** CX52：多扫的部分（交易编号 → 原路退回多少，absorbOverScan 算的）；写好的待退记录放进 overScanRefunds，提交以后去支付方退 */
     scanOver?: ReadonlyMap<number, number>;
     overScanRefunds?: number[];
@@ -312,7 +314,7 @@ export async function recordCheckoutPayments(
       at: a.at,
     });
     // 钱包已锁住这位会员：核销当场凭证（亮会员码结账，后台开了才核对），再核对消费密码（CX61：设了密码就要验过、验过以后没改过）
-    await assertWalletPayInTx(tx, deps, { memberId: w.memberId, amount: w.amount, proofs: a.pinProofs, actor: a.ctx.actor, at: a.at, ip: a.ctx.ip });
+    await assertWalletPayInTx(tx, deps, { memberId: w.memberId, amount: w.amount, proofs: a.pinProofs, actor: a.ctx.actor, at: a.at, ip: a.ctx.ip, history: a.history });
     await tx`
       INSERT INTO checkout_payments (checkout_id, method, amount, member_id, consumption_id)
       VALUES (${a.checkoutId}, 'wallet', ${w.amount}, ${w.memberId}, ${r.consumptionId})`;

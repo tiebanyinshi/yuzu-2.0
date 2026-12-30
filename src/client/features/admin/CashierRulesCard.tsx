@@ -255,7 +255,7 @@ export function CashierRulesCard({ rules, onSaved }: { rules: FrontdeskRules | u
         </RuleCheck>
         <RuleCheck title="储值付款要当场凭证（亮会员码结账）" checked={walletProof} onChange={setWalletProof} testId="rules-wallet-proof">
           ：用储值结账、收押金预付、登记消费之前，客人要当场亮小程序会员码（扫一下就扣，不用输消费密码）或刷会员卡；都没带的由值班经理核对手机后 4
-          位当场授权，进日报。门店系统配好小程序会员码、交代好前台再打开；关着时照旧
+          位当场授权，进日报。默认开着；门店系统没配小程序会员码时扫不了码，只能刷卡或授权。不要当场凭证的关掉，关着时照旧
         </RuleCheck>
         <div className="flex flex-wrap items-center gap-x-3 gap-y-2 text-[13px] text-ink-2 sm:col-span-2">
           <label className="flex min-w-0 flex-1 basis-72 items-start gap-2">

@@ -238,7 +238,7 @@ export function useCashRules(): { hkdRatePpm: number | null; bigChangeCents: num
     bigChangeCents: q.data?.bigChangeCents ?? DEFAULT_FRONTDESK_RULES.bigChangeCents,
     discountPolicy: resolveDiscountPolicy(q.data),
     // 储值付款要当场凭证（亮会员码结账）开没开：只用来决定什么时候请客人亮码，扣不扣由服务端核销说了算
-    walletProof: q.data?.walletProofRequired ?? false,
+    walletProof: q.data?.walletProofRequired ?? DEFAULT_FRONTDESK_RULES.walletProofRequired,
   };
 }
 

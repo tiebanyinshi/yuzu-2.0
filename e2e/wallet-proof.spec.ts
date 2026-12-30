@@ -2,16 +2,21 @@
 // 收银台用会员卡结账，按结清以后先请客人亮会员码、刷卡，换到凭证才扣。
 // 第二批（LM12，docs/CASHIER_REVAMP.md 第 22.6 节）：选「会员卡」回车、记这一笔之前就请客人亮码，结清时不再问；手牌上还没会员的刷卡先挂上；
 // 结账区直接扫到会员码也认。
+// 开关默认开（LM4），浏览器验收的基线先关上（e2e/global-setup.ts）：这里自己打开、用完改回；别的能用储值收款的入口（会员工作台、桌台、
+// 锁牌外出收预付、团员离场）在最后一条里各走一遍。
 // 浏览器验收的环境没配小程序会员码（没有 MP_CODE_SECRET），扫码那一路这里只看「写清楚改刷卡」；真正扣款走经理授权那一路
 // （店主自己能给自己授权）。扫会员码、刷卡、一码一付、并发这些服务端的规矩在 tests/wallet-pay-proof.test.ts。
 import { randomUUID } from 'node:crypto';
 import { expect, request, test, type Page } from '@playwright/test';
 import { DEMO_PASSWORD } from '../src/server/seed';
 import type { CheckoutPreview } from '../src/shared/checkout';
+import type { TableSessionDetail, TablesAdmin } from '../src/shared/dining';
 import type { FrontdeskRules } from '../src/shared/frontdesk';
 import { checkoutRoundOff, checkoutServiceFee, withServiceFees } from '../src/shared/frontdesk-billing';
+import type { GroupPackage, GroupPackageOptions } from '../src/shared/group-reception';
 import { formatYuan } from '../src/shared/money';
 import { waivedOf } from '../src/shared/tag-deposit';
+import { ensureDish, ensureStation } from './dish-fixture';
 import { loginThroughPortal as login } from './portal';
 import { watchPreviews } from './preview-settled';
 import { ensureShift } from './shift';
@@ -92,11 +97,16 @@ async function newMember(page: Page, name: string) {
   return { id, name, phone, balance: async () => (await send<{ principalBalance: number }>(page, 'get', `/api/members/${id}`)).principalBalance };
 }
 
-/** 挑一张空牌接待（从空牌的八分之七处往前挑，不和别的收银台用例撞）；memberId 给了就挂上这位会员 */
-async function enter(page: Page, memberId?: number) {
+/** 空闲的男宾普通柜，从空牌的八分之七处起（不和别的收银台用例撞） */
+async function freeTags(page: Page) {
   const board = await send<{ tags: { code: string; zone: string; kind: string; active: boolean; locked: boolean; serviceStatus: string; visit: unknown }[] }>(page, 'get', '/api/frontdesk/board');
   const free = board.tags.filter((t) => t.zone === 'male' && t.kind === 'normal' && t.active && !t.locked && t.serviceStatus === 'normal' && !t.visit).map((t) => t.code);
-  const tag = free[Math.floor((free.length * 7) / 8)]!;
+  return free.slice(Math.floor((free.length * 7) / 8));
+}
+
+/** 挑一张空牌接待；memberId 给了就挂上这位会员 */
+async function enter(page: Page, memberId?: number) {
+  const tag = (await freeTags(page))[0]!;
   const { visits } = await send<{ visits: { id: number }[] }>(page, 'post', '/api/frontdesk/checkins', {
     clientKey: randomUUID(),
     guests: [{ tagCode: tag, zone: 'male', ...(memberId ? { memberId } : {}) }],
@@ -296,5 +306,168 @@ test('结账区直接扫到会员码：改用会员卡、拿这个码核对；�
     await expect(input).toHaveCount(0);
     expect(await m.balance()).toBe(500_000 - due);
     expect(await v.open()).toBe(false);
+  });
+});
+
+test('别的能用储值收款的入口：会员工作台消费、桌台结账、锁牌外出收预付、团员结账离场，都先请客人亮码，授权换到凭证才扣', async ({ page }, info) => {
+  test.skip(info.project.name !== '门店电脑', '会收钱、改数据：只在门店电脑尺寸跑一次');
+  test.setTimeout(150_000);
+  await begin(page);
+  await send(page, 'put', '/api/frontdesk/rules', { walletProofRequired: true });
+  const input = page.getByTestId('wallet-proof-input');
+  const summary = page.getByTestId('settle-summary');
+  /** 请客人亮码的框出来了、还没扣：都没带，店主授权 */
+  const prove = async (m: Awaited<ReturnType<typeof newMember>>) => {
+    await expect(page.getByRole('dialog', { name: `请客人亮会员码 · ${m.name}` })).toBeVisible();
+    await expect(input).toBeFocused();
+    expect(await m.balance()).toBe(500_000);
+    await proveByGrant(page, m.phone.slice(-4));
+    await expect(input).toHaveCount(0);
+  };
+  /** 发出去的请求里带着凭证编号 */
+  const sent = (path: RegExp) => page.waitForRequest((r) => r.method() === 'POST' && path.test(new URL(r.url()).pathname));
+  const PROOF = /"proofId":"[0-9a-f-]{36}"/;
+
+  await test.step('会员工作台「消费」：确认扣款之前问；不亮的不扣，还停在核对页', async () => {
+    const m = await newMember(page, '工作台亮码');
+    await page.goto(`/crm?m=${m.id}`);
+    await page.getByRole('button', { name: /^消费(\s|$)/ }).click();
+    await page.getByRole('button', { name: /^柚子气泡水/ }).click();
+    await page.getByRole('button', { name: '下一步：核对扣款' }).click();
+    const confirm = page.getByRole('button', { name: /^确认扣款/ });
+    await confirm.click();
+    await expect(input).toBeFocused();
+    await page.getByRole('button', { name: '不用储值' }).click();
+    await expect(input).toHaveCount(0);
+    await expect(confirm).toBeEnabled();
+    expect(await m.balance()).toBe(500_000);
+    const post = sent(/^\/api\/consumptions$/);
+    await confirm.click();
+    await prove(m);
+    expect((await post).postData()).toMatch(PROOF);
+    await expect(page.getByText('扣款完成')).toBeVisible();
+    expect(await m.balance()).toBeLessThan(500_000);
+  });
+
+  await test.step('桌台：选会员储值以后、结账之前问', async () => {
+    const TABLE = 'E2E亮码桌';
+    const DISH = { name: 'E2E亮码套餐', price: 30_000 };
+    const m = await newMember(page, '桌台亮码');
+    const tablesOf = async () => (await send<TablesAdmin>(page, 'get', '/api/admin/dining/tables')).tables;
+    if (!(await tablesOf()).some((t) => t.name === TABLE)) await send(page, 'post', '/api/admin/dining/tables', { name: TABLE, area: '休闲水吧区', seats: 4 });
+    const tableId = (await tablesOf()).find((t) => t.name === TABLE)!.id;
+    const itemId = await ensureDish(page.request, { ...DISH, stationId: await ensureStation(page.request, 'E2E亮码档口'), slot: 'restaurant:餐饮' });
+    const s = await send<TableSessionDetail>(page, 'post', '/api/dining/tables/open', { clientKey: randomUUID(), tableId, guests: 2, memberId: m.id });
+    await send(page, 'post', `/api/dining/tables/sessions/${s.id}/orders`, { clientKey: randomUUID(), lines: [{ itemId, quantity: 1 }], expectedTotal: DISH.price });
+    await page.goto('/crm/dining/tables');
+    await expect(page.getByTestId(`tables-tile-${TABLE}`)).toHaveAttribute('data-state', /^(open|eat|late)$/);
+    await page.getByTestId('tables-input').focus();
+    await page.keyboard.type(TABLE);
+    await page.keyboard.press('Enter');
+    await expect(page.getByTestId(`tables-line-${DISH.name}`)).toBeVisible();
+    await page.keyboard.press('F8');
+    await page
+      .getByTestId('ask-panel')
+      .getByRole('button', { name: /^1\s*结账/ })
+      .click();
+    await page.getByRole('button', { name: `会员储值（${m.name}）` }).click();
+    const post = sent(/^\/api\/dining\/tables\/.*checkout/);
+    await prove(m);
+    expect((await post).postData()).toMatch(PROOF);
+    await expect(page.getByTestId('tables-recent')).toContainText(`${TABLE} 已结账`);
+    expect(await m.balance()).toBeLessThan(500_000);
+    await send(page, 'post', `/api/dining/tables/${tableId}/clear`, { clientKey: randomUUID() }); // 清台：同一个库再跑一次还能开台
+  });
+
+  /** 收银台收款区：选会员卡回车 → 亮码 → 记上、出核对清单 → 回车收 */
+  const payAtDesk = async (m: Awaited<ReturnType<typeof newMember>>, path: RegExp) => {
+    await payByCard(page);
+    await prove(m);
+    await expect(summary).toHaveAttribute('data-ripe', 'true');
+    await keysReady(page);
+    const post = sent(path);
+    await page.keyboard.press('Enter');
+    expect((await post).postData()).toMatch(PROOF);
+  };
+  /** 收银台打开这张手牌 */
+  const openTag = async (tag: string) => {
+    await page.goto('/crm/cashier');
+    await expect(page.getByTestId('cashier-desk')).toBeVisible();
+    await page.keyboard.type(tag, { delay: HAND_DELAY });
+    await page.keyboard.press('Enter');
+    await expect(page.getByTestId('bill-tag')).toHaveText(tag);
+  };
+
+  await test.step('锁牌外出收预付', async () => {
+    const m = await newMember(page, '外出亮码');
+    const v = await enter(page, m.id);
+    test.skip((await v.due()) <= 0, '这家店入场不收门票、此刻没有应收（收预付那条走不到）');
+    await openTag(v.tag);
+    await page.keyboard.press('F2');
+    await expect(page.getByTestId('ask-panel')).toContainText('收预付');
+    await keysReady(page);
+    await page.keyboard.press('Enter');
+    await expect(page.getByTestId('pay-dock')).toBeVisible();
+    await payAtDesk(m, /^\/api\/frontdesk\/.*away/);
+    const done = page.getByTestId('pay-done');
+    await expect(done).toHaveAttribute('data-route', 'away');
+    await expect(done).toContainText('会员卡');
+    expect(await m.balance()).toBeLessThan(500_000);
+  });
+
+  await test.step('团员结账离场', async () => {
+    const m = await newMember(page, '离场亮码');
+    // 套餐只含门票：门票挂主，加的一项团员自己付
+    const opts = await send<GroupPackageOptions>(page, 'get', '/api/group-packages/options');
+    const item = opts.items.find((i) => (i.prices ?? []).length === 1 && i.price >= 3000)!;
+    const code = `L${randomUUID().slice(0, 6)}`;
+    const lines = [{ kind: 'ticket', refId: opts.ticketTypes[0]!.id, qty: 1 }];
+    const pkg = (await send<GroupPackage[]>(page, 'post', '/api/group-packages', { code, name: '亮码离场', defaultPayMode: 'partial_self', lines })).find((p) => p.code === code)!;
+    const { date } = await send<{ date: string }>(page, 'get', '/api/group-bookings');
+    const booking = await send<{ id: number }>(page, 'post', '/api/group-bookings', {
+      clientKey: randomUUID(),
+      businessDate: date,
+      teamName: `亮码${code}`,
+      leaderName: '负责人',
+      expectedCount: 2,
+      packageId: pkg.id,
+      payMode: 'partial_self',
+    });
+    const [master, guest] = (await freeTags(page)) as [string, string];
+    const { visits } = await send<{ visits: { id: number; tagCode: string }[] }>(page, 'post', '/api/frontdesk/checkins', {
+      clientKey: randomUUID(),
+      guests: [
+        { tagCode: master, zone: 'male' },
+        { tagCode: guest, zone: 'male', memberId: m.id },
+      ],
+      groupBookingId: booking.id,
+    });
+    const idOf = (t: string) => visits.find((v) => v.tagCode === t)!.id;
+    cleanup!.visitIds.push(idOf(master));
+    await send(page, 'post', `/api/frontdesk/visits/${idOf(guest)}/charges`, { clientKey: randomUUID(), lines: [{ itemId: item.id, quantity: 1 }], expectedTotal: item.price });
+    await openTag(guest);
+    await expect(page.getByTestId('checkout-leave-split')).toBeVisible();
+    await page.keyboard.press('F12');
+    await expect(page.getByTestId('pay-dock')).toBeVisible();
+    await payAtDesk(m, /^\/api\/frontdesk\/visits\/\d+\/team-leave$/);
+    const done = page.getByTestId('pay-done');
+    await expect(done).toHaveAttribute('data-route', 'leave');
+    await expect(done).toContainText('已从会员卡扣');
+    const left = await m.balance();
+    expect(left).toBeLessThan(500_000);
+    // 主手牌最后一起结：离场时刷的那笔自动抵，不再请客人亮码（LM3：人已经走了），卡里余额不再动
+    await openTag(master);
+    await page.keyboard.press('F12');
+    await expect(page.getByTestId('pay-got')).toContainText('预付抵扣（会员储值）');
+    await page.locator('[data-testid="pay-methods"] [data-pay="cash"]').click();
+    await page.getByTestId('cashier-search').focus();
+    await page.keyboard.press('Enter');
+    await expect(summary).toHaveAttribute('data-ripe', 'true');
+    await keysReady(page);
+    await page.keyboard.press('Enter');
+    await expect(page.getByTestId('pay-done-tag').or(page.getByTestId('pay-done-amount')).first()).toBeVisible();
+    await expect(input).toHaveCount(0);
+    expect(await m.balance()).toBe(left);
+    await send(page, 'put', `/api/group-packages/${pkg.id}`, { code, name: pkg.name, defaultPayMode: pkg.defaultPayMode, lines, note: pkg.note, active: false });
   });
 });

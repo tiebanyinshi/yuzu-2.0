@@ -21,7 +21,7 @@
 import type { FastifyInstance } from 'fastify';
 import { z } from 'zod';
 import { MANUAL_CONSUME_SELF_LIMIT_CENTS } from '@shared/deduction';
-import { normalizeTagCode, TAG_CODE_PATTERN, type FrontdeskRules } from '@shared/frontdesk';
+import { DEFAULT_FRONTDESK_RULES, normalizeTagCode, TAG_CODE_PATTERN, type FrontdeskRules } from '@shared/frontdesk';
 import {
   GRANT_APPROVER_PERMISSION,
   GRANT_APPROVER_PERMISSIONS,
@@ -286,9 +286,9 @@ async function cashierAuthSwitches(db: Db) {
   return { billUnlock: v?.billUnlockRequireAuth ?? false, ticketDowngrade: v?.ticketDowngradeRequireAuth ?? false };
 }
 
-/** 后台「储值付款要当场凭证」开没开（亮会员码结账 LM4；前台规则里的，默认关） */
+/** 后台「储值付款要当场凭证」开没开（亮会员码结账 LM4；前台规则里的，默认开） */
 async function walletProofSwitch(db: Db) {
-  return (await settingRow<Partial<FrontdeskRules>>(db, 'frontdesk_rules'))?.value?.walletProofRequired ?? false;
+  return (await settingRow<Partial<FrontdeskRules>>(db, 'frontdesk_rules'))?.value?.walletProofRequired ?? DEFAULT_FRONTDESK_RULES.walletProofRequired;
 }
 
 /**

@@ -29,6 +29,8 @@ let ctx: TestContext;
 let dev: AppConfig;
 beforeAll(async () => {
   ctx = await setup({ keepDefaultSwitches: true });
+  // 演示库按程序默认（储值付款要当场凭证默认开，LM4）：演示数据补的历史消费、历史结账不核对凭证（LM19），准备得出来
+  await ctx.sql`UPDATE settings SET value = value - 'walletProofRequired' WHERE key = 'frontdesk_rules'`;
   dev = loadConfig({ databaseUrl: ctx.config.databaseUrl, env: 'development', logLevel: 'silent' });
 });
 afterAll(async () => ctx.close());

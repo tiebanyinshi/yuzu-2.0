@@ -1,5 +1,5 @@
 // 亮会员码结账（店主 2026-12-30 LM1–LM14，docs/CASHIER_REVAMP.md 第 22 节）：用储值付款要客人当场给凭证，服务端的几条：
-//   · LM4 后台开关默认关：关着时一切照旧，不带凭证照样扣、带了也不看；
+//   · LM4 后台开关默认开（没保存过的门店不带凭证就拒绝）；关着时一切照旧，不带凭证照样扣、带了也不看；
 //   · LM1 开着：不带凭证不扣；扫小程序会员码换的凭证免消费密码；LM5 凭证认会员、收银员，5 分钟内有效、只能用在一笔上；
 //   · LM6 一码一付：同一个会员码只换一张；码不是要扣的那位的拒绝，这个码不算用过；
 //   · LM2、LM8 刷实体会员卡换的凭证，设了消费密码的照旧要输；挂失的卡不认；
@@ -99,8 +99,29 @@ afterAll(async () => {
 });
 
 describe('后台开关（LM4）', () => {
-  // 拦的缺陷：新规矩不经开关就生效，门店还没配会员码、没交代前台，储值付款全被拦
-  it('默认关：不带凭证照样扣，设了消费密码的照旧要输；带来的凭证不看；这时不用经理授权', async () => {
+  // 拦的缺陷：功能开关默认关（店主 2026-12-30：开关默认都是开）——升级以后要店里自己去后台打开才生效
+  it('默认开：没保存过这一项的门店，不带凭证的储值付款被拒，页面收之前问到的也是「要亮码」；保存成关以后不会被默认顶回来', async () => {
+    // setup 给旧用例关上了：去掉这一项再看程序默认
+    await ctx.sql`UPDATE settings SET value = value - 'walletProofRequired' WHERE key = 'frontdesk_rules'`;
+    try {
+      expect((await api(app, ctx.owner, 'GET', '/api/frontdesk/rules')).body.walletProofRequired).toBe(true);
+      const m = await member('默认要凭证');
+      const v = await enter(m.id);
+      const amount = await due(v);
+      const refused = await checkout({ clientKey: randomUUID(), visitIds: [v], expectedTotal: amount, payments: [wallet(m.id, amount)] });
+      expect(refused.body.error).toMatchObject({ code: 'WALLET_PROOF_REQUIRED', details: { memberId: m.id } });
+      expect(await balance(m.id)).toBe(100000);
+      expect(await state(m.id)).toMatchObject({ required: true, proof: null });
+      // 默认开着时经理授权这条路是通的（不是 GRANT_NOT_NEEDED）
+      expect((await authorize(ctx.clerk, 'wduty', m.id)).status).toBe(200);
+    } finally {
+      await rule(false);
+    }
+    expect((await api(app, ctx.owner, 'GET', '/api/frontdesk/rules')).body.walletProofRequired).toBe(false);
+  });
+
+  // 拦的缺陷：关不掉——关着时还问凭证、还看带来的凭证
+  it('关着：不带凭证照样扣，设了消费密码的照旧要输；带来的凭证不看；这时不用经理授权', async () => {
     expect((await api(app, ctx.owner, 'GET', '/api/frontdesk/rules')).body.walletProofRequired).toBe(false);
     const m = await member('照旧会员', { pin: '314159' });
     const v = await enter(m.id);

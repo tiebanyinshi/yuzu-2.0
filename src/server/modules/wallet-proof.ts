@@ -1,6 +1,6 @@
 // 储值付款的当场凭证（亮会员码结账，店主 2026-12-30 LM1–LM14；docs/CASHIER_REVAMP.md 第 22 节）。
 //
-// 后台打开「储值付款要当场凭证」（frontdesk_rules.walletProofRequired，默认关）以后，用储值付款先换一张一次性的凭证，
+// 后台「储值付款要当场凭证」（frontdesk_rules.walletProofRequired，默认开——店主 2026-12-30）开着时，用储值付款先换一张一次性的凭证，
 // 入账时服务端核销；不带凭证不扣。关着时不核对，一切照旧（带来的凭证也不看）。
 //   · 换凭证（POST /api/frontdesk/wallet-proofs）：扫客人小程序的会员码（mp_code，会员码的签名、时间窗、绑定由小程序线的
 //     resolveMemberCode 核对）、刷实体会员卡（card，在用的卡），或值班经理核对手机后 4 位当场授权（grant，用途 wallet_pay）。
@@ -22,7 +22,7 @@ import { createHash } from 'node:crypto';
 import type { FastifyInstance } from 'fastify';
 import { z } from 'zod';
 import { businessDateOf } from '@shared/business-date';
-import type { FrontdeskRules } from '@shared/frontdesk';
+import { DEFAULT_FRONTDESK_RULES, type FrontdeskRules } from '@shared/frontdesk';
 import { PHONE_LAST4_RE } from '@shared/member-pin';
 import { formatYuan } from '@shared/money';
 import { MP_CODE } from '@shared/mp';
@@ -45,7 +45,7 @@ import { loadSettings } from './settings';
 
 /** 后台「储值付款要当场凭证」开没开（按店；改了以后下一笔立即按新的来） */
 export async function walletProofRequired(db: Db): Promise<boolean> {
-  return (await settingRow<Partial<FrontdeskRules>>(db, 'frontdesk_rules'))?.value?.walletProofRequired ?? false;
+  return (await settingRow<Partial<FrontdeskRules>>(db, 'frontdesk_rules'))?.value?.walletProofRequired ?? DEFAULT_FRONTDESK_RULES.walletProofRequired;
 }
 
 const ProofId = z.uuid('缺少有效的凭证编号，请刷新页面后重试');

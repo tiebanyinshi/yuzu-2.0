@@ -108,6 +108,7 @@ export async function seedMembershipDemo(sql: Sql, config: AppConfig, opts: { no
           deps,
           { idempotencyKey: randomUUID(), memberId: created.id, lines: [], customLines: [{ name: '会员体系演示消费', amount: s.cents }], expectedTotal: s.cents, note: '会员体系演示' },
           { actor: owner, at: at(s.daysAgo) },
+          { history: true },
         );
       }
       done.push(`${m.name}：${m.rechargeDaysAgo} 天前充值 ${m.paid / 100} 元${m.spends.length ? `、${m.spends.map((s) => `${s.daysAgo} 天前消费 ${s.cents / 100} 元`).join('、')}` : ''}`);
