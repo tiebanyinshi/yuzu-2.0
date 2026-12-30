@@ -2,18 +2,15 @@
 // 拦的是：系统每周自动发的备用金额度公示让没用过的部门算「用过」，旧部门归不过去、删不掉；放开以后真用过备用金的部门、单独一份公示也删得掉；
 // 浴区还有货、有没办完的事、手上有公司款的人还挂着就被停用。
 import { readFile } from 'node:fs/promises';
-import { afterAll, beforeAll, expect } from 'vitest';
+import { expect } from 'vitest';
 import { test } from './steps';
-import { createSql, type Sql } from '../src/server/db';
+import type { Sql } from '../src/server/db';
 import { migrate } from '../src/server/migrate';
-import { schemaBefore, TEST_DB } from './helpers';
+import { restoreBefore } from './schema-snapshot';
 
 const FILE = '1159_old_departments_quota.sql';
 let sql: Sql;
-beforeAll(() => {
-  sql = createSql(TEST_DB, { max: 1 });
-});
-afterAll(async () => sql.end({ timeout: 5 }));
+const restore = restoreBefore(FILE, 1);
 
 interface Dept {
   id: number;
@@ -25,7 +22,7 @@ const dept = async (name: string) => (await sql<Dept[]>`SELECT d.id, w.id AS wh,
 const old = async () => (await sql<{ name: string; active: boolean }[]>`SELECT name, active FROM departments WHERE org_key IS NULL ORDER BY id`).map((d) => `${d.name}${d.active ? '' : '（停用）'}`);
 /** 旧版本升上来的样子：自带的旧部门还在，每个在用的部门都发过一次额度公示 */
 async function before(...names: string[]) {
-  await schemaBefore(sql, FILE);
+  sql = await restore();
   for (const name of names) await sql`INSERT INTO departments (name) VALUES (${name})`;
   await sql`INSERT INTO gf_quota_weeks (department_id, week_start, captured_on, snapshot) SELECT id, '2026-12-21', '2026-12-21', '{}' FROM departments WHERE active`;
 }
