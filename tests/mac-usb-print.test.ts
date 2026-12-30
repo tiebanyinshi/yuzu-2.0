@@ -21,6 +21,7 @@ import {
   MAC_USB_PRINT_DEFAULT_URL,
   MAC_USB_RECEIPT_WIDTH_DOTS,
   normalizeMacUsbUrl,
+  parseAutoPrintRoomMode,
   parseMacUsbReceiptMode,
   resolveTextDrawAlign,
   rgbaToMonoBytes,
@@ -221,6 +222,14 @@ describe('Mac USB 共享纯函数', () => {
     expect(parseMacUsbReceiptMode('on')).toBe('on');
     expect(parseMacUsbReceiptMode('0')).toBe('off');
     expect(parseMacUsbReceiptMode('off')).toBe('off');
+
+    expect(parseAutoPrintRoomMode(null)).toBe('auto');
+    expect(parseAutoPrintRoomMode('')).toBe('auto');
+    expect(parseAutoPrintRoomMode('auto')).toBe('auto');
+    expect(parseAutoPrintRoomMode('unknown')).toBe('auto');
+    expect(parseAutoPrintRoomMode('popup')).toBe('popup');
+    expect(parseAutoPrintRoomMode('off')).toBe('off');
+    expect(parseAutoPrintRoomMode('0')).toBe('off');
 
     const macChrome = 'Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36';
     const macEdge = 'Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36 Edg/131.0.0.0';

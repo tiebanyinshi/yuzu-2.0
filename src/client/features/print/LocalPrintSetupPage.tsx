@@ -5,7 +5,7 @@ import { useEffect, useState } from 'react';
 import { useNavigate } from 'react-router';
 import { ArrowLeft, Check, Copy, Download, Printer, Tag, Usb } from 'lucide-react';
 import { LABEL_PAPER_LIMITS, LABEL_PAPER_PRESETS, labelPaperError, labelPaperText, parseLabelPaper, sameLabelPaper } from '@shared/label-paper';
-import { MAC_USB_PRINT_DEFAULT_URL, type MacUsbReceiptMode } from '@shared/mac-usb-print';
+import { MAC_USB_PRINT_DEFAULT_URL, type AutoPrintRoomMode, type MacUsbReceiptMode } from '@shared/mac-usb-print';
 import { useSession } from '../../lib/session';
 import { Button, Card, Field, Input, Notice, Options, Segmented, Select } from '../../components/ui';
 import { localPrintActions, openPrintWindow, useLocalPrint } from './localPrint';
@@ -16,7 +16,7 @@ const keyOf = (p: { widthMm: number; heightMm: number }) => `${p.widthMm}x${p.he
 export function LocalPrintSetupPage() {
   const navigate = useNavigate();
   const session = useSession();
-  const { labelPaper, assetLayout, touchill, hideRoomPrice, macUsbMode, macUsbUrl } = useLocalPrint();
+  const { labelPaper, assetLayout, touchill, hideRoomPrice, macUsbMode, macUsbUrl, autoPrintRoom } = useLocalPrint();
   const preset = labelPaper ? LABEL_PAPER_PRESETS.find((p) => sameLabelPaper(p, labelPaper)) : undefined;
   const [custom, setCustom] = useState(!!labelPaper && !preset);
   const [w, setW] = useState(labelPaper ? String(labelPaper.widthMm) : '50');
@@ -281,6 +281,26 @@ export function LocalPrintSetupPage() {
               </div>
             </div>
           )}
+          <div className="space-y-1.5 border-t border-line pt-3" data-testid="local-print-auto-room">
+            <p className="text-[12.5px] font-medium text-ink">康美开房与排队成功自动出单</p>
+            <Segmented<AutoPrintRoomMode>
+              ariaLabel="康美开房与排队成功自动出单"
+              value={autoPrintRoom}
+              onChange={(v) => localPrintActions.setAutoPrintRoom(v)}
+              options={[
+                { value: 'auto', label: '自动静默出单（推荐）' },
+                { value: 'popup', label: '弹窗打印' },
+                { value: 'off', label: '关闭' },
+              ]}
+            />
+            <p className="text-[12px] text-ink-3">
+              {autoPrintRoom === 'auto'
+                ? '开房成功（康美派钟、项目安排、棋牌/包房开房、只开房）或排队等房成功后，检测到本机接了 Mac USB 小票机自动后台静默出单，不弹窗、不抢光标；没接小票机的电脑或 iPad 不会弹出打印框。'
+                : autoPrintRoom === 'popup'
+                  ? '开房或排队成功后自动打开打印窗口（适合 Windows 接小票机，请在浏览器允许本站弹窗）。'
+                  : '已关闭自动出单，仅在手动点「打房单」「打印排队凭条」时出单。'}
+            </p>
+          </div>
           <div className="flex flex-wrap items-center gap-2">
             <Button icon={<Printer className="size-4" />} onClick={() => openPrintWindow('/print/test-receipt?auto=1')} data-testid="local-print-test-receipt">
               打印测试小票

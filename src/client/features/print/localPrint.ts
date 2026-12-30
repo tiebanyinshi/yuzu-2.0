@@ -5,7 +5,7 @@
 
 import { useSyncExternalStore } from 'react';
 import { parseLabelPaper, type LabelPaper } from '@shared/label-paper';
-import { MAC_USB_PRINT_DEFAULT_URL, normalizeMacUsbUrl, parseMacUsbReceiptMode, type MacUsbReceiptMode } from '@shared/mac-usb-print';
+import { MAC_USB_PRINT_DEFAULT_URL, normalizeMacUsbUrl, parseAutoPrintRoomMode, parseMacUsbReceiptMode, type AutoPrintRoomMode, type MacUsbReceiptMode } from '@shared/mac-usb-print';
 import { readLocal, writeLocal } from '../../lib/localValue';
 
 const TOUCHILL_KEY = 'yuzu.print.touchill';
@@ -14,6 +14,7 @@ const ASSET_LAYOUT_KEY = 'yuzu.print.assetLabels';
 const HIDE_ROOM_PRICE_KEY = 'yuzu.print.hideRoomPrice';
 const MAC_USB_RECEIPT_KEY = 'yuzu.print.macUsbReceipt';
 const MAC_USB_URL_KEY = 'yuzu.print.macUsbUrl';
+const AUTO_PRINT_ROOM_KEY = 'yuzu.print.autoPrintRoom';
 
 export type AssetLabelLayout = 'a4' | 'label';
 
@@ -29,6 +30,8 @@ export interface LocalPrintSettings {
   macUsbMode: MacUsbReceiptMode;
   /** Mac 本机 PyUSB 打印服务地址（仅允许本机回环 http://127.0.0.1:17891） */
   macUsbUrl: string;
+  /** 康美开房与排队成功后的自动出单策略 */
+  autoPrintRoom: AutoPrintRoomMode;
 }
 
 function readPaper(): LabelPaper | null {
@@ -53,10 +56,13 @@ const load = (): LocalPrintSettings => ({
   hideRoomPrice: readLocal(HIDE_ROOM_PRICE_KEY) === '1',
   macUsbMode: parseMacUsbReceiptMode(readLocal(MAC_USB_RECEIPT_KEY)),
   macUsbUrl: readMacUsbUrl(),
+  autoPrintRoom: parseAutoPrintRoomMode(readLocal(AUTO_PRINT_ROOM_KEY)),
 });
 
 let state: LocalPrintSettings =
-  typeof window === 'undefined' ? { touchill: false, labelPaper: null, assetLayout: 'a4', hideRoomPrice: false, macUsbMode: 'auto', macUsbUrl: MAC_USB_PRINT_DEFAULT_URL } : load();
+  typeof window === 'undefined'
+    ? { touchill: false, labelPaper: null, assetLayout: 'a4', hideRoomPrice: false, macUsbMode: 'auto', macUsbUrl: MAC_USB_PRINT_DEFAULT_URL, autoPrintRoom: 'auto' }
+    : load();
 const listeners = new Set<() => void>();
 const emit = () => {
   for (const l of listeners) l();
@@ -75,6 +81,7 @@ if (typeof window !== 'undefined') {
       ev.key === HIDE_ROOM_PRICE_KEY ||
       ev.key === MAC_USB_RECEIPT_KEY ||
       ev.key === MAC_USB_URL_KEY ||
+      ev.key === AUTO_PRINT_ROOM_KEY ||
       ev.key === null
     ) {
       state = load();
@@ -118,7 +125,16 @@ export const localPrintActions = {
     emit();
     return normalized;
   },
+  setAutoPrintRoom(mode: AutoPrintRoomMode) {
+    writeLocal(AUTO_PRINT_ROOM_KEY, mode === 'auto' ? null : mode);
+    state = { ...state, autoPrintRoom: mode };
+    emit();
+  },
 };
+
+export function getLocalPrintSnapshot(): LocalPrintSettings {
+  return state;
+}
 
 export function useLocalPrint(): LocalPrintSettings {
   return useSyncExternalStore(

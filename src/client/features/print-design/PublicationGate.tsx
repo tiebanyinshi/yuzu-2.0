@@ -1,5 +1,6 @@
 import { createContext, useContext, useState, type ReactNode } from 'react';
 import { useQueryClient } from '@tanstack/react-query';
+import { printKeys } from '@shared/print-design';
 import { api, errorMessage, isRejected, notSentAsRejection } from '../../lib/api';
 import { useSubmit } from '../../lib/useSubmit';
 import { uuid } from '../../lib/utils';
@@ -15,17 +16,20 @@ export function usePublication() {
   return send;
 }
 
+const PRINT_TYPE_SET = new Set<string>(printKeys);
+
+function isAllowedPublicationUrl(url: string): boolean {
+  if (url.startsWith('/api/admin/print-design/')) {
+    return PRINT_TYPE_SET.has(url.slice('/api/admin/print-design/'.length));
+  }
+  return /^\/api\/admin\/dining\/drinks\/(?:[1-9]\d*|import)$/.test(url);
+}
+
 function outstanding(prefix: string, storeId: number): Pending | null {
   const name = Object.keys(localStorage).find((key) => key.startsWith(prefix));
   if (!name) return null;
   const request = JSON.parse(localStorage.getItem(name) ?? 'null') as Pending;
-  if (
-    !request?.body ||
-    request.body.storeId !== storeId ||
-    name !== prefix + request.body.clientKey ||
-    !/^\/api\/admin\/(?:print-design\/(compact|portrait|water|fruit|checkout)|dining\/drinks\/(?:[1-9]\d*|import))$/.test(request.url)
-  )
-    throw Error('待确认记录损坏');
+  if (!request?.body || request.body.storeId !== storeId || name !== prefix + request.body.clientKey || !isAllowedPublicationUrl(request.url)) throw Error('待确认记录损坏');
   return request;
 }
 

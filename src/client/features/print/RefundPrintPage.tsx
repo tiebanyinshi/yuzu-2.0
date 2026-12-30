@@ -3,33 +3,38 @@ import { useParams } from 'react-router';
 import { stampTextOf } from '@shared/business-date';
 import type { RefundDetail } from '@shared/checkout';
 import { PAYMENT_METHOD_LABELS } from '@shared/labels';
+import type { PrintLayout } from '@shared/print-design';
 import { api, errorMessage } from '../../lib/api';
 import { useSession } from '../../lib/session';
+import { PaperCanvas } from '../print-design/PaperCanvas';
 import { PrintedAt, PrintFrame, Row, yuan } from './PrintFrame';
+import { canRenderCustomLayout, refundDesignFields, usePublishedPrintDesign } from './printDesignFields';
 import { pair, TouchillBrandHead, TouchillCallout, TouchillCenterHero, TouchillDarkBanner, TouchillMetaList, TouchillSectionTitle, TouchillSignRow } from './TouchillSlip';
 
 // 80mm 退款凭条（汤崎极简高定风）：同厨房退菜单的全宽圆角黑顶横幅 + 醒目退款总额 + 紧凑双签。
 
 export function RefundPrintPage() {
   const id = Number(useParams().id);
+  const valid = Number.isInteger(id) && id > 0;
   const q = useQuery({
     queryKey: ['print', 'refund', id],
     queryFn: () => api.get<RefundDetail>(`/api/frontdesk/refunds/${id}`),
-    enabled: Number.isInteger(id) && id > 0,
+    enabled: valid,
     refetchOnWindowFocus: false,
   });
+  const design = usePublishedPrintDesign('refund', valid);
   return (
-    <PrintFrame title={q.data ? `退款单 ${q.data.refundNo}` : '退款单'} ready={!!q.data} error={q.error ? errorMessage(q.error) : null}>
-      {q.data && <RefundSlip d={q.data} />}
+    <PrintFrame title={q.data ? `退款单 ${q.data.refundNo}` : '退款单'} ready={!!q.data && design.loaded} error={q.error ? errorMessage(q.error) : null}>
+      {q.data && <RefundSlip d={q.data} layout={design.layout} />}
     </PrintFrame>
   );
 }
 
-function RefundSlip({ d }: { d: RefundDetail }) {
+function RefundSlip({ d, layout }: { d: RefundDetail; layout: PrintLayout | null }) {
   const session = useSession();
   const tz = session.timezone;
-  return (
-    <div data-testid="print-refund">
+  const native = (
+    <>
       <TouchillDarkBanner title="退 款 单" code="REFUND" />
       <TouchillBrandHead pill={d.status === 'voided' ? '已作废' : '退款凭条'} pillVariant="outline" />
 
@@ -110,7 +115,14 @@ function RefundSlip({ d }: { d: RefundDetail }) {
       <TouchillCallout title="退款原因 · REASON">
         <p className="break-all">{d.reason}</p>
       </TouchillCallout>
+    </>
+  );
 
+  const customValues = layout ? refundDesignFields(d, { storeName: session.store.name, tz, instance: session.instance }) : null;
+  const useCustom = !!(customValues && canRenderCustomLayout(layout, customValues));
+  return (
+    <div data-testid="print-refund">
+      {useCustom ? <PaperCanvas layout={layout!} values={customValues!} fallback={native} /> : native}
       <div className="mt-2 grid grid-cols-2 gap-3">
         <TouchillSignRow label="客人签字" />
         <TouchillSignRow label="经办签字" name={d.operatorName} />

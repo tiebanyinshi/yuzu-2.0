@@ -29,6 +29,7 @@ import { useCan, useSession } from '../../lib/session';
 import { cn, formatTime } from '../../lib/utils';
 import { PendingPanel, ROOM_WAIT_URL, useFrontdeskOp } from '../frontdesk/pending';
 import { PrintButton } from '../print/PrintButton';
+import { triggerRoomAutoPrint } from '../print/silentPrint';
 import { lookupCard } from '../frontdesk/TagCardInput';
 import { useDeskCardSwipe } from './deskCard';
 import { canSeeRooms } from '../../components/storeNav';
@@ -265,6 +266,7 @@ export function RoomWaitsPage() {
       refresh(res);
       const created = res.waits.find((w) => w.visitId === guest.visitId);
       setLastWait(created ? { id: created.id, tagCode: guest.tagCode, categoryName: selectedCatStat.cat.name, itemName: selectedItem.name, held: created.status === 'held' } : null);
+      if (created) triggerRoomAutoPrint(`/print/room-wait/${created.id}`, created.status === 'held' ? '排房到号领位单' : '排队等房凭条', toast);
     } else {
       refresh();
       setLastWait(null);

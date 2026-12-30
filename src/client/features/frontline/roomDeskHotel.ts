@@ -15,8 +15,10 @@ import { HOUSEKEEPING_LABELS, HOUSEKEEPING_SOURCE_LABELS, MAX_HOUSEKEEPING_NOTE,
 import { MAX_USAGE_GUESTS, MAX_USAGE_NOTE, usagePrimary, type UsageDetail } from '@shared/usages';
 import { normalizeTagCode } from '@shared/frontdesk';
 import { api, ApiError, UncertainError } from '../../lib/api';
+import { useToast } from '../../components/Toast';
 import { formatDateTime, formatTime } from '../../lib/utils';
 import { useFrontdeskOp } from '../frontdesk/pending';
+import { triggerRoomAutoPrint } from '../print/silentPrint';
 import { roomUrl } from './roomQueries';
 import type { RoomHolds } from './roomDeskHolds';
 import { bookingCheckin, hotelStateTargets, hotelStateText, parseGuests } from './roomDeskMerge';
@@ -54,6 +56,7 @@ export interface OpenUsageFields {
 export const bookedSoon = (r: Room, now: number) => !!r.booking && new Date(r.booking.startsAt).getTime() - now < 60 * 60_000 && new Date(r.booking.endsAt).getTime() > now;
 
 export function useHotelOps(sel: Room | null, c: HotelCtx) {
+  const toast = useToast();
   const usage = sel?.usage ?? null;
   const stay = sel?.hotel?.stay ?? null;
   const open = useUsageOp('usage_open', { spaceId: sel?.usage ? null : (sel?.spaceId ?? null) }, c.staffName);
@@ -160,6 +163,7 @@ export function useHotelOps(sel: Room | null, c: HotelCtx) {
     c.refresh();
     // JG59：照价格表开的（服务端记了价格表的快照）写「照价格表算」，价格表写不收的写不收
     const how = u.price ? (u.price.mode === 'free' ? '价格表写的是不收，结束不挂房费，' : '照价格表算，') : r.usagePriced ? '按店里的计费规则算，' : null;
+    if (r.spaceId !== null) triggerRoomAutoPrint(`/print/room-usage/${r.spaceId}`, `${r.businessType || '包房'}开房单`, toast);
     if (table) {
       c.say(`${roomName(r)}开台计时，手牌 ${u.tagCode}`, `${how ?? '这一类没设计费，结束时不收房费，'}结束再刷这张手牌或按 F6，开错了输 cf 撤单；账在手牌上，离店时在收银台结`, r.key);
       return u;

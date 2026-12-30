@@ -17,6 +17,15 @@ export function parseMacUsbReceiptMode(raw: string | null): MacUsbReceiptMode {
   return 'auto';
 }
 
+/** 康美开房与排队自动出单模式：auto（默认，接了 Mac USB 小票机自动静默出单）、popup（弹窗打印，适合 Windows）、off（关闭自动出单） */
+export type AutoPrintRoomMode = 'auto' | 'popup' | 'off';
+
+export function parseAutoPrintRoomMode(raw: string | null): AutoPrintRoomMode {
+  if (raw === 'popup') return 'popup';
+  if (raw === 'off' || raw === '0') return 'off';
+  return 'auto';
+}
+
 /** 是否为 macOS 桌面浏览器（排除 iPhone / iPad / iPadOS 伪装 Mac） */
 export function isMacDesktopUserAgent(ua: string, maxTouchPoints = 0): boolean {
   if (!ua) return false;

@@ -41,6 +41,7 @@ import {
 } from '@shared/kitchen-print';
 import { guardAny } from '../auth/guard';
 import type { Db, Sql, Tx } from '../db';
+import type { PrintType } from '@shared/print-design';
 import { publishedPrints } from './print-design';
 import { buildKitchenTicket, kitchenWhere, type KitchenTicketDoc, type KitchenTicketLine } from '../devices/kitchen-slip';
 import { ctxOf, type Deps, type OpContext } from '../lib/context';
@@ -513,15 +514,17 @@ export async function kitchenTicketDoc(db: Db, t: DocTicket, reason: KitchenPrin
 async function insertPrint(tx: Tx, deps: Deps, t: TicketRow, d: SlipPrinter, reason: KitchenPrintReason, by: { staffId: number | null; clientKey?: string; now?: Date }): Promise<SlipJob | null> {
   const doc = await kitchenTicketDoc(tx, t, reason);
   if (!doc) return null;
-  const kind = /果吧/.test(doc.stationName) ? 'fruit' : 'water';
-  const layout = d.options.touchill && /水吧|果吧/.test(doc.stationName) ? (await publishedPrints(tx, [kind], t.storeId))[kind] : undefined;
+  const paperWidth = d.options.paperWidth === 58 ? 58 : 80;
+  const designType: PrintType = doc.change ? 'kitchen_change' : /果吧/.test(doc.stationName) ? 'fruit' : /水吧/.test(doc.stationName) ? 'water' : 'kitchen';
+  // 80mm 纸宽下：只要门店在「标签与票据」发布了对应版式即生效（水吧/果吧/后厨出品单/后厨变更单）
+  const layout = paperWidth === 80 ? (await publishedPrints(tx, [designType], t.storeId))[designType] : undefined;
   const payload = buildKitchenTicket(doc, {
     layout,
     instanceLabel: INSTANCE_LABELS[deps.config.instance],
     production: deps.config.instance === 'prod',
     timeZone: deps.config.timezone,
     touchill: d.options.touchill,
-    paperWidth: d.options.paperWidth === 58 ? 58 : 80,
+    paperWidth,
     printedAt: by.now ?? new Date(),
   });
   if (payload.length > PRINT_PAYLOAD_MAX_BYTES) throw unprocessable('PRINT_TOO_LONG', '这张厨房单太长，打不到小票机上');

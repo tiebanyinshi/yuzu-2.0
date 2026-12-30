@@ -3,12 +3,15 @@ import { useParams, useSearchParams } from 'react-router';
 import { stampTextOf } from '@shared/business-date';
 import type { CheckoutPreview } from '@shared/checkout';
 import { previewPayable } from '@shared/checkout-payable';
+import type { PrintLayout } from '@shared/print-design';
 import { prebillLineView, prebillTicketView } from '@shared/print';
 import { serviceFeeText } from '@shared/table-charges';
 import { ticketExtraLines, ticketPassSuffix } from '@shared/ticket-pick';
 import { api, errorMessage } from '../../lib/api';
 import { useCan, useSession } from '../../lib/session';
+import { PaperCanvas } from '../print-design/PaperCanvas';
 import { PrintedAt, PrintFrame, Row, yuan } from './PrintFrame';
+import { canRenderCustomLayout, prebillDesignFields, usePublishedPrintDesign } from './printDesignFields';
 import { pair, TouchillBrandHead, TouchillCallout, TouchillChip, TouchillHero, TouchillMetaList, TouchillStripeBanner } from './TouchillSlip';
 
 // 收银台「打单」（8.1.44《前台系统开发》第 9 条）：80mm 预结单（汤崎极简高定风）——
@@ -29,14 +32,15 @@ export function PrebillPrintPage() {
     enabled: ids.length > 0,
     refetchOnWindowFocus: false,
   });
+  const design = usePublishedPrintDesign('prebill', ids.length > 0);
   return (
-    <PrintFrame title="预结单" ready={!!q.data} error={ids.length === 0 ? '没有要打的手牌' : q.error ? errorMessage(q.error) : null}>
-      {q.data && <PrebillSlip d={q.data} />}
+    <PrintFrame title="预结单" ready={!!q.data && design.loaded} error={ids.length === 0 ? '没有要打的手牌' : q.error ? errorMessage(q.error) : null}>
+      {q.data && <PrebillSlip d={q.data} layout={design.layout} />}
     </PrintFrame>
   );
 }
 
-function PrebillSlip({ d }: { d: CheckoutPreview }) {
+function PrebillSlip({ d, layout }: { d: CheckoutPreview; layout: PrintLayout | null }) {
   const session = useSession();
   const tz = session.timezone;
   const pay = previewPayable(d);
@@ -44,8 +48,8 @@ function PrebillSlip({ d }: { d: CheckoutPreview }) {
   const dealCovered = d.visits.reduce((s, v) => s + (v.deal?.coveredTotal ?? 0), 0);
   const due = noTicket ? pay.payable + pay.roundOff : pay.payable;
 
-  return (
-    <div data-testid="print-prebill">
+  const native = (
+    <>
       <TouchillStripeBanner left="预结单 · 不是结账单，未收款" right="PRE-BILL" />
       <TouchillBrandHead pill="预结单" pillVariant="outline" />
 
@@ -138,6 +142,14 @@ function PrebillSlip({ d }: { d: CheckoutPreview }) {
       <TouchillCallout title="预结说明 · NOTICE">
         <p>门票按打单这一刻的在店时长（与吃了哪几餐）估算，结账时按结账那一刻重新计算；服务费按优惠都扣完以后算；店内券、次卡与另给的优惠在结账时扣，以结账单为准。</p>
       </TouchillCallout>
+    </>
+  );
+
+  const customValues = layout ? prebillDesignFields(d, { storeName: session.store.name, staffName: session.staff.displayName, tz, instance: session.instance }) : null;
+  const useCustom = !!(customValues && canRenderCustomLayout(layout, customValues));
+  return (
+    <div data-testid="print-prebill">
+      {useCustom ? <PaperCanvas layout={layout!} values={customValues!} fallback={native} /> : native}
       <PrintedAt />
     </div>
   );

@@ -1,6 +1,6 @@
 import { describe, it, expect, vi } from 'vitest';
 import { test } from './steps';
-import { layoutIssue, originalLayout, printKeys, sampleFields } from '../src/shared/print-design';
+import { layoutIssue, originalLayout, printGroupOf, printGroups, printKeys, sampleFields } from '../src/shared/print-design';
 import { printRaster } from '../src/server/devices/print-raster';
 import { encode } from 'uqr';
 import { cupDestination, touchillCup, touchillMark, touchillMarkVector } from '../src/shared/touchill-print';
@@ -140,7 +140,13 @@ const ticket: KitchenTicketDoc = {
   lines: [{ ...cup, quantity: 1, urgent: true, hold: true, takeaway: true, parts: [] }],
 };
 test('汤崎 80 毫米单据', async ({ step }) => {
-  await step('五套模板可输出，长票据不截断', () => {
+  await step('全部 15 套分类模板可输出，长票据不截断', () => {
+    const grouped = printGroups.flatMap((g) => g.types);
+    expect(grouped).toHaveLength(printKeys.length);
+    expect(new Set(grouped).size).toBe(printKeys.length);
+    for (const g of printGroups) {
+      for (const k of g.types) expect(printGroupOf(k)).toBe(g.id);
+    }
     for (const type of printKeys) {
       const layout = originalLayout(type);
       expect(layoutIssue(layout)).toBe('');
