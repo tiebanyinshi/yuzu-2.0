@@ -37,6 +37,23 @@ func configuredAccount() (string, error) {
 		return "", err
 	}
 	a := strings.TrimSpace(string(raw))
+	if strings.HasPrefix(a, "S-1-5-21-") {
+		// 专业版只绑定系统本次创建的本地标准账号 SID。重建同名账号不会被接受。
+		sid, err := windows.StringToSid(a)
+		if err != nil {
+			return "", err
+		}
+		user, domain, kind, err := sid.LookupAccount("")
+		host, e := os.Hostname()
+		if e != nil || err != nil || !strings.EqualFold(host, domain) || kind != windows.SidTypeUser || user == "" {
+			return "", errors.New("unknown assigned account")
+		}
+		verified, _, _, err := windows.LookupSID("", host+"\\"+user)
+		if err != nil || !sid.Equals(verified) {
+			return "", errors.New("assigned account replaced")
+		}
+		return user, nil
+	}
 	if a != "TangqiPlayer" && a != "Kiosk" {
 		return "", errors.New("dedicated kiosk required")
 	}

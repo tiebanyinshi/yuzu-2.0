@@ -282,6 +282,41 @@ func (g *guard) poll(ctx context.Context) {
 
 var accountPending = errors.New("waiting for local kiosk")
 
+type stationConfig struct {
+	config
+	GamesRoot, Mode string
+}
+
+func localStation(host string) (*server, stationConfig, error) {
+	// 管理员安装时限定原配置文件及其父目录只可由管理员和 SYSTEM 访问，不复制钥匙。
+	data, err := os.ReadFile(filepath.Join(os.Getenv("ProgramData"), "TangqiSeat", "station.local.json"))
+	if err != nil {
+		return nil, stationConfig{}, err
+	}
+	var c stationConfig
+	if err = json.Unmarshal(data, &c); err != nil {
+		return nil, stationConfig{}, err
+	}
+	match := false
+	cards, err := net.Interfaces()
+	if err != nil {
+		return nil, stationConfig{}, err
+	}
+	for _, card := range cards {
+		if strings.EqualFold(card.HardwareAddr.String(), c.MAC) && len(card.HardwareAddr) == 6 && card.Flags&net.FlagLoopback == 0 {
+			match = true
+		}
+	}
+	if !match {
+		return nil, stationConfig{}, errors.New("network adapter mismatch")
+	}
+	srv, err := openServer(c.config, strings.ToUpper(host))
+	if err != nil {
+		return nil, stationConfig{}, err
+	}
+	return srv, c, nil
+}
+
 func startGuard() (*guard, net.Listener, error) {
 	host, err := os.Hostname()
 	if err != nil {
@@ -298,29 +333,7 @@ func startGuard() (*guard, net.Listener, error) {
 	if err != nil || kind != windows.SidTypeUser || !strings.EqualFold(domain, host) {
 		return nil, nil, errors.New("local player account required")
 	}
-	// 管理员安装时限定原配置文件及其父目录只可由管理员和 SYSTEM 访问，不复制钥匙。
-	data, err := os.ReadFile(filepath.Join(os.Getenv("ProgramData"), "TangqiSeat", "station.local.json"))
-	if err != nil {
-		return nil, nil, err
-	}
-	var c config
-	if err = json.Unmarshal(data, &c); err != nil {
-		return nil, nil, err
-	}
-	match := false
-	cards, err := net.Interfaces()
-	if err != nil {
-		return nil, nil, err
-	}
-	for _, card := range cards {
-		if strings.EqualFold(card.HardwareAddr.String(), c.MAC) && len(card.HardwareAddr) == 6 && card.Flags&net.FlagLoopback == 0 {
-			match = true
-		}
-	}
-	if !match {
-		return nil, nil, errors.New("network adapter mismatch")
-	}
-	srv, err := openServer(c, strings.ToUpper(host))
+	srv, _, err := localStation(host)
 	if err != nil {
 		return nil, nil, err
 	}
@@ -385,6 +398,17 @@ func (monitor) Execute(_ []string, events <-chan svc.ChangeRequest, changes chan
 	}
 }
 func main() {
+	if len(os.Args) == 2 && os.Args[1] == "--check-pro" {
+		host, err := os.Hostname()
+		if err != nil {
+			os.Exit(3)
+		}
+		srv, c, err := localStation(host)
+		if err != nil || c.Mode != "simulate" {
+			os.Exit(3)
+		}
+		os.Exit(srv.installPlan(context.Background(), c.GamesRoot, os.Stdout))
+	}
 	if len(os.Args) == 2 && os.Args[1] == "--shell" {
 		if !runShell() {
 			os.Exit(2)
