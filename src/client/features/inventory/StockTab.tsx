@@ -410,11 +410,11 @@ function StockLink({ label, value, sub, tone, active, onClick }: { label: string
       onClick={onClick}
       title={sub}
       className={cn(
-        'tap group relative flex min-h-10 items-center justify-between gap-1.5 overflow-hidden rounded-sm border py-1.5 pr-2.5 pl-3 text-left shadow-card transition-colors sm:min-h-[46px] sm:gap-2 sm:py-2 sm:pr-2.5 sm:pl-3.5',
+        'tap group relative flex min-h-11 items-center justify-between gap-1.5 rounded-sm border py-1.5 pr-2.5 pl-3 text-left shadow-card transition-colors sm:min-h-[46px] sm:gap-2 sm:py-2 sm:pr-2.5 sm:pl-3.5',
         active ? 'border-pine bg-pine-tint ring-1 ring-pine/20' : 'border-line-strong bg-card hover:border-pine/60',
       )}
     >
-      <span className={cn('absolute inset-y-0 left-0 w-1', bar)} />
+      <span className={cn('pointer-events-none absolute inset-y-0 left-0 w-1 rounded-l-[7px]', bar)} />
       <span className={cn('min-w-0 truncate text-[12.5px] font-semibold sm:text-[13px]', active ? 'text-pine' : 'text-ink-2')}>{label}</span>
       <span className="flex shrink-0 items-center gap-1">
         <span className={cn('num text-[17px] leading-none font-bold sm:text-[19px]', num)}>{value ?? '…'}</span>
