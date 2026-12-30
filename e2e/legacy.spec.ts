@@ -5,24 +5,14 @@
 //   8.3.23 起旧版收银台删了（店主 2026-12-03 QM9）：在旧版上测的跨日班次提醒随之删掉（收银台新版的跨日提醒见 frontline-cashier.spec.ts）。
 // 依赖五套演示数据（仅独立演示库）；账号：店主 linlan，密码 yuzu2026。数据流程只在门店电脑尺寸执行。
 import { readFileSync } from 'node:fs';
-import { expect, test, type Page } from '@playwright/test';
-import { passPortal } from './portal';
+import { expect, test } from '@playwright/test';
+import { loginToMainOrErp as login } from './portal';
 
-const PASSWORD = 'yuzu2026';
 const expected = JSON.parse(readFileSync(new URL('../src/server/demo/legacy-expected.json', import.meta.url), 'utf8')) as {
   rules: Record<string, number | null>;
   daily: { unbalanced: number; tail: number; diffs: Record<string, number> };
   ledger: { rows: number };
 };
-
-async function login(page: Page, username: string) {
-  await page.goto('/login');
-  await page.fill('#username', username);
-  await page.fill('#password', PASSWORD);
-  await page.getByRole('button', { name: '登录' }).click();
-  await passPortal(page);
-  await expect(page.getByRole('navigation', { name: /主导航|ERP 导航/ })).toBeVisible({ timeout: 30_000 });
-}
 
 test.describe('旧账对照（8–10 月）', () => {
   test.skip(({ viewport }) => (viewport?.width ?? 0) < 1280, '核对流程只在门店电脑尺寸执行一次');

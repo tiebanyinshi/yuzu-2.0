@@ -7,21 +7,12 @@
 // 流程图是只读的；这条用例登记的需求单、采购单、询价单留在库里（不影响别的用例）。
 // 依赖四套演示数据（仅独立演示库）；账号：店主 linlan，密码 yuzu2026。只在门店电脑尺寸执行。
 import { randomUUID } from 'node:crypto';
-import { expect, test, type APIRequestContext, type Page } from '@playwright/test';
-import { passPortal } from './portal';
+import { expect, test, type APIRequestContext } from '@playwright/test';
+import { loginToMainOrErp as login } from './portal';
 import { logoutByApi } from './session';
 import { pickStaff } from './pick-staff';
 
 const PASSWORD = 'yuzu2026';
-
-async function login(page: Page, username: string) {
-  await page.goto('/login');
-  await page.fill('#username', username);
-  await page.fill('#password', PASSWORD);
-  await page.getByRole('button', { name: '登录' }).click();
-  await passPortal(page);
-  await expect(page.getByRole('navigation', { name: /主导航|ERP 导航/ })).toBeVisible({ timeout: 30_000 });
-}
 
 async function getJson<T>(request: APIRequestContext, url: string): Promise<T> {
   const res = await request.get(url);

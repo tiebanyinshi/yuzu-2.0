@@ -1,17 +1,8 @@
 // OA-03 浏览器验收：左侧导航的通知铃铛与「通知」页（docs/OA.md 第 6 节）。
 // 依赖演示数据（仅独立演示库），账号：店主 linlan，密码 yuzu2026。只读，可重复执行。
 // 通知由各模块在服务端发（OA-04 起接上）；这里核对入口、未读 / 全部切换、全部标为已读后铃铛清零。
-import { expect, test, type Page } from '@playwright/test';
-import { passPortal } from './portal';
-
-async function login(page: Page, username: string) {
-  await page.goto('/login');
-  await page.fill('#username', username);
-  await page.fill('#password', 'yuzu2026');
-  await page.getByRole('button', { name: '登录' }).click();
-  await passPortal(page);
-  await page.waitForURL((u) => !u.pathname.startsWith('/login'));
-}
+import { expect, test } from '@playwright/test';
+import { loginAndCheckRedirect as login } from './portal';
 
 test.describe('OA-03 站内通知', () => {
   test('铃铛进「通知」页；未读 / 全部切换；全部标为已读后没有未读', async ({ page }) => {

@@ -6,16 +6,7 @@ import { expect, test, type Page } from '@playwright/test';
 import type { RoomCategoriesAdmin, RoomCenterBoard } from '../src/shared/room-center';
 import type { RoomRules, RoomsAdmin } from '../src/shared/rooms';
 import type { SpaceLedger } from '../src/shared/spaces';
-import { passPortal } from './portal';
-
-async function login(page: Page) {
-  await page.goto('/login');
-  await page.fill('#username', 'linlan');
-  await page.fill('#password', 'yuzu2026');
-  await page.getByRole('button', { name: '登录', exact: true }).click();
-  await passPortal(page);
-  await expect(page.getByRole('navigation', { name: '主导航' })).toBeVisible({ timeout: 30_000 });
-}
+import { loginToMain as login } from './portal';
 
 async function call<T>(page: Page, method: 'get' | 'post' | 'put', url: string, data?: unknown): Promise<T> {
   const res = await page.request[method](url, data === undefined ? undefined : { data });
@@ -27,7 +18,7 @@ const rulesBody = (r: RoomRules, enabled: boolean) => ({ ...r, enabled });
 
 test('客房房型选客房房型、批量建客房：列在房型下、房态归这个页签、建好就能入住', async ({ page }, info) => {
   test.skip(info.project.name !== '门店电脑', '会建一间客房、一个房型（做完停用），只在门店电脑尺寸跑一次');
-  await login(page);
+  await login(page, 'linlan');
   const s = String(Date.now()).slice(-4);
   const name = `E2E大房${s}`;
   const typeName = `E2E大床${s}`;

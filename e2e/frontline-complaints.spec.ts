@@ -13,6 +13,7 @@
 // 记的备注收尾时撤下（备注只追加，台账「全部」里划掉显示），来访撤销，芯片号解绑，可重复执行。
 import { randomUUID } from 'node:crypto';
 import { expect, test, type Browser, type Page } from '@playwright/test';
+import { getJson } from './api';
 import type { BoardTag } from '../src/shared/frontdesk';
 import type { ComplaintLedger } from '../src/shared/frontdesk-v8223';
 import { DEMO_PASSWORD } from '../src/server/seed';
@@ -38,12 +39,6 @@ async function login(page: Page, username: string) {
   await page.getByRole('button', { name: '登录', exact: true }).click();
   await passPortal(page);
   await expect(page.getByRole('navigation', { name: '主导航' })).toBeVisible({ timeout: 30_000 });
-}
-
-async function getJson<T>(page: Page, url: string): Promise<T> {
-  const res = await page.request.get(url);
-  expect(res.ok(), `${url} → ${res.status()}`).toBe(true);
-  return (await res.json()) as T;
 }
 
 async function send<T = unknown>(page: Page, method: 'post' | 'put', url: string, data?: unknown): Promise<T> {

@@ -1,20 +1,10 @@
 // v0.7.28 ⑦ 浏览器验收：会员实体卡。会员页「会员卡」发卡（读卡器按模拟键盘把卡号打进输入框、回车）→ 查找框刷卡找到这位会员 →
 // 挂失 → 再刷这张卡：提醒已挂失、卡主是谁 → 补卡发新卡。依赖演示数据（仅独立演示库）；账号：店主 linlan，密码 yuzu2026。可重复执行。
-import { expect, test, type Page } from '@playwright/test';
+import { expect, test } from '@playwright/test';
 import { ensureShift } from './shift';
-import { passPortal } from './portal';
+import { loginToMain as login } from './portal';
 
-const PASSWORD = 'yuzu2026';
 const run = Date.now().toString(36).toUpperCase().slice(-6);
-
-async function login(page: Page, username: string) {
-  await page.goto('/login');
-  await page.fill('#username', username);
-  await page.fill('#password', PASSWORD);
-  await page.getByRole('button', { name: '登录' }).click();
-  await passPortal(page);
-  await expect(page.getByRole('navigation', { name: '主导航' })).toBeVisible({ timeout: 30_000 });
-}
 
 test('发卡 → 刷卡找会员 → 挂失后刷卡提醒 → 补卡', async ({ page }, info) => {
   test.skip(info.project.name !== '门店电脑', '写数据的只在门店电脑尺寸执行一次');

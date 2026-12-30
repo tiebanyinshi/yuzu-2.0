@@ -24,10 +24,11 @@
 // 技师类型的清单跑完放回原样，技师停用、项目停用；钟下掉，挂的项目作废、来访撤销，可重复执行（cli check 能过）。
 import { randomUUID } from 'node:crypto';
 import { expect, request, test, type APIRequestContext, type Browser, type Page } from '@playwright/test';
+import { getJson } from './api';
 import type { ClockroomBoard } from '../src/shared/clockroom';
 import type { BoardTag, VisitDetail } from '../src/shared/frontdesk';
 import { expectFits } from './fits';
-import { passPortal } from './portal';
+import { loginToMain as login } from './portal';
 import { closeShiftAtExpected } from './shift';
 
 const PASSWORD = 'yuzu2026';
@@ -91,21 +92,6 @@ test.afterAll(async () => {
   await api.put('/api/admin/technicians/rules', { data: { enabled: false } });
   await api.dispose();
 });
-
-async function login(page: Page, username: string) {
-  await page.goto('/login');
-  await page.fill('#username', username);
-  await page.fill('#password', PASSWORD);
-  await page.getByRole('button', { name: '登录', exact: true }).click();
-  await passPortal(page);
-  await expect(page.getByRole('navigation', { name: '主导航' })).toBeVisible({ timeout: 30_000 });
-}
-
-async function getJson<T>(page: Page, url: string): Promise<T> {
-  const res = await page.request.get(url);
-  expect(res.ok(), `${url} → ${res.status()}`).toBe(true);
-  return (await res.json()) as T;
-}
 
 async function send<T = unknown>(page: Page, method: 'post' | 'put', url: string, data?: unknown): Promise<T> {
   const res = await page.request[method](url, data === undefined ? {} : { data });

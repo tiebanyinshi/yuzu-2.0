@@ -19,3 +19,32 @@ export async function afterPasswordChange(page: Page): Promise<void> {
   await expect.poll(settled, { timeout: 30_000 }).toBe(true);
   if (new URL(page.url()).pathname === '/') await page.goto('/crm');
 }
+
+/** 从登录页进入演示账号。必须由用例明确指定账号，换过密码的传当前密码。 */
+export async function loginThroughPortal(page: Page, username: string, password = 'yuzu2026') {
+  await page.goto('/login');
+  await page.fill('#username', username);
+  await page.fill('#password', password);
+  await page.getByRole('button', { name: '登录', exact: true }).click();
+  await passPortal(page);
+}
+
+export async function loginToMain(page: Page, username: string, password?: string) {
+  await loginThroughPortal(page, username, password);
+  await expect(page.getByRole('navigation', { name: '主导航' })).toBeVisible({ timeout: 30_000 });
+}
+
+export async function loginToMainOrErp(page: Page, username: string, password?: string) {
+  await loginThroughPortal(page, username, password);
+  await expect(page.getByRole('navigation', { name: /主导航|ERP 导航/ })).toBeVisible({ timeout: 30_000 });
+}
+
+export async function loginToMainOrAdmin(page: Page, username: string, password?: string) {
+  await loginThroughPortal(page, username, password);
+  await expect(page.getByRole('navigation', { name: /主导航|后台/ }).first()).toBeVisible({ timeout: 30_000 });
+}
+
+export async function loginAndCheckRedirect(page: Page, username: string, password?: string) {
+  await loginThroughPortal(page, username, password);
+  await page.waitForURL((u) => !u.pathname.startsWith('/login'));
+}

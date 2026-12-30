@@ -7,19 +7,10 @@ import { expect, type Page } from '@playwright/test';
 import type { ProductLibrary } from '../src/shared/product-library';
 import { diningTest } from './dining-setup';
 import { ensureDish, ensureStation, offDish, offStation } from './dish-fixture';
-import { passPortal } from './portal';
+import { loginThroughPortal as login } from './portal';
 
-const PASSWORD = 'yuzu2026';
 // 点到菜品管理去的那一条要餐饮功能开着（用完照原样还回去）
 const test = diningTest();
-
-async function login(page: Page, username: string) {
-  await page.goto('/login');
-  await page.fill('#username', username);
-  await page.fill('#password', PASSWORD);
-  await page.getByRole('button', { name: '登录' }).click();
-  await passPortal(page);
-}
 
 /** 清单里的一行（按名称找） */
 const rowOf = (page: Page, name: string) => page.getByTestId('product-table').locator('tbody tr').filter({ hasText: name });

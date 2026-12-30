@@ -7,17 +7,9 @@
 // 依赖演示数据（seed-demo：店主 linlan，密码 yuzu2026）。会登记数据（名字带时间），只在门店电脑这一个项目跑一次，手机尺寸在用例里自己设。
 import { randomUUID } from 'node:crypto';
 import { expect, test, type Page } from '@playwright/test';
-import { passPortal } from './portal';
+import { loginThroughPortal as login } from './portal';
 
 const PASSWORD = 'yuzu2026';
-
-async function login(page: Page, username: string) {
-  await page.goto('/login');
-  await page.fill('#username', username);
-  await page.fill('#password', PASSWORD);
-  await page.getByRole('button', { name: '登录' }).click();
-  await passPortal(page);
-}
 
 async function json<T>(page: Page, method: 'get' | 'post' | 'put', url: string, data?: unknown): Promise<T> {
   const res = await page.request[method](url, data === undefined ? undefined : { data });

@@ -3,21 +3,10 @@
 //   · 看板「会员体系」、后台「会员规则」（保存前列出会影响哪些以后的判断）；
 //   · 「他店查询」账号只进会员查询页：遮姓名与手机号、看不到余额，也打不开会员接口。
 
-import { expect, test, type Page } from '@playwright/test';
+import { expect, test } from '@playwright/test';
 import { ensureShift } from './shift';
-import { passPortal } from './portal';
+import { loginToMain as login } from './portal';
 import { logoutByApi } from './session';
-
-const PASSWORD = 'yuzu2026';
-
-async function login(page: Page, username: string, password = PASSWORD) {
-  await page.goto('/login');
-  await page.fill('#username', username);
-  await page.fill('#password', password);
-  await page.getByRole('button', { name: '登录' }).click();
-  await passPortal(page);
-  await expect(page.getByRole('navigation', { name: '主导航' })).toBeVisible({ timeout: 30_000 });
-}
 
 test.describe('会员体系 v2', () => {
   test.skip(({ viewport }) => (viewport?.width ?? 0) < 1280, '流程只在门店电脑尺寸执行一次');

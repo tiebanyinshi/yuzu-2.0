@@ -2,12 +2,11 @@
 // 点「添加项目」，搜一道菜（餐厅的开瓶费）勾上加入，列表里写「菜品 · 餐厅 · 酒水」，再点「移出」拿掉。
 // 依赖演示数据（店主 linlan，密码 yuzu2026）；用到的档口与菜名字带「E2E 服务费」，用完把勾选改回去。
 // 会改规则，只在门店电脑尺寸跑一次；弹窗与列表在 1280×720、小米平板、平板横竖屏、360 宽都放得下、字不叠、按钮在屏幕里。服务端的规则见 tests/service-fee-exempt.test.ts。
-import { expect, test, type APIRequestContext, type Page } from '@playwright/test';
+import { expect, test, type APIRequestContext } from '@playwright/test';
 import { ensureDish } from './dish-fixture';
 import { expectFits, expectNoTextOverlap } from './fits';
-import { passPortal } from './portal';
+import { loginToMain as login } from './portal';
 
-const PASSWORD = 'yuzu2026';
 const STATION = 'E2E 服务费档口';
 const DISH = 'E2E 服务费开瓶费';
 /** 门店电脑以外要看的几个大小（docs/DEVICES.md；1024×768、820×1180 是平板两组的大小），最后回到 1440×900 接着点 */
@@ -19,15 +18,6 @@ const SIZES = [
   { width: 360, height: 800 },
   { width: 1440, height: 900 },
 ] as const;
-
-async function login(page: Page, username: string) {
-  await page.goto('/login');
-  await page.fill('#username', username);
-  await page.fill('#password', PASSWORD);
-  await page.getByRole('button', { name: '登录' }).click();
-  await passPortal(page);
-  await expect(page.getByRole('navigation', { name: '主导航' })).toBeVisible({ timeout: 30_000 });
-}
 
 async function send<T>(req: APIRequestContext, method: 'get' | 'post' | 'put', url: string, data?: unknown): Promise<T> {
   const res = method === 'get' ? await req.get(url) : await req[method](url, { data });

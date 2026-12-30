@@ -8,10 +8,10 @@
 // 只在独立演示库。可重复执行（e2esheji 下次启用、重置密码接着用）。
 import { randomUUID } from 'node:crypto';
 import { expect, test, type Page } from '@playwright/test';
+import { getJson } from './api';
 import { changedScreens, defaultStudioDoc, type StudioDoc, type StudioState, type StudioVersionView } from '../src/shared/studio';
-import { afterPasswordChange, passPortal } from './portal';
+import { afterPasswordChange, loginThroughPortal as login } from './portal';
 
-const PASSWORD = 'yuzu2026';
 const DESIGNER = { username: 'e2esheji', displayName: 'E2E 设计师', password: 'E2e-sheji-2026' };
 
 interface StaffRecord {
@@ -20,20 +20,6 @@ interface StaffRecord {
   displayName: string;
   role: string;
   active: boolean;
-}
-
-async function login(page: Page, username: string, password = PASSWORD) {
-  await page.goto('/login');
-  await page.fill('#username', username);
-  await page.fill('#password', password);
-  await page.getByRole('button', { name: '登录' }).click();
-  await passPortal(page);
-}
-
-async function getJson<T>(page: Page, url: string): Promise<T> {
-  const res = await page.request.get(url);
-  expect(res.ok(), `${url} → ${res.status()}`).toBe(true);
-  return (await res.json()) as T;
 }
 
 async function send<T = unknown>(page: Page, method: 'post' | 'put', url: string, data?: unknown): Promise<T> {

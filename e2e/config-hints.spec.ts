@@ -1,19 +1,11 @@
 // 只用隔离演示库，充值套餐拦截保存请求核对旧值，不写入后台。
 import { expect, test, type Page } from '@playwright/test';
-import { passPortal } from './portal';
+import { loginAndCheckRedirect as login } from './portal';
 
-async function login(page: Page) {
-  await page.goto('/login');
-  await page.fill('#username', 'linlan');
-  await page.fill('#password', 'yuzu2026');
-  await page.getByRole('button', { name: '登录' }).click();
-  await passPortal(page);
-  await page.waitForURL((u) => !u.pathname.startsWith('/login'));
-}
 const noSideScroll = async (page: Page) => expect(await page.evaluate(() => document.documentElement.scrollWidth - document.documentElement.clientWidth)).toBeLessThanOrEqual(0);
 
 test('充值只按档位送赠金，实收与有效期可改，保留历史套餐值', async ({ page }) => {
-  await login(page);
+  await login(page, 'linlan');
   await page.goto('/admin/catalog/plans');
   await expect(page.getByText('赠金按充值后的会员档位计算')).toBeVisible();
   const plan = page.getByRole('button', { name: /常泡 500/ });
@@ -38,7 +30,7 @@ for (const [path, active, obsolete] of [
   ['/erp/settings/inventory', '#i-threshold', '#i-urgent-cap'],
 ] as const) {
   test(`${path}：保留有效设置，移除无效输入框`, async ({ page }) => {
-    await login(page);
+    await login(page, 'linlan');
     await page.goto(path);
     await expect(page.locator(active)).toBeVisible();
     await expect(page.locator(obsolete)).toHaveCount(0);
@@ -52,7 +44,7 @@ for (const [path, words] of [
   ['/erp/settings/expenses', ['现在不起作用：不管多少钱，每张报销都要审批']],
 ] as const) {
   test(`${path}：保留生效条件，页面不横向滚`, async ({ page }) => {
-    await login(page);
+    await login(page, 'linlan');
     await page.goto(path);
     for (const w of words) await expect(page.getByText(w).first()).toBeVisible();
     await noSideScroll(page);

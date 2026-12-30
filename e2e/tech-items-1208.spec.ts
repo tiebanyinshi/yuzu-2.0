@@ -9,16 +9,7 @@
 import { expect, test, type Page } from '@playwright/test';
 import { TANGQI_ITEMS, type OfficialPlan } from '../src/shared/tangqi-items';
 import type { Catalog } from '../src/shared/types';
-import { passPortal } from './portal';
-
-async function login(page: Page) {
-  await page.goto('/login');
-  await page.fill('#username', 'linlan');
-  await page.fill('#password', 'yuzu2026');
-  await page.getByRole('button', { name: '登录' }).click();
-  await passPortal(page);
-  await expect(page.getByRole('navigation', { name: /主导航|后台/ }).first()).toBeVisible({ timeout: 30_000 });
-}
+import { loginToMainOrAdmin as login } from './portal';
 
 const planOf = async (page: Page) => (await (await page.request.get('/api/admin/catalog/official')).json()) as OfficialPlan;
 const totalOf = (plan: OfficialPlan) => plan.rows.length - plan.counts.outside;
@@ -26,7 +17,7 @@ const totalOf = (plan: OfficialPlan) => plan.rows.length - plan.counts.outside;
 test.describe('技师项目正式表（12.08 第 3 批）', () => {
   test('核对：只看要处理的 / 全部、套用按钮写明数目、缺数据的待补；分类快捷键改了才能保存', async ({ page }, testInfo) => {
     test.skip(testInfo.project.name !== '门店电脑', '后台页面只在门店电脑尺寸跑');
-    await login(page);
+    await login(page, 'linlan');
     const plan = await planOf(page);
     await page.goto('/admin/catalog/official');
     const card = page.getByTestId('official-table');
@@ -66,7 +57,7 @@ test.describe('技师项目正式表（12.08 第 3 批）', () => {
 
   test('套用没收到结果：先存本机、刷新还在、按原内容重提同一个编号', async ({ page }, testInfo) => {
     test.skip(testInfo.project.name !== '门店电脑', '后台页面只在门店电脑尺寸跑');
-    await login(page);
+    await login(page, 'linlan');
     // 照生效中的价目表核对时平时没有要套用的：另建一个不在价目表里的技师项目，核对结果里就有一个要停用；用完停掉
     const stray = { name: `演练套用${Date.now() % 100000}`, category: '演练', technicianRequired: true, durationMinutes: 60, price: 19800 };
     let strayId: number | null = null;

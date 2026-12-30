@@ -17,6 +17,7 @@
 // 依赖演示数据（seed-demo：店主 linlan，密码 yuzu2026；仅独立演示库）。技师功能关着的临时打开，结束时恢复；专用技师结束时下牌，可重复执行。
 import { randomUUID } from 'node:crypto';
 import { expect, test, type Browser, type Page } from '@playwright/test';
+import { getJson } from './api';
 import type { BoardSession, BoardTechnician, ClockEvent, ClockroomBoard } from '../src/shared/clockroom';
 import type { CallInList, CallInRow } from '../src/shared/clockroom-alerts';
 import type { TechLookup } from '../src/shared/clockroom-board';
@@ -24,9 +25,8 @@ import type { CallLog } from '../src/shared/technician-timeouts';
 import type { BoardTag, VisitDetail } from '../src/shared/frontdesk';
 import type { TechLeave } from '../src/shared/technician-admin';
 import { expectFits } from './fits';
-import { passPortal } from './portal';
+import { loginToMain as login } from './portal';
 
-const PASSWORD = 'yuzu2026';
 const BASE = process.env.E2E_BASE_URL ?? 'http://localhost:8080';
 // 8.3.23 起换到原地址、旧版删了
 const NEW_URL = '/crm/clockroom';
@@ -37,15 +37,6 @@ const DEVICES = [
   { width: 1355, height: 903 },
   { width: 360, height: 800 },
 ] as const;
-
-async function login(page: Page, username: string) {
-  await page.goto('/login');
-  await page.fill('#username', username);
-  await page.fill('#password', PASSWORD);
-  await page.getByRole('button', { name: '登录', exact: true }).click();
-  await passPortal(page);
-  await expect(page.getByRole('navigation', { name: '主导航' })).toBeVisible({ timeout: 30_000 });
-}
 
 /** 技师板块第 1 批起钟房一打开是看板：要用技师牌（表格）的先点过去 */
 async function openTechs(page: Page) {
@@ -859,11 +850,6 @@ const CLOCK_TECH = { techNo: 'R96', name: 'E2E 前端线钟房乙', gender: 'mal
 type AdminTech = { id: number; techNo: string; name: string; gender: 'male' | 'female'; grade: string; kind: string; active: boolean };
 type Items = { items: { id: number; name: string; active: boolean }[] };
 
-async function getJson<T>(page: Page, url: string): Promise<T> {
-  const res = await page.request.get(url);
-  expect(res.ok(), `${url} → ${res.status()}`).toBe(true);
-  return (await res.json()) as T;
-}
 async function send<T = unknown>(page: Page, method: 'post' | 'put', url: string, data?: unknown): Promise<T> {
   const res = await page.request[method](url, data === undefined ? {} : { data });
   expect(res.ok(), `${url} → ${res.status()} ${await res.text()}`).toBe(true);

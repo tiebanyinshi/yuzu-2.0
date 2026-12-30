@@ -6,19 +6,11 @@ import { expect, test, type Page } from '@playwright/test';
 import type { CheckoutPreview } from '../src/shared/checkout';
 import type { CountCard, CountCardType } from '../src/shared/count-cards';
 import { formatYuan } from '../src/shared/money';
-import { passPortal } from './portal';
+import { loginThroughPortal as login } from './portal';
 import { ensureShift } from './shift';
 
 /** 按摩单价：两次 ¥1,800，会员满 ¥1,600 得一张 */
 const PRICE = 90_000;
-
-async function login(page: Page) {
-  await page.goto('/login');
-  await page.fill('#username', 'linlan');
-  await page.fill('#password', 'yuzu2026');
-  await page.getByRole('button', { name: '登录' }).click();
-  await passPortal(page);
-}
 
 async function send<T>(page: Page, method: 'get' | 'post' | 'put', url: string, data?: unknown): Promise<T> {
   const r = await page.request[method](url, data === undefined ? undefined : { data });
@@ -42,7 +34,7 @@ test('按摩礼遇：点「不用按摩礼遇」小票礼遇行消失、应收�
   test.skip(info.project.name !== '门店电脑', '会收钱、卖次卡、改设置：只在门店电脑尺寸跑一次');
   test.setTimeout(120_000);
   await page.setViewportSize({ width: 1280, height: 720 });
-  await login(page);
+  await login(page, 'linlan');
   await ensureShift(page);
 
   // 准备（接口）：一项大堂按摩、抵它的 5 次卡（临时打开「售次卡」，跑完照原样关回去）、一位新会员买一张

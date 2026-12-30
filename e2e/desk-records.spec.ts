@@ -9,9 +9,8 @@ import { expect, test, type Browser, type Page } from '@playwright/test';
 import type { BookingSlot } from '../src/shared/bookings';
 import type { BoardTag } from '../src/shared/frontdesk';
 import { expectFits } from './fits';
-import { passPortal } from './portal';
+import { loginToMain as login } from './portal';
 
-const PASSWORD = 'yuzu2026';
 const BASE = process.env.E2E_BASE_URL ?? 'http://localhost:8080';
 const ITEM = { name: 'E2E先占住预约足疗', category: 'E2E 先占住', price: 9900, durationMinutes: 60, technicianRequired: true };
 const TECH = { techNo: 'R95', name: 'E2E 先占住技师丙' };
@@ -25,14 +24,6 @@ const DEVICES = [
   { width: 360, height: 800 },
 ];
 
-async function login(page: Page, username: string) {
-  await page.goto('/login');
-  await page.fill('#username', username);
-  await page.fill('#password', PASSWORD);
-  await page.getByRole('button', { name: '登录', exact: true }).click();
-  await passPortal(page);
-  await expect(page.getByRole('navigation', { name: '主导航' })).toBeVisible({ timeout: 30_000 });
-}
 /** 另一台机器（另一份登录） */
 async function another(browser: Browser, username: string): Promise<Page> {
   const context = await browser.newContext({ baseURL: BASE, viewport: { width: 1440, height: 900 } });

@@ -2,28 +2,13 @@
 // 都只看页面，不收款、不扣款；预约那一条建一间派对房、约它明天的一场，用完取消、停用（12.14 起前台「预约」不再有技师预约）。
 // 依赖四套演示数据（仅独立演示库）；账号：店主 linlan、前台 xiaozhou，密码 yuzu2026。
 import { expect, test, type Page } from '@playwright/test';
+import { getJson } from './api';
 import type { BookingBoard } from '../src/shared/bookings';
-import { passPortal } from './portal';
+import { loginToMain as login } from './portal';
 import { logoutByApi } from './session';
 
-const PASSWORD = 'yuzu2026';
 /** 预约那一条自己建的派对房（演示库没有派对房；做完停用，再跑时启用接着用） */
 const PARTY_CODE = 'E1114';
-
-async function login(page: Page, username: string) {
-  await page.goto('/login');
-  await page.fill('#username', username);
-  await page.fill('#password', PASSWORD);
-  await page.getByRole('button', { name: '登录' }).click();
-  await passPortal(page);
-  await expect(page.getByRole('navigation', { name: '主导航' })).toBeVisible({ timeout: 30_000 });
-}
-
-async function getJson<T>(page: Page, url: string): Promise<T> {
-  const res = await page.request.get(url);
-  expect(res.ok(), `${url} → ${res.status()}`).toBe(true);
-  return (await res.json()) as T;
-}
 
 async function send(page: Page, method: 'post' | 'put', url: string, data?: unknown) {
   const res = await page.request[method](url, data === undefined ? {} : { data });

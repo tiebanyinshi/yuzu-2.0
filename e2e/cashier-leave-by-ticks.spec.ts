@@ -16,16 +16,8 @@ import { previewPayable } from '../src/shared/checkout-payable';
 import { checkoutServiceFee } from '../src/shared/frontdesk-billing';
 import type { GroupPackage, GroupPackageOptions, TeamLeavePlan } from '../src/shared/group-reception';
 import { formatYuan } from '../src/shared/money';
-import { passPortal } from './portal';
+import { loginThroughPortal as login } from './portal';
 import { ensureShift } from './shift';
-
-async function login(page: Page) {
-  await page.goto('/login');
-  await page.fill('#username', 'linlan');
-  await page.fill('#password', 'yuzu2026');
-  await page.getByRole('button', { name: '登录' }).click();
-  await passPortal(page);
-}
 
 /** 三张空闲的男宾普通柜：从空牌的八分之五处挑（套餐用例从四分之三、收银台的从中间挑，不撞） */
 async function freeTags(page: Page) {
@@ -87,7 +79,7 @@ async function pairTeam(page: Page, name: string, memberId?: number) {
 test('只勾两张团员：结账区写本人应付合计与转给主手牌，F12 一次收齐两张一起离场；再打开主手牌，离场的两张自动带上', async ({ page }, info) => {
   test.skip(info.project.name !== '门店电脑', '会收钱、改数据：只在门店电脑尺寸跑一次');
   await page.setViewportSize({ width: 1280, height: 720 });
-  await login(page);
+  await login(page, 'linlan');
   await ensureShift(page);
   const opts = (await (await page.request.get('/api/group-packages/options')).json()) as GroupPackageOptions;
   const ticket = opts.ticketTypes[0]!;
@@ -198,7 +190,7 @@ test('只勾两张团员：结账区写本人应付合计与转给主手牌，F1
 test('全部挂主的团员：只勾他按 F12，应收 ¥0，回车直接结、牌收回', async ({ page }, info) => {
   test.skip(info.project.name !== '门店电脑', '会改数据：只在门店电脑尺寸跑一次');
   await page.setViewportSize({ width: 1280, height: 720 });
-  await login(page);
+  await login(page, 'linlan');
   await ensureShift(page);
   const opts = (await (await page.request.get('/api/group-packages/options')).json()) as GroupPackageOptions;
   const ticket = opts.ticketTypes[0]!;
@@ -268,7 +260,7 @@ test('全部挂主的团员：只勾他按 F12，应收 ¥0，回车直接结、
 test('团员结账收港元：敲客人给的港元，找零写人民币，牌收回；主手牌一起结时自动抵、只收剩下的', async ({ page }, info) => {
   test.skip(info.project.name !== '门店电脑', '会收钱、改数据：只在门店电脑尺寸跑一次');
   await page.setViewportSize({ width: 1280, height: 720 });
-  await login(page);
+  await login(page, 'linlan');
   await ensureShift(page);
   const before = ((await (await page.request.get('/api/frontdesk/rules')).json()) as { hkdRatePpm: number | null }).hkdRatePpm;
   const RATE = 920_000;
@@ -338,7 +330,7 @@ test('团员结账收港元：敲客人给的港元，找零写人民币，牌�
 test('团员结账用团购券、挂账：券只抵自己付的，剩下的挂到协议单位；主手牌一起结时自动带上、转成应收', async ({ page }, info) => {
   test.skip(info.project.name !== '门店电脑', '会收钱、改数据：只在门店电脑尺寸跑一次');
   await page.setViewportSize({ width: 1280, height: 720 });
-  await login(page);
+  await login(page, 'linlan');
   await ensureShift(page);
   const { masterTag, aTag, idOf, retire } = await pairTeam(page, '挂账');
   const unitCode = `TL${randomUUID().slice(0, 6).toUpperCase()}`;
@@ -426,7 +418,7 @@ test('团员结账用团购券、挂账：券只抵自己付的，剩下的挂�
 test('会员团员结账打会员折扣：小票写省多少，收的就是大字；主手牌一起结时那一行写优惠、不再打第二次', async ({ page }, info) => {
   test.skip(info.project.name !== '门店电脑', '会收钱、改数据：只在门店电脑尺寸跑一次');
   await page.setViewportSize({ width: 1280, height: 720 });
-  await login(page);
+  await login(page, 'linlan');
   await ensureShift(page);
   // 会员日（QY-054）这一项临时改成整张账单九折、所有会员都有；用完暂缓，不影响别的用例
   const benefit = async () => {
@@ -532,7 +524,7 @@ const keysReady = (page: Page) => page.evaluate(() => new Promise<void>((r) => r
 test('团员结账刷会员卡：输消费密码、当场扣；主手牌一起结时自动抵、不再问密码，卡里余额不再动', async ({ page }, info) => {
   test.skip(info.project.name !== '门店电脑', '会收钱、改数据：只在门店电脑尺寸跑一次');
   await page.setViewportSize({ width: 1280, height: 720 });
-  await login(page);
+  await login(page, 'linlan');
   await ensureShift(page);
   const PIN = '314159';
   const made = await page.request.post('/api/members', { data: { name: '刷卡团员', phone: `196${String(Date.now()).slice(-8)}` } });

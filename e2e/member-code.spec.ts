@@ -8,23 +8,13 @@
 
 import { expect, test, type Page } from '@playwright/test';
 import type { MemberSummary } from '../src/shared/types';
-import { passPortal } from './portal';
+import { loginToMain as login } from './portal';
 
-const PASSWORD = 'yuzu2026';
 /** 会员码过期时服务端的原话（src/server/modules/mp/member.ts） */
 const EXPIRED = '会员码过期或不对（或微信已解绑），请让客人刷新后再扫';
 /** 演示会员（seed-frontdesk-demo）的手机号 */
 const HAN_PHONE = '19900008801';
 const QIAO_PHONE = '19900008802';
-
-async function login(page: Page, username: string) {
-  await page.goto('/login');
-  await page.fill('#username', username);
-  await page.fill('#password', PASSWORD);
-  await page.getByRole('button', { name: '登录' }).click();
-  await passPortal(page);
-  await expect(page.getByRole('navigation', { name: '主导航' })).toBeVisible({ timeout: 30_000 });
-}
 
 /** 演示会员（seed-frontdesk-demo）：按手机号查 */
 async function demoMember(page: Page, phone: string): Promise<MemberSummary> {

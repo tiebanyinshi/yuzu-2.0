@@ -6,19 +6,8 @@
 //   ④ 新建课程的回复丢了：对话框内容锁住，只能按原内容重新提交；重提后只有一门（Codex 审查 34b9815）。
 // 依赖新建的演示库（店主 linlan、员工 xiaozhou，密码 yuzu2026）；会写学习记录、留一门「E2E 学堂」开头的草稿课（员工看不到），只在门店电脑尺寸执行。
 import { randomUUID } from 'node:crypto';
-import { expect, test, type Page } from '@playwright/test';
-import { passPortal } from './portal';
-
-const PASSWORD = 'yuzu2026';
-
-async function login(page: Page, username: string) {
-  await page.goto('/login');
-  await page.fill('#username', username);
-  await page.fill('#password', PASSWORD);
-  await page.getByRole('button', { name: '登录' }).click();
-  await passPortal(page);
-  await page.waitForURL((u) => !u.pathname.startsWith('/login'));
-}
+import { expect, test } from '@playwright/test';
+import { loginAndCheckRedirect as login } from './portal';
 
 test.describe('汤崎学堂', () => {
   test.beforeEach(({}, testInfo) => {

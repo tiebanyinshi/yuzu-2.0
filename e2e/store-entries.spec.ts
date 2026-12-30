@@ -6,18 +6,7 @@
 //   · 用户菜单「本机终端」：到「设备」页并定位到那一块。
 import { randomUUID } from 'node:crypto';
 import { expect, test, type Page } from '@playwright/test';
-import { passPortal } from './portal';
-
-const PASSWORD = 'yuzu2026';
-
-async function login(page: Page, username: string) {
-  await page.goto('/login');
-  await page.fill('#username', username);
-  await page.fill('#password', PASSWORD);
-  await page.getByRole('button', { name: '登录' }).click();
-  await passPortal(page);
-  await expect(page.getByRole('navigation', { name: '主导航' })).toBeVisible({ timeout: 30_000 });
-}
+import { loginToMain as login } from './portal';
 
 async function firstMember(page: Page): Promise<{ id: number; name: string }> {
   const list = (await (await page.request.get('/api/members?q=&limit=20')).json()) as { id: number; name: string; status: string }[];

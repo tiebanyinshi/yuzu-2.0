@@ -19,19 +19,11 @@ import type { VisitDetail } from '../src/shared/frontdesk';
 import { checkoutRoundOff, checkoutServiceFee, withServiceFees } from '../src/shared/frontdesk-billing';
 import { formatYuan } from '../src/shared/money';
 import { refundsByOrigin, waivedOf, type PrepayQuote } from '../src/shared/tag-deposit';
-import { passPortal } from './portal';
+import { loginThroughPortal as login } from './portal';
 import { ensureShift } from './shift';
 
 /** 人手敲字的间隔：快于 50 毫秒的一串会被认成读卡器（同 frontline-cashier.spec.ts 的 HAND_DELAY） */
 const HAND_DELAY = 90;
-
-async function login(page: Page) {
-  await page.goto('/login');
-  await page.fill('#username', 'linlan');
-  await page.fill('#password', 'yuzu2026');
-  await page.getByRole('button', { name: '登录' }).click();
-  await passPortal(page);
-}
 
 /** 空闲的男宾普通柜：从空牌的八分之三处挑（团员结账用例从八分之五、套餐的从四分之三、收银台的从中间挑，不撞） */
 async function freeTags(page: Page, n: number) {
@@ -125,7 +117,7 @@ async function open(page: Page, tag: string) {
 test('F2 外出收预付：收款区现金收齐了锁牌；中栏写按 F2 解锁，F2 → 回车解锁', async ({ page }, info) => {
   test.skip(info.project.name !== '门店电脑', '会收钱、改数据：只在门店电脑尺寸跑一次');
   await page.setViewportSize({ width: 1280, height: 720 });
-  await login(page);
+  await login(page, 'linlan');
   await ensureShift(page);
   const [tag] = await freeTags(page, 1);
   expect(tag).toBeTruthy();
@@ -216,7 +208,7 @@ test('F2 外出收预付：收款区现金收齐了锁牌；中栏写按 F2 解�
 test('同行两张勾上按 F2「不收预付，只锁牌」：两张一起锁', async ({ page }, info) => {
   test.skip(info.project.name !== '门店电脑', '会改数据：只在门店电脑尺寸跑一次');
   await page.setViewportSize({ width: 1280, height: 720 });
-  await login(page);
+  await login(page, 'linlan');
   await ensureShift(page);
   const tags = await freeTags(page, 2);
   expect(tags).toHaveLength(2);
@@ -255,7 +247,7 @@ test('同行两张勾上按 F2「不收预付，只锁牌」：两张一起锁',
 test('第二版（AW8–AW11）：交班页列着还在外出的；左栏「外出」列着、写放哪；外出记录写还锁着、能导出；左栏点「回来」解锁', async ({ page }, info) => {
   test.skip(info.project.name !== '门店电脑', '会改数据：只在门店电脑尺寸跑一次');
   await page.setViewportSize({ width: 1280, height: 720 });
-  await login(page);
+  await login(page, 'linlan');
   await ensureShift(page);
   const [tag] = await freeTags(page, 1);
   expect(tag).toBeTruthy();
@@ -313,7 +305,7 @@ test('第二版（AW8–AW11）：交班页列着还在外出的；左栏「外�
 test('第三版（AW12–AW16）：外出满 24 小时没回来——左栏写待处理、三个按钮；锁单以后这一张不再标红；结单打开手牌直接进收款', async ({ page }, info) => {
   test.skip(info.project.name !== '门店电脑', '会改数据：只在门店电脑尺寸跑一次');
   await page.setViewportSize({ width: 1280, height: 720 });
-  await login(page);
+  await login(page, 'linlan');
   await ensureShift(page);
   const a = await checkinAgo(page, 25, []);
   const b = await checkinAgo(page, 25, [a.code]);
@@ -368,7 +360,7 @@ test('第三版（AW12–AW16）：外出满 24 小时没回来——左栏写�
 test('#537 P1：微信收的外出预付结账时自动抵、不要收款参考号，多出的原路退要退款参考号（DL3）；结完切到下一张、核对没回来就按 F12，不带上一单的押金抵扣', async ({ page }, info) => {
   test.skip(info.project.name !== '门店电脑', '会收钱、改数据：只在门店电脑尺寸跑一次');
   await page.setViewportSize({ width: 1280, height: 720 });
-  await login(page);
+  await login(page, 'linlan');
   await ensureShift(page);
   const tags = await freeTags(page, 2);
   expect(tags).toHaveLength(2);
@@ -439,7 +431,7 @@ test('#537 P1：微信收的外出预付结账时自动抵、不要收款参考�
 test('DL3 连着原路退几笔、中途取消（#739）：这次不结、押金都还押着；再结时填过的那一笔写明填过、空着回车沿用，没填的照常问', async ({ page }, info) => {
   test.skip(info.project.name !== '门店电脑', '会收钱、改数据：只在门店电脑尺寸跑一次');
   await page.setViewportSize({ width: 1280, height: 720 });
-  await login(page);
+  await login(page, 'linlan');
   await ensureShift(page);
   const [tag] = await freeTags(page, 1);
   expect(tag).toBeTruthy();
@@ -520,7 +512,7 @@ const keysReady = (page: Page) => page.evaluate(() => new Promise<void>((r) => r
 test('会员卡收外出预付：只付会员自己那张的，差的换现金；输消费密码以后才扣，结账时退回原卡', async ({ page }, info) => {
   test.skip(info.project.name !== '门店电脑', '会收钱、改数据：只在门店电脑尺寸跑一次');
   await page.setViewportSize({ width: 1280, height: 720 });
-  await login(page);
+  await login(page, 'linlan');
   await ensureShift(page);
   const PIN = '314159';
   const made = await page.request.post('/api/members', { data: { name: '外出会员', phone: `195${String(Date.now()).slice(-8)}` } });
@@ -720,7 +712,7 @@ test('会员卡收外出预付：只付会员自己那张的，差的换现金�
 
 test('普通结账会员余额不够时，按钮金额与回车实际登记的储值一致', async ({ page }, info) => {
   test.skip(info.project.name !== '门店电脑', '会收钱、改数据：只在门店电脑尺寸跑一次');
-  await login(page);
+  await login(page, 'linlan');
   await ensureShift(page);
   const made = await page.request.post('/api/members', { data: { name: '合成低余额会员', phone: `195${String(Date.now()).slice(-8)}` } });
   expect(made.status(), await made.text()).toBe(201);

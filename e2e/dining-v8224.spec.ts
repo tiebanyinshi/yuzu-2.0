@@ -4,24 +4,13 @@
 // 依赖演示数据（仅独立演示库）；账号：店主 linlan，密码 yuzu2026。房型名带随机后缀，可重复执行（房型不删，留着停用也行）；
 // 专用档口「E2E 跳转档口」与两道菜留在库里下次沿用，收尾下架、停用。
 import { randomUUID } from 'node:crypto';
-import { expect, type APIRequestContext, type Page } from '@playwright/test';
+import { expect, type APIRequestContext } from '@playwright/test';
 import type { DiningZonesAdmin, TablesAdmin } from '../src/shared/dining';
 import type { DishSaveResult } from '../src/shared/dishes';
 import { diningTest } from './dining-setup';
 import { ensureDish, ensureStation, findDish, offDish, offStation } from './dish-fixture';
 import { expectFits } from './fits';
-import { passPortal } from './portal';
-
-const PASSWORD = 'yuzu2026';
-
-async function login(page: Page, username: string) {
-  await page.goto('/login');
-  await page.fill('#username', username);
-  await page.fill('#password', PASSWORD);
-  await page.getByRole('button', { name: '登录' }).click();
-  await passPortal(page);
-  await expect(page.getByRole('navigation', { name: '主导航' })).toBeVisible({ timeout: 30_000 });
-}
+import { loginToMain as login } from './portal';
 
 // 菜品管理只在开了餐饮功能时显示（「← 回到…」也在里面）。同一通道里先跑的 dining-817 结束时会关掉餐饮：
 // 这里先开，用完照原样还回去（#610 CI 分通道时发现，与它在不在同一通道无关）

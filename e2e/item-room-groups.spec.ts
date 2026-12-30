@@ -3,23 +3,14 @@
 // 改名以后那张表跟着改名；把项目改回「不归类」（这一步模拟回复丢了：页面说「结果待确认」并重新读回），删掉项目分类。做完项目停用。
 // 「不在价目表里的 → 停用」另一条：读和停用两个接口用合成数据接住，只看页面、不写库。
 // 账号：店主 linlan，密码 yuzu2026（仅独立演示库）。
-import { expect, test, type Page } from '@playwright/test';
+import { expect, test } from '@playwright/test';
 import type { ItemRoomGroupsAdmin } from '../src/shared/item-room-groups';
 import type { Catalog } from '../src/shared/types';
-import { passPortal } from './portal';
-
-async function login(page: Page) {
-  await page.goto('/login');
-  await page.fill('#username', 'linlan');
-  await page.fill('#password', 'yuzu2026');
-  await page.getByRole('button', { name: '登录', exact: true }).click();
-  await passPortal(page);
-  await expect(page.getByRole('navigation', { name: '主导航' })).toBeVisible({ timeout: 30_000 });
-}
+import { loginToMain as login } from './portal';
 
 test('按摩项目分类：加分类、项目归进去、项目与房间跟着列、改名、改回不归类、删掉', async ({ page }, info) => {
   test.skip(info.project.name !== '门店电脑', '会改项目分类（做完还原），只在门店电脑尺寸跑一次');
-  await login(page);
+  await login(page, 'linlan');
   const s = String(Date.now()).slice(-5);
   const cat = `E2E原类${s}`;
   const group = `E2E分类${s}`;
@@ -103,7 +94,7 @@ test('按摩项目分类：加分类、项目归进去、项目与房间跟着�
 // 第一次切换价目表也回滚不回去。所以这一条把读和停用两个接口都接住，只看页面；服务端的规则在 tests/item-room-groups-price.test.ts。
 test('不在价目表里的项目：单列出来，当房费用着的不停；确认了才停用，只送要停的那几个；被拒写原因、停好从列表拿掉', async ({ page }, info) => {
   test.skip(info.project.name !== '门店电脑', '只看页面，在门店电脑尺寸跑一次');
-  await login(page);
+  await login(page, 'linlan');
   const API = '/api/admin/item-room-groups';
   const real = (await (await page.request.get(API)).json()) as ItemRoomGroupsAdmin;
   let now: ItemRoomGroupsAdmin = {

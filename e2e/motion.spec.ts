@@ -6,18 +6,7 @@
 //   · 弹窗里选了文件再关掉：页面照常（8.0.17）；
 //   · 分段开关的滑块、后台导航里当前分区的底块跟着当前项。
 import { expect, test, type Page } from '@playwright/test';
-import { passPortal } from './portal';
-
-const PASSWORD = 'yuzu2026';
-
-async function login(page: Page, username: string) {
-  await page.goto('/login');
-  await page.fill('#username', username);
-  await page.fill('#password', PASSWORD);
-  await page.getByRole('button', { name: '登录' }).click();
-  await passPortal(page);
-  await page.waitForURL((u) => !u.pathname.startsWith('/login'));
-}
+import { loginAndCheckRedirect as login } from './portal';
 
 /** 影子容器上记的数：现在有几个影子、一共留过几个（容器是关着的，里面的东西从外面数不到） */
 const ghosts = (page: Page) =>

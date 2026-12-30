@@ -2,21 +2,13 @@
 // 套餐里填每人优惠价 → 列表写明门市价与几折；建预订选这个套餐，成交价照优惠价带出、可以改，填保底人数与附加优惠，弹窗写预计总价；
 // 列表里点「确认单」生成图片，图片的替代文字里有预计总价与附加优惠，「保存图片」下载一张 PNG；用完取消预订、停用套餐。数据库一半在 tests/group-deal-price.test.ts。
 import { randomUUID } from 'node:crypto';
-import { expect, test, type Page } from '@playwright/test';
+import { expect, test } from '@playwright/test';
 import { packageListCents, type GroupBookingSummary, type GroupPackage, type GroupPackageOptions } from '../src/shared/group-reception';
 import { formatYuan } from '../src/shared/money';
-import { passPortal } from './portal';
-
-async function login(page: Page) {
-  await page.goto('/login');
-  await page.fill('#username', 'linlan');
-  await page.fill('#password', 'yuzu2026');
-  await page.getByRole('button', { name: '登录' }).click();
-  await passPortal(page);
-}
+import { loginThroughPortal as login } from './portal';
 
 test('套餐优惠价 → 预订成交价、保底与预计总价 → 确认单图片', async ({ page }) => {
-  await login(page);
+  await login(page, 'linlan');
   const opts = (await (await page.request.get('/api/group-packages/options')).json()) as GroupPackageOptions;
   const ticket = opts.ticketTypes.find((t) => (t.price12h ?? 0) >= 2000)!;
   // 门市价 = 清单合计 + 服务费（店主 2026-12-13：套餐是含服务费的一口价；演示库默认不收服务费）
