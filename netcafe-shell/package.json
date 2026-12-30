@@ -1,7 +1,7 @@
 {
   "name": "yuzu-netcafe-shell",
   "productName": "汤崎机位",
-  "version": "0.4.0",
+  "version": "0.5.0",
   "private": true,
   "description": "汤崎机位 · 隔离联测",
   "author": "Yuzu",
@@ -42,6 +42,8 @@
       "Preview.cmd",
       "Library.cmd",
       "Install-Guard.ps1",
+      "Configure-Kiosk.ps1",
+      "Tangqi-Kiosk.xml",
       "Remove-Guard.ps1",
       "README.md",
       {

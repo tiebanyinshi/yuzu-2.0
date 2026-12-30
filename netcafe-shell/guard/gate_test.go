@@ -6,6 +6,8 @@ import (
 	"fmt"
 	"net/http"
 	"net/http/httptest"
+	"os"
+	"path/filepath"
 	"strings"
 	"testing"
 	"time"
@@ -13,72 +15,116 @@ import (
 
 const active = `{"instance":"demo","bindingVersion":1,"seat":{"status":"active","usageId":3,"spaceCode":"NB01"}}`
 
-func TestLogin(t *testing.T) {
+const idle = `{"instance":"demo","bindingVersion":1,"tariff":"39 元/小时","seat":{"status":"locked","spaceCode":"NB01"}}`
+const transfer = `{"instance":"demo","bindingVersion":1,"transferHold":"source","handoff":7,"seat":{"status":"maintenance","spaceCode":"NB01"}}`
+
+func TestAutomaticDesktop(t *testing.T) {
 	now := time.Now()
 	var g gate
-	if g.observe(false, false, now) {
-		t.Fatal("no player")
+	if g.decide(now).Play {
+		t.Fatal("cold start")
+	}
+	g.accept([]byte(idle), "demo", now)
+	if c := g.decide(now); c.Play || c.Code != "NB01" || c.Tariff != "39 元/小时" {
+		t.Fatal(c)
 	}
 	g.accept([]byte(active), "demo", now)
-	if g.observe(true, false, now) || !g.observe(true, true, now) {
-		t.Fatal("only physical console")
+	if !g.decide(now).Play {
+		t.Fatal("opening should not need any local action")
+	}
+	if state, _ := g.report(native, now); state != "active" {
+		t.Fatal(state)
 	}
 	g.accept([]byte(active), "demo", now.Add(4*time.Second))
-	if !g.observe(true, true, now.Add(15*time.Second)) || g.observe(true, true, now.Add(16*time.Second)) {
-		t.Fatal("heartbeat expiry")
+	if !g.decide(now.Add(15*time.Second)).Play || g.decide(now.Add(16*time.Second)).Play || g.needsSignOut {
+		t.Fatal("outage must suspend, not sign out")
 	}
-	g.accept([]byte(active), "demo", now.Add(17*time.Second))
-	if g.observe(true, true, now.Add(17*time.Second)) {
-		t.Fatal("network recovery must not expose prior session")
+	now = now.Add(17 * time.Second)
+	g.accept([]byte(active), "demo", now)
+	if !g.decide(now).Play {
+		t.Fatal("same ticket recovery")
 	}
-	g.observe(false, false, now.Add(18*time.Second))
-	if !g.observe(true, true, now.Add(19*time.Second)) {
+	g.accept([]byte(idle), "demo", now)
+	if g.decide(now).Play || !g.needsSignOut {
+		t.Fatal("must retire at end")
+	}
+	next := strings.Replace(active, ":3", ":4", 1)
+	g.accept([]byte(next), "demo", now)
+	if g.decide(now).Play {
+		t.Fatal("next player must not see old session")
+	}
+	g.signedOut()
+	if g.decide(now).Play {
+		t.Fatal("fresh poll required")
+	}
+	g.accept([]byte(next), "demo", now)
+	if !g.decide(now).Play {
+		t.Fatal("second ticket")
+	}
+}
+
+func TestServiceRecovery(t *testing.T) {
+	now := time.Now()
+	path := filepath.Join(t.TempDir(), "session.local.json")
+	var first gate
+	first.accept([]byte(active), "demo", now)
+	if first.command(now, unknown, path, 5).Play || first.command(now, native, path, 5).Play ||
+		first.command(now, lobby, path+"/missing", 5).Play || first.occupied.UsageID != 0 {
+		t.Fatal("unsafe first grant")
+	}
+	if !first.command(now, lobby, path, 5).Play {
+		t.Fatal("first grant")
+	}
+	for _, response := range []string{active, idle, strings.Replace(active, ":3", ":4", 1), transfer} {
+		var next gate
+		if next.restore(path, 5) != nil || next.command(now, lobby, path, 5).Play {
+			t.Fatal("granted before refresh")
+		}
+		next.accept([]byte(response), "demo", now)
+		if next.command(now, lobby, path, 5).Play != (response == active) || next.needsSignOut != (response != active) {
+			t.Fatal(response)
+		}
+	}
+	var fresh gate
+	if fresh.restore(path, 6) != nil || fresh.occupied.UsageID != 0 {
 		t.Fatal("new login")
+	}
+	fresh.accept([]byte(strings.Replace(active, ":3", ":4", 1)), "demo", now)
+	if !fresh.command(now, lobby, path, 6).Play {
+		t.Fatal("new desktop")
+	}
+	if os.WriteFile(path, []byte("{}"), 0600) != nil || fresh.restore(path, 6) == nil {
+		t.Fatal("corrupt lease")
 	}
 }
 
 func TestIsolation(t *testing.T) {
 	now := time.Now()
-	cases := []string{
+	for _, data := range []string{
 		strings.Replace(active, "demo", "other", 1),
-		strings.Replace(active, ":3", ":4", 1),
-		strings.Replace(active, ":1", ":2", 1),
-		strings.Replace(active, "active", "locked", 1),
-		strings.Replace(active, "active", "maintenance", 1),
 		strings.Replace(active, "active", "unbound", 1),
+		strings.Replace(active, "active", "maintenance", 1),
 		strings.Replace(active, "NB01", "", 1),
 		strings.Replace(active, ":3", ":0", 1),
 		strings.Replace(active, "{", `{"transferHold":"destination",`, 1),
 		"null", "{}", "",
-	}
-	for _, data := range cases {
+	} {
 		var g gate
 		g.accept([]byte(active), "demo", now)
-		if !g.observe(true, true, now) {
-			t.Fatal("setup")
-		}
+		g.decide(now)
 		g.accept([]byte(data), "demo", now)
-		if g.observe(true, true, now) || !g.needsSignOut || g.handoff != 0 {
-			t.Fatalf("unexpected access: %s", data)
+		if g.decide(now).Play || g.handoff != 0 || g.needsSignOut {
+			t.Fatalf("invalid response %q", data)
 		}
 	}
-	var g gate
-	if g.observe(true, true, now) {
-		t.Fatal("service restart")
-	}
-	g.accept([]byte(active), "demo", now)
-	if g.observe(true, true, now) {
-		t.Fatal("inherited login")
-	}
-	g.observe(false, false, now)
-	g.observe(true, true, now)
-	g.accept([]byte(active), "demo", now.Add(13*time.Second))
-	if g.observe(true, true, now.Add(13*time.Second)) {
-		t.Fatal("late renewal")
-	}
-	g.accept([]byte(`{"instance":"demo","bindingVersion":1,"transferHold":"source","handoff":8,"seat":{"status":"maintenance"}}`), "demo", now)
-	if g.observe(true, true, now) || g.handoff != 8 {
-		t.Fatal("handoff")
+	for _, data := range []string{strings.Replace(active, ":3", ":4", 1), strings.Replace(active, ":1", ":2", 1)} {
+		var g gate
+		g.accept([]byte(active), "demo", now)
+		g.decide(now)
+		g.accept([]byte(data), "demo", now.Add(time.Minute))
+		if g.decide(now.Add(time.Minute)).Play || !g.needsSignOut {
+			t.Fatal("unsafe fast reopen")
+		}
 	}
 }
 
@@ -151,26 +197,31 @@ func TestCheck(t *testing.T) {
 }
 
 func TestHandoffRequiresWindowsConfirmation(t *testing.T) {
-	var g gate
 	now := time.Now()
+	var g gate
 	g.accept([]byte(active), "demo", now)
-	if state, ack := g.report(true, true, false, now); state != "active" || ack != 0 {
-		t.Fatal(state, ack)
+	g.decide(now)
+	g.accept([]byte(transfer), "demo", now)
+	if g.decide(now).Play || !g.needsSignOut {
+		t.Fatal("handoff")
 	}
-	g.accept([]byte(`{"instance":"demo","bindingVersion":1,"transferHold":"source","handoff":7,"seat":{"status":"maintenance"}}`), "demo", now)
-	for _, interactive := range []bool{true, false} {
-		if state, ack := g.report(true, interactive, false, now); state != "" || ack != 0 {
-			t.Fatal("unconfirmed", state, ack)
+	for _, v := range []surface{native, unknown, lobby} {
+		if state, ack := g.report(v, now); state != "restarting" || ack != 0 {
+			t.Fatal("must sign out first", state, ack)
 		}
 	}
-	if state, ack := g.report(true, false, true, now); state != "restarting" || ack != 7 {
-		t.Fatal("confirmed, prior player present", state, ack)
+	g.signedOut()
+	if _, ack := g.report(unknown, now); ack != 0 {
+		t.Fatal("unknown screen")
 	}
-	if state, ack := g.report(false, false, false, now); state != "locked" || ack != 7 {
-		t.Fatal("signed out", state, ack)
+	if state, ack := g.report(lobby, now); state != "locked" || ack != 7 {
+		t.Fatal("fresh clean lobby", state, ack)
+	}
+	if _, ack := g.report(lobby, now.Add(maxAge)); ack != 0 {
+		t.Fatal("expired")
 	}
 	g.accept([]byte(active), "demo", now)
-	if state, ack := g.report(false, false, false, now); state != "locked" || ack != 0 {
-		t.Fatal("stale handoff", state, ack)
+	if _, ack := g.report(lobby, now); ack != 0 {
+		t.Fatal("stale handoff")
 	}
 }

@@ -4,9 +4,13 @@
 $ErrorActionPreference = 'Stop'
 $root = Join-Path ([Environment]::GetFolderPath('ProgramFiles')) 'TangqiSeat'
 if (![Environment]::Is64BitProcess -or $PSScriptRoot -ne $root) { throw '请在原安装目录使用 64 位管理员 PowerShell。' }
-if (Get-Process -IncludeUserName | Where-Object { $_.UserName -eq "$env:COMPUTERNAME\TangqiPlayer" }) { throw '请先结束计时并注销客机账号。' }
+$userFile = Join-Path $root 'guard.user'
+$account = (Get-Content -LiteralPath $userFile -Raw).Trim()
+if ($account -notin @('Kiosk','TangqiPlayer')) { throw '未找到专用账号配置。' }
+if (Get-Process -IncludeUserName | Where-Object { $_.UserName -eq "$env:COMPUTERNAME\$account" }) { throw '请先结束计时并注销客机账号。' }
 $svc = Get-CimInstance Win32_Service -Filter "Name='TangqiSeatGuard'"
 if (!$svc -or $svc.PathName -ne ('"' + (Join-Path $root 'TangqiSeatGuard.exe') + '"')) { throw '未找到匹配的服务，未更改。' }
+if ($account -eq 'Kiosk') { & (Join-Path $root 'Configure-Kiosk.ps1') -Operation Remove }
 Stop-Service -Name TangqiSeatGuard
 & "$env:SystemRoot\System32\sc.exe" delete TangqiSeatGuard
 if ($LASTEXITCODE -ne 0) { throw '服务尚未移除，请检查服务管理器。' }
@@ -17,4 +21,5 @@ if (Test-Path -LiteralPath $shortcut) {
 }
 $public = Join-Path $root 'desktop.json'
 if (Test-Path -LiteralPath $public) { Remove-Item -LiteralPath $public }
-Write-Host '服务已移除。机位配对及管理员专用配置已保留。'
+Remove-Item -LiteralPath $userFile
+Write-Host '服务已移除。机位配对及管理员专用配置已保留。请重启核对 Windows 登录和外壳设置。'

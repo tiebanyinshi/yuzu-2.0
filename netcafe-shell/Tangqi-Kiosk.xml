@@ -1,0 +1,21 @@
+<?xml version="1.0" encoding="utf-8"?>
+<ShellLauncherConfiguration xmlns="http://schemas.microsoft.com/ShellLauncher/2018/Configuration"
+    xmlns:V2="http://schemas.microsoft.com/ShellLauncher/2019/Configuration">
+  <Profiles>
+    <DefaultProfile>
+      <Shell Shell="%SystemRoot%\explorer.exe"/>
+    </DefaultProfile>
+    <Profile Id="{7B6735A6-3171-46D2-88B6-CF69228CBE09}">
+      <Shell Shell="&quot;%ProgramFiles%\TangqiSeat\TangqiSeatGuard.exe&quot; --shell"
+          V2:AppType="Desktop" V2:AllAppsFullScreen="false">
+        <DefaultAction Action="RestartShell"/>
+      </Shell>
+    </Profile>
+  </Profiles>
+  <Configs>
+    <Config>
+      <AutoLogonAccount/>
+      <Profile Id="{7B6735A6-3171-46D2-88B6-CF69228CBE09}"/>
+    </Config>
+  </Configs>
+</ShellLauncherConfiguration>
