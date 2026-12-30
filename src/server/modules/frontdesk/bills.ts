@@ -534,6 +534,7 @@ export async function postChargesTx(tx: Tx, deps: Deps, visitId: number, input: 
     backfill: served,
     orderNote: input.orderNote,
     deliverRoom: input.deliverRoom,
+    fromChannel: meta.deliverTo !== undefined || !!channel,
   });
   await tx`
     UPDATE bills SET amount_cents = amount_cents + ${total}, line_count = line_count + ${lines.length} WHERE id = ${bill!.id}`;
@@ -553,8 +554,9 @@ export async function postChargesTx(tx: Tx, deps: Deps, visitId: number, input: 
   {
     const drinks = lines.flatMap((l) => (l.itemId !== null && l.source === 'dining' ? [{ lineId: lineIds.get(l)!, itemId: l.itemId, unitPrice: l.unitPrice, amount: l.amount }] : []));
     if (drinks.length) {
-      const { applyWaterGift } = await import('../dining-meals');
+      const { applyFruitFree, applyWaterGift } = await import('../dining-meals');
       await applyWaterGift(tx, { visitId: visit.id, billId: visit.billId, date, at, opKey: key, staffId: ctx.actor.id, lines: drinks });
+      await applyFruitFree(tx, { billId: visit.billId, date, at, opKey: key, staffId: ctx.actor.id, lines: drinks });
       // 水吧取餐号（8.2.19）：这一单有水吧饮品的发一个当天的号。收银台补单、补录纸质单的已经做过、上过，不发号
       // （2026-12-04 收银需求 13：收银台下单等于补单，接待台、后厨档口不出单；原来厨房不出单，水吧照样叫号）
       if (!served) {

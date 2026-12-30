@@ -74,6 +74,11 @@ export interface DiningRules {
    * 设了的，这一处的菜只在勾的出餐时间与供应时间重叠的时候卖（@shared/menu-rules 的 barSaleWindows）；起止时间「餐饮设置」的人能改
    */
   barHours: BarHours;
+  /**
+   * 果吧免费供应（店主 2026-12-30，默认关）：开启后，果吧商品在包房、平板、桌台或点单页下单时自动免单（实收 ¥0.00）；
+   * 新增果吧商品时售价可留空或填 0
+   */
+  fruitFree?: boolean;
 }
 
 /** 能自己设小分类的两处（果吧不细分） */
@@ -101,6 +106,7 @@ export const OWNER_ONLY_DINING_RULES = [
   'returnWindowMinutes',
   'firstCupFree',
   'waterGiftHours',
+  'fruitFree',
 ] as const satisfies readonly (keyof DiningRules)[];
 
 /**
@@ -136,6 +142,7 @@ export const DEFAULT_DINING_RULES: DiningRules = {
   waterGiftHours: 2,
   // SM42：默认不限，升级上来的店和以前一样；店里在餐饮设置填了才生效
   barHours: { water: null, fruit: null },
+  fruitFree: false,
 };
 
 /** 水吧赠饮的间隔最多 24 小时（WG7） */
@@ -589,9 +596,19 @@ export interface DiningAdmin {
   printMode?: 'local' | 'network';
   /** 餐厅第 2 批：这家店的传菜方案与各自配的打印机 */
   pass?: KitchenPassConfig;
+  /** 水吧果吧送房/平板总单（店主 2026-12-30）：包房、平板或桌台下单且含水吧/果吧商品时，合成一张总单打到哪台小票机 */
+  barMaster?: BarMasterConfig;
   /** 水吧下单自动出杯贴（店主 2026-12-12）：这家店选的杯贴标签机；可以选的标签打印机 */
   cupLabels?: CupLabelConfig;
   labelPrinters?: KitchenPrinterOption[];
+}
+
+/** 水吧果吧送房/平板总单配置（按门店单独配） */
+export interface BarMasterConfig {
+  deviceId: number | null;
+  version: number;
+  updatedAt: string | null;
+  updatedBy: string | null;
 }
 
 /** 餐厅第 2 批（ZB3、ZB15、ZB16）：这家店的传菜方案；打印机现在怎样看 printers 里同一台 */

@@ -1163,7 +1163,7 @@ export function OrderDeskPage() {
                         </span>
                         {d.roomSet && <span className="mt-0.5 line-clamp-2 text-[12px] text-ink-2">{roomSetParts(d)}</span>}
                         <span className="num mt-auto self-end text-[14px] font-bold">
-                          {d.priceMode === 'open' ? '时价' : d.priceMode === 'weight' ? `${formatYuan(d.price)}/斤` : formatYuan(d.price)}
+                          {menu.data?.rules.fruitFree && d.outlet === 'fruit' ? '免费' : d.priceMode === 'open' ? '时价' : d.priceMode === 'weight' ? `${formatYuan(d.price)}/斤` : formatYuan(d.price)}
                         </span>
                       </button>
                     );

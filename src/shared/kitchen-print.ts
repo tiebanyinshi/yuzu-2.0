@@ -33,11 +33,13 @@ export const KITCHEN_PASS_MODE_LABELS: Record<KitchenPassMode, string> = { none:
 /** 区域打印机里的「其他」（ZB16）：手牌、送房、没分区的桌，和区域没配打印机的 */
 export const KITCHEN_AREA_OTHER = '';
 export const KITCHEN_AREA_OTHER_LABEL = '其他';
+/** 水吧果吧送房/平板总单的抬头档口名（店主 2026-12-30） */
+export const BAR_MASTER_STATION_NAME = '水吧果吧';
 
 /** 单头的小字：哪一种单（第 1 批的独立档口是「厨房单」） */
-export function kitchenTicketTitle(t: { kind: KitchenTicketKind; route: KitchenTicketRoute; changeKind?: KitchenChangeKind | null }): string {
+export function kitchenTicketTitle(t: { kind: KitchenTicketKind; route: KitchenTicketRoute; stationName?: string | null; changeKind?: KitchenChangeKind | null }): string {
   if (t.kind === 'change') return KITCHEN_CHANGE_TITLES[t.changeKind ?? 'void'];
-  if (t.route === 'pass') return '传菜单';
+  if (t.route === 'pass') return t.stationName === BAR_MASTER_STATION_NAME ? '总单' : '传菜单';
   if (t.route === 'area') return '区域单';
   return t.kind === 'master' ? '总单' : t.kind === 'dish' ? '分单' : '厨房单';
 }
