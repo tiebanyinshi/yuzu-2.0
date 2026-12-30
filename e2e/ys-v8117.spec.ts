@@ -7,9 +7,8 @@
 //   · 不横向滚动。
 // 只读，可重复执行；依赖演示数据（仅独立演示库），账号店主 linlan。统一过的页面加到 PAGES 里。
 import { expect, test, type Browser, type Page } from '@playwright/test';
-import { passPortal } from './portal';
-
-const PASSWORD = 'yuzu2026';
+import { loginAndCheckRedirect } from './portal';
+import { checkReadOnlyPages } from './fits';
 
 /** 已经统一过的页面（8.1.16 合并以后加上房态中心、钟房、技师，与 8.1.17 的前台、收银、餐饮、菜品；8.3.23 起旧版前台、收银、房态、钟房删了，8.3.55 起旧版导览删了，新版的尺寸在 frontline-*.spec.ts） */
 const PAGES = [
@@ -97,15 +96,9 @@ async function inspect(page: Page): Promise<Findings> {
 }
 
 async function openDevice(browser: Browser, baseURL: string, d: (typeof DEVICES)[number]) {
-  const ctx = await browser.newContext({ baseURL, viewport: d.viewport, hasTouch: true, isMobile: !!d.mobile, locale: 'zh-CN', timezoneId: 'Asia/Shanghai' });
+  const ctx = await browser.newContext({ baseURL, viewport: d.viewport, reducedMotion: 'reduce', hasTouch: true, isMobile: !!d.mobile, locale: 'zh-CN', timezoneId: 'Asia/Shanghai' });
   const page = await ctx.newPage();
-  await page.emulateMedia({ reducedMotion: 'reduce' });
-  await page.goto('/login');
-  await page.fill('#username', 'linlan');
-  await page.fill('#password', PASSWORD);
-  await page.getByRole('button', { name: '登录' }).click();
-  await passPortal(page);
-  await page.waitForURL((u) => !u.pathname.startsWith('/login'));
+  await loginAndCheckRedirect(page, 'linlan');
   return { ctx, page };
 }
 
@@ -118,10 +111,10 @@ test.describe('8.1.17 整体样式：字号、关键金额、点按热区、不�
     for (const d of DEVICES) {
       const { ctx, page } = await openDevice(browser, baseURL!, d);
       try {
-        for (const path of PAGES) {
+        await checkReadOnlyPages(page, PAGES, async (page, path) => {
           await test.step(`${d.name} · ${path}`, async () => {
             await page.goto(path);
-            await page.waitForLoadState('networkidle').catch(() => undefined);
+            await page.waitForLoadState('networkidle');
             // 页面出来了（页头的大标题）
             await expect(page.getByRole('heading', { level: 1 }).first()).toBeVisible({ timeout: 30_000 });
             const f = await inspect(page);
@@ -131,7 +124,7 @@ test.describe('8.1.17 整体样式：字号、关键金额、点按热区、不�
             if (f.hit.length) problems.push(`${where} 热区没补足：${f.hit.slice(0, 5).join('；')}`);
             if (f.scrollX) problems.push(`${where} 整页横向滚动`);
           });
-        }
+        });
       } finally {
         await ctx.close();
       }
@@ -144,12 +137,7 @@ test.describe('8.1.17 整体样式：字号、关键金额、点按热区、不�
       const ctx = await browser.newContext({ baseURL, viewport: { width: 1355, height: 903 }, hasTouch: touch, locale: 'zh-CN', timezoneId: 'Asia/Shanghai' });
       const page = await ctx.newPage();
       try {
-        await page.goto('/login');
-        await page.fill('#username', 'linlan');
-        await page.fill('#password', PASSWORD);
-        await page.getByRole('button', { name: '登录' }).click();
-        await passPortal(page);
-        await page.waitForURL((u) => !u.pathname.startsWith('/login'));
+        await loginAndCheckRedirect(page, 'linlan');
         await page.goto('/crm/settlement');
         // 日期条的「前一天」：宽 36、高 38 的图标按钮
         const prev = page.getByRole('button', { name: '前一天' });
