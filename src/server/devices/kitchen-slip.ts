@@ -88,12 +88,19 @@ export function kitchenWhere(x: { tableName: string | null; tagCode: string | nu
   return '散客';
 }
 
-/** 构造「标签与票据」自定义版面所需的 80mm 票据字段（覆盖水吧、果吧、后厨出品单、后厨变更单） */
+/** 构造「标签与票据」自定义版面所需的 80mm 票据字段（同时提供细粒度 fields/rows 与旧版兼容区块） */
 function buildKitchenDesignFields(d: KitchenTicketDoc, meta: KitchenSlipMeta): import('@shared/print-design').PaperData {
   const isBar = !d.change && ['厨房单', '总单', '分单'].includes(d.title) && /水吧|果吧/.test(d.stationName);
   const station = d.stationName + (d.title === '厨房单' ? '' : ' · ' + d.title);
   const clock = clockTextOf(d.orderedAt, meta.timeZone);
+  const changedClock = d.changedAt ? clockTextOf(d.changedAt, meta.timeZone) : clock;
   const destination = isBar && d.pickupNo != null && /水吧/.test(d.stationName) && !/^(桌 |房 |客房)/.test(d.where) ? '取餐 ' + pickupLabel(d.pickupNo) : d.where;
+  const noticeParts = [
+    d.reason !== 'first' ? KITCHEN_REPRINT_TITLES[d.reason] : '',
+    d.offlineAt ? `断网补单 · 平板 ${clockTextOf(d.offlineAt, meta.timeZone)} 下的` : '',
+    meta.production ? '' : `${meta.instanceLabel} · 不是正式服`,
+  ].filter(Boolean);
+
   const metaRows = [
     station,
     d.reason !== 'first' ? '【' + KITCHEN_REPRINT_TITLES[d.reason] + '】' : '',
@@ -107,20 +114,56 @@ function buildKitchenDesignFields(d: KitchenTicketDoc, meta: KitchenSlipMeta): i
   ].filter(Boolean);
 
   const items: string[] = [];
+  const rows: Array<Record<string, string | string[]>> = [];
   for (const l of d.lines) {
     const qty = d.change?.kind === 'void' ? `-${l.quantity}` : `×${l.quantity}`;
-    const name = `${isBar ? '□  ' : ''}${l.gift ? '【赠】' : ''}${l.urgent ? '【加急】' : ''}${l.comboOf ? `（${l.comboOf}）` : ''}${l.copy ? copyLineName(l.name, l.copy.task) : l.name}`;
+    const baseName = `${isBar ? '□  ' : ''}${l.comboOf ? `（${l.comboOf}）` : ''}${l.copy ? copyLineName(l.name, l.copy.task) : l.name}`;
+    const fullName = `${isBar ? '□  ' : ''}${l.gift ? '【赠】' : ''}${l.urgent ? '【加急】' : ''}${l.comboOf ? `（${l.comboOf}）` : ''}${l.copy ? copyLineName(l.name, l.copy.task) : l.name}`;
     const gift = l.gift ? `原价 ${formatYuan(l.gift.amount)} · 实收 ${formatYuan(l.gift.finalAmount)}` : '';
     const copyNote = l.copy ? copyLineNote(l.copy.main) : '';
+    const flags = [
+      l.gift ? '【赠】' : '',
+      l.urgent ? '【加急】' : '',
+      l.hold ? '【等叫：服务员起菜后再做】' : '',
+      l.takeaway ? '【打包】' : '',
+      copyNote,
+      gift,
+      l.parts.length ? '含：' + l.parts.map((x) => `${x.name} ×${x.quantity}`).join('、') : '',
+    ].filter(Boolean);
     const marks = [l.hold ? '【等叫：服务员起菜后再做】' : '', l.takeaway ? '【打包】' : ''].filter(Boolean).join(' ');
     const parts = l.parts.length ? '含：' + l.parts.map((x) => `${x.name} ×${x.quantity}`).join('、') : '';
-    items.push(...[name + '\t' + qty, l.note ? `备注：${l.note}` : '', copyNote, gift, marks, parts].filter(Boolean));
+    items.push(...[fullName + '\t' + qty, l.note ? `备注：${l.note}` : '', copyNote, gift, marks, parts].filter(Boolean));
+    rows.push({
+      item_name: `${baseName}\t${qty}`,
+      item_note: l.note.trim(),
+      item_flags: flags.join(' '),
+    });
   }
 
   const portions = d.lines.reduce((s, l) => s + l.quantity, 0);
   const total = isBar ? `共 ${portions} ${/果吧/.test(d.stationName) ? '份' : '杯'}` : `共 ${d.lines.length} 道 ${portions} 份`;
   const summary = [d.orderNote ? `整单备注：${d.orderNote}` : '', `${d.orderNo}\t${total}`, `下单 ${clock} · ${d.postedBy}`].filter(Boolean);
-  return { meta: metaRows, items, summary };
+
+  return {
+    notice: noticeParts.length ? `【${noticeParts.join(' · ')}】` : undefined,
+    fields: {
+      station,
+      pickup_no: destination,
+      where: d.where,
+      guest: d.guest ?? '',
+      ordered_at: clock,
+      changed_at: changedClock,
+      posted_by: d.postedBy,
+      order_no: d.orderNo,
+      change_note: d.change ? [CHANGE_LEADS[d.change.kind], d.change.note].filter(Boolean).join(' · ') : '',
+      order_note: d.orderNote.trim(),
+      total_count: total,
+    },
+    rows,
+    meta: metaRows,
+    items,
+    summary,
+  };
 }
 
 export function buildKitchenTicket(d: KitchenTicketDoc, meta: KitchenSlipMeta): Buffer {

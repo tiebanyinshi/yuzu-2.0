@@ -204,12 +204,28 @@ test.describe('本机打印', () => {
     await page.getByTestId('print-design-tab-prebill').click();
     await expect(page.locator('.tp-sheet canvas')).toBeVisible();
 
-    // 切到「康美与包房」：核对 5 类房单与排队单
+    // 切到「康美与包房」：核对 5 类房单与排队单，并验证「康美开房单」逐条细粒度字段均可独立选中、改前缀、隐藏与恢复
     await page.getByTestId('print-design-group-kangmei').click();
     for (const tab of ['room_open', 'room_usage', 'room_wait', 'room_wait_held', 'room_overnight']) {
       await expect(page.getByTestId(`print-design-tab-${tab}`)).toBeVisible();
     }
+    await expect(page.getByTestId('print-layer-f-room-code')).toBeVisible();
+    await expect(page.getByTestId('print-layer-f-item-guest')).toBeVisible();
+    await expect(page.getByTestId('print-layer-f-item-name')).toBeVisible();
+    await expect(page.getByTestId('print-layer-f-item-tech')).toBeVisible();
+    await expect(page.getByTestId('print-layer-f-room-note')).toBeVisible();
+    // 直接在画布上点击「明细 · 技师与状态」并隐藏，验证画布热区消失；再次点击眼睛按钮恢复
+    await page.getByTestId('print-hit-f-item-tech').first().click();
+    await expect(page.getByTestId('print-inspector-prefix')).toBeVisible();
+    await page.getByTestId('print-inspector-toggle-hidden').click();
+    await expect(page.getByTestId('print-hit-f-item-tech')).toHaveCount(0);
+    await page.getByTestId('print-layer-toggle-f-item-tech').click();
+    await expect(page.getByTestId('print-hit-f-item-tech').first()).toBeVisible();
+
+    page.once('dialog', (d) => d.accept());
     await page.getByTestId('print-design-tab-room_usage').click();
     await expect(page.locator('.tp-sheet canvas')).toBeVisible();
+    await expect(page.getByTestId('print-layer-f-pricing-plan')).toBeVisible();
+    await expect(page.getByTestId('print-layer-toggle-f-pricing-plan')).toHaveAttribute('aria-pressed', 'true');
   });
 });
