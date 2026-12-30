@@ -395,6 +395,11 @@ export function githubApi(repo) {
 const SIGN = '\n\n---\n_合并列车自动留言（`scripts/ci/merge-train.mjs`，规则见 `docs/MERGE_FLOW.md` 第 3.2 节）_';
 const say = (text) => `【合并列车】${text}${SIGN}`;
 
+// 轮询时发现组合已失效就提前重编。到站前仍对全部 PR 做最后一次核对。
+function riderChanged(old, pr, cfg) {
+  return pr.state !== 'open' || pr.draft || pr.base.ref !== cfg.baseBranch || pr.head.sha !== old.head.sha || !pr.labels.some((l) => l.name === cfg.label);
+}
+
 // ───────────────────────── 一班车 ─────────────────────────
 
 /**
@@ -517,12 +522,13 @@ export async function attempt(ctx, wanted) {
     api.dispatch(cfg.ciWorkflow, branch, { train_base: baseSha });
     const findBy = ctx.now() + cfg.findRunTimeoutMs;
     while (!run && ctx.now() < findBy) {
-      await sleep(cfg.findPollMs);
       run = api.findRun(cfg.ciWorkflow, branch, candidate);
+      if (!run) await sleep(cfg.findPollMs);
     }
     if (!run) throw new Error('派发了全量 CI，但 3 分钟里没看到这次运行');
     log(`全量 CI：${run.html_url}`);
     const waitBy = ctx.now() + cfg.ciTimeoutMs;
+    let cursor = 0;
     while (run.status !== 'completed') {
       if (ctx.now() > waitBy) {
         api.cancelRun(run.id);
@@ -539,6 +545,23 @@ export async function attempt(ctx, wanted) {
         return { outcome: 'stale', riders, run };
       }
       run = api.run(run.id);
+      if (run.status === 'completed') break;
+
+      // 每轮只多查一张 PR，不按乘客数成倍增加请求。临时读不到不代表已经下车。
+      const old = riders[cursor++ % riders.length];
+      let current;
+      try {
+        current = api.pr(old.number);
+      } catch {
+        log(`暂时查不到 #${old.number}，继续等待全量，到站前再核对`);
+        continue;
+      }
+      if (riderChanged(old, current, cfg)) {
+        api.cancelRun(run.id);
+        cleanup();
+        log(`#${old.number} 在全量 CI 期间已变，取消这次全量 ${run.html_url}，重新编组`);
+        return { outcome: 'stale', riders, run };
+      }
     }
   } catch (e) {
     cleanup();
@@ -552,12 +575,10 @@ export async function attempt(ctx, wanted) {
 
   // 5. 到站前再看一眼：有人下车、又推了新提交的，这一班作废重编（不把没测过的组合推上 main）
   for (const old of riders) {
-    const pr = api.pr(old.number);
-    const labels = (pr.labels ?? []).map((l) => l.name);
-    if (pr.state !== 'open' || pr.head.sha !== old.head.sha || !labels.includes(cfg.label)) {
+    if (riderChanged(old, api.pr(old.number), cfg)) {
       cleanup();
-      log(`#${pr.number} 在全量 CI 期间变了（关了、摘了标签或推了新提交），这一班重新编组`);
-      return { outcome: 'stale', riders };
+      log(`#${old.number} 在全量 CI 期间变了，重新编组`);
+      return { outcome: 'stale', riders, run };
     }
   }
 
@@ -629,7 +650,7 @@ export async function runBatch(ctx, prs, originalQueue = prs) {
     if (r.outcome === 'error') throw new Error(r.detail);
     if (r.outcome === 'stale') {
       stale += 1;
-      if (stale > ctx.cfg.maxStale) throw new Error(`${ctx.cfg.baseBranch} 连着变了 ${stale} 次，这一班先停：看看是不是有人在直接合并`);
+      if (stale > ctx.cfg.maxStale) throw new Error(`${ctx.cfg.baseBranch} 或乘车 PR 连续变了 ${stale} 次，暂停本班，请核对主线和上车名单`);
       continue;
     }
     // failed
@@ -758,7 +779,7 @@ async function main() {
       api,
       git,
       repo,
-      cfg: { ...TRAIN, maxBatch, pollMs: 30_000, findPollMs: 10_000, findRunTimeoutMs: 3 * 60_000, ciTimeoutMs: 75 * 60_000, maxStale: 8 },
+      cfg: { ...TRAIN, maxBatch, pollMs: 15_000, findPollMs: 5_000, findRunTimeoutMs: 3 * 60_000, ciTimeoutMs: 75 * 60_000, maxStale: 8 },
       runId: process.env.TRAIN_RUN_ID || process.env.GITHUB_RUN_ID || String(started),
       dryRun,
       log,

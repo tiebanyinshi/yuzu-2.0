@@ -47,14 +47,58 @@ describe('合并列车：编组、全量、到站', () => {
     expect(f.branches()).toEqual(['main']);
   });
 
-  it('全量跑着、main 没动：照常等到出结论，不取消', async () => {
+  it('全量跑着、main 没动：轮查暂时失败仍等到出结论，不取消', async () => {
     const f = fixture();
     f.openPr(1, { 'src/a.js': 'export const a = 1;\n' });
     f.state.pending = 3;
+    const read = f.api.pr;
+    f.state.onDispatch = () => {
+      f.api.pr = () => {
+        f.api.pr = read;
+        throw new Error('临时断网');
+      };
+    };
     await t.runTrain(f.ctx);
+    expect(f.logs.join('\n')).toContain('暂时查不到 #1');
     expect(f.ctx.history.map((h) => h.outcome)).toEqual(['landed']);
     expect(f.state.cancelled).toEqual([]);
     expect(f.ciRuns()).toHaveLength(1);
+  });
+
+  it('排队中有人摘标签，轮到该 PR 就取消旧候选，剩余组合必须重新全量', async () => {
+    const f = fixture();
+    f.openPr(1, { 'src/a.js': 'a' });
+    const out = f.openPr(2, { 'src/b.js': 'b' });
+    f.state.pending = 6;
+    const polls: number[] = [];
+    f.state.onPoll = (run) => {
+      polls.push(run.id);
+      if (run.id === 1) out.labels = [];
+    };
+    await t.runTrain(f.ctx);
+    expect(f.state.cancelled).toEqual([1]);
+    expect(polls.filter((id) => id === 1)).toHaveLength(2);
+    expect(polls.filter((id) => id === 2)).toHaveLength(6);
+    expect(f.ctx.history.map((h) => [h.outcome, h.prs])).toEqual([
+      ['stale', [1, 2]],
+      ['landed', [1]],
+    ]);
+    expect(f.has('src/b.js')).toBe(false);
+    expect(f.tags()).toEqual(['v1.2.3', 'v1.2.4']);
+  });
+
+  it('最后一轮才改回草稿，到站前仍拦住，不把已过全量的旧组合发布', async () => {
+    const f = fixture();
+    const pr = f.openPr(1, { 'src/a.js': 'a' });
+    f.state.pending = 1;
+    f.state.onPoll = () => {
+      pr.draft = true;
+    };
+    await t.runTrain(f.ctx);
+    expect(f.state.cancelled).toEqual([]);
+    expect(f.has('src/a.js')).toBe(false);
+    expect(f.tags()).toEqual(['v1.2.3']);
+    expect(f.state.comments[0]!.body).toContain('草稿');
   });
 
   it('上车以后分支又推了提交（接口里还是旧的头提交）：请下车，不把没测过的提交带上 main', async () => {
