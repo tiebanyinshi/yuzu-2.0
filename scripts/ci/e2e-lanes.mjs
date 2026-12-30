@@ -45,26 +45,58 @@ export async function waitHealthy(url, seconds = 30) {
   return false;
 }
 
-async function ensureDatabase(adminUrl, url) {
-  const name = decodeURIComponent(new URL(url).pathname.slice(1));
-  const admin = postgres(adminUrl, { max: 1, onnotice: () => {} });
+async function seed(cli) {
+  for (const cmd of SEEDS) if ((await cli(cmd)) !== 0) throw new Error('写入演示数据（' + cmd + '）');
+}
+
+// 只复用本机 CI 一次性服务里的空库。应用还没启动时复制，随后每条通道各自自检、写入、再自检。
+async function prepareCopies(lanes, logDir) {
+  if (lanes.length < 2 || process.env.CI !== 'true' || process.env.APP_ENV !== 'development') return false;
+  const first = new URL(lanes[0].databaseUrl);
+  if (first.hostname !== '127.0.0.1' || first.pathname !== '/yuzu_e2e') return false;
+  const targets = lanes.slice(1).map((lane) => decodeURIComponent(new URL(lane.databaseUrl).pathname.slice(1)));
+  const admin = postgres(first.toString(), { max: 1, onnotice: () => {} });
   try {
-    const [found] = await admin`SELECT 1 AS hit FROM pg_database WHERE datname = ${name}`;
-    if (!found) await admin.unsafe(`CREATE DATABASE "${name.replace(/"/g, '""')}"`);
+    // 已有用户表或分库时，仍按原流程逐库准备。
+    const [existing] = await admin`SELECT 1 FROM pg_database WHERE datname IN ${admin(targets)}
+      UNION ALL SELECT 1 FROM pg_class c JOIN pg_namespace n ON n.oid = c.relnamespace
+      WHERE n.nspname !~ '^pg_' AND n.nspname <> 'information_schema' LIMIT 1`;
+    if (existing) return false;
+    const log = createWriteStream(`${logDir}/seed.log`);
+    try {
+      await seed((cmd) => run(process.execPath, ['dist/server/cli.js', cmd], { env: { DATABASE_URL: first.toString() }, log, prefix: '[seed]' }));
+    } finally {
+      log.end();
+    }
+    for (const name of targets) await admin`CREATE DATABASE ${admin(name)} TEMPLATE yuzu_e2e`.simple();
+    return true;
   } finally {
     await admin.end({ timeout: 5 });
   }
 }
 
-/** 一条通道：建库、灌演示数据并自检、起应用、跑这条通道的用例、跑完再自检。返回 { lane, ok, step } */
-async function runLane(lane, { adminUrl, logDir }) {
+async function ensureDatabase(adminUrl, url) {
+  const name = decodeURIComponent(new URL(url).pathname.slice(1));
+  const admin = postgres(adminUrl, { max: 1, onnotice: () => {} });
+  try {
+    const [found] = await admin`SELECT 1 AS hit FROM pg_database WHERE datname = ${name}`;
+    if (!found) await admin`CREATE DATABASE ${admin(name)}`.simple();
+  } finally {
+    await admin.end({ timeout: 5 });
+  }
+}
+
+/** 每条通道自检、起应用、跑用例、再自检。返回 { lane, ok, step } */
+async function runLane(lane, { adminUrl, logDir, prepared }) {
   const log = createWriteStream(`${logDir}/${lane.id}.log`);
   const prefix = `[${lane.id}]`;
   const env = { DATABASE_URL: lane.databaseUrl, PORT: String(lane.port) };
   const cli = (cmd) => run(process.execPath, ['dist/server/cli.js', cmd], { env, log, prefix });
   const fail = (step) => ({ lane, ok: false, step });
-  await ensureDatabase(adminUrl, lane.databaseUrl);
-  for (const seed of SEEDS) if ((await cli(seed)) !== 0) return fail(`写入演示数据（${seed}）`);
+  if (!prepared) {
+    await ensureDatabase(adminUrl, lane.databaseUrl);
+    await seed(cli);
+  }
   if ((await cli('check')) !== 0) return fail('灌完演示数据后的自检');
 
   const appLog = createWriteStream(`${logDir}/${lane.id}-app.log`);
@@ -115,8 +147,9 @@ async function main() {
   mkdirSync('e2e-results', { recursive: true });
   console.log(`这台机器同时跑 ${lanes.length} 条通道：${lanes.map((l) => `${l.id}（${l.name}，约 ${l.seconds} 秒，端口 ${l.port}）`).join('；')}`);
   const started = Date.now();
+  const prepared = await prepareCopies(lanes, logDir);
   // 一条通道出了意外（建库失败等）只记这一条没过，别的照样跑完
-  const results = await Promise.all(lanes.map((lane) => runLane(lane, { adminUrl: databaseUrl, logDir }).catch((e) => ({ lane, ok: false, step: `出错：${e.message}` }))));
+  const results = await Promise.all(lanes.map((lane) => runLane(lane, { adminUrl: databaseUrl, logDir, prepared }).catch((e) => ({ lane, ok: false, step: `出错：${e.message}` }))));
   const minutes = ((Date.now() - started) / 60000).toFixed(1);
   const rows = results.map((r) => `| ${r.lane.id} | ${r.lane.name} | ${r.lane.seconds} | ${r.ok ? '✓' : `✗ ${r.step}`} |`);
   const summary = ['| 通道 | 用例 | 估计用时（秒） | 结果 |', '| --- | --- | --- | --- |', ...rows, '', `${lanes.length} 条通道同时跑，共 ${minutes} 分钟`].join('\n');
