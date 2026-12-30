@@ -5,6 +5,7 @@ import { basename, join, resolve } from 'node:path';
 import type { AppEnv } from './config';
 import type { MockPrinterMode } from './devices/mock-printer';
 import { flag, usage } from './cli/arguments';
+import { applyServerNetTuning } from './lib/net-tuning';
 
 /** 逐行读标准输入（模拟设备的命令行） */
 function onStdinLines(handle: (line: string) => void | Promise<void>) {
@@ -136,13 +137,14 @@ async function offlineCommand(command: string | undefined, args: string[]): Prom
       return true;
     }
     case 'taige-locker-bridge': {
-      const { loadTaigeMappingFile, startTaigeLockerBridge } = await import('./devices/taige-v4-bridge');
+      const { loadTaigeMappingFile, redactTaigeUrl, startTaigeLockerBridge } = await import('./devices/taige-v4-bridge');
       const taigeUrl = flag(args, 'taige-url') ?? process.env.TAIGE_SERVER_URL;
       const lidoId = flag(args, 'lido-id') ?? process.env.TAIGE_LIDO_ID;
       const token = flag(args, 'token') ?? process.env.LOCKER_BRIDGE_TOKEN;
+      const localAddress = (flag(args, 'local-address') ?? process.env.TAIGE_LOCAL_ADDRESS ?? '').trim() || undefined;
       if (!taigeUrl || !lidoId)
         throw new Error(
-          '用法：taige-locker-bridge --taige-url http://<泰格IP>:9001 --lido-id <商户号> --token <至少32位密钥> [--port 9300] [--host 0.0.0.0] [--yuzu-url <柚子地址>] [--mapping <映射JSON>] [--vip-space <VIP区号>] [--omit-space-code] [--omit-sex] [--qr-card] [--allow-codes A8060,9058]',
+          '用法：taige-locker-bridge --taige-url http://<泰格IP>:9001 --lido-id <商户号> --token <至少32位密钥> [--port 9300] [--host 0.0.0.0] [--local-address <本机内网IP>] [--yuzu-url <柚子地址>] [--mapping <映射JSON>] [--vip-space <VIP区号>] [--omit-space-code] [--omit-sex] [--qr-card] [--allow-codes A8060,9058]',
         );
       if (!token || token.length < 32) throw new Error('--token（或环境变量 LOCKER_BRIDGE_TOKEN）至少 32 个字符');
       const mappingFile = flag(args, 'mapping');
@@ -174,12 +176,13 @@ async function offlineCommand(command: string | undefined, args: string[]): Prom
         token,
         taigeUrl,
         lidoId,
+        localAddress,
         yuzuUrl: flag(args, 'yuzu-url') ?? process.env.YUZU_BRIDGE_CALLBACK_URL,
         callbackAllowIps,
         mapping,
         logLevel: flag(args, 'log-level') ?? 'info',
       });
-      console.log(`泰格 V4.0 衣柜柜锁桥已启动：${bridge.url} → ${taigeUrl}（lidoId=${lidoId}）`);
+      console.log(`泰格 V4.0 衣柜柜锁桥已启动：${bridge.url} → ${redactTaigeUrl(taigeUrl)}（lidoId=${lidoId}${localAddress ? `，localAddress=${localAddress}` : ''}）`);
       console.log(`柚子 .env 配置：LOCKER_DRIVER=http、LOCKER_BRIDGE_URL=${bridge.url}、LOCKER_CAPABILITIES=open,sync`);
       const hb = await bridge.client.heartbeat().catch((e) => ({ ok: false, message: e instanceof Error ? e.message : String(e) }));
       console.log(hb.ok ? `✓ 心跳校验通过：${hb.message}` : `⚠ 泰格心跳暂未连通（桥已启动，连通后自动恢复）：${hb.message}`);
@@ -376,6 +379,7 @@ async function main() {
     console.log(usage(command));
     return;
   }
+  applyServerNetTuning();
   if (await offlineCommand(command, args)) return;
   const { runDatabaseCommand } = await import('./cli/database');
   await runDatabaseCommand(command, args);

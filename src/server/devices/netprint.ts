@@ -46,6 +46,7 @@ function sendOnce(ep: Endpoint, data: Buffer, timeoutMs: number, confirmMs: numb
     let written = false;
     let settled = false;
     const socket = net.connect({ host: ep.host, port: ep.port });
+    socket.setNoDelay(true);
     const finish = (error?: DeviceIoError) => {
       if (settled) return;
       settled = true;
@@ -126,6 +127,7 @@ export function probe(ep: Endpoint, mode: 'escpos' | 'tspl' | 'connect', timeout
     let settled = false;
     const chunks: Buffer[] = [];
     const socket = net.connect({ host: ep.host, port: ep.port });
+    socket.setNoDelay(true);
     const finish = (r: ProbeResult) => {
       if (settled) return;
       settled = true;
