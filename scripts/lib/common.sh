@@ -28,7 +28,7 @@ backup_dir() {
 
 # 应用镜像名（如 yuzu-app:yuzu-prod），与 compose.yaml 的 APP_IMAGE 规则一致
 app_image() {
-  docker compose config 2>/dev/null | awk '/^  app:/{f=1;next} f&&/^  [a-z]/{f=0} f&&/^    image:/{print $2; exit}'
+  docker compose config 2>/dev/null | awk '/^  app:/{f=1;next} f&&/^  [a-z]/{f=0} f&&/^    image:/{print $2; f=0}'
 }
 
 # 文件摘要与 .json 说明里记下的一致；没有说明（旧版本的备份）时跳过

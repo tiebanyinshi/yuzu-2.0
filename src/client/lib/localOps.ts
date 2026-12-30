@@ -6,6 +6,7 @@
 //   · 修改带页面看到的版本号，原样重提时服务端发现现在的内容就是这次要改成的，按改好了算。
 
 import { api, isRejected } from './api';
+import { PENDING_NOT_SENT } from './pendingStorage';
 import { createKeyedList } from './localList';
 
 export interface LocalOp {
@@ -75,8 +76,7 @@ export function createLocalOps(store: string, options: LocalOpsOptions = {}) {
       if (prior && !sameRequest(prior, op)) throw new Error(`「${prior.summary}」上次没收到结果，同一笔只能按原内容重新提交：请先在页面上方「没收到结果」的提醒里原样重提，确认以后再改。`);
       if (!retry) hide(op.key, true);
       try {
-        if (!retry && !persist([...list, { ...op, createdAt: op.createdAt ?? new Date().toISOString() }]))
-          throw new Error('本机浏览器保存不了这次操作的记录（存储空间已满或被禁用），为防止结果不明，这次没有提交。请清理浏览器数据或换一台电脑。');
+        if (!retry && !persist([...list, { ...op, createdAt: op.createdAt ?? new Date().toISOString() }])) throw new Error(PENDING_NOT_SENT);
         const r = op.method === 'POST' ? await api.post<T>(op.url, op.body) : await api.put<T>(op.url, op.body);
         remove(op.key);
         return r;

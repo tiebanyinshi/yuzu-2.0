@@ -136,7 +136,7 @@ export function InvoiceQrPublicPage() {
       note: note.trim(),
     };
     if (!saveDraft(token, d)) {
-      setError('这个浏览器不让保存填写的内容（例如无痕模式），为免重复提交没有发出；请换个浏览器打开，或请门店前台帮您申请');
+      setError('本机无法保存记录，这次没有提交申请。请保留浏览器数据，联系门店前台核对开票记录。');
       return;
     }
     void send(d);

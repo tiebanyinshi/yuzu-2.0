@@ -13,6 +13,7 @@ import { useEffect, useState } from 'react';
 import { useQuery, useQueryClient } from '@tanstack/react-query';
 import { CLEAN_DUTY_STAFF, inspectorLoadText, MAX_INSPECTORS, type CleanDuty, type InspectorBoard } from '@shared/room-center-1211';
 import { api, isRejected } from '../../lib/api';
+import { PENDING_NOT_SENT } from '../../lib/pendingStorage';
 import { useSession } from '../../lib/session';
 import { cn, uuid } from '../../lib/utils';
 import { Dialog } from '../../components/Overlay';
@@ -36,7 +37,6 @@ interface InspectorsPending {
 const PENDING_FIELDS = ['clientKey', 'date', 'seen', 'staffId', 'staffIds', 'storeId'].join();
 /** 两套各记各的（查房员沿用 684 以来的键：升级前留下的那一次照样认得） */
 const PENDING_KEY: Record<CleanDuty, string> = { inspect: 'yuzu.roomInspectors.pending.v1', clean: 'yuzu.roomCleaners.pending.v1' };
-const PENDING_STORE_FAILED = '本机浏览器存不下「结果待确认」的记录（存储空间已满或被禁用），为防止断网后把名单改错，这次没有保存。请联系店主清理浏览器数据，或换一台电脑。';
 const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 const posId = (x: unknown) => Number.isSafeInteger(x) && (x as number) > 0;
 const ids = (v: unknown) => Array.isArray(v) && v.length <= MAX_INSPECTORS && v.every(posId) && new Set(v).size === v.length;
@@ -143,7 +143,7 @@ export function InspectorsDialog({
     const req = pending ?? { clientKey: uuid(), staffId: me, storeId, date: b.date, staffIds: [...on], seen };
     // 发之前存进本机并读回核对：存不下就不发（回应丢了以后找不回原编号）
     if (!pending && !writePending(duty, req)) {
-      setProblem(PENDING_STORE_FAILED);
+      setProblem(PENDING_NOT_SENT);
       return;
     }
     setPending(req);

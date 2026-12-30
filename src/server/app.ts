@@ -26,6 +26,7 @@ import { registerRoomOrderRoutes } from './modules/room-orders';
 import { registerPriceCatalogRoutes } from './modules/price-catalog';
 import { registerProductLibraryRoutes } from './modules/product-library';
 import { registerTechBoardRoutes } from './modules/tech-board';
+import { readUpgradeNotice } from './lib/upgradeNotice';
 import type { PingReply } from '@shared/resilience';
 import { DEFAULT_BRIDGE_PORT } from '@shared/devices';
 import { MAC_USB_PRINT_DEFAULT_PORT } from '@shared/mac-usb-print';
@@ -501,9 +502,19 @@ export async function buildApp(sql: Sql, config: AppConfig): Promise<FastifyInst
   // 页面问「连不连得上」（8.1.3 WL3）：不查数据库、不读会话、不受过载保护与频率限制；顺带告诉页面服务器上这一版页面的入口文件，
   // 和页面自己的不一样就是系统更新过了（提示条告诉员工；页面空闲时自己刷新，lib/autoRefresh.ts）
   const clientEntry = readClientEntry(resolve(process.env.STATIC_DIR ?? 'dist/client'));
+  const upgradeNotice = readUpgradeNotice(process.env.YUZU_UPGRADE_FILE);
   app.get('/api/ping', async (_req, reply): Promise<PingReply> => {
     reply.header('cache-control', 'no-store');
-    return { ok: true, version: config.version, commit: config.commit, instance: config.instance, client: clientEntry, time: new Date().toISOString(), timezone: config.timezone };
+    return {
+      ok: true,
+      ...(await upgradeNotice()),
+      version: config.version,
+      commit: config.commit,
+      instance: config.instance,
+      client: clientEntry,
+      time: new Date().toISOString(),
+      timezone: config.timezone,
+    };
   });
   registerClientErrorRoutes(app);
   // 装成应用的清单（店主 2026-12-20，docs/STORE_APPS.md 第 2 节）：Mac、iPhone、iPad 装成 PWA 用；名字按实例取（正式服「柚子」，

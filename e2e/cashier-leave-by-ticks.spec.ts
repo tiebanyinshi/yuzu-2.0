@@ -17,7 +17,6 @@ import { checkoutServiceFee } from '../src/shared/frontdesk-billing';
 import type { GroupPackage, GroupPackageOptions, TeamLeavePlan } from '../src/shared/group-reception';
 import { formatYuan } from '../src/shared/money';
 import { loginThroughPortal as login } from './portal';
-import { watchPreviews } from './preview-settled';
 import { ensureShift } from './shift';
 
 /** 三张空闲的男宾普通柜：从空牌的八分之五处挑（套餐用例从四分之三、收银台的从中间挑，不撞） */
@@ -567,16 +566,23 @@ test('团员结账刷会员卡：输消费密码、当场扣；主手牌一起�
   const leave = '**/api/frontdesk/visits/*/team-leave';
   await page.route(leave, (r) => r.fulfill({ status: 409, contentType: 'application/json', body: JSON.stringify({ error: { code: 'SPLIT_CHANGED', message: '余额刚刚有变化，请重新核对' } }) }));
   await page.getByTestId('pay-pin').fill(PIN);
-  const previewsBack = watchPreviews(page);
-  const refetched = page.waitForRequest((r) => r.url().includes('/api/frontdesk/checkout-preview?'), { timeout: 5_000 });
+  // 拒绝后全团和勾选的团员会分别重取，后者还在取时收银台不会接受回车。
+  const refetched = page.waitForRequest(
+    (r) => {
+      const url = new URL(r.url());
+      return url.pathname === '/api/frontdesk/checkout-preview' && url.searchParams.get('ids') === String(idOf(aTag));
+    },
+    { timeout: 5_000 },
+  );
   await page.getByTestId('pay-pin-ok').click();
   await expect(page.getByText('余额刚刚有变化，请重新核对').first()).toBeVisible();
-  await refetched;
+  const preview = await (await refetched).response();
+  expect(preview?.status()).toBe(200);
+  await preview?.finished();
   await page.unroute(leave);
   await expect(page.getByTestId('pay-pin')).toHaveCount(0);
   expect(await balance()).toBe(500_000);
   await expect(summary).toHaveAttribute('data-ripe', 'true');
-  await previewsBack(); // 重取的应收回来以前页面不认回车（preview-settled.ts）
   await keysReady(page);
   await page.keyboard.press('Enter');
   await page.getByTestId('pay-pin').fill(PIN);

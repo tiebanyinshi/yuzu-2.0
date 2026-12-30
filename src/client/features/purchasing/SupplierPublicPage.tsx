@@ -209,7 +209,7 @@ function useSubmit(token: string, onDone: (v: SupplierPublicView) => void) {
     try {
       savePending(token, p);
     } catch {
-      setError('这台设备记不下这次提交（可能是无痕模式或存储满了）。为免断网时重复登记，这次没有提交：请换一个浏览器打开链接，或直接联系门店采购。');
+      setError('本机无法保存记录，这次没有提交。请保留浏览器数据，联系门店采购核对之前的提交。');
       return;
     }
     await send(p);

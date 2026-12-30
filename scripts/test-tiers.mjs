@@ -2,6 +2,7 @@
 //   npm run test:unit    秒级：不要数据库的用例（看导入关系自动认，不用改文件名）。写代码途中随时跑。
 //   npm run test:quick   快测：秒级那一档 + 测试计划挑出的集成测试（scripts/test-plan.mjs：按导入关系、模块名与风险挑，
 //                        和 CI 的 PR 一样；改到高风险的文件就是全量）。写完一块跑一次。
+//   npm run test:quick -- --all   本机复现全量，按单元和集成分档各跑一次。
 //   npm test             门禁：全量，交 PR 前与 CI 跑。
 // 加 --list 只列出会跑哪些文件、不跑。
 
@@ -138,7 +139,7 @@ export function fullFiles(repo) {
   return quickFiles(repo, { integration: { all: true, files: repo.tests.filter((file) => !unit.has(file)) } });
 }
 
-export async function allTests(args) {
+export async function allTests(args, isolated = true) {
   if (args.length && (args.length !== 1 || args[0] !== '--list')) throw new Error('全量只支持 --all 或 --all --list');
   const { unit, related } = fullFiles(localUnit());
   console.log('本机全量 · 单元 ' + unit.length + ' 文件 · 集成 ' + related.length + ' 文件 · 不含浏览器验收');
@@ -147,8 +148,7 @@ export async function allTests(args) {
     for (const f of related) console.log('集成 ' + f);
     return;
   }
-  run(unit, ['-c', 'vitest.unit.config.ts']);
-  if (related.length) return (await import('./workspace/lab.mjs')).lab(related);
+  return runSelected(unit, related, isolated);
 }
 
 export async function changedTests(args) {
@@ -169,19 +169,20 @@ export async function changedTests(args) {
     throw new Error(message);
   }
   if (list) return;
-  run(unit, ['-c', 'vitest.unit.config.ts']);
-  if (related.length) return (await import('./workspace/lab.mjs')).lab(related);
+  return runSelected(unit, related, true);
 }
 
 async function main() {
   const [tier, ...rest] = process.argv.slice(2);
   const listOnly = rest.includes('--list');
   if (tier !== 'unit' && tier !== 'quick') {
-    console.error('用法：node scripts/test-tiers.mjs unit|quick [--list] [--isolated]');
+    console.error('用法：node scripts/test-tiers.mjs unit|quick [--list] [--all] [--isolated]');
     process.exit(2);
   }
   const isolated = rest.includes('--isolated');
-  if (rest.some((k) => k !== '--list' && k !== '--isolated') || (isolated && tier !== 'quick')) throw new Error('只支持 --list，quick 另支持 --isolated');
+  const all = rest.includes('--all');
+  if (rest.some((k) => k !== '--list' && k !== '--isolated' && k !== '--all') || ((isolated || all) && tier !== 'quick')) throw new Error('只支持 --list，quick 另支持 --all 和 --isolated');
+  if (all) return allTests(listOnly ? ['--list'] : [], isolated);
   if (tier === 'unit') {
     const { tests, unitTests } = localUnit();
     console.log(`秒级这一档：${unitTests.length} 个文件不要数据库（一共 ${tests.length} 个用例文件）`);
@@ -191,11 +192,14 @@ async function main() {
 
   // 快测与 CI 共用一次收集结果。即使全量也只再跑需要数据库的那一份。
   const { collectRepo, makePlan, describePlan } = await import('./test-plan.mjs');
-  const repo = collectRepo({ base: 'origin/main', head: null });
+  const repo = await collectRepo({ base: 'origin/main', head: null });
   const plan = makePlan(repo);
   const { unit, related } = quickFiles(repo, plan);
   console.log(describePlan(plan));
-  if (listOnly) return;
+  if (!listOnly) return runSelected(unit, related, isolated);
+}
+
+async function runSelected(unit, related, isolated) {
   run(unit, ['-c', 'vitest.unit.config.ts']);
   if (!related.length) return;
   if (isolated) return (await import('./workspace/lab.mjs')).lab(related);

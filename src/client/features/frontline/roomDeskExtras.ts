@@ -252,9 +252,10 @@ export function useRoomExtras(c: ExtrasCtx) {
     }));
     if (!done) return keepRefused(again, cart, c.order);
     c.refresh();
+    const freeFruit = Boolean(menu.rules.fruitFree) && outlet === 'fruit';
     c.say(
       `已下单：${roomName(r)} · ${ROOM_ORDER_OUTLET_LABELS[outlet]}`,
-      `${names}${orderNote ? `（整单备注：${orderNote}）` : ''}，${formatYuan(total)} 挂在手牌 ${target.tagCode}；出品单已送到${ROOM_ORDER_OUTLET_LABELS[outlet]}`,
+      `${names}${orderNote ? `（整单备注：${orderNote}）` : ''}，${freeFruit ? '免费（¥0.00）' : formatYuan(total)} 挂在手牌 ${target.tagCode}；出品单已送到${ROOM_ORDER_OUTLET_LABELS[outlet]}`,
       r.key,
     );
   };
