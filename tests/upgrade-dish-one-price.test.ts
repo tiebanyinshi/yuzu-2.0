@@ -16,7 +16,7 @@ import { loadConfig } from '../src/server/config';
 import { createSql, type Sql } from '../src/server/db';
 import { migrate } from '../src/server/migrate';
 import type { DishesBoard } from '../src/shared/dishes';
-import { api, login, PASSWORD, schemaWhere, TEST_DB } from './helpers';
+import { api, login, oldSchema, PASSWORD, schemaWhere, TEST_DB } from './helpers';
 
 const FILE = '918_dish_one_price.sql';
 const DOWN = new URL('../docs/rollback/918_dish_one_price.down.sql', import.meta.url);
@@ -45,7 +45,7 @@ interface Fixture {
 
 /** 918 之前的库（除了 918 别的迁移都执行过，和要升级的门店一样）：几道几档价的菜、一道一档的菜、一个按摩项目、乙店的本店价、买角代号、一行已挂的「水煮鱼（优选）」 */
 async function oldStore(): Promise<Fixture> {
-  await schemaWhere(sql, (f) => f !== FILE);
+  sql = await oldSchema(sql, FILE, (s) => schemaWhere(s, (f) => f !== FILE));
   const [owner] = await sql<{ id: number }[]>`
     INSERT INTO staff (username, display_name, role, password_hash, must_change_password) VALUES ('owner', '老店主', 'owner', ${await hashPassword(PASSWORD)}, false) RETURNING id`;
   await sql`INSERT INTO staff (username, display_name, role, password_hash, must_change_password) VALUES ('clerk', '前台', 'clerk', ${await hashPassword(PASSWORD)}, false)`;
@@ -223,7 +223,7 @@ describe('迁移 918：一道菜一个售价（SM11）', () => {
   });
 
   it('没有几档价的库：什么都不改、不写清单', async () => {
-    await schemaWhere(sql, (f) => f !== FILE);
+    sql = await oldSchema(sql, FILE, (s) => schemaWhere(s, (f) => f !== FILE));
     const [owner] = await sql<{ id: number }[]>`
       INSERT INTO staff (username, display_name, role, password_hash, must_change_password) VALUES ('owner', '老店主', 'owner', ${await hashPassword(PASSWORD)}, false) RETURNING id`;
     const [hot] = await sql<{ id: number }[]>`INSERT INTO kitchen_stations (name, created_by) VALUES ('热菜', ${owner!.id}) RETURNING id`;

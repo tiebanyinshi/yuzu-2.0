@@ -4,21 +4,24 @@
 //   · 桌台、区域打印机、电子菜单设置里原来的数据都不动。全部是合成数据。
 
 import { describe, expect, it } from 'vitest';
+import type { Sql } from '../src/server/db';
 import { migrate } from '../src/server/migrate';
-import { schemaWhere, upgradeSql } from './helpers';
+import { schemaWhere } from './helpers';
+import { restoreBefore } from './schema-snapshot';
 
 const MINE = '924_dining_zones.sql';
 // 建在分区表上的后续迁移（第 3a 批，外键指向 dining_zones）：不能先于 924 执行，旧库里也不放，升级时跟在 924 后面一起补；
 // 1041 删 925 建的表（SM45），同样不能先于 925
 const AFTER_MINE = ['925_menu_category_rules.sql', '926_menu_category_rules_validate.sql', '1041_dish_old_settings_drop.sql'];
 const oldSchema = (f: string) => f !== MINE && !AFTER_MINE.includes(f);
-const sql = upgradeSql();
+const restore = restoreBefore(MINE, 4, (s) => schemaWhere(s, oldSchema));
+let sql: Sql;
 
 const zonesOf = async (store: number) => sql<{ name: string; active: boolean; buffet: boolean }[]>`SELECT name, active, buffet FROM dining_zones WHERE store_id = ${store} ORDER BY sort_order, id`;
 
 describe('迁移 924：分区列表与自助开关', () => {
   it('四个分区在前，别的区名跟在后面；自助开关照电子菜单原来勾的；原来的数据不动', async () => {
-    await schemaWhere(sql, oldSchema);
+    sql = await restore();
     const [entity] = await sql<{ id: number }[]>`SELECT id FROM legal_entities ORDER BY id LIMIT 1`;
     const [s2] = await sql<{ id: number }[]>`INSERT INTO stores (code, name, entity_id) VALUES ('ZB2', '二店', ${entity!.id}) RETURNING id`;
     const [s3] = await sql<{ id: number }[]>`INSERT INTO stores (code, name, entity_id) VALUES ('ZB3', '三店', ${entity!.id}) RETURNING id`;
@@ -59,7 +62,7 @@ describe('迁移 924：分区列表与自助开关', () => {
   });
 
   it('电子菜单设置从没存过（按原来的默认：开着、一个区都没勾）：一个自助区都不开', async () => {
-    await schemaWhere(sql, oldSchema);
+    sql = await restore();
     await sql`INSERT INTO dining_tables (name, area, seats) VALUES ('A1', '散桌', 4)`;
     expect(await migrate(sql)).toEqual([MINE, ...AFTER_MINE]);
     expect((await zonesOf(1)).filter((z) => z.buffet)).toEqual([]);
