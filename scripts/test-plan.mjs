@@ -141,11 +141,11 @@ export function affectsClientLayout(perFile) {
 /**
  * 计划（纯函数，方便单测）。
  * input: { changed: string[], diffs: { [file]: string }, packageContents?: { [file]: { base: string | null, head: string | null } },
- *          tests: string[], unitTests: string[], specs: string[], e2eUnits: { project, file }[], graph: Map,
+ *          tests: string[], unitTests: string[], specs: string[], e2eUnits: { project, file }[], graph: Map | (() => Map),
  *          forceFull?: string, draft?: boolean, skipTabletOnBackend?: boolean }
  */
 export function makePlan(input) {
-  const { changed, diffs = {}, packageContents = {}, tests, unitTests, specs, e2eUnits, graph, forceFull, draft = false, skipTabletOnBackend = false } = input;
+  const { changed, diffs = {}, packageContents = {}, tests, unitTests, specs, e2eUnits, forceFull, draft = false, skipTabletOnBackend = false } = input;
   const reasons = [];
   const versionOnlyFiles = [];
   const perFile = changed.map((file) => {
@@ -227,6 +227,7 @@ export function makePlan(input) {
 
   // 受影响的文件：沿「谁引了我」一路往上（不经过登记处与入口），用例引到其中任何一个就跑
   const changedCode = code.map((f) => f.file);
+  const graph = typeof input.graph === 'function' ? input.graph() : input.graph;
   const affected = affectedBy(changedCode, graph);
   // 模块名只取改到的文件与直接引它的文件（再往上就是半个系统，按名字找会把什么都带上）
   const near = new Set(changedCode);
@@ -506,7 +507,8 @@ function inventory({ base, head }, local = false) {
     return cache.get(path);
   };
   const exists = (path) => read(path) !== null;
-  const tests = listFiles('tests', /\.test\.ts$/);
+  const testSources = listFiles('tests', /\.ts$/);
+  const tests = testSources.filter((file) => file.endsWith('.test.ts'));
   // 开发时只改了测试文件，直接判定这些文件是否需要数据库。
   if (local && diff.changed.every((f) => /^tests\/.*\.test\.ts$/.test(f))) {
     const direct = tests.filter((t) => diff.changed.includes(t));
@@ -514,10 +516,14 @@ function inventory({ base, head }, local = false) {
   }
   const unitTests = tests.filter((t) => !needsDatabase(t, read, exists));
   const specs = listFiles('e2e', /\.spec\.ts$/);
-  const sources = [...listFiles('src', /\.(ts|tsx|mjs)$/), ...tests, ...listFiles('tests', /\.ts$/).filter((f) => !f.endsWith('.test.ts')), ...specs];
-  if (local) sources.push(...listFiles('scripts', /\.mjs$/));
-  const graph = buildGraph(sources, read, exists);
-  return { ...diff, tests, unitTests, specs, graph };
+  // 全量、草稿和仅文档等计划不沿导入关系选测。保留用例清单和数据库判定，按需读源码。
+  const loadGraph = () => {
+    const helpers = testSources.filter((file) => !file.endsWith('.test.ts'));
+    const sources = [...listFiles('src', /\.(ts|tsx|mjs)$/), ...tests, ...helpers, ...specs];
+    if (local) sources.push(...listFiles('scripts', /\.mjs$/));
+    return buildGraph(sources, read, exists);
+  };
+  return { ...diff, tests, unitTests, specs, graph: local ? loadGraph() : loadGraph };
 }
 
 /** 本机开发时的一轮短反馈。与正式计划共用导入图、模块名和业务清单，不影响 CI 和发布选择。 */

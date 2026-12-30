@@ -42,7 +42,7 @@ interface PlanInput {
   unitTests: string[];
   specs: string[];
   e2eUnits: Unit[];
-  graph: Map<string, string[]>;
+  graph: Map<string, string[]> | (() => Map<string, string[]>);
   forceFull?: string;
   draft?: boolean;
   skipTabletOnBackend?: boolean;
@@ -278,6 +278,24 @@ describe('挑用例', () => {
       expect(r.integration.files).toEqual([]);
       expect(r.e2e.units).toEqual([]);
     });
+  });
+
+  it('只有按影响挑选时才构建导入图，挑出的范围不变', () => {
+    let calls = 0;
+    const lazy = {
+      graph: () => {
+        calls++;
+        return graph;
+      },
+    };
+    const file = ['src/server/modules/dishes.ts'];
+    plan(file, { ...lazy, draft: true });
+    plan(file, { ...lazy, forceFull: 'main' });
+    plan(['scripts/test-plan.mjs'], lazy);
+    plan(['docs/TESTING.md'], lazy);
+    expect(calls).toBe(0);
+    expect(plan(file, lazy)).toEqual(plan(file));
+    expect(calls).toBe(1);
   });
 
   it('一般代码：受影响的 + 模块名对上的 + 核心回归；浏览器用例按模块名找，加完整收银流程', () => {
