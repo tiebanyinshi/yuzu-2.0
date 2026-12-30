@@ -19,8 +19,8 @@ set -euo pipefail
 #   OUT_DIR             输出目录，默认 android-room-panel/dist
 #   COPY_TO_DOWNLOADS   设为 1 时顺带复制一份中文命名 APK 到 ~/Downloads/
 
-VERSION_NAME="2.1.3"
-VERSION_CODE="201300"
+VERSION_NAME="2.1.4"
+VERSION_CODE="201400"
 
 APP_DIR="$(cd "$(dirname "$0")" && pwd)"
 REPO_ROOT="$(cd "${APP_DIR}/.." && pwd)"

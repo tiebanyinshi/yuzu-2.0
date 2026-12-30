@@ -1,9 +1,11 @@
 package com.tangqi.roompanel;
 
 import android.app.PendingIntent;
+import android.app.admin.DevicePolicyManager;
 import android.content.Context;
 import android.content.Intent;
 import android.content.SharedPreferences;
+import android.content.pm.InstallSourceInfo;
 import android.content.pm.PackageInfo;
 import android.content.pm.PackageInstaller;
 import android.content.pm.PackageManager;
@@ -140,8 +142,54 @@ public final class PanelUpdater {
         return busy;
     }
 
+    public boolean isDeviceOwner() {
+        try {
+            DevicePolicyManager dpm = (DevicePolicyManager) appContext.getSystemService(Context.DEVICE_POLICY_SERVICE);
+            return dpm != null && dpm.isDeviceOwnerApp(appContext.getPackageName());
+        } catch (Throwable ignored) {
+            return false;
+        }
+    }
+
+    @SuppressWarnings("deprecation")
+    public String getInstallSourcePackage() {
+        try {
+            PackageManager pm = appContext.getPackageManager();
+            String pkg = appContext.getPackageName();
+            if (Build.VERSION.SDK_INT >= 30) {
+                InstallSourceInfo info = pm.getInstallSourceInfo(pkg);
+                if (info != null) {
+                    String installing = info.getInstallingPackageName();
+                    if (installing != null && !installing.trim().isEmpty()) {
+                        return installing.trim();
+                    }
+                    String initiating = info.getInitiatingPackageName();
+                    if (initiating != null && !initiating.trim().isEmpty()) {
+                        return initiating.trim();
+                    }
+                }
+                return "";
+            }
+            String installer = pm.getInstallerPackageName(pkg);
+            return installer == null ? "" : installer.trim();
+        } catch (Throwable ignored) {
+            return "";
+        }
+    }
+
+    public String getSilentUpdateSummary() {
+        return PanelLogic.describeSilentUpdateReadiness(
+                Build.VERSION.SDK_INT,
+                Build.VERSION.RELEASE,
+                canRequestInstall(),
+                isDeviceOwner(),
+                appContext.getPackageName(),
+                getInstallSourcePackage()
+        );
+    }
+
     public boolean canRequestInstall() {
-        return Build.VERSION.SDK_INT < 26 || appContext.getPackageManager().canRequestPackageInstalls();
+        return isDeviceOwner() || Build.VERSION.SDK_INT < 26 || appContext.getPackageManager().canRequestPackageInstalls();
     }
 
     public long installedVersionCode() {
@@ -317,6 +365,7 @@ public final class PanelUpdater {
             long nowElapsed = SystemClock.elapsedRealtime();
             if (!PanelLogic.shouldAutoTriggerOtaInstall(
                     Build.VERSION.SDK_INT,
+                    isDeviceOwner(),
                     inBackground,
                     foregroundIdleMs,
                     waitingConfirm,
