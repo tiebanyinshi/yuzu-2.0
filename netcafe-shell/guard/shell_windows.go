@@ -169,7 +169,7 @@ func (d desktops) show(target surface) bool {
 }
 
 // 当前线程保留在登录时的 Windows 默认桌面。只启动系统 Explorer，不接收路径或启动参数。
-func openExplorer() bool {
+func (desktops) openExplorer() bool {
 	root, err := windows.GetSystemWindowsDirectory()
 	if err != nil {
 		return false
@@ -181,6 +181,11 @@ func openExplorer() bool {
 	}
 	go cmd.Wait()
 	return true
+}
+
+func (desktops) explorerReady() bool {
+	win, _, _ := shellWindow.Call()
+	return win != 0
 }
 
 func runShell() bool {
@@ -208,48 +213,14 @@ func runShell() bool {
 	if !<-ready {
 		return false
 	}
-	var nextLaunch, waitingSince time.Time
-	var opened bool
+	var controller desktopController
 	for {
 		select {
 		case <-done:
 			return false
 		default:
 		}
-		actual := d.current()
-		// 冷启动、外壳重启及授权终止时先退回独立待机桌面。服务端确认后才允许切回。
-		if !opened && actual == native {
-			d.show(lobby)
-			actual = d.current()
-		}
-		cmd := instructionFor(actual)
-		if actual != unknown {
-			if cmd.Play {
-				win, _, _ := shellWindow.Call()
-				if win == 0 {
-					opened = false
-					d.show(lobby)
-					if waitingSince.IsZero() {
-						waitingSince = time.Now()
-					}
-					if time.Now().After(nextLaunch) {
-						openExplorer()
-						nextLaunch = time.Now().Add(8 * time.Second)
-					}
-					cmd.Message = "正在进入 Windows 桌面"
-					if time.Since(waitingSince) > 15*time.Second {
-						cmd.Message = "桌面未就绪，请联系前台核对计时"
-					}
-				} else if d.show(native) {
-					waitingSince = time.Time{}
-					opened = true
-				}
-			} else {
-				waitingSince = time.Time{}
-				opened = false
-				d.show(lobby)
-			}
-		}
+		cmd := controller.advance(d, instructionFor, time.Now())
 		select {
 		case updates <- cmd:
 		default:
