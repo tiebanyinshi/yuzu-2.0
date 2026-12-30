@@ -2,21 +2,10 @@
 //   店主在 ERP「费用与备用金」登记打款 → 从打款「用这笔钱登记报销」（按次、无票）→ 报销提交后由负责人审批（8.2.12 起不再登记即确认）
 //   → 回到打款登记退回（金额默认是未退回）→ 这笔打款已平，每日平账里也是已平；自检全部通过。
 // 依赖四套演示数据（仅独立演示库）；账号：店主 linlan，密码 yuzu2026。只在门店电脑尺寸执行。
-import { expect, test, type Page } from '@playwright/test';
+import { expect, test } from '@playwright/test';
 import { deputyApproveClaim, makeDeputy } from './deputy';
-import { passPortal } from './portal';
+import { loginToMainOrErp as login } from './portal';
 import { pickStaff } from './pick-staff';
-
-const PASSWORD = 'yuzu2026';
-
-async function login(page: Page, username: string) {
-  await page.goto('/login');
-  await page.fill('#username', username);
-  await page.fill('#password', PASSWORD);
-  await page.getByRole('button', { name: '登录' }).click();
-  await passPortal(page);
-  await expect(page.getByRole('navigation', { name: /主导航|ERP 导航/ })).toBeVisible({ timeout: 30_000 });
-}
 
 test.describe('费用与备用金', () => {
   test.skip(({ viewport }) => (viewport?.width ?? 0) < 1280, '会登记单据的流程只在门店电脑尺寸执行一次');

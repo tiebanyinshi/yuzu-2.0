@@ -9,19 +9,10 @@ import type { RoomCategoriesAdmin } from '../src/shared/room-center';
 import type { SpaceLedger } from '../src/shared/spaces';
 import type { Catalog } from '../src/shared/types';
 import { restoreItemRoomGroupsAfterEach } from './item-room-groups-restore';
-import { passPortal } from './portal';
+import { loginToMain as login } from './portal';
 
 // 往生效中的价目表里新增项目会自动补建「康疗」「大堂按摩」两个项目分类：用完删掉，不然同一通道后面的用例导入价目表要先确认存疑分类
 restoreItemRoomGroupsAfterEach();
-
-async function login(page: Page) {
-  await page.goto('/login');
-  await page.fill('#username', 'linlan');
-  await page.fill('#password', 'yuzu2026');
-  await page.getByRole('button', { name: '登录', exact: true }).click();
-  await passPortal(page);
-  await expect(page.getByRole('navigation', { name: '主导航' })).toBeVisible({ timeout: 30_000 });
-}
 
 async function call<T>(page: Page, method: 'get' | 'post' | 'put', url: string, data?: unknown): Promise<T> {
   const res = await page.request[method](url, data === undefined ? undefined : { data });
@@ -63,7 +54,7 @@ async function registerInActivePriceList(page: Page, itemId: number, name: strin
 
 test('项目与房间：设首选、不能做，保存；单个项目单独设、改回跟分类；房型树与消费项目指过来', async ({ page }, info) => {
   test.skip(info.project.name !== '门店电脑', '会改房型能做的项目（做完还原），只在门店电脑尺寸跑一次');
-  await login(page);
+  await login(page, 'linlan');
   const s = String(Date.now()).slice(-5);
   const cat = `E2E类${s}`;
   const name = `E2E项目${s}`;
@@ -186,7 +177,7 @@ test('项目与房间：设首选、不能做，保存；单个项目单独设�
 // 没设过写「照价目表」、照实显示；改一格保存以后照表；「改回照价目表」再存回去。做完还原，项目、房型停用。
 test('项目与房间：轰趴房也进表，没设照价目表，改一格照表、能改回', async ({ page }, info) => {
   test.skip(info.project.name !== '门店电脑', '会改房型能做的项目（做完还原），只在门店电脑尺寸跑一次');
-  await login(page);
+  await login(page, 'linlan');
   const s = String(Date.now()).slice(-5);
   const cat = `E2E类${s}`;
   const name = `E2E项目${s}`;

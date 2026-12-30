@@ -1,19 +1,8 @@
 // 8.2.2 浏览器验收（docs/V8222_TECHNICIANS.md）：预约「一报多」默认 3 行、能再加一行；后台技师名册下面有「导入技师」与模板下载。
 // 店主 2026-12-14（TB5，docs/TECH_1213.md 第 10 节）：「一报多」从前台「预约」挪到技师预约页的页头。
 // 依赖演示数据（仅独立演示库）；账号：店主 linlan，密码 yuzu2026。只看页面、不提交。
-import { expect, test, type Page } from '@playwright/test';
-import { passPortal } from './portal';
-
-const PASSWORD = 'yuzu2026';
-
-async function login(page: Page, username: string) {
-  await page.goto('/login');
-  await page.fill('#username', username);
-  await page.fill('#password', PASSWORD);
-  await page.getByRole('button', { name: '登录' }).click();
-  await passPortal(page);
-  await expect(page.getByRole('navigation', { name: '主导航' })).toBeVisible({ timeout: 30_000 });
-}
+import { expect, test } from '@playwright/test';
+import { loginToMain as login } from './portal';
 
 test('一报多：默认 3 行，再加一行变 4 行；没填客人时不能提交', async ({ page }) => {
   await login(page, 'linlan');

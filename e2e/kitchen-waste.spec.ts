@@ -2,19 +2,8 @@
 // 只碰备菜（不扣库存）：后台加一样新备菜 → 后厨总览上做好一批（绿、倒计时）→ 倒掉 → 损耗里多一条「变质」→ 撤销。
 // 不记菜品、原料的损耗（会扣演示库的库存）。集成：tests/kitchen-waste。
 
-import { expect, test, type Page } from '@playwright/test';
-import { passPortal } from './portal';
-
-const PASSWORD = 'yuzu2026';
-
-async function login(page: Page, username: string) {
-  await page.goto('/login');
-  await page.fill('#username', username);
-  await page.fill('#password', PASSWORD);
-  await page.getByRole('button', { name: '登录' }).click();
-  await passPortal(page);
-  await expect(page.getByRole('navigation', { name: '主导航' })).toBeVisible({ timeout: 30_000 });
-}
+import { expect, test } from '@playwright/test';
+import { loginToMain as login } from './portal';
 
 test.describe('后厨：备菜与损耗', () => {
   test('做好一批开始倒计时（绿）；倒掉记一条损耗，能撤销；损耗五个原因按钮都在、点开能选托盘 / 菜品 / 原料', async ({ page }) => {

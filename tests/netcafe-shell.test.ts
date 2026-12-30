@@ -130,6 +130,22 @@ describe('机位外壳不依赖网页决定锁定', () => {
     expect(l.keys).toHaveLength(0);
     expect(l.ran).toBe(0);
   });
+  it('预览下机后先等空闲确认，再接下一单，无需重启', async () => {
+    const { l, host, s } = lab();
+    host.simulation = true;
+    await s.poll();
+    await s.end();
+    l.reply.seat = { ...active, usageId: 8 };
+    await s.poll();
+    expect(s.screen().seat.status).toBe('ended');
+    l.reply.seat = { status: 'locked', spaceCode: 'NB07', serverTime };
+    await s.poll();
+    expect(s.screen().seat.status).toBe('locked');
+    l.reply.seat = { ...active, usageId: 9 };
+    await s.poll();
+    expect(s.screen().seat.status).toBe('active');
+    expect(l.restarted).toBe(0);
+  });
   it('活动中断网清掉手牌与菜单，原单可恢复，一换客就锁，倒计时最多重启一次', async () => {
     const { l, s } = lab();
     await s.poll();

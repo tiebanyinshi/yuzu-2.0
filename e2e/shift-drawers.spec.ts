@@ -2,21 +2,12 @@
 // 交班表列出当班的人与各人经办 → 交班 → 切回按人交班。依赖演示数据（仅独立演示库）；账号：店主 linlan、店员 ajie，密码 yuzu2026。
 // 交班方式是全店的规则：用例结束（含失败）时切回按人交班，之后的用例照旧按人开班（浏览器验收串行执行）。可重复执行。
 import { randomUUID } from 'node:crypto';
-import { expect, test, type APIRequestContext, type Page } from '@playwright/test';
+import { expect, test, type APIRequestContext } from '@playwright/test';
 import type { ShiftRecord } from '../src/shared/checkout';
-import { passPortal } from './portal';
+import { loginToMain as login } from './portal';
 import { closeShiftAtExpected } from './shift';
 
 const PASSWORD = 'yuzu2026';
-
-async function login(page: Page, username: string) {
-  await page.goto('/login');
-  await page.fill('#username', username);
-  await page.fill('#password', PASSWORD);
-  await page.getByRole('button', { name: '登录' }).click();
-  await passPortal(page);
-  await expect(page.getByRole('navigation', { name: '主导航' })).toBeVisible({ timeout: 30_000 });
-}
 
 /**
  * 这个账号此刻在班上（之前的用例或上次中断留下的）：按应有现金交掉（店主可以替别人交，钱箱上别人也一起离开）；

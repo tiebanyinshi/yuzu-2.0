@@ -1,22 +1,14 @@
 // Design 素材库（8.1.33，docs/BOARDS.md 第 4 节）：店主上传一张图 → 设成「门户页 · 顶部横幅」→ 门户页顶上出现横幅 → 切回不用素材，横幅消失。
 // 只在门店电脑尺寸跑一次（会写数据；每次用不同颜色的图，免得同一个文件被认成已有的那份）。
-import { expect, test, type Page } from '@playwright/test';
+import { expect, test } from '@playwright/test';
 import { solidPng } from '../src/server/modules/legacy/samples';
-import { passPortal } from './portal';
-
-async function login(page: Page) {
-  await page.goto('/login');
-  await page.fill('#username', 'linlan');
-  await page.fill('#password', 'yuzu2026');
-  await page.getByRole('button', { name: '登录' }).click();
-  await passPortal(page);
-}
+import { loginThroughPortal as login } from './portal';
 
 test.describe('Design 素材库', () => {
   test.skip(({ viewport }) => (viewport?.width ?? 0) < 1280, '会写数据的流程只在门店电脑尺寸执行一次');
 
   test('上传图片 → 设成门户横幅 → 门户看得到 → 切回不用素材', async ({ page }) => {
-    await login(page);
+    await login(page, 'linlan');
     const stamp = Date.now();
     const name = `E2E横幅${stamp.toString(36)}`;
     await page.goto('/admin/design/library');
@@ -67,7 +59,7 @@ test.describe('Design 素材库', () => {
   });
   test('一直开着的门户页：别处换了横幅，一分钟内自己跟上（不用刷新）', async ({ page }) => {
     await page.clock.install();
-    await login(page);
+    await login(page, 'linlan');
     const stamp = Date.now();
     const cur = (await (await page.request.get('/api/design/current')).json()) as Record<string, number | null>;
     const before = cur['portal.banner'] ?? null;
@@ -91,7 +83,7 @@ test.describe('Design 素材库', () => {
     await expect(page.getByTestId('portal-banner')).toHaveCount(0);
   });
   test('两个窗口：一个窗口作废了待确认的一笔、又记下另一笔，另一个窗口跟着换，不会拿旧的一笔重提盖掉（Codex 审查）', async ({ page, context }) => {
-    await login(page);
+    await login(page, 'linlan');
     const me = (await (await page.request.get('/api/auth/me')).json()) as { store: { id: number; name: string } };
     const cur = ((await (await page.request.get('/api/design/current')).json()) as Record<string, number | null>)['portal.banner'] ?? null;
     const record = (opKey: string) => ({

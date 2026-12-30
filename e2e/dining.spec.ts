@@ -8,37 +8,22 @@
 // 菜品 SKU 表第 2 批（SM17）：点单页只刷手牌不能点餐厅的菜，要先开台、在桌上点——主流程在一张专用桌上点（e2e/dining-table.ts）。
 import { randomUUID } from 'node:crypto';
 import { expect, test, type Page } from '@playwright/test';
+import { getJson } from './api';
 import type { DiningAdmin, DiningMenu, KitchenBoard } from '../src/shared/dining';
 import { formatYuan } from '../src/shared/money';
 import { closeOrderTable, ensureOrderTable } from './dining-table';
 import { ensureDish } from './dish-fixture';
 import { useKitchenScreen } from './kitchen-screen';
 import { clickNav } from './nav';
-import { passPortal } from './portal';
+import { loginToMain as login } from './portal';
 import { logoutByApi } from './session';
 
-const PASSWORD = 'yuzu2026';
 // 8.1.7：点单页先选一处（餐厅 / 水吧 / 果吧）再点菜；两道菜的点单分类在准备时写明（不靠默认归类）
 const DISHES = [
   { name: 'E2E 宫保鸡丁', category: 'E2E 餐饮', price: 4800, station: 'E2E 热菜', outlet: 'restaurant', slot: 'restaurant:餐饮' },
   { name: 'E2E 柠檬茶', category: 'E2E 餐饮', price: 1500, station: 'E2E 水吧', outlet: 'water', slot: 'water:手作饮料' },
 ] as const;
 const [HOT, TEA] = DISHES;
-
-async function login(page: Page, username: string) {
-  await page.goto('/login');
-  await page.fill('#username', username);
-  await page.fill('#password', PASSWORD);
-  await page.getByRole('button', { name: '登录' }).click();
-  await passPortal(page);
-  await expect(page.getByRole('navigation', { name: '主导航' })).toBeVisible({ timeout: 30_000 });
-}
-
-async function getJson<T>(page: Page, url: string): Promise<T> {
-  const res = await page.request.get(url);
-  expect(res.ok(), `${url} → ${res.status()}`).toBe(true);
-  return (await res.json()) as T;
-}
 
 async function send(page: Page, method: 'post' | 'put', url: string, data?: unknown) {
   const res = await page.request[method](url, data === undefined ? {} : { data });

@@ -12,6 +12,7 @@
 // 结束时恢复原样（挪法另有一条不开页面的用例核对，#493）；走查客人的明细作废、来访撤销，芯片号解绑，可重复执行。
 import { randomUUID } from 'node:crypto';
 import { expect, request, test, type APIRequestContext, type Browser, type Page } from '@playwright/test';
+import { getJson } from './api';
 import { minuteOfDay } from '../src/shared/business-date';
 import type { DiningAdmin } from '../src/shared/dining';
 import { DEFAULT_MEAL_PERIODS, mealPeriodAt, type MealEntryRow, type MealPeriod } from '../src/shared/dining-meals';
@@ -42,12 +43,6 @@ async function login(page: Page, username: string) {
   await page.getByRole('button', { name: '登录', exact: true }).click();
   await passPortal(page);
   await expect(page.getByRole('navigation', { name: '主导航' })).toBeVisible({ timeout: 30_000 });
-}
-
-async function getJson<T>(page: Page, url: string): Promise<T> {
-  const res = await page.request.get(url);
-  expect(res.ok(), `${url} → ${res.status()}`).toBe(true);
-  return (await res.json()) as T;
 }
 
 async function send<T = unknown>(page: Page, method: 'post' | 'put', url: string, data?: unknown): Promise<T> {

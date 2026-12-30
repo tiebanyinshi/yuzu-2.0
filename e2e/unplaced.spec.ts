@@ -10,7 +10,7 @@ import type { DiningAdmin } from '../src/shared/dining';
 import type { FrontdeskRules } from '../src/shared/frontdesk';
 import { ensureDish, offDish } from './dish-fixture';
 import { expectFits } from './fits';
-import { passPortal } from './portal';
+import { loginAndCheckRedirect as login } from './portal';
 
 const PASSWORD = 'yuzu2026';
 const BASE = process.env.E2E_BASE_URL ?? 'http://localhost:8080';
@@ -26,14 +26,6 @@ const DEVICES = [
   { width: 360, height: 800 },
 ];
 
-async function login(page: Page, username: string) {
-  await page.goto('/login');
-  await page.fill('#username', username);
-  await page.fill('#password', PASSWORD);
-  await page.getByRole('button', { name: '登录' }).click();
-  await passPortal(page);
-  await page.waitForURL((u) => !u.pathname.startsWith('/login'));
-}
 async function send<T>(api: APIRequestContext, method: 'get' | 'post' | 'put', url: string, data?: unknown): Promise<T> {
   const res = await api[method](url, data === undefined ? {} : { data });
   expect(res.ok(), `${url} → ${res.status()} ${await res.text()}`).toBe(true);

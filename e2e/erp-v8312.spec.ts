@@ -3,22 +3,13 @@
 //   · FR-06 收货单：表头有「入库日期」与「到货日期（选填）」
 // 只读（不登记单据），可以重复跑。账号：店主 linlan。
 import { expect, test, type Page } from '@playwright/test';
-import { passPortal } from './portal';
-
-async function login(page: Page) {
-  await page.goto('/login');
-  await page.fill('#username', 'linlan');
-  await page.fill('#password', 'yuzu2026');
-  await page.getByRole('button', { name: '登录' }).click();
-  await passPortal(page);
-  await expect(page.getByRole('navigation', { name: /主导航|ERP 导航/ })).toBeVisible({ timeout: 30_000 });
-}
+import { loginToMainOrErp as login } from './portal';
 
 const countOf = async (page: Page, testId: string) => Number(((await page.getByTestId(testId).innerText()).match(/(\d+)\s*$/) ?? [])[1]);
 
 test.describe('8.3.12 ERP 物品档案', () => {
   test('库存列表的「有库存」「无库存」与分类叠加；收货单有到货日期', async ({ page }) => {
-    await login(page);
+    await login(page, 'linlan');
     await page.goto('/inventory/stock');
     await expect(page.getByTestId('stock-filter-all')).toBeVisible();
     const order = await page.locator('[data-testid^="stock-filter-"]').evaluateAll((els) => els.map((e) => e.getAttribute('data-testid')));

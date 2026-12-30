@@ -9,17 +9,7 @@
 import { expect, test, type Page } from '@playwright/test';
 import type { EmenuAdmin } from '../src/shared/emenu';
 import { defaultStudioDoc, type StudioState } from '../src/shared/studio';
-import { passPortal } from './portal';
-
-const PASSWORD = 'yuzu2026';
-
-async function login(page: Page) {
-  await page.goto('/login');
-  await page.fill('#username', 'linlan');
-  await page.fill('#password', PASSWORD);
-  await page.getByRole('button', { name: '登录' }).click();
-  await passPortal(page);
-}
+import { loginThroughPortal as login } from './portal';
 
 async function resetDraft(page: Page): Promise<boolean> {
   const res0 = await page.request.get('/api/studio/emenu');
@@ -55,7 +45,7 @@ test.describe('2026-12-15 工作台：顶对齐、复制粘贴、添加版式、
   test('版式里顶对齐与复制粘贴、添加 / 导出 / 上传版式；普通画布文本框跟着字（会写草稿，不发布）', async ({ page }, info) => {
     test.skip(info.project.name !== '门店电脑', '整套流程只跑一次');
     test.setTimeout(180_000);
-    await login(page);
+    await login(page, 'linlan');
     expect(await resetDraft(page)).toBe(true);
     const canvas = page.getByTestId('studio-template-canvas');
     const slotBox = async (key: string) => (await canvas.locator(`[data-studio-slot="${key}"]`).first().boundingBox())!;

@@ -2,17 +2,8 @@
 // 依赖演示数据（仅独立演示库），账号：店主 linlan、店员 xiaozhou，密码 yuzu2026。
 // 每次用新的名字建班次与考勤组（组里只有 xiaozhou），排在下周（不碰今天以前的日子）；收尾时把排的清掉并发布、停用组。
 import { randomUUID } from 'node:crypto';
-import { expect, test, type Page } from '@playwright/test';
-import { passPortal } from './portal';
-
-async function login(page: Page, username: string) {
-  await page.goto('/login');
-  await page.fill('#username', username);
-  await page.fill('#password', 'yuzu2026');
-  await page.getByRole('button', { name: '登录' }).click();
-  await passPortal(page);
-  await page.waitForURL((u) => !u.pathname.startsWith('/login'));
-}
+import { expect, test } from '@playwright/test';
+import { loginAndCheckRedirect as login } from './portal';
 
 type Setup = { shifts: { id: number; name: string }[]; groups: { id: number; name: string; version: number }[]; employees: { staffId: number; name: string }[] };
 

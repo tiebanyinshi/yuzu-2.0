@@ -7,13 +7,13 @@
 // 专用菜品、档口、桌台（E2E 817 开头）留着下次沿用；开始时收掉上次中断留下的开台，结束时退菜撤台、关闭餐饮功能，可重复执行。
 import { randomUUID } from 'node:crypto';
 import { expect, test, type Page } from '@playwright/test';
+import { getJson } from './api';
 import type { DiningAdmin, DiningMenu, DiningReceipt, KitchenBoard, TableSessionDetail, TablesAdmin, TablesBoard } from '../src/shared/dining';
 import { ensureDish } from './dish-fixture';
 import { useKitchenScreen } from './kitchen-screen';
-import { passPortal } from './portal';
+import { loginToMain as login } from './portal';
 import { logoutByApi } from './session';
 
-const PASSWORD = 'yuzu2026';
 const DISHES = [
   { name: 'E2E 817 宫保鸡丁', category: 'E2E 817 餐饮', price: 4800, station: 'E2E 817 热菜', slot: 'restaurant:餐饮' },
   { name: 'E2E 817 青岛啤酒', category: 'E2E 817 餐饮', price: 1800, station: 'E2E 817 吧台', slot: 'restaurant:酒水' },
@@ -26,24 +26,9 @@ const [KUNGPAO, BEER, SAGO, MOJITO, FRUIT] = DISHES;
 const BOX = 'E2E 817 观澜';
 const BAR = 'E2E 817 W1';
 
-async function login(page: Page, username: string) {
-  await page.goto('/login');
-  await page.fill('#username', username);
-  await page.fill('#password', PASSWORD);
-  await page.getByRole('button', { name: '登录' }).click();
-  await passPortal(page);
-  await expect(page.getByRole('navigation', { name: '主导航' })).toBeVisible({ timeout: 30_000 });
-}
-
 async function relogin(page: Page, username: string) {
   await logoutByApi(page);
   await login(page, username);
-}
-
-async function getJson<T>(page: Page, url: string): Promise<T> {
-  const res = await page.request.get(url);
-  expect(res.ok(), `${url} → ${res.status()}`).toBe(true);
-  return (await res.json()) as T;
 }
 
 async function send<T = unknown>(page: Page, method: 'post' | 'put', url: string, data?: unknown): Promise<T> {

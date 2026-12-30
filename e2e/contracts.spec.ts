@@ -12,6 +12,7 @@ import { randomUUID } from 'node:crypto';
 import { expect, test, type Page } from '@playwright/test';
 import { DEFAULT_PAYMENT_TERMS } from '../src/shared/contracts';
 import { passPortal } from './portal';
+import { refreshOnReturn } from './refresh-on-return';
 import { logoutByApi } from './session';
 import { pickItem } from './pick-item';
 
@@ -273,6 +274,7 @@ test.describe('合同与法务审查（v0.7.31）', () => {
   });
 
   test('修改合同：打开表单以后别人先存了一次，这边再保存提示「刚被别人改过」，不拿后台刷新到的新版本号覆盖别人的修改（Codex 自动审查 d64e3ed）', async ({ page }) => {
+    await page.clock.install();
     await login(page, 'linlan');
     const me = (await (await page.request.get('/api/auth/me')).json()) as { calendarToday: string };
     const today = me.calendarToday;
@@ -302,10 +304,7 @@ test.describe('合同与法务审查（v0.7.31）', () => {
     const other = await page.request.put(`/api/erp/contracts/${draft.id}`, { data: { version: draft.version, ...header, content: { ...content, title: theirs } } });
     expect(other.ok(), await other.text()).toBe(true);
     // 这边的页面回到窗口时在后台刷新，拿到了新的版本号；表单里还是打开时的内容
-    await page.waitForTimeout(5_500);
-    const refetched = page.waitForResponse((r) => r.url().endsWith(`/api/erp/contracts/${draft.id}`) && r.request().method() === 'GET');
-    await page.evaluate(() => window.dispatchEvent(new Event('visibilitychange')));
-    await refetched;
+    await refreshOnReturn(page, (url) => url.endsWith(`/api/erp/contracts/${draft.id}`));
     await page.getByTestId('contract-title').fill(`${content.title}（我改的）`);
     await page.getByTestId('contract-save').click();
     await expect(page.getByText('这份合同刚被别人改过').first()).toBeVisible();
@@ -317,6 +316,7 @@ test.describe('合同与法务审查（v0.7.31）', () => {
   });
 
   test('审批对话框开着时单据撤回、改了再提交：提示「审批已经变了」、不能同意，关掉重开后按新的提交审（Codex 自动审查 e426148）', async ({ page }) => {
+    await page.clock.install();
     await login(page, 'linlan');
     const me = (await (await page.request.get('/api/auth/me')).json()) as { calendarToday: string };
     const today = me.calendarToday;
@@ -357,10 +357,7 @@ test.describe('合同与法务审查（v0.7.31）', () => {
     c = await get();
     await post('submit', { version: c.version });
     // 回到窗口时后台刷新：对话框提示审批变了，不能按刚才打开的那次同意
-    await page.waitForTimeout(5_500);
-    const refetched = page.waitForResponse((r) => r.url().endsWith(`/api/erp/contracts/${c.id}`) && r.request().method() === 'GET');
-    await page.evaluate(() => window.dispatchEvent(new Event('visibilitychange')));
-    await refetched;
+    await refreshOnReturn(page, (url) => url.endsWith(`/api/erp/contracts/${c.id}`));
     await expect(page.getByTestId('review-moved')).toBeVisible();
     await expect(page.getByTestId('review-approve')).toBeDisabled();
     // 关掉重新打开：按新的这次提交审

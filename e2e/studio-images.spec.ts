@@ -5,29 +5,14 @@
 //      （分类页签、菜名下面、预览条、设计师只写了中文的字都不留），版权行是英文；切回中文照旧。
 // 只要 seed-demo 的店主 linlan（密码 yuzu2026）。可重复执行。
 import { expect, test, type Browser, type Page } from '@playwright/test';
+import { getJson } from './api';
 import type { EmenuMenu } from '../src/shared/emenu';
 import { defaultStudioDoc, DocSchema, type StudioAssetView, type StudioDoc, type StudioState } from '../src/shared/studio';
-import { passPortal } from './portal';
+import { loginAndCheckRedirect as login } from './portal';
 
-const PASSWORD = 'yuzu2026';
 const XIAOMI = { width: 1355, height: 903 };
 /** 汉字（连同中文标点、全角字符）：与 @shared/emenu 的 emenuHasZh 同一套 */
 const ZH = /[　-〿㐀-䶿一-鿿豈-﫿！-｠]/;
-
-async function login(page: Page) {
-  await page.goto('/login');
-  await page.fill('#username', 'linlan');
-  await page.fill('#password', PASSWORD);
-  await page.getByRole('button', { name: '登录' }).click();
-  await passPortal(page);
-  await page.waitForURL((u) => !u.pathname.startsWith('/login'));
-}
-
-async function getJson<T>(page: Page, url: string): Promise<T> {
-  const res = await page.request.get(url);
-  expect(res.ok(), `${url} → ${res.status()}`).toBe(true);
-  return (await res.json()) as T;
-}
 
 async function send<T = unknown>(page: Page, method: 'post' | 'put', url: string, data?: unknown): Promise<T> {
   const res = await page.request[method](url, data === undefined ? {} : { data });
@@ -130,7 +115,7 @@ function syntheticMenu(): EmenuMenu {
 async function pad(browser: Browser, baseURL: string | undefined) {
   const ctx = await browser.newContext({ baseURL, viewport: XIAOMI, hasTouch: true, locale: 'zh-CN', timezoneId: 'Asia/Shanghai' });
   const page = await ctx.newPage();
-  await login(page);
+  await login(page, 'linlan');
   await page.emulateMedia({ reducedMotion: 'reduce' });
   await page.route('**/api/emenu/**', (route, request) => {
     const url = new URL(request.url());
@@ -167,7 +152,7 @@ test.describe('8.4.x 电子菜单工作台需求汇总 4', () => {
   test('工作台导入图片：只在这一页、垫在菜下面、铺满整页；换一页看不到；右边改上下、改成每一页都有（会写草稿，不发布）', async ({ page }, info) => {
     test.skip(info.project.name !== '门店电脑', '整套流程只跑一次');
     test.setTimeout(120_000);
-    await login(page);
+    await login(page, 'linlan');
     await resetDraft(page);
     // 画布上的菜单用合成的（演示库的电子菜单不一定有两页）：只读，不改后台
     // 只换菜单本身；画布顶上的「菜单」下拉读的 /api/studio/emenu/menus 照真的（电子菜单第 E2 批）

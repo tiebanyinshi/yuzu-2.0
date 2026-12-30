@@ -5,16 +5,7 @@
 // 账号：店主 linlan，密码 yuzu2026（仅独立演示库）。
 import { expect, test, type Page } from '@playwright/test';
 import type { RoomCategoriesAdmin } from '../src/shared/room-center';
-import { passPortal } from './portal';
-
-async function login(page: Page) {
-  await page.goto('/login');
-  await page.fill('#username', 'linlan');
-  await page.fill('#password', 'yuzu2026');
-  await page.getByRole('button', { name: '登录', exact: true }).click();
-  await passPortal(page);
-  await expect(page.getByRole('navigation', { name: '主导航' })).toBeVisible({ timeout: 30_000 });
-}
+import { loginToMain as login } from './portal';
 
 async function call<T>(page: Page, method: 'get' | 'post' | 'put', url: string, data?: unknown): Promise<T> {
   const res = await page.request[method](url, data === undefined ? undefined : { data });
@@ -24,7 +15,7 @@ async function call<T>(page: Page, method: 'get' | 'post' | 'put', url: string, 
 
 test('价格总览：未定价标红；改收费按小时、只卖套餐，总览与房型树一起变', async ({ page }, info) => {
   test.skip(info.project.name !== '门店电脑', '会建一个房型（做完停用），只在门店电脑尺寸跑一次');
-  await login(page);
+  await login(page, 'linlan');
   const s = String(Date.now()).slice(-5);
   const name = `E2E计时房${s}`;
   const made = await call<RoomCategoriesAdmin>(page, 'post', '/api/admin/room-categories', {

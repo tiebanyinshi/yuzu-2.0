@@ -2,14 +2,14 @@
 // 以及在房间面板手动放宽后实时双向同步回写价目表与前台排房；到期 2027-02-19；来源 PR #868
 import { randomUUID } from 'node:crypto';
 import { expect, test, type Page } from '@playwright/test';
+import { getJson } from './api';
 import { buildWorkbook, type WbSheet } from '../src/server/lib/xlsx';
 import type { BoardTag } from '../src/shared/frontdesk';
 import type { RoomCategoriesAdmin } from '../src/shared/room-center';
 import type { SpaceLedger } from '../src/shared/spaces';
 import { restoreItemRoomGroupsAfterEach } from './item-room-groups-restore';
-import { passPortal } from './portal';
+import { loginThroughPortal as login } from './portal';
 
-const PASSWORD = 'yuzu2026';
 const sheet = (name: string, rows: (string | number | null)[][], merges: string[] = []): WbSheet => ({
   name,
   widths: [10],
@@ -33,20 +33,6 @@ const syncBook = () =>
       ['A5:A6'],
     ),
   ]);
-
-async function login(page: Page, username: string, password = PASSWORD) {
-  await page.goto('/login');
-  await page.fill('#username', username);
-  await page.fill('#password', password);
-  await page.getByRole('button', { name: '登录', exact: true }).click();
-  await passPortal(page);
-}
-
-async function getJson<T>(page: Page, url: string): Promise<T> {
-  const res = await page.request.get(url);
-  expect(res.ok(), `${url} → ${res.status()}`).toBe(true);
-  return (await res.json()) as T;
-}
 
 async function send<T = unknown>(page: Page, method: 'post' | 'put', url: string, data?: unknown): Promise<T> {
   const res = await page.request[method](url, data === undefined ? {} : { data });

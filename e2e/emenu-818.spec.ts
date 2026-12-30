@@ -12,22 +12,12 @@
 import { expect, test, type Browser, type Page } from '@playwright/test';
 import type { EmenuLayout, EmenuMenu } from '../src/shared/emenu';
 import { defaultStudioDoc, type StudioDoc } from '../src/shared/studio';
-import { passPortal } from './portal';
+import { loginAndCheckRedirect as login } from './portal';
 
-const PASSWORD = 'yuzu2026';
 /** 小米平板 6S Pro 12.4：HyperOS 默认显示大小下网页看到 1355 × 903 */
 const XIAOMI = { width: 1355, height: 903 };
 const BRAND = 'rgb(75, 57, 42)'; // #4b392a
 const DOT = 'rgb(191, 29, 37)'; // #bf1d25
-
-async function login(page: Page) {
-  await page.goto('/login');
-  await page.fill('#username', 'linlan');
-  await page.fill('#password', PASSWORD);
-  await page.getByRole('button', { name: '登录' }).click();
-  await passPortal(page);
-  await page.waitForURL((u) => !u.pathname.startsWith('/login'));
-}
 
 async function send<T = unknown>(page: Page, url: string, data: unknown): Promise<T> {
   const res = await page.request.post(url, { data });
@@ -119,7 +109,7 @@ function testServerDoc(): StudioDoc {
 async function xiaomiPad(browser: Browser, baseURL: string | undefined) {
   const ctx = await browser.newContext({ baseURL, viewport: XIAOMI, hasTouch: true, locale: 'zh-CN', timezoneId: 'Asia/Shanghai' });
   const page = await ctx.newPage();
-  await login(page);
+  await login(page, 'linlan');
   await page.emulateMedia({ reducedMotion: 'reduce' });
   await page.route('**/api/emenu/**', (route, request) => {
     const url = new URL(request.url());
@@ -278,7 +268,7 @@ test.describe('8.1.8 品牌部：顶栏字完整、标题右下角小圆圈、�
 
   test('工作台：主文字是品牌规定的颜色、只显示不能改；卡片模板里的照片没有「圆角」，写着一律直角（店主打开，只看不改）', async ({ page }, info) => {
     test.skip(info.project.name !== '门店电脑', '只跑一次');
-    await login(page);
+    await login(page, 'linlan');
     await page.goto('/studio/emenu');
     await expect(page.getByTestId('studio-canvas')).toBeVisible({ timeout: 30_000 });
     await page.getByTestId('studio-tab-theme').click();

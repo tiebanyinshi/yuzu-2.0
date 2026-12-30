@@ -1,19 +1,17 @@
 // 迁移 1152（docs/DEPT_ORG.md 第 7 节）：旧小仓收掉的升级与回滚。
 // 拦的是：把有单据、有扣料记录的旧部门删掉；SPA 改成康美部时库存、单据、人断开；康美部自己已经用过时两边的账混到一起；仓库守卫放开以后总仓也删得掉。
 import { readFile } from 'node:fs/promises';
-import { afterAll, beforeAll, expect } from 'vitest';
+import { expect } from 'vitest';
 import { test } from './steps';
-import { createSql, type Sql } from '../src/server/db';
-import { migrateBefore, schemaBefore, TEST_DB } from './helpers';
+import type { Sql } from '../src/server/db';
+import { migrateBefore } from './helpers';
+import { restoreBefore } from './schema-snapshot';
 
 const FILE = '1152_old_departments.sql';
 /** 升到 1159 之前就停：那一份把 1152 留下的旧部门接着收，另有 tests/upgrade-old-departments-quota.test.ts */
 const NEXT = '1159_old_departments_quota.sql';
 let sql: Sql;
-beforeAll(() => {
-  sql = createSql(TEST_DB, { max: 1 });
-});
-afterAll(async () => sql.end({ timeout: 5 }));
+const restore = restoreBefore(FILE, 1);
 
 const names = async () => (await sql<{ name: string }[]>`SELECT name FROM departments WHERE org_key IS NULL ORDER BY id`).map((d) => d.name);
 const dept = async (name: string) =>
@@ -42,7 +40,7 @@ const homeOf = async (id: number) => (await sql<{ name: string }[]>`SELECT d.nam
 
 test('迁移 1152 · 旧小仓收掉', async ({ step }) => {
   await step('都没用过：6 个旧部门连小仓一起删，只剩员工食堂不在组织架构里', async () => {
-    await schemaBefore(sql, FILE);
+    sql = await restore();
     const spa = await dept('SPA');
     await sql`INSERT INTO stock_count_reminders (warehouse_id, kind, period) VALUES (${spa.wh}, 'stock', '2026-12-01')`;
     await migrateBefore(sql, NEXT);
@@ -51,7 +49,7 @@ test('迁移 1152 · 旧小仓收掉', async ({ step }) => {
   });
 
   await step('SPA 用过：整个改成康美部，库存、单据不动，两边的人都在；别的用过的留着', async () => {
-    await schemaBefore(sql, FILE);
+    sql = await restore();
     await sql`UPDATE departments SET active = false WHERE name = 'SPA'`;
     const spa = await use('SPA');
     const bar = await use('水吧');
@@ -74,7 +72,7 @@ test('迁移 1152 · 旧小仓收掉', async ({ step }) => {
   });
 
   await step('康美部自己也用过：两边都不动，留给店主处理', async () => {
-    await schemaBefore(sql, FILE);
+    sql = await restore();
     const [spa, kang] = [await use('SPA'), await use('康美部')];
     const before = await facts();
     await migrateBefore(sql, NEXT);

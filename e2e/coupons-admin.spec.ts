@@ -6,28 +6,12 @@
 // 依赖 seed-demo（仅独立演示库）。账号：店主 linlan，密码 yuzu2026。每次新建自己的模板（名称带时间），结束时停用自己加的规则，可重复执行。
 import { randomUUID } from 'node:crypto';
 import { expect, test, type Page } from '@playwright/test';
-import { passPortal } from './portal';
+import { getJson } from './api';
+import { loginToMain as login } from './portal';
 import { relaxRechargeMinimum } from './membership';
 
 // ③ 要点套餐看「另赠」：F1（#494）起低于首充 / 续充最低的套餐灰掉点不了（默认最低 5,000 高于全部演示套餐），开始前放开最低、结束恢复
 relaxRechargeMinimum();
-
-const PASSWORD = 'yuzu2026';
-
-async function login(page: Page, username: string) {
-  await page.goto('/login');
-  await page.fill('#username', username);
-  await page.fill('#password', PASSWORD);
-  await page.getByRole('button', { name: '登录' }).click();
-  await passPortal(page);
-  await expect(page.getByRole('navigation', { name: '主导航' })).toBeVisible({ timeout: 30_000 });
-}
-
-async function getJson<T>(page: Page, url: string): Promise<T> {
-  const res = await page.request.get(url);
-  expect(res.ok(), `${url} → ${res.status()}`).toBe(true);
-  return (await res.json()) as T;
-}
 
 async function postJson<T>(page: Page, url: string, data: unknown): Promise<T> {
   const res = await page.request.post(url, { data });

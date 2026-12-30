@@ -8,12 +8,15 @@
 
 import { readFile } from 'node:fs/promises';
 import { describe, expect, it } from 'vitest';
+import type { Sql } from '../src/server/db';
 import { migrate } from '../src/server/migrate';
-import { migrationsFrom, schemaBefore, upgradeSql } from './helpers';
+import { migrationsFrom } from './helpers';
+import { restoreBefore } from './schema-snapshot';
 
 const FILE = '1041_dish_old_settings_drop.sql';
 const ROLLBACK = new URL('../docs/rollback/1041_dish_old_settings_drop.down.sql', import.meta.url);
-const sql = upgradeSql();
+const restore = restoreBefore(FILE);
+let sql: Sql;
 
 const json = (v: unknown) => sql.json(v as never);
 const regclass = async (name: string) => (await sql<{ r: string | null }[]>`SELECT to_regclass(${name})::text AS r`)[0]!.r;
@@ -24,7 +27,7 @@ const storeSetting = async (storeId: number, key: string) => (await sql<{ value:
 
 /** 只跑到 1041 之前的库：店主、一个分区、一家在用的二店、一家停用的三店 */
 async function oldDb() {
-  await schemaBefore(sql, FILE);
+  sql = await restore();
   const [staff] = await sql<{ id: number }[]>`INSERT INTO staff (username, display_name, role, password_hash) VALUES ('u_owner', '店主', 'owner', 'x') RETURNING id`;
   const [zone] = await sql<{ id: number }[]>`INSERT INTO dining_zones (name) VALUES ('合成区') RETURNING id`;
   const store = async (code: string, active: boolean) =>

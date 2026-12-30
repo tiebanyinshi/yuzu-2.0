@@ -3,32 +3,17 @@
 // 依赖四套演示数据（仅独立演示库）；账号：店主 linlan、前台 xiaozhou，密码 yuzu2026。
 // 与 requests-1114.spec 共用「E2E 技师足疗」项目与 E8 号技师（没有就建，做法与它一样），可重复执行。
 import { expect, test, type Page } from '@playwright/test';
+import { getJson } from './api';
 import { clickNav, navItem } from './nav';
-import { passPortal } from './portal';
+import { loginToMain as login } from './portal';
 import { logoutByApi } from './session';
 
-const PASSWORD = 'yuzu2026';
 const ITEM = 'E2E 技师足疗';
 const TECH = { techNo: 'E8', name: 'E2E 小林', gender: 'female', grade: 'professional' } as const;
-
-async function login(page: Page, username: string) {
-  await page.goto('/login');
-  await page.fill('#username', username);
-  await page.fill('#password', PASSWORD);
-  await page.getByRole('button', { name: '登录' }).click();
-  await passPortal(page);
-  await expect(page.getByRole('navigation', { name: '主导航' })).toBeVisible({ timeout: 30_000 });
-}
 
 async function relogin(page: Page, username: string) {
   await logoutByApi(page);
   await login(page, username);
-}
-
-async function getJson<T>(page: Page, url: string): Promise<T> {
-  const res = await page.request.get(url);
-  expect(res.ok(), `${url} → ${res.status()}`).toBe(true);
-  return (await res.json()) as T;
 }
 
 async function send(page: Page, method: 'post' | 'put', url: string, data?: unknown) {

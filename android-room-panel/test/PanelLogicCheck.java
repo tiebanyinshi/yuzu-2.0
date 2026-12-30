@@ -135,30 +135,44 @@ public final class PanelLogicCheck {
         assertTrue("force prompt by flag", PanelLogic.isForceUpdatePrompt(200100, 0, true));
         assertTrue("no force prompt", !PanelLogic.isForceUpdatePrompt(200100, 200000, false));
 
-        // 8b. OTA 自动安装防重入、待确认拦截、失败冷却与前台空闲守护
+        // 8b. OTA 自动安装防重入、待确认拦截、失败冷却、Device Owner 与前台空闲守护
         long nowMono = 2_000_000L;
         assertTrue("bg api32 allowed when idle and clear",
-                PanelLogic.shouldAutoTriggerOtaInstall(32, true, 0L, false, nowMono, 0L, 0L, 201300, -1L, 0));
-        assertTrue("bg api30 blocked",
-                !PanelLogic.shouldAutoTriggerOtaInstall(30, true, 300_000L, false, nowMono, 0L, 0L, 201300, -1L, 0));
+                PanelLogic.shouldAutoTriggerOtaInstall(32, false, true, 0L, false, nowMono, 0L, 0L, 201400, -1L, 0));
+        assertTrue("bg api30 blocked without device owner",
+                !PanelLogic.shouldAutoTriggerOtaInstall(30, false, true, 300_000L, false, nowMono, 0L, 0L, 201400, -1L, 0));
+        assertTrue("bg api30 allowed with device owner",
+                PanelLogic.shouldAutoTriggerOtaInstall(30, true, true, 0L, false, nowMono, 0L, 0L, 201400, -1L, 0));
         assertTrue("bg api32 blocked when waiting user confirm (prevent session spam)",
-                !PanelLogic.shouldAutoTriggerOtaInstall(32, true, 0L, true, nowMono, 0L, 0L, 201300, -1L, 0));
+                !PanelLogic.shouldAutoTriggerOtaInstall(32, false, true, 0L, true, nowMono, 0L, 0L, 201400, -1L, 0));
         assertTrue("in-flight guard blocks 1s re-entry",
-                !PanelLogic.shouldAutoTriggerOtaInstall(32, true, 0L, false, nowMono, nowMono - 1_000L, 0L, 201300, -1L, 0));
+                !PanelLogic.shouldAutoTriggerOtaInstall(32, false, true, 0L, false, nowMono, nowMono - 1_000L, 0L, 201400, -1L, 0));
         assertTrue("in-flight guard expires after 2m for stuck recovery",
-                PanelLogic.shouldAutoTriggerOtaInstall(32, true, 0L, false, nowMono, nowMono - PanelLogic.OTA_INSTALL_INFLIGHT_GUARD_MS, 0L, 201300, -1L, 0));
+                PanelLogic.shouldAutoTriggerOtaInstall(32, false, true, 0L, false, nowMono, nowMono - PanelLogic.OTA_INSTALL_INFLIGHT_GUARD_MS, 0L, 201400, -1L, 0));
         assertTrue("failure cooldown blocks retry within 15m for same version",
-                !PanelLogic.shouldAutoTriggerOtaInstall(32, true, 0L, false, nowMono, 0L, nowMono - 60_000L, 201300, 201300, 1));
+                !PanelLogic.shouldAutoTriggerOtaInstall(32, false, true, 0L, false, nowMono, 0L, nowMono - 60_000L, 201400, 201400, 1));
         assertTrue("failure cooldown allows retry after 15m",
-                PanelLogic.shouldAutoTriggerOtaInstall(32, true, 0L, false, nowMono, 0L, nowMono - PanelLogic.OTA_FAILURE_RETRY_COOLDOWN_MS, 201300, 201300, 1));
+                PanelLogic.shouldAutoTriggerOtaInstall(32, false, true, 0L, false, nowMono, 0L, nowMono - PanelLogic.OTA_FAILURE_RETRY_COOLDOWN_MS, 201400, 201400, 1));
         assertTrue("failure cooldown does not block newer version",
-                PanelLogic.shouldAutoTriggerOtaInstall(32, true, 0L, false, nowMono, 0L, nowMono - 60_000L, 201400, 201300, 3));
+                PanelLogic.shouldAutoTriggerOtaInstall(32, false, true, 0L, false, nowMono, 0L, nowMono - 60_000L, 201500, 201400, 3));
         assertTrue("fg blocked when user recently interacted (<2m)",
-                !PanelLogic.shouldAutoTriggerOtaInstall(30, false, 30_000L, false, nowMono, 0L, 0L, 201300, -1L, 0));
+                !PanelLogic.shouldAutoTriggerOtaInstall(30, false, false, 30_000L, false, nowMono, 0L, 0L, 201400, -1L, 0));
         assertTrue("fg allowed after 2m idle",
-                PanelLogic.shouldAutoTriggerOtaInstall(30, false, PanelLogic.OTA_FOREGROUND_IDLE_MS, false, nowMono, 0L, 0L, 201300, -1L, 0));
+                PanelLogic.shouldAutoTriggerOtaInstall(30, false, false, PanelLogic.OTA_FOREGROUND_IDLE_MS, false, nowMono, 0L, 0L, 201400, -1L, 0));
         assertTrue("blocked when failed 3 times",
-                !PanelLogic.shouldAutoTriggerOtaInstall(32, true, 0L, false, nowMono, 0L, nowMono - PanelLogic.OTA_FAILURE_RETRY_COOLDOWN_MS, 201300, 201300, 3));
+                !PanelLogic.shouldAutoTriggerOtaInstall(32, false, true, 0L, false, nowMono, 0L, nowMono - PanelLogic.OTA_FAILURE_RETRY_COOLDOWN_MS, 201400, 201400, 3));
+
+        // 8c. 免点击静默更新就绪态文案校验
+        assertTrue("silent ready via device owner",
+                PanelLogic.describeSilentUpdateReadiness(30, "11", false, true, "com.tangqi.roompanel", "").contains("Device Owner"));
+        assertTrue("silent ready on api32 self-installed",
+                PanelLogic.describeSilentUpdateReadiness(32, "12", true, false, "com.tangqi.roompanel", "com.tangqi.roompanel").contains("已就绪"));
+        assertTrue("silent pending activation on api32 adb-installed",
+                PanelLogic.describeSilentUpdateReadiness(32, "12", true, false, "com.tangqi.roompanel", "").contains("待激活"));
+        assertTrue("silent blocked without install perm on api32",
+                PanelLogic.describeSilentUpdateReadiness(32, "12", false, false, "com.tangqi.roompanel", "com.tangqi.roompanel").contains("未就绪"));
+        assertTrue("silent needs confirm on api30 without device owner",
+                PanelLogic.describeSilentUpdateReadiness(30, "11", true, false, "com.tangqi.roompanel", "com.tangqi.roompanel").contains("需点确认"));
 
         // 9. v2.0.0 旧凭证平滑迁移结果待确认分类与云端热页 ?panel=1 附加
         assertEq("adopt confirmed", PanelLogic.AdoptOutcome.CONFIRMED,

@@ -13,23 +13,13 @@ import { randomUUID } from 'node:crypto';
 import { expect, test, type Page } from '@playwright/test';
 import type { SpaceLedger } from '../src/shared/spaces';
 import { expectFits, settleAnimations } from './fits';
-import { passPortal } from './portal';
+import { loginToMain as login } from './portal';
 
-const PASSWORD = 'yuzu2026';
 const DESK_URL = '/crm/room-center';
 /** 这条用例专用的技师房（三层；别的用例用 Q371–Q373、Q381–Q384、Q396） */
 const ROOM = 'Q387';
 /** 人手敲字的间隔（毫秒）：比读卡器慢，房态页不当成刷卡 */
 const HAND_DELAY = 90;
-
-async function login(page: Page, username: string) {
-  await page.goto('/login');
-  await page.fill('#username', username);
-  await page.fill('#password', PASSWORD);
-  await page.getByRole('button', { name: '登录', exact: true }).click();
-  await passPortal(page);
-  await expect(page.getByRole('navigation', { name: '主导航' })).toBeVisible({ timeout: 30_000 });
-}
 
 /** 在房态页底部的输入框里敲命令 */
 async function command(page: Page, text: string) {

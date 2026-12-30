@@ -2,21 +2,12 @@
 // 「房间 → 台位」列出每种台位与收费，有「导出《台位与价格》」与「导入」；导出那一份是 Excel；
 // 在「导入导出」选一份《台位与价格》（一种新台位两台、不收台费，另一行收费写错），预览写出台数、要设成台位、收费不变、写错的那一行。
 // 只预览不写库，可重复执行。账号：店主 linlan，密码 yuzu2026（仅独立演示库）。
-import { expect, test, type Page } from '@playwright/test';
-import { passPortal } from './portal';
-
-async function login(page: Page) {
-  await page.goto('/login');
-  await page.fill('#username', 'linlan');
-  await page.fill('#password', 'yuzu2026');
-  await page.getByRole('button', { name: '登录', exact: true }).click();
-  await passPortal(page);
-  await expect(page.getByRole('navigation', { name: '主导航' })).toBeVisible({ timeout: 30_000 });
-}
+import { expect, test } from '@playwright/test';
+import { loginToMain as login } from './portal';
 
 test('《台位与价格》：台位页签导出、导入预览写出台数与收费，写错的收费报第几行', async ({ page }, info) => {
   test.skip(info.project.name !== '门店电脑', '只预览不写库，只在门店电脑尺寸跑一次');
-  await login(page);
+  await login(page, 'linlan');
   const s = String(Date.now()).slice(-5);
   const type = `E2E台${s.slice(-3)}`;
 
@@ -62,7 +53,7 @@ test('没同步上的提示：后台「房间」与台位页都亮，重新同�
     failures = [];
     return r.fulfill({ json: { failures, done: 2, skipped: [] } });
   });
-  await login(page);
+  await login(page, 'linlan');
 
   await page.goto('/crm/leisure');
   const notice = page.getByTestId('price-sync-notice');

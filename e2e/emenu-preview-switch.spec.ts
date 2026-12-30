@@ -6,7 +6,7 @@ import { expect, test, type Page } from '@playwright/test';
 import type { EmenuMenu } from '../src/shared/emenu';
 import { defaultStudioDoc, type StudioMenuList } from '../src/shared/studio';
 import { enterPreview } from './emenu-tablet';
-import { passPortal } from './portal';
+import { loginAndCheckRedirect as login } from './portal';
 
 const XIAOMI = { width: 1355, height: 903 };
 
@@ -67,15 +67,6 @@ function syntheticMenu(menuId: number, live: boolean): EmenuMenu {
   };
 }
 
-async function login(page: Page) {
-  await page.goto('/login');
-  await page.fill('#username', 'linlan');
-  await page.fill('#password', 'yuzu2026');
-  await page.getByRole('button', { name: '登录' }).click();
-  await passPortal(page);
-  await page.waitForURL((u) => !u.pathname.startsWith('/login'));
-}
-
 const param = (page: Page, key: string) => new URL(page.url()).searchParams.get(key);
 
 test('预览页里直接换条件：菜品、时间原地刷新，换菜单回欢迎页，条件写回地址栏（预览码，合成菜单，只读）', async ({ browser, baseURL }, info) => {
@@ -84,7 +75,7 @@ test('预览页里直接换条件：菜品、时间原地刷新，换菜单回�
   const ctx = await browser.newContext({ baseURL, viewport: XIAOMI, hasTouch: true, locale: 'zh-CN', timezoneId: 'Asia/Shanghai' });
   const page = await ctx.newPage();
   try {
-    await login(page);
+    await login(page, 'linlan');
     await page.emulateMedia({ reducedMotion: 'reduce' });
     // 平板的实时接口用不到；万一取了也给合成的，写请求一律掐掉
     await page.route('**/api/emenu/**', (route, request) => (request.method() === 'GET' ? route.fulfill({ json: syntheticMenu(101, false) }) : route.abort()));

@@ -2,24 +2,13 @@
 // 选 50 × 30 标签纸后测试标签按一张标签一页排（@page 尺寸、两张标签），自定义尺寸超范围报错，改回「没设」恢复 80mm。
 // 设置只记在这台电脑的浏览器里（localStorage），不写库，各尺寸都能跑；打印页不带 ?auto=1，不调出打印。
 
-import { expect, test, type Page } from '@playwright/test';
-import { passPortal } from './portal';
-
-const PASSWORD = 'yuzu2026';
-
-async function login(page: Page) {
-  await page.goto('/login');
-  await page.fill('#username', 'linlan');
-  await page.fill('#password', PASSWORD);
-  await page.getByRole('button', { name: '登录' }).click();
-  await passPortal(page);
-  await expect(page.getByRole('navigation', { name: '主导航' })).toBeVisible({ timeout: 30_000 });
-}
+import { expect, test } from '@playwright/test';
+import { loginToMain as login } from './portal';
 
 test.describe('本机打印', () => {
   test('设标签纸：测试标签一张一页，自定义尺寸校验，改回没设', async ({ page }, info) => {
     test.skip(info.project.name !== '门店电脑', '只在门店电脑尺寸执行一次');
-    await login(page);
+    await login(page, 'linlan');
     await page.goto('/print/setup');
     const setup = page.getByTestId('local-print-setup');
     await expect(setup).toBeVisible();
@@ -63,7 +52,7 @@ test.describe('本机打印', () => {
 
   test('账号菜单有入口', async ({ page }, info) => {
     test.skip(info.project.name !== '门店电脑', '只在门店电脑尺寸执行一次');
-    await login(page);
+    await login(page, 'linlan');
     // 头像菜单 2026-11-24 起在门户页顶栏
     await page.goto('/');
     await page.getByTestId('user-menu').click();
@@ -82,7 +71,7 @@ test.describe('本机打印', () => {
       });
       Object.defineProperty(navigator, 'maxTouchPoints', { get: () => 0, configurable: true });
     });
-    await login(page);
+    await login(page, 'linlan');
 
     const captured: Array<{ slips?: Array<{ width: number; height: number; bitmapBase64: string }>; cut?: boolean }> = [];
     await page.route('http://127.0.0.1:17891/**', async (route) => {

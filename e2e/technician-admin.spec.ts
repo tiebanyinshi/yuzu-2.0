@@ -10,12 +10,12 @@
 // 用自己的三位技师（T1、T2、T3，没有就建、有就照下面的样子改回来）与「E2E 技师足疗」项目；每次新建的组别、班次、技师带这一次的后缀，
 // 结束时（含失败）停用；三位技师下牌；技师类型的清单、技师功能的开关、主播报终端都恢复成开始时的样子。可重复执行。
 import { expect, test, type Page } from '@playwright/test';
+import { getJson } from './api';
 import type { ClockroomBoard } from '../src/shared/clockroom';
 import type { TechLeave, TechnicianAdminView } from '../src/shared/technician-admin';
 import { clickNav } from './nav';
-import { passPortal } from './portal';
+import { loginToMain as login } from './portal';
 
-const PASSWORD = 'yuzu2026';
 const ITEM = 'E2E 技师足疗';
 const CATEGORY = 'E2E 技师';
 const RUN = Date.now().toString(36).slice(-5).toUpperCase();
@@ -25,21 +25,6 @@ const TECHS = [
   { techNo: 'T3', name: '王强', nickname: '阿强', kind: '足浴', gender: 'male', grade: 'professional', skills: ['E2E 修脚'] },
 ] as const;
 const MINE = TECHS.map((t) => t.techNo) as string[];
-
-async function login(page: Page, username: string) {
-  await page.goto('/login');
-  await page.fill('#username', username);
-  await page.fill('#password', PASSWORD);
-  await page.getByRole('button', { name: '登录' }).click();
-  await passPortal(page);
-  await expect(page.getByRole('navigation', { name: '主导航' })).toBeVisible({ timeout: 30_000 });
-}
-
-async function getJson<T>(page: Page, url: string): Promise<T> {
-  const res = await page.request.get(url);
-  expect(res.ok(), `${url} → ${res.status()}`).toBe(true);
-  return (await res.json()) as T;
-}
 
 async function send<T = unknown>(page: Page, method: 'post' | 'put', url: string, data?: unknown): Promise<T> {
   const res = await page.request[method](url, data === undefined ? {} : { data });

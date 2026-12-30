@@ -9,12 +9,15 @@
 //   升级前店主自己去掉了的不加回（原来无条件加回，回滚一次餐饮部、出品部负责人就多了四个板块的权限）。
 
 import { describe, expect, it } from 'vitest';
+import type { Sql } from '../src/server/db';
 import { migrate } from '../src/server/migrate';
 import { COSTCARD_DAILY_DEPARTMENTS } from '../src/shared/positions';
-import { migrationsFrom, schemaBefore, upgradeSql, runRollback } from './helpers';
+import { migrationsFrom, runRollback } from './helpers';
+import { restoreBefore } from './schema-snapshot';
 
 const FILE = '883_cost_card_items.sql';
-const sql = upgradeSql();
+const restore = restoreBefore(FILE);
+let sql: Sql;
 
 const constraint = async (table: string) => {
   const [r] = await sql<{ def: string; validated: boolean }[]>`
@@ -28,7 +31,7 @@ const allOf = async () => (await sql<{ positionKey: string }[]>`SELECT position_
 
 describe('迁移 883 / 884 · 成本卡权限按板块', () => {
   it('建议权限、岗位权限、角色权限、个人微调按部门换板块；去掉了的四个都去掉；约束追加新类型', async () => {
-    await schemaBefore(sql, FILE);
+    sql = await restore();
     const fences0 = await constraint('op_fences');
     const keys0 = await constraint('idempotency_keys');
     expect(fences0.def).toContain("'cost_card'");
@@ -118,7 +121,7 @@ describe('迁移 883 / 884 · 成本卡权限按板块', () => {
   });
 
   it('回滚 883：「成本卡：全部」只加回 883 去掉的，升级前店主自己去掉了的不加回；再升级照样去掉', async () => {
-    await schemaBefore(sql, FILE);
+    sql = await restore();
     // 升级前店主在「分部门岗位职权配置」里去掉了出品部负责人的「成本卡：全部」
     await sql`DELETE FROM position_suggestions WHERE position_key = 'kitchen.lead' AND permission = 'costcard.all'`;
     expect(await allOf()).toEqual(['dining.lead', 'gmo']);

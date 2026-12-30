@@ -5,12 +5,12 @@
 // 另核对（Issue #975）：房态比钟房晚到时，这一行等房态到了再画，按钮画出来以后不再被上面的提醒往下推。
 // 会派钟，只在门店电脑跑。依赖演示数据（店主 linlan、前台 xiaozhou，密码 yuzu2026；仅独立演示库）；房间、技师、项目用自己的，结束时收掉，可重复执行。
 import { randomUUID } from 'node:crypto';
-import { expect, request, test, type APIRequestContext, type Page } from '@playwright/test';
+import { expect, request, test, type APIRequestContext } from '@playwright/test';
 import type { RoomCenterBoard, RoomTagAlert } from '../src/shared/room-center';
 import type { SpaceLedger } from '../src/shared/spaces';
 import { pinBusinessDayAwayFromNow } from './business-day-pin';
 import { expectFits } from './fits';
-import { passPortal } from './portal';
+import { loginToMain as login } from './portal';
 import { dropPriceRow, makePriceRow, priceTag } from './price-room';
 
 pinBusinessDayAwayFromNow();
@@ -38,15 +38,6 @@ const send = async <T>(ctx: APIRequestContext, method: 'post' | 'put', url: stri
   expect(r.ok(), `${url} → ${r.status()} ${await r.text()}`).toBe(true);
   return (await r.json()) as T;
 };
-
-async function login(page: Page, username: string) {
-  await page.goto('/login');
-  await page.fill('#username', username);
-  await page.fill('#password', PASSWORD);
-  await page.getByRole('button', { name: '登录', exact: true }).click();
-  await passPortal(page);
-  await expect(page.getByRole('navigation', { name: '主导航' })).toBeVisible({ timeout: 30_000 });
-}
 
 const clockOf = (ctx: APIRequestContext) => get<Clock>(ctx, '/api/clockroom');
 const sessionOf = async (ctx: APIRequestContext, visitId: number) => (await clockOf(ctx)).sessions.find((s) => s.visitId === visitId)!;

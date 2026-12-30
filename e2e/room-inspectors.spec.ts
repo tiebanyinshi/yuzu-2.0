@@ -10,24 +10,14 @@ import type { RoomCenterBoard } from '../src/shared/room-center';
 import type { InspectorBoard } from '../src/shared/room-center-1211';
 import type { SpaceLedger } from '../src/shared/spaces';
 import { expectFits } from './fits';
-import { passPortal } from './portal';
+import { loginToMain as login } from './portal';
 
-const PASSWORD = 'yuzu2026';
 const DESK_URL = '/crm/room-center';
 /** 这条用例专用的技师房（三层；别的用例用 Q371–Q373、Q381–Q384、Q387、Q396） */
 const ROOM = 'Q389';
 const KM = 'e2e-inspector';
 const KM_NAME = 'E2E 清房员';
 const HAND_DELAY = 90;
-
-async function login(page: Page, username: string) {
-  await page.goto('/login');
-  await page.fill('#username', username);
-  await page.fill('#password', PASSWORD);
-  await page.getByRole('button', { name: '登录', exact: true }).click();
-  await passPortal(page);
-  await expect(page.getByRole('navigation', { name: '主导航' })).toBeVisible({ timeout: 30_000 });
-}
 
 async function command(page: Page, text: string) {
   await page.getByTestId('room-input').focus();

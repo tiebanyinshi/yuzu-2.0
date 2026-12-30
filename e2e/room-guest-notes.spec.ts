@@ -6,29 +6,16 @@
 // 依赖演示数据（店主 linlan，密码 yuzu2026；仅独立演示库）。会写数据，只在门店电脑跑一次；走完收掉钟、撤销来访，房间收拾成空闲。
 import { randomUUID } from 'node:crypto';
 import { expect, test, type Page } from '@playwright/test';
+import { getJson } from './api';
 import type { BoardTag } from '../src/shared/frontdesk';
 import type { RoomCenterBoard, RoomCheckoutPreview } from '../src/shared/room-center';
 import type { SpaceLedger } from '../src/shared/spaces';
-import { passPortal } from './portal';
+import { loginThroughPortal as login } from './portal';
 
 const ROOM = 'Q395';
 const ITEM = { name: 'E2E上次备注足疗', category: 'E2E 上次备注', price: 8800, durationMinutes: 60, technicianRequired: true };
 const TECH = { techNo: 'R95', name: 'E2E 上次备注技师' };
 const NOTE = 'E2E 力度轻，肩颈怕痒';
-
-async function login(page: Page) {
-  await page.goto('/login');
-  await page.fill('#username', 'linlan');
-  await page.fill('#password', 'yuzu2026');
-  await page.getByRole('button', { name: '登录', exact: true }).click();
-  await passPortal(page);
-}
-
-async function getJson<T>(page: Page, url: string): Promise<T> {
-  const res = await page.request.get(url);
-  expect(res.ok(), `${url} → ${res.status()}`).toBe(true);
-  return (await res.json()) as T;
-}
 
 async function send<T = unknown>(page: Page, method: 'post' | 'put', url: string, data?: unknown): Promise<T> {
   const res = await page.request[method](url, data === undefined ? {} : { data });
@@ -112,7 +99,7 @@ test.describe('手牌上次安排项目写的备注（店主 2026-12-16）', () 
 
   test('写了备注做完退房，再敲这张手牌：康美养生「这一单」、项目安排第 1 位都看得到上次备注', async ({ page }, info) => {
     test.skip(info.project.name !== '门店电脑', '会派钟、退房，只在门店电脑跑一次');
-    await login(page);
+    await login(page, 'linlan');
     const { spaceId, itemId, techId } = await prepare(page);
     const tag = await checkin(page);
     try {

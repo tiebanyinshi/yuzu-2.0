@@ -1,21 +1,13 @@
 // 1206-10（店主 2026-12-06）团队套餐清单：在「团队预订 → 套餐」里加门票、加项目、改数量，底部合计就是每人套餐价；
 // 保存后列表写明「含 …」，建预订时选这个套餐，预订弹窗写明每人价与清单。数据库一半在 tests/group-package-1206.test.ts。
 import { randomUUID } from 'node:crypto';
-import { expect, test, type Page } from '@playwright/test';
+import { expect, test } from '@playwright/test';
 import { packageListCents, type GroupPackageOptions } from '../src/shared/group-reception';
 import { formatYuan } from '../src/shared/money';
-import { passPortal } from './portal';
-
-async function login(page: Page) {
-  await page.goto('/login');
-  await page.fill('#username', 'linlan');
-  await page.fill('#password', 'yuzu2026');
-  await page.getByRole('button', { name: '登录' }).click();
-  await passPortal(page);
-}
+import { loginThroughPortal as login } from './portal';
 
 test('套餐清单：加门票、加项目、改数量，合计就是每人价；预订弹窗照着写明', async ({ page }) => {
-  await login(page);
+  await login(page, 'linlan');
   const opts = (await (await page.request.get('/api/group-packages/options')).json()) as GroupPackageOptions;
   const ticket = opts.ticketTypes[0]!;
   // 单价项目，且名字搜出来只有它一个（搜索按名字包含找）
