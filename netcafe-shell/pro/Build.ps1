@@ -11,6 +11,8 @@ $version = (Get-Content (Join-Path $dir 'package.json') -Raw | ConvertFrom-Json)
 foreach ($name in @('TangqiSeat.exe','TangqiSeatGuard.exe','resources/app.asar','README.md','LICENSE-Go.txt','LICENSE-go-winio.txt','LICENSE-sys.txt')) {
     if (!(Test-Path -LiteralPath (Join-Path $client $name))) { throw "请先构建 Windows 客户端 $name" }
 }
+& node (Join-Path $dir 'desktop.mjs')
+if ($LASTEXITCODE -ne 0) { throw '顾客桌面资源生成失败' }
 $assemblies = @('mscorlib','System','System.Core','Microsoft.CSharp','System.Drawing','System.Management','System.ServiceProcess',
     'System.IO.Compression','System.Windows.Forms','System.Web.Extensions','System.Xml','System.Xml.Linq')
 [Microsoft.CodeAnalysis.MetadataReference[]]$references = foreach ($assembly in $assemblies) {
@@ -48,6 +50,9 @@ try {
         if ($path -match '(^|/)(\._.*|\.DS_Store)$|\.ps1$|\.cmd$|^Tangqi-Kiosk\.xml$|^resources/default_app\.asar$') { continue }
         if ($item.LinkType -or $path -match '(?i)\.(pem|key|local\.json|env|private\.json)$|guard\.user|desktop\.json|(^|/)\.') { throw "禁止打包 $path" }
         $null = [IO.Compression.ZipFileExtensions]::CreateEntryFromFile($zip,$item.FullName,$path,[IO.Compression.CompressionLevel]::Fastest)
+    }
+    foreach ($asset in @('TangqiMoon.bmp','TangqiLibrary.ico','TangqiBrowser.ico')) {
+        $null = [IO.Compression.ZipFileExtensions]::CreateEntryFromFile($zip,(Join-Path $dir "dist/desktop/$asset"),$asset)
     }
     $null = [IO.Compression.ZipFileExtensions]::CreateEntryFromFile($zip,$helper,'TangqiMaintenance.exe')
 } finally { $zip.Dispose() }

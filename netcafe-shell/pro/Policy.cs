@@ -67,6 +67,8 @@ namespace Tangqi.Pro
                 if (!String.Equals(exe, guard, StringComparison.OrdinalIgnoreCase))
                     apps.Add(new XElement(a + "App", new XAttribute("DesktopAppPath", exe)));
             }
+            XNamespace layout = "http://schemas.microsoft.com/Start/2014/LayoutModification";
+            XNamespace full = "http://schemas.microsoft.com/Start/2014/FullDefaultLayout";
             var profile = new XElement(a + "Profile", new XAttribute("Id", Id),
                 new XElement(a + "AllAppsList", apps),
                 new XElement(rs + "FileExplorerNamespaceRestrictions", new XElement(rs + "AllowedNamespace", new XAttribute("Name", "Downloads"))));
@@ -79,8 +81,6 @@ namespace Tangqi.Pro
             }
             else
             {
-                XNamespace layout = "http://schemas.microsoft.com/Start/2014/LayoutModification";
-                XNamespace full = "http://schemas.microsoft.com/Start/2014/FullDefaultLayout";
                 XNamespace tile = "http://schemas.microsoft.com/Start/2014/StartLayout";
                 var group = new XElement(tile + "Group", new XAttribute("Name", "汤崎"));
                 for (int i = 0; i < links.Length; i++)
@@ -94,6 +94,17 @@ namespace Tangqi.Pro
                 profile.Add(new XElement(a + "StartLayout", new XCData(tiles.ToString(SaveOptions.DisableFormatting))));
             }
             profile.Add(new XElement(a + "Taskbar", new XAttribute("ShowTaskbar", true)));
+            // 分配访问会隐藏普通桌面图标。两个版本都有开始菜单，Windows 11 还支持任务栏布局。
+            if (win11)
+            {
+                XNamespace bar = "http://schemas.microsoft.com/Start/2014/TaskbarLayout";
+                var pinned = new XElement(bar + "TaskbarPinList", links.Select(p =>
+                    new XElement(bar + "DesktopApp", new XAttribute("DesktopApplicationLinkPath", p))));
+                var taskbar = new XElement(layout + "LayoutModificationTemplate", new XAttribute("Version",1),
+                    new XAttribute(XNamespace.Xmlns + "defaultlayout", full), new XAttribute(XNamespace.Xmlns + "taskbar", bar),
+                    new XElement(layout + "CustomTaskbarLayoutCollection", new XElement(full + "TaskbarLayout", pinned)));
+                profile.Add(new XElement(v5 + "TaskbarLayout", new XCData(taskbar.ToString(SaveOptions.DisableFormatting))));
+            }
             return new XElement(a + "AssignedAccessConfiguration", new XAttribute(XNamespace.Xmlns+"rs5",rs),
                 win11 ? new XAttribute(XNamespace.Xmlns+"v5",v5) : null,
                 new XElement(a + "Profiles", profile),
