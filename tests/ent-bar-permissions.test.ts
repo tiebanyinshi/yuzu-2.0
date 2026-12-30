@@ -152,8 +152,22 @@ test('娱乐部员工操作水吧、果吧商品管理、沽清、下单出品�
     }
   });
 
-  await step('娱乐部员工可设置水吧/果吧今日沽清限量，并在客人手牌上下单与推进吧台出品', async () => {
-    // 今日限量设为 5 份
+  await step('娱乐部员工可设置/恢复水吧与果吧今日沽清（严格不触碰餐厅沽清），并在客人手牌上下单与推进吧台出品', async () => {
+    // 娱乐部不能修改餐厅热菜的沽清
+    expect((await api(ctx.app, entStaff, 'PUT', `/api/kitchen/limits/${restDish.id}`, { remaining: 0 })).status).toBe(403);
+    expect((await api(ctx.app, entLead, 'PUT', `/api/kitchen/limits/${restDish.id}`, { remaining: 0 })).status).toBe(403);
+    // 店主先把餐厅热菜沽清，娱乐部给水吧、果吧设限量后调「全部恢复」：只恢复水吧与果吧，餐厅沽清保持 0 不动
+    expect((await api(ctx.app, ctx.owner, 'PUT', `/api/kitchen/limits/${restDish.id}`, { remaining: 0 })).status).toBe(200);
+    expect((await api(ctx.app, entStaff, 'PUT', `/api/kitchen/limits/${waterDishId}`, { remaining: 5 })).status).toBe(200);
+    expect((await api(ctx.app, entStaff, 'PUT', `/api/kitchen/limits/${fruitDishId}`, { remaining: 3 })).status).toBe(200);
+    const restored = await api<{ restored: number; board: KitchenBoard }>(ctx.app, entStaff, 'POST', '/api/kitchen/limits/restore-all', {});
+    expect(restored.status, JSON.stringify(restored.body)).toBe(200);
+    expect(restored.body.restored).toBe(2);
+    expect(restored.body.board.dishes.find((d) => d.id === restDish.id)?.remaining).toBe(0);
+    expect(restored.body.board.dishes.find((d) => d.id === waterDishId)?.remaining).toBeNull();
+    expect(restored.body.board.dishes.find((d) => d.id === fruitDishId)?.remaining).toBeNull();
+
+    // 重新把水吧今日限量设为 5 份
     const lim = await api(ctx.app, entStaff, 'PUT', `/api/kitchen/limits/${waterDishId}`, { remaining: 5 });
     expect(lim.status, JSON.stringify(lim.body)).toBe(200);
 

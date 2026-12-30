@@ -87,12 +87,13 @@ export function DiningPage() {
   if (tab === 'pickup') return <Navigate to="/crm/dining/bar?view=ready" replace />;
   const tablesOff = menu.data ? !menu.data.rules.tablesEnabled : false;
   const entBar = isEntBarStaff(session.staff);
-  // 页签都从登记表来（diningTabs.ts，新老页面合并第 0 步）；娱乐部账号聚焦吧台（水吧/果吧）、点单与沽清，默认直达吧台
+  const entBarOnly = entBar && !can('dish.restaurant');
+  // 页签都从登记表来（diningTabs.ts，新老页面合并第 0 步）；娱乐部账号单独露吧台（水吧/果吧）、点单与沽清（不混入后厨餐厅档口），默认直达吧台
   const allTabs = usableDiningTabs(can).map((t) => (t.key === 'tables' && tablesOff ? { ...t, ...TABLES_OFF } : t));
   const tabs = entBar ? orderEntBarTabs(allTabs) : allTabs;
   if (!tabs.length) return <Navigate to="/" replace />;
-  // 权限按这个页签自己的查；不带页签的照旧画第一个能用的页签（娱乐部直达吧台）。直接访问有权限的其他餐饮页签仍放行
-  const current = tab ? (tabs.find((t) => t.key === tab) ?? allTabs.find((t) => t.key === tab)) : tabs[0];
+  // 权限按这个页签自己的查；娱乐部不混入后厨餐厅档口（直输 /crm/dining/kitchen 等地址回 /crm/dining/bar）
+  const current = tab ? (entBarOnly ? tabs.find((t) => t.key === tab) : (tabs.find((t) => t.key === tab) ?? allTabs.find((t) => t.key === tab))) : tabs[0];
   if (!current) return <Navigate to="/crm/dining" replace />;
   const canManageDishes = canOpenDishManage(can);
   // 不带页签：地址补成第一个能用的页签（查询参数照带；点单的落到点单，只有厨房出品的落到厨房出品）。
