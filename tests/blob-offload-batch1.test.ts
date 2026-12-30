@@ -183,8 +183,50 @@ describe('S6 第 1 批：OA / ERP / GovFlow 兼容读、库外写、B4 隔离、
       });
       expect(rShared.status).toBe(201);
 
-      // 3. 卷不可用时：已提交的同一 clientKey 仍能查回 200；新上传直接 503 BLOB_STORE_UNAVAILABLE 且绝不回落库里（B9）
+      // 2b. 人脸 2.0 活体采集交帧（challenge/:id/frames）：oa=write 时保留的三帧与刷脸帧同样落 oa/<p2>/<sha> 且 data=NULL，卷不可用时 503 不回落（已判定的重提仍回 200）
+      const mockFrame = (step: 'start' | 'end' | number, u: number) => ({
+        step,
+        data: Buffer.from(
+          JSON.stringify({
+            mock: {
+              faces: [{ box: { x: 120, y: 160, w: 240, h: 300 }, score: 0.95, landmarks: [] }],
+              main: { sharpness: 120, brightness: 130, pose: { u, v: 0.55 } },
+            },
+          }),
+        ).toString('base64'),
+      });
+      const chRes = await api<{ id: string; actions: ('left' | 'right')[] }>(ctx.app, clerk1, 'POST', '/api/oa/face/challenge', { purpose: 'enroll' });
+      expect(chRes.status, JSON.stringify(chRes.body)).toBe(200);
+      const chFrames = [mockFrame('start', 0), ...chRes.body.actions.flatMap((act, idx) => [0.5, 1, 0.8].map((k) => mockFrame(idx, (act === 'left' ? 1 : -1) * 0.2 * k))), mockFrame('end', 0.01)];
+      const submitFrames = await api(ctx.app, clerk1, 'POST', `/api/oa/face/challenge/${chRes.body.id}/frames`, { frames: chFrames });
+      expect(submitFrames.status, JSON.stringify(submitFrames.body)).toBe(200);
+      const [chRow] = await ctx.sql<{ detail: { photoIds?: number[] } }[]>`SELECT detail FROM oa_face_challenges WHERE id = ${chRes.body.id}`;
+      const facePhotoIds = chRow?.detail?.photoIds ?? [];
+      expect(facePhotoIds).toHaveLength(3);
+      const facePhotoRows = await ctx.sql<{ id: number; storage: string; hasData: boolean; objectId: number | null; sha256: string }[]>`
+        SELECT id, storage, data IS NOT NULL AS has_data, object_id, sha256 FROM oa_attachments WHERE id IN ${ctx.sql(facePhotoIds)} ORDER BY id`;
+      expect(facePhotoRows).toHaveLength(3);
+      for (const fr of facePhotoRows) {
+        expect(fr.storage).toBe('external');
+        expect(fr.hasData).toBe(false);
+        expect(fr.objectId).not.toBeNull();
+        expect((await stat(store.pathOf(blobKey('oa', fr.sha256)))).isFile()).toBe(true);
+      }
+
+      // 3. 卷不可用时：已提交的同一 clientKey / 已判定的人脸挑战仍能查回 200；新上传与新人脸交帧直接 503 BLOB_STORE_UNAVAILABLE 且绝不回落库里（B9）
       store.faults.unavailable = true;
+      const replayFace = await api(ctx.app, clerk1, 'POST', `/api/oa/face/challenge/${chRes.body.id}/frames`, { frames: chFrames });
+      expect(replayFace.status).toBe(200);
+      const chFail = await api<{ id: string }>(ctx.app, clerk1, 'POST', '/api/oa/face/challenge', { purpose: 'punch' });
+      expect(chFail.status).toBe(200);
+      const failFace = await api(ctx.app, clerk1, 'POST', `/api/oa/face/challenge/${chFail.body.id}/frames`, {
+        frames: [mockFrame('start', 0), mockFrame('end', 0.01)],
+      });
+      expect(failFace.status).toBe(503);
+      expect(failFace.body.error.code).toBe('BLOB_STORE_UNAVAILABLE');
+      const [chFailRow] = await ctx.sql<{ analyzedAt: Date | null; photoId: number | null }[]>`
+        SELECT analyzed_at, photo_id FROM oa_face_challenges WHERE id = ${chFail.body.id}`;
+      expect(chFailRow).toEqual({ analyzedAt: null, photoId: null });
       const replay = await api(ctx.app, clerk1, 'POST', '/api/oa/attachments', {
         clientKey: ck,
         fileName: 'photo.jpg',
