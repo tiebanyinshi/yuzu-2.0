@@ -111,77 +111,67 @@ test.describe('升级保护', () => {
     expect(navigations).toEqual([]);
   });
 
-  test('切回页面收到升级通知，停服时封住已开的确认窗与扫码，正常心跳恢复原操作', async ({ page }) => {
+  test('升级中禁止操作，恢复后断网时点「确认入账」：这笔没发出去、不进「结果待确认」，填的内容还在；恢复后同一笔照常入账、只入账一次', async ({ page, context }) => {
     await login(page);
     await ensureShift(page);
     await openMember(page, '周以安');
-    await confirmCashPage(page);
-    const confirm = page.getByRole('button', { name: /确认入账/ });
-    await expect(confirm).toBeEnabled();
-    await confirm.focus();
-    const box = (await confirm.boundingBox())!;
-    let writes = 0;
+    const before = await availableCents(page);
+    const sent: string[] = [];
     page.on('request', (r) => {
-      if (r.url().endsWith('/api/recharges') && r.method() === 'POST') writes++;
+      if (r.url().endsWith('/api/recharges') && r.method() === 'POST') sent.push(r.url());
     });
-    const normal = await (await page.request.get('/api/ping')).json();
-    let stopped = false;
-    await page.route('**/api/ping', (route) => (stopped ? route.fulfill({ status: 502 }) : route.fulfill({ json: { ...normal, upgradeRemainingMs: 60_000 } })));
-    await page.evaluate(() => document.dispatchEvent(new Event('visibilitychange')));
-    const screen = page.getByTestId('upgrade-screen');
-    await expect(screen).toHaveText('系统正在升级中');
-    await expect(screen).toBeVisible();
-    await expect(page.getByTestId('network-banner')).toHaveCount(0);
-    stopped = true;
-    const check = () => page.evaluate(() => window.dispatchEvent(new Event('online')));
-    for (let i = 0; i < 2; i++) {
-      await Promise.all([page.waitForResponse((r) => r.url().endsWith('/api/ping') && r.status() === 502), check()]);
-    }
-    await page.keyboard.press('Escape');
-    await swipe(page, '1234567890');
-    await page.touchscreen.tap(box.x + box.width / 2, box.y + box.height / 2);
-    await expect(screen).toBeVisible();
-    await expect(page.getByTestId('network-banner')).toHaveCount(0);
-    await page.unroute('**/api/ping');
-    await check();
-    await expect(screen).toHaveCount(0);
-    await expect(confirm).toBeEnabled();
-    await expect(confirm).toBeFocused();
-    await expect(page.getByTestId('network-banner')).toHaveCount(0);
-    expect(writes).toBe(0);
-    await page.keyboard.press('Escape');
-    await expect(confirm).toHaveCount(0);
+    await confirmCashPage(page);
+
+    await test.step('切回页面收到升级通知，停服时封住已开的确认窗与扫码，正常心跳恢复原操作', async () => {
+      const confirm = page.getByRole('button', { name: /确认入账/ });
+      await expect(confirm).toBeEnabled();
+      await confirm.focus();
+      const box = (await confirm.boundingBox())!;
+      const normal = await (await page.request.get('/api/ping')).json();
+      let stopped = false;
+      await page.route('**/api/ping', (route) => (stopped ? route.fulfill({ status: 502 }) : route.fulfill({ json: { ...normal, upgradeRemainingMs: 60_000 } })));
+      await page.evaluate(() => document.dispatchEvent(new Event('visibilitychange')));
+      const screen = page.getByTestId('upgrade-screen');
+      await expect(screen).toHaveText('系统正在升级中');
+      await expect(screen).toBeVisible();
+      await expect(page.getByTestId('network-banner')).toHaveCount(0);
+      stopped = true;
+      const check = () => page.evaluate(() => window.dispatchEvent(new Event('online')));
+      for (let i = 0; i < 2; i++) {
+        await Promise.all([page.waitForResponse((r) => r.url().endsWith('/api/ping') && r.status() === 502), check()]);
+      }
+      await page.keyboard.press('Escape');
+      await swipe(page, '1234567890');
+      await page.touchscreen.tap(box.x + box.width / 2, box.y + box.height / 2);
+      await expect(screen).toBeVisible();
+      await expect(page.getByTestId('network-banner')).toHaveCount(0);
+      await page.unroute('**/api/ping');
+      await check();
+      await expect(screen).toHaveCount(0);
+      await expect(confirm).toBeEnabled();
+      await expect(confirm).toBeFocused();
+      await expect(page.getByTestId('network-banner')).toHaveCount(0);
+      expect(sent).toHaveLength(0);
+    });
+
+    await context.setOffline(true);
+    await expect(banner(page, 'offline')).toBeVisible({ timeout: 15_000 });
+    await page.getByRole('button', { name: /确认入账/ }).click();
+    await expect(page.getByText(/这次没有发出去/).first()).toBeVisible();
+    expect(sent).toHaveLength(0);
+    await expect(page.getByText(/笔操作结果待确认/)).toHaveCount(0);
+    await expect(page.getByText('结果待确认')).toHaveCount(0);
+
+    await context.setOffline(false);
+    await expect(banner(page, 'offline')).toHaveCount(0, { timeout: 20_000 });
+    const res = page.waitForResponse((r) => r.url().endsWith('/api/recharges') && r.request().method() === 'POST');
+    await page.getByRole('button', { name: /确认入账/ }).click();
+    const bonus = ((await (await res).json()) as { recharge: { bonusAmount: number } }).recharge.bonusAmount;
+    await expect(page.getByText('充值已入账')).toBeVisible();
+    expect(sent).toHaveLength(1);
+    await page.getByRole('button', { name: '完成' }).click();
+    await expect.poll(() => availableCents(page)).toBe(before + 30000 + bonus);
   });
-});
-
-test('断网时点「确认入账」：这笔没发出去、不进「结果待确认」，填的内容还在；恢复后同一笔照常入账、只入账一次', async ({ page, context }) => {
-  await login(page);
-  await ensureShift(page);
-  await openMember(page, '周以安');
-  const before = await availableCents(page);
-  const sent: string[] = [];
-  page.on('request', (r) => {
-    if (r.url().endsWith('/api/recharges') && r.method() === 'POST') sent.push(r.url());
-  });
-  await confirmCashPage(page);
-
-  await context.setOffline(true);
-  await expect(banner(page, 'offline')).toBeVisible({ timeout: 15_000 });
-  await page.getByRole('button', { name: /确认入账/ }).click();
-  await expect(page.getByText(/这次没有发出去/).first()).toBeVisible();
-  expect(sent).toHaveLength(0);
-  await expect(page.getByText(/笔操作结果待确认/)).toHaveCount(0);
-  await expect(page.getByText('结果待确认')).toHaveCount(0);
-
-  await context.setOffline(false);
-  await expect(banner(page, 'offline')).toHaveCount(0, { timeout: 20_000 });
-  const res = page.waitForResponse((r) => r.url().endsWith('/api/recharges') && r.request().method() === 'POST');
-  await page.getByRole('button', { name: /确认入账/ }).click();
-  const bonus = ((await (await res).json()) as { recharge: { bonusAmount: number } }).recharge.bonusAmount;
-  await expect(page.getByText('充值已入账')).toBeVisible();
-  expect(sent).toHaveLength(1);
-  await page.getByRole('button', { name: '完成' }).click();
-  await expect.poll(() => availableCents(page)).toBe(before + 30000 + bonus);
 });
 
 test('系统忙（等锁超时）：页面原样自动重发，员工不用再点；只入账一次', async ({ page }) => {
