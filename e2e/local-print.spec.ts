@@ -181,7 +181,7 @@ test.describe('本机打印', () => {
 
   test('Design 标签与票据：四大业务分类切换与全店票据画布预览', async ({ page }, info) => {
     test.skip(info.project.name !== '门店电脑', '只在门店电脑尺寸执行一次');
-    await login(page);
+    await login(page, 'linlan');
     await page.goto('/admin/print-design');
 
     const groups = page.getByTestId('print-design-groups');
