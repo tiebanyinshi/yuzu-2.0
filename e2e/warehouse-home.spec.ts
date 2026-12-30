@@ -16,6 +16,14 @@ test('库管查收货草稿、清空筛选或直接开收货单，今日收发�
   const today = await page.request.get('/api/auth/me');
   expect(today.ok()).toBeTruthy();
   const { calendarToday } = await today.json();
+  const lowCard = page.getByRole('button', { name: /低库存提醒/ });
+  await expect(lowCard).toHaveAttribute('aria-pressed', 'false');
+  await lowCard.click();
+  await expect(lowCard).toHaveAttribute('aria-pressed', 'true');
+  await expect(page.getByTestId('stock-filter-low')).toHaveAttribute('aria-pressed', 'true');
+  await lowCard.click();
+  await expect(lowCard).toHaveAttribute('aria-pressed', 'false');
+  await expect(page.getByTestId('stock-filter-all')).toHaveAttribute('aria-pressed', 'true');
   await page.getByRole('button', { name: /今日收发/ }).click();
   await expect(page.getByLabel('开始日期')).toHaveValue(calendarToday);
   await expect(page.getByLabel('结束日期')).toHaveValue(calendarToday);
