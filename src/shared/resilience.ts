@@ -1,8 +1,13 @@
 // 网络波动防护（8.1.3，docs/RESILIENCE_V813.md）：页面与服务器共用的格式与常量。
 
+/** 自检失败或脚本意外中止时，升级通知最多保留五分钟。 */
+export const UPGRADE_TTL_MS = 5 * 60_000;
+
 /** GET /api/ping：页面问「连不连得上」（不查数据库、不读会话） */
 export interface PingReply {
   ok: true;
+  /** 标准升级通知的剩余有效期，毫秒。旧服务与平时不带，不能用版本差异推断。 */
+  upgradeRemainingMs?: number;
   version: string;
   commit: string;
   instance: string;

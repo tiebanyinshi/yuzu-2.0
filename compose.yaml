@@ -52,6 +52,8 @@ services:
       db:
         condition: service_healthy
     environment:
+      # 只读本 Compose 项目的短期升级标记，不挂载 .deploy 或备份信息。
+      YUZU_UPGRADE_FILE: /run/yuzu-upgrade/${COMPOSE_PROJECT_NAME:-local}.active
       APP_ENV: ${APP_ENV:-trial}
       # 实例标识：prod 正式服 / shadow 影子运行 / test 测试服 / demo 演示库，页面常显
       YUZU_INSTANCE: ${YUZU_INSTANCE:-}
@@ -124,6 +126,7 @@ services:
     # 授权的品牌字体（8.1.5，docs/EMENU.md 第 14.2 节）：英文 ABC Arizona Flare 的网页授权文件改名 en.woff2 放在这个目录，
     # 平板菜单刷新就换上；不进 Git、不进镜像，只读挂进容器。目录不在时 Docker 会建一个空的（没放文件照旧用顶替的字体）
     volumes:
+      - ./.upgrade:/run/yuzu-upgrade:ro
       - ${BRAND_FONT_DIR:-./brand-fonts}:/app/brand-fonts:ro
       # 门店应用的安装包与更新清单（店主 2026-12-20，docs/STORE_APPS.md 第 6 节）：Windows 外壳、安卓「柚子门店」从 /apps/ 下载、查更新。
       # 本机角色把签好名的安装包与清单放进这个目录；不进 Git、不进镜像，只读挂进容器。目录不在时 Docker 建一个空的（外壳查不到更新，照旧能用）
