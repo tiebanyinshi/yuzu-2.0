@@ -496,6 +496,8 @@ const BASE_DEFAULTS: Record<Exclude<BuiltinPositionKey, 'president'>, readonly P
   'ent.lead': [
     ...AREA_OP,
     ...LEAD_COMMON,
+    // 店主 2026-12-30：水吧、果吧归娱乐部运营，放开吧台出品与今日沽清（dining.kitchen，迁移 1187）
+    'dining.kitchen',
     'room.housekeep',
     'technician.dispatch',
     'technician.announce',
@@ -507,7 +509,7 @@ const BASE_DEFAULTS: Record<Exclude<BuiltinPositionKey, 'president'>, readonly P
     // 店主 2026-12-18（RF135「只给娱乐部」，docs/CRM_ROOM_FLOW.md 第 71 节）：娱乐部自己开轰趴房、棋牌房这些开单即占用的房（迁移 1024）
     'room.operate',
   ],
-  'ent.staff': [...AREA_OP, 'room.housekeep', 'room.operate', 'technician.dispatch', 'technician.announce', 'technician.board', 'costcard.ent'],
+  'ent.staff': [...AREA_OP, 'dining.kitchen', 'room.housekeep', 'room.operate', 'technician.dispatch', 'technician.announce', 'technician.board', 'costcard.ent'],
   'dining.lead': [
     ...BASE_OWN,
     ...LEAD_COMMON,
@@ -1030,6 +1032,9 @@ export const OWNER_GRANTS: Partial<Record<BuiltinPositionKey, readonly Permissio
   'finance.lead': ['inventory.category'],
   'outreach.lead': ['inventory.master'],
   'outreach.staff': ['inventory.master'],
+  // 店主 2026-12-30：水吧、果吧商品管理（新增定价、编辑、上下架、做法、改价）下放给娱乐部负责人与员工（服务端按出品口隔离，不含餐厅，迁移 1187）
+  'ent.lead': ['dish.water', 'dish.fruit', 'dish.price'],
+  'ent.staff': ['dish.water', 'dish.fruit', 'dish.price'],
   gmo: ['dish.import', 'technician.manage'],
 };
 

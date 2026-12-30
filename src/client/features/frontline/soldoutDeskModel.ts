@@ -108,6 +108,7 @@ export function restoreSummary(list: readonly MenuDish[], outlets: readonly Dini
 
 // ── 这台机器记住的出品口（需求方 2026-12-01 第 1 条）：存不了就每次从「全部」开始 ──
 const OUTLET_KEY = 'yuzu.frontline.soldout.outlet';
+export const hasOutletPref = (): boolean => readPref(OUTLET_KEY) !== null;
 export function loadOutlet(): DiningOutlet | null {
   const v = readPref(OUTLET_KEY);
   return v === 'restaurant' || v === 'water' || v === 'fruit' ? v : null;

@@ -15,6 +15,7 @@ import {
   CalendarClock,
   ClipboardCheck,
   ConciergeBell,
+  CupSoda,
   Gamepad2,
   HandCoins,
   HandHeart,
@@ -38,7 +39,7 @@ import {
 import { CRM_SETTINGS_PERMISSIONS } from '@shared/admin';
 import { deskEntries } from '@shared/frontdesk';
 import type { Permission } from '@shared/permissions';
-import { sectionAllowed, sectionPageBlocked, type DeptSection, type SectionStaff } from '@shared/store-sections';
+import { isEntBarStaff, sectionAllowed, sectionPageBlocked, type DeptSection, type SectionStaff } from '@shared/store-sections';
 import { useCan, useSession } from '../lib/session';
 
 type Session = ReturnType<typeof useSession>;
@@ -327,12 +328,15 @@ export function storeDomainOf(pathname: string): StoreNavDomainKey | null {
 /** 按部门分的板块（店主 2026-12-15）：会话里没带员工的（用例里只给权限的）不按部门分 */
 const sectionShown = (n: StoreNavItem, session: Session) => !n.section || !session.staff || sectionAllowed(session.staff, n.section);
 
-/** 按权限与功能开关筛过的主导航：去掉看不到的入口与空了的组（纯函数，便于用例直接核对） */
+/** 按权限与功能开关筛过的主导航：去掉看不到的入口与空了的组（纯函数，便于用例直接核对）；娱乐部侧栏直观展示为「水吧果吧」 */
 export function visibleStoreNav(can: (p: Permission) => boolean, session: Session): StoreNavDomain[] {
-  return STORE_NAV.map((d) => ({
-    ...d,
-    items: d.items.filter((n) => (Array.isArray(n.perm) ? n.perm : [n.perm]).some((p) => can(p)) && (!n.when || n.when(session)) && sectionShown(n, session)),
-  })).filter((d) => d.items.length > 0);
+  const entBar = isEntBarStaff(session.staff);
+  return STORE_NAV.map((d) => {
+    const items = d.items
+      .filter((n) => (Array.isArray(n.perm) ? n.perm : [n.perm]).some((p) => can(p)) && (!n.when || n.when(session)) && sectionShown(n, session))
+      .map((n) => (entBar && n.to === '/crm/dining' ? { ...n, label: '水吧果吧', icon: CupSoda } : n));
+    return entBar && d.key === 'dining' ? { ...d, label: '水吧果吧', icon: CupSoda, items } : { ...d, items };
+  }).filter((d) => d.items.length > 0);
 }
 
 /** 当前账号在门店主导航里看得到的业务域与入口 */

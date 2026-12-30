@@ -113,7 +113,14 @@ export function DishesTab() {
   const [at, setAt] = useState<DishPlace>(ANYWHERE);
   /** 已经照着办过的是哪一次跳转（location.key） */
   const [jumped, setJumped] = useState<string | null>(null);
-  const [outlet, setOutlet] = useState<DiningOutlet | null>(null);
+  const [outlet, setOutlet] = useState<DiningOutlet | null>(() => {
+    if (jump.dish !== null || jump.station !== null || jump.zone !== null || jump.q) return null;
+    if (!can(DISH_OUTLET_PERMISSIONS.restaurant) && !can('emenu.manage') && !can('dish.import')) {
+      if (can(DISH_OUTLET_PERMISSIONS.water)) return 'water';
+      if (can(DISH_OUTLET_PERMISSIONS.fruit)) return 'fruit';
+    }
+    return null;
+  });
   // 列表只列在用的（LS13）：默认只看上架的
   const [status, setStatus] = useState<DishStatusFilter>('on');
   /** 这一页里刚上下架的几道：换了状态也留在原处（CY6），换筛选以后才按新状态归位 */

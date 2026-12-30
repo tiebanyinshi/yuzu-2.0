@@ -18,6 +18,7 @@ import type { DiningOutlet, KitchenBoard, MenuDish } from '@shared/dining';
 import { diningOutletsOf } from '@shared/dining';
 import { windowsText } from '@shared/dining-v8139';
 import { toHalfWidth } from '@shared/halfwidth';
+import { isEntBarStaff } from '@shared/store-sections';
 import { api, isRejected, notSentAsRejection } from '../../lib/api';
 import { useCan, useSession } from '../../lib/session';
 import { cn, formatTime } from '../../lib/utils';
@@ -35,6 +36,7 @@ import {
   effectText,
   findDishes,
   groupBySlot,
+  hasOutletPref,
   lastChangeText,
   loadOutlet,
   MAX_REMAINING,
@@ -76,7 +78,11 @@ export function SoldoutDeskPage() {
   const canSee = canEdit || can('dining.order');
   const cutHour = `${String(session.rules.businessDayStartHour).padStart(2, '0')}:00`;
 
-  const [outlet, setOutletState] = useState<DiningOutlet | null>(loadOutlet);
+  const [outlet, setOutletState] = useState<DiningOutlet | null>(() => {
+    const saved = loadOutlet();
+    if (saved || hasOutletPref()) return saved;
+    return isEntBarStaff(session.staff) ? 'water' : null;
+  });
   const setOutlet = (v: DiningOutlet | null) => {
     setOutletState(v);
     saveOutlet(v);

@@ -101,6 +101,11 @@ final class StoreConfig {
         return p.getString("relay_allow", "");
     }
 
+    /** 多台打印机固定端口映射（如 9100=04B8:0E28;9101=0FE6:811E）；空 = 从中继起始端口起自动分配 */
+    String relayMap() {
+        return p.getString("relay_map", "");
+    }
+
     boolean autostart() {
         return p.getBoolean("autostart", true);
     }
