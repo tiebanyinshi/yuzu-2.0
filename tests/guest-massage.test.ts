@@ -298,7 +298,11 @@ test('对客按摩双 APK 全链路：权限卡绑定、同房共绑、解锁下
     // 建无照片且未开对客展示的技师，上牌后立即出现在 APK 墙面（无照片由前端渲工号占位卡）
     const techNoPhotoId = await addTechnician(ctx, { techNo: '91', name: '林七', gender: 'female', grade: 'professional', customerVisible: false });
 
-    const snap0 = (await api(ctx.app, termPrimary, 'GET', '/api/room-terminal/guest-massage/live?mode=room&wait=0')).body as GuestMassageCatalogLivePayload;
+    const snapshot = async (device: string, mode: 'room' | 'lounge') =>
+      (await api(ctx.app, device, 'GET', `/api/room-terminal/guest-massage/live?mode=${mode}&wait=0`)).body as GuestMassageCatalogLivePayload;
+    const [snap0, lounge, bed] = await Promise.all([snapshot(termPrimary, 'room'), snapshot(termCoBound, 'lounge'), snapshot(termLoungeBed, 'lounge')]);
+    expect(new Set([snap0.version, lounge.version, bed.version]).size).toBe(3);
+    expect([snap0, lounge, bed].map((s) => s.view.space.code)).toEqual(['L101', 'L101', 'L105']);
     expect(snap0.view.techs.some((t) => t.id === techNoPhotoId)).toBe(false);
     // 已下班未排班的 82 号不显示
     expect(snap0.view.techs.some((t) => t.id === techOffId)).toBe(false);

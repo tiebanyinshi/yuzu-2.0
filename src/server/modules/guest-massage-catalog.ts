@@ -37,6 +37,7 @@ import { hiredDaysOf } from '@shared/technician-ranking';
 import { canServe, gradeLabel, TECH_TIER_LABELS, tierFor } from '@shared/technicians';
 import type { Db } from '../db';
 import type { Deps } from '../lib/context';
+import { sharedRead } from '../lib/shared-read';
 import { currentStoreId } from '../lib/store-context';
 import { settingRow } from '../lib/store-settings';
 import { clockroomBoard, loadClockroomRules, statusMap } from './clockroom';
@@ -254,7 +255,12 @@ export async function loadExtendableSessions(db: Db, filter: { spaceId?: number;
 export async function guestMassageView(deps: Deps, bound: BoundSpaceInfo, mode: GuestMassageMode): Promise<GuestMassageView> {
   const { sql } = deps;
   const store = currentStoreId();
-  const [config, allGroupOptions, board, rankingRules] = await Promise.all([loadGuestMassageConfig(sql), itemCategoryOptions(sql), clockroomBoard(sql, deps), loadRankingRules(sql)]);
+  const [config, allGroupOptions, board, rankingRules] = await Promise.all([
+    loadGuestMassageConfig(sql),
+    itemCategoryOptions(sql),
+    sharedRead(sql, 'clockroom', () => clockroomBoard(sql, deps)),
+    loadRankingRules(sql),
+  ]);
 
   const at = new Date(board.serverTime);
   const nowMs = at.getTime();
@@ -516,7 +522,14 @@ export async function guestMassageView(deps: Deps, bound: BoundSpaceInfo, mode: 
  * 涵盖所有影响 APK 展示的表变化，并加上当前 10 分钟预告窗口内技师集合；
  * 任何技师上下牌/上下钟/加钟/暂停/换班/改价或进入 10 分钟开班窗口都会立即改变 version。
  */
-export async function guestMassageCatalogStamp(deps: Deps, bound: BoundSpaceInfo, mode: GuestMassageMode): Promise<CatalogStamp> {
+export async function guestMassageCatalogStamp(deps: Deps, spaceId: number, mode: GuestMassageMode): Promise<CatalogStamp> {
+  // 多台客屏一起重连或被叫醒时，只合并本店同时到来的公共读取。时间取自这次查库，空间和模式仍逐台计算。
+  const { content, nextBoundaryMs } = await sharedRead(deps.sql, 'guest-massage-catalog', () => catalogContent(deps));
+  const version = createHash('sha256').update(`v2|${mode}|${spaceId}|${content}`).digest('hex').slice(0, 16);
+  return { version, nextBoundaryMs };
+}
+
+async function catalogContent(deps: Deps) {
   const { sql } = deps;
   const store = currentStoreId();
   const [nowRow] = await sql<{ now: Date }[]>`SELECT now() AS now`;
@@ -595,10 +608,5 @@ export async function guestMassageCatalogStamp(deps: Deps, bound: BoundSpaceInfo
     .map(([techId, hit]) => `${techId}@${hit.startAt.getTime()}`)
     .join(',');
 
-  const version = createHash('sha256')
-    .update(`v2|${mode}|${bound.spaceId}|${today}|${fpRows[0]?.fp ?? ''}|${upcomingKey}`)
-    .digest('hex')
-    .slice(0, 16);
-
-  return { version, nextBoundaryMs };
+  return { content: `${today}|${fpRows[0]?.fp ?? ''}|${upcomingKey}`, nextBoundaryMs };
 }
