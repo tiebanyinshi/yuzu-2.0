@@ -231,12 +231,14 @@ export type PaymentBody =
     };
 
 /** 收银台规则里结账要用的（8.2.30 / 2026-12-27）：港元汇率、大额找零门槛与 WCP 四层级优惠配置 */
-export function useCashRules(): { hkdRatePpm: number | null; bigChangeCents: number; discountPolicy: WcpDiscountPolicy } {
+export function useCashRules(): { hkdRatePpm: number | null; bigChangeCents: number; discountPolicy: WcpDiscountPolicy; walletProof: boolean } {
   const q = useQuery({ queryKey: ['frontdesk', 'rules'], queryFn: () => api.get<FrontdeskRules>('/api/frontdesk/rules'), staleTime: 60_000, retry: false });
   return {
     hkdRatePpm: q.data?.hkdRatePpm ?? null,
     bigChangeCents: q.data?.bigChangeCents ?? DEFAULT_FRONTDESK_RULES.bigChangeCents,
     discountPolicy: resolveDiscountPolicy(q.data),
+    // 储值付款要当场凭证（亮会员码结账）开没开：只用来决定什么时候请客人亮码，扣不扣由服务端核销说了算
+    walletProof: q.data?.walletProofRequired ?? false,
   };
 }
 
