@@ -121,7 +121,7 @@ test('锁屏、计时、选游戏、断网恢复与二次确认下机', async ({
   }
   await page.getByRole('button', { name: '下机', exact: true }).click();
   await page.getByRole('button', { name: '确认下机', exact: true }).click();
-  await expect(page.getByText('已下机，等待模拟重启')).toBeVisible();
+  await expect(page.getByText('已下机，正在返回汤崎锁屏')).toBeVisible();
   await expect(page.getByText('N003')).toHaveCount(0);
   expect(await page.evaluate(() => window.fakeStation.ended)).toBe(1);
 });

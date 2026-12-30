@@ -59,9 +59,7 @@ function Welcome({ screen }: { screen: GuestScreen | null }) {
                 ? '等待管理员绑定台位'
                 : seat?.status === 'ended'
                   ? screen?.autoRestart === false || screen?.simulation
-                    ? screen?.simulation
-                      ? '已下机，等待模拟重启'
-                      : '已下机，请联系前台重启'
+                    ? '已下机，正在返回汤崎锁屏'
                     : seat.remaining > 0
                       ? `已下机，${seat.remaining} 秒后重启`
                       : '已下机，请等待电脑重启'
@@ -73,7 +71,7 @@ function Welcome({ screen }: { screen: GuestScreen | null }) {
   const note = hold
     ? '请听从员工安排，确认交接后在新机位继续使用。'
     : seat?.status === 'locked'
-      ? '请向员工报出台号。开台后可使用 Windows 桌面，玩游戏请打开「汤崎游戏库」。'
+      ? '请向员工报出台号。开台后自动进入 Windows 桌面，玩游戏请打开「汤崎游戏库」。'
       : seat?.status === 'offline' && seat.inUse
         ? '网络异常，计时继续。请联系前台核对，受管电脑可能锁屏。'
         : seat?.status === 'ended'
@@ -198,7 +196,7 @@ function Menu({ screen }: { screen: GuestScreen }) {
       <dialog ref={confirm} aria-labelledby="nc-confirm">
         <h2 id="nc-confirm">确认下机？</h2>
         <p>
-          请先保存进度并退出游戏账号。下机后停止计时，费用记入手牌 {seat.tagCode}。{!screen.simulation && screen.autoRestart !== false && '电脑将重启。'}
+          请先保存进度并退出游戏账号。下机后停止计时，费用记入手牌 {seat.tagCode}。{!screen.simulation && (screen.autoRestart === false ? '客机账号将注销并返回汤崎锁屏。' : '电脑将重启。')}
         </p>
         <div>
           <button onClick={() => confirm.current?.close()}>继续使用</button>

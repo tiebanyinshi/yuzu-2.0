@@ -73,7 +73,9 @@ export class Station {
     const before = this.session();
     if (typeof state !== 'string' && (state.instance !== this.host.instance || !state.seat || !Number.isSafeInteger(state.bindingVersion))) state = 'denied';
     const next = typeof state === 'string' ? state : state.seat;
-    this.display = updateNetcafeDisplay(this.display, sequence, next);
+    // 预览无 Windows 登录会话。下机后必须先看到服务端明确的空闲状态，才开始下一轮预览。
+    const previewIdle = this.host.simulation && typeof state !== 'string' && state.seat.status === 'locked' && !state.transferHold && !state.handoff;
+    this.display = updateNetcafeDisplay(previewIdle ? null : this.display, sequence, next);
     const seat = this.display.seat;
     this.lastTick = this.host.now();
     this.allowed = typeof state !== 'string' && state.endEnabled;

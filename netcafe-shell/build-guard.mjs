@@ -6,7 +6,7 @@ import { join } from 'node:path';
 const env = { ...process.env, GOOS: 'windows', GOARCH: 'amd64', CGO_ENABLED: '0' };
 const go = (...args) => execFileSync('go', args, { cwd: 'guard', env, encoding: 'utf8' }).trim();
 mkdirSync('dist/guard', { recursive: true });
-go('build', '-mod=readonly', '-trimpath', '-buildvcs=false', '-o', '../dist/guard/TangqiSeatGuard.exe', '.');
+go('build', '-mod=readonly', '-trimpath', '-buildvcs=false', '-ldflags=-H=windowsgui', '-o', '../dist/guard/TangqiSeatGuard.exe', '.');
 const license = (path, name) => {
   // Go 模块缓存中的许可证是只读的。重新打包时不要沿用复制过来的只读属性。
   const file = 'dist/guard/LICENSE-' + name + '.txt';
