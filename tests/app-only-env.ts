@@ -18,6 +18,7 @@ export const APP_ONLY_ENV: readonly string[] = [
   'RATE_LIMIT_IP_PER_MIN',
   'OVERLOAD_MAX_INFLIGHT',
   'OVERLOAD_MAX_LAG_MS',
+  'OVERLOAD_MAX_MEMORY_PERCENT',
   // 附件存到库外的专用卷（QM14 S1）：设在终端里时每个用例的应用都会去核对那个目录；要库外的用例自己换上模拟后端
   'YUZU_BLOB_DIR',
 ];
