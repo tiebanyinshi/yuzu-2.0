@@ -271,7 +271,19 @@ test('结账区直接扫到会员码：改用会员卡、拿这个码核对；�
     const due = await v.due();
     test.skip(due <= 0, '这家店会员入场不收门票、此刻没有应收（结账那一步走不到）');
     await expect(page.getByTestId('checkout-due')).toHaveText(formatYuan(due));
-    // 再按回车用储值收：不再请客人刷卡，直接出核对清单
+    // 手里已经有刚才刷卡换的凭证，这时扫码盒又扫到一个会员码（可能是旁边另一位客人的）：先核对这个码，
+    // 不能看都不看就记到挂着的这一位头上（这个环境没配会员码，核对的结果是「改刷卡」）
+    await page.getByTestId('cashier-search').focus();
+    await page.keyboard.type('8999999000000000');
+    await page.keyboard.press('Enter');
+    await expect(page.getByRole('dialog', { name: '请客人亮会员码 · 刷卡先挂' })).toBeVisible();
+    await expect(page.getByTestId('wallet-proof-error')).toContainText('刷会员卡');
+    await expect(summary).toHaveCount(0);
+    await page.getByRole('button', { name: '不用储值' }).click();
+    await expect(input).toHaveCount(0);
+    await expect(page.getByText('储值没核对好，这一笔没记')).toBeVisible();
+    await expect(summary).toHaveCount(0);
+    // 刷卡换的那张凭证还在手里：再按回车用储值收，不再请客人刷卡，直接出核对清单
     await payByCard(page);
     await expect(summary).toHaveAttribute('data-ripe', 'true');
     await expect(input).toHaveCount(0);

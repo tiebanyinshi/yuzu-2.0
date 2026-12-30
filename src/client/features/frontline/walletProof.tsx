@@ -193,8 +193,10 @@ export function useWalletProof(toast: ReturnType<typeof useToast>) {
       return null;
     }
     if (!s.required) return undefined;
-    if (s.proof) return s.proof;
-    held.current.delete(memberId);
+    // 手里那张还能用：没有新扫到的码就接着用。又扫到一个码的先核对这个码——是别人的、过期的要在框里说出来，
+    // 不能看都不看就记到这一位头上；就是这一位刚才那个码的，服务端原样返回同一张。没核对上的，手里那张留着
+    if (s.proof && !scanned) return s.proof;
+    if (!s.proof) held.current.delete(memberId);
     const got = await new Promise<WalletProof | null>((resolve) => setAsk({ memberId, name: s.memberName, ...(scanned ? { scanned } : {}), resolve }));
     if (got) held.current.set(memberId, got.id);
     return got;
