@@ -2097,6 +2097,7 @@ public final class MainActivity extends Activity implements ClockMonitorService.
                                 + "当前引擎：" + activeRenderMode + "（云端热配置：" + (config.getRemoteConfigVersion().isEmpty() ? "默认" : config.getRemoteConfigVersion()) + "）\n"
                                 + "后台守护：" + (svc != null ? "运行中（退回小为灯控/睡眠照常播报4节点语音）" : "启动中") + "\n"
                                 + "更新权限：" + permText + "\n"
+                                + "静默更新：" + updater.getSilentUpdateSummary() + "\n"
                                 + "云端更新：" + updater.getStatusText() + "\n"
                                 + "外接读卡：" + (usbCardReader != null ? usbCardReader.getUsbSummary() : "无")
                 );
@@ -2275,6 +2276,10 @@ public final class MainActivity extends Activity implements ClockMonitorService.
                 obj.put("density", dm.density);
                 obj.put("mode", activeRenderMode);
                 obj.put("serverOrigin", config.getServerOrigin());
+                PanelUpdater updater = PanelUpdater.get(MainActivity.this);
+                obj.put("isDeviceOwner", updater.isDeviceOwner());
+                obj.put("installSource", updater.getInstallSourcePackage());
+                obj.put("silentUpdateSummary", updater.getSilentUpdateSummary());
             } catch (Throwable ignored) {
             }
             return obj.toString();
