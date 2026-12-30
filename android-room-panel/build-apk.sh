@@ -19,8 +19,8 @@ set -euo pipefail
 #   OUT_DIR             输出目录，默认 android-room-panel/dist
 #   COPY_TO_DOWNLOADS   设为 1 时顺带复制一份中文命名 APK 到 ~/Downloads/
 
-VERSION_NAME="2.1.2"
-VERSION_CODE="201200"
+VERSION_NAME="2.1.3"
+VERSION_CODE="201300"
 
 APP_DIR="$(cd "$(dirname "$0")" && pwd)"
 REPO_ROOT="$(cd "${APP_DIR}/.." && pwd)"
@@ -132,7 +132,7 @@ for clip in rem_5 start_16 start_generic extend_single extend_double finish_norm
   cp -f "${src_clip}" "${BUILD_DIR}/merged_assets/audio/${clip}.m4a"
 done
 
-echo "[3/7] 编译并链接 Android 资源（aapt2 · minSdk=21 · targetSdk=30）..."
+echo "[3/7] 编译并链接 Android 资源（aapt2 · minSdk=21 · targetSdk=31）..."
 aapt2 compile --dir "${APP_DIR}/res" -o "${BUILD_DIR}/res_flat/compiled.zip"
 aapt2 link \
   -I "${ANDROID_JAR}" \
@@ -140,7 +140,7 @@ aapt2 link \
   --java "${BUILD_DIR}/gen" \
   -A "${BUILD_DIR}/merged_assets" \
   --min-sdk-version 21 \
-  --target-sdk-version 30 \
+  --target-sdk-version 31 \
   --version-code "${VERSION_CODE}" \
   --version-name "${VERSION_NAME}" \
   -o "${BUILD_DIR}/apk/app-res.apk" \
@@ -280,6 +280,10 @@ echo "=== 四重校验 APK（签名 / 4 字节对齐 / 元信息 / 无 .so 全�
 apksigner verify --verbose --print-certs --min-sdk-version 21 "${OUT_APK}"
 zipalign -c -p 4 "${OUT_APK}"
 aapt2 dump badging "${OUT_APK}" | grep -E "^(package:|sdkVersion:|targetSdkVersion:|application-label:|launchable-activity:|native-code:)" || true
+aapt2 dump permissions "${OUT_APK}" | grep -q "android.permission.UPDATE_PACKAGES_WITHOUT_USER_ACTION" || {
+  echo "缺少权限声明：android.permission.UPDATE_PACKAGES_WITHOUT_USER_ACTION" >&2
+  exit 1
+}
 python3 - "${OUT_APK}" <<'PY'
 import sys, zipfile
 with zipfile.ZipFile(sys.argv[1], "r") as z:

@@ -11,6 +11,7 @@ import android.content.pm.Signature;
 import android.os.Build;
 import android.os.Handler;
 import android.os.Looper;
+import android.os.SystemClock;
 
 import org.json.JSONObject;
 
@@ -49,6 +50,7 @@ public final class PanelUpdater {
     private final Context appContext;
     private final PanelConfig config;
     private final Handler mainHandler = new Handler(Looper.getMainLooper());
+    private final Object installLock = new Object();
 
     private volatile Listener listener;
     private volatile File stagedApk;
@@ -60,6 +62,12 @@ public final class PanelUpdater {
     private volatile String statusText = "尚未检查云端更新";
     private volatile boolean busy = false;
     private volatile long lastCheckMs = 0L;
+    private volatile long installAttemptStartedAtMs = 0L;
+    private volatile long lastFailureElapsedMs = 0L;
+    private volatile int waitingUserConfirmVersionCode = 0;
+    private volatile int activeSessionId = -1;
+    private volatile int ignoredAbandonedSessionId = -1;
+    private volatile boolean manualInstallRequested = false;
 
     private PanelUpdater(Context ctx) {
         this.appContext = ctx.getApplicationContext();
@@ -146,23 +154,25 @@ public final class PanelUpdater {
     }
 
     public void checkIfDue(final boolean manual) {
-        if (busy) return;
-        if (!manual) {
-            if (!config.isAutoUpdateEnabled() || !config.isCloudOtaEnabled()) {
-                return;
-            }
-            if ((System.currentTimeMillis() - lastCheckMs) < config.getOtaCheckIntervalMs()) {
-                return;
-            }
-        }
         final String origin = config.getServerOrigin();
-        if (!PanelLogic.isHttpsOrigin(origin)) {
-            statusText = "仅在 HTTPS 正式源启用云端在线自更新";
-            notifyStateChanged();
-            return;
+        synchronized (installLock) {
+            if (busy) return;
+            if (!manual) {
+                if (!config.isAutoUpdateEnabled() || !config.isCloudOtaEnabled()) {
+                    return;
+                }
+                if ((System.currentTimeMillis() - lastCheckMs) < config.getOtaCheckIntervalMs()) {
+                    return;
+                }
+            }
+            if (!PanelLogic.isHttpsOrigin(origin)) {
+                statusText = "仅在 HTTPS 正式源启用云端在线自更新";
+                notifyStateChanged();
+                return;
+            }
+            busy = true;
+            lastCheckMs = System.currentTimeMillis();
         }
-        busy = true;
-        lastCheckMs = System.currentTimeMillis();
         notifyStateChanged();
         new Thread(new Runnable() {
             @Override
@@ -173,7 +183,9 @@ public final class PanelUpdater {
                     stagedStillOffered = false;
                     statusText = "检查云端更新失败：" + (e.getMessage() != null ? e.getMessage() : "网络异常");
                 } finally {
-                    busy = false;
+                    synchronized (installLock) {
+                        busy = false;
+                    }
                     notifyStateChanged();
                 }
             }
@@ -276,52 +288,178 @@ public final class PanelUpdater {
         stagedReleaseNotes = notes;
         stagedForcePrompt = forcePrompt;
         stagedStillOffered = true;
+        synchronized (installLock) {
+            if (waitingUserConfirmVersionCode != verCode) {
+                waitingUserConfirmVersionCode = 0;
+                pendingConfirmIntent = null;
+            }
+        }
         statusText = "云端新版 v" + verName + " 已下载校验完成，可立即升级";
     }
 
-    public void maybeInstall(boolean inBackground) {
-        File apk = stagedApk;
-        if (apk == null || !apk.isFile() || !stagedStillOffered || busy
-                || !config.isAutoUpdateEnabled() || !config.isCloudOtaEnabled()) {
-            return;
+    public void maybeInstall(boolean inBackground, long foregroundIdleMs) {
+        final File apk;
+        final int verCode;
+        synchronized (installLock) {
+            apk = stagedApk;
+            verCode = stagedVersionCode;
+            if (apk == null || !apk.isFile() || !stagedStillOffered || busy
+                    || verCode <= installedVersionCode()
+                    || !config.isAutoUpdateEnabled() || !config.isCloudOtaEnabled()) {
+                return;
+            }
+            if (!canRequestInstall()) {
+                statusText = "新版 v" + stagedVersionName + " 已就绪，请先开启「允许安装更新」权限";
+                return;
+            }
+            SharedPreferences p = config.prefs();
+            boolean waitingConfirm = (waitingUserConfirmVersionCode == verCode) || (pendingConfirmIntent != null);
+            long nowElapsed = SystemClock.elapsedRealtime();
+            if (!PanelLogic.shouldAutoTriggerOtaInstall(
+                    Build.VERSION.SDK_INT,
+                    inBackground,
+                    foregroundIdleMs,
+                    waitingConfirm,
+                    nowElapsed,
+                    installAttemptStartedAtMs,
+                    lastFailureElapsedMs,
+                    verCode,
+                    p.getLong("ota_failed_ver", -1L),
+                    p.getInt("ota_failed_cnt", 0))) {
+                return;
+            }
+            busy = true;
+            manualInstallRequested = false;
+            installAttemptStartedAtMs = nowElapsed;
         }
-        if (!canRequestInstall()) {
-            statusText = "新版 v" + stagedVersionName + " 已就绪，请先开启「允许安装更新」权限";
-            return;
-        }
-        SharedPreferences p = config.prefs();
-        if (!PanelLogic.mayAutoInstallOta(stagedVersionCode, p.getLong("ota_failed_ver", -1L), p.getInt("ota_failed_cnt", 0))) {
-            return;
-        }
-        // Android 12+ 后台可直接静默安装；更早系统留到回到前台再由用户一键确认，不打扰小为原厂桌面
-        if (inBackground && Build.VERSION.SDK_INT < 31) {
-            return;
-        }
-        installApk(apk, stagedVersionCode);
+        startInstallThread(apk, verCode);
     }
 
-    /** 管理员或用户手动点击「立即升级」；若尚未授权安装未知应用返回 false 供界面直达授权页 */
+    /** 管理员或用户手动点击「立即升级」；仅在尚未授权安装未知应用时返回 false 供界面直达授权页 */
     public boolean installNow() {
-        File apk = stagedApk;
-        if (apk == null || !apk.isFile() || !stagedStillOffered || busy) return false;
         if (!canRequestInstall()) {
             return false;
         }
+        final File apk;
+        final int verCode;
+        final int staleSessionId;
+        synchronized (installLock) {
+            apk = stagedApk;
+            verCode = stagedVersionCode;
+            if (apk == null || !apk.isFile() || !stagedStillOffered || busy || verCode <= installedVersionCode()) {
+                return true;
+            }
+            staleSessionId = activeSessionId;
+            if (staleSessionId >= 0) {
+                ignoredAbandonedSessionId = staleSessionId;
+            }
+            activeSessionId = -1;
+            waitingUserConfirmVersionCode = 0;
+            pendingConfirmIntent = null;
+            lastFailureElapsedMs = 0L;
+            manualInstallRequested = true;
+            installAttemptStartedAtMs = SystemClock.elapsedRealtime();
+            busy = true;
+        }
+        abandonSessionSafely(staleSessionId);
         config.prefs().edit().remove("ota_failed_ver").remove("ota_failed_cnt").apply();
-        installApk(apk, stagedVersionCode);
+        startInstallThread(apk, verCode);
         return true;
     }
 
+    public void markPendingConfirmLaunched() {
+        synchronized (installLock) {
+            waitingUserConfirmVersionCode = 0;
+            installAttemptStartedAtMs = SystemClock.elapsedRealtime();
+            manualInstallRequested = false;
+        }
+    }
+
+    void recordPendingUserAction(int sessionId, Intent confirm) {
+        if (confirm == null) {
+            synchronized (installLock) {
+                installAttemptStartedAtMs = 0L;
+                manualInstallRequested = false;
+            }
+            return;
+        }
+        boolean allowImmediatePrompt;
+        int curVer;
+        String verName;
+        synchronized (installLock) {
+            allowImmediatePrompt = manualInstallRequested || ClockMonitorService.isUiForeground();
+            curVer = stagedVersionCode;
+            verName = stagedVersionName;
+            if (!allowImmediatePrompt) {
+                waitingUserConfirmVersionCode = curVer;
+                installAttemptStartedAtMs = 0L;
+                if (sessionId >= 0) {
+                    ignoredAbandonedSessionId = sessionId;
+                }
+                activeSessionId = -1;
+                manualInstallRequested = false;
+                pendingConfirmIntent = null;
+            } else {
+                installAttemptStartedAtMs = SystemClock.elapsedRealtime();
+                manualInstallRequested = false;
+            }
+        }
+        if (!allowImmediatePrompt) {
+            // 后台自动升级被系统降级为待确认（如 Android 12+ 首次自升或定制 ROM 限制）：
+            // 立即释放后台会话并标记待确认，避免每秒重入建会话，也不抢占小为原厂桌面
+            abandonSessionSafely(sessionId);
+            statusText = "云端新版 v" + verName + " 已校验就绪，点顶栏「立即升级」确认一次后即可自动静默升级";
+            notifyStateChanged();
+            return;
+        }
+        confirm.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK);
+        pendingConfirmIntent = confirm;
+        try {
+            appContext.startActivity(confirm);
+            pendingConfirmIntent = null;
+        } catch (Throwable ignored) {
+            synchronized (installLock) {
+                waitingUserConfirmVersionCode = curVer;
+                installAttemptStartedAtMs = 0L;
+            }
+            statusText = "云端新版 v" + verName + " 等待确认安装，切回包房钟控后自动弹出";
+            notifyStateChanged();
+        }
+    }
+
     void recordInstallSuccess() {
+        synchronized (installLock) {
+            installAttemptStartedAtMs = 0L;
+            lastFailureElapsedMs = 0L;
+            waitingUserConfirmVersionCode = 0;
+            activeSessionId = -1;
+            manualInstallRequested = false;
+            pendingConfirmIntent = null;
+        }
         discardStaged();
         config.prefs().edit().remove("ota_last_error").remove("ota_failed_ver").remove("ota_failed_cnt").apply();
         statusText = "云端更新已安装完成";
         notifyStateChanged();
     }
 
-    void recordInstallFailure(String reason) {
+    void recordInstallFailure(int sessionId, long explicitVersionCode, String reason) {
+        synchronized (installLock) {
+            if (sessionId >= 0 && sessionId == ignoredAbandonedSessionId) {
+                ignoredAbandonedSessionId = -1;
+                return;
+            }
+            if (sessionId >= 0 && activeSessionId >= 0 && sessionId != activeSessionId) {
+                return;
+            }
+            installAttemptStartedAtMs = 0L;
+            lastFailureElapsedMs = SystemClock.elapsedRealtime();
+            waitingUserConfirmVersionCode = 0;
+            activeSessionId = -1;
+            manualInstallRequested = false;
+            pendingConfirmIntent = null;
+        }
         SharedPreferences p = config.prefs();
-        long ver = p.getLong("ota_installing_ver", -1L);
+        long ver = explicitVersionCode > 0L ? explicitVersionCode : p.getLong("ota_installing_ver", -1L);
         long prevVer = p.getLong("ota_failed_ver", -1L);
         int cnt = PanelLogic.failuresAfterOta(ver, prevVer, p.getInt("ota_failed_cnt", 0));
         p.edit()
@@ -333,12 +471,13 @@ public final class PanelUpdater {
         notifyStateChanged();
     }
 
-    private void installApk(final File apk, final int versionCode) {
-        busy = true;
+    private void startInstallThread(final File apk, final int versionCode) {
         notifyStateChanged();
         new Thread(new Runnable() {
             @Override
             public void run() {
+                int createdSessionId = -1;
+                boolean committed = false;
                 try {
                     PackageInstaller installer = appContext.getPackageManager().getPackageInstaller();
                     PackageInstaller.SessionParams params = new PackageInstaller.SessionParams(
@@ -351,8 +490,11 @@ public final class PanelUpdater {
                         } catch (Throwable ignored) {
                         }
                     }
-                    int sessionId = installer.createSession(params);
-                    try (PackageInstaller.Session session = installer.openSession(sessionId)) {
+                    createdSessionId = installer.createSession(params);
+                    synchronized (installLock) {
+                        activeSessionId = createdSessionId;
+                    }
+                    try (PackageInstaller.Session session = installer.openSession(createdSessionId)) {
                         try (InputStream in = new FileInputStream(apk);
                              OutputStream out = session.openWrite("base.apk", 0, apk.length())) {
                             byte[] buf = new byte[65536];
@@ -365,22 +507,45 @@ public final class PanelUpdater {
                         Intent cb = new Intent(appContext, UpdateReceiver.class).setPackage(appContext.getPackageName());
                         int flags = PendingIntent.FLAG_UPDATE_CURRENT;
                         if (Build.VERSION.SDK_INT >= 31) flags |= 1 << 25; // FLAG_MUTABLE
-                        PendingIntent pi = PendingIntent.getBroadcast(appContext, sessionId, cb, flags);
+                        PendingIntent pi = PendingIntent.getBroadcast(appContext, createdSessionId, cb, flags);
                         config.prefs().edit()
                                 .putString("ota_last_error", "")
                                 .putLong("ota_installing_ver", versionCode)
                                 .apply();
                         statusText = "正在拉起系统升级新版 v" + stagedVersionName + "…";
                         session.commit(pi.getIntentSender());
+                        committed = true;
                     }
                 } catch (Throwable e) {
-                    statusText = "升级拉起失败：" + (e.getMessage() != null ? e.getMessage() : "未知错误");
+                    if (createdSessionId >= 0) {
+                        synchronized (installLock) {
+                            ignoredAbandonedSessionId = createdSessionId;
+                        }
+                        abandonSessionSafely(createdSessionId);
+                    }
+                    String msg = e.getMessage() != null ? e.getMessage() : "未知错误";
+                    recordInstallFailure(-1, versionCode, "升级拉起失败：" + msg);
                 } finally {
-                    busy = false;
+                    synchronized (installLock) {
+                        if (!committed) {
+                            installAttemptStartedAtMs = 0L;
+                            activeSessionId = -1;
+                            manualInstallRequested = false;
+                        }
+                        busy = false;
+                    }
                     notifyStateChanged();
                 }
             }
         }, "tangqi-ota-install").start();
+    }
+
+    private void abandonSessionSafely(int sessionId) {
+        if (sessionId < 0) return;
+        try {
+            appContext.getPackageManager().getPackageInstaller().abandonSession(sessionId);
+        } catch (Throwable ignored) {
+        }
     }
 
     private void cleanupStaleOtaFiles() {
@@ -412,6 +577,11 @@ public final class PanelUpdater {
         stagedReleaseNotes = "";
         stagedForcePrompt = false;
         stagedStillOffered = false;
+        synchronized (installLock) {
+            waitingUserConfirmVersionCode = 0;
+            installAttemptStartedAtMs = 0L;
+            pendingConfirmIntent = null;
+        }
         cleanupOtaDir(appContext);
     }
 
