@@ -15,7 +15,7 @@ import { createSql } from '../src/server/db';
 import { BLOB_VOLUME_MARKER, blobKey, FsBlobStore, setBlobStoreForTest, type VolumeProbe } from '../src/server/lib/blob-store';
 import { BLOB_MANIFEST_ALGORITHM, blobObjectRefTables, computeBlobManifestDigest, parseBlobManifest, setBlobOffloadMode, type BlobManifestFile } from '../src/server/modules/blobs';
 import { createBackup, pruneBackups, verifyBackup, type BackupManifest } from '../src/server/ops/backup';
-import { blobBackupObjectPath, blobManifestFilePath, restoreBackupBlobs, verifyBackupBlobs, withBackupDirLock } from '../src/server/ops/backup-blobs';
+import { blobBackupObjectPath, blobManifestFilePath, restoreBackupBlobs, syncBackupBlobs, verifyBackupBlobs, withBackupDirLock } from '../src/server/ops/backup-blobs';
 import { computeFingerprint } from '../src/server/ops/fingerprint';
 import { api, login, setup, type TestContext } from './helpers';
 import { sha256Hex as sha, syntheticPdf } from './blob-kit';
@@ -103,6 +103,15 @@ describe('S3 备份清单、增量拷贝、失败标记与不可变约束', () =
   let backupWithOnlyA: BackupManifest;
   let backupWithAB: BackupManifest;
 
+  // 与正式备份一样最后发布 dump，清理任务不会拿到一半的清单。
+  async function publishCopy(backup: BackupManifest, dir: string, name: string) {
+    const from = join(backupDir, backup.file);
+    const to = join(dir, name);
+    await copyFile(blobManifestFilePath(from), blobManifestFilePath(to));
+    await copyFile(`${from}.json`, `${to}.json`);
+    await copyFile(from, to);
+  }
+
   it('没有库外对象时备份与现在一样：清单为空、不建 blobs 目录、不要求专用卷，核验通过', async () => {
     const noBlobDir = join(workDir, 'backups-empty');
     emptyBackupDir = noBlobDir;
@@ -141,49 +150,49 @@ describe('S3 备份清单、增量拷贝、失败标记与不可变约束', () =
   it('有库外对象时生成清单与 digest、对象增量拷进 blobs/ 且第二次不重拷、回写 backed_up_at、清单登记后改不了', async () => {
     await setBlobOffloadMode(ctx.sql, store, 'write', ctx.ownerId);
     fileAId = (await uploadTraining(fileA, '跨块合成A.pdf')).fileId;
-    backupWithOnlyA = await createBackup(ctx.config, join(workDir, 'backups-only-a'), 'daily', new Date('2026-12-04T02:30:00Z'));
+    const policy = { hourlyKeepHours: 48, keepDays: 30 };
+    backupWithOnlyA = await createBackup(ctx.config, backupDir, 'daily', new Date('2026-12-04T02:30:00Z'), policy);
     expect(backupWithOnlyA.verified).toBe(true);
     expect(backupWithOnlyA.blobCount).toBe(1);
 
+    // 第二份真实备份必须复用 A，同时新增 B。拨早 A 的时间，重拷同样的内容也能发现。
+    const destA = blobBackupObjectPath(backupDir, keyA);
+    const oldTime = new Date('2026-12-04T02:00:00Z');
+    await utimes(destA, oldTime, oldTime);
+    const stBefore = await stat(destA);
     fileBId = (await uploadTraining(fileB, '小文件合成B.pdf')).fileId;
 
-    const t1 = new Date('2026-12-04T03:00:00Z');
-    const m1 = await createBackup(ctx.config, backupDir, 'hourly', t1, { hourlyKeepHours: 48, keepDays: 30 });
-    backupWithAB = m1;
-    expect(m1.verified, m1.verifyError).toBe(true);
-    expect(m1.blobCount).toBe(2);
-    expect(m1.blobBytes).toBe(fileA.length + fileB.length);
-    expect(m1.fingerprintDigest).toBe((await computeFingerprint(ctx.sql)).digest);
+    const hourlyAt = new Date('2026-12-04T03:00:00Z');
+    backupWithAB = await createBackup(ctx.config, backupDir, 'hourly', hourlyAt, policy);
+    expect(backupWithAB.verified, backupWithAB.verifyError).toBe(true);
+    expect(backupWithAB.blobCount).toBe(2);
+    expect(backupWithAB.blobBytes).toBe(fileA.length + fileB.length);
+    expect(backupWithAB.fingerprintDigest).toBe((await computeFingerprint(ctx.sql)).digest);
 
-    const parsed1 = parseBlobManifest(JSON.parse(await readFile(blobManifestFilePath(join(backupDir, m1.file)), 'utf8')));
-    expect(parsed1.objects.map((o) => o.key)).toEqual([keyA, keyB].sort());
-    expect(m1.blobDigest).toBe(parsed1.digest);
+    const manifest = parseBlobManifest(JSON.parse(await readFile(blobManifestFilePath(join(backupDir, backupWithAB.file)), 'utf8')));
+    expect(manifest.objects.map((o) => o.key)).toEqual([keyA, keyB].sort());
+    expect(backupWithAB.blobDigest).toBe(manifest.digest);
 
     // 对象已落盘且内容摘要完全一致
-    const destA = blobBackupObjectPath(backupDir, keyA);
     const destB = blobBackupObjectPath(backupDir, keyB);
     expect(sha(await readFile(destA))).toBe(shaA);
     expect(sha(await readFile(destB))).toBe(shaB);
 
     // 活库 blob_manifests 按 hourly 保留 48h 登记且受不可改触发器保护；blob_objects.backed_up_at 已回写
     const [mRow] = await ctx.sql<{ objectCount: number; totalBytes: number; verified: boolean; expiresAt: string }[]>`
-      SELECT object_count, total_bytes, verified, expires_at FROM blob_manifests WHERE backup = ${m1.file}`;
+      SELECT object_count, total_bytes, verified, expires_at FROM blob_manifests WHERE backup = ${backupWithAB.file}`;
     expect(mRow!.objectCount).toBe(2);
     expect(mRow!.totalBytes).toBe(fileA.length + fileB.length);
     expect(mRow!.verified).toBe(true);
-    expect(Date.parse(mRow!.expiresAt) - t1.getTime()).toBe(48 * 3600_000);
-    await expect(ctx.sql`UPDATE blob_manifests SET digest = ${'0'.repeat(64)} WHERE backup = ${m1.file}`).rejects.toThrow('备份的对象清单写下以后不能改');
+    expect(Date.parse(mRow!.expiresAt) - hourlyAt.getTime()).toBe(48 * 3600_000);
+    await expect(ctx.sql`UPDATE blob_manifests SET digest = ${'0'.repeat(64)} WHERE backup = ${backupWithAB.file}`).rejects.toThrow('备份的对象清单写下以后不能改');
 
     const backedRows = await ctx.sql<{ key: string; backedUpAt: string | null }[]>`
       SELECT key, backed_up_at FROM blob_objects WHERE key IN (${keyA}, ${keyB}) ORDER BY key`;
     expect(backedRows.every((r) => r.backedUpAt !== null)).toBe(true);
 
-    // 把备份盘上对象 mtime 往前拨 1 小时后跑第二次备份：已在且长度摘要对得上，不重拷（mtime 与 inode 均不变）
-    const oldTime = new Date('2026-12-04T02:00:00Z');
-    await utimes(destA, oldTime, oldTime);
-    const stBefore = await stat(destA);
-    const m2 = await createBackup(ctx.config, backupDir, 'daily', new Date('2026-12-04T04:05:00Z'), { hourlyKeepHours: 48, keepDays: 30 });
-    expect(m2.verified).toBe(true);
+    // 两个对象都没变时，再核对实际同步结果。
+    expect(await syncBackupBlobs(ctx.config, backupDir, manifest.objects)).toEqual({ copied: [], reused: [keyA, keyB].sort(), missing: [] });
     const stAfter = await stat(destA);
     expect(stAfter.ino).toBe(stBefore.ino);
     expect(stAfter.mtimeMs).toBe(stBefore.mtimeMs);
@@ -381,14 +390,8 @@ describe('S3 备份清单、增量拷贝、失败标记与不可变约束', () =
     // 旧 hourly 引用 A+B（过期），保留的 daily 只引用 A
     const oldHourly = 'yuzu-20261201-010000-hourly.dump';
     const keepDaily = 'yuzu-20261204-060000-daily.dump';
-    await copyFile(join(backupDir, backupWithAB.file), join(pruneDir, oldHourly));
-    await copyFile(join(backupDir, `${backupWithAB.file}.json`), join(pruneDir, `${oldHourly}.json`));
-    await copyFile(blobManifestFilePath(join(backupDir, backupWithAB.file)), blobManifestFilePath(join(pruneDir, oldHourly)));
-
-    const onlyADir = join(workDir, 'backups-only-a');
-    await copyFile(join(onlyADir, backupWithOnlyA.file), join(pruneDir, keepDaily));
-    await copyFile(join(onlyADir, `${backupWithOnlyA.file}.json`), join(pruneDir, `${keepDaily}.json`));
-    await copyFile(blobManifestFilePath(join(onlyADir, backupWithOnlyA.file)), blobManifestFilePath(join(pruneDir, keepDaily)));
+    await publishCopy(backupWithAB, pruneDir, oldHourly);
+    await publishCopy(backupWithOnlyA, pruneDir, keepDaily);
 
     for (const k of [keyA, keyB]) {
       const dst = blobBackupObjectPath(pruneDir, k);
@@ -422,9 +425,7 @@ describe('S3 备份清单、增量拷贝、失败标记与不可变约束', () =
     await mkdir(raceDir, { recursive: true });
     const oldHourly = 'yuzu-20261201-010000-hourly.dump';
     const newManual = 'yuzu-20261204-090000-manual.dump';
-    await copyFile(join(backupDir, backupWithAB.file), join(raceDir, oldHourly));
-    await copyFile(join(backupDir, `${backupWithAB.file}.json`), join(raceDir, `${oldHourly}.json`));
-    await copyFile(blobManifestFilePath(join(backupDir, backupWithAB.file)), blobManifestFilePath(join(raceDir, oldHourly)));
+    await publishCopy(backupWithAB, raceDir, oldHourly);
     for (const k of [keyA, keyB]) {
       const dst = blobBackupObjectPath(raceDir, k);
       await mkdir(join(dst, '..'), { recursive: true });
@@ -435,7 +436,6 @@ describe('S3 备份清单、增量拷贝、失败标记与不可变约束', () =
     await utimes(blobBackupObjectPath(raceDir, keyA), oldTs, oldTs);
     await utimes(blobBackupObjectPath(raceDir, keyB), oldTs, oldTs);
 
-    const onlyADir = join(workDir, 'backups-only-a');
     let pruneStarted = false;
     let pruneFinishedDuringPublish = false;
     let prunePromise: Promise<{ backups: string[]; blobs: string[] }> | null = null;
@@ -452,9 +452,7 @@ describe('S3 备份清单、增量拷贝、失败标记与不可变约束', () =
 
       // 锁内发布复用 keyA 的新手动备份（.blobs.json + .json + .dump），mtime 为当前
       const newTs = new Date('2026-12-04T09:00:00Z');
-      await copyFile(blobManifestFilePath(join(onlyADir, backupWithOnlyA.file)), blobManifestFilePath(join(raceDir, newManual)));
-      await copyFile(join(onlyADir, `${backupWithOnlyA.file}.json`), join(raceDir, `${newManual}.json`));
-      await copyFile(join(onlyADir, backupWithOnlyA.file), join(raceDir, newManual));
+      await publishCopy(backupWithOnlyA, raceDir, newManual);
       await utimes(join(raceDir, newManual), newTs, newTs);
     });
 
