@@ -83,7 +83,11 @@ public final class UsbRelayPlanCheck {
                 && pinned.bindings.get(1).port == 9101 && UsbRelayPlanner.matches(deli, pinned.bindings.get(1).selector)
                 && pinned.warnings.size() == 2, "固定端口映射：重启后 USB 顺序对调仍固定 9100→爱普生、9101→得力，并提示坏规则");
 
-        // 5. IEEE-1284 GET_PORT_STATUS 状态字节解析
+        // 5. USB 接口匹配与 IEEE-1284 GET_PORT_STATUS 状态字节解析（含 TM-T83III-511 出厂默认爱普生 Vendor Class 0xFF 兼容，不误认串口读卡器）
+        check(UsbRelayPlanner.isSupportedPrinterInterface(0x0fe6, 0x07), "标准 USB Printer Class 0x07（得力/芯烨/爱普生）→ 识别");
+        check(UsbRelayPlanner.isSupportedPrinterInterface(0x04b8, 0xff), "爱普生 TM-T83III-511 出厂默认 Vendor Class（0x04B8 / 0xFF）→ 开箱即识别");
+        check(!UsbRelayPlanner.isSupportedPrinterInterface(0x1a86, 0xff) && !UsbRelayPlanner.isSupportedPrinterInterface(0x10c4, 0xff),
+                "CH34x / CP210x 串口读卡器（Vendor Class 0xFF）→ 绝不误判为打印机");
         check(PrintRelay.READY.equals(UsbRelayPlanner.parseUsbPortStatus(-1)), "GET_PORT_STATUS 不支持（-1）→ ready");
         check(PrintRelay.READY.equals(UsbRelayPlanner.parseUsbPortStatus(0x18)), "GET_PORT_STATUS 0x18（联机无错有纸）→ ready");
         check(PrintRelay.PAPER_OUT.equals(UsbRelayPlanner.parseUsbPortStatus(0x38)), "GET_PORT_STATUS 0x38（Paper Empty）→ paper_out");

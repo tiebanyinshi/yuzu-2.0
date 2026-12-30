@@ -281,16 +281,28 @@ final class UsbPrinters {
         for (UsbDevice d : devices) {
             UsbInterface intf = null;
             UsbEndpoint outEp = null;
+            UsbInterface vendorFallbackIntf = null;
+            UsbEndpoint vendorFallbackEp = null;
             int ifCount = d.getInterfaceCount();
             for (int i = 0; i < ifCount; i++) {
                 UsbInterface candidate = d.getInterface(i);
-                if (candidate.getInterfaceClass() != UsbConstants.USB_CLASS_PRINTER) continue;
+                int cls = candidate.getInterfaceClass();
+                if (!UsbRelayPlanner.isSupportedPrinterInterface(d.getVendorId(), cls)) continue;
                 UsbEndpoint ep = findBulkOut(candidate);
-                if (ep != null) {
+                if (ep == null) continue;
+                if (cls == UsbConstants.USB_CLASS_PRINTER) {
                     intf = candidate;
                     outEp = ep;
                     break;
                 }
+                if (vendorFallbackIntf == null) {
+                    vendorFallbackIntf = candidate;
+                    vendorFallbackEp = ep;
+                }
+            }
+            if (intf == null) {
+                intf = vendorFallbackIntf;
+                outEp = vendorFallbackEp;
             }
             if (intf == null || outEp == null) continue;
 
@@ -401,6 +413,9 @@ final class UsbPrinters {
                 if (conn == null) return PrintRelay.OFFLINE;
                 claimed = conn.claimInterface(e.usbInterface, true);
                 if (!claimed) return PrintRelay.OFFLINE;
+                if (e.usbInterface.getInterfaceClass() != UsbConstants.USB_CLASS_PRINTER) {
+                    return PrintRelay.READY;
+                }
                 byte[] buf = new byte[1];
                 // USB Printer Class 1.1 GET_PORT_STATUS: bmRequestType=0xA1 (Dir=IN, Type=Class, Recipient=Interface), bRequest=0x01
                 int n = conn.controlTransfer(0xA1, 0x01, 0, e.usbInterface.getId(), buf, 1, STATUS_TIMEOUT_MS);
@@ -448,11 +463,14 @@ final class UsbPrinters {
                 claimed = conn.claimInterface(e.usbInterface, true);
                 if (!claimed) return "无法占用 USB 打印机接口";
 
-                // 发送前若设备明确回报缺纸，直接拒发以便服务端按缺纸排队等换纸后补打
-                byte[] stBuf = new byte[1];
-                int stLen = conn.controlTransfer(0xA1, 0x01, 0, e.usbInterface.getId(), stBuf, 1, STATUS_TIMEOUT_MS);
-                if (stLen == 1 && PrintRelay.PAPER_OUT.equals(UsbRelayPlanner.parseUsbPortStatus(stBuf[0] & 0xff))) {
-                    return "USB 打印机缺纸";
+                // 标准 USB Printer Class (0x07) 发送前若设备明确回报缺纸，直接拒发以便服务端按缺纸排队等换纸后补打；
+                // 爱普生 Vendor Class (0xFF) 接口不发 0xA1/0x01 类控制传输，避免固件 STALL 影响后续 Bulk OUT。
+                if (e.usbInterface.getInterfaceClass() == UsbConstants.USB_CLASS_PRINTER) {
+                    byte[] stBuf = new byte[1];
+                    int stLen = conn.controlTransfer(0xA1, 0x01, 0, e.usbInterface.getId(), stBuf, 1, STATUS_TIMEOUT_MS);
+                    if (stLen == 1 && PrintRelay.PAPER_OUT.equals(UsbRelayPlanner.parseUsbPortStatus(stBuf[0] & 0xff))) {
+                        return "USB 打印机缺纸";
+                    }
                 }
 
                 int offset = 0;

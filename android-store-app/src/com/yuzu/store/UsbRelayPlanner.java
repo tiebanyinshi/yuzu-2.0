@@ -24,6 +24,20 @@ final class UsbRelayPlanner {
     static final String KIND_INNER = "inner";
     static final String KIND_SLOT = "usb_slot";
     static final String KIND_SELECTOR = "usb_selector";
+    static final int VID_EPSON = 0x04b8;
+    static final int USB_CLASS_PRINTER = 0x07;
+    static final int USB_CLASS_VENDOR_SPEC = 0xff;
+
+    /**
+     * 判断一个带 Bulk OUT 端点的 USB 接口是否属于外接小票机/标签机：
+     * · 标准 USB Printer Class（0x07）：所有品牌的标准模式（爱普生、芯烨、得力 GE231 等）；
+     * · 爱普生（VID 0x04B8）出厂默认 Vendor-Defined Class（0xFF）：TM-T83III-511 等开箱直插即认，无需进打印机按键菜单切 USB Class，
+     *   且绝不命中 USB 串口读卡器芯片（CH34x 0x1A86 / CP210x 0x10C4 / FTDI 0x0403 / PL2303 0x067B）。
+     */
+    static boolean isSupportedPrinterInterface(int vendorId, int interfaceClass) {
+        if (interfaceClass == USB_CLASS_PRINTER) return true;
+        return (vendorId & 0xffff) == VID_EPSON && interfaceClass == USB_CLASS_VENDOR_SPEC;
+    }
 
     /** 已识别的一台外接 USB 打印机摘要 */
     static final class PrinterItem {
