@@ -1067,18 +1067,15 @@ export function registerRoomTerminalRoutes(app: FastifyInstance, deps: Deps) {
     return view(req);
   });
 
-  // 后台：钟房看、处理；解绑要「维护技师名册」（绑定在设备上做，店主 2026-12-14）
+  // 后台：钟房、康美与名册维护看，钟房与康美响应呼叫（店主 2026-12-30 收窄去掉 frontdesk.operate / room.operate）；解绑要「维护技师名册」（绑定在设备上做，店主 2026-12-14）
   const dispatch = guard('technician.dispatch');
   const manage = guard('technician.manage');
-  const callers = guardAny('technician.dispatch', 'frontdesk.operate', 'room.operate', 'room.arrange', 'room.dispatch');
+  const callers = guardAny('technician.dispatch', 'room.arrange', 'room.dispatch');
   const admin = (req: FastifyRequest) => adminView(deps, can(req.actor, 'technician.manage'));
 
-  app.get('/api/room-terminals', { preHandler: guardAny('technician.dispatch', 'technician.manage', 'frontdesk.operate', 'room.operate', 'room.arrange', 'room.dispatch') }, async (req) => admin(req));
+  app.get('/api/room-terminals', { preHandler: guardAny('technician.dispatch', 'technician.manage', 'room.arrange', 'room.dispatch') }, async (req) => admin(req));
   // 康美养生页的呼叫弹窗（12.13 第 2 条）：带上次的 version 与 wait=1 时，名单没变就等（最多 20 秒），一有变化马上回
-  app.get(
-    '/api/room-terminals/calls/live',
-    { preHandler: guardAny('technician.dispatch', 'technician.manage', 'frontdesk.operate', 'room.operate', 'room.arrange', 'room.dispatch') },
-    async (req, reply) => {
+  app.get('/api/room-terminals/calls/live', { preHandler: guardAny('technician.dispatch', 'technician.manage', 'room.arrange', 'room.dispatch') }, async (req, reply) => {
       const q = parse(LiveQuery, req.query ?? {});
       return longPoll(req, reply, {
         waitMs: q.wait === '1' ? LIVE_CALL_WAIT_SECONDS * 1000 : 0,

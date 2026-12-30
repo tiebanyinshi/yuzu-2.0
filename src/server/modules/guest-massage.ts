@@ -1151,8 +1151,8 @@ export function registerGuestMassageRoutes(app: FastifyInstance, deps: Deps) {
     return liveGuestMassageOrders(sql);
   });
 
-  // 后台管理：分类映射配置 + 员工固定权限卡绑定/停用
-  const adminRead = guardAny('technician.dispatch', 'technician.manage', 'frontdesk.operate', 'room.operate', 'settings.manage', 'staff.manage');
+  // 后台管理：分类映射配置 + 员工固定权限卡绑定/停用（店主 2026-12-30 收窄去掉 frontdesk.operate / room.operate）
+  const adminRead = guardAny('technician.dispatch', 'technician.manage', 'settings.manage', 'staff.manage');
   const cardManage = guardAny('staff.manage', 'technician.manage', 'settings.manage');
   const configManage = guardAny('settings.manage', 'technician.manage');
 

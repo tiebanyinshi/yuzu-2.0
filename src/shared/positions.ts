@@ -375,9 +375,6 @@ const FRONT_OP: Permission[] = [
   'frontdesk.operate',
   'frontdesk.lockers',
   'frontdesk.checkout',
-  'technician.dispatch',
-  'technician.announce',
-  'technician.board',
   'dining.order',
   'dining.orderRestaurant',
   'dining.orderWater',
@@ -390,6 +387,8 @@ const FRONT_OP: Permission[] = [
   'room.operate',
   'room.housekeep',
   'booking.manage',
+  // 店主 2026-12-30（迁移 1188）：前厅部技师板块仅保留并向员工开放「技师预约」，移除钟房、上钟播报、候钟大屏
+  'booking.technician',
 ];
 /**
  * 浴区（男宾、女宾）与娱乐部员工：在店客人的手牌挂账、点单。
@@ -457,16 +456,13 @@ const BASE_DEFAULTS: Record<Exclude<BuiltinPositionKey, 'president'>, readonly P
     'consume.reverse',
     'settlement.close',
     'frontdesk.correct',
-    'technician.voidLate',
-    'technician.phone',
     'frontdesk.checkoutVoid',
     'frontdesk.backfill',
     'frontdesk.refund',
     // 8.3.38：团队预订（管家套餐、预订的录入、导入、取消；GR01 待确认）
     'group.manage',
     'frontdesk.onAccount',
-    // 8.2.3：技师预约、补单、客诉台账（前厅员工没有，docs/V8223_FRONTDESK.md）
-    'booking.technician',
+    // 8.2.3：补单、客诉台账（技师预约 2026-12-30 起已移入 FRONT_OP 对前厅全员开放；docs/V8223_FRONTDESK.md、docs/POSITIONS_V8118.md 第 8 节）
     'frontdesk.supplement',
     'frontdesk.complaints',
     'countcard.refund',

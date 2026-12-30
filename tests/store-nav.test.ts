@@ -199,8 +199,9 @@ test('8.1.37：只有「餐饮台账」也进得了餐饮（Codex 审查 f260ca3
       expect(storePageDenied('/crm/room-terminals', canOf(perms)), perms.join('+')).toBe(false);
     }
     expect(storeDomainOf('/crm/room-terminals')).toBe('technicians');
-    // 进不了技师管理、要来响应呼叫的岗位（只管前台接待、只管客房；BT8）：侧栏留这一个入口，进得去
-    for (const perms of [['room.operate'], ['frontdesk.operate']] as Permission[][]) {
+    // 进不了技师管理、要来响应呼叫的岗位（康美部 room.arrange / room.dispatch）：侧栏留这一个入口，进得去；
+    // 店主 2026-12-30 收窄准入：frontdesk.operate / room.operate 不再露出包房终端（前厅/餐饮/男宾/女宾均无入口）
+    for (const perms of [['room.arrange'], ['room.dispatch']] as Permission[][]) {
       const tech = visibleStoreNav(canOf(perms), session({ permissions: perms })).find((d) => d.key === 'technicians');
       expect(
         tech?.items.map((i) => i.to),
@@ -208,10 +209,11 @@ test('8.1.37：只有「餐饮台账」也进得了餐饮（Codex 审查 f260ca3
       ).toEqual(['/crm/room-terminals']);
       expect(storePageDenied('/crm/room-terminals', canOf(perms)), perms.join('+')).toBe(false);
     }
-    expect(storePageDenied('/crm/room-terminals', canOf(['technician.board']))).toBe(true);
-    expect(storePageDenied('/crm/room-terminals', canOf(['frontdesk.read']))).toBe(true);
-    // 只管打扫的后勤（库存、采购、财务都带打扫权限）不多出这个入口
-    expect(storePageDenied('/crm/room-terminals', canOf(['room.housekeep']))).toBe(true);
+    for (const perms of [['room.operate'], ['frontdesk.operate'], ['technician.board'], ['frontdesk.read'], ['room.housekeep']] as Permission[][]) {
+      const tech = visibleStoreNav(canOf(perms), session({ permissions: perms })).find((d) => d.key === 'technicians');
+      expect(tech?.items.map((i) => i.to) ?? [], perms.join('+')).not.toContain('/crm/room-terminals');
+      expect(storePageDenied('/crm/room-terminals', canOf(perms)), perms.join('+')).toBe(true);
+    }
   });
   await step('只给 dining.ledger：主导航有「餐饮」；什么都没有的没有', () => {
     const only = ['dining.ledger'] as Permission[];
@@ -271,10 +273,29 @@ test('技师预约挪到钟房（店主 2026-12-14《技师预约功能需求》
     expect(items.map((i) => i.to)).toContain('/crm/tech-bookings');
     expect(storePageDenied('/crm/bookings', canOf(['booking.technician']))).toBe(true);
     expect(storePageDenied('/crm/bookings', canOf(['booking.manage']))).toBe(false);
-    // 前厅部负责人两项都有：前台组「预约」（派对房、客房）与技师组「技师预约」都在
-    const front = positionDefaults('front.lead', ALL_PERMISSIONS);
-    const frontItems = visibleStoreNav(canOf(front), session({ permissions: front })).flatMap((d) => d.items);
-    expect(frontItems.map((i) => i.to)).toEqual(expect.arrayContaining(['/crm/bookings', '/crm/tech-bookings']));
+    // 前厅部负责人与员工（店主 2026-12-30，迁移 1188）：前台组「预约」与技师组「技师预约」都在，且技师组仅剩「技师预约」一项
+    for (const key of ['front.lead', 'front.staff'] as const) {
+      const front = positionDefaults(key, ALL_PERMISSIONS);
+      const frontNav = visibleStoreNav(canOf(front), session({ permissions: front }));
+      const frontItems = frontNav.flatMap((d) => d.items);
+      expect(frontItems.map((i) => i.to), key).toEqual(expect.arrayContaining(['/crm/bookings', '/crm/tech-bookings']));
+      expect(frontNav.find((d) => d.key === 'technicians')?.items.map((i) => i.to), key).toEqual(['/crm/tech-bookings']);
+      for (const blocked of ['/crm/clockroom', '/crm/announcer', '/crm/pool', '/crm/tech-board', '/crm/technicians', '/crm/room-terminals']) {
+        expect(storePageDenied(blocked, canOf(front)), `${key} ${blocked}`).toBe(true);
+      }
+      expect(storePageDenied('/crm/tech-bookings', canOf(front)), key).toBe(false);
+    }
+    // 餐饮部不再露出「技师」组；男宾/女宾部「技师」组只剩「泡池」
+    for (const key of ['dining.lead', 'dining.staff'] as const) {
+      const perms = positionDefaults(key, ALL_PERMISSIONS);
+      expect(visibleStoreNav(canOf(perms), session({ permissions: perms })).find((d) => d.key === 'technicians'), key).toBeUndefined();
+      expect(storePageDenied('/crm/room-terminals', canOf(perms)), key).toBe(true);
+    }
+    for (const key of ['male.lead', 'male.staff', 'female.lead', 'female.staff'] as const) {
+      const perms = positionDefaults(key, ALL_PERMISSIONS);
+      expect(visibleStoreNav(canOf(perms), session({ permissions: perms })).find((d) => d.key === 'technicians')?.items.map((i) => i.to), key).toEqual(['/crm/pool']);
+      expect(storePageDenied('/crm/room-terminals', canOf(perms)), key).toBe(true);
+    }
   });
 });
 
@@ -306,10 +327,15 @@ test('康美部用「项目安排」（店主 2026-12-15，docs/CRM_ROOM_FLOW.md
     const clock: Permission[] = ['technician.dispatch', 'frontdesk.operate'];
     expect(items(clock)).toContain('/crm/room-arrange');
     expect(items(['technician.dispatch'])).not.toContain('/crm/room-arrange');
-    // 前厅部员工本来就能用（钟房派钟 + 前台操作），不靠新的一项
+    // 保健部员工本来就能用（钟房派钟 + 前台操作），不靠新的一项；前厅部员工 2026-12-30 移除钟房派钟后不再有项目安排入口
+    const wellness = positionDefaults('wellness.staff', ALL_PERMISSIONS);
+    expect(wellness).not.toContain('room.arrange');
+    expect(items(wellness)).toContain('/crm/room-arrange');
     const front = positionDefaults('front.staff', ALL_PERMISSIONS);
     expect(front).not.toContain('room.arrange');
-    expect(items(front)).toContain('/crm/room-arrange');
+    expect(front).not.toContain('technician.dispatch');
+    expect(items(front)).not.toContain('/crm/room-arrange');
+    expect(storePageDenied('/crm/room-arrange', canOf(front))).toBe(true);
   });
 });
 

@@ -12,7 +12,7 @@ import type { TerminalAdminView, TerminalBill, TerminalBindOptions, TerminalView
 import type { RoomCenterBoard } from '../src/shared/room-center';
 import { createStaff } from '../src/server/modules/staff';
 import { sessionMinutes } from '../src/server/modules/commission';
-import { api, login, PASSWORD, setup, type TestContext } from './helpers';
+import { api, hireStaff, login, PASSWORD, setup, type TestContext } from './helpers';
 import { checkinTag, seqTag, addItem, addTechnician } from './desk-kit';
 import { importSpaces } from './room-kit';
 
@@ -526,5 +526,51 @@ test('换设备、换房间、旧做法（店主 2026-12-14：一个终端号绑
     expect((await view(x.cookie)).terminal).toBeNull();
     expect(await activeSpaces(y.key)).toEqual([spaceId.F311]);
     expect(await activeSpaces(x.key)).toEqual([]);
+  });
+});
+
+test('包房终端与前厅部技师权限收敛（店主 2026-12-30，迁移 1188）', async ({ step }) => {
+  await step('前厅部仅保留并向员工开放技师预约，钟房/技师管理/候钟大屏/包房终端均 403；餐饮与男宾包房终端均 403；康美与保健照旧放行', async () => {
+    const frontLead = await hireStaff(ctx, 'rt_front_lead', 'front.lead', '前厅负责人');
+    const frontStaff = await hireStaff(ctx, 'rt_front_staff', 'front.staff', '前厅员工');
+    const diningStaff = await hireStaff(ctx, 'rt_dining_staff', 'dining.staff', '餐饮员工');
+    const maleStaff = await hireStaff(ctx, 'rt_male_staff', 'male.staff', '男宾员工');
+    const kangmeiStaff = await hireStaff(ctx, 'rt_kangmei_staff', 'kangmei.staff', '康美员工');
+    const wellnessStaff = await hireStaff(ctx, 'rt_wellness_staff', 'wellness.staff', '保健员工');
+
+    // 前厅负责人与员工：技师预约 200；钟房/技师管理/候钟大屏均 403
+    for (const u of [frontLead, frontStaff]) {
+      expect((await api(ctx.app, u.cookie, 'GET', '/api/tech-bookings')).status, u.name).toBe(200);
+      expect((await api(ctx.app, u.cookie, 'GET', '/api/clockroom')).status, u.name).toBe(403);
+      expect((await api(ctx.app, u.cookie, 'GET', '/api/technician-admin')).status, u.name).toBe(403);
+      expect((await api(ctx.app, u.cookie, 'GET', '/api/tech-board')).status, u.name).toBe(403);
+    }
+
+    // 用新设备绑定 F311 并发起一条包房呼叫，校验仅康美/钟房可查看与响应，前厅/餐饮/男宾全部拒绝
+    const devKey = randomBytes(32).toString('base64url');
+    const devCookie = withDevice(await login(ctx.app, 'rt0001'), devKey);
+    expect((await bindRoom(devCookie, devKey, 'F311', true)).status).toBe(200);
+    const callRes = await term(devCookie, 'POST', '/api/room-terminal/calls', { clientKey: randomUUID(), note: '权限收敛验证' });
+    expect(callRes.status, JSON.stringify(callRes.body)).toBe(200);
+    const callId = callRes.body.calls.find((c) => c.status === 'pending')!.id;
+
+    for (const u of [frontLead, frontStaff, diningStaff, maleStaff]) {
+      expect((await api(ctx.app, u.cookie, 'GET', '/api/room-terminals')).status, `${u.name} list`).toBe(403);
+      expect((await api(ctx.app, u.cookie, 'GET', '/api/room-terminals/calls/live?wait=0')).status, `${u.name} live`).toBe(403);
+      expect((await api(ctx.app, u.cookie, 'POST', `/api/room-terminals/calls/${callId}/ack`, {})).status, `${u.name} ack`).toBe(403);
+      expect((await api(ctx.app, u.cookie, 'GET', '/api/guest-massage/devices')).status, `${u.name} devices`).toBe(403);
+      expect((await api(ctx.app, u.cookie, 'GET', '/api/guest-massage/admin')).status, `${u.name} gm-admin`).toBe(403);
+    }
+
+    // 康美部：包房终端、实时呼叫、响应/完成、免登设备列表均放行
+    expect((await api(ctx.app, kangmeiStaff.cookie, 'GET', '/api/room-terminals')).status).toBe(200);
+    expect((await api(ctx.app, kangmeiStaff.cookie, 'GET', '/api/room-terminals/calls/live?wait=0')).status).toBe(200);
+    expect((await api(ctx.app, kangmeiStaff.cookie, 'GET', '/api/guest-massage/devices')).status).toBe(200);
+    expect((await api(ctx.app, kangmeiStaff.cookie, 'POST', `/api/room-terminals/calls/${callId}/ack`, {})).status).toBe(200);
+    expect((await api(ctx.app, kangmeiStaff.cookie, 'POST', `/api/room-terminals/calls/${callId}/done`, {})).status).toBe(200);
+
+    // 保健部：包房终端与双 APK 管理查看均放行
+    expect((await api(ctx.app, wellnessStaff.cookie, 'GET', '/api/room-terminals')).status).toBe(200);
+    expect((await api(ctx.app, wellnessStaff.cookie, 'GET', '/api/guest-massage/admin')).status).toBe(200);
   });
 });

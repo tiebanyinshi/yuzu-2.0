@@ -5,10 +5,10 @@
 import type { Permission } from '@shared/permissions';
 import type { ServiceCall } from '@shared/room-terminal';
 
-/** 有权在康美养生页实时接收呼叫弹窗并响应的权限集合（与服务端 /api/room-terminals/calls/live 保持一致） */
-const ROOM_CALL_VIEW_PERMISSIONS: readonly Permission[] = ['technician.dispatch', 'technician.manage', 'frontdesk.operate', 'room.operate', 'room.arrange', 'room.dispatch'];
+/** 有权在康美养生页实时接收呼叫弹窗并响应的权限集合（与服务端 /api/room-terminals/calls/live 保持一致；店主 2026-12-30 收窄去掉前台与客房权限） */
+const ROOM_CALL_VIEW_PERMISSIONS: readonly Permission[] = ['technician.dispatch', 'technician.manage', 'room.arrange', 'room.dispatch'];
 
-const ROOM_CALL_ACK_PERMISSIONS: readonly Permission[] = ['technician.dispatch', 'frontdesk.operate', 'room.operate', 'room.arrange', 'room.dispatch'];
+const ROOM_CALL_ACK_PERMISSIONS: readonly Permission[] = ['technician.dispatch', 'room.arrange', 'room.dispatch'];
 
 export function canViewRoomCalls(can: (p: Permission) => boolean): boolean {
   return ROOM_CALL_VIEW_PERMISSIONS.some((p) => can(p));
