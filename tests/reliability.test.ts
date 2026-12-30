@@ -288,7 +288,7 @@ describe('清单里的触发条件（该命中的命中，不该命中的不命�
 describe('清单本身不烂', () => {
   const LINES = ['主线', '小程序线', '员工小程序线', '前端线', '附件库外线', '测试会话'];
   const repoFiles: string[] = [];
-  for (const dir of ['src', 'e2e', 'e2e-canteen', 'tests', 'scripts', 'docs', '.github']) {
+  for (const dir of ['.github', 'scripts', 'src', 'e2e', 'e2e-canteen', 'tests', 'docs']) {
     for (const f of readdirSync(resolve(ROOT, dir), { recursive: true })) repoFiles.push(`${dir}/${String(f).split('\\').join('/')}`);
   }
   for (const f of readdirSync(ROOT)) repoFiles.push(String(f));
@@ -326,16 +326,7 @@ describe('清单本身不烂', () => {
       }
     });
     await step('要核对的内容里提到的文件、函数、部件在仓库里搜得到（改名以后这里会红）', () => {
-      const sources = repoFiles
-        .filter((f) => /\.(ts|tsx|mjs|sql|sh|yml|yaml)$/.test(f) && !/(^|\/)reliability[.\w-]*$/.test(f))
-        .map((f) => {
-          try {
-            return readFileSync(resolve(ROOT, f), 'utf8');
-          } catch {
-            return '';
-          }
-        })
-        .join('\n');
+      const names: { word: string; reference: string }[] = [];
       const missing: string[] = [];
       for (const item of items) {
         for (const t of tokens(item.check)) {
@@ -343,11 +334,20 @@ describe('清单本身不烂', () => {
             if (!pathExists(t)) missing.push(`${item.id} 路径 ${t}`);
           } else {
             const word = t.replace(/\(.*$/, '');
-            if (/^[A-Za-z_][\w.-]*$/.test(word) && !sources.includes(word)) missing.push(`${item.id} 名字 ${t}`);
+            if (/^[A-Za-z_][\w.-]*$/.test(word)) names.push({ word, reference: `${item.id} 名字 ${t}` });
           }
         }
         for (const t of tokens(item.source)) if (isPath(t) && !pathExists(t)) missing.push(`${item.id} 来源里的路径 ${t}`);
       }
+      // 只查还没找到的名字。词里没有换行，逐个文件查与拼起来查等价，也不用常驻整仓源码。
+      const pending = new Set(names.map((n) => n.word));
+      for (const f of repoFiles) {
+        if (!pending.size) break;
+        if (!/\.(ts|tsx|mjs|sql|sh|yml|yaml)$/.test(f) || /(^|\/)reliability[.\w-]*$/.test(f)) continue;
+        const source = readFileSync(resolve(ROOT, f), 'utf8');
+        for (const word of pending) if (source.includes(word)) pending.delete(word);
+      }
+      for (const { word, reference } of names) if (pending.has(word)) missing.push(reference);
       expect(missing).toEqual([]);
     });
   });
