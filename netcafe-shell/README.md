@@ -1,12 +1,12 @@
-# 汤崎游戏库与机位服务 0.6.0
+# 汤崎游戏库与机位服务 0.6.1
 
-**日常只操作前台。** 看板显示台号正确、在线且已锁定后，员工刷合成手牌开台。机位从汤崎锁屏自动进入 Windows 桌面，可打开浏览器、桌面游戏或「汤崎游戏库」。关闭游戏库不停止计时。保存游戏、退出账号后，在前台结束，或用已启用的游戏库下机。客机立即返回汤崎待机页，随后注销本次专用 Windows 会话，等待新会话就绪。新客不复用旧桌面。
+**日常只操作前台。** 看板显示台号正确、在线且已锁定后，员工刷合成手牌开台。机位从汤崎锁屏自动进入 Windows 桌面，可打开浏览器、已放行游戏或「汤崎游戏库」。关闭游戏库不停止计时。保存游戏、退出账号后，在前台结束，或用已启用的游戏库下机。客机立即返回汤崎待机页，随后注销本次专用 Windows 会话，等待新会话就绪。新客不复用旧桌面。
 
 仅供已配对的演示服和隔离 Windows x64 测试机。首次安装和维护由管理员操作。不要在收银、办公或个人电脑安装。未完成真机、反作弊、还原和系统安全验收，不能用于营业。
 
 ## Windows 专业版一键安装
 
-专业版使用 `TangqiSeat-0.6.0-Pro-Setup.exe`。EXE 已包含客户端、游戏库、值守服务和系统配置工具。只需在客机安装一次。前台继续用浏览器，网吧服务器无需安装本包。支持 Windows 10 专业版 22H2 和已更新的 Windows 11 专业版 22H2 起的 x64 版本。Windows 11 22H2 至少使用 22621.1778。使用系统自带的 .NET Framework 4.8 或更新版本、UAC 和本机管理员。详见[微软分配访问说明](https://learn.microsoft.com/en-us/windows/configuration/assigned-access/)和[多应用配置](https://learn.microsoft.com/en-us/windows/configuration/assigned-access/configure-multi-app-kiosk)。
+专业版使用 `TangqiSeat-0.6.1-Pro-Setup.exe`。EXE 已包含客户端、游戏库、值守服务和系统配置工具。只需在客机安装一次。前台继续用浏览器，网吧服务器无需安装本包。支持 Windows 10 专业版 22H2 和已更新的 Windows 11 专业版 22H2 起的 x64 版本。Windows 11 22H2 至少使用 22621.1778。使用系统自带的 .NET Framework 4.8 或更新版本、UAC 和本机管理员。详见[微软分配访问说明](https://learn.microsoft.com/en-us/windows/configuration/assigned-access/)和[多应用配置](https://learn.microsoft.com/en-us/windows/configuration/assigned-access/configure-multi-app-kiosk)。
 
 1. 先用一台可恢复的专用测试机，确认员工管理员能通过 Ctrl+Alt+Del 切换用户并登录。保留系统备份。核对安装包校验值和来源。未签名联测包遇安全策略阻止时交管理员检查，勿关闭安全设置。电脑应已为所有用户安装 Edge 或 Chrome。
 2. 前台下机，关闭预览和配置窗口。若曾装过旧版服务，先按旧版说明卸载服务，保留配对文件。只用过预览的可直接升级。门店服务要有本版本的空闲机装机预检接口。
@@ -17,6 +17,12 @@
 安装目录是 `C:\Program Files\TangqiSeatPro`。Windows 分配访问会改变专用标准账号的开始菜单和可运行应用，并可能应用设备级限制。安装时用临时本机系统服务写入设备级配置并核对，完成后移除临时服务。长期机位服务校验系统新建的本地账号 SID，重建同名账号不能代替它。不存储管理员密码，不改 Windows 密码，不关闭 UAC。
 
 **专业版使用受管 Windows 桌面。** 保留任务栏、资源管理器的下载目录、浏览器和汤崎游戏库。安装时只加入已上架、文件实际存在、路径和权限检查通过的游戏。新增游戏、更新路径或需要额外启动器时须重新验证应用清单。专业版先卸载再用本包安装可重建清单。未登记的程序、游戏依赖、反作弊组件和平台登录可能受系统应用控制限制。验收前不接待真实顾客。分配访问和外壳自启均需实测启动间隙、快捷键与多屏。
+
+### 顾客桌面「月下汤泉」
+
+专业版安装包自带汤崎壁纸和两枚快捷方式图标。首次获准进入原生桌面后，专用顾客账号在本次 Windows 会话中应用壁纸。Windows [分配访问策略](https://learn.microsoft.com/en-us/windows/configuration/assigned-access/policy-settings) 会隐藏普通桌面图标。请从开始菜单打开「汤崎游戏库」和「汤崎浏览器」，Windows 11 另配置[任务栏固定项](https://learn.microsoft.com/en-us/windows/configuration/assigned-access/configuration-file#taskbar-customizations)。图标位置和外观以系统为准。员工也能在公共开始菜单看到这两个入口，管理员桌面不添加图标、不换壁纸。若设备策略阻止更换背景或文件不可用，保留系统背景，开台和下机不等待壁纸。
+
+连续两单验收时核对桌面、浏览器、游戏库与下机锁屏，另切换员工账号核对原壁纸。已装 0.6.0 的测试机请使用原安装包卸载并恢复、重启，再安装新包。不要直接替换安装目录。
 
 ## 企业版或厂商托管机位升级
 
@@ -91,6 +97,8 @@ npm --prefix netcafe-shell run typecheck
 (cd netcafe-shell/guard && go test ./... && GOOS=windows GOARCH=amd64 go vet ./...)
 npm --prefix netcafe-shell run dist
 ```
+
+专业版打包会自动生成桌面资源，需安装根项目的 Playwright 与 Chromium。可先独立运行 `npm --prefix netcafe-shell run desktop`，在 `netcafe-shell/dist/desktop/` 中核对两档 PNG、Windows BMP 和两枚七尺寸 ICO。山水原画由 ImageGen 为汤崎机位生成，字标和水纹来自应用现有的 `seat-art.json`。预览中的图标和任务栏不写入壁纸。
 
 专业版打包还需要 PowerShell 7.5 或更新版本，以及官方 Microsoft.NETFramework.ReferenceAssemblies.net48 包中的 `build/.NETFramework/v4.8` 目录。构建 Windows 客户端后从仓库根目录执行。策略测试可另传 `-SchemaDirectory` 指向[微软 XSD](https://learn.microsoft.com/en-us/windows/configuration/assigned-access/xsd) 的主架构和附加架构文件（依次保存为 xsd0.xml 至 xsd5.xml）。
 

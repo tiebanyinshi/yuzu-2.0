@@ -1,13 +1,14 @@
 {
   "name": "yuzu-netcafe-shell",
   "productName": "汤崎机位",
-  "version": "0.6.0",
+  "version": "0.6.1",
   "private": true,
   "description": "汤崎机位 · 隔离联测",
   "author": "Yuzu",
   "main": "dist/main.cjs",
   "scripts": {
     "build": "node build.mjs",
+    "desktop": "node desktop.mjs",
     "wallpaper": "npm run build && node wallpaper.mjs --png",
     "typecheck": "tsc -p tsconfig.json --noEmit",
     "start": "npm run build && electron .",
