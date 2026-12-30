@@ -19,6 +19,7 @@ beforeEach(async () => {
   vi.stubGlobal('fetch', async (url: string) => (url === '/api/ping' ? heartbeat() : send()));
 });
 afterEach(() => {
+  vi.restoreAllMocks();
   vi.useRealTimers();
   vi.unstubAllGlobals();
 });
@@ -86,4 +87,72 @@ it('服务器明确拒绝后的自动重发也受锁屏约束，通知过期仍�
   await vi.advanceTimersByTimeAsync(30_000);
   expect(conn.connectionSnapshot().state).toBe('offline');
   expect(send).toHaveBeenCalledTimes(1);
+});
+
+it.each(['offline', 'upgrading'] as const)('%s 恢复时恰好在检查连接也能唤醒查询，重新中断则只按最后一次恢复查回', async (state) => {
+  const { onlineManager, QueryClient } = await import('@tanstack/react-query');
+  vi.stubGlobal('window', new EventTarget());
+  vi.stubGlobal('document', new EventTarget());
+  vi.spyOn(Math, 'random').mockReturnValue(0.5); // 错峰 1 秒
+  const normal = () => Response.json(ping);
+  const beat = async (reply = normal) => {
+    heartbeat = reply;
+    await conn.probe();
+  };
+  const interrupt = async () => {
+    await beat(state === 'offline' ? stopped : upgrading);
+    if (state === 'offline') await beat(stopped);
+    expect(conn.connectionSnapshot().state).toBe(state);
+    expect(onlineManager.isOnline()).toBe(false);
+  };
+  heartbeat = normal;
+  conn.startConnectionWatch();
+  await conn.probe();
+  const recheck = vi.fn();
+  conn.onReconnect(recheck);
+  const client = new QueryClient();
+  client.mount();
+  try {
+    await interrupt();
+    const read = vi.fn(async () => 'ok');
+    const query = client.fetchQuery({ queryKey: ['paused'], queryFn: read });
+    expect(client.getQueryState(['paused'])?.fetchStatus).toBe('paused');
+    await expect(api.api.post('/api/example', {})).rejects.toBeInstanceOf(api.OfflineError);
+    await beat();
+    await beat(stopped);
+    await vi.advanceTimersByTimeAsync(1000);
+    expect(conn.connectionSnapshot().state).toBe('checking');
+    expect(onlineManager.isOnline()).toBe(false);
+    expect(recheck).not.toHaveBeenCalled();
+
+    await beat();
+    await beat();
+    await vi.advanceTimersByTimeAsync(2000);
+    expect(conn.connectionSnapshot().state).toBe('online');
+    expect(onlineManager.isOnline()).toBe(true);
+    expect(recheck).toHaveBeenCalledTimes(1);
+    expect(read).toHaveBeenCalledTimes(1);
+    await expect(query).resolves.toBe('ok');
+    expect(send).not.toHaveBeenCalled();
+
+    // 恢复半秒又中断，旧计时失效。新计时内有短暂检查，不得提前或推迟。
+    await interrupt();
+    await beat();
+    await vi.advanceTimersByTimeAsync(500);
+    await interrupt();
+    await beat();
+    await vi.advanceTimersByTimeAsync(500);
+    expect(onlineManager.isOnline()).toBe(false);
+    await beat(stopped);
+    conn.noteResponse(conn.requestSeq());
+    await vi.advanceTimersByTimeAsync(499);
+    expect(recheck).toHaveBeenCalledTimes(1);
+    await vi.advanceTimersByTimeAsync(1);
+    expect(onlineManager.isOnline()).toBe(true);
+    expect(recheck).toHaveBeenCalledTimes(2);
+    await vi.advanceTimersByTimeAsync(2000);
+    expect(recheck).toHaveBeenCalledTimes(2);
+  } finally {
+    client.unmount();
+  }
 });
