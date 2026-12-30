@@ -45,6 +45,7 @@ import { useCan, useSession } from '../../lib/session';
 import { cn } from '../../lib/utils';
 import { PendingPanel, pendingFor, useFrontdeskOp, useFrontdeskPending } from '../frontdesk/pending';
 import { PrintButton } from '../print/PrintButton';
+import { triggerRoomAutoPrint } from '../print/silentPrint';
 import { SWIPE_TEXT, useDeskCardSwipe, type CardMessage } from './deskCard';
 import { ArrangeColumn } from './RoomArrangeColumn';
 import { useGuestPlan } from './guestPlan';
@@ -526,8 +527,10 @@ export function RoomArrangePage() {
     });
     setProblems([]);
     setAutoTypes(null);
-    setDoneSpaces([...new Set(out.map((o) => o.spaceId).filter((x): x is number => x !== null))]);
+    const spaces = [...new Set(out.map((o) => o.spaceId).filter((x): x is number => x !== null))];
+    setDoneSpaces(spaces);
     setDone(n === null ? '这一批核对过了：已经出单' : `已出 ${n} 单：康美养生、钟房跟着更新`);
+    if (spaces.length > 0) triggerRoomAutoPrint(`/print/room-open/${spaces.join(',')}`, '康美开房单', toast);
   };
 
   if (boardQ.isError || clockQ.isError || catalog.isError) {

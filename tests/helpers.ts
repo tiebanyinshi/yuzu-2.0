@@ -1067,6 +1067,7 @@ export const ALL_MIGRATIONS: readonly string[] = [
   '1184_einvoice_followups_validate.sql',
   '1185_mp_invite_claim_owner.sql',
   '1186_mp_invite_claim_owner_validate.sql',
+  '1187_ent_bar_permissions.sql',
   '1188_front_tech_permissions.sql',
 ];
 

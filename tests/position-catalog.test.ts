@@ -241,6 +241,9 @@ test('岗位职权数据（P04）', async ({ step }) => {
         'front.lead',
         'front.staff',
         'gmo',
+        // 1187（店主 2026-12-30 娱乐部开放水吧、果吧出品沽清与商品管理权限）：dining.kitchen、dish.water、dish.fruit、dish.price 给娱乐部负责人与员工
+        'ent.lead',
+        'ent.staff',
         // 1188（店主 2026-12-30 前厅部技师权限收紧）：仅保留并向员工开放「技师预约」，移除钟房/播报/大屏及超时退技师与看电话
         'front.lead',
         'front.staff',

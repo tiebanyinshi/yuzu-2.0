@@ -9,18 +9,31 @@
 // 8.1.15：加「菜品管理」（docs/DISHES_V8115.md）——有任一项菜品权限（维护餐厅 / 水吧 / 果吧的菜品、定价与改价）的才看得到。
 
 import { useState, type ComponentType } from 'react';
-import { Navigate, NavLink, useLocation, useParams } from 'react-router';
+import { ArrowUpRight } from 'lucide-react';
+import { Link, Navigate, NavLink, useLocation, useParams } from 'react-router';
 import { DEFAULT_DINING_RULES } from '@shared/dining';
 import { tableTodos } from '@shared/frontdesk-v8117';
+import { isEntBarStaff } from '@shared/store-sections';
 import { lazyPage } from '../../lib/lazyPage';
 import { useCan, useSession } from '../../lib/session';
 import { cn } from '../../lib/utils';
 import { PageHeader } from '../../components/AppShell';
+import { canOpenDishManage, dishManageHref } from '../../components/DishManageLink';
 import { Notice } from '../../components/ui';
 import { LedgerTab } from './LedgerTab';
 import { OverviewTab } from './OverviewTab';
-import { diningTabPath, usableDiningTabs, type DiningTabKey } from './diningTabs';
+import { diningTabPath, usableDiningTabs, type DiningTab, type DiningTabKey } from './diningTabs';
 import { useDiningMenu, useServerNow, useTablesBoard } from './queries';
+
+/** 娱乐部走「水吧果吧」入口时的聚焦页签顺序：默认直达吧台（水吧/果吧下单、出品、叫号、杯贴），旁列点单与沽清 */
+const ENT_BAR_TAB_ORDER: readonly DiningTabKey[] = ['bar', 'order', 'limits'];
+function orderEntBarTabs(tabs: DiningTab[]): DiningTab[] {
+  const byKey = new Map(tabs.map((t) => [t.key, t]));
+  return ENT_BAR_TAB_ORDER.flatMap((k) => {
+    const found = byKey.get(k);
+    return found ? [found] : [];
+  });
+}
 
 // 换成新版的页签（新老页面合并，docs/FRONTLINE_MERGE.md 第 4 节）：新版整页画在页签行下面，按需加载
 const NEW_TABS: Partial<Record<DiningTabKey, ComponentType>> = {
@@ -73,12 +86,16 @@ export function DiningPage() {
   // 水吧功能变更需求第 1 条：「取餐叫号」页签删了，叫号收进吧台「待取餐」；旧地址（门口大屏的书签）跳到那一页
   if (tab === 'pickup') return <Navigate to="/crm/dining/bar?view=ready" replace />;
   const tablesOff = menu.data ? !menu.data.rules.tablesEnabled : false;
-  // 页签都从登记表来（diningTabs.ts，新老页面合并第 0 步）
-  const tabs = usableDiningTabs(can).map((t) => (t.key === 'tables' && tablesOff ? { ...t, ...TABLES_OFF } : t));
+  const entBar = isEntBarStaff(session.staff);
+  const entBarOnly = entBar && !can('dish.restaurant');
+  // 页签都从登记表来（diningTabs.ts，新老页面合并第 0 步）；娱乐部账号单独露吧台（水吧/果吧）、点单与沽清（不混入后厨餐厅档口），默认直达吧台
+  const allTabs = usableDiningTabs(can).map((t) => (t.key === 'tables' && tablesOff ? { ...t, ...TABLES_OFF } : t));
+  const tabs = entBar ? orderEntBarTabs(allTabs) : allTabs;
   if (!tabs.length) return <Navigate to="/" replace />;
-  // 权限按这个页签自己的查；不带页签的照旧画第一个能用的页签。<页签>-old 到不了这里：App.tsx 一条规则跳回原地址（8.3.25 起）
-  const current = tab ? tabs.find((t) => t.key === tab) : tabs[0];
+  // 权限按这个页签自己的查；娱乐部不混入后厨餐厅档口（直输 /crm/dining/kitchen 等地址回 /crm/dining/bar）
+  const current = tab ? (entBarOnly ? tabs.find((t) => t.key === tab) : (tabs.find((t) => t.key === tab) ?? allTabs.find((t) => t.key === tab))) : tabs[0];
   if (!current) return <Navigate to="/crm/dining" replace />;
+  const canManageDishes = canOpenDishManage(can);
   // 不带页签：地址补成第一个能用的页签（查询参数照带；点单的落到点单，只有厨房出品的落到厨房出品）。
   // 8.3.24 起点单是新版、页签一换就卸下，没下单的菜篮记在本标签页里，回来放回（orderDeskCart.ts）
   const canonical = tab ? null : <Navigate to={{ pathname: diningTabPath(current.key), search, hash }} replace />;
@@ -108,8 +125,8 @@ export function DiningPage() {
           actions={current.key === 'overview' ? <span ref={setHeaderSlot} className="flex shrink-0 items-center" data-testid="dining-header-slot" /> : undefined}
         />
       )}
-      {tabs.length > 1 && (
-        <div className="flex shrink-0 items-center gap-1 overflow-x-auto border-b border-line px-5 md:px-7" role="tablist" aria-label="餐饮">
+      {(tabs.length > 1 || canManageDishes) && (
+        <div className="flex shrink-0 items-center gap-1 overflow-x-auto border-b border-line px-5 md:px-7" role="tablist" aria-label={entBar ? '水吧果吧' : '餐饮'}>
           {tabs.map((t) => (
             <NavLink
               key={t.key}
@@ -125,6 +142,16 @@ export function DiningPage() {
               {t.key === current.key && <span className="absolute inset-x-2 bottom-0 h-[3px] rounded-t-full bg-pine" />}
             </NavLink>
           ))}
+          {canManageDishes && (
+            <Link
+              to={dishManageHref({ from: entBar ? '水吧果吧' : '餐饮', back: `${pathname}${search}` })}
+              className="ml-auto inline-flex h-9 shrink-0 items-center gap-1 rounded-md px-3 text-[13px] font-semibold whitespace-nowrap text-pine hover:bg-pine-tint"
+              data-testid="dining-goods-manage-link"
+            >
+              商品管理
+              <ArrowUpRight className="size-3.5" aria-hidden />
+            </Link>
+          )}
         </div>
       )}
       {NewTab && (

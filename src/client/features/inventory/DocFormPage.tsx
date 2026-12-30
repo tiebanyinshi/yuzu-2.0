@@ -1,4 +1,4 @@
-import { type FormScope, CENTRAL_SCOPE, URGENT_SCOPE, DIRECT_SCOPE, DEPT_DOC_TYPES, useScopeData } from './docFormScope';
+import { type FormScope, CENTRAL_SCOPE, URGENT_SCOPE, DEPT_DOC_TYPES, useScopeData } from './docFormScope';
 import { Link, Navigate, useLocation, useNavigate, useParams, useSearchParams } from 'react-router';
 import { CENTRAL_WAREHOUSE_ID, COUNT_REASON_LABELS, INV_DOC_META, type InvDoc, type InvDocType, type Material } from '@shared/inventory';
 import { useCan, useReasons, useSession } from '../../lib/session';
@@ -24,8 +24,7 @@ import { consumptionNoteMissing } from '@shared/supply';
 import { parseQty } from '@shared/quantity';
 import { cn } from '../../lib/utils';
 import { ArrowLeft, CircleAlert, CircleCheck, Eraser, RotateCw } from 'lucide-react';
-import { INTRO, DIRECT_INTRO, URGENT_INTRO, DEPT_INTRO, OUTBOUND, NOTE_SPAN } from './docFormLabels';
-import { LedgerActions } from './LedgerActions';
+import { INTRO, URGENT_INTRO, DEPT_INTRO, OUTBOUND, NOTE_SPAN } from './docFormLabels';
 import { ImagePicker } from '../../components/Images';
 import { SupplierSelect } from '../../components/ItemPicker';
 import { ReceiptPoCheck, ReceiptPoPicker } from './ReceiptPos';
@@ -54,18 +53,13 @@ export function UrgentDocFormPage() {
   return <DocFormPage scope={URGENT_SCOPE} />;
 }
 
-/** 库管入库的登记与修改（8.1.9，库存页「库管入库」） */
-export function DirectDocFormPage() {
-  return <DocFormPage scope={DIRECT_SCOPE} />;
-}
-
 export function DocFormPage({ scope = CENTRAL_SCOPE }: { scope?: FormScope }) {
   useEffect(clearLegacyDocDrafts, []);
   const params = useParams();
   const session = useSession();
   const location = useLocation();
   const editId = params.id ? Number(params.id) : null;
-  const type = scope.kind === 'urgent' || scope.kind === 'direct' ? 'receipt' : (params.type as InvDocType | undefined);
+  const type = scope.kind === 'urgent' ? 'receipt' : (params.type as InvDocType | undefined);
   const can = useCan();
   // 急采与总仓用库存单据接口
   const central = scope.kind !== 'dept';
@@ -84,8 +78,6 @@ export function DocFormPage({ scope = CENTRAL_SCOPE }: { scope?: FormScope }) {
   if (!type || !(type in INV_DOC_META)) return <Navigate to={scope.home} replace />;
   if (scope.kind === 'urgent') {
     if (!can('purchase.manage')) return <Navigate to="/purchasing" replace />;
-  } else if (scope.kind === 'direct') {
-    if (!can('inventory.operate')) return <Navigate to="/inventory" replace />;
   } else if (central) {
     const perm = type === 'supplier_return' ? 'supplierReturn.create' : 'inventory.operate';
     if (!can(perm)) return <Navigate to="/inventory" replace />;
@@ -187,8 +179,6 @@ function DocForm({
   const central = scope.kind === 'central';
   // 急采（8.0.1 起由采购登记）：总仓的数据，给哪个部门买的在表头选
   const urgent = scope.kind === 'urgent';
-  // 库管入库（8.1.9）：与总仓收货一样（一起验收的采购、收货人），只是不选采购单
-  const direct = scope.kind === 'direct';
   const invalidate = () => (scope.kind === 'dept' ? invalidateDept() : invalidateInv());
   const data = useScopeData(scope);
   const departments = useDepartments(false, (central && type === 'issue') || urgent);
@@ -264,7 +254,7 @@ function DocForm({
   const lineWh = (l: LineDraft): number | null => (perLine ? (l.warehouseId ?? CENTRAL_WAREHOUSE_ID) : (docWarehouse?.id ?? null));
   const whName = (id: number) => (id === CENTRAL_WAREHOUSE_ID ? '总仓' : (warehouses.data?.find((w) => w.id === id)?.name ?? '部门小仓'));
   /** 明细里能选的仓（修改已有的单、急采不能逐行选） */
-  const lineWhChoices = receiptForm && (central || direct) && !editing ? [{ id: CENTRAL_WAREHOUSE_ID, name: '总仓' }, ...receiptWarehouses.map((w) => ({ id: w.id, name: w.name }))] : undefined;
+  const lineWhChoices = receiptForm && central && !editing ? [{ id: CENTRAL_WAREHOUSE_ID, name: '总仓' }, ...receiptWarehouses.map((w) => ({ id: w.id, name: w.name }))] : undefined;
   const chooseDocWarehouse = (v: number | 'lines') => setForm((f) => changeWarehouse(f, v, materials));
   const setLineWarehouse = (key: string, wh: number) => setForm((f) => changeWarehouse(f, wh, materials, key));
   /** 勾选了要批量指定货架的行 */
@@ -427,9 +417,8 @@ function DocForm({
   const rows = resolveDocRows(form.lines, { type, materials, source: source.data, scope, data, sameIds, poLines, pos, posReady, urgent, showPrice, editing: !!editing, priceHints });
 
   const isReturn = type === 'issue_return' || type === 'supplier_return';
-  // 总仓收货（#19）原来一律按采购单；2026-12-07 起库管入库开着时可以不关联采购单（按库管入库登记，IB8），关联了也能另加物料（IB7）
-  const noPoDirect = type === 'receipt' && central && !form.purchaseOrderId && data.directReceipt;
-  const poReceipt = type === 'receipt' && central && !data.directReceipt;
+  // 总仓收货（#19）一律按采购单收货
+  const poReceipt = type === 'receipt' && central;
   // 退回类单据：没填数量的行不提交
   // 耗用、报损（2026-12-25）：打开就列出现有的东西，填了数量的才算一行
   const fill = type === 'direct_use' || type === 'damage';
@@ -475,8 +464,8 @@ function DocForm({
           ? '请选择供应商'
           : urgent && !form.departmentId
             ? '请选给哪个部门买的'
-            : type === 'receipt' && central && !form.purchaseOrderId && !data.directReceipt
-              ? '请选择采购单（库管入库已在库存设置里关掉，临时采购请登记急采）'
+            : type === 'receipt' && central && !form.purchaseOrderId
+              ? '请选择采购单（临时采购请登记急采）'
               : urgentOver
                 ? `急采合计超过上限 ${formatYuan(data.urgentCapCents ?? 0)}，请先开采购单`
                 : type === 'issue' && !form.departmentId
@@ -590,7 +579,7 @@ function DocForm({
         };
       case 'receipt': {
         // 几张采购单一起收（2026-12-12）：一张的照旧写 purchaseOrderId（与升级前的请求一样），几张的写 purchaseOrderIds
-        const ids = urgent || direct || noPoDirect ? [] : poIds;
+        const ids = urgent ? [] : poIds;
         // 入库仓库（2026-12-09 需求 3）：选了部门小仓才带；总仓不带（与升级前的请求一样）。
         // 表头不选、逐行选的（2026-12-12）：都进同一个仓的照选了那个仓；进了几个仓的表头不带、每行带自己的仓，服务端按仓拆
         const whs = [...new Set(lines.map((r) => lineWh(r.line)))];
@@ -602,7 +591,6 @@ function DocForm({
           ...(ids.length > 1 ? { purchaseOrderIds: ids } : {}),
           coAcceptorId: urgent ? null : form.coAcceptorId,
           ...(urgent ? { urgent: true, departmentId: form.departmentId } : {}),
-          ...(direct || noPoDirect ? { direct: true } : {}),
           ...(headerWh && headerWh !== CENTRAL_WAREHOUSE_ID ? { warehouseId: headerWh } : {}),
           arrivedOn: form.arrivedOn || null,
           photoImageIds: (form.photos ?? []).map((p) => p.id),
@@ -699,7 +687,7 @@ function DocForm({
             <Link
               to={scope.home}
               className="tap relative -ml-1 flex size-8 shrink-0 items-center justify-center rounded-md text-ink-3 hover:bg-paper-2 hover:text-ink"
-              aria-label={central || direct ? '返回库存' : urgent ? '返回急采' : '返回部门资产'}
+              aria-label={central ? '返回库存' : urgent ? '返回急采' : '返回部门资产'}
             >
               <ArrowLeft className="size-[18px]" />
             </Link>
@@ -708,12 +696,11 @@ function DocForm({
             </span>
             <span className="min-w-0 leading-tight whitespace-normal">
               {scope.dept && `${scope.dept.name}小仓 · `}
-              {editing ? `修改${urgent ? '急采' : direct ? '库管入库' : meta.title} · ${editing.docNo}` : urgent ? '新建急采' : direct ? '库管入库' : `新建${meta.title}`}
+              {editing ? `修改${urgent ? '急采' : meta.title} · ${editing.docNo}` : urgent ? '新建急采' : `新建${meta.title}`}
             </span>
           </span>
         }
-        subtitle={urgent ? URGENT_INTRO : direct ? DIRECT_INTRO : (scope.dept && DEPT_INTRO[type]) || INTRO[type]}
-        actions={direct && !editing ? <LedgerActions /> : undefined}
+        subtitle={urgent ? URGENT_INTRO : (scope.dept && DEPT_INTRO[type]) || INTRO[type]}
       />
 
       <div className="scroll-thin min-h-0 flex-1 overflow-y-auto">
@@ -813,7 +800,6 @@ function DocForm({
                       return { id, docNo: pos.find((x) => x.id === id)?.docNo ?? o?.docNo ?? '…', summary: o?.summary };
                     })}
                     options={(openPos.data ?? []).filter((p) => p.receiving !== 'full' && !poIds.includes(p.id)).map((p) => ({ id: p.id, docNo: p.docNo, summary: p.summary }))}
-                    directReceipt={data.directReceipt}
                     hasSupplier={!!form.supplierId || selfReceipt}
                     disabled={locked}
                     editing={!!editing}
@@ -822,7 +808,7 @@ function DocForm({
                     onRemove={removePo}
                   />
                 )}
-                {(central || direct) && (
+                {central && (
                   <Field label="入库仓库" htmlFor="receipt-doc-warehouse" hint={perLine ? '逐行选仓，按仓拆单。' : form.lines.some((l) => l.shelfTouched) ? '换仓后请核对手填货架。' : undefined}>
                     <Select
                       id="receipt-doc-warehouse"
@@ -955,8 +941,7 @@ function DocForm({
             <Notice tone="info" title={`按采购单 ${pos.map((p) => p.docNo).join('、')} 收货`}>
               {showPrice ? '价格有差异请填实际价，采购确认后才调整货款和成本。' : '单价与包装按采购单。'}
               未到货请删行。
-              {data.directReceipt && <>另加物品{showPrice ? '照票据填价' : '按参考价入账'}，不计入采购到货量。</>}
-              {pos.length > 1 && <>按采购单和仓库拆单，一起生效。另加物品随同仓第一张采购单入库。</>}
+              {pos.length > 1 && <>按采购单和仓库拆单，一起生效。</>}
               {pos.some((p) => p.lines.some((l) => l.weighed)) && <> 称重的物料按实际称重填，可以比订购数量多出 {data.weighTolerancePct}%，货款按实收重量算。</>}
             </Notice>
           )}
@@ -1125,7 +1110,7 @@ function DocForm({
 
               <div className="col-span-2">
                 {' '}
-                {(central || direct) && <CoAcceptorSelect value={form.coAcceptorId} disabled={locked} enabled={type === 'receipt'} onChange={(id) => patch({ coAcceptorId: id })} />}
+                {central && <CoAcceptorSelect value={form.coAcceptorId} disabled={locked} enabled={type === 'receipt'} onChange={(id) => patch({ coAcceptorId: id })} />}
               </div>
               {type === 'receipt' && (
                 <Field label={photosMin > 0 ? `验收照片（至少 ${photosMin} 张）` : '验收照片（选填）'} className="col-span-2" hint="确认后可补传，不能删除。">

@@ -162,7 +162,7 @@ export function CupLabelCard({ status, onChanged }: { status: CupLabelStatus | n
           {error}
         </p>
       )}
-      <p className="mt-1.5 text-[12px] text-ink-3">选中一单按 F7：没打出来的补打到标签机，别的用现成的打印页重打；果吧不打杯贴</p>
+      <p className="mt-1.5 text-[12px] text-ink-3">水吧、果吧共用一台标签机；选中一单按 F7：没打出来的补打到标签机，别的用现成的打印页重打</p>
     </div>
   );
 }

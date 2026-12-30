@@ -1,12 +1,26 @@
-# 汤崎游戏库与机位服务 0.5.0
+# 汤崎游戏库与机位服务 0.6.0
 
 **日常只操作前台。** 看板显示台号正确、在线且已锁定后，员工刷合成手牌开台。机位从汤崎锁屏自动进入 Windows 桌面，可打开浏览器、桌面游戏或「汤崎游戏库」。关闭游戏库不停止计时。保存游戏、退出账号后，在前台结束，或用已启用的游戏库下机。客机立即返回汤崎待机页，随后注销本次专用 Windows 会话，等待新会话就绪。新客不复用旧桌面。
 
 仅供已配对的演示服和隔离 Windows x64 测试机。首次安装和维护由管理员操作。不要在收银、办公或个人电脑安装。未完成真机、反作弊、还原和系统安全验收，不能用于营业。
 
-## 已配对机位升级
+## Windows 专业版一键安装
 
-1. **先看 Windows 版本。** 按 Win+R 运行 `winver`。默认安装需要支持 [Shell Launcher](https://learn.microsoft.com/en-us/windows/configuration/shell-launcher/) 的 Windows 10（1809 起）或 11 企业版、教育版或 IoT 企业版。家庭版和专业版请先用 `Preview.cmd` 测开台、计费和下机。预览开台后最小化，点击任务栏可看游戏库，无法控制 Windows 或运行游戏。
+专业版使用 `TangqiSeat-0.6.0-Pro-Setup.exe`。EXE 已包含客户端、游戏库、值守服务和系统配置工具。只需在客机安装一次。前台继续用浏览器，网吧服务器无需安装本包。支持 Windows 10 专业版 22H2 和已更新的 Windows 11 专业版 22H2 起的 x64 版本。Windows 11 22H2 至少使用 22621.1778。使用系统自带的 .NET Framework 4.8 或更新版本、UAC 和本机管理员。详见[微软分配访问说明](https://learn.microsoft.com/en-us/windows/configuration/assigned-access/)和[多应用配置](https://learn.microsoft.com/en-us/windows/configuration/assigned-access/configure-multi-app-kiosk)。
+
+1. 先用一台可恢复的专用测试机，确认员工管理员能通过 Ctrl+Alt+Del 切换用户并登录。保留系统备份。核对安装包校验值和来源。未签名联测包遇安全策略阻止时交管理员检查，勿关闭安全设置。电脑应已为所有用户安装 Edge 或 Chrome。
+2. 前台下机，关闭预览和配置窗口。若曾装过旧版服务，先按旧版说明卸载服务，保留配对文件。只用过预览的可直接升级。门店服务要有本版本的空闲机装机预检接口。
+3. 双击上面的 EXE，确认系统管理员授权，点击「安装并配置」。已绑定的电脑复用本机信息。全新电脑按提示导入保管好的场地文件，保存后关闭配置窗口，在预览出现时到前台绑定机位，核对台号后关闭预览。请先不要开台。安装不会覆盖已有自助终端或其他自动登录配置。
+4. 看到成功提示后，保存工作并手动重启一次。等到汤崎锁屏显示正确台号且前台看板显示在线、锁定，再开台。旧预览报到过期可能需要两分钟。按照下文「首次验收与维护」连续测两单，核对注销后自动重新登录与个人资料清理。
+5. 维护时以独立管理员身份登录。专业版卸载请先下机，关闭游戏和游戏库，再次运行同一个 EXE，选择「卸载并恢复」，最后重启。离线恢复前先在前台核对，不会自动停表。保留本机配对，将程序目录留作备份，未匹配的系统策略不会被清除。若有故障先停用该台。
+
+安装目录是 `C:\Program Files\TangqiSeatPro`。Windows 分配访问会改变专用标准账号的开始菜单和可运行应用，并可能应用设备级限制。安装时用临时本机系统服务写入设备级配置并核对，完成后移除临时服务。长期机位服务校验系统新建的本地账号 SID，重建同名账号不能代替它。不存储管理员密码，不改 Windows 密码，不关闭 UAC。
+
+**专业版使用受管 Windows 桌面。** 保留任务栏、资源管理器的下载目录、浏览器和汤崎游戏库。安装时只加入已上架、文件实际存在、路径和权限检查通过的游戏。新增游戏、更新路径或需要额外启动器时须重新验证应用清单。专业版先卸载再用本包安装可重建清单。未登记的程序、游戏依赖、反作弊组件和平台登录可能受系统应用控制限制。验收前不接待真实顾客。分配访问和外壳自启均需实测启动间隙、快捷键与多屏。
+
+## 企业版或厂商托管机位升级
+
+1. **先看 Windows 版本。** 按 Win+R 运行 `winver`。默认安装需要支持 [Shell Launcher](https://learn.microsoft.com/en-us/windows/configuration/shell-launcher/) 的 Windows 10（1809 起）或 11 企业版、教育版或 IoT 企业版。专业版按上节安装。家庭版请先用 `Preview.cmd` 测开台、计费和下机。预览开台后最小化，点击任务栏可看游戏库，无法控制 Windows 或运行游戏。
 2. 确认独立的本地员工管理员有密码、能通过 Ctrl+Alt+Del 切换用户进入维护，保留可恢复的系统镜像。前台先下机，关闭配置工具、预览和游戏库。若已装 0.4.0 服务，注销 TangqiPlayer，在**旧目录**以管理员身份运行 `.\Remove-Guard.ps1`，保留配对。只用过预览可跳过卸载。新机先完成下方「首次配置」第 1、2 步。
 3. 核对包的 SHA-256。用管理员将**解压后的全部文件**复制到空的 `C:\Program Files\TangqiSeat`，不要把同名文件夹再套一层。保持默认安装目录权限。场地文件由管理员保管，游戏目录只允许管理员修改。未签名联测包如被拦截，交管理员核验，勿关闭安全策略。
 4. 用管理员身份打开 64 位 Windows PowerShell，运行下面两行。安装完成后保存工作并手动重启一次。不要同时运行预览。
@@ -26,7 +40,7 @@ Set-Location 'C:\Program Files\TangqiSeat'
 2. 用合成手牌**连做两单**。第一单在前台按 F6 结束，现场确认返回汤崎锁屏，等看板从等待重启恢复为锁定，第二单再次只在前台开台。检查旧窗口、下载、浏览器登录和游戏资料；再从游戏库下机。Windows 托管账号文档明确支持重启后登录，注销后是否自动重新登录须核对本机策略。若停在 Windows 登录界面或仍有旧资料，不交付下一位，先请管理员核对登录和无盘还原。程序不会代输密码或强制重启。注销不能保证清除磁盘资料。
 3. 测 Win、Win+R、Alt+Tab、Ctrl+Shift+Esc、Ctrl+Alt+Del、其他显示器、断网重连、睡眠、外壳和服务异常。汤崎待机使用独立桌面，保留系统安全入口，不能替代操作系统的应用控制和终端管理。员工通过 Ctrl+Alt+Del 切换到管理员账号并用密码维护。值守异常时可能触发 Windows 应急锁定，由管理员恢复。
 4. 超过 12 秒没有有效授权就暂时回到汤崎页，服务端继续计时。同一单联网后恢复，换单、确认下机或交接时先退出原客机会话。异常、锁屏失败或服务不在线时，前台停用该台，核对计时，保存现场再恢复。
-5. 回退时先结束计时，确认专用账号已注销。管理员在原安装目录运行 `.\Remove-Guard.ps1`，再重启核对。只移除匹配的机位策略、服务、公开配置和快捷方式，保留配对与访问限制。厂商托管策略还需由其管理端回退。系统策略不匹配时先保留文件，由管理员核对。
+5. 专业版按上节从原 EXE 卸载。企业版或厂商托管机位回退时先结束计时，确认专用账号已注销。管理员在原安装目录运行 `.\Remove-Guard.ps1`，再重启核对。只移除匹配的机位策略、服务、公开配置和快捷方式，保留配对与访问限制。厂商托管策略还需由其管理端回退。系统策略不匹配时先保留文件，由管理员核对。
 
 ## 首次配置
 
@@ -78,7 +92,15 @@ npm --prefix netcafe-shell run typecheck
 npm --prefix netcafe-shell run dist
 ```
 
-构建输出为 `netcafe-shell/release/win-unpacked/`，保留整个目录。包含未签名的游戏库、机位服务和管理员脚本。仅管理员主动安装后才注册自启服务。构建过程使用仓库现有水纹与字标生成 `dist/Tangqi.svg`，断网备用画面直接引用它。要导出 2560 × 1440 的 PNG 壁纸，可在装好仓库 Playwright 和 Chromium 后运行 `npm --prefix netcafe-shell run wallpaper`，输出为 `dist/Tangqi.png`。
+专业版打包还需要 PowerShell 7.5 或更新版本，以及官方 Microsoft.NETFramework.ReferenceAssemblies.net48 包中的 `build/.NETFramework/v4.8` 目录。构建 Windows 客户端后从仓库根目录执行。策略测试可另传 `-SchemaDirectory` 指向[微软 XSD](https://learn.microsoft.com/en-us/windows/configuration/assigned-access/xsd) 的主架构和附加架构文件（依次保存为 xsd0.xml 至 xsd5.xml）。
+
+```powershell
+pwsh -File netcafe-shell/pro/Test-Policy.ps1
+pwsh -File netcafe-shell/pro/Build.ps1 -ReferencePath "<引用程序集目录>"
+pwsh -File netcafe-shell/pro/Test-Package.ps1
+```
+
+专业版 EXE 在 `netcafe-shell/release/` 中。企业版构建输出为 `netcafe-shell/release/win-unpacked/`，保留整个目录。包含未签名的游戏库、机位服务和管理员脚本。仅管理员主动安装后才注册自启服务。构建过程使用仓库现有水纹与字标生成 `dist/Tangqi.svg`，断网备用画面直接引用它。要导出 2560 × 1440 的 PNG 壁纸，可在装好仓库 Playwright 和 Chromium 后运行 `npm --prefix netcafe-shell run wallpaper`，输出为 `dist/Tangqi.png`。
 
 普通浏览器访问 `/netcafe/seat` 只会提示从机位打开。浏览器模拟看 `e2e/netcafe.spec.ts`，独立控制逻辑看 `tests/netcafe-shell.test.ts`。两者都不会实际启动桌面、游戏或重启电脑。与服务端的隔离库联测看 `tests/netcafe-api.test.ts`。
 

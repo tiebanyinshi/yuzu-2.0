@@ -1,6 +1,7 @@
 import { describe, it, expect, vi } from 'vitest';
 import { test } from './steps';
-import { layoutIssue, originalLayout, printKeys, sampleFields } from '../src/shared/print-design';
+import { layoutIssue, originalLayout, printFieldsOf, printGroupOf, printGroups, printKeys, sampleFields } from '../src/shared/print-design';
+import { formatFieldLines, rectangles } from '../src/shared/print-painter';
 import { printRaster } from '../src/server/devices/print-raster';
 import { encode } from 'uqr';
 import { cupDestination, touchillCup, touchillMark, touchillMarkVector } from '../src/shared/touchill-print';
@@ -140,13 +141,45 @@ const ticket: KitchenTicketDoc = {
   lines: [{ ...cup, quantity: 1, urgent: true, hold: true, takeaway: true, parts: [] }],
 };
 test('汤崎 80 毫米单据', async ({ step }) => {
-  await step('五套模板可输出，长票据不截断', () => {
+  await step('全部 15 套分类模板可输出，长票据不截断', () => {
+    const grouped = printGroups.flatMap((g) => g.types);
+    expect(grouped).toHaveLength(printKeys.length);
+    expect(new Set(grouped).size).toBe(printKeys.length);
+    for (const g of printGroups) {
+      for (const k of g.types) expect(printGroupOf(k)).toBe(g.id);
+    }
     for (const type of printKeys) {
       const layout = originalLayout(type);
       expect(layoutIssue(layout)).toBe('');
       const image = printRaster(layout, sampleFields(type));
       expect(image?.bytes.some(Boolean), type).toBe(true);
       expect(image?.width).toBe(type === 'portrait' ? 384 : type === 'compact' ? 320 : 576);
+    }
+    // 细粒度字段编辑：逐条隐藏、前缀修改、明细子字段按行独立渲染且空值自动折叠
+    expect(printFieldsOf('room_open').map((f) => f.key)).toEqual(expect.arrayContaining(['room_code', 'seller', 'item_guest', 'item_name', 'item_tech', 'total_amount', 'room_note']));
+    expect(formatFieldLines('V302', '房号：', false)).toEqual(['房号：V302']);
+    expect(formatFieldLines('李娜', '开单员', true)).toEqual(['开单员\t李娜']);
+    expect(formatFieldLines('', '备注：', false)).toEqual([]);
+    const roomOpenLayout = originalLayout('room_open');
+    const twoGuests = {
+      ...sampleFields('room_open'),
+      rows: [
+        { item_guest: '手牌 A8111 · 张先生', item_name: '泰式古法按摩\t×1', item_tech: '点钟 · 技师 088' },
+        { item_guest: '手牌 A8112 · 李女士', item_name: '足底舒缓\t×1', item_tech: '轮钟 · 技师 066' },
+      ],
+    };
+    const fullFrame = rectangles(roomOpenLayout, twoGuests);
+    expect(fullFrame.boxes.filter((b) => b.entry.field === 'item_guest')).toHaveLength(2);
+    expect(fullFrame.boxes.filter((b) => b.entry.field === 'item_tech')).toHaveLength(2);
+    const hideTech = { ...roomOpenLayout, blocks: roomOpenLayout.blocks.map((b) => (b.field === 'item_tech' ? { ...b, hidden: true } : b)) };
+    expect(layoutIssue(hideTech)).toBe('');
+    const hiddenFrame = rectangles(hideTech, twoGuests);
+    expect(hiddenFrame.boxes.filter((b) => b.entry.field === 'item_tech')).toHaveLength(0);
+    expect(hiddenFrame.height).toBeLessThan(fullFrame.height);
+    // 棋牌 / 包房开房单默认隐藏计费方案、同房手牌、计费说明，但随时可在设计页一键开启
+    const usageLayout = originalLayout('room_usage');
+    for (const key of ['pricing_plan', 'co_tags', 'overtime_hint']) {
+      expect(usageLayout.blocks.find((b) => b.field === key)?.hidden).toBe(true);
     }
     const layout = originalLayout('water');
     expect(buildKitchenTicket(ticket, { ...meta, layout }).includes(Buffer.from([0x1d, 0x76, 0x30]))).toBe(true);

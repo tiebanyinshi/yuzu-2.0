@@ -17,7 +17,6 @@ export interface PoChoice {
 export function ReceiptPoPicker({
   chosen,
   options,
-  directReceipt,
   hasSupplier,
   disabled,
   editing,
@@ -28,8 +27,6 @@ export function ReceiptPoPicker({
   chosen: PoChoice[];
   /** 这个供应商还没收齐的采购单（已经选了的不在里面） */
   options: PoChoice[];
-  /** 库管入库开着：采购单选填 */
-  directReceipt: boolean;
   hasSupplier: boolean;
   disabled: boolean;
   /** 修改已有的收货单：不能再换、再加采购单 */
@@ -39,9 +36,9 @@ export function ReceiptPoPicker({
   onRemove: (id: number) => void;
 }) {
   const full = chosen.length >= max;
-  const placeholder = chosen.length === 0 ? (directReceipt ? '不关联采购单' : '请选择采购单') : full ? `最多一起收 ${max} 张` : '再加一张（同一供应商）';
+  const placeholder = chosen.length === 0 ? '请选择采购单' : full ? `最多一起收 ${max} 张` : '再加一张（同一供应商）';
   return (
-    <Field label={directReceipt ? '关联采购单（选填）' : '采购单（可多选）'} htmlFor="po" hint={editing ? '修改时不能更换采购单' : !directReceipt && !hasSupplier ? '先选供应商' : undefined}>
+    <Field label="采购单（可多选）" htmlFor="po" hint={editing ? '修改时不能更换采购单' : !hasSupplier ? '先选供应商' : undefined}>
       {chosen.length > 0 && (
         // 小标签不超出这一格（2026-12-14：单号折成两行、整块压到右边的「入库仓库」）：单号不折行，摘要放不下就截断，悬停看全文
         <div className="mb-2 flex min-w-0 flex-wrap gap-1.5" data-testid="receipt-po-chosen">

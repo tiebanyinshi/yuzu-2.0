@@ -73,7 +73,7 @@ test.describe('本机打印', () => {
     });
     await login(page, 'linlan');
 
-    const captured: { body: { slips?: Array<{ width: number; height: number; bitmapBase64: string }>; cut?: boolean } | null } = { body: null };
+    const captured: Array<{ slips?: Array<{ width: number; height: number; bitmapBase64: string }>; cut?: boolean }> = [];
     await page.route('http://127.0.0.1:17891/**', async (route) => {
       const url = route.request().url();
       if (url.endsWith('/health')) {
@@ -89,8 +89,9 @@ test.describe('本机打印', () => {
         return;
       }
       if (url.endsWith('/print/raster')) {
-        captured.body = JSON.parse(route.request().postData() ?? '{}');
-        await route.fulfill({ status: 200, contentType: 'application/json', body: JSON.stringify({ ok: true, printed: captured.body?.slips?.length ?? 1 }) });
+        const body = JSON.parse(route.request().postData() ?? '{}') as { slips?: Array<{ width: number; height: number; bitmapBase64: string }>; cut?: boolean };
+        captured.push(body);
+        await route.fulfill({ status: 200, contentType: 'application/json', body: JSON.stringify({ ok: true, printed: body.slips?.length ?? 1 }) });
         return;
       }
       await route.abort();
@@ -109,9 +110,9 @@ test.describe('本机打印', () => {
     await page.getByTestId('print-now').click();
     await expect(page.getByTestId('mac-usb-print-status')).toContainText('已通过 USB 直连打印');
     expect(await page.evaluate(() => (window as unknown as { __browserPrintCalled?: boolean }).__browserPrintCalled)).toBe(false);
-    expect(captured.body?.cut).toBe(true);
-    expect(captured.body?.slips?.length).toBe(1);
-    const slip = captured.body!.slips![0]!;
+    expect(captured.at(-1)?.cut).toBe(true);
+    expect(captured.at(-1)?.slips?.length).toBe(1);
+    const slip = captured.at(-1)!.slips![0]!;
     expect(slip.width).toBe(576);
     expect(slip.height).toBeGreaterThan(200);
     const bytes = Buffer.from(slip.bitmapBase64, 'base64');
@@ -125,11 +126,48 @@ test.describe('本机打印', () => {
       expect(rightByte & 0x03).toBe(0);
     }
 
-    // 2. 本机打印设置页：默认自动检测、自动识别连接状态、展示一键安装命令，支持切换「关闭」回到浏览器打印
+    // 2. 本机打印设置页：默认自动检测、自动识别连接状态、展示一键安装命令与康美自动出单三态，支持切换「关闭」回到浏览器打印
     await page.goto('/print/setup');
     await expect(page.getByTestId('local-print-mac-usb-panel')).toBeVisible();
     await expect(page.getByTestId('local-print-mac-usb-install-cmd')).toContainText('install-mac-usb-printer.sh');
     await expect(page.getByTestId('local-print-mac-usb-status')).toContainText('TM-T83III-S/C');
+    await expect(page.getByTestId('local-print-auto-room')).toBeVisible();
+    await expect(page.getByTestId('local-print-auto-room').getByRole('radio', { name: '自动静默出单（推荐）' })).toHaveAttribute('aria-checked', 'true');
+    await page.getByTestId('local-print-auto-room').getByRole('radio', { name: '弹窗打印' }).click();
+    expect(await page.evaluate(() => localStorage.getItem('yuzu.print.autoPrintRoom'))).toBe('popup');
+    await page.getByTestId('local-print-auto-room').getByRole('radio', { name: '自动静默出单（推荐）' }).click();
+    expect(await page.evaluate(() => localStorage.getItem('yuzu.print.autoPrintRoom'))).toBeNull();
+
+    // 3. 康美静默自动出单（隐藏 iframe + ?auto=1&silent=1）：不调用 window.print、自动直发 576 点宽位图并回传完成事件
+    const beforeSilent = captured.length;
+    const silentEvent = await page.evaluate(
+      () =>
+        new Promise<{ ok?: boolean; printed?: number; id?: string }>((resolve, reject) => {
+          const id = 'e2e-silent-1';
+          const timer = window.setTimeout(() => reject(new Error('silent print timeout')), 12_000);
+          window.addEventListener('message', function onMsg(ev) {
+            if (ev.origin !== window.location.origin) return;
+            const d = ev.data as { type?: string; id?: string; ok?: boolean; printed?: number } | null;
+            if (!d || d.type !== 'yuzu:silent-print' || d.id !== id) return;
+            window.removeEventListener('message', onMsg);
+            window.clearTimeout(timer);
+            iframe.remove();
+            resolve(d);
+          });
+          const iframe = document.createElement('iframe');
+          iframe.style.position = 'fixed';
+          iframe.style.left = '-9999px';
+          iframe.style.width = '420px';
+          iframe.style.height = '900px';
+          iframe.src = `/print/test-receipt?auto=1&silent=1&silentId=${id}`;
+          document.body.appendChild(iframe);
+        }),
+    );
+    expect(silentEvent.ok).toBe(true);
+    expect(silentEvent.printed).toBe(1);
+    expect(captured.length).toBe(beforeSilent + 1);
+    expect(captured.at(-1)?.slips?.length).toBe(1);
+    expect(captured.at(-1)?.slips?.[0]?.width).toBe(576);
 
     await page.getByTestId('local-print-mac-usb-mode').getByRole('radio', { name: '始终直连' }).click();
     await page.getByTestId('local-print-mac-usb-check').click();
@@ -139,5 +177,55 @@ test.describe('本机打印', () => {
     await expect(page.getByTestId('local-print-mac-usb-panel')).toHaveCount(0);
     await page.goto('/print/test-receipt');
     await expect(page.getByTestId('print-now')).toHaveText('打印');
+  });
+
+  test('Design 标签与票据：四大业务分类切换与全店票据画布预览', async ({ page }, info) => {
+    test.skip(info.project.name !== '门店电脑', '只在门店电脑尺寸执行一次');
+    await login(page, 'linlan');
+    await page.goto('/admin/print-design');
+
+    const groups = page.getByTestId('print-design-groups');
+    await expect(groups).toBeVisible();
+    for (const id of ['drinks', 'kitchen', 'frontdesk', 'kangmei']) {
+      await expect(page.getByTestId(`print-design-group-${id}`)).toBeVisible();
+    }
+
+    // 切到「后厨出品」：核对后厨出品单与后厨变更单
+    await page.getByTestId('print-design-group-kitchen').click();
+    await expect(page.getByTestId('print-design-tab-kitchen')).toBeVisible();
+    await expect(page.getByTestId('print-design-tab-kitchen_change')).toBeVisible();
+    await expect(page.locator('.tp-sheet canvas')).toBeVisible();
+
+    // 切到「前厅收银」：核对结账单、预结单、退款单、交班表
+    await page.getByTestId('print-design-group-frontdesk').click();
+    for (const tab of ['checkout', 'prebill', 'refund', 'shift']) {
+      await expect(page.getByTestId(`print-design-tab-${tab}`)).toBeVisible();
+    }
+    await page.getByTestId('print-design-tab-prebill').click();
+    await expect(page.locator('.tp-sheet canvas')).toBeVisible();
+
+    // 切到「康美与包房」：核对 5 类房单与排队单，并验证「康美开房单」逐条细粒度字段均可独立选中、改前缀、隐藏与恢复
+    await page.getByTestId('print-design-group-kangmei').click();
+    for (const tab of ['room_open', 'room_usage', 'room_wait', 'room_wait_held', 'room_overnight']) {
+      await expect(page.getByTestId(`print-design-tab-${tab}`)).toBeVisible();
+    }
+    await expect(page.getByTestId('print-layer-f-room-code')).toBeVisible();
+    await expect(page.getByTestId('print-layer-f-item-guest')).toBeVisible();
+    await expect(page.getByTestId('print-layer-f-item-name')).toBeVisible();
+    await expect(page.getByTestId('print-layer-f-item-tech')).toBeVisible();
+    await expect(page.getByTestId('print-layer-f-room-note')).toBeVisible();
+    // 直接在画布上点击「明细 · 技师与状态」并隐藏，验证画布热区消失；再次点击眼睛按钮恢复
+    await page.getByTestId('print-hit-f-item-tech').first().click();
+    await expect(page.getByTestId('print-inspector-prefix')).toBeVisible();
+    await page.getByTestId('print-inspector-toggle-hidden').click();
+    await expect(page.getByTestId('print-hit-f-item-tech')).toHaveCount(0);
+    await page.getByTestId('print-layer-toggle-f-item-tech').click();
+    await expect(page.getByTestId('print-hit-f-item-tech').first()).toBeVisible();
+
+    page.once('dialog', (d) => d.accept());
+    await page.getByTestId('print-design-tab-room_usage').click();
+    await expect(page.locator('.tp-sheet canvas')).toBeVisible();
+    await expect(page.getByTestId('print-layer-f-pricing-plan')).toBeVisible();
+    await expect(page.getByTestId('print-layer-toggle-f-pricing-plan')).toHaveAttribute('aria-pressed', 'true');
   });
 });

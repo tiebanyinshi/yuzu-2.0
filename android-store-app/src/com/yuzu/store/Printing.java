@@ -61,11 +61,16 @@ final class Printing implements GeckoSession.PrintDelegate {
                 result.complete(false);
                 return;
             }
-            InnerPrinter printer = Hardware.get(activity).printer();
-            if (config.silentPrint() && printer.available()) {
+            Hardware hw = Hardware.get(activity);
+            InnerPrinter printer = hw.printer();
+            UsbPrinters usbPrinters = hw.usbPrinters();
+            boolean useInner = config.silentPrint() && printer.available();
+            boolean useUsb = config.silentPrint() && !useInner && usbPrinters != null && usbPrinters.hasAnyPermitted();
+            if (useInner || useUsb) {
+                int dots = useInner ? printer.paperDots() : 576;
                 List<Bitmap> pages = null;
                 try {
-                    pages = thermalPages(file, printer.paperDots());
+                    pages = thermalPages(file, dots);
                 } catch (Throwable e) {
                     Log.w(TAG, "render", e);
                 }
@@ -74,9 +79,9 @@ final class Printing implements GeckoSession.PrintDelegate {
                         toast("这一页是空白的，没有打印");
                         result.complete(false);
                     } else {
-                        String err = printer.printBitmaps(pages);
+                        String err = useInner ? printer.printBitmaps(pages) : usbPrinters.printBitmapsToFirstUsb(pages, dots);
                         for (Bitmap b : pages) b.recycle();
-                        if (err != null) toast("机身打印机没打出：" + err);
+                        if (err != null) toast((useInner ? "机身打印机没打出：" : "外接 USB 打印机没打出：") + err);
                         result.complete(err == null);
                     }
                     file.delete();

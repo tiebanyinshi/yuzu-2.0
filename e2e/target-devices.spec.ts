@@ -42,9 +42,8 @@ type PageKey =
   | 'dining-ledger'
   | 'dining-voids'
   | 'admin-dining'
-  // 8.1.9：库管入库、签赠（后台知识库、管家部与客户部的签赠台账）；8.1.42 备用金申用（原来 8.1.9 的零采备用金）
+  // 8.1.9：签赠（后台知识库、管家部与客户部的签赠台账）；8.1.42 备用金申用（原来 8.1.9 的零采备用金）
   | 'petty-uses'
-  | 'direct-receipt'
   | 'admin-gifts'
   | 'gift-ledger-concierge'
   | 'gift-ledger-customer'
@@ -75,7 +74,6 @@ const DEVICES: Device[] = [
       'dining-voids',
       'admin-dining',
       'petty-uses',
-      'direct-receipt',
       'admin-gifts',
       'gift-ledger-customer',
       'requests-stock',
@@ -131,7 +129,6 @@ const DEVICES: Device[] = [
     pages: [
       'dining-order',
       'dining-tables',
-      'direct-receipt',
       'admin-gifts',
       'gift-ledger-concierge',
       'requests-stock',
@@ -1160,12 +1157,6 @@ const PAGES: Record<PageKey, (page: Page) => Promise<void>> = {
   'petty-uses': async (page) => {
     await page.goto('/erp/petty/uses');
     await expect(page.getByTestId('pu-page')).toBeVisible();
-    await expectFits(page);
-  },
-  // 8.1.9 库管入库：不选采购单的收货表单
-  'direct-receipt': async (page) => {
-    await page.goto('/inventory/direct/new');
-    await expect(page.getByRole('heading', { name: /库管入库/ })).toBeVisible();
     await expectFits(page);
   },
   // 8.1.9 签赠：后台知识库

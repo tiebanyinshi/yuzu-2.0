@@ -16,9 +16,6 @@ export const INTRO: Record<InvDocType, string> = {
   transfer_in: '门店间调拨的调入：在「调拨」里按实收登记，调入仓增加。',
 };
 
-/** 本部门小仓的说明（v0.7.11） */
-export const DIRECT_INTRO = '没有采购单时，按合格实收数量入库。请核对供应商和票据，收货后可补采购单。';
-
 export const URGENT_INTRO = '临时为部门采购，审批后由仓库到部门验收。';
 
 export const DEPT_INTRO: Partial<Record<InvDocType, string>> = {

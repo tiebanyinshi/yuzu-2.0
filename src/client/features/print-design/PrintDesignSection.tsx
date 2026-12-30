@@ -1,22 +1,29 @@
 import { useRef, useState, type PointerEvent } from 'react';
 import { useQuery, useQueryClient } from '@tanstack/react-query';
-import { ArrowDown, ArrowUp, Check, FileImage, GripVertical, Layers, Printer, RotateCcw, Save, Trash2, Undo2 } from 'lucide-react';
+import { ArrowDown, ArrowUp, Check, Eye, EyeOff, FileImage, GripVertical, Layers, Printer, RotateCcw, Save, Trash2, Undo2 } from 'lucide-react';
 import {
   block,
+  blockLabel,
+  fieldBlock,
   isLabel,
   layoutIssue,
   originalLayout,
   printFaces,
-  printKeys,
+  printFieldDef,
+  printFieldsOf,
+  printGroupOf,
+  printGroups,
   printNames,
   printTypes,
   printWidth,
   sampleFields,
   type PrintBlock,
+  type PrintGroupId,
   type PrintLayout,
   type PrintRevision,
   type PrintRole,
   type PrintType,
+  type ReceiptPrintType,
 } from '@shared/print-design';
 import { rectangles } from '@shared/print-painter';
 import { api, errorMessage } from '../../lib/api';
@@ -36,25 +43,48 @@ import { isMacDesktopBrowser, printSlipsToMacUsb, probeMacUsbReady } from '../pr
 export function PrintDesignSection() {
   const { store, staff } = useSession();
   const can = useCan();
+  const canDrinks = can('settings.manage');
+  const [group, setGroup] = useState<PrintGroupId>('drinks');
   const [type, choose] = useState<PrintType | 'drinks'>('compact');
   const dirty = useRef(false);
   function select(next: typeof type) {
     if (next === type || (dirty.current && !window.confirm('有未保存的修改，放弃并切换？'))) return;
     dirty.current = false;
     choose(next);
+    if (next !== 'drinks') setGroup(printGroupOf(next));
   }
+  function selectGroup(nextGroup: PrintGroupId) {
+    if (nextGroup === group) return;
+    if (dirty.current && !window.confirm('有未保存的修改，放弃并切换？')) return;
+    dirty.current = false;
+    const target = printGroups.find((g) => g.id === nextGroup) ?? printGroups[0];
+    setGroup(target.id);
+    choose(target.types[0]!);
+  }
+  const activeGroup = printGroups.find((g) => g.id === group) ?? printGroups[0];
   return (
-    <AdminPage section="printDesign" wide description="已启用的设备从下次出单起使用发布的版式。">
+    <AdminPage section="printDesign" wide description="按业务分类管理各类票据版式；已发布的版式从下次出单起生效，未发布时使用系统内置样式。">
       <div className="tp-design">
         <PublicationGate key={store.id + '-' + staff.id}>
-          <div className="tp-row tp-tabs">
-            {printKeys.map((key) => (
-              <button key={key} aria-pressed={key === type} onClick={() => select(key)}>
+          <div className="tp-row tp-groups" role="tablist" aria-label="票据分类" data-testid="print-design-groups">
+            {printGroups.map((g) => {
+              const count = g.types.length + (g.id === 'drinks' && canDrinks ? 1 : 0);
+              return (
+                <button key={g.id} role="tab" aria-selected={g.id === group} aria-pressed={g.id === group} onClick={() => selectGroup(g.id)} data-testid={`print-design-group-${g.id}`}>
+                  {g.label}
+                  <span className="tp-count">{count}</span>
+                </button>
+              );
+            })}
+          </div>
+          <div className="tp-row tp-tabs" data-testid="print-design-tabs">
+            {activeGroup.types.map((key) => (
+              <button key={key} aria-pressed={key === type} onClick={() => select(key)} data-testid={`print-design-tab-${key}`}>
                 {printTypes[key]}
               </button>
             ))}
-            {can('settings.manage') && (
-              <button aria-pressed={type === 'drinks'} onClick={() => select('drinks')}>
+            {group === 'drinks' && canDrinks && (
+              <button aria-pressed={type === 'drinks'} onClick={() => select('drinks')} data-testid="print-design-tab-drinks">
                 饮品扫码页
               </button>
             )}
@@ -109,7 +139,10 @@ function Workbench({ type, initial, update, dirty }: Props & { initial: PrintRev
   const issue = layoutIssue(layout) || warning;
   const graphic = ['logo', 'art'].includes(entry.role);
   const textual = !graphic && !['line', 'dash', 'qr'].includes(entry.role);
-  const optional = ['logo', 'custom', 'line', 'dash', 'art', 'footer'].includes(entry.role);
+  const optional = label ? ['logo', 'custom', 'line', 'dash', 'art', 'footer'].includes(entry.role) : blocks.length > 1;
+  const entryFieldDef = entry.role === 'field' ? printFieldDef(type, entry.field) : undefined;
+  const availableFields = label ? [] : printFieldsOf(type).filter((f) => !blocks.some((b) => b.role === 'field' && b.field === f.key));
+  const isLegacyCoarse = !label && !blocks.some((b) => b.role === 'field');
   function replace(next: PrintLayout, log = true) {
     if (log) remember((prev) => [...prev.slice(-39), layout]);
     set(next);
@@ -119,7 +152,33 @@ function Workbench({ type, initial, update, dirty }: Props & { initial: PrintRev
   function change(patch: Partial<PrintBlock>) {
     replace({ type, blocks: blocks.map((b) => (b === entry ? { ...b, ...patch } : b)) });
   }
-  function insert(role: PrintRole) {
+  function toggleHidden(target: PrintBlock) {
+    replace({ type, blocks: blocks.map((b) => (b === target ? { ...b, hidden: !b.hidden } : b)) });
+  }
+  function insert(token: string) {
+    if (token.startsWith('field:') && !label) {
+      const key = token.slice(6);
+      const item = fieldBlock(type as ReceiptPrintType, key);
+      const def = printFieldDef(type, key);
+      const next = [...blocks];
+      if (def?.scope === 'item') {
+        let lastItem = -1;
+        next.forEach((b, idx) => {
+          if (b.role === 'field' && printFieldDef(type, b.field)?.scope === 'item') lastItem = idx;
+        });
+        if (lastItem >= 0) next.splice(lastItem + 1, 0, item);
+        else next.push(item);
+      } else {
+        const footerIdx = next.findIndex((b) => b.role === 'footer');
+        if (footerIdx >= 0) next.splice(footerIdx, 0, item);
+        else next.push(item);
+      }
+      replace({ type, blocks: next });
+      select(item.id);
+      preview(false);
+      return;
+    }
+    const role = token as PrintRole;
     const item = block(role, 2, 1, role === 'art' ? 9 : label ? 18 : 68, role === 'art' ? 9 : ['line', 'dash'].includes(role) ? 0.4 : 5, 3, 'left', role === 'custom' ? '新文字' : '');
     item.id = role + '-' + Date.now();
     replace({ type, blocks: [...blocks, item] });
@@ -251,37 +310,73 @@ function Workbench({ type, initial, update, dirty }: Props & { initial: PrintRev
       <div className="tp-grid">
         <aside>
           <h3>
-            <Layers /> {label ? '图层' : '单据区块'}
+            <Layers /> {label ? '图层' : '单据条目'}
           </h3>
-          {blocks.map((b) => (
-            <button
-              className="tp-layer"
-              key={b.id}
-              aria-pressed={b.id === entry.id}
-              onClick={() => {
-                select(b.id);
-                preview(false);
-              }}
-            >
-              <GripVertical />
-              {b.role === 'custom' ? b.value || '固定文字' : !label && b.role === 'brand' ? '门店名称' : printNames[b.role]}
-            </button>
-          ))}
-          <select aria-label="添加图层" value="" disabled={blocks.length >= 26} onChange={(e) => insert(e.target.value as PrintRole)}>
+          {blocks.map((b) => {
+            const isItemField = b.role === 'field' && printFieldDef(type, b.field)?.scope === 'item';
+            const name = blockLabel(type, b);
+            return (
+              <div className="tp-layer-row" key={b.id} data-hidden={b.hidden ? 'true' : undefined}>
+                <button
+                  className="tp-layer"
+                  aria-pressed={b.id === entry.id}
+                  data-testid={`print-layer-${b.id}`}
+                  onClick={() => {
+                    select(b.id);
+                    preview(false);
+                  }}
+                >
+                  <GripVertical />
+                  <span className="tp-layer-name">{name}</span>
+                  {isItemField && <span className="tp-badge-item">明细</span>}
+                </button>
+                {!label && (
+                  <button
+                    className="tp-layer-eye"
+                    type="button"
+                    aria-label={(b.hidden ? '显示' : '隐藏') + name}
+                    aria-pressed={!!b.hidden}
+                    title={b.hidden ? '点击显示该条目' : '点击隐藏该条目'}
+                    data-testid={`print-layer-toggle-${b.id}`}
+                    onClick={() => toggleHidden(b)}
+                  >
+                    {b.hidden ? <EyeOff /> : <Eye />}
+                  </button>
+                )}
+              </div>
+            );
+          })}
+          <select aria-label="添加字段或图层" value="" disabled={blocks.length >= 48} onChange={(e) => insert(e.target.value)} data-testid="print-design-add-layer">
             <option value="" disabled>
-              ＋ 添加图层
+              {label ? '＋ 添加图层' : '＋ 添加字段 / 图层'}
             </option>
-            <Options of={['custom', 'art', 'line', 'dash', 'logo'] as const} label={(key) => printNames[key]} />
+            {availableFields.length > 0 && (
+              <optgroup label="单据字段">
+                {availableFields.map((f) => (
+                  <option key={f.key} value={'field:' + f.key}>
+                    {f.label}
+                  </option>
+                ))}
+              </optgroup>
+            )}
+            <optgroup label="装饰与固定元素">
+              <Options of={['custom', 'art', 'line', 'dash', 'logo'] as const} label={(key) => printNames[key]} />
+            </optgroup>
           </select>
         </aside>
         <div className="tp-work">
           <div className="tp-row">
-            {type !== 'checkout' &&
+            {printGroupOf(type) === 'drinks' &&
               (['桌台', '房间', '现场'] as const).map((s) => (
                 <button key={s} aria-pressed={scene === s} onClick={() => simulate(s)}>
                   {s}
                 </button>
               ))}
+            {isLegacyCoarse && (
+              <button onClick={() => replace(originalLayout(type))} data-testid="print-design-upgrade-granular">
+                切换为逐条细粒度版式
+              </button>
+            )}
             <button aria-pressed={clean} onClick={() => preview(!clean)}>
               {clean ? '继续编辑' : '净版预览'}
             </button>
@@ -290,42 +385,46 @@ function Workbench({ type, initial, update, dirty }: Props & { initial: PrintRev
             <div className="tp-sheet" ref={paper} style={{ maxWidth: type === 'portrait' ? 320 : label ? 432 : 384 }}>
               <PaperCanvas layout={layout} values={values} onIssue={warn} />
               {!clean &&
-                frame.boxes.map(({ entry: b, left, top, width, height }) => (
-                  <button
-                    className="tp-hit"
-                    key={b.id}
-                    aria-label={'选择' + printNames[b.role]}
-                    aria-pressed={b === entry}
-                    style={{
-                      left: (left / frame.width) * 100 + '%',
-                      top: (top / frame.height) * 100 + '%',
-                      width: (width / frame.width) * 100 + '%',
-                      height: (height / frame.height) * 100 + '%',
-                      cursor: label ? 'move' : 'pointer',
-                    }}
-                    onPointerDown={(e) => {
-                      select(b.id);
-                      if (label) {
-                        e.currentTarget.setPointerCapture(e.pointerId);
-                        drag.current = { x: e.clientX, y: e.clientY, entry: b, source: layout };
-                      }
-                    }}
-                    onPointerMove={move}
-                    onLostPointerCapture={() => {
-                      drag.current = null;
-                    }}
-                    onClick={() => select(b.id)}
-                  />
-                ))}
+                frame.boxes.map(({ entry: b, left, top, width, height, system }, boxIdx) =>
+                  system ? null : (
+                    <button
+                      className="tp-hit"
+                      key={b.id + '-' + boxIdx}
+                      aria-label={'选择' + blockLabel(type, b)}
+                      aria-pressed={b === entry}
+                      data-testid={`print-hit-${b.id}`}
+                      style={{
+                        left: (left / frame.width) * 100 + '%',
+                        top: (top / frame.height) * 100 + '%',
+                        width: (width / frame.width) * 100 + '%',
+                        height: (height / frame.height) * 100 + '%',
+                        cursor: label ? 'move' : 'pointer',
+                      }}
+                      onPointerDown={(e) => {
+                        select(b.id);
+                        if (label) {
+                          e.currentTarget.setPointerCapture(e.pointerId);
+                          drag.current = { x: e.clientX, y: e.clientY, entry: b, source: layout };
+                        }
+                      }}
+                      onPointerMove={move}
+                      onLostPointerCapture={() => {
+                        drag.current = null;
+                      }}
+                      onClick={() => select(b.id)}
+                    />
+                  ),
+                )}
             </div>
           </div>
-          <small>{label ? frame.width / 8 + ' × ' + frame.height / 8 + ' mm · 拖动字段调整位置' : '80 mm 卷纸 · 内容宽 72 mm · 明细按行延长'}</small>
+          <small>{label ? frame.width / 8 + ' × ' + frame.height / 8 + ' mm · 拖动字段调整位置' : '80 mm 卷纸 · 点击任意一条信息单独编辑样式、前缀或显示隐藏'}</small>
         </div>
         <aside>
           <h3>
-            {!label && entry.role === 'brand' ? '门店名称' : printNames[entry.role]}
+            {blockLabel(type, entry)}
             <span>毫米</span>
           </h3>
+          {entryFieldDef?.scope === 'item' && <small>明细条目 · 出单时按实际菜品 / 客人项目逐条重复绘制</small>}
           {!label && (
             <div className="tp-row">
               <button disabled={index === 0} onClick={() => shift(-1)}>
@@ -336,6 +435,10 @@ function Workbench({ type, initial, update, dirty }: Props & { initial: PrintRev
                 <ArrowDown />
                 下移
               </button>
+              <button aria-pressed={!!entry.hidden} onClick={() => toggleHidden(entry)} data-testid="print-inspector-toggle-hidden">
+                {entry.hidden ? <Eye /> : <EyeOff />}
+                {entry.hidden ? '显示此项' : '隐藏此项'}
+              </button>
             </div>
           )}
           <div className="tp-pair">
@@ -344,6 +447,24 @@ function Workbench({ type, initial, update, dirty }: Props & { initial: PrintRev
             {number('w', '宽度', 72, 0.25)}
             {entry.role !== 'qr' && number('h', label ? '高度' : '行高', 70, 0.2)}
           </div>
+          {entry.role === 'field' && (
+            <>
+              <label>
+                前缀标签
+                <input maxLength={80} value={entry.value} placeholder="留空只印内容，支持 {{v}} 占位" data-testid="print-inspector-prefix" onChange={(e) => change({ value: e.target.value })} />
+              </label>
+              {entry.value.trim() && !entry.value.includes('{{v}}') && (
+                <div className="tp-row">
+                  <button aria-pressed={!entry.split} onClick={() => change({ split: false })}>
+                    紧跟内容
+                  </button>
+                  <button aria-pressed={!!entry.split} onClick={() => change({ split: true })}>
+                    左右分列
+                  </button>
+                </div>
+              )}
+            </>
+          )}
           {(['custom', 'title', 'footer'].includes(entry.role) || (label && entry.role === 'brand')) && (
             <label>
               {entry.role === 'footer' ? '附加文字' : '文字内容'}

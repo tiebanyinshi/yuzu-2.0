@@ -67,6 +67,46 @@
   opacity: 0.45;
   cursor: default;
 }
+.tp-design .tp-groups {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+  margin-bottom: 12px;
+  padding-bottom: 12px;
+  border-bottom: 1px solid var(--line);
+}
+.tp-design .tp-groups button {
+  font-size: 14px;
+  font-weight: 600;
+  padding: 8px 14px;
+  border-radius: 10px;
+}
+.tp-design .tp-groups button[aria-pressed='true'] {
+  background: var(--green);
+  color: #fff;
+  border-color: var(--green);
+}
+.tp-design .tp-count {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  min-width: 20px;
+  height: 20px;
+  padding: 0 6px;
+  border-radius: 999px;
+  font-size: 12px;
+  font-weight: 600;
+  background: currentColor;
+  opacity: 0.9;
+}
+.tp-design .tp-groups button .tp-count {
+  background: rgba(32, 75, 59, 0.12);
+  color: var(--green);
+}
+.tp-design .tp-groups button[aria-pressed='true'] .tp-count {
+  background: rgba(255, 255, 255, 0.22);
+  color: #fff;
+}
 .tp-design .tp-tabs {
   margin-bottom: 18px;
 }
@@ -123,7 +163,7 @@
 }
 .tp-grid {
   display: grid;
-  grid-template-columns: 182px minmax(290px, 1fr) 248px;
+  grid-template-columns: 238px minmax(290px, 1fr) 264px;
 }
 .tp-grid aside {
   padding: 18px 14px;
@@ -138,16 +178,56 @@
   font-size: 12px;
   font-weight: 400;
 }
+.tp-design .tp-layer-row {
+  display: flex;
+  align-items: center;
+  gap: 4px;
+  margin: 2px 0;
+}
+.tp-design .tp-layer-row[data-hidden='true'] .tp-layer {
+  opacity: 0.48;
+  text-decoration: line-through;
+}
 .tp-design .tp-layer {
   display: flex;
   justify-content: flex-start;
   border: 1px solid transparent;
-  width: 100%;
-  margin: 1px 0;
+  flex: 1;
+  min-width: 0;
+  padding: 6px 8px;
   overflow-wrap: anywhere;
+  text-align: left;
+}
+.tp-design .tp-layer-name {
+  min-width: 0;
+  flex: 1;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.tp-design .tp-badge-item {
+  flex-shrink: 0;
+  font-size: 12px;
+  font-weight: 500;
+  padding: 0 5px;
+  border-radius: 999px;
+  border: 1px solid var(--line);
+  opacity: 0.8;
+}
+.tp-design .tp-layer-eye {
+  flex-shrink: 0;
+  padding: 6px;
+  border-color: transparent;
+  background: transparent;
+  opacity: 0.65;
+}
+.tp-design .tp-layer-eye:hover,
+.tp-design .tp-layer-eye[aria-pressed='true'] {
+  opacity: 1;
 }
 .tp-design .tp-layer svg {
   opacity: 0.45;
+  flex-shrink: 0;
 }
 .tp-design .tp-grid aside select,
 .tp-design input,

@@ -20,7 +20,7 @@ import type { ManageMode } from '@shared/material-categories';
 import type { Duty, Role } from '@shared/permissions';
 import { isPositionKey, positionLabel } from '@shared/positions';
 import { assertCodeNotFormer, assertCodeNotIssued, inactiveCategory, type LockedCategory } from './category-write';
-import { coverFor, infoPendingSql, loadInventorySettings, todayIn, usageByMaterial, usageSince } from './common';
+import { coverFor, loadInventorySettings, todayIn, usageByMaterial, usageSince } from './common';
 import { assertChannelKey, ChannelKey } from './purchase-rules';
 import {
   CREDIT_CODE_REQUIRED,
@@ -51,7 +51,7 @@ const MATERIAL_COLUMNS = (db: Db) => db`
   (m.last_move_id IS NOT NULL) AS has_moves,
   (m.last_move_id IS NOT NULL OR EXISTS (SELECT 1 FROM stock_moves sm WHERE sm.material_id = m.id)) AS any_moves,
   (SELECT created_at FROM stock_moves WHERE id = m.last_move_id) AS last_move_at,
-  m.note, m.is_synthetic, m.category_id, m.manage_mode, m.former_codes, m.brand, m.issue_unit, m.issue_factor_milli, (m.old_stock_id IS NOT NULL) AS from_old_stock, ${infoPendingSql(db)} AS info_pending, m.merged_into_id,
+  m.note, m.is_synthetic, m.category_id, m.manage_mode, m.former_codes, m.brand, m.issue_unit, m.issue_factor_milli, (m.old_stock_id IS NOT NULL) AS from_old_stock, m.merged_into_id,
   coalesce(m.manage_mode, (SELECT mc.manage_mode FROM material_categories mc WHERE mc.id = m.category_id), 'consume') AS effective_mode`;
 
 /**
@@ -520,9 +520,6 @@ const SettingsInput = z.object({
     .optional(),
   countBigPct: z.number().int('大差异的比例要是整数').min(1, '大差异的比例至少 1%').max(50, '大差异的比例最多 50%').optional(),
   countBigCents: z.number().int().min(100, '大差异的金额至少 ¥1').max(10_000_000, '大差异的金额最多 ¥10 万').optional(),
-  /** 库管入库（8.1.9，KR6）：不传的保持原样 */
-  directReceipt: z.boolean().optional(),
-  oldStock: z.boolean().optional(),
   approvalRules: z.object({
     purchase_order: z.boolean(),
     damage: z.boolean(),
@@ -602,8 +599,6 @@ export function registerMasterRoutes(app: FastifyInstance, { sql, config }: Deps
         ['inventory_approval_threshold_cents', s.approvalThresholdCents],
         ['inventory_usage_window_days', s.usageWindowDays],
         ['inventory_approval_rules', s.approvalRules],
-        ['inventory_direct_receipt', s.directReceipt ?? before.directReceipt],
-        ['inventory_old_stock', s.oldStock ?? before.oldStock],
         [
           'inventory_cycle_rules',
           {

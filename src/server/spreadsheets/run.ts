@@ -1,6 +1,5 @@
 // 各入口共用一个进程，避免多人同时导表把整台机的内存吃光。只传数据，不传回调、数据库连接或登录信息。
 import type { FastifyReply } from 'fastify';
-import type { OldStockWay } from '@shared/old-stock';
 import type { ColumnMap } from '@shared/bank';
 import type { OtaColumnMap } from '@shared/ota';
 import { AppError } from '../lib/errors';
@@ -71,8 +70,6 @@ export const readCostFile = ({ fileName, xlsxBase64 }: ReaderInput<'cost'>) => r
 export const readCatalogFile = ({ fileName, xlsxBase64, mode, sheet }: ReaderInput<'catalog'>) => run({ kind: 'catalog', args: [{ fileName, xlsxBase64, mode, sheet }] });
 export const readTechnicianFile = ({ csv, xlsxBase64, gradeMap }: ReaderInput<'technicians'>) => run({ kind: 'technicians', args: [{ csv, xlsxBase64, gradeMap }] });
 export const readCategoryFile = ({ csv, xlsxBase64 }: ImportFile) => run({ kind: 'categories', args: [{ csv, xlsxBase64 }] });
-export const readLedgerFile = ({ csv, xlsxBase64 }: ImportFile) => run({ kind: 'ledger', args: [{ csv, xlsxBase64 }] });
-export const readOldStockFile = ({ csv, xlsxBase64 }: ImportFile, way: OldStockWay) => run({ kind: 'oldStock', args: [{ csv, xlsxBase64 }, way] });
 export const readSupplierFile = ({ csv, xlsxBase64 }: ImportFile) => run({ kind: 'suppliers', args: [{ csv, xlsxBase64 }] });
 export const readDrinkFile = ({ csv, xlsxBase64 }: ImportFile) => run({ kind: 'drinks', args: [{ csv, xlsxBase64 }] });
 export const readDishFile = ({ csv, xlsxBase64 }: ImportFile) => run({ kind: 'dishes', args: [{ csv, xlsxBase64 }] });

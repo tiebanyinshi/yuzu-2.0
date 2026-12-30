@@ -480,7 +480,28 @@ describe('店主点名给的例外（OWNER_GRANTS）', () => {
     expect(holders('inventory.category')).toEqual(['finance.lead']);
     expect(holders('inventory.master').sort()).toEqual(['outreach.lead', 'outreach.staff']);
     expect(holders('inventory.department')).toEqual([]);
-    // 例外只有这四项：别的「基础数据 / 价格配置」照旧没有
-    expect(Object.values(OWNER_GRANTS).flat().sort()).toEqual(['dish.import', 'dish.import', 'inventory.category', 'inventory.master', 'inventory.master', 'technician.manage', 'technician.manage']);
+    // 店主 2026-12-30：水吧、果吧商品管理（含新建定价/改价，服务端按出品口隔离不含餐厅）下放给娱乐部负责人与员工
+    expect(holders('dish.water').sort()).toEqual(['ent.lead', 'ent.staff']);
+    expect(holders('dish.fruit').sort()).toEqual(['ent.lead', 'ent.staff']);
+    expect(holders('dish.price').sort()).toEqual(['ent.lead', 'ent.staff']);
+    expect(holders('dish.restaurant')).toEqual([]);
+    expect(positionDefaults('ent.lead', ALL_PERMISSIONS)).toContain('dining.kitchen');
+    expect(positionDefaults('ent.staff', ALL_PERMISSIONS)).toContain('dining.kitchen');
+    // 例外只有店主点名的这几项：别的「基础数据 / 价格配置」照旧没有
+    expect(Object.values(OWNER_GRANTS).flat().sort()).toEqual([
+      'dish.fruit',
+      'dish.fruit',
+      'dish.import',
+      'dish.import',
+      'dish.price',
+      'dish.price',
+      'dish.water',
+      'dish.water',
+      'inventory.category',
+      'inventory.master',
+      'inventory.master',
+      'technician.manage',
+      'technician.manage',
+    ]);
   });
 });

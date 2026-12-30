@@ -97,7 +97,7 @@ export function InventoryPage() {
           </NavLink>
         ))}
       </nav>
-      {tab === 'stock' && <StockTab warehouses={warehouses} directOn={receive && settings.data?.directReceipt === true} oldStockOn={receive && settings.data?.oldStock === true} />}
+      {tab === 'stock' && <StockTab warehouses={warehouses} />}
       {tab === 'docs' && <DocsTab warehouses={warehouses} />}
       {tab === 'transit' && <InTransitTab />}
       {tab === 'summary' && <SummaryTab />}

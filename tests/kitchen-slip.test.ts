@@ -7,6 +7,7 @@ import { decodePrintedText } from '../src/server/devices/escpos';
 import { finishSlip } from '../src/server/devices/slips';
 import { PRINT_PAYLOAD_MAX_BYTES } from '../src/shared/devices';
 import { KITCHEN_REPRINT_TITLES } from '../src/shared/kitchen-print';
+import { originalLayout } from '../src/shared/print-design';
 
 const meta = { instanceLabel: '演示库', production: false, timeZone: 'Asia/Shanghai' };
 const doc = (p: Partial<KitchenTicketDoc> = {}): KitchenTicketDoc => ({
@@ -221,5 +222,45 @@ describe('汤崎极简高定版 V2（80mm 光栅）', () => {
     const fallback = buildKitchenTicket(huge, v2Meta);
     expect(fallback.includes(GS_V0)).toBe(false);
     expect(decodePrintedText(fallback)).toContain('热菜第80道');
+  });
+
+  it('原生 ESC/POS 菜品备注、整单备注与退菜原因放大加粗，且支持后厨自定义版式光栅输出', () => {
+    const BOLD_TALL = Buffer.from([0x1b, 0x45, 0x01, 0x1d, 0x21, 0x01]);
+    const native = buildKitchenTicket(
+      doc({
+        orderNote: '不要放香菜',
+        lines: [{ name: '宫保虾球', quantity: 1, note: '不加辣椒', urgent: false, hold: false, takeaway: false, parts: [] }],
+      }),
+      { ...meta, paperWidth: 80 },
+    );
+    expect(native.includes(BOLD_TALL)).toBe(true);
+    const decoded = decodePrintedText(native);
+    expect(decoded).toContain('不加辣椒');
+    expect(decoded).toContain('整单备注：不要放香菜');
+    // 菜品备注与整单备注前均切到加粗倍高（至少两次 BOLD_TALL）
+    let count = 0;
+    let pos = 0;
+    while ((pos = native.indexOf(BOLD_TALL, pos)) !== -1) {
+      count += 1;
+      pos += BOLD_TALL.length;
+    }
+    expect(count).toBeGreaterThanOrEqual(2);
+
+    const voidNative = buildKitchenTicket(
+      doc({
+        title: '退菜单',
+        change: { kind: 'void', note: '客人临时换菜' },
+        lines: [{ name: '宫保虾球', quantity: 1, note: '', urgent: false, hold: false, takeaway: false, parts: [] }],
+      }),
+      { ...meta, paperWidth: 80 },
+    );
+    expect(voidNative.includes(BOLD_TALL)).toBe(true);
+    expect(decodePrintedText(voidNative)).toContain('客人临时换菜');
+
+    // 后厨出品单与后厨变更单在「标签与票据」发布自定义版式后，即使未开 touchill 也按 576 点宽位图输出
+    const kitchenCustom = buildKitchenTicket(doc(), { ...meta, paperWidth: 80, layout: originalLayout('kitchen') });
+    expect(kitchenCustom.includes(GS_V0)).toBe(true);
+    const changeCustom = buildKitchenTicket(doc({ title: '退菜单', change: { kind: 'void', note: '换菜' } }), { ...meta, paperWidth: 80, layout: originalLayout('kitchen_change') });
+    expect(changeCustom.includes(GS_V0)).toBe(true);
   });
 });

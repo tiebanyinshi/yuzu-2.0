@@ -7,7 +7,7 @@
 import type { FastifyInstance } from 'fastify';
 import { effectiveManageMode, type ManageMode } from '@shared/material-categories';
 import { EXPORTED_IMAGE_COUNT, MANAGE_MODE_SHEET_NAMES, MATERIAL_EXPORTS, SKU_SHEET_IMAGES, type MaterialExportKind } from '@shared/material-rules';
-import { tidyName } from '@shared/old-stock';
+import { tidyName } from '@shared/material-rules';
 import type { Db } from '../../db';
 import { guard } from '../../auth/guard';
 import { writeAudit } from '../../lib/audit';

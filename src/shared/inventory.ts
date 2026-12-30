@@ -265,10 +265,6 @@ export interface InventorySettings {
   /** 部门的设备、虚拟资产几个月盘一次（docs/DEPT_ASSETS.md 第 5.2 节，默认 3） */
   assetCountMonths: number;
   approvalRules: ApprovalRules;
-  /** 库管入库（8.1.9，KR6）：不选采购单的收货入口，默认开；关掉以后入口隐藏、接口拒绝，已经入的照旧 */
-  directReceipt: boolean;
-  /** 旧货入库的临时入口（docs/OLD_STOCK.md）：正式营业时关掉 */
-  oldStock: boolean;
 }
 
 /** 盘点大差异（v0.7.30，A8）的默认：差异超过账面的 2%，或差异金额超过 ¥500 */
@@ -466,10 +462,8 @@ export interface Material {
   brand?: string;
   issueUnit?: string;
   issueFactorMilli?: number;
-  /** 旧货入库时新建的（docs/OLD_STOCK.md）；infoPending = 小类、参考价、供应商还没填齐，等采购补 */
+  /** 历史字段兼容（迁移 1090）：旧货功能已移除 */
   fromOldStock?: boolean;
-  infoPending?: boolean;
-  /** 并到了哪一样：并过的停用，不能再启用 */
   mergedIntoId?: number | null;
 }
 

@@ -7,7 +7,7 @@ import { effectiveManageMode, type ManageMode } from '@shared/material-categorie
 import { MANAGE_MODE_SHEET_NAMES, SKU_SHEET_REQUIRED, skuProblems } from '@shared/material-rules';
 import { formatAmount } from '@shared/money';
 import { parseQty, qtyDecimals } from '@shared/quantity';
-import { isMeasuredUnit, matchCategory, tidyName } from '@shared/old-stock';
+import { isMeasuredUnit, matchCategory, tidyName } from '@shared/material-rules';
 import { codesAfter } from './category-write';
 import { roundYuanToCents, scmCode, type ImportLine, type MaterialSheetFormat } from '../../spreadsheets/inventory/material-import-format';
 

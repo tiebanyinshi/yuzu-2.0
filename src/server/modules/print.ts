@@ -212,6 +212,7 @@ async function renderDoc(deps: Deps, req: FastifyRequest, doc: PrintDoc, options
     case 'refund': {
       need('frontdesk.read');
       const d = await readSnapshot(sql, (tx) => getRefund(tx, doc.id));
+      if (paperWidth === 80) meta.layout = (await publishedPrints(sql, ['refund'])).refund;
       return { ref: String(doc.id), label: `退款单 ${d.refundNo}`, payload: buildRefundSlip(d, meta) };
     }
     case 'shift': {
@@ -220,6 +221,7 @@ async function renderDoc(deps: Deps, req: FastifyRequest, doc: PrintDoc, options
       if (shift.staffId !== req.actor.id && !can(req.actor, 'ledger.readHistory')) throw forbidden('只能打印自己的交班表');
       // 交班盲点（8.2.30）：提交实点之前不打印（打出来就看到应有现金了）
       if ((await blindView(sql, req.actor, shift)).blind) throw conflict('SHIFT_BLIND', '店里开了交班盲点：先在交班页提交实点，再打印交班表');
+      if (paperWidth === 80) meta.layout = (await publishedPrints(sql, ['shift'])).shift;
       return { ref: String(doc.id), label: `交班表 ${shift.shiftNo}`, payload: buildShiftSlip(shift, meta) };
     }
     case 'settlement': {

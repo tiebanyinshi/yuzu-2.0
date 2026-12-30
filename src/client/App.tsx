@@ -185,9 +185,6 @@ const ComparePage = lazyPage(() => import('./features/purchasing/ComparePage').t
 const PriceDiffsPage = lazyPage(() => import('./features/inventory/PriceDiffs').then((m) => m.PriceDiffsPage));
 const ScoresPage = lazyPage(() => import('./features/purchasing/ScoresPage').then((m) => m.ScoresPage));
 const UrgentDocFormPage = lazyPage(() => import('./features/inventory/DocFormPage').then((m) => m.UrgentDocFormPage));
-const DirectDocFormPage = lazyPage(() => import('./features/inventory/DocFormPage').then((m) => m.DirectDocFormPage));
-const OldStockPage = lazyPage(() => import('./features/inventory/old-stock/OldStockPage').then((m) => m.OldStockPage));
-const LedgerImportPage = lazyPage(() => import('./features/inventory/LedgerImportPage').then((m) => m.LedgerImportPage));
 const MaterialImportPage = lazyPage(() => import('./features/inventory/MaterialImportPage').then((m) => m.MaterialImportPage));
 const SupplierImportPage = lazyPage(() => import('./features/inventory/SupplierImportPage').then((m) => m.SupplierImportPage));
 const PayablesPage = lazyPage(() => import('./features/payables/PayablesPage').then((m) => m.PayablesPage));
@@ -654,17 +651,10 @@ const router = createBrowserRouter([
         ],
       },
       ...erpBoardAdminRoutes,
-      // 库管入库与台账导入（8.1.9）
-      { path: 'inventory/direct/new', element: <DirectDocFormPage /> },
-      { path: 'inventory/direct/import', element: <LedgerImportPage /> },
-      // key 不同：从入库切到出库是另一页，填的内容不串
-      { path: 'inventory/old-stock', element: <OldStockPage key="in" way="in" /> },
-      { path: 'inventory/old-stock/out', element: <OldStockPage key="out" way="out" /> },
       // 物料批量导入（8.3.14 FR-04）
       { path: 'inventory/materials/import', element: <MaterialImportPage /> },
       // 供应商按模板导入（需求 10，2026-12-10）：信息管理 → 供应商档案的「按模板导入」
       { path: 'inventory/suppliers/import', element: <SupplierImportPage /> },
-      { path: 'inventory/direct/:id/edit', element: <DirectDocFormPage /> },
       { path: 'inventory/new/:type', element: <DocFormPage /> },
       { path: 'inventory/docs/:id/edit', element: <DocFormPage /> },
       { path: 'inventory/:tab?', element: <InventoryPage /> },

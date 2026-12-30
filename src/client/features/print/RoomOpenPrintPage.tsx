@@ -6,22 +6,39 @@ import { useParams } from 'react-router';
 import { useQuery } from '@tanstack/react-query';
 import { clockTextOf, stampTextOf } from '@shared/business-date';
 import { PRICE_TIER_LABELS } from '@shared/catalog';
+import type { PrintLayout } from '@shared/print-design';
 import type { RoomOpenPrintData, RoomOpenPrintRoom } from '@shared/room-print';
 import { CALL_TYPE_LABELS } from '@shared/technicians';
 import { api, errorMessage } from '../../lib/api';
 import { useSession } from '../../lib/session';
 import { cn } from '../../lib/utils';
+import { PaperCanvas } from '../print-design/PaperCanvas';
 import { localPrintActions, useLocalPrint } from './localPrint';
 import { PrintFrame, yuan } from './PrintFrame';
+import { canRenderCustomLayout, roomOpenDesignFields, usePublishedPrintDesign } from './printDesignFields';
 import { TouchillBrandHead, TouchillCallout, TouchillChip, TouchillFoot, TouchillHero, TouchillSectionTitle, TouchillSignRow } from './TouchillSlip';
 
-function RoomOpenSlip({ room, tz, hidePrice }: { room: RoomOpenPrintRoom; tz: string; hidePrice: boolean }) {
+function RoomOpenSlip({
+  room,
+  tz,
+  hidePrice,
+  storeName,
+  instance,
+  layout,
+}: {
+  room: RoomOpenPrintRoom;
+  tz: string;
+  hidePrice: boolean;
+  storeName: string;
+  instance?: string;
+  layout: PrintLayout | null;
+}) {
   const showPrice = !hidePrice && room.totalAmount !== null;
   const totalClocks = room.guests.reduce((sum, g) => sum + g.sessions.reduce((s, x) => s + x.clocks, 0) + (g.pending ? g.pending.quantity : 0), 0);
   const anyOvernight = room.guests.some((g) => g.overnight);
   const notes = room.guests.filter((g) => g.note.trim()).map((g) => (room.guests.length > 1 ? `手牌 ${g.tagCode}：${g.note.trim()}` : g.note.trim()));
 
-  return (
+  const native = (
     <article data-testid={`room-open-slip-${room.spaceId}`}>
       <TouchillBrandHead pill={anyOvernight ? '康美开房 · 过夜' : '康美开房单'} />
 
@@ -136,6 +153,17 @@ function RoomOpenSlip({ room, tz, hidePrice }: { room: RoomOpenPrintRoom; tz: st
       <TouchillFoot left={room.docNo} right={stampTextOf(room.openedAt, tz)} />
     </article>
   );
+
+  const customValues = layout ? roomOpenDesignFields(room, { storeName, tz, hidePrice, instance }) : null;
+  if (customValues && canRenderCustomLayout(layout, customValues)) {
+    return (
+      <div data-testid={`room-open-slip-${room.spaceId}`}>
+        <PaperCanvas layout={layout!} values={customValues} fallback={native} />
+        <TouchillSignRow label="领位 / 房间核对" />
+      </div>
+    );
+  }
+  return native;
 }
 
 export function RoomOpenPrintPage() {
@@ -158,13 +186,14 @@ export function RoomOpenPrintPage() {
     queryFn: () => api.get<RoomOpenPrintData>(`/api/print/rooms/open?spaces=${ids.join(',')}`),
     enabled: ids.length > 0,
   });
+  const design = usePublishedPrintDesign('room_open', ids.length > 0);
 
   const canTogglePrice = q.data?.rooms.some((r) => r.totalAmount !== null) ?? false;
 
   return (
     <PrintFrame
       title={q.data && q.data.rooms.length === 1 ? `康美开房单 ${q.data.rooms[0]!.code}` : '康美开房单'}
-      ready={!!q.data}
+      ready={!!q.data && design.loaded}
       error={ids.length === 0 ? '缺少要打印的房间编号' : q.error ? errorMessage(q.error) : null}
       actions={
         canTogglePrice ? (
@@ -185,7 +214,7 @@ export function RoomOpenPrintPage() {
         <div className="space-y-6 print:space-y-0">
           {q.data.rooms.map((room, idx) => (
             <div key={room.spaceId} className={cn(idx < q.data!.rooms.length - 1 && 'border-b-2 border-dashed border-black pb-6 print:break-after-page print:border-0 print:pb-0')}>
-              <RoomOpenSlip room={room} tz={session.timezone} hidePrice={hideRoomPrice} />
+              <RoomOpenSlip room={room} tz={session.timezone} hidePrice={hideRoomPrice} storeName={session.store.name} instance={session.instance} layout={design.layout} />
             </div>
           ))}
         </div>

@@ -244,7 +244,7 @@ export function registerNetcafeRoutes(app: FastifyInstance, deps: Deps) {
   // 装机时只读核对，不能创建电脑、抢占正在运行的启动凭据或延长在线时间。
   endpoint('check', (auth, raw) =>
     readSnapshot(deps.sql, async (tx) => {
-      const { mac, hostname, storeId } = parse(pollInput.pick({ mac: true, hostname: true }).extend({ storeId: id }), raw);
+      const { mac, hostname, storeId, install } = parse(pollInput.pick({ mac: true, hostname: true }).extend({ storeId: id, install: z.literal(true).optional() }), raw);
       if (storeId !== currentStoreId() || !(await tx`SELECT 1 FROM stores WHERE id=${storeId} AND active`).length) throw deny();
       const matches = await tx<{ matches: boolean; spaceId: number | null }[]>`
         SELECT mac=${mac} AND hostname=${hostname} AND device_key_hash=${auth.device} AS matches,space_id
@@ -252,6 +252,13 @@ export function registerNetcafeRoutes(app: FastifyInstance, deps: Deps) {
       if (matches.some((m) => !m.matches)) throw conflict('NETCAFE_CONFLICT', '已有机位登记，请核对原机配置');
       const spaceId = matches[0]?.spaceId ?? null;
       const seat = await readNetcafeSeat(tx, spaceId, new Date());
+      // 专业版安装仅获取已绑定空闲机位的上架程序路径。不报到、不抢占启动身份、不传封面和启动参数。
+      if (install) {
+        if (!spaceId || seat.status === 'unbound') throw deny();
+        if (seat.status !== 'locked') throw conflict('NETCAFE_NOT_IDLE', '请先结束本机计时或交接');
+        const files = await tx<{ executable: string }[]>`SELECT executable FROM netcafe_games WHERE store_id=${currentStoreId()} AND active ORDER BY id`;
+        return { instance: deps.config.instance, registered: true, spaceCode: seat.spaceCode, executables: files.map((row) => row.executable) };
+      }
       return {
         instance: deps.config.instance,
         registered: matches.length === 1,

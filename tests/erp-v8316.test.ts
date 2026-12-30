@@ -9,7 +9,7 @@ import { test } from './steps';
 import { shiftDate } from '@shared/labels';
 import { todayIn } from '../src/server/modules/inventory/common';
 import { sweepStockAlerts } from '../src/server/modules/inventory';
-import { api, setup, type TestContext, milli as q } from './helpers';
+import { api, setup, type TestContext, useLegacyQuoteThreshold, milli as q } from './helpers';
 
 let ctx: TestContext;
 let today: string;
@@ -23,13 +23,21 @@ async function material(code: string, extra: Record<string, unknown> = {}) {
 }
 
 async function stockIn(materialId: number, qty: number, expiresOn?: string) {
+  const po = await api(ctx.app, ctx.owner, 'POST', '/api/purchase-orders', {
+    clientKey: randomUUID(),
+    supplierId,
+    orderDate: today,
+    approveNow: true,
+    lines: [{ materialId, purchaseQtyMilli: q(qty), priceCents: 100 }],
+  });
+  expect(po.status, JSON.stringify(po.body)).toBe(201);
   const r = await api(ctx.app, ctx.owner, 'POST', '/api/inventory/docs', {
     clientKey: randomUUID(),
     docDate: today,
     docType: 'receipt',
     supplierId,
-    direct: true,
-    lines: [{ materialId, deliveredMilli: q(qty), acceptedMilli: q(qty), priceCents: 100, ...(expiresOn ? { expiresOn } : {}) }],
+    purchaseOrderId: po.body.po.id,
+    lines: [{ materialId, poLineId: po.body.po.lines[0].id, deliveredMilli: q(qty), acceptedMilli: q(qty), ...(expiresOn ? { expiresOn } : {}) }],
   });
   expect(r.status, JSON.stringify(r.body)).toBe(201);
   expect(r.body.doc.status).toBe('confirmed');
@@ -54,6 +62,7 @@ const dueCount = async () => (await api(ctx.app, ctx.owner, 'GET', '/api/invento
 
 beforeAll(async () => {
   ctx = await setup();
+  await useLegacyQuoteThreshold(ctx);
   today = todayIn(ctx.config.timezone);
   const s = await api(ctx.app, ctx.owner, 'POST', '/api/inventory/suppliers', { code: 'S001', name: '合成供应商' });
   supplierId = s.body.find((x: { code: string }) => x.code === 'S001').id;
