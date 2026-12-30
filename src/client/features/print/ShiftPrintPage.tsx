@@ -4,9 +4,12 @@ import { clockTextOf, stampTextOf } from '@shared/business-date';
 import { CHECKOUT_METHOD_LABELS, COUPON_PLATFORM_LABELS, type CheckoutMethod, type ShiftRecord, type ShiftSummary } from '@shared/checkout';
 import { PAYMENT_METHOD_LABELS } from '@shared/labels';
 import { formatHkd } from '@shared/cashier-v8230';
+import type { PrintLayout } from '@shared/print-design';
 import { api, errorMessage } from '../../lib/api';
 import { useSession } from '../../lib/session';
+import { PaperCanvas } from '../print-design/PaperCanvas';
 import { PrintedAt, PrintFrame, Row, yuan } from './PrintFrame';
+import { canRenderCustomLayout, shiftDesignFields, usePublishedPrintDesign } from './printDesignFields';
 import { pair, TouchillBrandHead, TouchillCallout, TouchillMetaList, TouchillSectionTitle, TouchillSignRow, TouchillStripeBanner } from './TouchillSlip';
 
 // 80mm 交班表（汤崎极简高定风）：顶部钱箱实点核对摘要卡 + 分节细线对账 + 并排双签省纸。
@@ -19,20 +22,22 @@ const methodLabel = (m: string) => CHECKOUT_METHOD_LABELS[m as CheckoutMethod] ?
 
 export function ShiftPrintPage() {
   const id = Number(useParams().id);
+  const valid = Number.isInteger(id) && id > 0;
   const q = useQuery({
     queryKey: ['print', 'shift', id],
     queryFn: () => api.get<ShiftRecord>(`/api/shifts/${id}`),
-    enabled: Number.isInteger(id) && id > 0,
+    enabled: valid,
     refetchOnWindowFocus: false,
   });
+  const design = usePublishedPrintDesign('shift', valid);
   return (
-    <PrintFrame title={q.data ? `交班表 ${q.data.shiftNo}` : '交班表'} ready={!!q.data} error={q.error ? errorMessage(q.error) : null}>
-      {q.data && <ShiftSlip s={q.data} />}
+    <PrintFrame title={q.data ? `交班表 ${q.data.shiftNo}` : '交班表'} ready={!!q.data && design.loaded} error={q.error ? errorMessage(q.error) : null}>
+      {q.data && <ShiftSlip s={q.data} layout={design.layout} />}
     </PrintFrame>
   );
 }
 
-function ShiftSlip({ s }: { s: ShiftRecord }) {
+function ShiftSlip({ s, layout }: { s: ShiftRecord; layout: PrintLayout | null }) {
   const session = useSession();
   // 交班盲点（8.2.30）：提交实点之前接口不给金额，不打预览
   if (s.blind) {
@@ -45,17 +50,17 @@ function ShiftSlip({ s }: { s: ShiftRecord }) {
       </div>
     );
   }
-  return <ShiftSlipBody s={s} tz={session.timezone} />;
+  return <ShiftSlipBody s={s} tz={session.timezone} storeName={session.store.name} instance={session.instance} layout={layout} />;
 }
 
-function ShiftSlipBody({ s, tz }: { s: ShiftRecord; tz: string }) {
+function ShiftSlipBody({ s, tz, storeName, instance, layout }: { s: ShiftRecord; tz: string; storeName: string; instance?: string; layout: PrintLayout | null }) {
   const sum = s.summary as Summary;
   const closed = s.status === 'closed';
   const expectedCash = s.expectedCash ?? sum.cash.expected;
   const diff = closed && s.countedCash !== null && s.expectedCash !== null ? s.countedCash - s.expectedCash : null;
 
-  return (
-    <div data-testid="print-shift">
+  const native = (
+    <>
       {!closed && <TouchillStripeBanner left="当班中，尚未交班（预览）" right="PREVIEW" />}
       <TouchillBrandHead pill={closed ? '交班表' : '交班表（预览）'} pillVariant={closed ? 'dark' : 'outline'} />
 
@@ -277,7 +282,14 @@ function ShiftSlipBody({ s, tz }: { s: ShiftRecord; tz: string }) {
           <p className="break-all">{s.note}</p>
         </TouchillCallout>
       )}
+    </>
+  );
 
+  const customValues = layout ? shiftDesignFields(s, { storeName, tz, instance }) : null;
+  const useCustom = !!(customValues && canRenderCustomLayout(layout, customValues));
+  return (
+    <div data-testid="print-shift">
+      {useCustom ? <PaperCanvas layout={layout!} values={customValues!} fallback={native} /> : native}
       <div className="mt-2 grid grid-cols-2 gap-3 border-t border-black pt-1">
         <TouchillSignRow label="交班人签字" />
         <TouchillSignRow label="接班人签字" name={s.handedToName} />

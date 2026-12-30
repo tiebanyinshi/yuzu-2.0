@@ -88,10 +88,50 @@ export function kitchenWhere(x: { tableName: string | null; tagCode: string | nu
   return '散客';
 }
 
+/** 构造「标签与票据」自定义版面所需的 80mm 票据字段（覆盖水吧、果吧、后厨出品单、后厨变更单） */
+function buildKitchenDesignFields(d: KitchenTicketDoc, meta: KitchenSlipMeta): import('@shared/print-design').PaperData {
+  const isBar = !d.change && ['厨房单', '总单', '分单'].includes(d.title) && /水吧|果吧/.test(d.stationName);
+  const station = d.stationName + (d.title === '厨房单' ? '' : ' · ' + d.title);
+  const clock = clockTextOf(d.orderedAt, meta.timeZone);
+  const destination = isBar && d.pickupNo != null && /水吧/.test(d.stationName) && !/^(桌 |房 |客房)/.test(d.where) ? '取餐 ' + pickupLabel(d.pickupNo) : d.where;
+  const metaRows = [
+    station,
+    d.reason !== 'first' ? '【' + KITCHEN_REPRINT_TITLES[d.reason] + '】' : '',
+    d.offlineAt ? '【断网补单 · 平板 ' + clockTextOf(d.offlineAt, meta.timeZone) + ' 下的】' : '',
+    meta.production ? '' : '【' + meta.instanceLabel + ' · 不是正式服】',
+    destination + '\t' + clock,
+    destination !== d.where ? d.where : '',
+    d.guest ?? '',
+    d.change ? CHANGE_LEADS[d.change.kind] : '',
+    d.change?.note ? `${KITCHEN_CHANGE_LABELS[d.change.kind]}原因：${d.change.note}` : '',
+  ].filter(Boolean);
+
+  const items: string[] = [];
+  for (const l of d.lines) {
+    const qty = d.change?.kind === 'void' ? `-${l.quantity}` : `×${l.quantity}`;
+    const name = `${isBar ? '□  ' : ''}${l.gift ? '【赠】' : ''}${l.urgent ? '【加急】' : ''}${l.comboOf ? `（${l.comboOf}）` : ''}${l.copy ? copyLineName(l.name, l.copy.task) : l.name}`;
+    const gift = l.gift ? `原价 ${formatYuan(l.gift.amount)} · 实收 ${formatYuan(l.gift.finalAmount)}` : '';
+    const copyNote = l.copy ? copyLineNote(l.copy.main) : '';
+    const marks = [l.hold ? '【等叫：服务员起菜后再做】' : '', l.takeaway ? '【打包】' : ''].filter(Boolean).join(' ');
+    const parts = l.parts.length ? '含：' + l.parts.map((x) => `${x.name} ×${x.quantity}`).join('、') : '';
+    items.push(...[name + '\t' + qty, l.note ? `备注：${l.note}` : '', copyNote, gift, marks, parts].filter(Boolean));
+  }
+
+  const portions = d.lines.reduce((s, l) => s + l.quantity, 0);
+  const total = isBar ? `共 ${portions} ${/果吧/.test(d.stationName) ? '份' : '杯'}` : `共 ${d.lines.length} 道 ${portions} 份`;
+  const summary = [d.orderNote ? `整单备注：${d.orderNote}` : '', `${d.orderNo}\t${total}`, `下单 ${clock} · ${d.postedBy}`].filter(Boolean);
+  return { meta: metaRows, items, summary };
+}
+
 export function buildKitchenTicket(d: KitchenTicketDoc, meta: KitchenSlipMeta): Buffer {
   const branded = meta.touchill && meta.paperWidth !== 58 && !d.change && ['厨房单', '总单', '分单'].includes(d.title) && /水吧|果吧/.test(d.stationName);
-  // 汤崎 80mm 高定版 V2：覆盖全部 5 类厨房与水吧/果吧单据；门店在「标签与票据」发布了水吧/果吧自定义版面时优先走自定义版面。
-  if (meta.touchill && meta.paperWidth !== 58 && !meta.plainText && !(branded && meta.layout)) {
+  // 门店在「标签与票据」发布了对应自定义版面时优先走自定义光栅版（水吧 / 果吧 / 后厨出品单 / 后厨变更单），超长自动平滑回退。
+  if (meta.layout && meta.paperWidth !== 58 && !meta.plainText) {
+    const image = renderReceipt(meta.layout, buildKitchenDesignFields(d, meta));
+    if (image) return image.bytes();
+  }
+  // 汤崎 80mm 高定版 V2：覆盖全部 5 类厨房与水吧/果吧单据。
+  if (meta.touchill && meta.paperWidth !== 58 && !meta.plainText) {
     const v2 = renderKitchenSlipV2(d, meta);
     if (v2) return v2.bytes();
   }
@@ -100,7 +140,6 @@ export function buildKitchenTicket(d: KitchenTicketDoc, meta: KitchenSlipMeta): 
   const text = (s: string, indent = 0) => {
     for (const l of wrapByWidth(s, cols - indent)) p.line(`${' '.repeat(indent)}${l}`);
   };
-  const fields: { meta: string[]; items: string[]; summary: string[] } = { meta: [], items: [], summary: [] };
   if (branded) {
     const badge = ' 制作单 ';
     const station = d.stationName + (d.title === '厨房单' ? '' : ' · ' + d.title);
@@ -117,15 +156,6 @@ export function buildKitchenTicket(d: KitchenTicketDoc, meta: KitchenSlipMeta): 
     const clock = clockTextOf(d.orderedAt, meta.timeZone);
     const half = Math.floor(cols / 2);
     const destination = d.pickupNo != null && /水吧/.test(d.stationName) && !/^(桌 |房 |客房)/.test(d.where) ? '取餐 ' + pickupLabel(d.pickupNo) : d.where;
-    fields.meta = [
-      station,
-      d.reason !== 'first' ? '【' + KITCHEN_REPRINT_TITLES[d.reason] + '】' : '',
-      d.offlineAt ? '【断网补单 · 平板 ' + clockTextOf(d.offlineAt, meta.timeZone) + ' 下的】' : '',
-      meta.production ? '' : '【' + meta.instanceLabel + ' · 不是正式服】',
-      destination + '\t' + clock,
-      destination !== d.where ? d.where : '',
-      d.guest ?? '',
-    ].filter(Boolean);
     p.size(2, 2);
     if (textWidth(destination) + clock.length < half) p.pair(destination, clock, half);
     else {
@@ -163,7 +193,11 @@ export function buildKitchenTicket(d: KitchenTicketDoc, meta: KitchenSlipMeta): 
   if (d.change) {
     p.bold(true);
     text(CHANGE_LEADS[d.change.kind]);
-    if (d.change.note) text(`${KITCHEN_CHANGE_LABELS[d.change.kind]}原因：${d.change.note}`);
+    if (d.change.note) {
+      p.size(1, 2);
+      text(`${KITCHEN_CHANGE_LABELS[d.change.kind]}原因：${d.change.note}`);
+      p.size(1, 1);
+    }
     p.bold(false);
   }
   for (const l of d.lines) {
@@ -182,10 +216,13 @@ export function buildKitchenTicket(d: KitchenTicketDoc, meta: KitchenSlipMeta): 
     p.size(1, 1).bold(false);
     if (copyNote) text(copyNote, branded ? 4 : 2);
     if (gift) text(gift, branded ? 4 : 2);
-    if (l.note) text(l.note, branded ? 4 : 2);
+    if (l.note) {
+      // 后厨单品备注（如「不加辣椒」）：倍高加粗醒目展示，便于厨师一眼辨识忌口（店主 2026-12-30）
+      p.bold(true).size(1, 2);
+      text(l.note, branded ? 4 : 2);
+      p.size(1, 1).bold(false);
+    }
     const marks = [l.hold ? '【等叫：服务员起菜后再做】' : '', l.takeaway ? '【打包】' : ''].filter(Boolean).join(' ');
-    if (branded && meta.layout)
-      fields.items.push(...[name + '\t' + qty, copyNote, gift, l.note, marks, l.parts.length ? '含：' + l.parts.map((x) => x.name + ' ×' + x.quantity).join('、') : ''].filter(Boolean));
     if (marks) {
       p.bold(true);
       text(marks, 2);
@@ -195,18 +232,13 @@ export function buildKitchenTicket(d: KitchenTicketDoc, meta: KitchenSlipMeta): 
   }
   p.rule(cols, '-');
   if (d.orderNote) {
-    p.bold(true);
+    p.bold(true).size(1, 2);
     text(`整单备注：${d.orderNote}`);
-    p.bold(false);
+    p.size(1, 1).bold(false);
   }
   const portions = d.lines.reduce((s, l) => s + l.quantity, 0);
   if (branded) {
     const total = '共 ' + portions + (/果吧/.test(d.stationName) ? ' 份' : ' 杯');
-    if (meta.layout) {
-      fields.summary = [d.orderNote ? '整单备注：' + d.orderNote : '', d.orderNo + '\t' + total, '下单 ' + clockTextOf(d.orderedAt, meta.timeZone) + ' · ' + d.postedBy].filter(Boolean);
-      const image = renderReceipt(meta.layout, fields);
-      if (image) return image.bytes();
-    }
     if (textWidth(d.orderNo) + textWidth(total) < cols) p.bold(true).pair(d.orderNo, total, cols).bold(false);
     else {
       text(d.orderNo);

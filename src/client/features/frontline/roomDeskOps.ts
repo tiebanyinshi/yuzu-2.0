@@ -34,8 +34,10 @@ import type { Permission } from '@shared/permissions';
 import { CALL_TYPE_LABELS, TECH_TIER_LABELS, type CallType } from '@shared/technicians';
 import type { ServiceItem } from '@shared/types';
 import { api } from '../../lib/api';
+import { useToast } from '../../components/Toast';
 import { formatDateTime, formatTime } from '../../lib/utils';
 import type { useFrontdeskOp } from '../frontdesk/pending';
+import { triggerRoomAutoPrint } from '../print/silentPrint';
 import { roomUrl, type useRoomAction } from './roomQueries';
 import { stateTargets } from './roomDeskMerge';
 import type { RoomHolds } from './roomDeskHolds';
@@ -127,6 +129,7 @@ export interface RoomOpsCtx extends RoomTalk {
 
 export function useRoomOps(c: RoomOpsCtx) {
   const { kit, no, fail, say } = c;
+  const toast = useToast();
   const limits = c.board?.limits;
   /** 退房、换房、撤房：钟房派钟，或「房间调度」（店主 2026-12-16 给康美部，docs/CRM_ROOM_FLOW.md 第 60、61 节） */
   const canTurnover = c.can('technician.dispatch') || c.can('room.dispatch');
@@ -1353,6 +1356,7 @@ export function useRoomOps(c: RoomOpsCtx) {
     if (!done) return;
     c.refresh(done === true ? null : done);
     say(`手牌 ${tagCode} 在 ${roomName(r)} 休息`, '床位算在用；要做项目点「安排项目」，离开床位按 F6，之后床位转待清', r.key);
+    if (r.spaceId !== null) triggerRoomAutoPrint(`/print/room-open/${r.spaceId}`, '康美开房单', toast);
   };
 
   /**
@@ -1373,10 +1377,14 @@ export function useRoomOps(c: RoomOpsCtx) {
     const ok = await c.dispatchAct.run('open-room', { expectedVersion: r.version, tagCode, join: joinRoom }, `只开房 ${r.code}（手牌 ${tagCode}）`);
     if (!ok) return;
     say(`${roomName(r)}开房了（手牌 ${tagCode}，不做项目）`, '要计房费点「开始计费」；暂不计费的以后再点，从点的那一刻起算', r.key);
-    if (joinRoom) return;
+    if (joinRoom) {
+      triggerRoomAutoPrint(`/print/room-usage/${r.spaceId}`, `${r.businessType || '包房'}开房单`, toast);
+      return;
+    }
     // 开房就问（FJ6）：取这间房最新的样子（版本号、起开价）再走开始计费那一步；那一步按 Esc 就是暂不计费
     const fresh = (await api.get<RoomCenterBoard>('/api/room-center').catch(() => null))?.rooms.find((x) => x.key === r.key);
     if (fresh?.fee?.status === 'off') await startFee(fresh);
+    triggerRoomAutoPrint(`/print/room-usage/${r.spaceId}`, `${r.businessType || '包房'}开房单`, toast);
   };
 
   /** F8 的第一步（「新房费计价」开着）：做项目照旧登记，只开房走 openOnly；在用的房是同房加人 */

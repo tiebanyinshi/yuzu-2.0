@@ -39,7 +39,9 @@ import { keyed } from '../../lib/keysMode';
 import { serverNowMs } from '../../lib/serverClock';
 import { formatTime } from '../../lib/utils';
 import { stayLabel } from '../../components/GuestStay';
+import { useToast } from '../../components/Toast';
 import { ROOM_WAIT_URL, useFrontdeskOp } from '../frontdesk/pending';
+import { triggerRoomAutoPrint } from '../print/silentPrint';
 import { foundPosted, roomUrl } from './roomQueries';
 import {
   ARRANGE_BATCH_URL,
@@ -185,6 +187,7 @@ export interface ArrangeCtx extends RoomTalk {
 
 export function useArrange(c: ArrangeCtx) {
   const { kit, rooms, sel, techs, no } = c;
+  const toast = useToast();
   const solo = !!c.arrangeOnly;
   /** 留夜确认单挂在登记单上要看房间详情：看板只给房态与手牌号的账户（FT-13）不拍，与项目安排一样 */
   const canSlip = !c.board?.statusOnly;
@@ -281,6 +284,7 @@ export function useArrange(c: ArrangeCtx) {
       held ? '在页面上方「排队等房」里点「安排」' : '能做的房间空出来就留给这位客人，页面上方会提醒',
       held?.key ?? null,
     );
+    if (w?.id) triggerRoomAutoPrint(`/print/room-wait/${w.id}`, held ? '排房到号领位单' : '排队等房凭条', toast);
   };
 
   const capacityCheck = c.board?.capacityCheck ?? true;
@@ -922,6 +926,7 @@ export function useArrange(c: ArrangeCtx) {
         }${slipText}`,
         room.key,
       );
+    if (room.spaceId !== null) triggerRoomAutoPrint(`/print/room-open/${room.spaceId}`, '康美开房单', toast);
   };
 
   /** 现在还差哪一步（没退回时）：项目 → 房间 → 技师；都齐了是 null */

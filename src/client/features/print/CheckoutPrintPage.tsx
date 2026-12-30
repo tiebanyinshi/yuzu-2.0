@@ -6,7 +6,6 @@ import { useParams } from 'react-router';
 import { CHECKOUT_METHOD_LABELS, COUPON_PLATFORM_LABELS, PERK_MARKS, perkOperatorsText, perksTotal, perkTitle, ticketTierLabel } from '@shared/checkout';
 import { minutesText } from '@shared/benefits';
 import { checkoutLineView, receiptPaid, type CheckoutPrint } from '@shared/print';
-import { useLocalPrint } from './localPrint';
 import { api, errorMessage } from '../../lib/api';
 import { QrCode } from '../../components/QrCode';
 import { useSession } from '../../lib/session';
@@ -14,7 +13,7 @@ import { PrintedAt, PrintFrame, Row, yuan } from './PrintFrame';
 import { pair, TouchillBrandHead, TouchillCallout, TouchillCenterHero, TouchillChip, TouchillDarkBanner, TouchillMetaList, TouchillSectionTitle, TouchillSignRow } from './TouchillSlip';
 
 // 80mm 结账单（汤崎极简高定风）：居中实付主角、三列消费明细、左竖线储值余额卡、并排开票二维码与紧凑签字栏。
-// 门店在「标签与票据」发布了自定义结账单版面且本机勾选了「汤崎」样式时，继续优先按已发布自定义版面绘制。
+// 门店在「Design → 标签与票据」发布了自定义结账单版面时，自动按已发布版面绘制（未发布或超长时回退内置版式）。
 
 /** 资金轨 R1.2 起「优惠 / 免单」记下当场授权的人（原因记在收款备注）；之前的版本没有这一项 */
 const approverOf = (p: CheckoutPrint['payments'][number]) => (p as { approvedByName?: string | null }).approvedByName ?? null;
@@ -47,7 +46,6 @@ export function CheckoutPrintPage() {
 function CheckoutSlip({ d }: { d: CheckoutPrint }) {
   const session = useSession();
   const tz = session.timezone;
-  const { touchill } = useLocalPrint();
   const paid = receiptPaid(d);
   // 优惠与赠送（8.1.15）单独一栏、写明经办人；「收款」只列真收的钱与预付抵扣
   const perkPayments = new Set(d.perks.map((k) => k.paymentId));
@@ -250,7 +248,7 @@ function CheckoutSlip({ d }: { d: CheckoutPrint }) {
     </>
   );
 
-  const design = touchill && d.design;
+  const design = d.design;
   return (
     <div data-testid="print-checkout">
       {design && rectangles(design.layout, design.values).height < 12000 ? <PaperCanvas layout={design.layout} values={design.values} fallback={native} /> : native}

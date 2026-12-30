@@ -49,11 +49,25 @@ export function PrintFrame({
   const waitingAutoProbe = shouldAutoProbe && autoProbe === 'probing';
   const [params] = useSearchParams();
   const auto = params.has('auto') && autoPrint;
+  const silent = params.has('silent');
+  const silentId = params.get('silentId') ?? '';
   const popup = typeof window !== 'undefined' && window.opener !== null;
   const paperRef = useRef<HTMLDivElement>(null);
   const autoFiredRef = useRef(false);
+  const silentPostedRef = useRef(false);
   const [usbBusy, setUsbBusy] = useState(false);
   const [usbMessage, setUsbMessage] = useState<{ tone: 'ok' | 'error'; text: string } | null>(null);
+
+  const postSilentResult = useCallback(
+    (payload: { ok: boolean; printed?: number; error?: string; reason?: string }) => {
+      if (!silent || silentPostedRef.current || typeof window === 'undefined') return;
+      silentPostedRef.current = true;
+      if (window.parent && window.parent !== window) {
+        window.parent.postMessage({ type: 'yuzu:silent-print', id: silentId, ...payload }, window.location.origin);
+      }
+    },
+    [silent, silentId],
+  );
 
   useEffect(() => {
     if (!shouldAutoProbe) {
@@ -80,14 +94,17 @@ export function PrintFrame({
         const slips = await renderPaperToMonoSlips(el);
         const res = await printSlipsToMacUsb(macUsbUrl, slips);
         setUsbMessage({ tone: 'ok', text: `已通过 USB 直连打印 ${res.printed} 张（自适应半切）` });
+        postSilentResult({ ok: true, printed: res.printed });
         if (closeAfter && window.opener) setTimeout(() => window.close(), 350);
       } catch (err) {
-        setUsbMessage({ tone: 'error', text: err instanceof Error ? err.message : 'USB 直连打印失败' });
+        const msg = err instanceof Error ? err.message : 'USB 直连打印失败';
+        setUsbMessage({ tone: 'error', text: msg });
+        postSilentResult({ ok: false, error: msg });
       } finally {
         setUsbBusy(false);
       }
     },
-    [macUsbUrl],
+    [macUsbUrl, postSilentResult],
   );
 
   useEffect(() => {
@@ -95,11 +112,19 @@ export function PrintFrame({
   }, [title]);
 
   useEffect(() => {
+    if (silent && error) {
+      postSilentResult({ ok: false, error });
+      return;
+    }
     if (!auto || !ready || waitingAutoProbe) return;
     if (useMacUsb) {
       if (autoFiredRef.current) return;
       autoFiredRef.current = true;
-      void printViaMacUsb(true);
+      void printViaMacUsb(!silent);
+      return;
+    }
+    if (silent) {
+      postSilentResult({ ok: false, reason: 'no_usb' });
       return;
     }
     let cancelled = false;
@@ -115,7 +140,7 @@ export function PrintFrame({
       cancelled = true;
       window.removeEventListener('afterprint', done);
     };
-  }, [auto, ready, waitingAutoProbe, useMacUsb, printViaMacUsb]);
+  }, [auto, ready, error, waitingAutoProbe, useMacUsb, silent, printViaMacUsb, postSilentResult]);
 
   return (
     <div className="min-h-dvh bg-paper-2 py-6 print:min-h-0 print:bg-white print:py-0">

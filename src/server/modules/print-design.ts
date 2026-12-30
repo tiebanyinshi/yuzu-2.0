@@ -2,7 +2,7 @@ import type { FastifyInstance } from 'fastify';
 import { z } from 'zod';
 import { layoutIssue, originalLayout, printFaces, printKeys, printNames, type PrintLayout, type PrintRevision, type PrintType } from '@shared/print-design';
 import type { Db } from '../db';
-import { guardAny } from '../auth/guard';
+import { guard, guardAny } from '../auth/guard';
 import { ctxOf, type Deps } from '../lib/context';
 import { currentStoreId } from '../lib/store-context';
 import { publicationFields, applyPublication } from './print-operation';
@@ -74,6 +74,12 @@ export async function publishedPrints(db: Db, types: PrintType[], storeId = curr
 }
 export function registerPrintDesign(app: FastifyInstance, { sql }: Deps) {
   const preHandler = guardAny('emenu.manage', 'settings.manage');
+  // 门店各打印页只读读取本店已发布版式（不含草稿，任何登录员工打印时共用）
+  app.get('/api/print/design/:type', { preHandler: guard() }, async (req) => {
+    const { type } = parse(z.object({ type: paper }), req.params);
+    const found = await publishedPrints(sql, [type]);
+    return { layout: found[type] ?? null };
+  });
   app.get('/api/admin/print-design/:type', { preHandler }, async (req) => load(sql, parse(z.object({ type: paper }), req.params).type));
   app.put('/api/admin/print-design/:type', { preHandler, bodyLimit: 240000 }, async (req) => {
     const { type } = parse(z.object({ type: paper }), req.params);

@@ -434,16 +434,16 @@ function layoutAndPaint(p: Painter, m: KitchenSlipV2Model): number {
   }
   y = Math.max(leftEndY, rightCurY) + 18;
 
-  // 4. 左侧粗竖线引文块（变更指令/原因、整单备注，一律置于菜品列表上方）
+  // 4. 左侧粗竖线引文块（变更指令/原因、整单备注，一律置于菜品列表上方，大号加粗便于后厨一眼辨识）
   for (const c of m.callouts) {
-    const bodyLines = p.wrap(c.body, CONTENT_W - 22, 25, true);
-    const blockH = 26 + bodyLines.length * 34 + 6;
+    const bodyLines = p.wrap(c.body, CONTENT_W - 22, 29, true);
+    const blockH = 26 + bodyLines.length * 39 + 6;
     p.roundBox(PAD_X, y + 2, 7, blockH - 4, 2, 'fill');
-    p.drawText(c.kicker, PAD_X + 21, y, 20, { bold: true });
+    p.drawText(c.kicker, PAD_X + 21, y, 21, { bold: true });
     let cy = y + 28;
     for (const bl of bodyLines) {
-      p.drawText(bl, PAD_X + 21, cy, 25, { bold: true });
-      cy += 34;
+      p.drawText(bl, PAD_X + 21, cy, 29, { bold: true });
+      cy += 39;
     }
     y += blockH + 16;
   }
@@ -510,13 +510,13 @@ function layoutAndPaint(p: Painter, m: KitchenSlipV2Model): number {
 
     y += nameLines.length * nameLineH;
 
-    // 副行：套餐归属、做法、同时出单主档口、套餐子项
+    // 副行：做法/备注、套餐归属、同时出单主档口、套餐子项（28px 加粗放大，便于后厨看清忌口）
     const subMaxW = CONTENT_W - subIndent;
     for (const sl of line.subLines) {
-      y += 4;
-      for (const wrapped of p.wrap(sl, subMaxW, 23, false)) {
-        p.drawText(wrapped, PAD_X + subIndent, y, 23, { bold: false });
-        y += 31;
+      y += 5;
+      for (const wrapped of p.wrap(sl, subMaxW, 28, true)) {
+        p.drawText(wrapped, PAD_X + subIndent, y, 28, { bold: true });
+        y += 37;
       }
     }
 

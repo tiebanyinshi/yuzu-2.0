@@ -7,12 +7,14 @@ import {
   layoutIssue,
   originalLayout,
   printFaces,
-  printKeys,
+  printGroupOf,
+  printGroups,
   printNames,
   printTypes,
   printWidth,
   sampleFields,
   type PrintBlock,
+  type PrintGroupId,
   type PrintLayout,
   type PrintRevision,
   type PrintRole,
@@ -36,25 +38,48 @@ import { isMacDesktopBrowser, printSlipsToMacUsb, probeMacUsbReady } from '../pr
 export function PrintDesignSection() {
   const { store, staff } = useSession();
   const can = useCan();
+  const canDrinks = can('settings.manage');
+  const [group, setGroup] = useState<PrintGroupId>('drinks');
   const [type, choose] = useState<PrintType | 'drinks'>('compact');
   const dirty = useRef(false);
   function select(next: typeof type) {
     if (next === type || (dirty.current && !window.confirm('有未保存的修改，放弃并切换？'))) return;
     dirty.current = false;
     choose(next);
+    if (next !== 'drinks') setGroup(printGroupOf(next));
   }
+  function selectGroup(nextGroup: PrintGroupId) {
+    if (nextGroup === group) return;
+    if (dirty.current && !window.confirm('有未保存的修改，放弃并切换？')) return;
+    dirty.current = false;
+    const target = printGroups.find((g) => g.id === nextGroup) ?? printGroups[0];
+    setGroup(target.id);
+    choose(target.types[0]!);
+  }
+  const activeGroup = printGroups.find((g) => g.id === group) ?? printGroups[0];
   return (
-    <AdminPage section="printDesign" wide description="已启用的设备从下次出单起使用发布的版式。">
+    <AdminPage section="printDesign" wide description="按业务分类管理各类票据版式；已发布的版式从下次出单起生效，未发布时使用系统内置样式。">
       <div className="tp-design">
         <PublicationGate key={store.id + '-' + staff.id}>
-          <div className="tp-row tp-tabs">
-            {printKeys.map((key) => (
-              <button key={key} aria-pressed={key === type} onClick={() => select(key)}>
+          <div className="tp-row tp-groups" role="tablist" aria-label="票据分类" data-testid="print-design-groups">
+            {printGroups.map((g) => {
+              const count = g.types.length + (g.id === 'drinks' && canDrinks ? 1 : 0);
+              return (
+                <button key={g.id} role="tab" aria-selected={g.id === group} aria-pressed={g.id === group} onClick={() => selectGroup(g.id)} data-testid={`print-design-group-${g.id}`}>
+                  {g.label}
+                  <span className="tp-count">{count}</span>
+                </button>
+              );
+            })}
+          </div>
+          <div className="tp-row tp-tabs" data-testid="print-design-tabs">
+            {activeGroup.types.map((key) => (
+              <button key={key} aria-pressed={key === type} onClick={() => select(key)} data-testid={`print-design-tab-${key}`}>
                 {printTypes[key]}
               </button>
             ))}
-            {can('settings.manage') && (
-              <button aria-pressed={type === 'drinks'} onClick={() => select('drinks')}>
+            {group === 'drinks' && canDrinks && (
+              <button aria-pressed={type === 'drinks'} onClick={() => select('drinks')} data-testid="print-design-tab-drinks">
                 饮品扫码页
               </button>
             )}
@@ -276,7 +301,7 @@ function Workbench({ type, initial, update, dirty }: Props & { initial: PrintRev
         </aside>
         <div className="tp-work">
           <div className="tp-row">
-            {type !== 'checkout' &&
+            {printGroupOf(type) === 'drinks' &&
               (['桌台', '房间', '现场'] as const).map((s) => (
                 <button key={s} aria-pressed={scene === s} onClick={() => simulate(s)}>
                   {s}
