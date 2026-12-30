@@ -5,6 +5,9 @@
 
 import type { FastifyInstance } from 'fastify';
 import { z } from 'zod';
+import { diningSlotOf } from '@shared/dining';
+import { can } from '@shared/permissions';
+import { isEntBarStaff } from '@shared/store-sections';
 import { guard, guardAny } from '../auth/guard';
 import { ctxOf, type Deps, type OpContext } from '../lib/context';
 import { conflict } from '../lib/errors';
@@ -15,6 +18,7 @@ import { parse } from '../lib/validate';
 import { businessDate } from './frontdesk/index';
 import { cupLabels } from './cup-label-data';
 import { kitchenBoard } from './dining';
+import { loadDiningOutlets } from './dining-v8139';
 import { registerKitchenChanges } from './kitchen-print';
 import { paperKitchenDone } from './kitchen-screen';
 
@@ -91,11 +95,24 @@ export async function restoreAllLimits(deps: Deps, ctx: OpContext): Promise<{ re
   return withTx(deps.sql, async (tx) => {
     const at = ctx.at ?? new Date();
     const today = await businessDate(tx, deps, at);
+    const barOnly = isEntBarStaff(ctx.actor) && !can(ctx.actor, 'dish.restaurant');
     // 与下单扣沽清同一个顺序：按菜品 id 升序先锁住，再删
     await tx`SELECT item_id FROM dish_limits WHERE business_date = ${today} ORDER BY item_id FOR UPDATE`;
+    let allowedIds: number[] | null = null;
+    if (barOnly) {
+      const outlets = await loadDiningOutlets(tx);
+      const rows = await tx<{ itemId: number; diningOutlet: string | null; diningGroup: string; category: string; stationName: string | null }[]>`
+        SELECT d.item_id, i.dining_outlet, i.dining_group, i.category, s.name AS station_name
+        FROM dish_limits d JOIN service_items i ON i.id = d.item_id LEFT JOIN kitchen_stations s ON s.id = i.station_id
+        WHERE d.business_date = ${today} ORDER BY d.item_id`;
+      allowedIds = rows
+        .filter((r) => diningSlotOf({ outlet: r.diningOutlet, group: r.diningGroup, category: r.category, stationName: r.stationName }, outlets).outlet !== 'restaurant')
+        .map((r) => Number(r.itemId));
+      if (!allowedIds.length) return { restored: 0 };
+    }
     const gone = await tx<{ itemId: number; name: string; remaining: number }[]>`
       DELETE FROM dish_limits d USING service_items i
-      WHERE i.id = d.item_id AND d.business_date = ${today}
+      WHERE i.id = d.item_id AND d.business_date = ${today} ${allowedIds ? tx`AND d.item_id IN ${tx(allowedIds)}` : tx``}
       RETURNING d.item_id, i.name, d.remaining`;
     if (gone.length) {
       await auditOp(tx, ctx, {

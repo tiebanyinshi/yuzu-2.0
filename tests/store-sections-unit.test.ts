@@ -38,8 +38,8 @@ test('哪个板块归哪个部门', async ({ step }) => {
       ['kangmei.lead', ['kangmei']],
       ['wellness.staff', ['kangmei']],
       ['wellness.lead', ['kangmei']],
-      ['ent.staff', ['leisure']],
-      ['ent.lead', ['leisure']],
+      ['ent.staff', ['leisure', 'dining']],
+      ['ent.lead', ['leisure', 'dining']],
       ['dining.staff', ['dining']],
       ['dining.lead', ['dining']],
       ['kitchen.staff', ['dining']],
@@ -59,7 +59,7 @@ test('哪个板块归哪个部门', async ({ step }) => {
     expect(sections(staff(null, { role: 'room_terminal' }))).toEqual(['kangmei', 'leisure', 'dining']);
     expect(sections(staff('xabcdefghi.staff' as PositionKey))).toEqual(['kangmei', 'leisure', 'dining']);
     // 选了新岗位的按岗位，不再看老的职责
-    expect(sections(staff('ent.staff', { duties: ['kangmei'] }))).toEqual(['leisure']);
+    expect(sections(staff('ent.staff', { duties: ['kangmei'] }))).toEqual(['leisure', 'dining']);
   });
 });
 
@@ -69,11 +69,17 @@ test('侧栏（各岗位的默认权限）', async ({ step }) => {
     // 老账号带康美部职责的一样（权限照康美部员工）
     expect(navOf(staff(null, { duties: ['kangmei'] }), defaults('kangmei.staff'))).toEqual(['/crm/room-center', '/crm/room-arrange']);
   });
-  await step('娱乐部只有休闲娱乐；餐饮部、出品部只有餐饮（有那一页的权限才有）', () => {
+  await step('娱乐部有休闲娱乐与「水吧果吧」入口（并有 CRM 设置进商品管理）；餐饮部、出品部只有餐饮（有那一页的权限才有）', () => {
     const ent = navOf(staff('ent.staff'), defaults('ent.staff'));
-    expect(ent.filter((to) => to.startsWith('/crm/leisure'))).not.toEqual([]);
-    expect(ent.filter((to) => !to.startsWith('/crm/leisure'))).toEqual([]);
+    expect(ent).toEqual(['/crm/dining', '/crm/leisure']);
+    const entNav = visibleStoreNav(canOf(defaults('ent.staff')), session(staff('ent.staff'), defaults('ent.staff')));
+    const diningDomain = entNav.find((d) => d.key === 'dining')!;
+    expect(diningDomain.label).toBe('水吧果吧');
+    expect(diningDomain.items.map((i) => [i.label, i.to])).toEqual([['水吧果吧', '/crm/dining']]);
+    expect(entNav.flatMap((d) => d.items.map((i) => i.to))).toContain('/admin');
     expect(navOf(staff('dining.staff'), defaults('dining.staff'))).toEqual(['/crm/dining']);
+    const diningNav = visibleStoreNav(canOf(defaults('dining.staff')), session(staff('dining.staff'), defaults('dining.staff')));
+    expect(diningNav.find((d) => d.key === 'dining')!.label).toBe('餐饮');
     for (const key of ['kitchen.staff', 'kitchen.lead'] as const) expect(navOf(staff(key), defaults(key)), key).not.toContain('/crm/room-center');
   });
   await step('同样的权限，店主看全部；不带员工的会话（只给权限的用例）不按部门分', () => {

@@ -18,6 +18,7 @@ import type { DiningOutlet, KitchenBoard, MenuDish } from '@shared/dining';
 import { diningOutletsOf } from '@shared/dining';
 import { windowsText } from '@shared/dining-v8139';
 import { toHalfWidth } from '@shared/halfwidth';
+import { isEntBarStaff } from '@shared/store-sections';
 import { api, isRejected, notSentAsRejection } from '../../lib/api';
 import { useCan, useSession } from '../../lib/session';
 import { cn, formatTime } from '../../lib/utils';
@@ -35,6 +36,7 @@ import {
   effectText,
   findDishes,
   groupBySlot,
+  hasOutletPref,
   lastChangeText,
   loadOutlet,
   MAX_REMAINING,
@@ -62,9 +64,12 @@ type Recent = { id: number; at: number; tone: 'ok' | 'err' | 'wait'; title: stri
 type Write = { kind: 'set'; dish: MenuDish; to: number | null } | { kind: 'restore'; count: number; summary: string };
 const badgeTone = (r: number | null) => (r === null ? 'neutral' : r === 0 ? 'clay' : 'yuzu');
 
+const BAR_ONLY_OUTLETS: readonly DiningOutlet[] = ['water', 'fruit'];
+
 export function SoldoutDeskPage() {
   const session = useSession();
   const can = useCan();
+  const entBarOnly = isEntBarStaff(session.staff) && !can('dish.restaurant');
   const toast = useToast();
   const qc = useQueryClient();
   const inputRef = useRef<HTMLInputElement>(null);
@@ -72,11 +77,17 @@ export function SoldoutDeskPage() {
   const boardQ = useKitchenBoard(10_000);
   const board = boardQ.data;
   const outletDefs = useDiningOutlets();
+  const visibleOutletDefs = useMemo(() => (entBarOnly ? outletDefs.filter((o) => BAR_ONLY_OUTLETS.includes(o.key)) : outletDefs), [entBarOnly, outletDefs]);
   const canEdit = can('dining.kitchen');
   const canSee = canEdit || can('dining.order');
   const cutHour = `${String(session.rules.businessDayStartHour).padStart(2, '0')}:00`;
 
-  const [outlet, setOutletState] = useState<DiningOutlet | null>(loadOutlet);
+  const [outlet, setOutletState] = useState<DiningOutlet | null>(() => {
+    const saved = loadOutlet();
+    if (entBarOnly && saved === 'restaurant') return 'water';
+    if (saved || hasOutletPref()) return saved;
+    return entBarOnly ? 'water' : null;
+  });
   const setOutlet = (v: DiningOutlet | null) => {
     setOutletState(v);
     saveOutlet(v);
@@ -90,7 +101,14 @@ export function SoldoutDeskPage() {
   const restoreAsking = useRef(false);
 
   const outlets = useMemo(() => diningOutletsOf(board?.rules), [board?.rules]);
-  const all = useMemo(() => orderDishes(board?.dishes ?? [], outlets), [board?.dishes, outlets]);
+  const all = useMemo(
+    () =>
+      orderDishes(
+        (board?.dishes ?? []).filter((d) => !entBarOnly || BAR_ONLY_OUTLETS.includes(d.outlet)),
+        outlets,
+      ),
+    [board?.dishes, entBarOnly, outlets],
+  );
   const base = useMemo(() => (outlet ? all.filter((d) => d.outlet === outlet) : all), [all, outlet]);
   const parsed = parseInput(text);
   const word = parsed.kind === 'find' ? parsed.word : '';
@@ -237,7 +255,7 @@ export function SoldoutDeskPage() {
     pick(sel);
   };
   const turnOutlet = (delta: number) => {
-    const keys: (DiningOutlet | null)[] = [null, ...outletDefs.map((o) => o.key)];
+    const keys: (DiningOutlet | null)[] = [null, ...visibleOutletDefs.map((o) => o.key)];
     setOutlet(keys[(keys.indexOf(outlet) + delta + keys.length) % keys.length] ?? null);
   };
   const moveSel = (delta: number) => {
@@ -360,7 +378,7 @@ export function SoldoutDeskPage() {
             </p>
             {!canEdit && <Notice tone="info" title={`你能看，不能改：${NEED_KITCHEN}`} data-testid="soldout-readonly" />}
             <div className="flex flex-wrap items-center gap-2">
-              <OutletFilter value={outlet} onChange={setOutlet} counts={counts} testPrefix="soldout" size="sm" />
+              <OutletFilter value={outlet} onChange={setOutlet} counts={counts} testPrefix="soldout" size="sm" allowed={entBarOnly ? BAR_ONLY_OUTLETS : undefined} />
               <span className="hidden text-[12px] text-ink-3 sm:inline">
                 <Kbd>←</Kbd> <Kbd>→</Kbd> 换出品口（输入框空着时；这台机器记住）
               </span>

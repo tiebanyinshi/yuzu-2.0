@@ -7,12 +7,16 @@
 // 小程序扫码点餐、平板电子菜单不填这些：要现场定价、称重的菜在那里点会被拒绝，请服务员点（DISH_NEEDS_PRICE）。
 
 import { z } from 'zod';
+import { DINING_OUTLET_LABELS, dishSlotOf } from '@shared/dining';
 import { PRICE_MODE_LABELS, PRICE_MODES, MAX_OPEN_PRICE, MAX_WEIGHT_CENTI_JIN, weightText, type PriceMode } from '@shared/dish-price-mode';
+import { DISH_OUTLET_PERMISSIONS } from '@shared/dishes';
 import { formatYuan } from '@shared/money';
+import { can } from '@shared/permissions';
 import type { Deps, OpContext } from '../lib/context';
-import { badRequest, notFound, unprocessable } from '../lib/errors';
+import { badRequest, forbidden, notFound, unprocessable } from '../lib/errors';
 import { auditOp } from '../lib/op-audit';
 import { parse as parseInput } from '../lib/validate';
+import { loadDiningOutlets } from './dining-v8139';
 import type { PricedLine } from './pricing';
 
 /** 请求里一行带的现场价格（不带时与升级前的请求完全相同，幂等摘要不变） */
@@ -93,9 +97,27 @@ const ModeInput = z.object({ priceMode: z.enum(PRICE_MODES, '计价方式不正�
 export async function setDishPriceMode(deps: Deps, id: number, raw: unknown, ctx: OpContext): Promise<{ id: number; priceMode: PriceMode }> {
   const { priceMode } = parseInput(ModeInput, raw);
   await deps.sql.begin(async (tx) => {
-    const [cur] = await tx<{ name: string; priceMode: PriceMode }[]>`
-      SELECT name, price_mode FROM service_items WHERE id = ${id} AND station_id IS NOT NULL AND NOT technician_required FOR UPDATE`;
+    const [cur] = await tx<
+      {
+        name: string;
+        priceMode: PriceMode;
+        diningOutlet: string | null;
+        diningGroup: string | null;
+        category: string;
+        active: boolean;
+        stationName: string;
+      }[]
+    >`
+      SELECT i.name, i.price_mode, i.dining_outlet, i.dining_group, i.category, i.active, s.name AS station_name
+      FROM service_items i
+      JOIN kitchen_stations s ON s.id = i.station_id
+      WHERE i.id = ${id} AND NOT i.technician_required AND i.dish_purged_at IS NULL
+      FOR UPDATE OF i`;
     if (!cur) throw notFound('菜品不存在');
+    const { outlet } = dishSlotOf({ outlet: cur.diningOutlet, group: cur.diningGroup, category: cur.category, stationName: cur.stationName, active: cur.active }, await loadDiningOutlets(tx));
+    if (!can(ctx.actor, DISH_OUTLET_PERMISSIONS[outlet])) {
+      throw forbidden(`没有${DINING_OUTLET_LABELS[outlet]}的菜品维护权限，不能改「${cur.name}」的计价方式`);
+    }
     if (cur.priceMode === priceMode) return;
     await tx`UPDATE service_items SET price_mode = ${priceMode}, updated_at = clock_timestamp() WHERE id = ${id}`;
     await auditOp(tx, ctx, {
