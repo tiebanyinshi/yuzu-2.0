@@ -62,6 +62,27 @@ describe('合并列车：编组、全量、到站', () => {
     expect(f.remoteSha('refs/tags/v1.3.0^{commit}')).toBe(f.remoteSha('refs/heads/main'));
   });
 
+  it('拆半前先单跑新来的插队修复，前半跑完再看一次。坏修复下车，原来的两个 PR 顺次到站', async () => {
+    const f = fixture();
+    f.directCommit('BROKEN', '主线故障');
+    f.openPr(1, { 'src/a.js': 'a' });
+    f.openPr(2, { 'src/b.js': 'b' });
+    f.state.onDispatch = (_, count) => {
+      if (count === 1) f.openPr(3, { BROKEN: null }, { priority: true });
+      if (count === 3) f.openPr(4, { BROKEN: '另一个故障' }, { priority: true });
+    };
+    await t.runTrain(f.ctx);
+    expect(f.ctx.history.map((h) => [h.outcome, h.prs])).toEqual([
+      ['failed', [1, 2]],
+      ['landed', [3]],
+      ['landed', [1]],
+      ['failed', [4]],
+      ['landed', [2]],
+    ]);
+    expect(f.ctx.bounced).toEqual([4]);
+    expect(f.ciRuns()).toHaveLength(5);
+  });
+
   it('一班里有一个坏的：对半拆，找出来请下车，其余照常到站（4 个 PR 跑 5 次全量）', async () => {
     const f = fixture();
     f.openPr(1, { 'src/a.js': 'export const a = 1;\n' });

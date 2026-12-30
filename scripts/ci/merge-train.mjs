@@ -608,8 +608,18 @@ function bounce(ctx, pr, text) {
   ctx.bounced.push(pr.number);
 }
 
+// 这一趟请下车的、已经带过三班还没到站的不再带（标签没摘掉也不会原地打转）。
+function waitingQueue(ctx) {
+  ctx.tries ??= {};
+  return ctx.api.queue(ctx.cfg.label).filter((q) => !ctx.bounced.includes(q.number) && (ctx.tries[q.number] ?? 0) < 3);
+}
+
+function orderedQueue({ api, cfg }, waiting) {
+  return orderQueue(waiting.map((q) => ({ ...q, priority: q.labels.includes(cfg.priorityLabel), labeledAt: api.labeledAt(q.number, cfg.label) })));
+}
+
 /** 一班：过了就到站；没过对半拆，拆到单个还不过的请下车 */
-export async function runBatch(ctx, prs) {
+export async function runBatch(ctx, prs, originalQueue = prs) {
   let stale = 0;
   for (;;) {
     if (ctx.now() > ctx.deadline) return { stopped: true };
@@ -635,22 +645,29 @@ export async function runBatch(ctx, prs) {
       return r;
     }
     ctx.log(`这一班 ${riders.map((p) => `#${p.number}`).join(' ')} 没过（${r.verdict.reason}），对半拆开各跑一次`);
-    const [first, second] = splitBatch(riders);
-    await runBatch(ctx, first);
-    await runBatch(ctx, second);
+    for (const half of splitBatch(riders)) {
+      if (ctx.now() > ctx.deadline) break;
+      // main 红了，继续拆也会红。每半班前最多单跑一个新来的插队修复，不挪动原队列，也不反复带同一个。
+      const fixes = waitingQueue(ctx).filter((q) => q.labels.includes(ctx.cfg.priorityLabel) && !ctx.tries[q.number] && !originalQueue.some((old) => old.number === q.number));
+      const [fix] = orderedQueue(ctx, fixes);
+      if (fix) {
+        ctx.log(`拆半前先单独验证新上车的插队 PR #${fix.number}`);
+        ctx.tries[fix.number] = 1;
+        await runBatch(ctx, [fix]);
+      }
+      await runBatch(ctx, half, originalQueue);
+    }
     return r;
   }
 }
 
 /** 整趟：一班一班开，直到没人排队或到了时限 */
 export async function runTrain(ctx) {
-  const { api, cfg, log } = ctx;
+  const { cfg, log } = ctx;
   ctx.history ??= [];
   ctx.bounced ??= [];
-  ctx.tries ??= {};
   for (;;) {
-    // 这一趟里请下车的、已经带过三班还没到站的不再带（标签没摘掉也不会原地打转）
-    const waiting = api.queue(cfg.label).filter((q) => !ctx.bounced.includes(q.number) && (ctx.tries[q.number] ?? 0) < 3);
+    const waiting = waitingQueue(ctx);
     if (!waiting.length) {
       log('没有人排队，不发车');
       return { history: ctx.history, remaining: 0 };
@@ -659,11 +676,11 @@ export async function runTrain(ctx) {
       log(`到时限了，还有 ${waiting.length} 个 PR 在排队：交给下一趟`);
       return { history: ctx.history, remaining: waiting.length };
     }
-    const ordered = orderQueue(waiting.map((q) => ({ ...q, priority: q.labels.includes(cfg.priorityLabel), labeledAt: api.labeledAt(q.number, cfg.label) })));
+    const ordered = orderedQueue(ctx, waiting);
     const batch = ordered.slice(0, cfg.maxBatch);
     log(`排队 ${ordered.length} 个：${ordered.map((q) => `#${q.number}`).join(' ')}；这一班带 ${batch.map((q) => `#${q.number}`).join(' ')}`);
     for (const q of batch) ctx.tries[q.number] = (ctx.tries[q.number] ?? 0) + 1;
-    const r = await runBatch(ctx, batch);
+    const r = await runBatch(ctx, batch, waiting);
     if (r.stopped || ctx.dryRun) return { history: ctx.history, remaining: ctx.dryRun ? 0 : waiting.length };
   }
 }
