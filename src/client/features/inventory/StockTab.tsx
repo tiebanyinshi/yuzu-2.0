@@ -410,7 +410,7 @@ function StockLink({ label, value, sub, tone, active, onClick }: { label: string
       onClick={onClick}
       title={sub}
       className={cn(
-        'tap group relative flex min-h-10 items-center justify-between gap-1.5 overflow-hidden rounded-lg border py-1.5 pr-2.5 pl-3 text-left shadow-card transition-colors sm:min-h-[46px] sm:gap-2 sm:py-2 sm:pr-2.5 sm:pl-3.5',
+        'tap group relative flex min-h-10 items-center justify-between gap-1.5 overflow-hidden rounded-sm border py-1.5 pr-2.5 pl-3 text-left shadow-card transition-colors sm:min-h-[46px] sm:gap-2 sm:py-2 sm:pr-2.5 sm:pl-3.5',
         active ? 'border-pine bg-pine-tint ring-1 ring-pine/20' : 'border-line-strong bg-card hover:border-pine/60',
       )}
     >
