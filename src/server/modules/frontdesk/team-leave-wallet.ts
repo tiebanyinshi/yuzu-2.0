@@ -23,7 +23,7 @@ import { loadSettings } from '../settings';
 import { assertWithinSpendQuota, spendQuotaOf } from '../spend-quota';
 import { lockMember } from '../wallet-core';
 import { lotBalances, openLots } from '../wallet-lots';
-import { PayPinField, verifyPayPinsForOp, type PinProofs } from './pay-pin';
+import { PayPinField, verifyPayPinsForOp, WalletProofField, type PinProofs } from './pay-pin';
 import { holdDocNo, returnWalletPrepays } from './tag-deposits';
 
 /** 会员卡付的一笔：格式与结账的储值支付一样；密码不进请求摘要 */
@@ -34,6 +34,8 @@ export const LeaveWalletPayment = z.object({
   /** 员工确认时看到的扣款构成；一笔付几张的是各张按先后算出来的合计（splitInOrder） */
   expectedSplit: z.object({ principal: cents('扣本金'), bonus: cents('扣赠金') }, '缺少确认时的扣款构成，请重新核对'),
   pin: PayPinField,
+  /** 亮会员码结账 LM1：后台打开「储值付款要当场凭证」时这位会员的当场凭证编号（不进请求摘要） */
+  proofId: WalletProofField,
 });
 export type LeaveWalletPay = z.infer<typeof LeaveWalletPayment>;
 

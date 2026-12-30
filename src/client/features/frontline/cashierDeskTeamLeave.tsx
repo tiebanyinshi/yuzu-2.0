@@ -20,6 +20,7 @@ import { exposureText, GROUP_PAY_MODE_LABELS, leaveRouteOf, leaveTicketText, typ
 import { centsToInput, formatYuan, parseYuan } from '@shared/money';
 import { TAG_DEPOSIT_METHOD_LABELS, TAG_DEPOSIT_SAFE_MAX_CENTS } from '@shared/tag-deposit';
 import { PREAUTH_REF_PATTERN, normalizePreauthRef, type TeamPreauth } from '@shared/team-preauth';
+import type { WalletAuth } from '@shared/wallet-proof';
 import { useToast } from '../../components/Toast';
 import { api, errorMessage } from '../../lib/api';
 import { useLivePoll } from '../../lib/livePoll';
@@ -428,7 +429,7 @@ export function useTeamLeave(o: { v: VisitDetail | null; askFor: AskFor; refresh
   const pay = async (
     plan: TeamLeavePlan,
     rows: readonly PaymentBody[],
-    c: { change: number; overScan: number; stays: number; askPins: (payments: readonly unknown[]) => Promise<Map<number, string> | null> },
+    c: { change: number; overScan: number; stays: number; askPins: (payments: readonly unknown[]) => Promise<Map<number, WalletAuth> | null> },
   ): Promise<boolean> => {
     const [lead, ...rest] = plan.splits;
     if (!lead) return false;
@@ -440,7 +441,7 @@ export function useTeamLeave(o: { v: VisitDetail | null; askFor: AskFor; refresh
     if (typeof payments === 'string') return (toast({ tone: 'error', title: '这样收不了', body: payments }), false);
     // CX103：刷会员卡的先请客人输消费密码（设了才问）；密码只随这一次发出，不存进待确认记录
     const pins = await c.askPins(payments);
-    if (!pins) return (toast({ tone: 'info', title: '没输消费密码，先不结', body: '换别的收款方式，或请客人输密码再结' }), false);
+    if (!pins) return (toast({ tone: 'info', title: '储值没核对好，先不结', body: '换别的收款方式，或请客人亮会员码、输消费密码再结' }), false);
     const codes = plan.splits.map((s) => s.tagCode);
     const ids = plan.splits.map((s) => s.visitId);
     const paid = payments.reduce((n, p) => n + p.amount, 0);

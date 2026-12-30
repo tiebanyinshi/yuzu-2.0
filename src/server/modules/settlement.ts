@@ -293,6 +293,7 @@ const ANOMALY_LABELS: Record<SettlementAnomaly['kind'], string> = {
   member_phone_attach: '授权按手机号挂会员',
   member_detach: '撤下会员',
   member_pin_cancel: '取消消费密码',
+  wallet_pay_grant: '授权储值付款',
   preauth: '预授权',
   overtime_dismiss: '取消超时提醒',
   guest_handled: '客人待处理：已处理',

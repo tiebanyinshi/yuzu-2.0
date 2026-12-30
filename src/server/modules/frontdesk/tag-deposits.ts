@@ -43,7 +43,7 @@ import { consumeForDeposit, reverseForCheckout } from '../wallet';
 import { assertOpen, businessDate, hashRequest, loadFrontdeskRules, lockVisits, runIdempotent, saveKey } from './common';
 import { getVisit } from './visits';
 import { assertDepositNotLocking } from './away-lock';
-import { assertPinInTx, PayPinField, verifyPayPinsForOp, type PinProofs } from './pay-pin';
+import { assertWalletPayInTx, PayPinField, verifyPayPinsForOp, WalletProofField, type PinProofs } from './pay-pin';
 import type { HkdPaid } from './checkout-payments';
 
 /** 押金 / 预付单笔金额校验（整数分，仅受防溢出技术上限 TAG_DEPOSIT_SAFE_MAX_CENTS 约束；业务上限在事务内按 frontdesk_rules.tagDepositMaxCents 核对） */
@@ -64,6 +64,8 @@ export const CollectDepositInput = z
     payerNote: z.string().trim().max(64, '付款人备注最多 64 字').default(''),
     /** 收银台改版 CX61：储值扣的、会员设了消费密码时客人输的 6 位密码（不进请求摘要） */
     pin: PayPinField,
+    /** 亮会员码结账 LM1：储值扣的、后台打开「储值付款要当场凭证」时这位会员的当场凭证编号（不进请求摘要） */
+    proofId: WalletProofField,
   })
   .refine((v) => v.method !== 'wallet' || v.expectedSplit !== undefined, '缺少确认时的扣款构成，请重新核对')
   // 团队主牌预付要抵最后一起结账的应收：储值扣的结账时退回原卡、不抵，所以只收现金类（8.3.39）
@@ -188,11 +190,11 @@ interface DepositRow {
 export async function collectDeposit(deps: Deps, visitId: number, raw: unknown, ctx: OpContext) {
   const input = parse(CollectDepositInput, raw);
   if (input.method === 'wallet' && !can(ctx.actor, 'consume.create')) throw forbidden('当前岗位不能用会员储值收押金');
-  const { clientKey: key, kind, payerNote, pin, ...payload } = input;
-  // 种类、付款人备注是默认值时不进摘要：升级前没收到结果的那一笔原样重提，摘要照旧对得上；消费密码不进摘要（CX61）
+  const { clientKey: key, kind, payerNote, pin, proofId, ...payload } = input;
+  // 种类、付款人备注是默认值时不进摘要：升级前没收到结果的那一笔原样重提，摘要照旧对得上；消费密码（CX61）、当场凭证编号不进摘要
   const requestHash = hashRequest({ visitId, ...payload, ...(kind !== 'deposit' ? { kind } : {}), ...(payerNote ? { payerNote } : {}) });
   // CX61：储值扣的先核对这张手牌上会员的消费密码（事务外）；入账时锁住会员以后再核对要不要
-  const pinProofs = input.method === 'wallet' ? await depositPinProofs(deps, visitId, pin, ctx, { key, opType: 'tag_deposit', requestHash }) : undefined;
+  const pinProofs = input.method === 'wallet' ? await depositPinProofs(deps, visitId, { pin, proofId }, ctx, { key, opType: 'tag_deposit', requestHash }) : undefined;
   const seenShift = await openShiftOf(deps.sql, ctx.actor.id);
   await runIdempotent(deps, { key, opType: 'tag_deposit', requestHash }, async (tx) => {
     const shiftId = await lockPaymentShift(tx, ctx.actor.id, seenShift);
@@ -214,13 +216,13 @@ export async function collectDeposit(deps: Deps, visitId: number, raw: unknown, 
 export async function depositPinProofs(
   deps: Deps,
   visitId: number,
-  pin: string | undefined,
+  auth: { pin: string | undefined; proofId: string | undefined },
   ctx: OpContext,
   op: { key: string; opType: 'tag_deposit' | 'tag_away_lock'; requestHash: string },
 ): Promise<PinProofs | undefined> {
   const [v] = await deps.sql<{ memberId: number | null }[]>`SELECT member_id FROM visits WHERE id = ${visitId} AND store_id = ${currentStoreId()}`;
   if (!v?.memberId) return undefined;
-  return verifyPayPinsForOp(deps, op, [{ memberId: Number(v.memberId), pin }], ctx.at ?? new Date());
+  return verifyPayPinsForOp(deps, op, [{ memberId: Number(v.memberId), ...auth }], ctx.at ?? new Date());
 }
 
 /** 团队主牌预付（8.3.39 I09）只收在团队的主手牌上（主手牌先离场时收全团的预付） */
@@ -296,8 +298,8 @@ export async function insertDeposit(
       at,
       ...(a.leaveWallet ? { leave: { discountSaved: a.leaveWallet.discountSaved } } : {}),
     });
-    // CX61：钱包已锁住这位会员，再核对消费密码
-    await assertPinInTx(tx, memberId, a.pinProofs);
+    // 钱包已锁住这位会员：核销当场凭证（亮会员码结账，后台开了才核对），再核对消费密码（CX61）
+    await assertWalletPayInTx(tx, deps, { memberId, amount: input.amount, proofs: a.pinProofs, actor: ctx.actor, at, ip: ctx.ip });
     depositNo = r.depositNo;
     wallet = { memberId, consumptionId: r.consumptionId, split: r.split };
   } else {

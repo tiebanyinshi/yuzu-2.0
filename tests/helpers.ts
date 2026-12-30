@@ -1068,6 +1068,8 @@ export const ALL_MIGRATIONS: readonly string[] = [
   '1185_mp_invite_claim_owner.sql',
   '1186_mp_invite_claim_owner_validate.sql',
   '1187_ent_bar_permissions.sql',
+  '1189_wallet_pay_proofs.sql',
+  '1190_wallet_pay_proofs_validate.sql',
 ];
 
 /** 从 first（含）起到最后一个迁移：升级用例从某个版本的库升级时应该应用的迁移 */

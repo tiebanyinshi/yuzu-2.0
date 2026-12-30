@@ -469,6 +469,28 @@ export async function cashierSensitiveAnomalies(db: Db, date: string): Promise<S
     }
   }
 
+  // 亮会员码结账 LM13（docs/CASHIER_REVAMP.md 第 22 节）：客人没带手机也没带会员卡，值班经理核对手机后 4 位授权以后扣的储值——一笔扣款一条
+  const walletGrants = await db<
+    { at: string; memberName: string | null; amount: string | null; opText: string | null; approverName: string | null; staffId: number | null; staffName: string | null }[]
+  >`
+    SELECT a.created_at AS at, a.detail->>'memberName' AS member_name, a.detail->>'amount' AS amount, a.detail->>'opText' AS op_text,
+           a.detail->>'approverName' AS approver_name, s.id AS staff_id, s.display_name AS staff_name
+    FROM audit_logs a LEFT JOIN staff s ON s.id = a.staff_id
+    WHERE a.business_date = ${date} AND a.store_id = ${sid()} AND a.action = 'wallet_pay_grant'
+    ORDER BY a.id`;
+  for (const g of walletGrants) {
+    out.push({
+      kind: 'wallet_pay_grant',
+      at: g.at,
+      docNo: null,
+      memberName: g.memberName,
+      amount: g.amount === null ? null : Number(g.amount),
+      staffId: idOf(g.staffId),
+      staffName: g.staffName,
+      description: `会员「${g.memberName ?? ''}」没带手机也没带会员卡，经理授权用储值付款（${g.opText ?? ''}） · 授权 ${g.approverName ?? ''} · ${g.staffName ?? ''}`,
+    });
+  }
+
   // 预授权（CX23）：团队负责人先离场时登记的银行卡预授权——这一天登记的、做单的、撤销的各一行（登记那一行记金额，做单、撤销的不重复算）
   const preauths = await db<
     {

@@ -77,6 +77,7 @@ import { detachVisitMember } from './member-detach';
 import { setPayBy } from './pay-by';
 import { registerPayByLeaveRoutes } from './pay-by-leave';
 import { registerPayPinRoutes } from './pay-pin';
+import { registerWalletProofRoutes } from '../wallet-proof';
 import { registerAwayRoutes } from './away-batch';
 import { registerAwayHistoryRoutes } from './away-history';
 import { registerOvertimeRoutes } from './overtime';
@@ -172,6 +173,8 @@ const RulesFields = z.object({
   shiftBlind: z.boolean('请选开或关'),
   // 收银台改版 CX74：扫码通道正常时不许手工登记微信 / 支付宝（默认开）
   manualScanPayBlock: z.boolean('请选开或关'),
+  // 亮会员码结账 LM4：储值付款要客人当场亮会员码 / 刷会员卡 / 经理授权（默认关）
+  walletProofRequired: z.boolean('请选开或关'),
   // 8.3.31 D2：解开结账锁单、门票一键降档要不要经理当场授权（默认都不要；降档累计超过一档照样要）
   billUnlockRequireAuth: z.boolean('请选开或关'),
   ticketDowngradeRequireAuth: z.boolean('请选开或关'),
@@ -354,6 +357,7 @@ export function registerFrontdeskRoutes(app: FastifyInstance, deps: Deps) {
   );
   app.post('/api/frontdesk/visits/:id/pay-by', { preHandler: guard('frontdesk.checkout') }, async (req) => setPayBy(deps, parse(idParam, req.params).id, req.body, ctxOf(req)));
   registerPayPinRoutes(app, deps);
+  registerWalletProofRoutes(app, deps);
 
   app.post('/api/frontdesk/visits/:id/cancel', { preHandler: guard('frontdesk.operate') }, async (req) => {
     const { id } = parse(idParam, req.params);

@@ -25,6 +25,7 @@ import type { BoardTag, VisitBatchItem, VisitDetail } from '@shared/frontdesk';
 import { BATH_TICKET_HOURS, overstayOf } from '@shared/frontdesk-risk';
 import { HANDLE_PERMISSION } from '@shared/guest-pending';
 import { formatYuan } from '@shared/money';
+import type { WalletAuth } from '@shared/wallet-proof';
 import { api } from '../../lib/api';
 import type { useCan } from '../../lib/session';
 import type { useToast } from '../../components/Toast';
@@ -590,15 +591,15 @@ export function useCashierDeskAway(o: {
   const pay = async (
     plan: AwayPlan,
     rows: readonly PaymentBody[],
-    c: { change: number; overScan: number; askPins: (payments: readonly unknown[]) => Promise<Map<number, string> | null> },
+    c: { change: number; overScan: number; askPins: (payments: readonly unknown[]) => Promise<Map<number, WalletAuth> | null> },
   ): Promise<boolean> => {
     if (o.awayOp.busy) return false; // 正在提交：连按回车不再发一次
     if (o.awayOp.locked) return (toast({ tone: 'error', title: '上一笔外出还没有结果', body: '先在顶上「结果待确认」里查回，不要再收钱' }), false);
     const payments = awayPaymentsOf(rows, c.overScan);
     if (typeof payments === 'string') return (toast({ tone: 'error', title: '这样收不了', body: payments }), false);
-    // 密码设了才问；只随这一次发出，不存进待确认记录（同团员结账）
+    // 密码设了才问、当场凭证开着才要（亮会员码结账 LM3）；只随这一次发出，不存进待确认记录（同团员结账）
     const pins = await c.askPins(payments);
-    if (!pins) return (toast({ tone: 'info', title: '没输消费密码，先不锁', body: '换别的收款方式，或请客人输密码再收' }), false);
+    if (!pins) return (toast({ tone: 'info', title: '储值没核对好，先不锁', body: '换别的收款方式，或请客人亮会员码、输消费密码再收' }), false);
     const codes = awayCodes(plan);
     const paid = payments.reduce((n, p) => n + p.amount, 0);
     const res = await o.awayOp.submit((key) => ({

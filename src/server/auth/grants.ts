@@ -53,6 +53,7 @@ import {
   type MemberAttachScope,
   type MemberDetachScope,
   type RoomFeeRevokeScope,
+  type WalletPayScope,
 } from '@shared/grants';
 import { MAX_SURCHARGE_CENTS, riskGrantCovers, type CheckinRiskScope } from '@shared/frontdesk-risk';
 import { COMPANY_REASONS, MAX_COMPANY_NOTE, type CompanyChargeScope } from '@shared/dining-v8224';
@@ -267,6 +268,7 @@ const PURPOSE_RULES: Record<GrantPurpose, { approver: Permission; approverText: 
   pay_conflict: { approver: GRANT_APPROVER_PERMISSION.pay_conflict, approverText: '还有没处理的扫码 / POS 钱时结账，请值班经理、店总或店主授权' },
   room_over_capacity: { approver: GRANT_APPROVER_PERMISSION.room_over_capacity, approverText: '房间超过核定人数还要安排，请值班经理、店总或店主授权' },
   room_fee_revoke: { approver: GRANT_APPROVER_PERMISSION.room_fee_revoke, approverText: `开始计费超过 ${FEE_REVOKE_MINUTES} 分钟撤销计费，请值班经理、店总或店主授权` },
+  wallet_pay: { approver: GRANT_APPROVER_PERMISSION.wallet_pay, approverText: '没带手机也没带会员卡时用储值付款，请值班经理、店总或店主授权' },
 };
 
 /**
@@ -282,6 +284,11 @@ async function loadDiscountPolicy(db: Db) {
 async function cashierAuthSwitches(db: Db) {
   const v = (await settingRow<Partial<FrontdeskRules>>(db, 'frontdesk_rules'))?.value;
   return { billUnlock: v?.billUnlockRequireAuth ?? false, ticketDowngrade: v?.ticketDowngradeRequireAuth ?? false };
+}
+
+/** 后台「储值付款要当场凭证」开没开（亮会员码结账 LM4；前台规则里的，默认关） */
+async function walletProofSwitch(db: Db) {
+  return (await settingRow<Partial<FrontdeskRules>>(db, 'frontdesk_rules'))?.value?.walletProofRequired ?? false;
 }
 
 /**
@@ -351,7 +358,8 @@ export function registerGrantRoutes(app: FastifyInstance, deps: Deps) {
       | PrepayRefundScope
       | MemberAttachScope
       | MemberDetachScope
-      | RoomFeeRevokeScope;
+      | RoomFeeRevokeScope
+      | WalletPayScope;
     let discountPoolCheck: { baseCents: number; totalManualDiscountCents: number; code: 'COMP_LIMIT_EXCEEDED' | 'AUTH_NOT_ALLOWED' } | null = null;
     const rawScope = (req.body as { scope?: unknown }).scope;
     if (input.purpose === 'vip_tag') {
@@ -597,6 +605,20 @@ export function registerGrantRoutes(app: FastifyInstance, deps: Deps) {
       const minutes = Math.floor((Date.now() - Date.parse(run.startedAt)) / 60_000);
       if (minutes <= FEE_REVOKE_MINUTES) throw conflict('GRANT_NOT_NEEDED', `开始计费 ${minutes} 分钟，${FEE_REVOKE_MINUTES} 分钟内直接撤销，不用授权`);
       scope = { spaceId: v.spaceId, runId: run.id, room: run.segments.at(-1)?.room ?? '', minutes, reason: v.reason };
+    } else if (input.purpose === 'wallet_pay') {
+      // 亮会员码结账 LM2、LM7：客人没带手机也没带会员卡，值班经理向客人核对过手机后 4 位以后放行用储值（换凭证时再核对一次）。
+      // 申请的是能收储值的人：收银结账、前台收预付、会员工作台消费
+      if (!can(req.actor, 'frontdesk.checkout') && !can(req.actor, 'frontdesk.operate') && !can(req.actor, 'consume.create')) throw forbidden();
+      const v = parse(z.object({ memberId: z.number('请说明哪位会员').int().positive('请说明哪位会员') }), rawScope);
+      if (!(await walletProofSwitch(sql))) throw conflict('GRANT_NOT_NEEDED', '后台没有打开「储值付款要当场凭证」，用储值付款不需要授权');
+      const [m] = await sql<{ name: string; phone: string | null; mergedInto: number | null }[]>`
+        SELECT name, phone, merged_into_id AS merged_into FROM members WHERE id = ${v.memberId}`;
+      if (!m || m.mergedInto !== null) throw notFound('会员不存在或已合并');
+      const phoneLast4 = (m.phone ?? '').replace(/\D/g, '').slice(-4);
+      if (phoneLast4.length !== 4) {
+        throw unprocessable('MEMBER_NO_PHONE', `会员「${m.name}」没有留手机号，不能走经理授权；请客人亮小程序会员码或刷实体会员卡，或换别的方式付`);
+      }
+      scope = { memberId: v.memberId, memberName: m.name, phoneLast4 };
     } else if (input.purpose === 'member_phone') {
       if (!can(req.actor, 'member.write')) throw forbidden();
       // 自己能改手机号的不用授权
@@ -628,6 +650,7 @@ export function registerGrantRoutes(app: FastifyInstance, deps: Deps) {
       throw new AppError(403, 'AUTH_NOT_ALLOWED', `「${approver.displayName}」是技术支持部账号，默认不能在门店前台当场授权收银优惠；请由有授权权限的部门负责人、总经办成员或总裁授权`);
     }
     if (selfDiscount(input.purpose, req.actor.id, approver)) throw selfDiscountError();
+    if (selfWalletPay(input.purpose, req.actor.id, approver)) throw selfWalletPayError();
     if (input.purpose === 'member_refund' && selfRefund(req.actor.id, approver) && (await lotRulesOn(deps))) throw selfRefundError();
     if (discountPoolCheck) await assertCashierDiscountApprover(sql, approver, { ...discountPoolCheck, status: 403 });
     const grant = await sql.begin(async (tx) => {
@@ -651,7 +674,8 @@ export function registerGrantRoutes(app: FastifyInstance, deps: Deps) {
     const { purpose } = parse(Purpose, req.query);
     if (!QUICK_AUTH_ENABLED) return []; // 快捷授权关着（CQ4，8.3.50）：没有可点选的人
     const me = { id: req.actor.id, role: req.actor.role, position: req.actor.position };
-    const excludeSelf = selfDiscount(purpose, req.actor.id, me) || (purpose === 'member_refund' && selfRefund(req.actor.id, me) && (await lotRulesOn(deps)));
+    const excludeSelf =
+      selfDiscount(purpose, req.actor.id, me) || selfWalletPay(purpose, req.actor.id, me) || (purpose === 'member_refund' && selfRefund(req.actor.id, me) && (await lotRulesOn(deps)));
     return listApprovers(sql, PURPOSE_RULES[purpose].approver, excludeSelf ? req.actor.id : null, { excludeTechSupport: isCashierDiscountPurpose(purpose) });
   });
   // 店主给一位员工生成 / 重置授权密码（当场显示一次）、收回；绑 / 解绑权限卡；作废没回音的那一次。
@@ -715,6 +739,11 @@ const selfDiscount = (purpose: GrantPurpose, requestedBy: number, approver: { id
   wcpDiscountTierOf({ role: approver.role, position: (approver.position as PositionKey | null) ?? null }) !== 'president';
 const selfDiscountError = () => new AppError(403, 'AUTH_SELF_NOT_ALLOWED', '优惠 / 免单、公司承担不能由收银的本人授权，请另一位有授权权限的部门负责人、总经办成员或总裁授权');
 
+/** 没带手机也没带会员卡时用储值付款（亮会员码结账 LM7）：收银的本人不能给自己授权，店主除外——要另一个人到场核对客人 */
+const selfWalletPay = (purpose: GrantPurpose, requestedBy: number, approver: { id: number; role: Role }) =>
+  purpose === 'wallet_pay' && Number(approver.id) === requestedBy && approver.role !== 'owner';
+const selfWalletPayError = () => new AppError(403, 'AUTH_SELF_NOT_ALLOWED', '用储值付款的经理授权不能由收银的本人授权，请另一位值班经理、店总或店主到场核对客人后授权');
+
 /** 新的退款规则启用以后，自己发起的退储值不能自己授权，店主除外（CZT17）；没启用时照旧可以 */
 const selfRefund = (requestedBy: number, approver: { id: number; role: Role }) => Number(approver.id) === requestedBy && approver.role !== 'owner';
 const selfRefundError = () => new AppError(403, 'AUTH_SELF_NOT_ALLOWED', '你发起的退储值不能自己授权，请另一位店总或店主授权');
@@ -743,6 +772,9 @@ async function lockGrant(tx: Tx, grantId: string, purpose: GrantPurpose, actor: 
   // 升级前签发、还在有效期内的本人授权同样不能用
   if (selfDiscount(purpose, g.requestedBy, { id: g.approvedBy, role: g.role, position: g.position })) {
     throw unprocessable('GRANT_INVALID', '优惠 / 免单、公司承担不能由收银的本人授权，请另一位有授权权限的部门负责人、总经办成员或总裁重新授权');
+  }
+  if (selfWalletPay(purpose, g.requestedBy, { id: g.approvedBy, role: g.role })) {
+    throw unprocessable('GRANT_INVALID', '用储值付款的经理授权不能由收银的本人授权，请另一位值班经理、店总或店主重新授权');
   }
   return g;
 }
@@ -969,6 +1001,21 @@ export async function consumeMemberAttachGrant(
   const g = await lockGrant(tx, opts.grantId, 'member_attach', opts.actor);
   const s = g.scope as MemberAttachScope;
   if (s.visitId !== opts.visitId || s.memberId !== opts.memberId) throw unprocessable('GRANT_SCOPE', `授权的是手牌 ${s.tagCode} 挂会员 ${s.memberName}，与这一次不一致，请重新授权`);
+  await tx`UPDATE auth_grants SET used_at = now(), used_ref = ${opts.usedRef} WHERE id = ${opts.grantId}`;
+  return { approverId: g.approvedBy, approverName: g.approverName, scope: s };
+}
+
+/**
+ * 在换「储值付款当场凭证」的事务里核销一次授权（亮会员码结账 LM2；授权只锁自己这一行）：授权必须是这位会员；
+ * 返回授权人与授权时会员留的手机后 4 位（换凭证时与此刻的号码再比一次）
+ */
+export async function consumeWalletPayGrant(
+  tx: Tx,
+  opts: { grantId: string; actor: Actor; memberId: number; usedRef: string },
+): Promise<{ approverId: number; approverName: string; scope: WalletPayScope }> {
+  const g = await lockGrant(tx, opts.grantId, 'wallet_pay', opts.actor);
+  const s = g.scope as WalletPayScope;
+  if (s.memberId !== opts.memberId) throw unprocessable('GRANT_SCOPE', `授权的是会员「${s.memberName}」用储值付款，与这一次不一致，请重新授权`);
   await tx`UPDATE auth_grants SET used_at = now(), used_ref = ${opts.usedRef} WHERE id = ${opts.grantId}`;
   return { approverId: g.approvedBy, approverName: g.approverName, scope: s };
 }

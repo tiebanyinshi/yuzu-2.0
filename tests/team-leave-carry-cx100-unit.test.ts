@@ -119,9 +119,16 @@ test('最后一起结账带出团员离场时刷的会员卡（CX103）', async 
   await step('消费密码：转过来的不用输、也不并进请求；服务端也不核对它', () => {
     const own = { method: 'wallet', memberId: 5, amount: 100 };
     const body = { payments: [own, { ...own, depositNo: 'Y1' }] };
-    expect(withPins(new Map([[5, '314159']]))(body)).toEqual({
+    expect(withPins(new Map([[5, { pin: '314159' }]]))(body)).toEqual({
       payments: [
         { ...own, pin: '314159' },
+        { ...own, depositNo: 'Y1' },
+      ],
+    });
+    // 亮会员码结账：当场凭证编号与密码一样并进自己那一笔，转过来的不并
+    expect(withPins(new Map([[5, { proofId: 'p-1' }]]))(body)).toEqual({
+      payments: [
+        { ...own, proofId: 'p-1' },
         { ...own, depositNo: 'Y1' },
       ],
     });

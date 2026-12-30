@@ -153,6 +153,8 @@ test('会员档级与 VIP 柜（会员体系 v2，v0.7.23）', async ({ step }) 
       shiftBlind: false,
       // 收银台改版 CX74（setup 给旧用例关上了，默认开）
       manualScanPayBlock: false,
+      // 亮会员码结账 LM4：储值付款要当场凭证（默认关）
+      walletProofRequired: false,
       // 防并发 BK7：重复下单提醒往回看几分钟（默认 3，0 = 关）
       repeatOrderMinutes: 3,
       // 防并发 BK12：正在操作标签（默认开）

@@ -23,6 +23,8 @@
 //   · room_fee_revoke：开始计费超过 15 分钟撤销计费（房间第 3 批 3d-2，FJ13，值班经理、店总、店主可授权），绑定这间房、这张计费单与原因；进日报。
 //   · pay_conflict：这几张手牌（几桌）还有没处理的扫码 / POS 钱时放行结账（防并发 BK5，值班经理、店总、店主可授权），绑定手牌或桌台、放过的那几笔与原因。
 //   · room_over_capacity：钟房选房间超过核定人数时放行（防并发 BK8，值班经理、店总、店主可授权；自己就是的写原因直接放），绑定房间、客人、房里现在的几位与原因。
+//   · wallet_pay：后台打开「储值付款要当场凭证」以后，客人没带手机也没带会员卡时用储值付款（亮会员码结账 LM2、LM7，
+//     值班经理、店总、店主可授权；收银的本人不能给自己授权，店主除外），绑定这位会员与手机后 4 位；进日报。
 import type { Permission } from './permissions';
 
 export const GRANT_PURPOSES = [
@@ -46,6 +48,7 @@ export const GRANT_PURPOSES = [
   'room_fee_revoke',
   'pay_conflict',
   'room_over_capacity',
+  'wallet_pay',
 ] as const;
 export type GrantPurpose = (typeof GRANT_PURPOSES)[number];
 
@@ -74,6 +77,7 @@ export const GRANT_APPROVER_PERMISSION: Record<GrantPurpose, Permission> = {
   room_fee_revoke: 'frontdesk.correct',
   pay_conflict: 'auth.discount',
   room_over_capacity: 'frontdesk.correct',
+  wallet_pay: 'auth.discount',
 };
 /** 能授权至少一种用途的权限（有其中一项的人才用得上授权密码、权限卡） */
 export const GRANT_APPROVER_PERMISSIONS: readonly Permission[] = [...new Set(Object.values(GRANT_APPROVER_PERMISSION))];
@@ -261,6 +265,13 @@ export interface RoomOverCapacityScope {
   reason: string;
 }
 
+/** 没带手机也没带会员卡时用储值付款（亮会员码结账 LM2）：哪位会员（给授权人看姓名与手机后 4 位，由授权人向客人核对） */
+export interface WalletPayScope {
+  memberId: number;
+  memberName: string;
+  phoneLast4: string;
+}
+
 export type VipGrantRequest = { purpose: 'vip_tag'; scope: VipTagScope };
 export type OverLimitGrantRequest = { purpose: 'over_limit'; scope: OverLimitScope };
 export type DiscountGrantRequest = { purpose: 'checkout_discount'; scope: DiscountScope };
@@ -282,6 +293,7 @@ export type MemberDetachGrantRequest = { purpose: 'member_detach'; scope: Pick<M
 export type RoomFeeRevokeGrantRequest = { purpose: 'room_fee_revoke'; scope: Pick<RoomFeeRevokeScope, 'spaceId' | 'runId' | 'reason'> & Partial<RoomFeeRevokeScope> };
 export type PayConflictGrantRequest = { purpose: 'pay_conflict'; scope: PayConflictScope };
 export type RoomOverCapacityGrantRequest = { purpose: 'room_over_capacity'; scope: RoomOverCapacityScope };
+export type WalletPayGrantRequest = { purpose: 'wallet_pay'; scope: Pick<WalletPayScope, 'memberId'> & Partial<WalletPayScope> };
 export type GrantRequest =
   | VipGrantRequest
   | OverLimitGrantRequest
@@ -302,7 +314,8 @@ export type GrantRequest =
   | MemberDetachGrantRequest
   | RoomFeeRevokeGrantRequest
   | PayConflictGrantRequest
-  | RoomOverCapacityGrantRequest;
+  | RoomOverCapacityGrantRequest
+  | WalletPayGrantRequest;
 
 /** 签发的授权：授权编号、授权人与有效期，连同申请时的用途与对象 */
 export type Granted<R extends GrantRequest = GrantRequest> = R & {

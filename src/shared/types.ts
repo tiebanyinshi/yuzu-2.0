@@ -454,6 +454,8 @@ export interface SettlementAnomaly {
     | 'member_phone_attach'
     | 'member_detach'
     | 'member_pin_cancel'
+    // 亮会员码结账 LM13：客人没带手机也没带卡，值班经理授权用储值付款
+    | 'wallet_pay_grant'
     // CX23：团队负责人先离场的预授权（登记、做单、撤销）
     | 'preauth'
     // CX37：值班经理取消了一张浴票的超时提醒（写了原因）
