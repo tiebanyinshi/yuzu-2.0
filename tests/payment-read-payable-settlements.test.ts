@@ -2,17 +2,50 @@ import { randomUUID } from 'node:crypto';
 import { afterAll, beforeAll, expect, it } from 'vitest';
 import { approvalBrief, approvalBriefById, approvalBriefs } from '../src/server/modules/approvals/engine';
 import { getOpening, getPayment, listOpenings, listPayments } from '../src/server/modules/inventory/payment-read';
-import { api, setup, type TestContext } from './helpers';
+import type { ApOffsetDoc, SupplierRefundDoc } from '../src/shared/purchasing';
+import { api, ok, setup, type TestContext } from './helpers';
 
 const paymentKey = randomUUID();
 let ctx: TestContext;
 let supplierId: number;
 let other: number;
+let settlementSupplier: number;
+let otherSettlementSupplier: number;
 let payment: number;
 let opening: number;
 let pending: number;
 let returned: number;
 
+async function seedSettlements(code: string, count: number) {
+  const { sql, ownerId } = ctx;
+  const [s] = await sql<{ id: number }[]>`INSERT INTO suppliers (code, name, is_synthetic) VALUES (${code}, ${code}, true) RETURNING id`;
+  const id = s!.id;
+  const [payment] = await sql<{ id: number }[]>`
+    INSERT INTO payments (doc_no, supplier_id, pay_date, amount_cents, method, status, created_by, is_synthetic)
+    VALUES (${code + '-P'}, ${id}, '2026-01-01', 500000, 'cash', 'confirmed', ${ownerId}, true) RETURNING id`;
+  await sql`
+    INSERT INTO opening_payables (doc_no, supplier_id, amount_cents, as_of_date, status, created_by, is_synthetic)
+    SELECT ${code} || '-B' || n, ${id}, 100000, '2026-01-01', 'confirmed', ${ownerId}, true FROM generate_series(1, 2) n`;
+  // 最晚插入的一张是较早日期的冲销单。它只在按状态筛选后可见。
+  await sql`
+    INSERT INTO ap_offsets (doc_no, supplier_id, offset_date, credit_payment_id, amount_cents, status, created_by, created_at, is_synthetic, voided_by, voided_at, void_reason)
+    SELECT ${code} || '-O' || n, ${id}, CASE WHEN n = 201 THEN DATE '2026-01-02' ELSE DATE '2026-01-03' END,
+      ${payment!.id}, n + 1, CASE WHEN n = 201 THEN 'voided' ELSE 'confirmed' END, ${ownerId}, '2026-01-03 00:00:00Z', true,
+      CASE WHEN n = 201 THEN ${ownerId}::bigint END, CASE WHEN n = 201 THEN TIMESTAMPTZ '2026-01-04 00:00:00Z' END, CASE WHEN n = 201 THEN '重复登记' END
+    FROM generate_series(1, ${count}::int) n ORDER BY n`;
+  await sql`
+    INSERT INTO ap_offset_lines (offset_id, opening_payable_id, amount_cents)
+    SELECT o.id, b.id, CASE WHEN b.doc_no = ${code + '-B1'} THEN o.amount_cents - 1 ELSE 1 END
+    FROM ap_offsets o JOIN opening_payables b ON b.supplier_id = o.supplier_id
+    WHERE o.supplier_id = ${id} ORDER BY o.id, b.doc_no DESC`;
+  await sql`
+    INSERT INTO supplier_refunds (doc_no, supplier_id, refund_date, amount_cents, method, evidence, credit_payment_id, posts_ap, status, created_by, created_at, is_synthetic, voided_by, voided_at, void_reason)
+    SELECT replace(doc_no, '-O', '-R'), supplier_id, offset_date, amount_cents, 'cash', '收据', credit_payment_id, true, status, created_by, created_at, is_synthetic, voided_by, voided_at, void_reason
+    FROM ap_offsets WHERE supplier_id = ${id} ORDER BY id`;
+  return id;
+}
+
+// 全部用例只读。付款与期初用 READ-A/B，核销与退款用 SA/SB，互相验证供应商筛选。
 beforeAll(async () => {
   ctx = await setup();
   const { sql, ownerId, clerkId } = ctx;
@@ -67,15 +100,18 @@ beforeAll(async () => {
   returned = histories.find((h) => h.docNo === 'READ-P201')!.id;
   await sql`INSERT INTO approval_actions (request_id,level,actor_id,action,on_behalf_of,comment)
     VALUES (${pending},1,${ownerId},'approve',null,'初审'),(${pending},2,${ownerId},'approve',${clerkId},'代审')`;
-});
+  settlementSupplier = await seedSettlements('SA', 201);
+  otherSettlementSupplier = await seedSettlements('SB', 1);
+}, 60_000);
 
 afterAll(async () => ctx?.close());
 
-async function measured<T>(read: () => Promise<T>) {
+async function measured<T>(read: () => Promise<T>, onQuery?: (query: string) => void) {
   const previous = ctx.sql.options.debug;
   let calls = 0;
-  ctx.sql.options.debug = () => {
+  ctx.sql.options.debug = (_id, query) => {
     calls++;
+    onQuery?.(query);
   };
   try {
     const result = await read();
@@ -90,32 +126,26 @@ it('空页只查单头，单张与满页使用同样的查询次数，先筛选�
     ['payment', listPayments, 8],
     ['opening', listOpenings, 7],
   ] as const) {
-    const read = (status?: string) => measured<{ docNo: string }[]>(() => list(ctx.sql, { supplierId, status }));
-    const empty = await read('cancelled');
-    expect(empty, kind).toEqual({ result: [], calls: 1 });
+    const read = (status?: string) => measured(async () => (await list(ctx.sql, { supplierId, status })).map((row) => row.docNo));
+    expect(await read('cancelled'), kind).toEqual({ result: [], calls: 1 });
+    const prefix = kind === 'payment' ? 'READ-P' : 'READ-O';
+    const docNo = (i: number) => prefix + i;
     const one = await read('submitted');
+    expect(one.result, kind).toEqual([docNo(201)]);
+    expect(one.calls, kind).toBeLessThanOrEqual(limit);
     const full = await read('confirmed');
     const recent = await read();
-    const prefix = kind === 'payment' ? 'READ-P' : 'READ-O';
-    expect(
-      one.result.map((r) => r.docNo),
-      kind,
-    ).toEqual([prefix + '201']);
-    expect(one.calls, kind).toBeLessThanOrEqual(limit);
     expect([full.calls, recent.calls], kind).toEqual([one.calls, one.calls]);
-    const numbers = Array.from({ length: 200 }, (_, i) => 200 - i);
+    // 付款 1 号日期最新，期初只按编号倒序。
+    const confirmed = Array.from({ length: 200 }, (_, i) => 200 - i);
+    const all = kind === 'payment' ? [1, 201, ...confirmed.slice(0, -1)] : [201, ...confirmed];
+    expect(full.result, kind).toEqual(all.filter((n) => n !== 201).map(docNo));
+    expect(recent.result, kind).toEqual(all.slice(0, 200).map(docNo));
+    const others = await list(ctx.sql, { supplierId: other });
     expect(
-      full.result.map((r) => r.docNo),
+      others.map((r) => r.docNo),
       kind,
-    ).toEqual((kind === 'payment' ? [1, ...numbers.slice(0, -1)] : numbers).map((i) => prefix + i));
-    expect(
-      recent.result.map((r) => r.docNo),
-      kind,
-    ).toEqual((kind === 'payment' ? [1, 201, ...numbers.slice(0, -2)] : [201, ...numbers.slice(0, -1)]).map((i) => prefix + i));
-    expect(
-      (await list(ctx.sql, { supplierId: other })).map((r) => r.docNo),
-      kind,
-    ).toEqual([prefix + '202']);
+    ).toEqual([docNo(202)]);
   }
 });
 
@@ -186,4 +216,48 @@ it('优先取在审，否则取最近一张，只统计当前级代审对象，�
   expect(docs.find((d) => d.docNo === 'READ-P199')!.approval).toBeNull();
   expect(docs.find((d) => d.docNo === 'READ-P198')!.approval).toMatchObject({ status: 'returned', overdue: false });
   expect(docs.find((d) => d.docNo === 'READ-P200')!.approval).toMatchObject({ status: 'approved', overdue: false });
+});
+
+const get = <T>(path: string) => ok<T>(api(ctx.app, ctx.owner, 'GET', '/api/payables/' + path));
+
+it('满页核销和退款各 200 张，批量查询按日期和编号倒序，明细按行号归到各自单据', async () => {
+  const reads: string[] = [];
+  const {
+    result: { offsets, refunds },
+  } = await measured(
+    async () => ({
+      offsets: await get<ApOffsetDoc[]>(`offsets?supplierId=${settlementSupplier}`),
+      refunds: await get<SupplierRefundDoc[]>(`refunds?supplierId=${settlementSupplier}`),
+    }),
+    (query) => {
+      const table = /\bFROM\s+"?(ap_offsets|ap_offset_lines|supplier_refunds)\b/i.exec(query)?.[1];
+      if (table) reads.push(table);
+    },
+  );
+  expect(reads).toEqual(['ap_offsets', 'ap_offset_lines', 'supplier_refunds']);
+  expect(offsets).toHaveLength(200);
+  expect(refunds).toHaveLength(200);
+  expect(offsets[0]!.lines[0]).not.toHaveProperty('offsetId');
+  for (const [i, offset] of offsets.entries()) {
+    const n = 200 - i;
+    const shared = { supplier: { id: settlementSupplier, name: 'SA' }, status: 'confirmed', amountCents: n + 1, credit: { kind: 'prepayment', docNo: 'SA-P' } };
+    expect(offset, '核销第 ' + (i + 1) + ' 张').toMatchObject({
+      ...shared,
+      docNo: 'SA-O' + n,
+      lines: [
+        { kind: 'opening', docNo: 'SA-B2', amountCents: 1 },
+        { kind: 'opening', docNo: 'SA-B1', amountCents: n },
+      ],
+    });
+    expect(refunds[i], '退款第 ' + (i + 1) + ' 张').toMatchObject({ ...shared, docNo: 'SA-R' + n, postsAp: true, method: 'cash', evidence: '收据' });
+  }
+});
+
+it.each(['offsets', 'refunds'])('%s 按供应商与冲销状态筛选，列表与单张详情一致，保留权限限制', async (path) => {
+  const only = await get<(ApOffsetDoc | SupplierRefundDoc)[]>(`${path}?supplierId=${settlementSupplier}&status=voided`);
+  expect(only).toMatchObject([{ supplier: { id: settlementSupplier }, status: 'voided', voidReason: '重复登记' }]);
+  expect(only[0]).toEqual(await get(`${path}/${only[0]!.id}`));
+  expect(await get(`${path}?supplierId=${otherSettlementSupplier}&status=voided`)).toEqual([]);
+  expect(await get(`${path}?supplierId=${otherSettlementSupplier}`)).toMatchObject([{ supplier: { id: otherSettlementSupplier }, credit: { docNo: 'SB-P' } }]);
+  expect((await api(ctx.app, ctx.clerk, 'GET', '/api/payables/' + path)).status).toBe(403);
 });
