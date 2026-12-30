@@ -1076,16 +1076,15 @@ export function registerRoomTerminalRoutes(app: FastifyInstance, deps: Deps) {
   app.get('/api/room-terminals', { preHandler: guardAny('technician.dispatch', 'technician.manage', 'room.arrange', 'room.dispatch') }, async (req) => admin(req));
   // 康美养生页的呼叫弹窗（12.13 第 2 条）：带上次的 version 与 wait=1 时，名单没变就等（最多 20 秒），一有变化马上回
   app.get('/api/room-terminals/calls/live', { preHandler: guardAny('technician.dispatch', 'technician.manage', 'room.arrange', 'room.dispatch') }, async (req, reply) => {
-      const q = parse(LiveQuery, req.query ?? {});
-      return longPoll(req, reply, {
-        waitMs: q.wait === '1' ? LIVE_CALL_WAIT_SECONDS * 1000 : 0,
-        read: () => sharedRead(sql, 'room-calls', () => liveCalls(sql)),
-        changed: (live) => live.version !== q.since,
-        sleep: waitForCallChange,
-        recheckMs: LIVE_RECHECK_MS,
-      });
-    },
-  );
+    const q = parse(LiveQuery, req.query ?? {});
+    return longPoll(req, reply, {
+      waitMs: q.wait === '1' ? LIVE_CALL_WAIT_SECONDS * 1000 : 0,
+      read: () => sharedRead(sql, 'room-calls', () => liveCalls(sql)),
+      changed: (live) => live.version !== q.since,
+      sleep: waitForCallChange,
+      recheckMs: LIVE_RECHECK_MS,
+    });
+  });
   app.post('/api/room-terminals/:id/unbind', { preHandler: manage }, async (req) => {
     await unbindTerminal(deps, id(req), ctxOf(req));
     return admin(req);

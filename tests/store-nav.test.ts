@@ -278,8 +278,11 @@ test('技师预约挪到钟房（店主 2026-12-14《技师预约功能需求》
       const front = positionDefaults(key, ALL_PERMISSIONS);
       const frontNav = visibleStoreNav(canOf(front), session({ permissions: front }));
       const frontItems = frontNav.flatMap((d) => d.items);
-      expect(frontItems.map((i) => i.to), key).toEqual(expect.arrayContaining(['/crm/bookings', '/crm/tech-bookings']));
-      expect(frontNav.find((d) => d.key === 'technicians')?.items.map((i) => i.to), key).toEqual(['/crm/tech-bookings']);
+      const frontPaths = frontItems.map((i) => i.to);
+      const techGroup = frontNav.find((d) => d.key === 'technicians');
+      const techPaths = techGroup?.items.map((i) => i.to);
+      expect(frontPaths, key).toEqual(expect.arrayContaining(['/crm/bookings', '/crm/tech-bookings']));
+      expect(techPaths, key).toEqual(['/crm/tech-bookings']);
       for (const blocked of ['/crm/clockroom', '/crm/announcer', '/crm/pool', '/crm/tech-board', '/crm/technicians', '/crm/room-terminals']) {
         expect(storePageDenied(blocked, canOf(front)), `${key} ${blocked}`).toBe(true);
       }
@@ -288,12 +291,17 @@ test('技师预约挪到钟房（店主 2026-12-14《技师预约功能需求》
     // 餐饮部不再露出「技师」组；男宾/女宾部「技师」组只剩「泡池」
     for (const key of ['dining.lead', 'dining.staff'] as const) {
       const perms = positionDefaults(key, ALL_PERMISSIONS);
-      expect(visibleStoreNav(canOf(perms), session({ permissions: perms })).find((d) => d.key === 'technicians'), key).toBeUndefined();
+      const nav = visibleStoreNav(canOf(perms), session({ permissions: perms }));
+      const techGroup = nav.find((d) => d.key === 'technicians');
+      expect(techGroup, key).toBeUndefined();
       expect(storePageDenied('/crm/room-terminals', canOf(perms)), key).toBe(true);
     }
     for (const key of ['male.lead', 'male.staff', 'female.lead', 'female.staff'] as const) {
       const perms = positionDefaults(key, ALL_PERMISSIONS);
-      expect(visibleStoreNav(canOf(perms), session({ permissions: perms })).find((d) => d.key === 'technicians')?.items.map((i) => i.to), key).toEqual(['/crm/pool']);
+      const nav = visibleStoreNav(canOf(perms), session({ permissions: perms }));
+      const techGroup = nav.find((d) => d.key === 'technicians');
+      const techPaths = techGroup?.items.map((i) => i.to);
+      expect(techPaths, key).toEqual(['/crm/pool']);
       expect(storePageDenied('/crm/room-terminals', canOf(perms)), key).toBe(true);
     }
   });
