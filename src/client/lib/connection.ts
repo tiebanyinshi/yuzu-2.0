@@ -48,6 +48,8 @@ let lastContact: number | null = null;
 let probing: Promise<boolean> | null = null;
 let retryTimer: ReturnType<typeof setTimeout> | null = null;
 let rqSetOnline: ((online: boolean) => void) | null = null;
+// 页面已经连上时，查询和待确认仍可能在等错峰。短暂的 checking 不应丢掉这次恢复。
+let pendingReconnect: { timer: ReturnType<typeof setTimeout> | null } | null = null;
 /**
  * 断网信号的序号：请求发不出去、网卡断了、检查问不到，各加一。页面请求发出去时记下当时的序号，
  * 回来时序号已经变了，说明它是信号以前发出去的：在「检查中 / 断了」的时候不拿它当连上了的证据——
@@ -86,13 +88,32 @@ function scheduleRetry() {
   }, delay);
 }
 
+function pauseQueries() {
+  if (pendingReconnect?.timer != null) clearTimeout(pendingReconnect.timer);
+  pendingReconnect = { timer: null };
+  rqSetOnline?.(false);
+}
+
+function scheduleReconnect() {
+  const pending = pendingReconnect;
+  if (!pending || pending.timer !== null) return;
+  pending.timer = setTimeout(() => {
+    pending.timer = null;
+    // 到点时仍在检查，等下次连通再安排。重新断网或升级则由新的一轮接管。
+    if (pendingReconnect !== pending || snap.state !== 'online') return;
+    pendingReconnect = null;
+    rqSetOnline?.(true);
+    reconnectListeners.forEach((fn) => fn());
+  }, Math.random() * RECONNECT_SPREAD_MS);
+}
+
 function markUpgrading(remaining: number) {
   upgradeUntil = performance.now() + remaining;
   failures = 0;
   lastContact = Date.now();
   if (snap.state !== 'upgrading') {
     signalSeq += 1;
-    rqSetOnline?.(false);
+    pauseQueries();
     set({ state: 'upgrading', recoveredAt: null, downSince: null, attempts: 0 });
   }
   scheduleRetry();
@@ -103,7 +124,6 @@ function markReachable(reply?: PingReply, rttMs?: number) {
   const now = Date.now();
   lastContact = now;
   const wasOffline = snap.state === 'offline';
-  const wasUpgrading = snap.state === 'upgrading';
   const patch: Partial<ConnectionSnapshot> = { state: 'online', lastOkAt: now, attempts: 0, downSince: null };
   if (reply) {
     patch.server = { version: reply.version, commit: reply.commit, client: reply.client };
@@ -123,14 +143,7 @@ function markReachable(reply?: PingReply, rttMs?: number) {
     retryTimer = null;
   }
   set(patch);
-  if (wasOffline || wasUpgrading) {
-    // 错开一点再让页面重新取数据、查回待确认（几十台终端同时恢复时不一起涌进来）
-    setTimeout(() => {
-      if (snap.state !== 'online') return;
-      rqSetOnline?.(true);
-      reconnectListeners.forEach((fn) => fn());
-    }, Math.random() * RECONNECT_SPREAD_MS);
-  }
+  scheduleReconnect();
 }
 
 function markUnreachable() {
@@ -145,8 +158,8 @@ function markUnreachable() {
     failures = Math.max(failures, 2);
   }
   if (failures >= 2 && snap.state !== 'offline') {
+    pauseQueries();
     set({ state: 'offline', downSince: lastContact ?? Date.now(), attempts: 0 });
-    rqSetOnline?.(false);
     noteProblem('offline', '连不上服务器（网络断了或很慢）');
   } else if (snap.state === 'offline') {
     set({ attempts: snap.attempts + 1 });
@@ -270,7 +283,7 @@ export function startConnectionWatch(): void {
   started = true;
   onlineManager.setEventListener((setOnline) => {
     rqSetOnline = setOnline;
-    setOnline(snap.state !== 'offline' && snap.state !== 'upgrading');
+    setOnline(snap.state !== 'offline' && snap.state !== 'upgrading' && !pendingReconnect);
     return () => {
       rqSetOnline = null;
     };
