@@ -193,12 +193,6 @@ describe('41 自购', () => {
     await ctx.sql`UPDATE gf_docs SET entity_id=${orig!.entityId},payload=${ctx.sql.json(orig!.payload)} WHERE id=${id}`;
     const receive = (expiresOn: string) => post('clerk2', path, { ...payload, invoiceNo: 'ST-DAY', lines: [{ ...payload.lines[0], expiresOn }] });
     expect((await receive(day)).body.error.code).toBe('GF_STOCK_EXPIRY');
-    await ctx.sql`INSERT INTO settings(key,value) VALUES ('inventory_direct_receipt','false') ON CONFLICT(key) DO UPDATE SET value=excluded.value`;
-    try {
-      expect((await receive(today())).body.error.code).toBe('DIRECT_RECEIPT_OFF');
-    } finally {
-      await ctx.sql`UPDATE settings SET value='true' WHERE key='inventory_direct_receipt'`;
-    }
     expect(await ctx.sql`SELECT id FROM inv_docs WHERE gf_delivery_id=${payload.deliveryId}`).toHaveLength(0);
     expect((await receive(today())).status).toBe(200);
     expect([...(await ctx.sql`SELECT DISTINCT biz_date::text AS day FROM gf_quota_ledger WHERE doc_id=${id}`)]).toEqual([{ day }]);

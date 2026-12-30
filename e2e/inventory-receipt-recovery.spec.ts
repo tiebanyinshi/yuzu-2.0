@@ -1,7 +1,6 @@
 import { expect, test, type Page } from '@playwright/test';
 import { passPortal } from './portal';
 import { addReceiptPhoto } from './receipt-photo';
-import { pickNth } from './pick-item';
 
 const receipt = '/inventory/new/receipt';
 async function add(page: Page, code: string) {
@@ -11,6 +10,43 @@ async function add(page: Page, code: string) {
   const qty = page.getByRole('textbox', { name: /^送达数量/ }).last();
   await expect(qty).toBeFocused();
   await qty.fill('2');
+}
+async function mockPo(page: Page, codes: string[], packs = 2, beforeFulfill?: () => Promise<void>) {
+  const supplier = (await (await page.request.get('/api/inventory/suppliers')).json())[0];
+  const mats = (await (await page.request.get('/api/inventory/materials')).json()) as {
+    id: number;
+    code: string;
+    inventoryUnit: string;
+    purchaseUnit: string;
+    purchaseFactorMilli: number;
+  }[];
+  const po = {
+    id: 90001,
+    docNo: 'CG-90001',
+    status: 'approved',
+    supplier,
+    lines: codes.map((code, idx) => {
+      const item = mats.find((m) => m.code === code)!;
+      return {
+        id: 90001 + idx,
+        materialId: item.id,
+        inventoryUnit: item.inventoryUnit,
+        purchaseUnit: item.purchaseUnit,
+        images: [],
+        baseQtyMilli: packs * item.purchaseFactorMilli,
+        receivedMilli: 0,
+        factorMilli: item.purchaseFactorMilli,
+        priceCents: 1000,
+        breakdown: { reject: { state: 'none' } },
+      };
+    }),
+  };
+  await page.route('**/api/purchase-orders/90001', async (route) => {
+    await beforeFulfill?.();
+    await route.fulfill({ json: po });
+  });
+  await page.route('**/api/purchase-orders/90001/supplier-portal', (route) => route.fulfill({ json: { notices: [] } }));
+  return po;
 }
 test.describe('收货草稿和送达确认', () => {
   test.beforeEach(async ({ page }) => {
@@ -24,17 +60,21 @@ test.describe('收货草稿和送达确认', () => {
     await expect(page.getByRole('navigation', { name: /主导航|ERP 导航/ })).toBeVisible({ timeout: 30_000 });
   });
   test('先加物料再换仓，手填与主动清空的货架保留', async ({ page }) => {
+    let materialsLoaded!: () => void;
+    const waitMaterials = new Promise<void>((resolve) => {
+      materialsLoaded = resolve;
+    });
     await page.route('**/api/inventory/materials?all=1', async (route) => {
       const response = await route.fetch();
       const rows = await response.json();
-      for (const row of rows) if (row.code === 'M006') row.location = 'A-架';
+      for (const row of rows) if (['M006', 'M007', 'M012'].includes(row.code)) row.location = 'A-架';
       await route.fulfill({ response, json: rows });
+      materialsLoaded();
     });
-    await page.goto(receipt);
-    await add(page, 'M006');
-    await add(page, 'M006');
-    await add(page, 'M006');
+    const po = await mockPo(page, ['M006', 'M007', 'M012'], 2, () => waitMaterials);
+    await page.goto(receipt + '?po=' + po.id);
     const shelf = page.getByTestId('receipt-shelf');
+    await expect(shelf).toHaveCount(3);
     await expect(shelf.first()).toHaveValue('A-架');
     await shelf.nth(1).fill('实放二层');
     await shelf.nth(2).fill('');
@@ -69,9 +109,9 @@ test.describe('收货草稿和送达确认', () => {
   });
 
   test('中断后刷新仍先查回，重提遇冲突不换号', async ({ page }) => {
-    await page.goto(receipt);
-    await pickNth(page, 'receipt-supplier', 1);
-    await add(page, 'M006');
+    const po = await mockPo(page, ['M006']);
+    await page.goto(receipt + '?po=' + po.id);
+    await expect(page.getByTestId('receipt-place')).toHaveCount(1);
     await addReceiptPhoto(page);
     const sent: string[] = [];
     await page.route('**/api/inventory/docs', async (route) => {
@@ -148,9 +188,9 @@ test.describe('收货草稿和送达确认', () => {
   });
 
   test('本机写入失败时不发送，原内容仍在', async ({ page }) => {
-    await page.goto(receipt);
-    await pickNth(page, 'receipt-supplier', 1);
-    await add(page, 'M006');
+    const po = await mockPo(page, ['M006']);
+    await page.goto(receipt + '?po=' + po.id);
+    await expect(page.getByRole('textbox', { name: /^送达数量/ })).toHaveValue('2');
     await addReceiptPhoto(page);
     let requests = 0;
     await page.route('**/api/inventory/docs', async (route) => {

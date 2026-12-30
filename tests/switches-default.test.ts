@@ -7,7 +7,6 @@ import { test } from './steps';
 import { ERP_MODULE_KEYS } from '../src/shared/erp';
 import { loadGiftRules } from '../src/server/modules/gifts';
 import { loadRiskRules } from '../src/server/modules/frontdesk/risk';
-import { loadInventorySettings } from '../src/server/modules/inventory/common';
 import { loadLocationRules } from '../src/server/modules/locations';
 import { loadPlayPassRules } from '../src/server/modules/play-pass-data';
 import { loadPurchaseRules } from '../src/server/modules/inventory/purchase-rules';
@@ -32,10 +31,7 @@ test('功能开关都默认开（8.0.20）', async ({ step }) => {
     expect([...(me.body.erpModules as string[])].sort()).toEqual([...ERP_MODULE_KEYS].sort());
     expect((await loadLocationRules(ctx.sql)).enabled).toBe(true);
     expect((await loadSettings(ctx.sql)).wecomWeeklyPush).toBe(true);
-    // 库管入库（8.1.9，KR6）、签赠（8.1.9，SZ8）
-    expect((await loadInventorySettings(ctx.sql)).directReceipt).toBe(true);
-    // 旧货入库的临时入口（2026-12-26，docs/OLD_STOCK.md，OS3）：开着，正式营业那天由店主关
-    expect((await loadInventorySettings(ctx.sql)).oldStock).toBe(true);
+    // 签赠（8.1.9，SZ8）
     expect((await loadGiftRules(ctx.sql)).enabled).toBe(true);
     // 提需核库（8.1.10，CK12）
     expect((await loadPurchaseRules(ctx.sql)).stockCheckEnabled).toBe(true);

@@ -557,11 +557,7 @@ function DocBody({ doc, onClose }: { doc: InvDoc; onClose: () => void }) {
           </>
         )}
         {editable && (
-          <Button
-            variant="secondary"
-            icon={<Pencil className="size-4" />}
-            onClick={() => navigate(doc.urgent ? `/purchasing/urgent/${doc.id}/edit` : doc.direct ? `/inventory/direct/${doc.id}/edit` : `/inventory/docs/${doc.id}/edit`)}
-          >
+          <Button variant="secondary" icon={<Pencil className="size-4" />} onClick={() => navigate(doc.urgent ? `/purchasing/urgent/${doc.id}/edit` : `/inventory/docs/${doc.id}/edit`)}>
             修改
           </Button>
         )}

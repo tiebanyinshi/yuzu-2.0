@@ -11,7 +11,7 @@ import { todayIn } from '../src/server/modules/inventory/common';
 import { docRequestHashes, parseDocRequest } from '../src/server/modules/inventory/docs';
 import { receiptMeasureText } from '../src/shared/inventory';
 import { createStaff } from '../src/server/modules/staff';
-import { api, login, PASSWORD, setup, type TestContext, milli as q } from './helpers';
+import { api, login, PASSWORD, setup, type TestContext, useLegacyQuoteThreshold, milli as q } from './helpers';
 
 let ctx: TestContext;
 let keeper: string;
@@ -33,22 +33,32 @@ async function material(over: Record<string, unknown> = {}) {
   return m.body as { id: number };
 }
 
-/** 库管入库一行（没有采购单，单价由系统取参考价） */
-const receive = (materialId: number, line: Record<string, unknown>, extra: Record<string, unknown> = {}) =>
-  api(ctx.app, keeper, 'POST', '/api/inventory/docs', {
+/** 按采购单收货一行（点数单位在收货行上独立记录） */
+async function receive(materialId: number, line: Record<string, unknown>, extra: Record<string, unknown> = {}) {
+  const po = await api(ctx.app, ctx.owner, 'POST', '/api/purchase-orders', {
+    clientKey: randomUUID(),
+    supplierId,
+    orderDate: today,
+    approveNow: true,
+    lines: [{ materialId, purchaseQtyMilli: q(2), priceCents: 5000 }],
+  });
+  expect(po.status, JSON.stringify(po.body)).toBe(201);
+  return api(ctx.app, keeper, 'POST', '/api/inventory/docs', {
     clientKey: randomUUID(),
     docDate: today,
     docType: 'receipt',
     supplierId,
-    direct: true,
-    lines: [{ materialId, deliveredMilli: q(40), acceptedMilli: q(40), ...line }],
+    purchaseOrderId: po.body.po.id,
+    lines: [{ materialId, poLineId: po.body.po.lines[0].id, deliveredMilli: q(40), acceptedMilli: q(40), ...line }],
     ...extra,
   });
+}
 
 const stockOf = async (id: number) => Number((await ctx.sql<{ stockMilli: number }[]>`SELECT stock_milli FROM materials WHERE id = ${id}`)[0]!.stockMilli);
 
 beforeAll(async () => {
   ctx = await setup();
+  await useLegacyQuoteThreshold(ctx);
   today = todayIn(ctx.config.timezone);
   await createStaff(ctx.sql, { username: 'keeper', displayName: '物资小林', role: 'backoffice', duties: ['stock'], password: PASSWORD, mustChangePassword: false });
   keeper = await login(ctx.app, 'keeper');
@@ -129,9 +139,9 @@ test('收货按自定义单位点数', async ({ step }) => {
       docDate: today,
       docType: 'receipt',
       supplierId,
-      direct: true,
+      purchaseOrderId: d.body.doc.purchaseOrder.id,
       action: 'save',
-      lines: [{ materialId: m.id, deliveredMilli: q(60), acceptedMilli: q(60), measure: 'custom', measureUnit: '托', measureFactorMilli: q(30) }],
+      lines: [{ materialId: m.id, poLineId: d.body.doc.lines[0].poLineId, deliveredMilli: q(60), acceptedMilli: q(60), measure: 'custom', measureUnit: '托', measureFactorMilli: q(30) }],
     });
     expect(put.status, JSON.stringify(put.body)).toBe(200);
     expect(put.body.lines[0]).toMatchObject({ measure: 'custom', measureUnit: '托', measureFactorMilli: q(30), qtyMilli: q(60) });

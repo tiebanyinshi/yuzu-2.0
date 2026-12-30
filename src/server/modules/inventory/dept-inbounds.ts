@@ -34,7 +34,7 @@ import { notify } from '../oa';
 import { saveImage } from '../requests';
 import { loadSettings } from '../settings';
 import { setTxTimeouts } from '../../lib/tx';
-import { canOperateDept, docDateSchema, loadInventorySettings, nextDocNo } from './common';
+import { canOperateDept, docDateSchema, nextDocNo } from './common';
 import { visibleDepartments } from './dept-stock';
 import { createDeptInboundDoc } from './docs';
 import { assertCanFillPrices, canReceiptPrice } from './receipt-price';
@@ -255,7 +255,6 @@ export async function createDeptInbound(deps: Deps, raw: unknown, actor: Actor, 
     if (input.gotOn > todayIn(deps.config.timezone)) throw unprocessable('FUTURE_DATE', '日期不能晚于今天');
     const self = input.kind === 'self';
     if (self ? input.supplierId !== null || input.purchaseOrderId !== null : input.supplierId === null) throw badRequest(self ? '自己买的不选供应商，写在哪买的' : '请选是哪家供应商送的');
-    if (input.purchaseOrderId === null && !(await loadInventorySettings(tx)).directReceipt) throw unprocessable('DIRECT_RECEIPT_OFF', '门店关掉了没有采购单的入库，请让采购先开采购单');
     if (input.lines.some((l) => l.materialId === null && (l.itemName === '' || l.itemUnit === ''))) throw badRequest('系统里没有的东西请写名称和单位');
     const picked = input.lines.flatMap((l) => (l.materialId === null ? [] : [l.materialId]));
     if (new Set(picked).size !== picked.length) throw badRequest('同一样东西只能填一行');

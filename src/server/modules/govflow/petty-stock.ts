@@ -6,7 +6,7 @@ import { conflict, forbidden, unprocessable } from '../../lib/errors';
 import { hashRequest } from '../../lib/idempotency';
 import { currentStoreId } from '../../lib/store-context';
 import { advanceRows, pettyBalance } from '../expenses';
-import { applyMove, departmentWarehouse, loadInventorySettings, lockDeptWarehouse, lockMaterials, attachReceiptPhotos, nextReceiptNo } from '../inventory/index';
+import { applyMove, departmentWarehouse, lockDeptWarehouse, lockMaterials, attachReceiptPhotos, nextReceiptNo } from '../inventory/index';
 import { lockDeptUses, useSummary } from '../petty-uses';
 import { storeTimeZone } from '../../lib/dates';
 import { loadSettings } from '../settings';
@@ -82,7 +82,6 @@ export async function acceptStock(tx: Tx, doc: DocRow, input: Input, actor: Acto
   const invoiceKey = input.invoiceNo ? await assertInvoiceFree(tx, input.invoiceNo, 'petty') : null;
   const wh = await departmentWarehouse(tx, doc.departmentId!);
   if (!wh?.active) throw unprocessable('GF_STOCK_STORE', '申请门店未开通该部门小仓或部门已停用');
-  if (!(await loadInventorySettings(tx)).directReceipt) throw unprocessable('DIRECT_RECEIPT_OFF', '门店未开启无采购单入库，请联系库存负责人核对');
   const { receiptPhotosMin } = await loadSettings(tx);
   if (new Set(input.photoImageIds).size < receiptPhotosMin) throw unprocessable('RECEIPT_PHOTOS_REQUIRED', `验收请上传至少 ${receiptPhotosMin} 张照片`);
   // 供应商以经审批的原单为准。自由文本自购保留商户名，不建虚构供应商。
