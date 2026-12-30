@@ -91,6 +91,7 @@ beforeAll(async () => {
   await createStaff(ctx.sql, {
     username: 'dining_cfg',
     displayName: '餐饮配置员',
+    role: 'backoffice',
     position: 'dining.lead',
     permissionAdjust: { add: ['dining.settings'], remove: [] },
     password: PASSWORD,
