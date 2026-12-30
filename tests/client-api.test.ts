@@ -3,6 +3,8 @@
 // 读请求的 500 仍是普通错误；4xx 是明确拒绝。
 // 8.1.3（docs/RESILIENCE_V813.md 第 3.2、3.3 节）：服务器明确没处理的三种（系统忙、请求太频繁、系统正忙）原样自动重发；
 // 判定连不上服务器以后写请求不发、报「没发出去」（第一次提交可以当成明确拒绝，重提不行）。
+import { once } from 'node:events';
+import { createServer } from 'node:http';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
 type ApiModule = typeof import('../src/client/lib/api');
@@ -37,6 +39,34 @@ afterEach(() => {
 });
 
 describe('前端请求的结果分类', () => {
+  it('写入不跟随跳转重发或误认另一页的成功，读取仍能跳转', async () => {
+    const nativeFetch = fetch;
+    vi.stubGlobal('fetch', (url: string, init: RequestInit) => (url === '/api/ping' ? Promise.resolve(json(200, PING)) : nativeFetch(url, init)));
+    const calls: string[] = [];
+    const gateway = createServer((req, res) => {
+      req.resume();
+      calls.push(`${req.method} ${req.url}`);
+      if (req.url === '/other') return res.end('{"ok":true}');
+      res.writeHead(req.url === '/post' ? 307 : 303, { location: '/other' }).end();
+    }).listen(0, '127.0.0.1');
+    try {
+      await once(gateway, 'listening');
+      const address = gateway.address();
+      if (!address || typeof address === 'string') throw new Error('未取得测试端口');
+      const base = `http://127.0.0.1:${address.port}`;
+      for (const method of ['POST', 'PUT'] as const) {
+        const error = await mod.request(method, `${base}/${method.toLowerCase()}`, { clientKey: 'k1' }).catch((e: unknown) => e);
+        expect(error).toBeInstanceOf(mod.UncertainError);
+        expect(mod.isRejected(mod.notSentAsRejection(error))).toBe(false);
+      }
+      await expect(mod.api.get(base + '/read')).resolves.toEqual({ ok: true });
+      expect(calls).toEqual(['POST /post', 'PUT /put', 'GET /read', 'GET /other']);
+    } finally {
+      gateway.close();
+      gateway.closeAllConnections();
+    }
+  });
+
   it('写请求遇到 500：结果不确定（可能已经提交），不是被拒绝；读请求的 500 是普通错误', async () => {
     server(() => json(500, { error: { code: 'INTERNAL', message: '服务器出了点问题，操作可能未完成，请通过单号或流水核对结果' } }));
     const post = await mod.request('POST', '/api/payables/payments', {}).catch((e: unknown) => e);
@@ -49,8 +79,8 @@ describe('前端请求的结果分类', () => {
     expect(mod.isRejected(get)).toBe(false);
   });
 
-  it('502 / 503 / 504（网关说连不上后面）按网络中断、结果不确定；4xx 是明确拒绝，带错误码', async () => {
-    for (const status of [502, 503, 504]) {
+  it('未跟随的 3xx 和网关的 502 / 503 / 504 按网络中断、结果不确定；4xx 是明确拒绝，带错误码', async () => {
+    for (const status of [300, 502, 503, 504]) {
       server(() => json(status, {}));
       expect(await mod.request('POST', '/api/x', {}).catch((e: unknown) => e)).toMatchObject({ reason: 'network' });
     }
@@ -68,12 +98,16 @@ describe('服务器明确没处理的自动重发（WL5）', () => {
   it('系统忙：同样的请求原样重发，成功了就当没事', async () => {
     vi.useFakeTimers();
     const calls = server(busy, busy, () => json(200, { ok: 1 }));
-    const pending = mod.request('POST', '/api/members/1/recharge', { clientKey: 'k1', amount: 100 });
+    const body = { clientKey: 'k1', amount: 100 };
+    const pending = mod.request('POST', '/api/members/1/recharge', body);
+    await vi.advanceTimersByTimeAsync(0);
+    body.clientKey = 'k2';
+    body.amount = 200;
     await vi.advanceTimersByTimeAsync(5_000);
     await expect(pending).resolves.toEqual({ ok: 1 });
     expect(calls).toEqual(['/api/members/1/recharge', '/api/members/1/recharge', '/api/members/1/recharge']);
     const sent = (fetch as unknown as ReturnType<typeof vi.fn>).mock.calls.filter(([u]) => u !== '/api/ping').map(([, init]) => (init as RequestInit).body);
-    expect(new Set(sent).size).toBe(1); // 同一个操作编号、同样的内容
+    expect(new Set(sent)).toEqual(new Set([JSON.stringify({ clientKey: 'k1', amount: 100 })]));
   });
 
   it('一直忙：最多再发 3 次，之后照旧报「没生效」（明确拒绝）', async () => {
@@ -85,6 +119,18 @@ describe('服务器明确没处理的自动重发（WL5）', () => {
     expect(error).toMatchObject({ status: 409, code: 'BUSY' });
     expect(mod.isRejected(error)).toBe(true);
     expect(calls).toHaveLength(4);
+    expect(mod.pendingWrites()).toBe(0);
+  });
+
+  it('后台挂起错过重试期限，恢复时保留原拒绝，不再补发', async () => {
+    vi.useFakeTimers();
+    const calls = server(busy, () => json(200, { ok: true }));
+    const result = mod.api.put('/api/x', {}).catch((e: unknown) => e);
+    await vi.advanceTimersByTimeAsync(0);
+    vi.advanceTimersByTime(13_000); // 等到 13 秒才让重试的异步代码继续
+    expect(await result).toMatchObject({ status: 409, code: 'BUSY' });
+    expect(calls).toHaveLength(1);
+    expect(mod.pendingWrites()).toBe(0);
   });
 
   it('请求太频繁：照 Retry-After 等；要等的太久（超过 12 秒）就不重发了', async () => {
@@ -95,6 +141,7 @@ describe('服务器明确没处理的自动重发（WL5）', () => {
     );
     const pending = mod.request('GET', '/api/y');
     await vi.advanceTimersByTimeAsync(900);
+    expect(mod.pendingWrites()).toBe(0);
     expect(calls).toHaveLength(1); // 还没到 1 秒
     await vi.advanceTimersByTimeAsync(200);
     await expect(pending).resolves.toEqual({ ok: 2 });
@@ -110,8 +157,12 @@ describe('服务器明确没处理的自动重发（WL5）', () => {
     const overloaded = () => json(503, { error: { code: 'OVERLOADED', message: '系统正忙，这次没有处理' } }, { 'retry-after': '2' });
     const calls = server(overloaded, () => json(200, { ok: 3 }));
     const pending = mod.request('POST', '/api/x', {});
-    await vi.advanceTimersByTimeAsync(2_100);
+    await vi.advanceTimersByTimeAsync(1_999);
+    expect(calls).toHaveLength(1);
+    expect(mod.pendingWrites()).toBe(1); // Retry-After 等待期间不能自动刷新
+    await vi.advanceTimersByTimeAsync(1);
     await expect(pending).resolves.toEqual({ ok: 3 });
+    expect(mod.pendingWrites()).toBe(0);
     expect(calls).toHaveLength(2);
 
     server(overloaded);
@@ -200,7 +251,10 @@ describe('连不上服务器时不发（WL4）', () => {
     const conn = await import('../src/client/lib/connection');
     expect(conn.connectionSnapshot().state).toBe('offline');
     // 断了以后再提交：当场再问一次，问不到就不发
-    const second = await mod.request('POST', '/api/b', {}).catch((e: unknown) => e);
+    const checking = mod.request('POST', '/api/b', {}).catch((e: unknown) => e);
+    expect(mod.pendingWrites()).toBe(1); // 等联网检查时也不能自动刷新
+    const second = await checking;
+    expect(mod.pendingWrites()).toBe(0);
     expect(second).toBeInstanceOf(mod.OfflineError);
     expect(second).toBeInstanceOf(mod.UncertainError); // 没改过的页面照旧当待确认，不会出错
     const asRejection = mod.notSentAsRejection(second);
@@ -291,8 +345,11 @@ describe('响应头到了，正文还没收全', () => {
       };
     });
     const result = mod.request('PUT', '/api/x', {}, { timeoutMs: 50 }).catch((e: unknown) => e);
-    await vi.advanceTimersByTimeAsync(110);
+    await vi.advanceTimersByTimeAsync(49);
+    expect(mod.pendingWrites()).toBe(1);
+    await vi.advanceTimersByTimeAsync(61);
     expect(await result).toMatchObject({ reason: 'timeout' });
+    expect(mod.pendingWrites()).toBe(0);
     expect(requests).toHaveLength(1);
   });
 
