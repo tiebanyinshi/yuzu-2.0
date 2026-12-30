@@ -14,7 +14,7 @@
 import { readFileSync } from 'node:fs';
 import { request as httpRequest } from 'node:http';
 import { request as httpsRequest } from 'node:https';
-import type { AddressInfo } from 'node:net';
+import { isIP, type AddressInfo } from 'node:net';
 import Fastify from 'fastify';
 import { z } from 'zod';
 import { CARD_UID_PATTERN, normalizeCardUid } from '@shared/frontdesk-risk';
@@ -229,22 +229,30 @@ export function parseTaigeAnswer(raw: unknown): { ok: boolean; errorId: string; 
 export interface TaigeV4ClientOptions {
   baseUrl: string;
   lidoId: string;
+  /** 多网卡或带 VPN/TUN 代理的通用服务器上，可指定绑定门店局域网网卡的本机源 IP 直连泰格服务器 */
+  localAddress?: string;
   mapping?: Partial<TaigeMappingConfig>;
   timeoutMs?: number;
   fetchImpl?: typeof fetch;
 }
 
+/** 对泰格上游地址中的 URL 用户口令或路径长十六进制中继令牌脱敏，避免启动或错误日志泄露凭据 */
+export function redactTaigeUrl(rawUrl: string): string {
+  return rawUrl.replace(/\/\/([^/@\s]+)@/g, '//[REDACTED]@').replace(/\/[0-9a-f]{32,128}(?=[/?#\s]|$)/gi, '/[REDACTED]');
+}
+
 /**
  * 泰格 V6.2.4 实机（SICommunication.dll 内嵌简易 HTTP/1.0 服务端）用区分大小写的 Hashtable 查找 `"Content-Length"`：
  * Node 原生 fetch（undici）会将请求头全部转为小写 `content-length`，导致泰格读取 0 字节请求体并回空串。
- * 默认直连使用 node:http / node:https 保留 PascalCase 请求头，并显式 `Connection: close` 适配 HTTP/1.0。
+ * 默认直连使用 node:http / node:https 保留 PascalCase 请求头，显式 `Connection: close` 适配 HTTP/1.0，并开启 TCP_NODELAY 消除小包 Nagle 等待。
  */
 const TAIGE_BATCH_SIZE = 50;
 
-function postJsonPascalCase(url: string, body: string, timeoutMs: number): Promise<{ status: number; text: string }> {
+function postJsonPascalCase(url: string, body: string, timeoutMs: number, localAddress?: string): Promise<{ status: number; text: string }> {
   return new Promise((resolve, reject) => {
     const parsed = new URL(url);
     const fn = parsed.protocol === 'https:' ? httpsRequest : httpRequest;
+    const ipFamily = localAddress ? isIP(localAddress) : 0;
     let settled = false;
     const finish = (err: Error | null, res?: { status: number; text: string }) => {
       if (settled) return;
@@ -256,6 +264,7 @@ function postJsonPascalCase(url: string, body: string, timeoutMs: number): Promi
       parsed,
       {
         method: 'POST',
+        ...(localAddress ? { localAddress, ...(ipFamily ? { family: ipFamily } : {}) } : {}),
         headers: {
           'Content-Type': 'application/json; charset=utf-8',
           'Content-Length': String(Buffer.byteLength(body, 'utf8')),
@@ -269,6 +278,9 @@ function postJsonPascalCase(url: string, body: string, timeoutMs: number): Promi
         res.on('error', (err) => finish(err));
       },
     );
+    req.on('socket', (socket) => {
+      socket.setNoDelay(true);
+    });
     req.setTimeout(timeoutMs, () => {
       req.destroy(new Error(`泰格接口请求超时（${timeoutMs}ms）`));
     });
@@ -281,6 +293,7 @@ function postJsonPascalCase(url: string, body: string, timeoutMs: number): Promi
 export class TaigeV4Client {
   private readonly baseUrl: string;
   private readonly lidoId: string;
+  private readonly localAddress: string | undefined;
   private readonly mapping: TaigeMappingConfig;
   private readonly timeoutMs: number;
   private readonly fetchImpl: typeof fetch | null;
@@ -289,6 +302,11 @@ export class TaigeV4Client {
   constructor(opts: TaigeV4ClientOptions) {
     this.baseUrl = opts.baseUrl.replace(/\/+$/, '');
     this.lidoId = opts.lidoId.trim();
+    const cleanedLocal = opts.localAddress?.trim() || undefined;
+    if (cleanedLocal && isIP(cleanedLocal) === 0) {
+      throw new Error(`localAddress 不是合法的本机 IP 地址：${cleanedLocal}`);
+    }
+    this.localAddress = cleanedLocal;
     this.mapping = {
       ...DEFAULT_TAIGE_MAPPING,
       ...opts.mapping,
@@ -319,7 +337,7 @@ export class TaigeV4Client {
       if (!res.ok) throw new Error(`泰格接口 HTTP ${res.status}`);
       rawText = await res.text();
     } else {
-      const res = await postJsonPascalCase(`${this.baseUrl}${path}`, body, this.timeoutMs);
+      const res = await postJsonPascalCase(`${this.baseUrl}${path}`, body, this.timeoutMs, this.localAddress);
       if (res.status < 200 || res.status >= 300) throw new Error(`泰格接口 HTTP ${res.status}`);
       rawText = res.text;
     }
@@ -491,6 +509,8 @@ export interface TaigeLockerBridgeOptions {
   taigeUrl: string;
   /** 泰格商户编号 lidoId */
   lidoId: string;
+  /** 可选：多网卡通用服务器上绑定出站网卡源 IP（如门店局域网网卡 IP，绕过主机 VPN/TUN 默认路由） */
+  localAddress?: string;
   /** 可选：柚子服务端地址（如 https://yuzu.example.com），配置后收到泰格 /sendCabinetStatus 推送时实时转发 */
   yuzuUrl?: string;
   /** 可选：允许向本桥推送 /sendCabinetStatus 的泰格服务器来源 IP（默认 127.0.0.1 / ::1 与 taigeUrl 主机） */
@@ -565,6 +585,7 @@ export async function startTaigeLockerBridge(opts: TaigeLockerBridgeOptions): Pr
   const client = new TaigeV4Client({
     baseUrl: opts.taigeUrl,
     lidoId: opts.lidoId,
+    localAddress: opts.localAddress,
     mapping,
     timeoutMs: opts.timeoutMs,
     fetchImpl: opts.fetchImpl,
@@ -585,8 +606,10 @@ export async function startTaigeLockerBridge(opts: TaigeLockerBridgeOptions): Pr
   const keyOk = sharedKeyMatcher(opts.token);
 
   app.addHook('onRequest', async (req, reply) => {
-    // 泰格锁服务器主动推送 /sendCabinetStatus 不带 Bearer：单独校验来源 IP（后续 handler 再验 lidoId）
     const path = req.url.split('?')[0] ?? '';
+    // 容器与通用进程守护（Docker HEALTHCHECK / systemd）只读存活探针：不访问泰格硬件、不返回业务信息，避免无密钥探活刷 401 日志
+    if (req.method === 'GET' && path === '/ping') return;
+    // 泰格锁服务器主动推送 /sendCabinetStatus 不带 Bearer：单独校验来源 IP（后续 handler 再验 lidoId）
     if (path === '/sendCabinetStatus') {
       const ip = normalizeIp(req.ip);
       if (!allowedCallbackIps.has(ip)) return reply.code(403).send({ lidoId: opts.lidoId, status: 0, errorId: 1, data: [] });
@@ -595,6 +618,8 @@ export async function startTaigeLockerBridge(opts: TaigeLockerBridgeOptions): Pr
     const auth = req.headers.authorization;
     if (!keyOk(typeof auth === 'string' && auth.startsWith('Bearer ') ? auth.slice(7) : null)) return reply.code(401).send({ ok: false, message: '密钥不对' });
   });
+
+  app.get('/ping', async () => ({ ok: true }));
 
   app.post('/health', async () => client.heartbeat());
 

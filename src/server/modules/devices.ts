@@ -519,6 +519,20 @@ export async function recordStatus(db: Sql, id: number, status: DeviceStatus, co
 const busy = new Set<number>();
 /** 上一次心跳还没回来的设备（与它占着的连接）：不重复发起；打印要等它放开连接再连（Codex 自动审查 9ca8a95） */
 const probing = new Map<number, Promise<unknown>>();
+/** 长期离线的网口设备（且无待补打单据）在连续探测失败后按指数退避（最大 30 秒），避免每 2 秒超时风暴耗尽连接槽与日志 */
+const OFFLINE_BACKOFF_MAX_MS = 30_000;
+const offlineProbeBackoff = new Map<number, { version: number; host: string; port: number; streak: number; lastAtMs: number; nextAtMs: number }>();
+
+/** 清空离线网口设备的探测退避缓存（测试或重新加载配置时用） */
+export function resetOfflineProbeBackoff(): void {
+  offlineProbeBackoff.clear();
+}
+
+/** 同机影子服、演练服可通过 PRINTER_NETWORK_DISABLED=true 一键隔离网口物理打印机，防止与正式服并发抢连同一台单连接小票机 */
+export function isNetworkPrinterDisabled(env: NodeJS.ProcessEnv = process.env): boolean {
+  const v = (env.PRINTER_NETWORK_DISABLED ?? '').trim().toLowerCase();
+  return v === '1' || v === 'true' || v === 'on' || v === 'yes';
+}
 
 /**
  * 心跳一轮：查所有启用的网口设备（连上就在线或故障，连不上且最近一次联系上已超过 5 秒记离线）；
@@ -539,29 +553,52 @@ export async function checkDevicesOnce(deps: Pick<Deps, 'sql'>, now = new Date()
       statusCode: string | null;
       lastSeenAt: string | null;
       version: number;
+      hasPendingJob: boolean;
     }[]
-  >`SELECT id, kind, connection, host, port, host_device_id, options, status, status_code, last_seen_at, version FROM devices WHERE enabled AND NOT (options @> '{"registry":{"only":true}}')`;
-  const stale = (seen: string | null) => !seen || now.getTime() - Date.parse(seen) > OFFLINE_AFTER_MS;
-  // 本机打印（店主 2026-11-10）：服务器不连网口打印机，也就不探测它们（云上的正式服连不到门店局域网）
-  const localPrint = (await loadSettings(sql)).printMode === 'local';
+  >`SELECT d.id, d.kind, d.connection, d.host, d.port, d.host_device_id, d.options, d.status, d.status_code, d.last_seen_at, d.version,
+           EXISTS (SELECT 1 FROM device_jobs j WHERE j.device_id = d.id AND j.status IN ('waiting', 'queued', 'sending')) AS has_pending_job
+    FROM devices d WHERE d.enabled AND NOT (d.options @> '{"registry":{"only":true}}')`;
+  const nowMs = now.getTime();
+  const stale = (seen: string | null) => !seen || nowMs - Date.parse(seen) > OFFLINE_AFTER_MS;
+  // 本机打印（店主 2026-11-10）或显式禁用网口探测（PRINTER_NETWORK_DISABLED=true）：服务器不连网口打印机，也就不探测它们
+  const localPrint = isNetworkPrinterDisabled() || (await loadSettings(sql)).printMode === 'local';
   await Promise.all(
     rows.map(async (d) => {
       if (NETWORK_CONNECTIONS.includes(d.connection as never)) {
         if (localPrint) return;
         if (!d.host || !d.port) {
+          offlineProbeBackoff.delete(d.id);
           if (d.status !== 'unknown' || d.statusCode !== 'DEVICE_NOT_CONFIGURED') await recordStatus(sql, d.id, 'unknown', 'DEVICE_NOT_CONFIGURED', { seen: false, now, expectVersion: d.version });
           return;
         }
         if (busy.has(d.id) || probing.has(d.id)) return;
+        const backoff = offlineProbeBackoff.get(d.id);
+        if (d.status !== 'offline' || d.hasPendingJob) {
+          offlineProbeBackoff.delete(d.id);
+        } else if (backoff && backoff.version === d.version && backoff.host === d.host && backoff.port === d.port && backoff.streak >= 2 && nowMs >= backoff.lastAtMs && nowMs < backoff.nextAtMs) {
+          return;
+        }
         const mode = d.kind === 'print_server' ? 'connect' : d.kind === 'label_printer' && d.options.labelLanguage !== 'escpos' ? 'tspl' : 'escpos';
         // 查与登记在同一拍里（中间没有 await）：打印那边看到 busy 或等这个承诺，两边不会同时占连接
         const pending = probe({ host: d.host, port: d.port }, mode);
         probing.set(d.id, pending);
         try {
           const r = await pending;
-          if (r.reachable) await recordStatus(sql, d.id, r.code ? 'error' : 'online', r.code, { seen: true, now: new Date(), expectVersion: d.version });
-          else if (stale(d.lastSeenAt) && (d.status !== 'offline' || d.statusCode !== (r.code ?? 'DEVICE_OFFLINE'))) {
-            await recordStatus(sql, d.id, 'offline', r.code ?? 'DEVICE_OFFLINE', { seen: false, now, expectVersion: d.version });
+          if (r.reachable) {
+            offlineProbeBackoff.delete(d.id);
+            await recordStatus(sql, d.id, r.code ? 'error' : 'online', r.code, { seen: true, now: new Date(), expectVersion: d.version });
+          } else {
+            if (d.status === 'offline' && !d.hasPendingJob) {
+              const prevStreak = backoff && backoff.version === d.version && backoff.host === d.host && backoff.port === d.port ? backoff.streak : 0;
+              const streak = prevStreak + 1;
+              const waitMs = streak >= 2 ? Math.min(OFFLINE_BACKOFF_MAX_MS, 2_000 * 2 ** Math.min(streak - 1, 4)) : 0;
+              offlineProbeBackoff.set(d.id, { version: d.version, host: d.host, port: d.port, streak, lastAtMs: nowMs, nextAtMs: nowMs + waitMs });
+            } else {
+              offlineProbeBackoff.delete(d.id);
+            }
+            if (stale(d.lastSeenAt) && (d.status !== 'offline' || d.statusCode !== (r.code ?? 'DEVICE_OFFLINE'))) {
+              await recordStatus(sql, d.id, 'offline', r.code ?? 'DEVICE_OFFLINE', { seen: false, now, expectVersion: d.version });
+            }
           }
         } finally {
           probing.delete(d.id);
@@ -710,8 +747,8 @@ async function runJob(deps: Deps, jobId: number) {
     }
     const [cur] = await tx<{ kind: DeviceJobKind }[]>`SELECT kind FROM device_jobs WHERE id = ${jobId} AND status = 'queued' FOR UPDATE`;
     if (!cur) return null;
-    // 打印方式是「本机打印」（8.0.7）：与新建时一样，排着的也不再往网口打印机发——改成本机打印之前、升级之前排下的也一样（Codex 审查 9ad0f56）
-    if ((await loadSettings(tx)).printMode === 'local') {
+    // 打印方式是「本机打印」（8.0.7）或显式禁用网口打印（PRINTER_NETWORK_DISABLED=true）：排着的也不再往网口打印机发
+    if (isNetworkPrinterDisabled() || (await loadSettings(tx)).printMode === 'local') {
       await tx`
         UPDATE device_jobs SET status = 'failed', error_code = 'PRINT_MODE_LOCAL', error_message = ${DEVICE_ERROR_LABELS.PRINT_MODE_LOCAL}, finished_at = now()
         WHERE id = ${jobId} AND status = 'queued'`;

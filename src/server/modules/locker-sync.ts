@@ -461,12 +461,31 @@ export async function reconcileClothesLockers(
   const statuses: Awaited<ReturnType<LockerController['clothesStatus']>> = [];
   const cards: Array<{ code: string; cardUid: string | null; known: boolean }> = [];
   try {
-    // 实机泰格 SQLite 每查询 50 柜约 0.75s（200 柜超 3s 易撞 5s 桥超时），按 50 柜分批稳妥控时
-    for (let i = 0; i < metas.length; i += 50) {
-      const slice = metas.slice(i, i + 50);
-      statuses.push(...(await controller.clothesStatus(slice)));
-      if (opts.pullCards) cards.push(...(await controller.clothesCards(slice)));
-    }
+    // 实机泰格 SQLite 每查询 50 柜约 0.75s（200 柜超 3s 易撞 5s 桥超时）；按 50 柜分批 + 受控双路并发（最多 2 批在途）兼顾实机安全与对账提速
+    const batches: LockerClothesMeta[][] = [];
+    for (let i = 0; i < metas.length; i += 50) batches.push(metas.slice(i, i + 50));
+    const statusBatches: Array<Awaited<ReturnType<LockerController['clothesStatus']>> | undefined> = [];
+    const cardBatches: Array<Array<{ code: string; cardUid: string | null; known: boolean }> | undefined> = [];
+    let cursor = 0;
+    let firstError: unknown = null;
+    const workers = Array.from({ length: Math.min(2, batches.length) }, async () => {
+      while (firstError === null) {
+        const idx = cursor++;
+        if (idx >= batches.length) break;
+        try {
+          const slice = batches[idx]!;
+          statusBatches[idx] = await controller.clothesStatus(slice);
+          if (opts.pullCards) cardBatches[idx] = await controller.clothesCards(slice);
+        } catch (err) {
+          if (firstError === null) firstError = err;
+          break;
+        }
+      }
+    });
+    await Promise.all(workers);
+    if (firstError !== null) throw firstError;
+    for (const part of statusBatches) if (part) statuses.push(...part);
+    if (opts.pullCards) for (const part of cardBatches) if (part) cards.push(...part);
   } catch (error) {
     throw new AppError(502, 'LOCKER_CONTROLLER_DOWN', `柜锁桥没有回应，暂时拉不到泰格锁柜状态（${error instanceof Error ? error.message : String(error)}）`);
   }

@@ -12,7 +12,7 @@ import net from 'node:net';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import { test } from './steps';
 import { bridgeErrorEventValue, bridgeEventId, DEVICE_EVENT_VALUE_MAX, parseBridgeMessage, type Device, type DeviceJob, type DeviceOverview } from '../src/shared/devices';
-import { checkDevicesOnce, waitForDeviceJobs } from '../src/server/modules/devices';
+import { checkDevicesOnce, resetOfflineProbeBackoff, waitForDeviceJobs } from '../src/server/modules/devices';
 import { startMockPrinter, type MockPrinter } from '../src/server/devices/mock-printer';
 import { sendToPrinter } from '../src/server/devices/netprint';
 import { runDeviceSelftest } from '../src/server/devices/selftest';
@@ -185,6 +185,43 @@ describe('心跳与状态', () => {
     expect(await device('PRN-SY-01')).toMatchObject({ status: 'online', statusCode: null });
     const events = (await api(ctx.app, ctx.owner, 'GET', `/api/devices/events?deviceId=${(await device('PRN-SY-01')).id}&type=status`)).body as { data: { to: string } }[];
     expect(events.map((e) => e.data.to).slice(0, 4)).toEqual(['online', 'offline', 'online', 'error']);
+
+    // 长期离线的网口设备（且无待打单据）连续探测失败后进入指数退避，冷却窗口内跳过重复 TCP 连接，重置或到点后立即恢复
+    resetOfflineProbeBackoff();
+    const tmpSrv = net.createServer();
+    await new Promise<void>((r) => tmpSrv.listen(0, '127.0.0.1', () => r()));
+    const closedPort = (tmpSrv.address() as net.AddressInfo).port;
+    await new Promise<void>((r) => tmpSrv.close(() => r()));
+    let connectAttempts = 0;
+    const origNetConnect = net.connect;
+    net.connect = ((...args: Parameters<typeof net.connect>) => {
+      const opt = args[0] as { port?: number } | undefined;
+      if (opt && typeof opt === 'object' && opt.port === closedPort) connectAttempts += 1;
+      return origNetConnect(...args);
+    }) as typeof net.connect;
+    const createdOff = await create({ code: 'PRN-CX-09', name: '离线退避测试机', kind: 'printer', area: '后厨', connection: 'network', host: '127.0.0.1', port: closedPort });
+    expect(createdOff.status).toBe(200);
+    try {
+      const baseMs = Date.now() + 20_000;
+      await checkDevicesOnce(ctx, new Date(baseMs)); // 首次变 offline
+      expect((await device('PRN-CX-09')).status).toBe('offline');
+      const c0 = connectAttempts;
+      await checkDevicesOnce(ctx, new Date(baseMs + 2_000)); // offline streak=1（不退避）
+      await checkDevicesOnce(ctx, new Date(baseMs + 4_000)); // offline streak=2（设 4s 退避窗口至 baseMs + 8000）
+      expect(connectAttempts).toBe(c0 + 2);
+      await checkDevicesOnce(ctx, new Date(baseMs + 6_000)); // 处于冷却期内：跳过 TCP 探测
+      expect(connectAttempts).toBe(c0 + 2);
+      await checkDevicesOnce(ctx, new Date(baseMs + 8_500)); // 冷却到期：恢复探测
+      expect(connectAttempts).toBe(c0 + 3);
+      resetOfflineProbeBackoff();
+      await checkDevicesOnce(ctx, new Date(baseMs + 9_000)); // 手动清空退避后立即探测
+      expect(connectAttempts).toBe(c0 + 4);
+    } finally {
+      net.connect = origNetConnect;
+      const curOff = await device('PRN-CX-09');
+      await api(ctx.app, ctx.owner, 'POST', `/api/devices/${curOff.id}/enabled`, { enabled: false, expectedVersion: curOff.version });
+      resetOfflineProbeBackoff();
+    }
   });
 });
 

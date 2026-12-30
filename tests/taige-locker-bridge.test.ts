@@ -10,10 +10,13 @@ import { expect } from 'vitest';
 import { test } from './steps';
 import { computeLockerSyncIssues } from '../src/shared/lockers';
 import { createLockerController } from '../src/server/devices/locker-controller';
+import { applyServerNetTuning, resolveDnsResultOrder } from '../src/server/lib/net-tuning';
+import { isNetworkPrinterDisabled } from '../src/server/modules/devices';
 import {
   normalizeTaigeCardUid,
   parseTaigeAnswer,
   parseTaigeRunStatus,
+  redactTaigeUrl,
   resolveTaigeClothesRef,
   resolveYuzuCodeFromTaige,
   startMockTaigeServer,
@@ -85,6 +88,15 @@ test('泰格 V4.0 柜号映射、回包解析与异常判定（不要数据库�
     expect(parseTaigeRunStatus('bad')).toBeNull();
     expect(normalizeTaigeCardUid('0000000000')).toBeNull();
     expect(normalizeTaigeCardUid('3940578391')).toBe('3940578391');
+    expect(redactTaigeUrl('http://host.docker.internal:19301/0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef/lidoId')).toBe('http://host.docker.internal:19301/[REDACTED]/lidoId');
+    expect(redactTaigeUrl('http://op:secret123@10.1.1.2:9001')).toBe('http://[REDACTED]@10.1.1.2:9001');
+    expect(resolveDnsResultOrder()).toBe('ipv4first');
+    expect(resolveDnsResultOrder(' VERBATIM ')).toBe('verbatim');
+    expect(() => resolveDnsResultOrder('invalid')).toThrow('YUZU_DNS_ORDER');
+    expect(applyServerNetTuning({ YUZU_DNS_ORDER: 'ipv4first' })).toBe('ipv4first');
+    expect(isNetworkPrinterDisabled({})).toBe(false);
+    expect(isNetworkPrinterDisabled({ PRINTER_NETWORK_DISABLED: 'true' })).toBe(true);
+    expect(isNetworkPrinterDisabled({ PRINTER_NETWORK_DISABLED: 'false' })).toBe(false);
   });
 
   await step('同步异常判定：下发失败/待确认、硬件故障、在店与远端模式不一致、芯片号不一致', () => {
@@ -372,9 +384,17 @@ test('泰格 V6.2.4 实机模式：无分区编号、忽略性别录反、空行
           token,
           taigeUrl: `http://127.0.0.1:${port}`,
           lidoId: '387',
+          localAddress: '127.0.0.1',
           logLevel: 'silent',
         });
         try {
+          // 免鉴权 GET /ping 返回 200（供通用服务器健康探针零 401 噪音探活），而 POST /health 无鉴权仍返回 401
+          const pingRes = await fetch(`${strictBridge.url}/ping`);
+          expect(pingRes.status).toBe(200);
+          expect(await pingRes.json()).toEqual({ ok: true });
+          const unauthHealth = await fetch(`${strictBridge.url}/health`, { method: 'POST', body: '{}' });
+          expect(unauthHealth.status).toBe(401);
+
           const res = await fetch(`${strictBridge.url}/health`, {
             method: 'POST',
             headers: { 'content-type': 'application/json', authorization: `Bearer ${token}` },
@@ -386,6 +406,15 @@ test('泰格 V6.2.4 实机模式：无分区编号、忽略性别录反、空行
         } finally {
           await strictBridge.close();
         }
+        await expect(
+          startTaigeLockerBridge({
+            token,
+            taigeUrl: `http://127.0.0.1:${port}`,
+            lidoId: '387',
+            localAddress: 'not-an-ip',
+            logLevel: 'silent',
+          }),
+        ).rejects.toThrow('localAddress');
       } finally {
         await new Promise<void>((r) => strictServer.close(() => r()));
       }

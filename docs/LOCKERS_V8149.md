@@ -269,20 +269,20 @@
 
 ### 8.2 门店系统与柜锁桥接口
 
-| 接口 | 权限 / 鉴权 | 说明 |
-| --- | --- | --- |
-| `GET /api/frontdesk/master-tags` | `frontdesk.read` | 查看万能卡手牌列表（在用 / 停用 / 已删除历史）、使用次数与保管人选项 |
-| `POST /api/frontdesk/master-tags` | `frontdesk.tags` | 新增万能卡手牌（支持同时录入芯片号），记独立日志 `card_created` |
-| `PUT /api/frontdesk/master-tags/:id` | `frontdesk.tags` | 修改万能卡编号（未产生开柜记录前）、名称、保管人或启停状态 |
-| `PUT /api/frontdesk/master-tags/:id/card` | `frontdesk.tags` | 录入、更换或解绑芯片号，记独立日志 `card_uid_changed` |
-| `POST /api/frontdesk/master-tags/:id/delete` | `frontdesk.tags` | 软删除并清空芯片号、停用，历史日志照旧可查 |
-| `POST /api/frontdesk/master-tags/swipe-open` | `frontdesk.tags` 或 `frontdesk.operate` | 前台柜况页或后台用万能卡刷开任意锁柜（男宾 / 女宾普通柜、VIP 柜、手机柜、其他柜）；已接柜锁时在事务外调用控制器开锁，未接控制器时按单机锁现场刷开实时登记；写 `master_tag_logs` 并立即唤醒实时日志 |
-| `GET /api/frontdesk/master-tags/logs` | `frontdesk.read` | 独立操作日志游标分页查询（按卡、类别、日期、柜号筛选） |
-| `GET /api/frontdesk/master-tags/logs/live` | `frontdesk.read` | 长轮询实时流（新刷开或维护入库后 0.5 秒内唤醒返回，最长挂起 20 秒） |
-| `GET /api/frontdesk/master-tags/logs.csv` | `frontdesk.tags` | 导出万能卡独立操作日志 CSV |
-| `POST /api/lockers/master-tags/:id/card/write` | `frontdesk.tags` | 发卡器写入万能卡全锁柜权限（柜锁桥 `POST /card/write-master`，`{ code, uid }`），记独立日志 `card_sync` |
-| `GET /api/lockers/bridge/master-cards` | `Authorization: Bearer <LOCKER_BRIDGE_TOKEN>` | 供联网柜锁桥同步本店全部在用万能卡芯片号白名单 |
-| `POST /api/lockers/bridge/master-swipe` | `Authorization: Bearer <LOCKER_BRIDGE_TOKEN>` | 柜锁桥在柜前发生万能卡刷卡开锁时实时回调（支持 `eventKey` 幂等防重）；在用万能卡放行并实时记录，停用万能卡拒绝并记录失败日志，同时 0.5 秒内推送至后台独立日志页 |
+| 接口                                           | 权限 / 鉴权                                   | 说明                                                                                                                                                                                               |
+| ---------------------------------------------- | --------------------------------------------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `GET /api/frontdesk/master-tags`               | `frontdesk.read`                              | 查看万能卡手牌列表（在用 / 停用 / 已删除历史）、使用次数与保管人选项                                                                                                                               |
+| `POST /api/frontdesk/master-tags`              | `frontdesk.tags`                              | 新增万能卡手牌（支持同时录入芯片号），记独立日志 `card_created`                                                                                                                                    |
+| `PUT /api/frontdesk/master-tags/:id`           | `frontdesk.tags`                              | 修改万能卡编号（未产生开柜记录前）、名称、保管人或启停状态                                                                                                                                         |
+| `PUT /api/frontdesk/master-tags/:id/card`      | `frontdesk.tags`                              | 录入、更换或解绑芯片号，记独立日志 `card_uid_changed`                                                                                                                                              |
+| `POST /api/frontdesk/master-tags/:id/delete`   | `frontdesk.tags`                              | 软删除并清空芯片号、停用，历史日志照旧可查                                                                                                                                                         |
+| `POST /api/frontdesk/master-tags/swipe-open`   | `frontdesk.tags` 或 `frontdesk.operate`       | 前台柜况页或后台用万能卡刷开任意锁柜（男宾 / 女宾普通柜、VIP 柜、手机柜、其他柜）；已接柜锁时在事务外调用控制器开锁，未接控制器时按单机锁现场刷开实时登记；写 `master_tag_logs` 并立即唤醒实时日志 |
+| `GET /api/frontdesk/master-tags/logs`          | `frontdesk.read`                              | 独立操作日志游标分页查询（按卡、类别、日期、柜号筛选）                                                                                                                                             |
+| `GET /api/frontdesk/master-tags/logs/live`     | `frontdesk.read`                              | 长轮询实时流（新刷开或维护入库后 0.5 秒内唤醒返回，最长挂起 20 秒）                                                                                                                                |
+| `GET /api/frontdesk/master-tags/logs.csv`      | `frontdesk.tags`                              | 导出万能卡独立操作日志 CSV                                                                                                                                                                         |
+| `POST /api/lockers/master-tags/:id/card/write` | `frontdesk.tags`                              | 发卡器写入万能卡全锁柜权限（柜锁桥 `POST /card/write-master`，`{ code, uid }`），记独立日志 `card_sync`                                                                                            |
+| `GET /api/lockers/bridge/master-cards`         | `Authorization: Bearer <LOCKER_BRIDGE_TOKEN>` | 供联网柜锁桥同步本店全部在用万能卡芯片号白名单                                                                                                                                                     |
+| `POST /api/lockers/bridge/master-swipe`        | `Authorization: Bearer <LOCKER_BRIDGE_TOKEN>` | 柜锁桥在柜前发生万能卡刷卡开锁时实时回调（支持 `eventKey` 幂等防重）；在用万能卡放行并实时记录，停用万能卡拒绝并记录失败日志，同时 0.5 秒内推送至后台独立日志页                                    |
 
 ## 9. 泰格锁具 V4.0 衣柜自动联动、双向对账与柜况权限收敛（店主 2026-12-27）
 
@@ -306,12 +306,14 @@ node dist/server/cli.js taige-locker-bridge \
   --lido-id <商户ID> \
   --token <与LOCKER_BRIDGE_TOKEN一致的32位以上密钥> \
   --port 9300 \
+  --local-address <可选：多网卡服务器上绑定门店局域网网卡IP> \
   --omit-space-code \
   --omit-sex \
   --allow-codes A6001,A8060,8001
 ```
 
 - **柜锁桥协议扩展（能力 `sync`）**：
+  - `GET /ping`（免鉴权只读存活探针）→ 返回 `{ "ok": true }`，不访问泰格硬件、不携带业务信息，供通用服务器的 Docker `HEALTHCHECK` 或进程守护零 401 噪音探活；验证泰格在线与 `lidoId` 仍走带 Bearer 鉴权的 `POST /health`。
   - `POST /clothes/mode` → 调用泰格 `/clothes/setCabinetIn`（进场解锁）或 `/clothes/setCabinetFree`（空闲关锁）；超时或 5xx 时柚子侧自动回查 `/clothes/status`，远端已达目标模式按成功算，否则记 `uncertain`（结果待确认）。
   - `POST /open` → 调用泰格 `/clothes/setCabinetOpen` 远程开锁。
   - `POST /clothes/status` → 分批（每批最多 50 柜，适配实机 SQLite 单批耗时、避免撞 5 秒超时）调用泰格 `/clothes/getCabinetStatus`，兼容两字节运行状态/手牌状态编码及泰格 V6.2.4 实机锁故障码（如 `runStatus="21"`）；实机查无此柜返回全空字段时准确判 `known=false`。
@@ -331,11 +333,10 @@ node dist/server/cli.js taige-locker-bridge \
 
 ### 9.4 门店接口一览
 
-| 接口 | 权限 / 鉴权 | 说明 |
-| --- | --- | --- |
-| `GET /api/lockers/sync` | `frontdesk.lockers` | 读取本店衣柜同步总览、异常汇总（失败 / 硬件故障 / 模式不一致 / 芯片号不一致）与逐柜状态 |
-| `POST /api/lockers/:id/sync` | `frontdesk.lockers` | 单柜手动同步 `in` 或 `free`（必填原因，记审计 `locker_clothes_synced`） |
-| `POST /api/lockers/sync/retry` | `frontdesk.lockers` | 立即批量重试待同步 / 失败 / 待确认衣柜 |
-| `POST /api/lockers/sync/reconcile` | `frontdesk.lockers` | 主动拉取泰格全店衣柜实时状态（`pullCards: true` 时同步拉取卡号核对芯片号差异），记审计 `locker_clothes_reconciled` |
-| `POST /api/lockers/bridge/cabinet-status` | `Authorization: Bearer <LOCKER_BRIDGE_TOKEN>` | 接收柜锁桥转发的泰格 `sendCabinetStatus` 实时衣柜状态推送 |
-
+| 接口                                      | 权限 / 鉴权                                   | 说明                                                                                                               |
+| ----------------------------------------- | --------------------------------------------- | ------------------------------------------------------------------------------------------------------------------ |
+| `GET /api/lockers/sync`                   | `frontdesk.lockers`                           | 读取本店衣柜同步总览、异常汇总（失败 / 硬件故障 / 模式不一致 / 芯片号不一致）与逐柜状态                            |
+| `POST /api/lockers/:id/sync`              | `frontdesk.lockers`                           | 单柜手动同步 `in` 或 `free`（必填原因，记审计 `locker_clothes_synced`）                                            |
+| `POST /api/lockers/sync/retry`            | `frontdesk.lockers`                           | 立即批量重试待同步 / 失败 / 待确认衣柜                                                                             |
+| `POST /api/lockers/sync/reconcile`        | `frontdesk.lockers`                           | 主动拉取泰格全店衣柜实时状态（`pullCards: true` 时同步拉取卡号核对芯片号差异），记审计 `locker_clothes_reconciled` |
+| `POST /api/lockers/bridge/cabinet-status` | `Authorization: Bearer <LOCKER_BRIDGE_TOKEN>` | 接收柜锁桥转发的泰格 `sendCabinetStatus` 实时衣柜状态推送                                                          |

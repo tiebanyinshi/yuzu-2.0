@@ -1,3 +1,4 @@
+import { applyServerNetTuning } from './lib/net-tuning';
 import { deviceCycle } from './lib/device-cycle';
 import { every } from './lib/throttle';
 import { stopSheetWorker } from './spreadsheets/run';
@@ -24,6 +25,7 @@ import { opsMemorySummary } from './ops/probe-metrics';
 import { pushProbeReport } from './ops/probe-push';
 import { probeReport } from './ops/probe-report';
 
+applyServerNetTuning();
 const config = loadConfig();
 // 事务开着不动超过 2 分钟由数据库断开、放掉行锁（8.1.3 WL11）。40 条连接按 1000 人同时在线压测定的（docs/CAPACITY.md），
 // PostgreSQL 默认最多 100 条，给备份、命令行和另一套实例留着余量
