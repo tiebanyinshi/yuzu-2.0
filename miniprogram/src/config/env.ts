@@ -26,12 +26,37 @@ export function envVersion(): EnvVersion {
   }
 }
 
+function devicePlatform(): string {
+  try {
+    if (typeof wx.getDeviceInfo === 'function') {
+      const p = wx.getDeviceInfo().platform || '';
+      if (p) return p;
+    }
+  } catch {
+    // 低版本基础库兜底到 getSystemInfoSync
+  }
+  try {
+    return wx.getSystemInfoSync().platform || '';
+  } catch {
+    return '';
+  }
+}
+
 /**
- * 严格按小程序运行版本选择网关（docs/MINIPROGRAM.md 第 6 节）：
- * 开发版始终走显式配置的 DEV_GATEWAY，严禁按真机平台隐式回落到正式网关（release），防止开发与测试流量误打生产库。
+ * 按小程序运行版本选择网关（docs/MINIPROGRAM.md 第 6 节）：
+ * - 2026-12-30 0.6.2 正式版审核驳回教训（常见拒绝情形 3.3）：提交 712f63ca3 曾误删 96848c94e 的真机 develop 兜底，
+ *   导致微信审核员在真手机（android / ios / ohos）打开提审包（envVersion='develop'）时请求本机 http://127.0.0.1:8300 必然失败，
+ *   首页门店卡片报错。且 trial 演示服门店资料不全，故真机 develop + 默认 DEV_GATEWAY 时必须自动回落到正式网关 GATEWAYS.release。
+ * - 桌面微信开发者工具模拟器（devtools）、mac/windows 桌面端，以及开发者显式修改 DEV_GATEWAY 为局域网地址时仍严格走 DEV_GATEWAY。
+ * - 严禁再次删除此兜底逻辑。
  */
 export function gatewayBase(): string {
-  return GATEWAYS[envVersion()];
+  const v = envVersion();
+  if (v === 'develop' && DEV_GATEWAY === 'http://127.0.0.1:8300') {
+    const p = devicePlatform().toLowerCase();
+    if (p === 'android' || p === 'ios' || p === 'ohos') return GATEWAYS.release;
+  }
+  return GATEWAYS[v];
 }
 
 /** 版本号（正式版、体验版有；开发版为空），显示在「我的」页底部 */
