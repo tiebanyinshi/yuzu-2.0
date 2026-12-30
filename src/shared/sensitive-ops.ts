@@ -41,6 +41,8 @@ export const SENSITIVE_OP_KINDS = [
   'member_phone_attach',
   'member_detach',
   'member_pin_cancel',
+  // 亮会员码结账 LM13：客人没带手机也没带卡，值班经理授权用储值付款
+  'wallet_pay_grant',
   // CX23：团队负责人先离场的预授权（登记、做单、撤销）
   'preauth',
   // CX37：取消超时提醒（PENDING_DECISIONS「开发时补的默认值」：默认列进日报，待确认）
@@ -89,6 +91,7 @@ export const SENSITIVE_OP_LABELS: Record<SensitiveOpKind, string> = {
   member_phone_attach: '经理授权按手机号挂会员',
   member_detach: '撤下会员',
   member_pin_cancel: '取消消费密码',
+  wallet_pay_grant: '经理授权储值付款',
   preauth: '预授权',
   overtime_dismiss: '取消超时提醒',
   guest_handled: '客人待处理：已处理',

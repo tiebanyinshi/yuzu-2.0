@@ -126,6 +126,7 @@
     "bigChangeCents": 50000,
     "shiftBlind": true,
     "manualScanPayBlock": true,
+    "walletProofRequired": false,
     "repeatOrderMinutes": 3,
     "deskPresence": true,
     "deskHold": true,

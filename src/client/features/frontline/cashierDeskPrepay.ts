@@ -12,6 +12,7 @@ import { fundsOf, splitWallet } from '@shared/wallet-lots';
 import { centsToInput, formatYuan, parseYuan } from '@shared/money';
 import type { PayTxView } from '@shared/integrations';
 import { splitPrepay, TAG_DEPOSIT_METHOD_LABELS, TAG_DEPOSIT_METHODS, TAG_DEPOSIT_SAFE_MAX_CENTS, type PrepayQuote, type TagDeposit, type TagDepositMethod } from '@shared/tag-deposit';
+import type { WalletAuth } from '@shared/wallet-proof';
 import { api, errorMessage } from '../../lib/api';
 import { formatTime } from '../../lib/utils';
 import type { useToast } from '../../components/Toast';
@@ -26,8 +27,8 @@ interface PrepayAnswer {
   expectedSplit?: { principal: number; bonus: number };
   /** CX58：几张一起付的按张拆开（只有一张分到钱时只有它一项） */
   split?: { visitId: number; code: string; amount: number }[];
-  /** CX61：储值收的、会员设了消费密码时客人输的（只随这一次请求发出，不存进待确认记录） */
-  pin?: string;
+  /** CX61、亮会员码结账：储值收的，客人输的消费密码、亮码换的凭证编号（只随这一次请求发出，不存进待确认记录） */
+  auth?: WalletAuth;
 }
 
 /**
@@ -83,7 +84,7 @@ export async function askPrepay(o: {
   /** 买单不离场（店主 2026-12-05 定简化版）：要收此刻应收的全额，少收不行；此刻没有要收的就不问 */
   full?: boolean;
   /** 收银台改版 CX61：储值收之前问消费密码（没设的回 undefined；不输、锁着的回 null） */
-  askPin?: (memberId: number) => Promise<string | null | undefined>;
+  askPin?: (memberId: number) => Promise<WalletAuth | null | undefined>;
 }): Promise<PrepayAnswer | 'none' | null> {
   const { x, title, askFor, toast } = o;
   const also = o.also ?? [];
@@ -182,9 +183,9 @@ export async function askPrepay(o: {
       toast({ tone: 'error', title: '储值余额不够预付这么多', body: '换一种方式收' });
       return null;
     }
-    const pin = o.askPin ? await o.askPin(x.member.id) : undefined;
-    if (pin === null) return null;
-    return { amount, method, payerNote, expectedSplit: { principal: sp.principal, bonus: sp.bonus }, ...(pin ? { pin } : {}) };
+    const auth = o.askPin ? await o.askPin(x.member.id) : undefined;
+    if (auth === null) return null;
+    return { amount, method, payerNote, expectedSplit: { principal: sp.principal, bonus: sp.bonus }, ...(auth ? { auth } : {}) };
   }
   return { amount, method, payerNote };
 }

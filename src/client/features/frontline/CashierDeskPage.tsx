@@ -360,7 +360,7 @@ export function CashierDeskPage() {
     const depositsAtPay = p.deposits;
     // CX61：储值那几笔先请客人输消费密码（掩码）；密码只随这一次发出，不存进待确认记录
     const pins = await member.askPins(payments);
-    if (!pins) return void toast({ tone: 'info', title: '没输消费密码，先不结', body: '换别的收款方式，或请客人输密码再结' });
+    if (!pins) return void toast({ tone: 'info', title: '储值没核对好，先不结', body: '换别的收款方式，或请客人亮会员码、输消费密码再结' });
     const detail = await op.submit((key) => ({
       url: '/api/frontdesk/checkouts',
       body: {

@@ -12,6 +12,7 @@ import { fundsOf, splitWallet } from '@shared/wallet-lots';
 import { MAX_TABLES_PER_CHECKOUT, type PendingDish, type TableCheckoutPreview, type TableSessionDetail } from '@shared/dining';
 import type { ReturnableSession } from '@shared/dining-v8224';
 import { formatYuan } from '@shared/money';
+import type { WalletAuth } from '@shared/wallet-proof';
 import { api, errorMessage } from '../../lib/api';
 import { claimDesk } from '../../lib/deskPresence';
 import { formatDateTime } from '../../lib/utils';
@@ -20,8 +21,8 @@ import { askReason, askUntil, cancelFlow, canOrder, type FlowCtx } from './table
 import { withPins } from './deskMember';
 import { PARK_WHY, payModeOf, POS_REF_RE, REOPEN_WHY, RETURN_WHY, type Tile } from './tableDeskModel';
 
-/** pins：储值那几笔客人输的消费密码（CX61），只随这一次请求发出 */
-type Paid = { payments: Record<string, unknown>[]; how: string; pins?: Map<number, string> };
+/** pins：储值那几笔客人输的消费密码（CX61）、亮码换的凭证编号，只随这一次请求发出 */
+type Paid = { payments: Record<string, unknown>[]; how: string; pins?: Map<number, WalletAuth> };
 
 const isParked = (c: FlowCtx, sid: number) => c.parked.some((p) => p.id === sid);
 const noCheckout = (c: FlowCtx, t: Tile) => c.say(`${c.postName}没有结账收款权限`, '要收银员或值班经理来结（结账收款权限）', t.id, 'error');
@@ -51,13 +52,13 @@ async function payBy(c: FlowCtx, pick: string, amount: number, members: readonly
   if (m.spendQuota && amount > m.spendQuota.remaining) {
     return (c.say(`超过 ${m.name} 今天的储值额度`, `剩余 ${formatYuan(m.spendQuota.remaining)}：其余请用别的方式付（组合收款）`, t.id, 'error'), null);
   }
-  // 收银台改版 CX61：设了消费密码的会员请客人输密码（掩码）
-  const pin = c.askPin ? await c.askPin(m.id) : undefined;
-  if (pin === null) return null;
+  // 收银台改版 CX61：设了消费密码的会员请客人输密码（掩码）；亮会员码结账 LM3：开着的先请客人亮码、刷卡
+  const auth = c.askPin ? await c.askPin(m.id) : undefined;
+  if (auth === null) return null;
   return {
     payments: [{ method: 'wallet', memberId: m.id, amount, expectedSplit: { principal: split.principal, bonus: split.bonus } }],
     how: `会员储值（${m.name}）`,
-    ...(pin ? { pins: new Map([[m.id, pin]]) } : {}),
+    ...(auth ? { pins: new Map([[m.id, auth]]) } : {}),
   };
 }
 

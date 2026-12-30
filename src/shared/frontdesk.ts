@@ -95,6 +95,12 @@ export interface FrontdeskRules {
    */
   manualScanPayBlock: boolean;
   /**
+   * 储值付款要当场凭证（亮会员码结账，店主 2026-12-30 LM1–LM4）：开了以后，结账、收预付、会员工作台消费用储值付款，
+   * 都要客人当场亮小程序会员码（扫了免消费密码）或刷实体会员卡；都没带的由值班经理核对手机后 4 位当场授权。
+   * 服务端不带凭证不扣。默认关（门店配好会员码、交代好前台再开），关着时一切照旧
+   */
+  walletProofRequired: boolean;
+  /**
    * 结账单开票二维码（8.3.35 I20、D5）：客人手机能打开的柚子地址（例如 https://yuzu.example.com），扫码页是「地址 + /p/invoice/令牌」；
    * 空 = 不打开票码（默认：门店电脑用的局域网地址客人手机打不开，要店长在后台「手牌与前台 → 收银台」填对外的地址）
    */
@@ -185,6 +191,7 @@ export const DEFAULT_FRONTDESK_RULES: FrontdeskRules = {
   bigChangeCents: 50000,
   shiftBlind: true,
   manualScanPayBlock: true,
+  walletProofRequired: false,
   invoiceQrBaseUrl: '',
   cabinetParity: 'none',
   serviceFeeBp: 0,

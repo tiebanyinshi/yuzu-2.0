@@ -30,6 +30,7 @@ const TEXT: Record<GrantPurpose, { title: string; who: string }> = {
   pay_conflict: { title: '还有没处理的扫码 / POS 钱，先结账', who: '请值班经理、店总或店主看过是哪几笔、原因后授权；放过的钱仍要在「扫码收款待处理」里用掉或退回客人' },
   room_over_capacity: { title: '房间超过核定人数，照样安排', who: '请值班经理、店总或店主看过房间、房里现在几位与原因后授权' },
   room_fee_revoke: { title: '撤销计费（超过 15 分钟）', who: '请值班经理、店总或店主看过房间、开始计费多久与原因后授权' },
+  wallet_pay: { title: '没带手机和会员卡，用储值付款', who: '请值班经理、店总或店主向客人核对身份与手机后 4 位后授权（不能由收银的本人授权）' },
 };
 
 /**

@@ -52,6 +52,7 @@ import {
 } from './cashierDeskModel';
 import { askWhy } from './cashierDeskReason';
 import { discountAmountOf } from '@shared/bill-adjust';
+import type { WalletAuth } from '@shared/wallet-proof';
 import type { ReduceDraft } from './cashierDeskAdjust';
 import { moveBlock } from '../frontdesk/MoveLinesDialog';
 import { askPrepay, openPrepayReceipt } from './cashierDeskPrepay';
@@ -172,7 +173,7 @@ export function cashierDeskCommands({
   setReduce: (x: ReduceDraft | null) => void;
   setExtra: (x: { key: string; tags: Mate[] }) => void;
   /** 收银台改版 CX61：用储值之前问消费密码（没设的回 undefined，不输、锁着的回 null；deskMember.tsx） */
-  askPin: (memberId: number) => Promise<string | null | undefined>;
+  askPin: (memberId: number) => Promise<WalletAuth | null | undefined>;
   setSwapDlg: (x: boolean) => void;
   setTicketDlg: (x: boolean) => void;
   /** 转项一次转几项：打开柚子原来的转项框 */
@@ -302,7 +303,7 @@ export function cashierDeskCommands({
               payerNote: pay.payerNote,
               ...(pay.expectedSplit ? { expectedSplit: pay.expectedSplit } : {}),
             },
-            transient: pinInto(pay.pin),
+            transient: pinInto(pay.auth),
             tagCodes: [on.code],
             summary: `${title} ${formatYuan(pay.amount)}（${how}）`,
             amount: pay.amount,
@@ -551,20 +552,20 @@ export function cashierDeskCommands({
     if (rawRef === null) return;
     const ref = rawRef.trim().slice(0, 64);
     let expectedSplit: { principal: number; bonus: number } | undefined;
-    let pin: string | undefined;
+    let auth: WalletAuth | undefined;
     if (method === 'wallet' && x.member) {
       const sp = splitWallet(amount, fundsOf(x.member), session.rules.deductionRule);
       if (!sp.ok) return toast({ tone: 'error', title: '储值余额不够收这笔押金', body: '换一种方式收' });
       expectedSplit = { principal: sp.principal, bonus: sp.bonus };
-      // CX61：储值押金也要输消费密码
+      // CX61：储值押金也要输消费密码；亮会员码结账 LM3：开着的先请客人亮码、刷卡
       const p = await askPin(x.member.id);
       if (p === null) return;
-      pin = p;
+      auth = p;
     }
     const done = await depositOp.submit((key) => ({
       url: `/api/frontdesk/visits/${x.id}/deposits`,
       body: { clientKey: key, amount, method, reason, ref, ...(expectedSplit ? { expectedSplit } : {}) },
-      transient: pinInto(pin),
+      transient: pinInto(auth),
       tagCodes: [x.tag.code],
       summary: `收押金 ${formatYuan(amount)}（${TAG_DEPOSIT_METHOD_LABELS[method]}${ref ? ` · ${ref}` : ''}）`,
       amount,
