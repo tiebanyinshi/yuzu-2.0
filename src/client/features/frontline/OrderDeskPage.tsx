@@ -41,6 +41,7 @@ import { MAX_OPEN_PRICE, parseWeight, weighedAmount, weightText } from '@shared/
 import { comboChoice, composeLineNote, methodChoiceProblem, methodsExtra, pickedMethods, type DishSwapChoice } from '@shared/dishes';
 import { windowsText } from '@shared/dining-v8139';
 import { voidBlockedText, voidOutletsOf } from '@shared/frontdesk-v8117';
+import { isEntBarStaff } from '@shared/store-sections';
 import type { LineVoidGrantRequest } from '@shared/grants';
 import { formatYuan, parseYuan } from '@shared/money';
 import { matchesQuery, normalizeQuery, pinyinInitials } from '@shared/pinyin-initials';
@@ -107,8 +108,10 @@ export function OrderDeskPage() {
   const inputRef = useRef<HTMLInputElement>(null);
   const kit = useAsk(inputRef);
   const menu = useDiningMenu(session.dining);
+  const can = useCan();
+  const entBarOnly = isEntBarStaff(session.staff) && !can('dish.restaurant');
   const allowed = useOrderOutlets();
-  const allOutlets = useMemo(() => diningOutletsOf(menu.data?.rules).filter((o) => allowed.includes(o.key)), [menu.data?.rules, allowed]);
+  const allOutlets = useMemo(() => diningOutletsOf(menu.data?.rules).filter((o) => allowed.includes(o.key) && (!entBarOnly || o.key !== 'restaurant')), [menu.data?.rules, allowed, entBarOnly]);
   const tablesOn = !!menu.data?.rules.tablesEnabled;
   const board = useTablesBoard(session.dining && tablesOn);
 
@@ -142,7 +145,6 @@ export function OrderDeskPage() {
   const [toRoom, setToRoom] = useState(false);
   const [groupSum, setGroupSum] = useState<DiningGroupSummary | null>(null);
   const voidReasons = useReasons('voidReasons');
-  const can = useCan();
   const [params, setParams] = useSearchParams();
   const navigate = useNavigate();
   /** 马上生效的单键动作（就地问里按数字选、点菜单里 C / S）先等一下，看是不是读卡器的头一个字（orderDeskCard.ts） */

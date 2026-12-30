@@ -1,6 +1,6 @@
 import { useEffect, useMemo, useState, type ReactNode } from 'react';
 import { Link, useNavigate } from 'react-router';
-import { Archive, ArrowRight, Download, Hourglass, PackageOpen, TriangleAlert } from 'lucide-react';
+import { ArrowRight, Download, Hourglass, TriangleAlert } from 'lucide-react';
 import {
   CENTRAL_WAREHOUSE_ID,
   INV_DOC_META,
@@ -37,13 +37,8 @@ import { SheetClose, waitingSheet } from './sheetParts';
 
 /** 工作台上的快捷入口（顺序即日常频率） */
 const ACTIONS: InvDocType[] = ['receipt', 'issue', 'opening', 'issue_return', 'direct_use', 'damage', 'count', 'supplier_return'];
-/** 临时入口（docs/OLD_STOCK.md）：正式营业那天在「ERP 设置」里一起关掉 */
-const OLD_STOCK_LINKS = [
-  { to: '/inventory/old-stock', label: '旧货入库', testId: 'inv-old-stock' },
-  { to: '/inventory/old-stock/out', label: '旧货出库', testId: 'inv-old-stock-out' },
-];
 
-export function StockTab({ warehouses, directOn, oldStockOn }: { warehouses: Warehouse[]; directOn: boolean; oldStockOn: boolean }) {
+export function StockTab({ warehouses }: { warehouses: Warehouse[] }) {
   const can = useCan();
   const navigate = useNavigate();
   const [params, patch] = useUrlPatch();
@@ -165,30 +160,6 @@ export function StockTab({ warehouses, directOn, oldStockOn }: { warehouses: War
           {actions.length > 0 && (
             <div className="flex flex-wrap items-center gap-2">
               {actions.filter(main).map(action)}
-              {directOn && (
-                <Link
-                  to="/inventory/direct/new"
-                  className="tap relative flex h-10 items-center gap-1.5 rounded-md border border-pine/50 bg-pine-tint px-3 text-[13.5px] font-bold text-pine hover:border-pine"
-                  data-testid="inv-direct-new"
-                >
-                  <PackageOpen className="size-4" />
-                  无单入库
-                </Link>
-              )}
-              {oldStockOn &&
-                OLD_STOCK_LINKS.map((l) => (
-                  <Link
-                    key={l.to}
-                    to={l.to}
-                    className="tap relative flex h-10 items-center gap-1.5 rounded-md border border-yuzu bg-yuzu-soft px-2 text-[13.5px] md:px-3 font-bold text-yuzu-deep hover:bg-yuzu-tint"
-                    data-testid={l.testId}
-                  >
-                    <Archive className="hidden size-4 sm:block" />
-                    {l.label}
-                    <span className="text-[12px] font-semibold">临时</span>
-                  </Link>
-                ))}
-
               {actions.some((t) => !main(t)) && (
                 <button type="button" aria-expanded={more} onClick={() => setMore(!more)} className="tap relative h-10 px-1 text-[13px] font-semibold text-ink-2 hover:text-pine sm:px-2">
                   {more ? '收起操作' : '更多操作'}
@@ -197,24 +168,35 @@ export function StockTab({ warehouses, directOn, oldStockOn }: { warehouses: War
               {more && actions.filter((t) => !main(t)).map(action)}
             </div>
           )}
-          <div className="grid grid-cols-2 gap-x-4 sm:grid-cols-4">
+          <div className="grid grid-cols-2 gap-2 sm:grid-cols-4 sm:gap-2.5">
             <StockLink
               label={noOpening ? (dept ? '总仓未录初始库存' : '未录初始库存') : dept ? '总仓物料种类' : '物料种类'}
               value={noOpening || overview.data?.materialCount}
+              tone={noOpening ? 'yuzu' : undefined}
+              active={noOpening ? !dept && filter === 'empty' : undefined}
               sub={!materials.data ? ' ' : noOpening ? `${noOpening} 项未录初始库存` : '均已录初始库存'}
               onClick={() => {
-                if (dept) chooseWarehouse(CENTRAL_WAREHOUSE_ID);
-                setFilter(noOpening ? 'empty' : 'all');
+                if (dept) {
+                  chooseWarehouse(CENTRAL_WAREHOUSE_ID);
+                  setFilter(noOpening ? 'empty' : 'all');
+                  return;
+                }
+                setFilter(noOpening && filter !== 'empty' ? 'empty' : 'all');
               }}
             />
             <StockLink
               label={dept ? '总仓低库存' : '低库存提醒'}
               value={overview.data?.lowCount}
               tone={overview.data?.lowCount ? 'clay' : undefined}
+              active={!dept && filter === 'low'}
               sub="可用天数或数量不足"
               onClick={() => {
-                if (dept) chooseWarehouse(CENTRAL_WAREHOUSE_ID);
-                setFilter('low');
+                if (dept) {
+                  chooseWarehouse(CENTRAL_WAREHOUSE_ID);
+                  setFilter('low');
+                  return;
+                }
+                setFilter(filter === 'low' ? 'all' : 'low');
               }}
             />
             <StockLink
@@ -227,6 +209,7 @@ export function StockTab({ warehouses, directOn, oldStockOn }: { warehouses: War
             <StockLink
               label="今日收发"
               value={overview.data ? overview.data.todayIn + overview.data.todayOut : undefined}
+              tone={overview.data && overview.data.todayIn + overview.data.todayOut > 0 ? 'pine' : undefined}
               sub={overview.data ? `入库 ${overview.data.todayIn} 单 · 出库 ${overview.data.todayOut} 单` : ' '}
               onClick={() => navigate(`/inventory/docs?from=${session.calendarToday}&to=${session.calendarToday}`)}
             />
@@ -388,16 +371,37 @@ export function StockTab({ warehouses, directOn, oldStockOn }: { warehouses: War
   );
 }
 
-function StockLink({ label, value, sub, tone, onClick }: { label: string; value: number | undefined; sub: string; tone?: 'clay' | 'yuzu'; onClick: () => void }) {
+function StockLink({ label, value, sub, tone, active, onClick }: { label: string; value: number | undefined; sub: string; tone?: 'clay' | 'yuzu' | 'pine'; active?: boolean; onClick: () => void }) {
+  const bar = active ? 'bg-pine' : tone === 'clay' ? 'bg-clay' : tone === 'yuzu' ? 'bg-yuzu' : tone === 'pine' ? 'bg-pine' : 'bg-line-strong';
+  const num = tone === 'clay' ? 'text-clay' : tone === 'yuzu' ? 'text-yuzu-deep' : tone === 'pine' ? 'text-pine' : 'text-ink';
   return (
     <button
       type="button"
+      aria-pressed={active}
       onClick={onClick}
       title={sub}
-      className="tap relative flex min-h-9 items-center justify-between gap-1 rounded-md px-1 text-[13px] font-semibold text-ink-2 hover:bg-paper-2 sm:justify-start sm:gap-2"
+      className={cn(
+        'tap group relative flex min-h-11 items-center justify-between gap-1.5 rounded-sm border py-1.5 pr-2.5 pl-3 text-left shadow-card transition-colors sm:min-h-[46px] sm:gap-2 sm:py-2 sm:pr-2.5 sm:pl-3.5',
+        active ? 'border-pine bg-pine-tint ring-1 ring-pine/20' : 'border-line-strong bg-card hover:border-pine/60',
+      )}
     >
-      {label}
-      <span className={cn('num text-[15px] font-bold', tone === 'clay' ? 'text-clay' : tone === 'yuzu' ? 'text-yuzu-deep' : 'text-ink')}>{value ?? '…'}</span>
+      <span className={cn('pointer-events-none absolute inset-y-0 left-0 w-1 rounded-l-[7px]', bar)} />
+      <span className={cn('min-w-0 truncate text-[12.5px] font-semibold sm:text-[13px]', active ? 'text-pine' : 'text-ink-2')}>{label}</span>
+      <span className="flex shrink-0 items-center gap-1">
+        <span className={cn('num text-[17px] leading-none font-bold sm:text-[19px]', num)}>{value ?? '…'}</span>
+        <svg
+          aria-hidden="true"
+          viewBox="0 0 24 24"
+          fill="none"
+          stroke="currentColor"
+          strokeWidth="2.2"
+          strokeLinecap="round"
+          strokeLinejoin="round"
+          className="hidden size-3.5 shrink-0 text-ink-4 transition-transform group-hover:translate-x-0.5 group-hover:text-pine sm:block"
+        >
+          <path d="m9 18 6-6-6-6" />
+        </svg>
+      </span>
     </button>
   );
 }
@@ -439,7 +443,6 @@ function MaterialRow({ m, shelfQty, selected, onSelect }: { m: Material; shelfQt
             </span>
             {m.isLow && <Badge tone="clay">低库存</Badge>}
             {!m.hasMoves && <Badge tone="yuzu">未录初始库存</Badge>}
-            {m.infoPending && <Badge tone="yuzu">资料待补</Badge>}
           </span>
           <span className="block text-[12px] text-ink-3 [overflow-wrap:anywhere] md:truncate">
             {m.specification || '—'} · {conversionText(m.purchaseUnit, m.purchaseFactorMilli, m.inventoryUnit)}

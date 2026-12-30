@@ -229,6 +229,7 @@ node dist/server/cli.js import-devices --quote                # 预览按采购�
   ```
   `-Printer 名字 -Port 9101` 只开一台；`-InstallStartup` 在「启动」文件夹放快捷方式，开机登录后自动开；`-AllowFrom` 只收这些 IP 的连接（填服务器或 Mac mini 的 Tailscale / 局域网 IP，逗号或分号隔开）；`-DryRunDir 目录` 不打印、存成文件（试接线用）。
 - **macOS / Linux**（例如 Mac mini 上接的 USB 打印机）：`node dist/server/cli.js device-usb-relay --port 9101 --printer CUPS队列名`（`lp -o raw`）；`--device /dev/usb/lp0` 直接写设备文件；`--dir 目录` 存成文件；`--allow IP,IP` 同上。
+- **商米 D3 Pro 等安卓终端**（`柚子门店` APK `v1.1.0` 起，详见 [`STORE_APPS.md`](STORE_APPS.md) 第 3.3 节）：USB 出单机或标签机直插商米 D3 的 USB 口，在「柚子门店」左上角连点 5 下打开「外壳设置」，勾选「开启打印中继（系统下单自动出单）」（首次插上点允许并勾「默认」；接多台 USB 打印机时点「一键固定当前已连接打印机的端口分配」）并点「保存」。记下设置页顶部显示的「本机局域网 IP」与端口（单台默认 `9100`），到后台「设备」登记接法选「经打印服务器」、填商米 D3 的固定局域网 IP 与端口，再在「餐饮设置 → 出品档口 / 水吧杯贴」绑定，系统任意位置下单即自动从商米 D3 直连的打印机出单。
 - **怎么算打出**：服务器的心跳（`DLE EOT 1/2/4`、`ESC ! ?`）由中继按打印队列的状态直接回（Windows 看 `Get-Printer`：脱机 → 故障、缺纸、开盖；CUPS 看 `lpstat`），不打印。打印任务收到服务器发完（半关连接）才交给队列：交成功正常关连接（服务器记打出），交失败复位连接（服务器记 `DEVICE_INTERRUPTED`、不自动重发，与第 2 节一样）；中途断开、30 秒没发完的不打印。同一时间只接一个连接。**「打出」只说明交给了这台电脑的打印队列**，队列之后卡纸不会回报到柚子（待确认）。
 - **网络**：服务器要能连到这台电脑的端口。门店 Mac mini 测试服在同一局域网；阿里云正式服经 Tailscale 子网路由进门店局域网（`docs/RELEASE_V800.md` 第 2.3 节），没通之前正式服用「本机打印」。
 - **后台型号预设**：后台「设备」新登记时「按型号填」可选爱普生 TM-T83III、得力 GE231、芯烨 XP-C260M / XP-246B、爱普生 TM-L100，自动填种类、接法、纸宽、标签语言与尺寸（`DEVICE_MODEL_PRESETS`，`src/shared/devices.ts`），IP 与端口照填。

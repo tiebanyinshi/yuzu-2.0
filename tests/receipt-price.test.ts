@@ -118,7 +118,7 @@ test('入库价格', async ({ step }) => {
     for (const url of ['/api/inventory/cost', '/api/payables/overview']) expect((await api(ctx.app, keeper, 'GET', url)).status, url).toBe(403);
   });
 
-  await step('不管价格的人绕过页面带价被拒；库管没有采购单的按票据填，空着按参考价', async () => {
+  await step('不管价格的人绕过页面带价被拒；无采购单（direct）拒收；按采购单收货后比价提示返回参考价与上次进价', async () => {
     const m = await material('RP02', 1000);
     const line = { materialId: m, deliveredMilli: q(10), acceptedMilli: q(10) };
     const direct = { docType: 'receipt', supplierId, direct: true };
@@ -127,8 +127,9 @@ test('入库价格', async ({ step }) => {
     const po = await poFor([{ materialId: m, boxes: 1, priceCents: 1000 }]);
     const bad2 = await doc(plain, { docType: 'receipt', supplierId, purchaseOrderId: po.id, lines: [{ ...line, poLineId: po.lines[0]!.id, paperPriceCents: 1 }] });
     expect([bad2.status, bad2.body.error.code]).toEqual([403, 'RECEIPT_PRICE_NOT_ALLOWED']);
-    expect((await ok(doc(keeper, { ...direct, lines: [{ ...line, priceCents: 1050 }] }), 201)).doc.amountCents).toBe(1050);
-    expect((await ok(doc(keeper, { ...direct, lines: [line] }), 201)).doc.amountCents).toBe(1000);
+    const directOff = await doc(keeper, { ...direct, lines: [line] });
+    expect([directOff.status, directOff.body.error.code]).toEqual([422, 'DIRECT_RECEIPT_OFF']);
+    expect((await ok(doc(keeper, { docType: 'receipt', supplierId, purchaseOrderId: po.id, lines: [{ ...line, poLineId: po.lines[0]!.id }] }), 201)).doc.amountCents).toBe(1000);
     expect(await get(keeper, `/api/inventory/receipt-price-hints?ids=${m}`)).toMatchObject([{ materialId: m, refPriceCents: 1000, last: { priceCents: 1000 } }]);
   });
 
@@ -259,7 +260,7 @@ test('入库价格', async ({ step }) => {
 
   await step('比上次进价贵 10% 以上提醒采购和财务；填 0 不提醒；差价单不进供应商评分的收货次数', async () => {
     const m = await material('RP12', 1000);
-    const buy = (cents: number) => ok(doc(keeper, { docType: 'receipt', supplierId, direct: true, lines: [{ materialId: m, deliveredMilli: q(10), acceptedMilli: q(10), priceCents: cents }] }), 201);
+    const buy = (cents: number) => receive(m, 1, cents, null);
     const n = async () => (await notices(ids.rp_payer!, 'price_alert')).filter((x) => x.body.includes('RP12')).length;
     await buy(1000);
     await buy(1090);

@@ -6,7 +6,8 @@ set -euo pipefail
 # 用法：
 #   YUZU_APK_KEY_PASS=… bash android-store-app/build-apk.sh            # 打包（arm64-v8a）
 #   YUZU_APK_KEY_PASS=… ABI=armeabi-v7a bash android-store-app/build-apk.sh
-#   bash android-store-app/build-apk.sh --check                         # 只跑不用安卓的核对（读卡报文、打印中继、设备服务、实例核对与更新规则），不打包
+#   bash android-store-app/build-apk.sh --check                         # 只跑不用安卓的核对（读卡报文、打印中继、USB中继规划、光栅与设备服务），不打包
+#   bash android-store-app/build-apk.sh --compile-check                 # 跑 --check 并用本机 Android SDK 完整校验 aapt2 + javac + d8 编译（无需签名口令）
 #
 # 环境变量：
 #   YUZU_APK_KEY_PASS  发布密钥的密码（必填；不写进仓库）。
@@ -21,8 +22,8 @@ set -euo pipefail
 # 输出：yuzu-store-<版本>-<ABI>.apk 与 latest.json。把两个文件放到门店系统服务器的 app-downloads/android/ 下，
 # 各台设备 30 分钟内自己下载、没人用时安装（见 docs/STORE_APPS.md 第 3 节）。
 
-VERSION_NAME="1.0.0"
-VERSION_CODE="100000"
+VERSION_NAME="1.1.0"
+VERSION_CODE="101000"
 GECKOVIEW_VERSION="128.0.20240725162350"
 
 APP_DIR="$(cd "$(dirname "$0")" && pwd)"
@@ -55,32 +56,50 @@ run_checks() {
   local out
   out="$(mktemp -d)"
   javac -nowarn -Xlint:-options -encoding UTF-8 --release 8 -d "$out" \
+    "$APP_DIR/src/com/yuzu/store/StoreConfig.java" 2>/dev/null || true
+  rm -rf "$out"
+  out="$(mktemp -d)"
+  cat > "$out/StoreConfigStub.java" <<'EOF'
+package com.yuzu.store;
+final class StoreConfig { static final int DEFAULT_RELAY_PORT = 9100; }
+EOF
+  javac -nowarn -Xlint:-options -encoding UTF-8 --release 8 -d "$out" \
+    "$out/StoreConfigStub.java" \
     "$APP_DIR/src/com/yuzu/store/CardFrameParser.java" \
     "$APP_DIR/src/com/yuzu/store/PrintRelay.java" \
+    "$APP_DIR/src/com/yuzu/store/UsbRelayPlanner.java" \
+    "$APP_DIR/src/com/yuzu/store/EscPosRaster.java" \
     "$APP_DIR/src/com/yuzu/store/BridgeServer.java" \
     "$APP_DIR/src/com/yuzu/store/InstanceGate.java" \
     "$APP_DIR/src/com/yuzu/store/UpdatePolicy.java" \
     "$APP_DIR"/test/*.java
   java -Dstdout.encoding=UTF-8 -Dfile.encoding=UTF-8 -cp "$out" com.yuzu.store.CardFrameCheck "$REPO_ROOT/tests/fixtures/card-frames.txt"
   java -Dstdout.encoding=UTF-8 -Dfile.encoding=UTF-8 -cp "$out" com.yuzu.store.PrintRelayCheck
+  java -Dstdout.encoding=UTF-8 -Dfile.encoding=UTF-8 -cp "$out" com.yuzu.store.UsbRelayPlanCheck
   java -Dstdout.encoding=UTF-8 -Dfile.encoding=UTF-8 -cp "$out" com.yuzu.store.BridgeCheck "$@"
   java -Dstdout.encoding=UTF-8 -Dfile.encoding=UTF-8 -cp "$out" com.yuzu.store.GateCheck
   rm -rf "$out"
 }
+COMPILE_ONLY=0
 if [ "${1:-}" = "--check" ]; then
   shift
   run_checks "$@"
   exit 0
+elif [ "${1:-}" = "--compile-check" ]; then
+  shift
+  COMPILE_ONLY=1
 fi
 
-if [ -z "${YUZU_APK_KEY_PASS:-}" ]; then
-  echo "要设 YUZU_APK_KEY_PASS（发布密钥的密码，不写进仓库）" >&2
-  exit 1
-fi
-KEYSTORE="${YUZU_APK_KEYSTORE:-$HOME/.android-dev-tools/keys/yuzu-store-release.jks}"
-if [ ! -f "$KEYSTORE" ] && [ "${YUZU_APK_NEW_KEY:-}" != "1" ]; then
-  echo "找不到发布密钥 ${KEYSTORE}。第一次出正式包才新建（YUZU_APK_NEW_KEY=1）；装过的设备只认原来那把，换钥匙要卸载重装。" >&2
-  exit 1
+if [ "$COMPILE_ONLY" -ne 1 ]; then
+  if [ -z "${YUZU_APK_KEY_PASS:-}" ]; then
+    echo "要设 YUZU_APK_KEY_PASS（发布密钥的密码，不写进仓库）" >&2
+    exit 1
+  fi
+  KEYSTORE="${YUZU_APK_KEYSTORE:-$HOME/.android-dev-tools/keys/yuzu-store-release.jks}"
+  if [ ! -f "$KEYSTORE" ] && [ "${YUZU_APK_NEW_KEY:-}" != "1" ]; then
+    echo "找不到发布密钥 ${KEYSTORE}。第一次出正式包才新建（YUZU_APK_NEW_KEY=1）；装过的设备只认原来那把，换钥匙要卸载重装。" >&2
+    exit 1
+  fi
 fi
 
 if [ -z "${ANDROID_SDK:-}" ]; then
@@ -324,6 +343,13 @@ with zipfile.ZipFile(res) as zin, zipfile.ZipFile(out, "w") as zout:
         put(zout, f"lib/{abi}/{os.path.basename(p)}", open(p, "rb").read(), False)
 PY
 zipalign -f -p 4 "$BUILD_DIR/apk/unaligned.apk" "$BUILD_DIR/apk/aligned.apk"
+
+if [ "$COMPILE_ONLY" -eq 1 ]; then
+  zipalign -c -p 4 "$BUILD_DIR/apk/aligned.apk"
+  echo "=== Android SDK 编译与 DEX 打包核对通过（--compile-check，未签名） ==="
+  rm -rf "$BUILD_DIR"
+  exit 0
+fi
 
 echo "[8/8] 签名（apksigner v1+v2+v3），写 latest.json..."
 if [ ! -f "$KEYSTORE" ]; then

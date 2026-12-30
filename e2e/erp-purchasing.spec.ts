@@ -157,10 +157,15 @@ test.describe('ERP 采购五项（v0.7.29）', () => {
     await page.goto('/erp/petty/accounts');
     await expect(page.getByTestId(`petty-account-${dept.id}`)).toBeVisible();
     await page.getByTestId(`petty-account-edit-${dept.id}`).click();
-    const other = ((await (await page.request.get('/api/erp/expenses/handlers')).json()) as { id: number }[]).find((h) => h.id !== me.staff.id)!;
-    await pickStaff(page, 'pa-custodian', other.id);
+    // 经办人列表还会包含点餐验收创建的平板。选用在职的演示采购员，与财总分开。
+    await pickStaff(page, 'pa-custodian', '周一（采购）');
     await page.getByTestId('pa-limit').fill('2000');
-    await page.getByTestId('petty-account-save').click();
+    const [saved] = await Promise.all([
+      page.waitForResponse((r) => r.request().method() === 'PUT' && new URL(r.url()).pathname === `/api/erp/petty/accounts/${dept.id}`),
+      page.getByTestId('petty-account-save').click(),
+    ]);
+    expect(saved.status(), await saved.text()).toBe(200);
+    expect((await saved.json()).custodian.id).not.toBe(me.staff.id);
     // 定额 ¥2,000 − 余额 ¥500 = 建议补足 ¥1,500
     await expect(page.getByTestId(`petty-topup-${dept.id}`)).toContainText('1,500');
 

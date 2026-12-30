@@ -1,9 +1,13 @@
 <?xml version="1.0" encoding="utf-8"?>
-<!-- 常见 USB 转串口芯片（读卡器里用的）：沁恒 CH34x、芯科 CP210x、FTDI、旗胜 PL2303，以及标准 CDC 串口 -->
+<!-- 外接 USB 硬件白名单（插上时系统弹一次「默认由柚子门店打开」，勾选默认后重启也永久免弹窗）：
+     · USB 转串口芯片（读卡器）：沁恒 CH34x、芯科 CP210x、FTDI、旗胜 PL2303、CDC 串口（class 2）
+     · 标准 USB 打印机（class 7）与爱普生出厂默认 Vendor Class（vendor-id 1208 = 0x04B8，TM-T83III-511 等开箱直插即认） -->
 <resources>
     <usb-device vendor-id="6790" />
     <usb-device vendor-id="4292" />
     <usb-device vendor-id="1027" />
     <usb-device vendor-id="1659" />
+    <usb-device vendor-id="1208" />
     <usb-device class="2" />
+    <usb-device class="7" />
 </resources>

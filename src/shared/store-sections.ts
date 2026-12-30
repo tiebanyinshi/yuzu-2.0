@@ -15,11 +15,11 @@ import { ALL_PERMISSION_POSITIONS, LINED_DEPARTMENTS, type LinedDepartment } fro
 export const DEPT_SECTIONS = ['kangmei', 'leisure', 'dining'] as const;
 export type DeptSection = (typeof DEPT_SECTIONS)[number];
 
-/** 每个板块归哪几个部门 */
+/** 每个板块归哪几个部门（店主 2026-12-30：水吧、果吧归娱乐部运营，娱乐部侧栏开放水吧果吧/餐饮工作台入口） */
 export const SECTION_DEPARTMENTS: Record<DeptSection, readonly LinedDepartment[]> = {
   kangmei: ['kangmei', 'wellness'],
   leisure: ['ent'],
-  dining: ['dining', 'kitchen'],
+  dining: ['dining', 'kitchen', 'ent'],
 };
 
 export interface SectionStaff {
@@ -37,6 +37,9 @@ function lineDepartmentOf(position: string | null | undefined): LinedDepartment 
 /** 看全部板块的账号：店主、店总（旧岗位）、总裁、总经办、技术支持部 */
 export const seesAllSections = (s: SectionStaff): boolean =>
   s.role === 'owner' || s.role === 'store_manager' || s.position === 'gmo' || (ALL_PERMISSION_POSITIONS as readonly string[]).includes(s.position ?? '');
+
+/** 仅按娱乐部岗位进入水吧/果吧工作台的账号（看全部的超级/跨部门账号仍显示完整餐饮视角） */
+export const isEntBarStaff = (s?: SectionStaff | null): boolean => !!s && !seesAllSections(s) && lineDepartmentOf(s.position) === 'ent';
 
 /**
  * 连页面地址也不进的板块（店主 2026-12-16「男宾部、女宾部……不能看房态」「娱乐部也不能看到康美养生和项目安排这些板块」）：

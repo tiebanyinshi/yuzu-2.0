@@ -7,10 +7,11 @@
 //      批量准入里没营业执照的勾不了；档案里打开看得到入库资料。
 // 依赖演示数据（seed-demo 与 seed-inventory-demo：店主 linlan，密码 yuzu2026）。会登记单据，只在门店电脑尺寸执行；名称与货架带时间戳，重跑不撞。
 // 收货只进部门小仓（不动总仓的数，不改别的用例要看的总仓库存）；采购单只下不收，留在途里。
+import { randomUUID } from 'node:crypto';
 import { expect, test } from '@playwright/test';
 import { loginToMainOrErp as login } from './portal';
 import { addReceiptPhoto } from './receipt-photo';
-import { pickItem, pickNth } from './pick-item';
+import { pickItem } from './pick-item';
 
 const today = () => new Date(Date.now() + 8 * 3600_000).toISOString().slice(0, 10);
 
@@ -30,8 +31,23 @@ test.describe('ERP 供应链优化 P03（2026-12-09）', () => {
     const tag = String(Date.now()).slice(-5);
     const shelf = `P03${tag} 吧台下柜`;
     await login(page, 'linlan');
-    await page.goto('/inventory/new/receipt');
-    await pickNth(page, 'receipt-supplier', 1);
+    const supplier = ((await (await page.request.get('/api/inventory/suppliers')).json()) as { id: number }[])[0]!;
+    const mat = ((await (await page.request.get('/api/inventory/materials')).json()) as { id: number; code: string }[]).find((m) => m.code === 'M006')!;
+    const calendarToday = ((await (await page.request.get('/api/auth/me')).json()) as { calendarToday: string }).calendarToday;
+    const made = await page.request.post('/api/purchase-orders', {
+      data: {
+        clientKey: randomUUID(),
+        supplierId: supplier.id,
+        orderDate: calendarToday,
+        approveNow: true,
+        lines: [{ materialId: mat.id, purchaseQtyMilli: 1000, priceCents: 500 }],
+      },
+    });
+    expect(made.status(), await made.text()).toBe(201);
+    const { po } = (await made.json()) as { po: { id: number } };
+
+    await page.goto(`/inventory/new/receipt?po=${po.id}`);
+    await expect(page.getByTestId('receipt-place')).toHaveCount(1);
     const wh = page.getByTestId('receipt-doc-warehouse');
     await expect(wh).toHaveValue('1');
     await expect(wh.locator('option').first()).toHaveText('总仓');
@@ -41,18 +57,11 @@ test.describe('ERP 供应链优化 P03（2026-12-09）', () => {
     const whId = (await option.getAttribute('value'))!;
     await wh.selectOption(whId);
 
-    await page.getByLabel('添加物料').fill('棉签');
-    await expect(page.getByTestId('inbound-option').first()).toContainText('M006');
-    await page.keyboard.press('Enter');
-    await page
-      .getByRole('textbox', { name: /^送达数量/ })
-      .first()
-      .fill('2');
     await expect(page.getByTestId('receipt-warehouse').first()).toContainText(whName);
     await page.getByTestId('receipt-shelf').first().fill(shelf);
     await addReceiptPhoto(page);
     await page.getByRole('button', { name: /确认收货/ }).click();
-    await expect(page.getByRole('heading', { name: '库管入库已生效' })).toBeVisible();
+    await expect(page.getByRole('heading', { name: '收货入库已生效' })).toBeVisible();
     await page.getByRole('button', { name: '查看单据' }).click();
     await expect(page.getByTestId('doc-line-shelf').first()).toContainText(`入库位置：${whName} · 货架 ${shelf}`);
 

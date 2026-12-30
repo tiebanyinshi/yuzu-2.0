@@ -28,7 +28,6 @@ it('区分实例、门店、员工、入口、部门和单据类型', () => {
     docDraftKey({ ...owner, store: { id: 2 } }, 'receipt', scope),
     docDraftKey({ ...owner, staff: { id: 4 } }, 'receipt', scope),
     docDraftKey({ ...owner, instance: 'demo' }, 'receipt', scope),
-    docDraftKey(owner, 'receipt', { ...scope, kind: 'direct' }),
     docDraftKey(owner, 'receipt', { ...scope, kind: 'urgent' }),
     docDraftKey(owner, 'opening', scope),
     ...[1, 2].map((id) => docDraftKey(owner, 'opening', { kind: 'dept', dept: { id, name: '部门', warehouseId: id + 10 } })),

@@ -54,6 +54,7 @@ import {
   type DishStatusFilter,
 } from '@shared/dishes';
 import { DISH_SHEET_ROOMS } from '@shared/dish-sheet';
+import { isEntBarStaff } from '@shared/store-sections';
 import { errorMessage, UncertainError } from '../../lib/api';
 import { useCan, useSession } from '../../lib/session';
 import { cn, downloadUrl, uuid } from '../../lib/utils';
@@ -102,6 +103,7 @@ export function DishesTab() {
   const can = useCan();
   const navigate = useNavigate();
   const session = useSession();
+  const entBarOnly = isEntBarStaff(session.staff) && !can(DISH_OUTLET_PERMISSIONS.restaurant);
   const toast = useToast();
   const refresh = useRefreshDishes();
   const board = useDishes();
@@ -113,7 +115,14 @@ export function DishesTab() {
   const [at, setAt] = useState<DishPlace>(ANYWHERE);
   /** 已经照着办过的是哪一次跳转（location.key） */
   const [jumped, setJumped] = useState<string | null>(null);
-  const [outlet, setOutlet] = useState<DiningOutlet | null>(null);
+  const [outlet, setOutlet] = useState<DiningOutlet | null>(() => {
+    if (jump.dish !== null || jump.station !== null || jump.zone !== null || jump.q) return null;
+    if (entBarOnly) {
+      if (can(DISH_OUTLET_PERMISSIONS.water)) return 'water';
+      if (can(DISH_OUTLET_PERMISSIONS.fruit)) return 'fruit';
+    }
+    return null;
+  });
   // 列表只列在用的（LS13）：默认只看上架的
   const [status, setStatus] = useState<DishStatusFilter>('on');
   /** 这一页里刚上下架的几道：换了状态也留在原处（CY6），换筛选以后才按新状态归位 */
@@ -159,7 +168,8 @@ export function DishesTab() {
   const canMedia = can('emenu.manage');
   const mediaable = (_d: DishRow) => canMedia;
   // 上下架以后这一道留在原处、页面不跳（CY6）：这一页开着时按第一次取到的先后排，上传菜品表以后重排（表里行的先后）
-  const { rows: everything, rebase } = useStableOrder(board.data?.dishes ?? NO_DISHES, !!board.data);
+  const { rows: rawEverything, rebase } = useStableOrder(board.data?.dishes ?? NO_DISHES, !!board.data);
+  const everything = useMemo(() => (entBarOnly ? rawEverything.filter((d) => d.outlet === 'water' || d.outlet === 'fruit') : rawEverything), [entBarOnly, rawEverything]);
   // 删除了的不算在表里，也不列（LS6）：要恢复的在最底下「已删除的菜」里
   const all = useMemo(() => everything.filter((d) => !d.deleted), [everything]);
   const deletedRows = useMemo(() => everything.filter((d) => d.deleted), [everything]);
@@ -465,7 +475,7 @@ export function DishesTab() {
               只看{atText}的菜，点一下看全部
             </Button>
           )}
-          <OutletFilter value={outlet} onChange={setOutlet} counts={counts} testPrefix="dishes" />
+          <OutletFilter value={outlet} onChange={setOutlet} counts={counts} testPrefix="dishes" allowed={entBarOnly ? ['water', 'fruit'] : undefined} />
           {/* 手持点单机上放不下四格时这一排自己左右滑 */}
           <div className="w-full max-w-full overflow-x-auto sm:w-auto">
             <Segmented value={status} onChange={pickStatus} options={STATUS_OPTIONS} ariaLabel="状态" className="w-full sm:w-auto" />

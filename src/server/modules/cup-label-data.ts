@@ -97,17 +97,19 @@ async function labelsOf(db: Db, orderNo: string, drinks: CupRow[]): Promise<CupL
   };
 }
 
-/** 浏览器的杯贴页、水吧 F7、打到标签机：一单里有水吧的饮品就只打水吧的（同一单可能还点了菜）；都没设点单分类的照全部打 */
+const isBarLabelOutlet = (o: DiningOutlet | null): boolean => o === 'water' || o === 'fruit';
+
+/** 浏览器的杯贴页、吧台 F7、打到标签机：水吧与果吧共用一台标签机，一单里有水吧或果吧的商品就只打水吧、果吧的（同一单可能还点了餐厅菜）；都没设点单分类的照全部打 */
 export async function cupLabels(db: Db, orderNo: string): Promise<CupLabels> {
   const rows = (await cupRows(db, orderNo)).filter((r) => r.addonOf === null);
   if (!rows.length) throw notFound('这一单没有能打杯贴的饮品');
-  const drinks = rows.some((r) => r.outlet === 'water') ? rows.filter((r) => r.outlet === 'water') : rows;
+  const drinks = rows.some((r) => isBarLabelOutlet(r.outlet)) ? rows.filter((r) => isBarLabelOutlet(r.outlet)) : rows;
   return labelsOf(db, orderNo, drinks);
 }
 
-/** 下单自动出杯贴登记时：这一单里水吧的饮品（出品单 id，加料不算）；没有的返回空 */
+/** 下单自动出杯贴登记时：这一单里水吧、果吧的商品（共用一台标签机，出品单 id，加料不算）；没有的返回空 */
 export async function waterDrinkIds(db: Db, orderNo: string): Promise<number[]> {
-  return (await cupRows(db, orderNo)).filter((r) => r.addonOf === null && r.outlet === 'water').map((r) => r.kitchenItemId);
+  return (await cupRows(db, orderNo)).filter((r) => r.addonOf === null && isBarLabelOutlet(r.outlet)).map((r) => r.kitchenItemId);
 }
 
 /** 下单自动出杯贴打的时候：只打登记的那几行里还没退的；都退了返回 null（不打） */

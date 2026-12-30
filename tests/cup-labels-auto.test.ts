@@ -148,8 +148,8 @@ test('后台：选杯贴标签机', async ({ step }) => {
 });
 
 describe('下单自动出杯贴', () => {
-  test('饮品拆张、设备停用和取消打印', async ({ step }) => {
-    await step('只打水吧的饮品：一杯一张、打包的写「打包」；同一单的果吧、餐厅不打；只派一次', async () => {
+  test('饮品与果吧共用标签机拆张、设备停用和取消打印', async ({ step }) => {
+    await step('水吧与果吧共用一台标签机：一杯/一份一张、打包的写「打包」；同一单的餐厅菜不打；只派一次', async () => {
       const o = await order([
         { name: '柠檬茶', quantity: 1, takeaway: true },
         { name: '柠檬茶', quantity: 1 },
@@ -157,17 +157,17 @@ describe('下单自动出杯贴', () => {
         { name: '宫保鸡丁', quantity: 1 },
       ]);
       const t = await ticketOf(o);
-      expect(t?.kitchenItemIds).toHaveLength(2);
+      expect(t?.kitchenItemIds).toHaveLength(3);
       const before = label.jobs.length;
       expect(await dispatchCupLabels(deps())).toBe(1);
       await settle();
       expect((await prints(t!.id)).map((p) => [p.reason, p.status, Number(p.deviceId)])).toEqual([['first', 'done', labelId]]);
       expect(label.jobs.length).toBe(before + 1);
       const buf = label.jobs.at(-1)!;
-      expect(count(buf, NEXT_LABEL)).toBe(2);
+      expect(count(buf, NEXT_LABEL)).toBe(3);
       const text = decodePrintedText(buf);
-      for (const s of ['桌 A1', '1/2', '2/2', '柠檬茶', '打包', o]) expect(text, s).toContain(s);
-      for (const s of ['西瓜汁', '宫保鸡丁']) expect(text, s).not.toContain(s);
+      for (const s of ['桌 A1', '1/3', '2/3', '3/3', '柠檬茶', '西瓜汁', '打包', o]) expect(text, s).toContain(s);
+      expect(text).not.toContain('宫保鸡丁');
       // 再派一次不重打
       expect(await dispatchCupLabels(deps())).toBe(0);
       await settle();
@@ -178,8 +178,18 @@ describe('下单自动出杯贴', () => {
       expect(s.localMode).toBe(false);
       expect(s.tickets).toEqual([]);
     });
-    await step('只有果吧、餐厅的单不登记', async () => {
-      expect(await ticketOf(await order([{ name: '西瓜汁', quantity: 2 }]))).toBeNull();
+    await step('只有果吧的单自动打到共用标签机（一份一张）；只有餐厅的单不登记', async () => {
+      const before = label.jobs.length;
+      const fo = await order([{ name: '西瓜汁', quantity: 2 }]);
+      const ft = await ticketOf(fo);
+      expect(ft?.kitchenItemIds).toHaveLength(1);
+      expect(await dispatchCupLabels(deps())).toBe(1);
+      await settle();
+      expect(label.jobs.length).toBe(before + 1);
+      const fbuf = label.jobs.at(-1)!;
+      expect(count(fbuf, NEXT_LABEL)).toBe(2);
+      const ftext = decodePrintedText(fbuf);
+      for (const s of ['桌 A1', '1/2', '2/2', '西瓜汁', fo]) expect(ftext, s).toContain(s);
       expect(await ticketOf(await order([{ name: '宫保鸡丁', quantity: 1 }]))).toBeNull();
     });
     await step('标签机离线：进「等打印机恢复」、吧台页列出来；恢复后补打，不再列', async () => {
