@@ -54,11 +54,13 @@
 - 合并列车按场景并行，每个用例都有自己的临时 Git 仓库。复测整组时用 `npm run test:unit` 或 `npx vitest run -c vitest.unit.config.ts tests/merge-train`，别只跑同名的单个文件。
 - 重复构建时，32 KiB 以上的可压缩资源按内容、压缩参数与 Node 版本复用。两种压缩结果都须完整解压并逐字节匹配原文件。缓存位于 `.cache/compression-v1/`，缺失或损坏时重建。计时需分开记录冷、热两轮。
 
+本机复现测试计划中的全量单元和集成时，用 `npm run test:quick -- --all`。它直接按当前工作树列出两档，沿用独立测试库，不依赖与 `origin/main` 的差异。加 `--list` 可核对文件，或加 `--isolated` 使用一次性库。浏览器按计划另跑。
+
 独立工作树可用 `npm run test:quick -- --isolated`。先用 `--list` 查看选择。无数据库组和集成组共享同一份计划。全量时核对两组不重叠且合起来覆盖全部测试文件，空清单不启动 Vitest。CI 门禁与正式验收范围保持不变。
 
 指定文件复现用 `node scripts/yuzu.mjs test tests/inventory.test.ts`。本机 Docker 一次性 PostgreSQL 16，模板迁移一次，每个进程用独立副本。单进程临时库也可用模板。普通单进程测试仍可使用没有建库权限的账号。详见[隔离边界和清理](WORKSPACE.md)。计时记录用例清单、通过数、进程数、冷启动开销与多轮中位数，区分本机定向反馈和整套 CI。
 
-**店主 2026-12-03（Z12，全仓都这样）：本地只跑秒级用例、快测和这次新写的用例，全量交给 CI。** 交 PR 前本机跑 `npm run lint`、`npm run test:unit`、`npm run test:quick`，再加这次新写或改过的用例（集成测试 `npx vitest run tests/<文件>.test.ts`，浏览器用例按文件跑）；整条门禁、`npm test` 全量与浏览器全量不在本机跑，改到高风险目录也一样。CI 照旧是合并门禁（PR 上按第 6 节的风险挑、main 每次合并全量），这一条不改 CI。
+**店主 2026-12-03（Z12，全仓都这样）：本地只跑秒级用例、快测和这次新写的用例，全量交给 CI。** 交 PR 前本机跑 `npm run lint` 和 `npm run test:quick`。快测已包含 `npm run test:unit` 的全部用例，同一份代码通过快测后不必再单跑一遍。还要核对这次新写或改过的用例（集成测试 `npx vitest run tests/<文件>.test.ts`，浏览器用例按文件跑）；整条门禁、`npm test` 全量与浏览器全量不在本机跑，改到高风险目录也一样。CI 照旧是合并门禁（PR 上按第 6 节的风险挑、main 每次合并全量），这一条不改 CI。
 
 **三档（工程治理三期）**——写代码途中别动不动跑全量，按档来：
 

@@ -61,6 +61,7 @@ interface Job {
   seconds: number;
 }
 const p = planModule as {
+  commandsFor: (plan: Plan) => string[];
   globToRegExp: (glob: string) => RegExp;
   classifyFile: (file: string) => { level: string; why: string };
   moduleKeywords: (file: string) => string[];
@@ -269,12 +270,15 @@ describe('挑用例', () => {
 
   test('显式全量与纯文档改动', async ({ step }) => {
     await step('要全量（main 上、ci:full、[ci full]）：照全量', () => {
-      expect(plan(['docs/TESTING.md'], { forceFull: 'main 上的推送' }).full).toBe(true);
+      const full = plan(['docs/TESTING.md'], { forceFull: 'main 上的推送' });
+      expect(full.full).toBe(true);
+      expect(p.commandsFor(full)).toEqual(['npm run test:quick -- --all', expect.stringContaining('npx playwright test')]);
     });
 
     await step('只改文档：不跑集成测试与浏览器验收', () => {
       const r = plan(['docs/TESTING.md']);
       expect(r.risk).toBe('docs');
+      expect(p.commandsFor(r)).toEqual(['npm run test:unit']);
       expect(r.integration.files).toEqual([]);
       expect(r.e2e.units).toEqual([]);
     });
@@ -302,6 +306,7 @@ describe('挑用例', () => {
     const r = plan(['src/server/modules/dishes.ts']);
     expect(r.full).toBe(false);
     expect(r.integration.files).toEqual(['tests/acceptance.test.ts', 'tests/dishes.test.ts']);
+    expect(p.commandsFor(r).slice(0, 2)).toEqual(['npm run test:unit', 'npx vitest run tests/acceptance.test.ts tests/dishes.test.ts']);
     expect(r.e2e.units.map((u) => u.file).sort()).toEqual(['e2e/dishes.spec.ts', 'e2e/flows.spec.ts']); // 只改服务端：不加页面布局冒烟
     expect(r.jobs.upgrade).toBe(false);
   });

@@ -262,7 +262,7 @@ async function choose(args) {
     return { run, left: [], reason: '' };
   }
   const { collectRepo, makePlan, moduleKeywords, specMatches } = await import('./test-plan.mjs');
-  const repo = collectRepo({ base: args.base, head: null });
+  const repo = await collectRepo({ base: args.base, head: null });
   const plan = makePlan(repo);
   const units = plan.e2e.units.filter((u) => u.project === PROJECT);
   if (!units.length) {
