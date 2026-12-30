@@ -1056,8 +1056,9 @@ export function CashierDeskPage() {
   const cashRules = useCashRules();
   // 用会员储值收一笔；亮会员码结账第二批（LM12）：记这一笔之前就请客人亮码、没会员的扫码先挂上、结账区直接扫会员码（cashierDeskWalletPay.ts）
   const walletOn = { proofOn: cashRules.walletProof, backfill: backfill.state.active, away: !!awayPlan, leave: !!leavePlan, members: payMembers, canConsume: can('consume.create') };
+  const walletNow = { fetching: preview.isFetching, pay, remaining: payRemain, methods: payMs };
   const walletAsk = { visit: v && open && !v.member && payIds.includes(v.id) ? v : null, askProof: member.askProof, attachToPay: member.attachToPay, recharge: topUp.allowed ? setRechargeId : null };
-  const { payWallet, payByMemberCode } = useWalletPay({ ...walletOn, ...walletAsk, pay, remaining: payRemain, methods: payMs, autoSubmit, setPayText, setPayM, setPayStep, note: setPayNote, toast });
+  const { payWallet, payByMemberCode } = useWalletPay({ ...walletOn, ...walletAsk, ...walletNow, autoSubmit, setPayText, setPayM, setPayStep, note: setPayNote, toast });
   const payScanned = (raw: string) => !op.locked && shiftReady.ready && pay.remaining !== null && !payStep && payByMemberCode(raw); // 收款中扫码盒扫到会员码（读卡那一层交过来的）
   const change = pay.rows.reduce((sum, r, i) => sum + (r.method === 'cash' && r.tendered.trim() ? (cashChange(r, pay.rowCents[i] ?? null, cashRules.hkdRatePpm)?.change ?? 0) : 0), 0);
   const checks = reviewChecksOf({ waitingNos, unstartedOk, plain: !leavePlan && !awayPlan, change, due: pay.due ?? 0, bigLimit: cashRules.bigChangeCents, bigOk }); // 核对清单里还要确认的

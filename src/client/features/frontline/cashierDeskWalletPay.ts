@@ -29,6 +29,8 @@ export function useWalletPay(o: {
   canConsume: boolean;
   /** 焦点手牌：在这次结账里、还没会员的，扫码先挂上 */
   visit: VisitDetail | null;
+  /** 应收正在重取（刚挂上会员、账还没按会员算好的那一会儿） */
+  fetching: boolean;
   pay: ReturnType<typeof usePayRows>;
   remaining: number;
   methods: PayMethods;
@@ -39,17 +41,25 @@ export function useWalletPay(o: {
   note: (n: PayNote | null) => void;
   toast: ReturnType<typeof useToast>;
   askProof: (memberId: number, scanned?: string) => Promise<WalletProof | null | undefined>;
-  attachToPay: (x: VisitDetail, scanned?: string) => void;
+  attachToPay: (x: VisitDetail, scanned?: string) => Promise<unknown>;
   /** 能充值的给「去充值」 */
   recharge: ((memberId: number) => void) | null;
 }) {
+  const attaching = useRef(false);
   /** 记这一笔。typed：手输的金额；scanned：结账区直接扫到的会员码；proved：这一位刚核对过，接着记 */
   const payWallet = (typed: number | null, scanned?: string, proved?: number): void => {
     const { members, pay, methods, toast } = o;
     if (o.backfill) return toast({ tone: 'error', title: '补录的结账不能用会员储值', body: '按纸质单上的实际收款方式登记' });
     if (o.away && !members) return o.note({ tone: 'info', title: '会员余额还没取到', body: '稍等一下再按回车' });
     if (!(members?.length && o.canConsume)) {
-      if (o.proofOn && o.canConsume && members && !o.away && !o.leave && o.visit) return o.attachToPay(o.visit, scanned);
+      if (o.proofOn && o.canConsume && members && !o.away && !o.leave) {
+        // 正在挂、刚挂上账还在按会员重新算：这时手里的账是旧的，不再问一遍挂会员、也不说「没有会员」
+        if (attaching.current || o.fetching) return o.note({ tone: 'info', title: '账还在重新算', body: '稍等一下再按回车' });
+        if (o.visit) {
+          attaching.current = true;
+          return void o.attachToPay(o.visit, scanned).finally(() => (attaching.current = false));
+        }
+      }
       return toast({ tone: 'info', title: '这几张手牌上没有能用储值的会员', body: '先按 F1 把会员记到手牌上' });
     }
     // I15：扣谁、扣多少（手输的金额、余额、当天额度取小）先算好；扣不了直接说原因，不插 ¥0 行、没会员的行

@@ -147,7 +147,7 @@ export function useCashierMember(o: {
     askPins: desk.askPins,
     /** 第二批 LM12：选会员卡回车就请客人亮码；手牌上还没会员的扫码（刷卡）先挂上，同一次扫码顺手换好凭证 */
     askProof: desk.askProof,
-    attachToPay: (x: VisitDetail, scanned?: string) => void desk.attach(x, scanned ? { scanned } : {}),
+    attachToPay: (x: VisitDetail, scanned?: string) => desk.attach(x, scanned ? { scanned } : {}),
     /** 抬头会员那一行的两个按钮 */
     acts: { setPin: (m: { id: number; name: string }) => void desk.setPin(m), detach: (x: MemberVisit) => void desk.detach(x) } satisfies MemberActs,
     pending: [...desk.pending, { name: '代付', op: payByOp }],

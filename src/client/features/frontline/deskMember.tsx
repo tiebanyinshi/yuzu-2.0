@@ -374,12 +374,12 @@ export function useDeskMember(o: {
       }));
     if (!term?.trim()) return;
     const proof = memberProofOf(term.trim());
-    if (proof.kind === 'mp_code') return void post(x, { via: 'mp_code', code: proof.code }, '扫码', pay && proof.code);
+    if (proof.kind === 'mp_code') return void (await post(x, { via: 'mp_code', code: proof.code }, '扫码', pay && proof.code));
     if (proof.kind === 'other') return toast({ tone: 'error', title: '挂会员只能刷会员卡或扫小程序会员码', body: '按名字查到的不能直接挂；没带卡也没手机的敲手机号，请值班经理授权' });
     if (proof.kind === 'phone') {
       // 11 位以 1 开头的也可能是卡号：先只读地当卡号认一下，认不出再按手机号走授权（不先报一句「卡号不对」）
       const asCard = await api.get<CashierMemberHit>(`/api/frontdesk/member-proof?card=${proof.phone}`).catch(() => null);
-      if (asCard) return void post(x, { via: 'card', cardNo: proof.phone }, '刷卡', pay && proof.phone);
+      if (asCard) return void (await post(x, { via: 'card', cardNo: proof.phone }, '刷卡', pay && proof.phone));
       return void byPhone(x, proof.phone);
     }
     const r = await post(x, { via: 'card', cardNo: proof.cardNo }, '刷卡', pay && proof.cardNo);

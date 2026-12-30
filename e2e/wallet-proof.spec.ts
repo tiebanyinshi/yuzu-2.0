@@ -13,6 +13,7 @@ import { checkoutRoundOff, checkoutServiceFee, withServiceFees } from '../src/sh
 import { formatYuan } from '../src/shared/money';
 import { waivedOf } from '../src/shared/tag-deposit';
 import { loginThroughPortal as login } from './portal';
+import { watchPreviews } from './preview-settled';
 import { ensureShift } from './shift';
 
 /** 人手敲字的间隔：快于 50 毫秒的一串会被认成读卡器（同 frontline-cashier.spec.ts 的 HAND_DELAY） */
@@ -248,10 +249,24 @@ test('结账区直接扫到会员码：改用会员卡、拿这个码核对；�
     const v = await enter(page);
     await toPay(page, v.tag, await v.due());
     await payByCard(page);
-    await expect(page.getByRole('group', { name: '用会员卡付款：先挂会员' })).toBeVisible();
+    const attachAsk = page.getByRole('group', { name: '用会员卡付款：先挂会员' });
+    await expect(attachAsk).toBeVisible();
+    // 把应收预览按住：挂上以后账还没按会员算好就按回车——写「账还在重新算」，不再问一遍挂会员、也不说没有会员
+    const priced = watchPreviews(page);
+    const isPreview = (url: URL) => url.pathname === '/api/frontdesk/checkout-preview';
+    let release = () => {};
+    const held = new Promise<void>((r) => (release = r));
+    await page.route(isPreview, async (route) => (await held, route.continue()));
     await page.keyboard.type(cardNo, { delay: HAND_DELAY });
     await page.keyboard.press('Enter');
     await expect(page.getByText(`会员「刷卡先挂」刷卡挂到手牌 ${v.tag}`)).toBeVisible();
+    await payByCard(page);
+    await expect(page.getByText('账还在重新算')).toBeVisible();
+    await expect(attachAsk).toHaveCount(0);
+    await expect(summary).toHaveCount(0);
+    release();
+    await priced(); // 账按会员重新算好了
+    await page.unroute(isPreview);
     await expect(page.getByTestId('bill-member-acts')).toBeVisible();
     const due = await v.due();
     test.skip(due <= 0, '这家店会员入场不收门票、此刻没有应收（结账那一步走不到）');
