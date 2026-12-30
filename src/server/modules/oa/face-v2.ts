@@ -32,7 +32,7 @@ import {
 } from '@shared/oa-face';
 import type { FaceResult, FaceServiceStatus } from '@shared/oa';
 import type { AppConfig } from '../../config';
-import type { Db, Sql, Tx } from '../../db';
+import type { Db, Sql, TransactionSource, Tx } from '../../db';
 import { guard } from '../../auth/guard';
 import { permissionHolders } from '../../auth/holders';
 import { writeAudit } from '../../lib/audit';
@@ -42,7 +42,7 @@ import { currentStoreId } from '../../lib/store-context';
 import { parse } from '../../lib/validate';
 import { decryptFeature, encryptFeature, faceKeyOf, type FaceKey } from '../../face/crypto';
 import { createLocalEngine, createMockEngine, type FaceEngine, type MeasureResult } from '../../face/engine';
-import { readBlobBuffer } from '../blobs';
+import { blobOffloadMode, cleanupQuarantinedAfterCommit, placeBufferBlob, readBlobBuffer, registerBlobObject, withBlobGcSharedLock } from '../blobs';
 import { frontFaces } from '@shared/face-detect';
 import {
   cosine,
@@ -791,27 +791,56 @@ export function registerOaFaceV2Routes(app: FastifyInstance, { sql, config }: De
     const uprightTry = channelOf(req) === 'staffmp';
     const verdict =
       c.purpose === 'enroll' ? await judgeEnroll(config, c, frames, uprightTry, { device: input.device, captureMode: input.captureMode }) : await judgePunch(sql, config, c, frames, uprightTry);
-    const out = await sql.begin(async (tx) => {
-      const locked = await load(tx, true);
-      if (!locked || locked.analyzedAt) return locked!;
-      // 留下的帧存成自己的附件（还没挂上：打卡时挂到打卡上、提交录入时挂到录入上；没用上的 24 小时后自动清掉）
-      const names = c.purpose === 'enroll' ? ['人脸-正面.jpg', '人脸-稍向左.jpg', '人脸-稍向右.jpg'] : ['刷脸.jpg'];
-      const photoIds: number[] = [];
-      for (const [k, data] of verdict.keep.entries()) {
-        const [photo] = await tx<{ id: number }[]>`
-          INSERT INTO oa_attachments (client_key, uploaded_by, file_name, mime, size_bytes, sha256, data)
-          VALUES (${randomUUID()}, ${me}, ${names[k] ?? '刷脸.jpg'}, 'image/jpeg', ${data.length}, ${createHash('sha256').update(data).digest('hex')}, ${data}) RETURNING id`;
-        photoIds.push(Number(photo!.id));
-      }
-      const detail = c.purpose === 'enroll' ? { ...verdict.detail, photoIds } : verdict.detail;
-      const [saved] = await tx<ChallengeRow[]>`
-        UPDATE oa_face_challenges SET analyzed_at = now(), face_result = ${verdict.faceResult}, face_liveness = ${verdict.liveness},
-          face_score = ${verdict.score}, detail = ${tx.json(detail as never)}, photo_id = ${c.purpose === 'punch' ? (photoIds[0] ?? null) : null}
-        WHERE id = ${id}
-        RETURNING ${CHALLENGE_COLS(tx)}`;
-      if (c.purpose === 'punch' && verdict.faceResult === 'mismatch') await notifyRepeatedFailures(tx, me, req.actor.displayName);
-      return saved!;
-    });
+    const names = c.purpose === 'enroll' ? ['人脸-正面.jpg', '人脸-稍向左.jpg', '人脸-稍向右.jpg'] : ['刷脸.jpg'];
+    const kept = verdict.keep.map((data, k) => ({
+      name: names[k] ?? '刷脸.jpg',
+      data,
+      sha: createHash('sha256').update(data).digest('hex'),
+    }));
+    const writeChallengeTx = (db: TransactionSource, storage: 'db' | 'external') =>
+      db.begin(async (tx) => {
+        const locked = await load(tx, true);
+        if (!locked || locked.analyzedAt) return { row: locked!, created: false };
+        // 留下的帧存成自己的附件（还没挂上：打卡时挂到打卡上、提交录入时挂到录入上；没用上的 24 小时后自动清掉）
+        const photoIds: number[] = [];
+        for (const item of kept) {
+          const objectId = storage === 'external' ? await registerBlobObject(tx, { domain: 'oa', sha256: item.sha, sizeBytes: item.data.length }) : null;
+          const [photo] = await tx<{ id: number }[]>`
+            INSERT INTO oa_attachments (client_key, uploaded_by, file_name, mime, size_bytes, sha256, data, storage, object_id)
+            VALUES (${randomUUID()}, ${me}, ${item.name}, 'image/jpeg', ${item.data.length}, ${item.sha}, ${storage === 'external' ? null : item.data}, ${storage}, ${objectId})
+            RETURNING id`;
+          photoIds.push(Number(photo!.id));
+        }
+        const detail = c.purpose === 'enroll' ? { ...verdict.detail, photoIds } : verdict.detail;
+        const [saved] = await tx<ChallengeRow[]>`
+          UPDATE oa_face_challenges SET analyzed_at = now(), face_result = ${verdict.faceResult}, face_liveness = ${verdict.liveness},
+            face_score = ${verdict.score}, detail = ${tx.json(detail as never)}, photo_id = ${c.purpose === 'punch' ? (photoIds[0] ?? null) : null}
+          WHERE id = ${id}
+          RETURNING ${CHALLENGE_COLS(tx)}`;
+        if (c.purpose === 'punch' && verdict.faceResult === 'mismatch') await notifyRepeatedFailures(tx, me, req.actor.displayName);
+        return { row: saved!, created: true };
+      });
+    const out =
+      kept.length > 0 && (await blobOffloadMode(sql, 'oa')) === 'write'
+        ? await withBlobGcSharedLock(sql, async (conn) => {
+            // 事务外先写库外对象并读回核对（B7）；卷不可用直接 503，不回落库里（B9）；锁顺序：blob_gc 共享锁 → oa_face_challenges 行锁
+            const fresh = await load(conn, false);
+            if (!fresh || fresh.analyzedAt) return fresh!;
+            let storage: 'db' | 'external' = 'db';
+            const placedShas = new Set<string>();
+            for (const item of kept) {
+              if (placedShas.has(item.sha)) continue;
+              storage = await placeBufferBlob(conn, config, 'oa', item.sha, item.data);
+              if (storage !== 'external') break;
+              placedShas.add(item.sha);
+            }
+            const res = await writeChallengeTx(conn, storage);
+            if (res.created && storage === 'external') {
+              for (const sha of placedShas) await cleanupQuarantinedAfterCommit(config, 'oa', sha);
+            }
+            return res.row;
+          })
+        : (await writeChallengeTx(sql, 'db')).row;
     return challengeResult(out, await loadFaceRules(sql));
   });
 
