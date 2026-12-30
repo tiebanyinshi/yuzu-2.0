@@ -60,7 +60,7 @@ test('锁屏、计时、选游戏、断网恢复与二次确认下机', async ({
     }, seat);
   await page.goto('/netcafe/seat');
   await expect(page.getByText('请到前台刷手牌开台')).toBeVisible();
-  await expect(page.getByText(/开台后可使用 Windows 桌面/)).toBeVisible();
+  await expect(page.getByText(/开台后自动进入 Windows 桌面/)).toBeVisible();
   await expect(page.locator('time')).toHaveText('00:00');
   await expect(page.getByText(screen.tariff!)).toBeVisible();
   await expect(page.locator('footer')).toHaveText(screen.tariff!);
@@ -124,6 +124,12 @@ test('锁屏、计时、选游戏、断网恢复与二次确认下机', async ({
   await expect(page.getByText('已下机，正在返回汤崎锁屏')).toBeVisible();
   await expect(page.getByText('N003')).toHaveCount(0);
   expect(await page.evaluate(() => window.fakeStation.ended)).toBe(1);
+  await setSeat(screen.seat);
+  await expect(page.getByText('请到前台刷手牌开台')).toBeVisible();
+  await expect(page.getByRole('button', { name: '下机', exact: true })).toHaveCount(0);
+  await setSeat({ ...active, tagCode: 'N004' });
+  await expect(page.getByText('N004', { exact: true })).toBeVisible();
+  await expect(page.getByText('N003')).toHaveCount(0);
 });
 
 test('管理员核对台位，保存游戏丢回复后恢复原请求', async ({ page }) => {
