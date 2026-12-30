@@ -34,20 +34,22 @@ async function send<T>(page: Page, method: 'get' | 'post' | 'put', url: string, 
 }
 
 /**
- * 用例动过的两样：开关原来的值、开的那张手牌。收尾放在 afterEach、另开一个请求上下文：
+ * 用例动过的几样：开关原来的值、开的那张手牌、餐饮功能原来开没开（只有走桌台的那条记）。收尾放在 afterEach、另开一个请求上下文：
  * 用例超时的时候 finally 里的请求发不出去，开关留着会连累后面收储值的用例
  */
-let cleanup: { walletProofRequired: boolean; visitIds: number[] } | null = null;
+let cleanup: { walletProofRequired: boolean; visitIds: number[]; dining?: DiningSwitches } | null = null;
+type DiningSwitches = { enabled: boolean; tablesEnabled: boolean };
 
 test.afterEach(async () => {
   if (!cleanup) return;
-  const { walletProofRequired, visitIds } = cleanup;
+  const { walletProofRequired, visitIds, dining } = cleanup;
   cleanup = null;
   const owner = await request.newContext({ baseURL: process.env.E2E_BASE_URL ?? 'http://localhost:8080' });
   try {
     expect((await owner.post('/api/auth/login', { data: { username: 'linlan', password: DEMO_PASSWORD } })).ok()).toBe(true);
     // 开关改回原来的，不影响别的用例
     expect((await owner.put('/api/frontdesk/rules', { data: { walletProofRequired } })).status()).toBe(200);
+    if (dining) expect((await owner.put('/api/admin/dining/rules', { data: dining })).status()).toBe(200);
     // 没结掉的照核对收现金结掉（服务费、自动抹零照收款区的算法，同 cashier-away-f2.spec.ts 的 settle）
     for (const visitId of visitIds) {
       if (((await (await owner.get(`/api/frontdesk/visits/${visitId}`)).json()) as { status: string }).status !== 'open') continue;
@@ -352,6 +354,12 @@ test('别的能用储值收款的入口：会员工作台消费、桌台结账�
   await test.step('桌台：选会员储值以后、结账之前问', async () => {
     const TABLE = 'E2E亮码桌';
     const DISH = { name: 'E2E亮码套餐', price: 30_000 };
+    // 要餐饮与桌台开着：同一条 CI 通道里排在前面的用例（dining-817）收尾会把餐饮关掉。先记下原样再打开，收尾还原
+    const { enabled, tablesEnabled } = (await send<{ rules: DiningSwitches }>(page, 'get', '/api/admin/dining')).rules;
+    if (!enabled || !tablesEnabled) {
+      cleanup!.dining = { enabled, tablesEnabled };
+      await send(page, 'put', '/api/admin/dining/rules', { enabled: true, tablesEnabled: true });
+    }
     const m = await newMember(page, '桌台亮码');
     const tablesOf = async () => (await send<TablesAdmin>(page, 'get', '/api/admin/dining/tables')).tables;
     if (!(await tablesOf()).some((t) => t.name === TABLE)) await send(page, 'post', '/api/admin/dining/tables', { name: TABLE, area: '休闲水吧区', seats: 4 });
