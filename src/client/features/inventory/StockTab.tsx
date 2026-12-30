@@ -168,24 +168,35 @@ export function StockTab({ warehouses }: { warehouses: Warehouse[] }) {
               {more && actions.filter((t) => !main(t)).map(action)}
             </div>
           )}
-          <div className="grid grid-cols-2 gap-x-4 sm:grid-cols-4">
+          <div className="grid grid-cols-2 gap-2 sm:grid-cols-4 sm:gap-2.5">
             <StockLink
               label={noOpening ? (dept ? '总仓未录初始库存' : '未录初始库存') : dept ? '总仓物料种类' : '物料种类'}
               value={noOpening || overview.data?.materialCount}
+              tone={noOpening ? 'yuzu' : undefined}
+              active={noOpening ? !dept && filter === 'empty' : undefined}
               sub={!materials.data ? ' ' : noOpening ? `${noOpening} 项未录初始库存` : '均已录初始库存'}
               onClick={() => {
-                if (dept) chooseWarehouse(CENTRAL_WAREHOUSE_ID);
-                setFilter(noOpening ? 'empty' : 'all');
+                if (dept) {
+                  chooseWarehouse(CENTRAL_WAREHOUSE_ID);
+                  setFilter(noOpening ? 'empty' : 'all');
+                  return;
+                }
+                setFilter(noOpening && filter !== 'empty' ? 'empty' : 'all');
               }}
             />
             <StockLink
               label={dept ? '总仓低库存' : '低库存提醒'}
               value={overview.data?.lowCount}
               tone={overview.data?.lowCount ? 'clay' : undefined}
+              active={!dept && filter === 'low'}
               sub="可用天数或数量不足"
               onClick={() => {
-                if (dept) chooseWarehouse(CENTRAL_WAREHOUSE_ID);
-                setFilter('low');
+                if (dept) {
+                  chooseWarehouse(CENTRAL_WAREHOUSE_ID);
+                  setFilter('low');
+                  return;
+                }
+                setFilter(filter === 'low' ? 'all' : 'low');
               }}
             />
             <StockLink
@@ -198,6 +209,7 @@ export function StockTab({ warehouses }: { warehouses: Warehouse[] }) {
             <StockLink
               label="今日收发"
               value={overview.data ? overview.data.todayIn + overview.data.todayOut : undefined}
+              tone={overview.data && overview.data.todayIn + overview.data.todayOut > 0 ? 'pine' : undefined}
               sub={overview.data ? `入库 ${overview.data.todayIn} 单 · 出库 ${overview.data.todayOut} 单` : ' '}
               onClick={() => navigate(`/inventory/docs?from=${session.calendarToday}&to=${session.calendarToday}`)}
             />
@@ -359,16 +371,37 @@ export function StockTab({ warehouses }: { warehouses: Warehouse[] }) {
   );
 }
 
-function StockLink({ label, value, sub, tone, onClick }: { label: string; value: number | undefined; sub: string; tone?: 'clay' | 'yuzu'; onClick: () => void }) {
+function StockLink({ label, value, sub, tone, active, onClick }: { label: string; value: number | undefined; sub: string; tone?: 'clay' | 'yuzu' | 'pine'; active?: boolean; onClick: () => void }) {
+  const bar = active ? 'bg-pine' : tone === 'clay' ? 'bg-clay' : tone === 'yuzu' ? 'bg-yuzu' : tone === 'pine' ? 'bg-pine' : 'bg-line-strong';
+  const num = tone === 'clay' ? 'text-clay' : tone === 'yuzu' ? 'text-yuzu-deep' : tone === 'pine' ? 'text-pine' : 'text-ink';
   return (
     <button
       type="button"
+      aria-pressed={active}
       onClick={onClick}
       title={sub}
-      className="tap relative flex min-h-9 items-center justify-between gap-1 rounded-md px-1 text-[13px] font-semibold text-ink-2 hover:bg-paper-2 sm:justify-start sm:gap-2"
+      className={cn(
+        'tap group relative flex min-h-11 items-center justify-between gap-1.5 rounded-sm border py-1.5 pr-2.5 pl-3 text-left shadow-card transition-colors sm:min-h-[46px] sm:gap-2 sm:py-2 sm:pr-2.5 sm:pl-3.5',
+        active ? 'border-pine bg-pine-tint ring-1 ring-pine/20' : 'border-line-strong bg-card hover:border-pine/60',
+      )}
     >
-      {label}
-      <span className={cn('num text-[15px] font-bold', tone === 'clay' ? 'text-clay' : tone === 'yuzu' ? 'text-yuzu-deep' : 'text-ink')}>{value ?? '…'}</span>
+      <span className={cn('pointer-events-none absolute inset-y-0 left-0 w-1 rounded-l-[7px]', bar)} />
+      <span className={cn('min-w-0 truncate text-[12.5px] font-semibold sm:text-[13px]', active ? 'text-pine' : 'text-ink-2')}>{label}</span>
+      <span className="flex shrink-0 items-center gap-1">
+        <span className={cn('num text-[17px] leading-none font-bold sm:text-[19px]', num)}>{value ?? '…'}</span>
+        <svg
+          aria-hidden="true"
+          viewBox="0 0 24 24"
+          fill="none"
+          stroke="currentColor"
+          strokeWidth="2.2"
+          strokeLinecap="round"
+          strokeLinejoin="round"
+          className="hidden size-3.5 shrink-0 text-ink-4 transition-transform group-hover:translate-x-0.5 group-hover:text-pine sm:block"
+        >
+          <path d="m9 18 6-6-6-6" />
+        </svg>
+      </span>
     </button>
   );
 }
