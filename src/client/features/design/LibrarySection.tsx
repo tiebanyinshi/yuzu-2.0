@@ -9,6 +9,7 @@ import { useInfiniteQuery, useQuery, useQueryClient } from '@tanstack/react-quer
 import { Archive, ArchiveRestore, ArrowLeftRight, Film, Image as ImageIcon, RotateCcw, Type, Upload } from 'lucide-react';
 import { DESIGN_KIND_LABELS, DESIGN_LIMITS, designFileUrl, type DesignAsset, type DesignAssetDetail, type DesignAssetKind, type DesignSlot, type DesignSlotState } from '@shared/design';
 import { api, ApiError, errorMessage } from '../../lib/api';
+import { PENDING_STORAGE_HELP } from '../../lib/pendingStorage';
 import { useSubmit } from '../../lib/useSubmit';
 import { useSessionQuery } from '../../lib/queries';
 import { useCan } from '../../lib/session';
@@ -148,7 +149,7 @@ function useAssign() {
     if (retry && stale(p)) return;
     // 先在本机记下这一笔（编号与内容），记不下就不发（AGENTS.md「结果待确认」）
     if (!retry && !writePending(p)) {
-      toast({ tone: 'error', title: '这台电脑存不了本机记录（浏览器设置或隐私模式），没有发出去；换一台或改设置再试' });
+      toast({ tone: 'error', title: '这次没有切换', body: PENDING_STORAGE_HELP });
       return;
     }
     setPending(p);

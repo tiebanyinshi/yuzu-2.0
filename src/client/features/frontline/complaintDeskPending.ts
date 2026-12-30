@@ -16,6 +16,7 @@ import { useCallback, useState, useSyncExternalStore } from 'react';
 import type { VisitDetail } from '@shared/frontdesk';
 import { complaintsPath, type ComplaintLedger } from '@shared/frontdesk-v8223';
 import { api, errorMessage, isRejected, notSentAsRejection, UncertainError } from '../../lib/api';
+import { PENDING_NOT_SENT } from '../../lib/pendingStorage';
 import { uuid } from '../../lib/utils';
 
 export interface ComplaintOp {
@@ -48,7 +49,7 @@ export type ComplaintOutcome =
   | { kind: 'missing'; op: ComplaintOp };
 
 const STORAGE_KEY = 'yuzu.complaintDesk.pending.v1';
-export const PENDING_STORE_FAILED = '本机浏览器存不下「结果待确认」的记录（存储空间已满或被禁用），为防止断网后记成两条，这一笔没有提交。请联系店主清理浏览器数据，或换一台电脑。';
+export const PENDING_STORE_FAILED = PENDING_NOT_SENT;
 
 const listeners = new Set<() => void>();
 let cachedRaw: string | null | undefined;

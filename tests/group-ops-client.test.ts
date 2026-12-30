@@ -110,7 +110,7 @@ describe('结束接待 / 取消预订（1206-02）：带操作编号、能进本
     const op = { ...closeOp(12, '柚子科技', 'complete'), staffId: 1 };
     // 本机存储写不进去（满了、被禁用）：读回核对不上，不发请求
     vi.stubGlobal('localStorage', { getItem: () => null, setItem: () => undefined, removeItem: () => undefined });
-    await expect(ops.send(op)).rejects.toThrow('本机浏览器保存不了这次操作的记录');
+    await expect(ops.send(op)).rejects.toThrow(/这次没有提交.*本机无法保存记录.*保留浏览器数据.*核对/);
     expect(mocks.post).not.toHaveBeenCalled();
     vi.stubGlobal('localStorage', {
       getItem: (k: string) => storage.get(k) ?? null,

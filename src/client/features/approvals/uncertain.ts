@@ -16,6 +16,7 @@ import { pendingView } from '../../lib/pendingView';
 import { useEffect, useMemo, useSyncExternalStore } from 'react';
 import type { ApprovalStatus, BatchApproveResult } from '@shared/approvals';
 import { api, ApiError, errorMessage, UncertainError } from '../../lib/api';
+import { PENDING_NOT_SENT } from '../../lib/pendingStorage';
 import { useSession } from '../../lib/session';
 import { uuid } from '../../lib/utils';
 
@@ -55,7 +56,7 @@ const keyOf = (s: { staffId: number; requestId: number }) => `${s.staffId}:${s.r
 export class ApprovalStoreError extends Error {
   readonly code = 'PENDING_STORE_FAILED';
   constructor() {
-    super('本机浏览器存不了「结果待确认」的记录（存储空间满了或被禁用），为防止没收到结果时多同意一级，这次没有发出。请清理浏览器数据或换一台电脑审批。');
+    super(PENDING_NOT_SENT);
   }
 }
 

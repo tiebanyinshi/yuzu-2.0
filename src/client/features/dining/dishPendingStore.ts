@@ -11,6 +11,7 @@
 import { useSyncExternalStore } from 'react';
 import type { DishOpLookup, DishOpType, DishRow } from '@shared/dishes';
 import { api, errorMessage, isRejected, notSentAsRejection } from '../../lib/api';
+import { PENDING_NOT_SENT } from '../../lib/pendingStorage';
 import { readLocal, writeLocal } from '../../lib/localValue';
 
 export interface DishPendingOp {
@@ -103,7 +104,7 @@ export const stateBlockerOf = (list: readonly DishPendingOp[], itemId: number) =
 export class DishPendingStoreError extends Error {
   readonly code = 'PENDING_STORE_FAILED';
   constructor() {
-    super('本机浏览器存不下「结果待确认」的记录（存储满了或被禁用），为了没收到结果时还能查回，这一笔没有提交。请清理浏览器数据，或换一台终端操作。');
+    super(PENDING_NOT_SENT);
   }
 }
 

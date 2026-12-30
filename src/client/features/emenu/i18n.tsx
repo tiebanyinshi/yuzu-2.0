@@ -134,7 +134,7 @@ const ZH = {
   otherPending: '这台平板上还有一单结果待确认，请先处理完再下新的一单',
   pendingOtherContext: '这台平板还有一笔待确认的单，请回到原门店和账号处理；找不到原记录请联系店主',
   pendingAtDesk: '有一单结果待确认，请先处理',
-  storeFailed: '这台平板存不了「结果待确认」的记录（存储空间满了或被禁用），为了不重复下单，这一单没有提交。请换一台平板，或请服务员在点单页下单。',
+  storeFailed: '这次没有下单。请保留这个页面，让服务员先核对点单记录。',
   queueFailed: '断网了，这台平板又存不下这一单（存储空间满了或被禁用），这一单没有下。请找服务员。',
   queuedRefused: (reason: string) => `断网时存在平板上的这一单，补发时门店系统没收：${reason}。请问一下客人，作废以后要的话在点单页重新点。`,
   stillPending: (reason: string) => `${reason}（原来那一单仍待确认）`,
@@ -315,7 +315,7 @@ const EN: typeof ZH = {
   otherPending: 'Another order on this tablet is still unconfirmed — please resolve it first',
   pendingOtherContext: 'An order is still unconfirmed. Return to its original store and account, or contact the owner.',
   pendingAtDesk: 'An order is waiting to be confirmed — please handle it first',
-  storeFailed: 'This tablet cannot keep a record of the order (storage full or blocked), so it was not sent to avoid a duplicate. Please use another tablet or ask our staff.',
+  storeFailed: 'This order was not sent. Please keep this page open and ask a staff member to check your orders.',
   queueFailed: 'Offline, and this tablet cannot keep the order (storage full or blocked) — it was not placed. Please ask our staff.',
   queuedRefused: (reason) =>
     `This order was kept on the tablet while offline and the store system refused it when sending: ${reason}. Please check with the guest, cancel it, and reorder at the POS if needed.`,

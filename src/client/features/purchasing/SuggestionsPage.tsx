@@ -16,6 +16,7 @@ import type { PurchaseOrder, ReplenishGroup, ReplenishSkipped, ReplenishSuggesti
 import { centsToInput, formatAmount, parseYuan } from '@shared/money';
 import { fitsDecimals, formatQty, lineAmountCents, parseQty, toBaseQty } from '@shared/quantity';
 import { api, errorMessage, UncertainError } from '../../lib/api';
+import { PENDING_STORAGE_HELP } from '../../lib/pendingStorage';
 import { useCan, useSession } from '../../lib/session';
 import { cn, uuid } from '../../lib/utils';
 import { PageHeader } from '../../components/AppShell';
@@ -161,7 +162,7 @@ function useReplenishModeOps() {
   const send = async (op: ModeOp) => {
     // 先存下再发：存不了就不发（不然断网以后没有地方记着这次请求）
     if (!storeModePending(op)) {
-      toast({ tone: 'error', title: '没有提交', body: '这台电脑的浏览器存不了「结果待确认」记录（存储已满或被禁用），请清理浏览器数据或换一台电脑再试' });
+      toast({ tone: 'error', title: '这次没有提交', body: PENDING_STORAGE_HELP });
       return;
     }
     setBusyId(op.materialId);
