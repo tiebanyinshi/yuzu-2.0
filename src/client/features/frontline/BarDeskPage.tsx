@@ -608,7 +608,7 @@ function BarDesk() {
 
   /** F7：选中的这一单在右栏「没打出来」里的，补打到标签机（同右栏「补打」）；别的重打这一单（现成的打印页，同右栏「打这一单杯贴」） */
   const printLabels = (t: BarCard | null) => {
-    if (!t) return info('先选中一单再按 F7', '↑↓ 选单，或点一下');
+    if (!t) return info(`先选中${BAR_OUTLET_LABELS[outlet]}的一单再按 F7`, '↑↓ 选单，或点一下');
     if (t.kind === 'part') return info('子项单不打杯贴', '套餐是餐厅的单，随套餐上');
     if (t.state === 'gone') return info(`${labelOf(t)} 已经撤了，不打杯贴`);
     const missed = cups?.tickets.find((x) => x.orderNo === t.orderNo);

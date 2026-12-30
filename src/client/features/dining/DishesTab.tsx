@@ -117,7 +117,7 @@ export function DishesTab() {
   const [jumped, setJumped] = useState<string | null>(null);
   const [outlet, setOutlet] = useState<DiningOutlet | null>(() => {
     if (jump.dish !== null || jump.station !== null || jump.zone !== null || jump.q) return null;
-    if (!can(DISH_OUTLET_PERMISSIONS.restaurant) && !can('emenu.manage') && !can('dish.import')) {
+    if (entBarOnly) {
       if (can(DISH_OUTLET_PERMISSIONS.water)) return 'water';
       if (can(DISH_OUTLET_PERMISSIONS.fruit)) return 'fruit';
     }
