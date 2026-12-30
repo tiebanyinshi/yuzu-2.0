@@ -42,6 +42,7 @@ import { previewLots } from './wallet-lots';
 import { spendRuleOf } from '@shared/spend-quota';
 import { expireMemberBonus } from './bonus';
 import { cancelKitchenItem, createKitchenItems, kitchenStationsOf, loadDiningRules, takeDishLimits, type KitchenLine } from './dining';
+import { diningOutletsOf, diningSlotOf } from '@shared/dining';
 import { authorizeLineVoid } from './dining-808';
 import { absorbOverScan, assertSettled, getCheckout, Payment, recordCheckoutPayments, snapshotCheckoutItems, splitPayments } from './frontdesk/checkout';
 import { assertNoRepeat, assertNotSettling, assertTableNotClosedBy, recentBillChanges, verifyPayPinsForOp, walletPinsOf, withoutPins } from './frontdesk';
@@ -672,14 +673,14 @@ export async function postSessionLinesTx(
     lines.map((l) => l.addonOf),
   );
   const kitchen: KitchenLine[] = [];
-  const written: { lineId: number; amount: number }[] = [];
+  const written: { lineId: number; itemId: number; amount: number }[] = [];
   for (const [i, l] of lines.entries()) {
     const [row] = await tx<{ id: number }[]>`
       INSERT INTO bill_lines (bill_id, source, item_id, tier, name, unit_price, quantity, amount, post_key, business_date, posted_by, posted_at, addon_of, posted_login)
       VALUES (${s.billId}, 'dining', ${l.itemId}, ${l.tier}, ${l.name}, ${l.unitPrice}, ${l.quantity}, ${l.amount}, ${key}, ${date},
               ${ctx.actor.id}, ${at}, ${l.addonOf === null ? null : kitchen[l.addonOf]!.billLineId}, ${ctx.login ?? null})
       RETURNING id`;
-    written.push({ lineId: row!.id, amount: l.amount });
+    written.push({ lineId: row!.id, itemId: l.itemId, amount: l.amount });
     kitchen.push({
       billLineId: row!.id,
       itemId: l.itemId,
@@ -693,7 +694,30 @@ export async function postSessionLinesTx(
   }
   const orderNo = await createKitchenItems(tx, { visitId: null, tableSessionId: s.id, lines: kitchen, date, at, actor: ctx.actor, backfill: false, orderNote: input.orderNote });
   await tx`UPDATE bills SET amount_cents = amount_cents + ${total}, line_count = line_count + ${lines.length} WHERE id = ${s.billId}`;
-  if (s.kind === 'buffet') await zeroBuffetLines(tx, { billId: s.billId, lines: written, opKey: key, staffId: ctx.actor.id, date, at });
+  if (s.kind === 'buffet') {
+    await zeroBuffetLines(tx, { billId: s.billId, lines: written, opKey: key, staffId: ctx.actor.id, date, at });
+  } else {
+    const diningRules = await loadDiningRules(tx);
+    if (diningRules.fruitFree && written.length > 0) {
+      const outlets = diningOutletsOf(diningRules);
+      const itemMeta = await tx<{ id: number; category: string; diningOutlet: string | null; diningGroup: string; stationName: string | null }[]>`
+        SELECT i.id, i.category, i.dining_outlet, i.dining_group, st.name AS station_name
+        FROM service_items i LEFT JOIN kitchen_stations st ON st.id = i.station_id
+        WHERE i.id IN ${tx([...new Set(written.map((w) => w.itemId))])}`;
+      const fruitIds = new Set(
+        itemMeta.filter((i) => diningSlotOf({ outlet: i.diningOutlet, group: i.diningGroup, category: i.category, stationName: i.stationName }, outlets).outlet === 'fruit').map((i) => Number(i.id)),
+      );
+      const freeLines = written.filter((w) => fruitIds.has(w.itemId));
+      if (freeLines.length > 0) {
+        const freeIds = freeLines.map((w) => w.lineId);
+        const freeSum = freeLines.reduce((sum, w) => sum + w.amount, 0);
+        await tx`
+          UPDATE bill_lines SET status = 'voided', void_reason = '赠送：免费水果', voided_by = ${ctx.actor.id}, voided_at = ${at}
+          WHERE id IN ${tx(freeIds)}`;
+        await tx`UPDATE bills SET amount_cents = amount_cents - ${freeSum}, line_count = line_count - ${freeLines.length} WHERE id = ${s.billId}`;
+      }
+    }
+  }
   return { total, lines, orderNo, pricedOnSite, date };
 }
 
@@ -723,10 +747,24 @@ export async function voidTableLine(deps: Deps, lineId: number, raw: unknown, ct
     const s = (await lockSessions(tx, [peek.sessionId])).get(peek.sessionId)!;
     assertSessionOpen(s);
     await tx`SELECT id FROM bills WHERE id = ${s.billId} FOR UPDATE`;
-    const [line] = await tx<{ id: number; name: string; source: string; quantity: number; amount: number; status: string; postedBy: number; postedAt: string; voidedByName: string | null }[]>`
-      SELECT l.id, l.name, l.source, l.quantity, l.amount, l.status, l.posted_by, l.posted_at, vs.display_name AS voided_by_name
+    const [line] = await tx<
+      {
+        id: number;
+        name: string;
+        source: string;
+        quantity: number;
+        amount: number;
+        status: string;
+        voidReason: string | null;
+        postedBy: number;
+        postedAt: string;
+        voidedByName: string | null;
+      }[]
+    >`
+      SELECT l.id, l.name, l.source, l.quantity, l.amount, l.status, l.void_reason, l.posted_by, l.posted_at, vs.display_name AS voided_by_name
       FROM bill_lines l LEFT JOIN staff vs ON vs.id = l.voided_by WHERE l.id = ${lineId} FOR UPDATE OF l`;
-    if (line!.status === 'voided') throw conflict('ALREADY_VOIDED', `这项明细已由${line!.voidedByName ?? '其他人'}作废，不会重复冲减`);
+    const freeFruitLine = line!.status === 'voided' && line!.voidReason === '赠送：免费水果' && !input.gift;
+    if (line!.status === 'voided' && !freeFruitLine) throw conflict('ALREADY_VOIDED', `这项明细已由${line!.voidedByName ?? '其他人'}作废，不会重复冲减`);
     // 8.1.17（BW8）：退主菜带加料——主菜那一行之后按 id 升序锁它没退的加料行
     const addons = input.withAddons ? await lockAddonLines(tx, line!.id) : [];
     // 8.0.8（B02）：小额直接退、经理、当场授权、本人 15 分钟内
@@ -735,7 +773,9 @@ export async function voidTableLine(deps: Deps, lineId: number, raw: unknown, ct
     const reason = input.gift ? `赠送：${input.reason}` : input.reason;
     await tx`
       UPDATE bill_lines SET status = 'voided', void_reason = ${reason}, voided_by = ${ctx.actor.id}, voided_at = ${at} WHERE id = ${line!.id}`;
-    await tx`UPDATE bills SET amount_cents = amount_cents - ${line!.amount}, line_count = line_count - 1 WHERE id = ${s.billId}`;
+    if (!freeFruitLine) {
+      await tx`UPDATE bills SET amount_cents = amount_cents - ${line!.amount}, line_count = line_count - 1 WHERE id = ${s.billId}`;
+    }
     // 赠送的菜照出，出品单不撤
     if (!input.gift) await cancelKitchenItem(tx, line!.id, `退菜：${input.reason}`, ctx.actor, at);
     await auditOp(tx, ctx, {

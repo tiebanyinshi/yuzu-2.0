@@ -64,6 +64,7 @@ test('只有「餐饮设置」', async ({ step }) => {
       firstCupFree: !before.rules.firstCupFree,
       // 店主 2026-12-13 WG7：水吧赠饮每几小时一杯
       waterGiftHours: before.rules.waterGiftHours + 1,
+      fruitFree: !before.rules.fruitFree,
     };
     for (const [k, v] of Object.entries(money)) {
       const r = await api(ctx.app, lead, 'PUT', '/api/admin/dining/rules', { warnMinutes: 30, [k]: v });

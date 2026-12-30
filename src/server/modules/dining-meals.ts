@@ -249,6 +249,46 @@ export async function applyWaterGift(
   });
 }
 
+/**
+ * 果吧免费供应（店主 2026-12-30 A3）：当「餐饮规则 → 果吧免费供应」开启时，挂账的同一个事务里把这一单属于果吧（outlet === 'fruit'）的明细
+ * 自动折零（实收 ¥0.00，记在单项打折表档 auto、原因「免费水果」）。不消耗水吧赠饮额度、不占用人工优惠池。
+ */
+export async function applyFruitFree(
+  tx: Tx,
+  a: { billId: number; date: string; at: Date; opKey: string; staffId: number; lines: { lineId: number; itemId: number; amount: number }[] },
+): Promise<Set<number>> {
+  if (a.lines.length === 0) return new Set();
+  const rules = await loadDiningRules(tx);
+  if (!rules.fruitFree) return new Set();
+  const slots = await loadDiningOutlets(tx);
+  const items = await tx<{ id: number; category: string; diningOutlet: string | null; diningGroup: string; stationName: string | null }[]>`
+    SELECT i.id, i.category, i.dining_outlet, i.dining_group, s.name AS station_name
+    FROM service_items i LEFT JOIN kitchen_stations s ON s.id = i.station_id
+    WHERE i.id IN ${tx([...new Set(a.lines.map((l) => l.itemId))])}`;
+  const fruitIds = new Set(
+    items.filter((i) => diningSlotOf({ outlet: i.diningOutlet, group: i.diningGroup, category: i.category, stationName: i.stationName }, slots).outlet === 'fruit').map((i) => Number(i.id)),
+  );
+  if (fruitIds.size === 0) return new Set();
+  const hit = new Set<number>();
+  for (const l of a.lines) {
+    if (!fruitIds.has(l.itemId)) continue;
+    hit.add(l.lineId);
+    await insertAutoDiscount(tx, {
+      lineId: l.lineId,
+      billId: a.billId,
+      amount: l.amount,
+      finalAmount: 0,
+      rule: 'buffet',
+      reason: '免费水果',
+      staffId: a.staffId,
+      opKey: a.opKey,
+      date: a.date,
+      at: a.at,
+    });
+  }
+  return hit;
+}
+
 /** 当天登记过的（最新的在前） */
 export async function listMealEntries(deps: Deps, date: string): Promise<MealEntryRow[]> {
   const rows = await deps.sql<(Omit<MealEntryRow, 'at'> & { at: Date })[]>`

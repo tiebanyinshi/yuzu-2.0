@@ -78,7 +78,7 @@ import { pendingPartsColumn, releaseHeldParts, servedWithHeldParts } from './par
 import { madeInKitchen, markPaper, onPaper, paperKitchen, paperKitchenDone, type DishRaw } from './kitchen-screen';
 import { dishLimitChanges } from './dining-limit-log';
 import { loadSettings } from './settings';
-import { assertStationPrinter, kitchenPrintAlerts, kitchenPrinterOptions, registerKitchenChanges, registerKitchenTickets } from './kitchen-print';
+import { assertStationPrinter, barMasterConfig, kitchenPrintAlerts, kitchenPrinterOptions, registerKitchenChanges, registerKitchenTickets, saveBarMasterConfig } from './kitchen-print';
 import { recordKitchenCopies } from './dish-print-stations';
 import { MEAL_PERIOD_KEYS, MEAL_PERIOD_LABELS, type MealPeriod } from '@shared/dining-meals';
 import {
@@ -106,6 +106,7 @@ export async function loadDiningRules(db: SettingSource): Promise<DiningRules> {
     ...rules,
     mealPeriods: rules.mealPeriods.map((p) => ({ ...p, sellAlone: p.sellAlone ?? true })),
     barHours: { ...DEFAULT_DINING_RULES.barHours, ...rules.barHours },
+    fruitFree: Boolean(rules.fruitFree),
   };
 }
 
@@ -260,6 +261,8 @@ export async function createKitchenItems(
     backfill: boolean;
     orderNote?: string;
     deliverRoom?: string;
+    /** 平板电子菜单或扫码点餐入口（即使桌台名为空也属于平板送单，非吧台现场自取） */
+    fromChannel?: boolean;
   },
 ): Promise<string | null> {
   if (args.lines.length === 0) return null;
@@ -325,8 +328,9 @@ export async function createKitchenItems(
   } else {
     // 餐厅第 1、2 批（docs/DINING_BUFFET_ROOM.md 第 4、5 节）：这一单要出的厨房单（独立档口、总单、分档口一道菜一张、传菜口、区域），
     // 配了打印机的各登记一张；补录纸质单的菜早已上过，不出单。同时出单档口（第 5.4 节）先记下，厨房单按它把这一行并进那几个档口的单
+    const delivery = Boolean(args.tableSessionId || args.deliverRoom?.trim() || deliverTo.trim() || args.fromChannel);
     await recordKitchenCopies(tx, copies);
-    await registerKitchenTickets(tx, { orderNo, date: args.date, at: args.at, actorId: args.actor.id });
+    await registerKitchenTickets(tx, { orderNo, date: args.date, at: args.at, actorId: args.actor.id, delivery });
     // 水吧下单自动出杯贴（店主 2026-12-12，docs/HARDWARE.md 第 11.4 节）：这一单有水吧的饮品、店里选了杯贴标签机的登记一张杯贴
     await registerCupLabels(tx, { orderNo, date: args.date, at: args.at, actorId: args.actor.id });
     // 厨房屏关着（菜品 SKU 表第 2 批 2c，SM22）：餐厅的菜出单就算已出餐（等叫的起菜时再算）
@@ -957,6 +961,8 @@ export async function diningAdmin(db: Db): Promise<DiningAdmin> {
     stations: await stationsWithCount(db),
     // 餐厅第 2 批：这家店的传菜方案与传菜口、区域打印机
     pass: await kitchenPassConfig(db),
+    // 水吧果吧送房/平板总单（店主 2026-12-30）：包房、平板或桌台下单时打到哪台小票机
+    barMaster: await barMasterConfig(db),
     // 水吧下单自动出杯贴（店主 2026-12-12）：这家店选的杯贴标签机、可以选的标签打印机
     cupLabels: await cupLabelConfig(db),
     labelPrinters: await labelPrinterOptions(db),
@@ -976,6 +982,7 @@ const OWNER_ONLY_RULE_LABELS: Record<(typeof OWNER_ONLY_DINING_RULES)[number], s
   returnWindowMinutes: '返台时限',
   firstCupFree: '水吧赠饮',
   waterGiftHours: '水吧赠饮每几小时一杯',
+  fruitFree: '果吧免费供应',
 };
 const BarWindowInput = z
   .object({
@@ -1030,6 +1037,8 @@ const RulesInput = z.object({
     .refine((ps) => ps.every((p) => p.start !== p.end), '餐段的开始和结束不能是同一时间'),
   // 店主 2026-12-15 SM40：水吧、果吧的供应时间（null = 不限）。不设默认值：旧页面不带的照存着的（loadDiningRules 已补成不限）
   barHours: z.object({ water: BarWindowInput.nullable(), fruit: BarWindowInput.nullable() }, '供应时间不正确'),
+  // 店主 2026-12-30：果吧免费供应开关（默认关）
+  fruitFree: z.boolean('果吧免费供应开关不对').default(DEFAULT_DINING_RULES.fruitFree ?? false),
 });
 const StationInput = z.object({
   name: z.string().trim().min(1, '请填写档口名称').max(MAX_STATION_NAME, `档口名称最多 ${MAX_STATION_NAME} 字`),
@@ -1155,6 +1164,12 @@ export function registerDiningRoutes(app: FastifyInstance, deps: Deps) {
   // 餐厅第 2 批：这家店的传菜方案（不出 / 传菜口 / 区域）与各自配的打印机，整份换掉（与档口的出单打印机同一个权限）
   app.put('/api/admin/dining/pass', { preHandler: guardAny('catalog.manage', 'dining.settings') }, async (req) => {
     await sql.begin(async (tx) => saveKitchenPass(tx, req.body, ctxOf(req)));
+    return diningAdmin(sql);
+  });
+
+  // 水吧果吧送房/平板总单（店主 2026-12-30）：包房、平板或桌台下单且含水吧/果吧商品时打到哪台小票机（与传菜方案同一个权限）
+  app.put('/api/admin/dining/bar-master-printer', { preHandler: guardAny('catalog.manage', 'dining.settings') }, async (req) => {
+    await sql.begin(async (tx) => saveBarMasterConfig(tx, req.body, ctxOf(req)));
     return diningAdmin(sql);
   });
 

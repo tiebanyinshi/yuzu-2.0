@@ -295,6 +295,8 @@ export interface DishesBoard {
   mealPeriods?: { key: MealPeriodKey; start: number; end: number }[];
   /** 店主 2026-12-15 SM40：水吧、果吧的供应时间（null = 不限；表单里水吧、果吧的菜在出餐时间下面写一句） */
   barHours?: BarHours;
+  /** 果吧免费供应开关（店主 2026-12-30）：开启后新建果吧商品售价可留空或填 0，菜品表显示「免费」 */
+  fruitFree?: boolean;
   /** 这家店的出餐位置（分区；表单里「出餐位置」勾在用的，buffet 是开了自助的） */
   zones?: { id: number; name: string; active: boolean; buffet?: boolean }[];
   /** 3d（SM11）：升级时几档价并成一个售价的菜，菜品管理顶上列一次；点过「知道了」、没有受影响的菜为 null */

@@ -55,6 +55,7 @@ import { BuffetTraysCard } from './BuffetTraysCard';
 import { useDiningZones, ZonesCard } from './ZonesCard';
 import { PrepItemsCard } from './PrepItemsCard';
 import { KitchenPassCard, printerOptionText, printerStateText } from './KitchenPassCard';
+import { BarMasterPrinterCard } from './BarMasterPrinterCard';
 import { CupLabelPrinterCard } from './CupLabelPrinterCard';
 import { TableImportDialog } from './TableImportDialog';
 import { AddButton, DialogActions, EditButton, OnOffSwitch, RuleRow, WithUnit, optionList } from './formParts';
@@ -93,6 +94,7 @@ export function DiningSection() {
           <ZonesCard />
           <StationsCard />
           <KitchenPassSection />
+          <BarMasterPrinterSection />
           <CupLabelPrinterSection />
           <TabletOpsCard />
           <BuffetTraysCard />
@@ -137,6 +139,14 @@ function KitchenPassSection() {
   const admin = useDiningAdmin();
   if (!admin.data) return <Skeleton className="h-32" />;
   return <KitchenPassCard data={admin.data} queryKey={adminKey} editable={canStations(can)} />;
+}
+
+/** 水吧果吧送房/平板总单（店主 2026-12-30）：包房、平板或桌台下单时打到哪台小票机（与传菜单同一个权限） */
+function BarMasterPrinterSection() {
+  const can = useCan();
+  const admin = useDiningAdmin();
+  if (!admin.data) return <Skeleton className="h-24" />;
+  return <BarMasterPrinterCard data={admin.data} queryKey={adminKey} editable={canStations(can)} />;
 }
 
 /** 水吧下单自动出杯贴（店主 2026-12-12）：杯贴打到哪台标签机（与传菜单同一个权限） */
@@ -314,6 +324,11 @@ function RulesCard() {
             <span className="text-[13px] text-ink-3">小时一杯</span>
           </span>,
         )}
+        {row(
+          '果吧免费供应',
+          '开启后，果吧商品在包房、平板、桌台或点单页下单时自动免单（实收 ¥0.00）；现场免费自取无需下单，包房或平板下单只跟着送房总单出纸。新增果吧商品时售价可留空或填 0。',
+          <OnOffSwitch ariaLabel="果吧免费供应" value={Boolean(draft.fruitFree)} onChange={(on) => full && set({ fruitFree: on })} on="免费供应" off="照价收费" offFirst disabled={!full} />,
+        )}
         <MealPeriodsEditor value={draft.mealPeriods} saved={admin.data.rules.mealPeriods} onChange={(mealPeriods) => set({ mealPeriods })} timesEditable={editable} pricesEditable={full} />
         <BarHoursEditor value={draft.barHours} saved={admin.data.rules.barHours} onChange={(barHours) => set({ barHours })} editable={editable} />
         {row(
@@ -370,8 +385,8 @@ function RulesCard() {
               onClick={() => {
                 // 小分类不跟着恢复（由菜品表定）；只有「餐饮设置」的人恢复时，和钱有关的几项照旧（餐段带着餐费，也照旧）
                 const kept = full ? {} : { ...Object.fromEntries(OWNER_ONLY_DINING_RULES.map((k) => [k, draft[k]])), mealPeriods: draft.mealPeriods };
-                // 水吧、果吧的供应时间是这家店的营业安排，也不跟着恢复（SM40）
-                setDraft({ ...DEFAULT_DINING_RULES, enabled: draft.enabled, outletGroups: draft.outletGroups, barHours: draft.barHours, ...kept });
+                // 水吧、果吧的供应时间是这家店的营业安排，也不跟着恢复（SM40）；果吧免费供应和钱有关，也不跟着恢复
+                setDraft({ ...DEFAULT_DINING_RULES, enabled: draft.enabled, fruitFree: draft.fruitFree, outletGroups: draft.outletGroups, barHours: draft.barHours, ...kept });
                 setFreeText(null);
               }}
             >
