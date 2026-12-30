@@ -436,11 +436,12 @@ public final class PanelLogic {
      * 2. 当前未处于「后台被系统降级为待人工确认」的等待态（防每秒重复建 PackageInstaller 会话）；
      * 3. 距上次发起安装会话已满 OTA_INSTALL_INFLIGHT_GUARD_MS（防系统安装中或确认窗打开期间重入）；
      * 4. 上次同版本自动安装失败或取消后需满足 OTA_FAILURE_RETRY_COOLDOWN_MS 冷却；
-     * 5. Android 11 及以下（sdkInt < 31）不在后台自动拉起；
+     * 5. 后台自动触发仅允许 Android 12+（sdkInt >= 31）或已激活 Device Owner 的设备；
      * 6. 前台自动触发需满足连续无触控/按键空闲满 OTA_FOREGROUND_IDLE_MS，不打断正在操作的技师。
      */
     public static boolean shouldAutoTriggerOtaInstall(
             int sdkInt,
+            boolean isDeviceOwner,
             boolean inBackground,
             long foregroundIdleMs,
             boolean waitingUserConfirm,
@@ -466,8 +467,35 @@ public final class PanelLogic {
             return false;
         }
         if (inBackground) {
-            return sdkInt >= 31;
+            return isDeviceOwner || sdkInt >= 31;
         }
         return foregroundIdleMs >= OTA_FOREGROUND_IDLE_MS;
+    }
+
+    /** 生成供 5 连击诊断弹窗与脚本桥展示的免点击静默更新就绪说明 */
+    public static String describeSilentUpdateReadiness(
+            int sdkInt,
+            String releaseName,
+            boolean canRequestInstall,
+            boolean isDeviceOwner,
+            String ownPackage,
+            String installerPackage) {
+        if (isDeviceOwner) {
+            return "已就绪 ✓（Device Owner 模式，Android 7–14 全版本免点击静默升级）";
+        }
+        if (sdkInt >= 31) {
+            if (!canRequestInstall) {
+                return "未就绪（请先开启「允许本应用安装未知应用」权限）";
+            }
+            if (ownPackage != null && !ownPackage.isEmpty() && ownPackage.equals(installerPackage)) {
+                return "已就绪 ✓（Android 12+ 自身安装来源，房间空闲自动免点击静默升级）";
+            }
+            String src = (installerPackage == null || installerPackage.trim().isEmpty())
+                    ? "手动/ADB"
+                    : installerPackage.trim();
+            return "待激活（当前安装来源：" + src + "；完成 1 次云端自升级后即永久免点击静默升级）";
+        }
+        String rel = (releaseName == null || releaseName.trim().isEmpty()) ? ("API " + sdkInt) : releaseName.trim();
+        return "需点确认（Android " + rel + " 普通应用不支持静默装；装机执行 dpm set-device-owner 可启用全自动静默）";
     }
 }

@@ -5,10 +5,9 @@
 //   · 设置页签切换应用总开关（关闭与恢复开启）；
 //   · 全店差评公示页（/crm/cs-board）可看改进关注榜与实时动态。
 
-import { expect, test, type Locator, type Page } from '@playwright/test';
-import { passPortal } from './portal';
+import { expect, test, type Locator } from '@playwright/test';
+import { loginToMain as login } from './portal';
 
-const PASSWORD = 'yuzu2026';
 const TINY_PNG = Buffer.from('iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNk+A8AAQUBAScY42YAAAAASUVORK5CYII=', 'base64');
 
 /** 核对缩略图角标删除钮确实是绝对定位、尺寸可见，且中心点没有被父容器 overflow-hidden 裁掉 */
@@ -30,15 +29,6 @@ async function expectCornerRemoveClickable(btn: Locator) {
   expect(check.width).toBeGreaterThanOrEqual(20);
   expect(check.height).toBeGreaterThanOrEqual(20);
   expect(check.hitSelf).toBe(true);
-}
-
-async function login(page: Page, username: string) {
-  await page.goto('/login');
-  await page.fill('#username', username);
-  await page.fill('#password', PASSWORD);
-  await page.getByRole('button', { name: '登录' }).click();
-  await passPortal(page);
-  await expect(page.getByRole('navigation', { name: '主导航' })).toBeVisible({ timeout: 30_000 });
 }
 
 test.describe('WCP 应用工作台：差评公示', () => {

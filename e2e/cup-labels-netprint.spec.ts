@@ -7,30 +7,17 @@
 
 import { randomUUID } from 'node:crypto';
 import { expect, test, type Page } from '@playwright/test';
+import { getJson } from './api';
 import type { KitchenBoard } from '../src/shared/dining';
 import type { BoardTag, VisitDetail } from '../src/shared/frontdesk';
 import { decodePrintedText } from '../src/server/devices/escpos';
 import { startMockPrinter } from '../src/server/devices/mock-printer';
-import { passPortal } from './portal';
+import { loginToMain as login } from './portal';
 
-const PASSWORD = 'yuzu2026';
 const run = Date.now().toString(36).toUpperCase().slice(-5);
 const STATION = 'E2E杯贴档';
 const DRINK = { name: 'E2E杯贴柠檬茶', slot: 'water:手作饮料', price: 2600 };
 
-async function login(page: Page) {
-  await page.goto('/login');
-  await page.fill('#username', 'linlan');
-  await page.fill('#password', PASSWORD);
-  await page.getByRole('button', { name: '登录', exact: true }).click();
-  await passPortal(page);
-  await expect(page.getByRole('navigation', { name: '主导航' })).toBeVisible({ timeout: 30_000 });
-}
-async function getJson<T>(page: Page, url: string): Promise<T> {
-  const res = await page.request.get(url);
-  expect(res.ok(), `${url} → ${res.status()}`).toBe(true);
-  return (await res.json()) as T;
-}
 async function send<T = unknown>(page: Page, method: 'post' | 'put', url: string, data?: unknown): Promise<T> {
   const res = await page.request[method](url, data === undefined ? {} : { data });
   expect(res.ok(), `${url} → ${res.status()} ${await res.text()}`).toBe(true);
@@ -77,7 +64,7 @@ test('杯贴页 ?auto=1：服务器直接打到本机记过的标签机，一杯
   let visitId: number | null = null;
   let ids: { stationId: number; drink: number } | null = null;
   try {
-    await login(page);
+    await login(page, 'linlan');
     ids = await setUp(page);
     // 一位客人点两杯
     const board = await getJson<{ tags: BoardTag[] }>(page, '/api/frontdesk/board');

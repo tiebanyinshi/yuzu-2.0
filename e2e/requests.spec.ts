@@ -8,21 +8,11 @@
 //      本机记录保留并标成结果不明，不能另填一张；原请求晚到登记后，查回找到它，只登记一次。
 // 依赖四套演示数据（仅独立演示库）；账号：店主 linlan，密码 yuzu2026。只在门店电脑尺寸执行。
 import { expect, test, type Page } from '@playwright/test';
-import { passPortal } from './portal';
+import { loginToMainOrErp as login } from './portal';
 import { pickItem, pickNth } from './pick-item';
 
-const PASSWORD = 'yuzu2026';
 // 1×1 的 PNG：浏览器上传前会压缩成 JPEG
 const PNG = Buffer.from('iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mP8z8BQDwAEhQGAhKmMIQAAAABJRU5ErkJggg==', 'base64');
-
-async function login(page: Page, username: string) {
-  await page.goto('/login');
-  await page.fill('#username', username);
-  await page.fill('#password', PASSWORD);
-  await page.getByRole('button', { name: '登录' }).click();
-  await passPortal(page);
-  await expect(page.getByRole('navigation', { name: /主导航|ERP 导航/ })).toBeVisible({ timeout: 30_000 });
-}
 
 async function department(page: Page) {
   let depts = (await (await page.request.get('/api/inventory/departments')).json()) as { id: number; name: string }[];

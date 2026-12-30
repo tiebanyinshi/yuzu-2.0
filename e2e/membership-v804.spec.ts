@@ -6,6 +6,7 @@
 
 import { randomUUID } from 'node:crypto';
 import { expect, test, type Page } from '@playwright/test';
+import { getJson } from './api';
 import { ensureShift } from './shift';
 import { passPortal } from './portal';
 
@@ -28,12 +29,6 @@ async function login(page: Page, username: string) {
 async function postJson<T>(page: Page, url: string, data: unknown): Promise<T> {
   const res = await page.request.post(url, { data });
   expect(res.ok(), `${url} → ${res.status()} ${await res.text()}`).toBe(true);
-  return (await res.json()) as T;
-}
-
-async function getJson<T>(page: Page, url: string): Promise<T> {
-  const res = await page.request.get(url);
-  expect(res.ok(), `${url} → ${res.status()}`).toBe(true);
   return (await res.json()) as T;
 }
 

@@ -1,22 +1,14 @@
 // 采购商城（8.1.32，docs/MALL_V8132.md）：店主建两家供应商的报价并审核上架 → 在商城里比价、加清单、提交 → 我的采购需求看到这张单；
 // 自主申请；没有报价的物品按物品下单（ES38）；SKU 维护页（店主 2026-12-10 起在信息管理，/erp/shop/skus 跳过去）；SKU 批量导入（8.3.60）。只在门店电脑尺寸跑一次（会写数据：SKU 与需求单）。
-import { expect, test, type Page } from '@playwright/test';
-import { passPortal } from './portal';
+import { expect, test } from '@playwright/test';
+import { loginThroughPortal as login } from './portal';
 import { pickNth } from './pick-item';
-
-async function login(page: Page) {
-  await page.goto('/login');
-  await page.fill('#username', 'linlan');
-  await page.fill('#password', 'yuzu2026');
-  await page.getByRole('button', { name: '登录' }).click();
-  await passPortal(page);
-}
 
 test.describe('采购商城', () => {
   test.skip(({ viewport }) => (viewport?.width ?? 0) < 1280, '会写数据的流程只在门店电脑尺寸执行一次');
 
   test('比价 → 加清单 → 提交 → 我的采购需求；自主申请；SKU 维护', async ({ page }) => {
-    await login(page);
+    await login(page, 'linlan');
     const stamp = Date.now().toString(36);
     // 准备：两家供应商的报价，店主自己提交、自己审核上架（店主可以）
     const mats = (await (await page.request.get('/api/inventory/materials')).json()) as { id: number; active: boolean; tracked: boolean }[];
@@ -123,7 +115,7 @@ test.describe('采购商城', () => {
   // 店主 2026-12-11 ES37：物品资料里的物品都进商城，没有报价的写「暂无报价」（docs/ERP_SUPPLY_1209.md 第 19 节）；
   // 店主 2026-12-12 ES38：已录入的物品没有报价、没有库存也直接下单，不用自主申请，提交后先核库（第 20 节）
   test('没有报价的物品（ES37 / ES38）：商城里搜得到、写「暂无报价」→ 卡片上直接加清单 → 商品页按物品下单改数量 → 清单单列、价格待定、数量合在一起', async ({ page }) => {
-    await login(page);
+    await login(page, 'linlan');
     const stamp = Date.now().toString(36).slice(-6).toUpperCase();
     const code = `ES38${stamp}`;
     const name = `E2E 没报价 ${stamp}`;
@@ -155,7 +147,7 @@ test.describe('采购商城', () => {
   });
 
   test('SKU 批量导入（8.3.60）：选 CSV → 预览分能建、有问题 → 写入建成草稿，列表里看得到', async ({ page }) => {
-    await login(page);
+    await login(page, 'linlan');
     const stamp = Date.now().toString(36);
     const mats = (await (await page.request.get('/api/inventory/materials')).json()) as { code: string; active: boolean; tracked: boolean }[];
     const sups = (await (await page.request.get('/api/inventory/suppliers')).json()) as { code: string; active: boolean }[];
@@ -181,7 +173,7 @@ test.describe('采购商城', () => {
 
   // 2026-12-09 需求 1：采购商城的「物料主档」与物料档案去重，商品图在物料档案里编辑物料时换（docs/ERP_SUPPLY_1209.md）
   test('商品图（8.1.50）：物料档案里传一张图、保存 → 商城卡片与商品页都换上这张图', async ({ page }) => {
-    await login(page);
+    await login(page, 'linlan');
     const cat = (await (await page.request.get('/api/erp/shop/catalog')).json()) as { items: { material: { id: number; code: string; name: string; imageIds: number[] } }[] };
     const item = cat.items[0];
     expect(item, '前一条用例上架过报价，目录里应该有东西').toBeTruthy();
@@ -214,7 +206,7 @@ test.describe('采购商城', () => {
   });
 
   test('试点（8.1.51）：定制申请 → 退回 → 在原单补资料重提 → 采购接单、记成交方案 → 部门确认方案', async ({ page }) => {
-    await login(page);
+    await login(page, 'linlan');
     const stamp = Date.now().toString(36);
     const today = ((await (await page.request.get('/api/auth/me')).json()) as { calendarToday: string }).calendarToday;
     await page.goto('/erp/shop/custom');
@@ -275,7 +267,7 @@ test.describe('采购商城', () => {
   });
 
   test('分类树（大类→小类逐级查找与侧边栏收起/展开）', async ({ page }) => {
-    await login(page);
+    await login(page, 'linlan');
     // POST /api/inventory/materials 的 category 上限为 16 字符，保持「大类/小类」在 12 字符内
     const stamp = Date.now().toString(36).slice(-4).toUpperCase();
     const majorA = `类A${stamp}`;

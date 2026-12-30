@@ -1,15 +1,7 @@
 // 每月使用成本（店主 2026-12-25，docs/DEPT_ASSETS.md 第 3.2 节）：店主看全部、点进部门、点一样看是哪张单；手机宽度放得下；没权限的员工进不来。
-import { expect, test, type Page } from '@playwright/test';
-import { passPortal } from './portal';
+import { expect, test } from '@playwright/test';
+import { loginThroughPortal as login } from './portal';
 import { logoutByApi } from './session';
-
-async function login(page: Page, username: string) {
-  await page.goto('/login');
-  await page.fill('#username', username);
-  await page.fill('#password', 'yuzu2026');
-  await page.getByRole('button', { name: '登录' }).click();
-  await passPortal(page);
-}
 
 test.describe('每月使用成本', () => {
   test.skip(({ viewport }) => (viewport?.width ?? 0) < 1280, '会登记单据，只在门店电脑尺寸执行一次');

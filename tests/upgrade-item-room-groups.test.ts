@@ -6,15 +6,16 @@
 
 import { describe, expect, it } from 'vitest';
 import { migrate } from '../src/server/migrate';
-import { migrationsFrom, schemaBefore, upgradeSql } from './helpers';
+import { migrationsFrom } from './helpers';
+import { restoreBefore } from './schema-snapshot';
 
-const sql = upgradeSql();
+const restore = restoreBefore('1022_item_room_groups.sql');
 
 const LONG = '合成超长的项目分类名称一二三四五六七八九十';
 
 describe('迁移 1022 · 按摩项目分类', () => {
   it('按在用、要技师的项目的分类建好项目分类并归好；别的列不动', async () => {
-    await schemaBefore(sql, '1022_item_room_groups.sql');
+    const sql = await restore();
     const add = async (name: string, category: string, sort: number, technicianRequired: boolean, active = true) =>
       (
         await sql<{ id: number }[]>`
@@ -65,7 +66,7 @@ describe('迁移 1022 · 按摩项目分类', () => {
   });
 
   it('有生效的价目表：只按对接了按摩板块的项目建项目分类；不在价目表里的不建行，分类同名的照样归进去', async () => {
-    await schemaBefore(sql, '1022_item_room_groups.sql');
+    const sql = await restore();
     const [staff] = await sql<{ id: number }[]>`INSERT INTO staff (username, display_name, role, password_hash) VALUES ('u_owner', '合成店主', 'owner', 'x') RETURNING id`;
     const [set] = await sql<{ id: number }[]>`
       INSERT INTO price_catalog_sets (store_id, status, title, created_by, activated_by, activated_at) VALUES (1, 'active', '合成价目表', ${staff!.id}, ${staff!.id}, now()) RETURNING id`;

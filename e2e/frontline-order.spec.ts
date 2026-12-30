@@ -18,6 +18,7 @@
 // 但结束时把菜从档口上拿下来并下架、档口停用（菜单里不留），点的菜退掉、这张牌撤销（不结账、不碰钱箱），可重复执行。
 import { randomUUID } from 'node:crypto';
 import { expect, request, test, type APIRequestContext, type Browser, type BrowserContext, type Page } from '@playwright/test';
+import { getJson } from './api';
 import type { DiningAdmin, DiningMenu, DiningReceipt, DiningReceiptLine, MenuDish, PendingDish } from '../src/shared/dining';
 import { formatYuan } from '../src/shared/money';
 import { swipe } from './card-reader';
@@ -26,7 +27,7 @@ import { ensureDish, offDish } from './dish-fixture';
 import { expectFits } from './fits';
 import { navItem } from './nav';
 import { useKitchenScreen } from './kitchen-screen';
-import { passPortal } from './portal';
+import { loginToMain as login } from './portal';
 
 const PASSWORD = 'yuzu2026';
 const BASE = process.env.E2E_BASE_URL ?? 'http://localhost:8080';
@@ -44,21 +45,6 @@ const DEVICES = [
   { name: '小米平板 6S Pro 12.4', viewport: { width: 1355, height: 903 }, mobile: false },
   { name: '商米 V3', viewport: { width: 360, height: 800 }, mobile: true },
 ] as const;
-
-async function login(page: Page, username: string) {
-  await page.goto('/login');
-  await page.fill('#username', username);
-  await page.fill('#password', PASSWORD);
-  await page.getByRole('button', { name: '登录' }).click();
-  await passPortal(page);
-  await expect(page.getByRole('navigation', { name: '主导航' })).toBeVisible({ timeout: 30_000 });
-}
-
-async function getJson<T>(page: Page, url: string): Promise<T> {
-  const res = await page.request.get(url);
-  expect(res.ok(), `${url} → ${res.status()}`).toBe(true);
-  return (await res.json()) as T;
-}
 
 /** 店主的接口会话（改餐饮开关、建专用菜用；页面上登录的是谁不受影响） */
 async function ownerApi(): Promise<APIRequestContext> {

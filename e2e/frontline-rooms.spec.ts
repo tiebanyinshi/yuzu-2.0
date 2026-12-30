@@ -37,6 +37,7 @@
 // 专用的空间（三层 Q381）、项目、技师（R96）、客房（E8322、E8323）留在库里下次沿用；这间房结束时收拾成空闲，可重复执行。
 import { randomUUID } from 'node:crypto';
 import { expect, test, type Browser, type Page } from '@playwright/test';
+import { getJson } from './api';
 import type { DiningAdmin } from '../src/shared/dining';
 import type { BookingDetail } from '../src/shared/bookings';
 import type { BoardTag } from '../src/shared/frontdesk';
@@ -53,14 +54,13 @@ import { swipe } from './card-reader';
 import { ensureDish } from './dish-fixture';
 import { expectFits } from './fits';
 import { clickNav } from './nav';
-import { passPortal } from './portal';
+import { passPortal, loginToMain as login } from './portal';
 import { dropPriceRow, makePriceRow, priceTag, setNewRoomFee } from './price-room';
 import { logoutByApi } from './session';
 
 // 用例里先给技师上牌、再派钟：跑到一半碰上营业日切换就算「今天还没上牌」（#925），每条用例跑的时候把切换点挪开
 pinBusinessDayAwayFromNow();
 
-const PASSWORD = 'yuzu2026';
 const BASE = process.env.E2E_BASE_URL ?? 'http://localhost:8080';
 // 8.3.23 起换到原地址、旧版删了
 const NEW_URL = '/crm/room-center';
@@ -82,21 +82,6 @@ const DEVICES = [
   { name: '小米平板 6S Pro 12.4', viewport: { width: 1355, height: 903 } },
   { name: '商米 V3', viewport: { width: 360, height: 800 } },
 ] as const;
-
-async function login(page: Page, username: string) {
-  await page.goto('/login');
-  await page.fill('#username', username);
-  await page.fill('#password', PASSWORD);
-  await page.getByRole('button', { name: '登录', exact: true }).click();
-  await passPortal(page);
-  await expect(page.getByRole('navigation', { name: '主导航' })).toBeVisible({ timeout: 30_000 });
-}
-
-async function getJson<T>(page: Page, url: string): Promise<T> {
-  const res = await page.request.get(url);
-  expect(res.ok(), `${url} → ${res.status()}`).toBe(true);
-  return (await res.json()) as T;
-}
 
 async function send<T = unknown>(page: Page, method: 'post' | 'put', url: string, data?: unknown): Promise<T> {
   const res = await page.request[method](url, data === undefined ? {} : { data });

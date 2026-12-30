@@ -9,16 +9,8 @@ import type { CheckoutPreview } from '../src/shared/checkout';
 import type { GroupPackage, GroupPackageOptions, TeamLeavePlan } from '../src/shared/group-reception';
 import { checkoutServiceFee } from '../src/shared/frontdesk-billing';
 import { formatYuan } from '../src/shared/money';
-import { passPortal } from './portal';
+import { loginThroughPortal as login } from './portal';
 import { ensureShift } from './shift';
-
-async function login(page: Page) {
-  await page.goto('/login');
-  await page.fill('#username', 'linlan');
-  await page.fill('#password', 'yuzu2026');
-  await page.getByRole('button', { name: '登录' }).click();
-  await passPortal(page);
-}
 
 /** 勾的几张此刻的离场核对（与收银台结账区同一个接口） */
 async function leavePlan(page: Page, ids: number[]) {
@@ -47,7 +39,7 @@ async function freeTags(page: Page) {
 
 test('套餐团的团员：门票与套餐内的明细标「套餐内」、列出 1 份成交价，大字写本人应付；只勾了团员按勾选办团员离场', async ({ page }) => {
   await page.setViewportSize({ width: 1280, height: 720 });
-  await login(page);
+  await login(page, 'linlan');
   await ensureShift(page);
   const opts = (await (await page.request.get('/api/group-packages/options')).json()) as GroupPackageOptions;
   const ticket = opts.ticketTypes[0]!;

@@ -11,23 +11,13 @@ import { expect, test, type Browser, type Page } from '@playwright/test';
 import { EMENU_LAYOUTS, type EmenuLayout, type EmenuMenu } from '../src/shared/emenu';
 import { EMENU_PLUS_GAP } from '../src/shared/studio';
 import { enterViaDesk, mockDesk } from './emenu-tablet';
-import { passPortal } from './portal';
+import { loginAndCheckRedirect as login } from './portal';
 
-const PASSWORD = 'yuzu2026';
 /** 小米平板 6S Pro 12.4：HyperOS 默认显示大小下网页看到 1355 × 903 */
 const XIAOMI = { width: 1355, height: 903 };
 const DOT = 'rgb(191, 29, 37)'; // #bf1d25
 /** 按 2 倍算的两种版式；其余九种 3.5 倍 */
 const TEXT_GAP_LAYOUTS: EmenuLayout[] = ['list_image', 'list_text'];
-
-async function login(page: Page) {
-  await page.goto('/login');
-  await page.fill('#username', 'linlan');
-  await page.fill('#password', PASSWORD);
-  await page.getByRole('button', { name: '登录' }).click();
-  await passPortal(page);
-  await page.waitForURL((u) => !u.pathname.startsWith('/login'));
-}
 
 /**
  * 合成的菜单：11 种版式各一页，多一页封面。菜名都只有两三个字——最窄的那一格（三菜 · 错落的第三道）也放得下
@@ -117,7 +107,7 @@ function syntheticMenu(textSize: 'large' | 'design'): EmenuMenu {
 async function xiaomiPad(browser: Browser, baseURL: string | undefined, textSize: 'large' | 'design') {
   const ctx = await browser.newContext({ baseURL, viewport: XIAOMI, hasTouch: true, locale: 'zh-CN', timezoneId: 'Asia/Shanghai' });
   const page = await ctx.newPage();
-  await login(page);
+  await login(page, 'linlan');
   await page.emulateMedia({ reducedMotion: 'reduce' });
   await page.route('**/api/emenu/**', (route, request) => {
     const url = new URL(request.url());

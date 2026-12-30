@@ -14,11 +14,12 @@
 // 钟作废、挂的项目作废、来访撤销，技师停用、项目停用，导览秒数改回原样，可重复执行（cli check 能过）。
 import { randomUUID } from 'node:crypto';
 import { expect, request, test, type APIRequestContext, type Browser, type Page } from '@playwright/test';
+import { getJson } from './api';
 import type { ClockroomBoard } from '../src/shared/clockroom';
 import type { BoardTag, VisitDetail } from '../src/shared/frontdesk';
 import type { GuideData } from '../src/shared/guide';
 import { expectFits } from './fits';
-import { passPortal } from './portal';
+import { loginToMain as login } from './portal';
 
 const PASSWORD = 'yuzu2026';
 const BASE = process.env.E2E_BASE_URL ?? 'http://localhost:8080';
@@ -58,20 +59,6 @@ test.afterAll(async () => {
   await api.dispose();
 });
 
-async function login(page: Page, username: string) {
-  await page.goto('/login');
-  await page.fill('#username', username);
-  await page.fill('#password', PASSWORD);
-  await page.getByRole('button', { name: '登录', exact: true }).click();
-  await passPortal(page);
-  await expect(page.getByRole('navigation', { name: '主导航' })).toBeVisible({ timeout: 30_000 });
-}
-
-async function getJson<T>(page: Page, url: string): Promise<T> {
-  const res = await page.request.get(url);
-  expect(res.ok(), `${url} → ${res.status()}`).toBe(true);
-  return (await res.json()) as T;
-}
 async function send<T = unknown>(page: Page, method: 'post' | 'put', url: string, data?: unknown): Promise<T> {
   const res = await page.request[method](url, data === undefined ? {} : { data });
   expect(res.ok(), `${url} → ${res.status()} ${await res.text()}`).toBe(true);

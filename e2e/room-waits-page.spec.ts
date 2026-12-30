@@ -11,16 +11,7 @@ import { expect, test, type Page } from '@playwright/test';
 import type { BoardTag } from '../src/shared/frontdesk';
 import type { RoomCategoriesAdmin, RoomCenterBoard } from '../src/shared/room-center';
 import type { SpaceLedger } from '../src/shared/spaces';
-import { passPortal } from './portal';
-
-async function login(page: Page) {
-  await page.goto('/login');
-  await page.fill('#username', 'linlan');
-  await page.fill('#password', 'yuzu2026');
-  await page.getByRole('button', { name: '登录', exact: true }).click();
-  await passPortal(page);
-  await expect(page.getByRole('navigation', { name: '主导航' })).toBeVisible({ timeout: 30_000 });
-}
+import { loginToMain as login } from './portal';
 
 async function call<T>(page: Page, method: 'get' | 'post' | 'put', url: string, data?: unknown): Promise<T> {
   const res = await page.request[method](url, data === undefined ? undefined : { data });
@@ -49,7 +40,7 @@ test.describe('康美养生排队等房二级页面与自适应排版', () => {
 
   test('入口跳转、未满房拦截、VIP 2:1 排队展示与四端视口零溢出', async ({ page, browser }, info) => {
     test.skip(info.project.name !== '门店电脑', '会建临时房型与手牌（结束全量清理），只在门店电脑项目跑一次并切换四端视口检查自适应');
-    await login(page);
+    await login(page, 'linlan');
 
     const suffix = String(Date.now()).slice(-4);
     const catName = `E2E等房${suffix}`;
@@ -185,7 +176,7 @@ test.describe('康美养生排队等房二级页面与自适应排版', () => {
       const other = await browser.newContext({ baseURL: info.project.use.baseURL });
       const li = await other.newPage();
       try {
-        await login(li);
+        await login(li, 'linlan');
         await li.goto('/crm/room-center/waits');
         await li.getByTestId(`room-wait-cancel-${waitId}`).click();
         await expect(page.getByTestId(`room-wait-held-by-${waitId}`)).toContainText('正在处理', { timeout: 20_000 });

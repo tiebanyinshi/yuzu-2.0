@@ -10,30 +10,15 @@
 //     ⑦ 起始页的版权行（必需的功能块）「删除」：藏起来、提示一句，草稿里是 hidden。
 // 只要 seed-demo 的店主 linlan（密码 yuzu2026）。可重复执行。
 import { expect, test, type Browser, type Page } from '@playwright/test';
+import { getJson } from './api';
 import type { EmenuMenu } from '../src/shared/emenu';
 import { defaultStudioDoc, EMENU_HEADER_LAYOUT, EMENU_LOGO_RATIO_V1, type StudioDoc, type StudioState } from '../src/shared/studio';
-import { passPortal } from './portal';
+import { loginAndCheckRedirect as login } from './portal';
 
-const PASSWORD = 'yuzu2026';
 /** 小米平板 6S Pro 12.4：HyperOS 默认显示大小下网页看到 1355 × 903 */
 const XIAOMI = { width: 1355, height: 903 };
 /** 品牌部给的原图 827 × 155 */
 const RATIO = 827 / 155;
-
-async function login(page: Page) {
-  await page.goto('/login');
-  await page.fill('#username', 'linlan');
-  await page.fill('#password', PASSWORD);
-  await page.getByRole('button', { name: '登录' }).click();
-  await passPortal(page);
-  await page.waitForURL((u) => !u.pathname.startsWith('/login'));
-}
-
-async function getJson<T>(page: Page, url: string): Promise<T> {
-  const res = await page.request.get(url);
-  expect(res.ok(), `${url} → ${res.status()}`).toBe(true);
-  return (await res.json()) as T;
-}
 
 async function resetDraft(page: Page): Promise<boolean> {
   const s = await getJson<StudioState>(page, '/api/studio/emenu');
@@ -105,7 +90,7 @@ function deletedDoc(): StudioDoc {
 async function xiaomiPad(browser: Browser, baseURL: string | undefined) {
   const ctx = await browser.newContext({ baseURL, viewport: XIAOMI, hasTouch: true, locale: 'zh-CN', timezoneId: 'Asia/Shanghai' });
   const page = await ctx.newPage();
-  await login(page);
+  await login(page, 'linlan');
   await page.emulateMedia({ reducedMotion: 'reduce' });
   await page.route('**/api/emenu/**', (route, request) => {
     const url = new URL(request.url());
@@ -180,7 +165,7 @@ test.describe('2026-12-12 品牌部工作台优化：左上角字标换原图、
   test('工作台：卡片模板多选一起删、撤回、Delete 键删；顶栏字标能删；起始页的版权行删了是藏起来（会写草稿，不发布）', async ({ page }, info) => {
     test.skip(info.project.name !== '门店电脑', '只跑一次');
     test.setTimeout(150_000);
-    await login(page);
+    await login(page, 'linlan');
     expect(await resetDraft(page)).toBe(true);
     const canvas = page.getByTestId('studio-template-canvas');
     const part = (id: string) => canvas.locator(`[data-studio-part="${id}"]`);

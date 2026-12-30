@@ -15,9 +15,10 @@
 // 只读的几条不发牌；完整流程自己发一张、自己取消（不产生费用、不碰钱箱），可重复执行。
 import { randomUUID } from 'node:crypto';
 import { expect, test, type Browser, type Page } from '@playwright/test';
+import { getJson } from './api';
 import { swipe } from './card-reader';
 import { expectFits } from './fits';
-import { passPortal } from './portal';
+import { loginToMain as login } from './portal';
 
 const PASSWORD = 'yuzu2026';
 // 8.3.21 起新版换到原地址（docs/FRONTLINE_MERGE.md），8.3.23 起旧版删了
@@ -31,21 +32,6 @@ const DEVICES = [
   { name: '小米平板 6S Pro 12.4', viewport: { width: 1355, height: 903 }, mobile: false },
   { name: '商米 V3', viewport: { width: 360, height: 800 }, mobile: true },
 ] as const;
-
-async function login(page: Page, username: string) {
-  await page.goto('/login');
-  await page.fill('#username', username);
-  await page.fill('#password', PASSWORD);
-  await page.getByRole('button', { name: '登录' }).click();
-  await passPortal(page);
-  await expect(page.getByRole('navigation', { name: '主导航' })).toBeVisible({ timeout: 30_000 });
-}
-
-async function getJson<T>(page: Page, url: string): Promise<T> {
-  const res = await page.request.get(url);
-  expect(res.ok(), `${url} → ${res.status()}`).toBe(true);
-  return (await res.json()) as T;
-}
 
 interface BoardTag {
   code: string;

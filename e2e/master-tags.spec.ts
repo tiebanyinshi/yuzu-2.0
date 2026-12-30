@@ -5,19 +5,8 @@
 //   ④ 清理：软删除本次测试新建的万能卡。只在门店电脑尺寸执行一次。
 
 import { randomInt } from 'node:crypto';
-import { expect, test, type Page } from '@playwright/test';
-import { passPortal } from './portal';
-
-const PASSWORD = 'yuzu2026';
-
-async function login(page: Page, username: string) {
-  await page.goto('/login');
-  await page.fill('#username', username);
-  await page.fill('#password', PASSWORD);
-  await page.getByRole('button', { name: '登录' }).click();
-  await passPortal(page);
-  await expect(page.getByRole('navigation', { name: '主导航' })).toBeVisible({ timeout: 30_000 });
-}
+import { expect, test } from '@playwright/test';
+import { loginToMain as login } from './portal';
 
 test.describe('万能卡手牌分类与独立实时日志', () => {
   test.beforeEach(({}, testInfo) => {

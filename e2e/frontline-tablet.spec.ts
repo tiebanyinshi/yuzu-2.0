@@ -13,6 +13,7 @@
 // 来访撤销、明细作废、芯片号解绑，可重复执行。
 import { randomUUID } from 'node:crypto';
 import { expect, type Browser, type Page } from '@playwright/test';
+import { getJson } from './api';
 import { diningTest, DEMO_PASSWORD as PASSWORD } from './dining-setup';
 import { prepareOrderTable } from './dining-table';
 import { ensureDish, offDish } from './dish-fixture';
@@ -43,12 +44,6 @@ async function login(page: Page, username: string) {
   await page.getByRole('button', { name: '登录', exact: true }).click();
   await passPortal(page);
   await expect(page.getByRole('navigation', { name: '主导航' })).toBeVisible({ timeout: 30_000 });
-}
-
-async function getJson<T>(page: Page, url: string): Promise<T> {
-  const res = await page.request.get(url);
-  expect(res.ok(), `${url} → ${res.status()}`).toBe(true);
-  return (await res.json()) as T;
 }
 
 async function send<T = unknown>(page: Page, method: 'post' | 'put', url: string, data?: unknown): Promise<T> {

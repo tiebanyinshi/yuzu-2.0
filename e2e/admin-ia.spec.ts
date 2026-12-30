@@ -3,19 +3,8 @@
 //   · 侧栏按板块（店主 2026-11-24）：CRM 设置五个分组，ERP、WCP、Design 各自的分组，「设备」在里面；后台首页的分区卡片按同一套分组；
 //   · 二级页签写进地址：点页签地址跟着变，刷新还在这个页签，不认识的页签回到第一个；
 //   · 换页签不丢填到一半的东西；分区的旧地址、券的旧 ?tab= 地址照旧能用。
-import { expect, test, type Page } from '@playwright/test';
-import { passPortal } from './portal';
-
-const PASSWORD = 'yuzu2026';
-
-async function login(page: Page, username: string) {
-  await page.goto('/login');
-  await page.fill('#username', username);
-  await page.fill('#password', PASSWORD);
-  await page.getByRole('button', { name: '登录' }).click();
-  await passPortal(page);
-  await page.waitForURL((u) => !u.pathname.startsWith('/login'));
-}
+import { expect, test } from '@playwright/test';
+import { loginAndCheckRedirect as login } from './portal';
 
 test.describe('8.0.17 后台的信息架构', () => {
   test('侧栏按板块（店主 2026-11-24，docs/BOARDS.md）：CRM 设置五个分组、改过名的分区、「设备」在侧栏；ERP、WCP、Design 的分区各在自己的板块里', async ({ page }, info) => {

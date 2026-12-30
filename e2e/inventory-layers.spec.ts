@@ -18,18 +18,9 @@
 // 窗口大小在用例里自己设，只在门店电脑这一组执行一次。
 import { expect, test, type Locator, type Page } from '@playwright/test';
 import { expectFits, expectNoTextOverlap, settleAnimations } from './fits';
-import { passPortal } from './portal';
+import { loginToMainOrErp as login } from './portal';
 
 const getJson = async <T>(page: Page, url: string) => (await (await page.request.get(url)).json()) as T;
-
-async function login(page: Page) {
-  await page.goto('/login');
-  await page.fill('#username', 'linlan');
-  await page.fill('#password', 'yuzu2026');
-  await page.getByRole('button', { name: '登录' }).click();
-  await passPortal(page);
-  await expect(page.getByRole('navigation', { name: /主导航|ERP 导航/ })).toBeVisible({ timeout: 30_000 });
-}
 
 const box = async (l: Locator) => {
   const b = await l.boundingBox();
@@ -123,7 +114,7 @@ test.describe('ERP 供应链：浮层与小部件不压别的图层（2026-12-14
 
   test('① 收货页关联两张采购单：小标签收在自己那一格里，不压到「入库仓库」', async ({ page }) => {
     test.setTimeout(90_000);
-    await login(page);
+    await login(page, 'linlan');
     const me = await getJson<{ calendarToday: string }>(page, '/api/auth/me');
     const supplier = (await getJson<{ id: number; code: string }[]>(page, '/api/inventory/suppliers')).find((s) => s.code === 'S001')!;
     const mats = await getJson<{ id: number; code: string }[]>(page, '/api/inventory/materials');
@@ -180,7 +171,7 @@ test.describe('ERP 供应链：浮层与小部件不压别的图层（2026-12-14
 
   test('② 1280 × 720：单据页的「添加物料」下拉、库存页的分类面板不被底部操作条盖住、不被裁掉', async ({ page }) => {
     test.setTimeout(90_000);
-    await login(page);
+    await login(page, 'linlan');
     await page.setViewportSize({ width: 1280, height: 720 });
     for (const url of ['/inventory/new/issue', '/inventory/new/count', '/purchasing/urgent/new']) {
       await page.goto(url);
@@ -211,7 +202,7 @@ test.describe('ERP 供应链：浮层与小部件不压别的图层（2026-12-14
 
   test('③ 360 × 800：ERP 顶栏的实例标识一行、不压标题；单据页底部的说明不被按钮挤成一列', async ({ page }) => {
     test.setTimeout(60_000);
-    await login(page);
+    await login(page, 'linlan');
     await page.setViewportSize({ width: 360, height: 800 });
     await page.goto('/inventory');
     const badge = page.getByTestId('erp-instance').getByTestId('instance-badge');
@@ -256,7 +247,7 @@ test.describe('ERP 供应链：浮层与小部件不压别的图层（2026-12-14
   });
   test('④ #555 扫描：手机上布草收回单的品类点得到；草稿箱、采购单收货记录、编辑物料的字不被挤；登记报价的单位一行', async ({ page }) => {
     test.setTimeout(120_000);
-    await login(page);
+    await login(page, 'linlan');
     const mats = await getJson<{ id: number; code: string; name: string }[]>(page, '/api/inventory/materials');
     const m6 = mats.find((m) => m.code === 'M006')!;
     const m1 = mats.find((m) => m.code === 'M001')!;
@@ -355,7 +346,7 @@ test.describe('ERP 供应链：浮层与小部件不压别的图层（2026-12-14
 
   test('⑤ #555 扫描留下的五处：手机上流程环节名、定标与对账标题的括号、补发的「1.5 箱」不拆开；宽屏供应商说明不剩一个字', async ({ page }) => {
     test.setTimeout(120_000);
-    await login(page);
+    await login(page, 'linlan');
     const today = (await getJson<{ calendarToday: string }>(page, '/api/auth/me')).calendarToday;
     const m6 = (await getJson<{ id: number; code: string; name: string; purchaseUnit: string }[]>(page, '/api/inventory/materials')).find((m) => m.code === 'M006')!;
     const suppliers = await getJson<{ id: number; code: string; name: string }[]>(page, '/api/inventory/suppliers');
@@ -496,7 +487,7 @@ test.describe('ERP 供应链：浮层与小部件不压别的图层（2026-12-14
 
   test('⑥ 10 位的物料编码不压在名称上；单据清单在手机、1024 宽、小屏电脑上字不叠在一起', async ({ page }) => {
     test.setTimeout(120_000);
-    await login(page);
+    await login(page, 'linlan');
     // 编码换成供应链在用的 10 位（只改浏览器收到的回包，不改库里的）
     await page.route(/\/api\/inventory\/materials(\?[^/]*)?$/, async (route) => {
       if (route.request().method() !== 'GET') return route.fallback();

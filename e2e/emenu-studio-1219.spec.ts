@@ -12,19 +12,9 @@
 import { expect, test, type Browser, type Page } from '@playwright/test';
 import type { EmenuMenu } from '../src/shared/emenu';
 import { defaultStudioDoc, DocSchema, type StudioDoc, type StudioState } from '../src/shared/studio';
-import { passPortal } from './portal';
+import { loginAndCheckRedirect as login } from './portal';
 
-const PASSWORD = 'yuzu2026';
 const XIAOMI = { width: 1355, height: 903 };
-
-async function login(page: Page) {
-  await page.goto('/login');
-  await page.fill('#username', 'linlan');
-  await page.fill('#password', PASSWORD);
-  await page.getByRole('button', { name: '登录' }).click();
-  await passPortal(page);
-  await page.waitForURL((u) => !u.pathname.startsWith('/login'));
-}
 
 async function draftOf(page: Page): Promise<StudioDoc> {
   const res = await page.request.get('/api/studio/emenu');
@@ -103,7 +93,7 @@ function syntheticMenu(): EmenuMenu {
 async function pad(browser: Browser, baseURL: string | undefined) {
   const ctx = await browser.newContext({ baseURL, viewport: XIAOMI, hasTouch: true, locale: 'zh-CN', timezoneId: 'Asia/Shanghai' });
   const page = await ctx.newPage();
-  await login(page);
+  await login(page, 'linlan');
   await page.emulateMedia({ reducedMotion: 'reduce' });
   await page.route('**/api/emenu/**', (route, request) => {
     const url = new URL(request.url());
@@ -127,7 +117,7 @@ test.describe('2026-12-19 工作台：选中框不压字、段间距、版式里
   test('版式里六条走一遍（示例菜；会写草稿，不发布）', async ({ page }, info) => {
     test.skip(info.project.name !== '门店电脑', '整套流程只跑一次');
     test.setTimeout(180_000);
-    await login(page);
+    await login(page, 'linlan');
     await resetDraft(page);
     const canvas = page.getByTestId('studio-template-canvas');
     const layer = page.getByTestId('studio-template-layer');

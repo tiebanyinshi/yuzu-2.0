@@ -5,16 +5,7 @@
 import { expect, test, type Page } from '@playwright/test';
 import type { RoomCategoriesAdmin } from '../src/shared/room-center';
 import type { SpaceLedger } from '../src/shared/spaces';
-import { passPortal } from './portal';
-
-async function login(page: Page) {
-  await page.goto('/login');
-  await page.fill('#username', 'linlan');
-  await page.fill('#password', 'yuzu2026');
-  await page.getByRole('button', { name: '登录', exact: true }).click();
-  await passPortal(page);
-  await expect(page.getByRole('navigation', { name: '主导航' })).toBeVisible({ timeout: 30_000 });
-}
+import { loginToMain as login } from './portal';
 
 async function call<T>(page: Page, method: 'get' | 'put', url: string, data?: unknown): Promise<T> {
   const res = await page.request[method](url, data === undefined ? undefined : { data });
@@ -24,7 +15,7 @@ async function call<T>(page: Page, method: 'get' | 'put', url: string, data?: un
 
 test('《房间与房价》：价格总览导出、导入一个新房型，预览写出种类与房费，写入后按导入的收费列出', async ({ page }, info) => {
   test.skip(info.project.name !== '门店电脑', '会建一个房型、一间房（做完停用），只在门店电脑尺寸跑一次');
-  await login(page);
+  await login(page, 'linlan');
   const s = String(Date.now()).slice(-5);
   const name = `E2E足浴${s.slice(-3)}`;
   const code = `Q3${s}`;

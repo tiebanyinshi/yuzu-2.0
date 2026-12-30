@@ -3,20 +3,9 @@
 //   ② 「WCP → 员工培训」：看到「培训资料」，点进去两份都是「未看」；打开 PDF 页面里画出第 1 页，打开 Excel 页面里显示成表格；回来标「已看」；
 //   ③ WCP 设置里点开这份 PDF：「看过」里有刚才这位。
 // 依赖演示数据（店主 linlan，密码 yuzu2026）。每次传的文件标题带随机后缀，做完下架；只在门店电脑尺寸执行。
-import { expect, test, type Page } from '@playwright/test';
+import { expect, test } from '@playwright/test';
 import { buildXlsx } from '../src/server/lib/xlsx';
-import { passPortal } from './portal';
-
-const PASSWORD = 'yuzu2026';
-
-async function login(page: Page, username: string) {
-  await page.goto('/login');
-  await page.fill('#username', username);
-  await page.fill('#password', PASSWORD);
-  await page.getByRole('button', { name: '登录' }).click();
-  await passPortal(page);
-  await page.waitForURL((u) => !u.pathname.startsWith('/login'));
-}
+import { loginAndCheckRedirect as login } from './portal';
 
 /** 一页的最小 PDF（pdf.js 能画） */
 function tinyPdf(text: string): Buffer {

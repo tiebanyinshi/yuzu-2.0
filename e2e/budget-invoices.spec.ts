@@ -6,6 +6,7 @@
 import { expect, test, type Page } from '@playwright/test';
 import { deputyApproveClaim, makeDeputy, type Deputy } from './deputy';
 import { passPortal } from './portal';
+import { refreshOnReturn } from './refresh-on-return';
 
 const PASSWORD = 'yuzu2026';
 
@@ -22,6 +23,7 @@ test.describe('费用预算与发票台账', () => {
   test.skip(({ viewport }) => (viewport?.width ?? 0) < 1280, '会登记单据的流程只在门店电脑尺寸执行一次');
 
   test('设预算 → 超预算报销自动登记发票 → 台账认证、直接登记、批量标认证', async ({ page, playwright, baseURL }) => {
+    await page.clock.install();
     await login(page, 'linlan');
     const run = Date.now().toString(36).slice(-6).toUpperCase();
     // 每次用新部门：预算与已占用不受之前跑过的影响。排在最后、跑完清掉额度并停用——
@@ -76,11 +78,7 @@ async function budgetsAndInvoices(page: Page, dept: { id: number; name: string }
     data: { month, cells: [{ departmentId: dept.id, category: 'freight', amountCents: 30_000, seenCents: 20_000 }] },
   });
   expect(other.ok()).toBe(true);
-  // 等页面上的额度过期（5 秒）、切回窗口时自动刷新
-  const refetched = page.waitForResponse((r) => r.url().includes(`/api/erp/expenses/budgets?month=${month}`) && r.request().method() === 'GET');
-  await page.waitForTimeout(5_500);
-  await page.evaluate(() => window.dispatchEvent(new Event('visibilitychange')));
-  await refetched;
+  await refreshOnReturn(page, (url) => url.includes(`/api/erp/expenses/budgets?month=${month}`));
   await page.getByTestId(`budget-cell-${dept.id}-low_value-input`).fill('50');
   await page.getByTestId('budget-save').click();
   await expect(page.getByTestId(`budget-cell-${dept.id}-low_value`)).toContainText('50.00');
@@ -185,10 +183,7 @@ async function budgetsAndInvoices(page: Page, dept: { id: number; name: string }
   const seen = (await (await page.request.get(`/api/erp/invoices/${invoiceId}`)).json()) as { certVersion: number };
   const otherCert = await page.request.post(`/api/erp/invoices/${invoiceId}/cert`, { data: { status: 'pending', period: null, note: '另一个人改回待认证', version: seen.certVersion } });
   expect(otherCert.ok()).toBe(true);
-  const refreshed = page.waitForResponse((r) => r.url().endsWith(`/api/erp/invoices/${invoiceId}`) && r.request().method() === 'GET');
-  await page.waitForTimeout(5_500);
-  await page.evaluate(() => window.dispatchEvent(new Event('visibilitychange')));
-  await refreshed;
+  await refreshOnReturn(page, (url) => url.endsWith(`/api/erp/invoices/${invoiceId}`));
   await page.locator('#inv-cert-note').fill('E2E 核对过');
   await page.getByTestId('invoice-cert-save').click();
   await expect(page.getByTestId('invoice-cert')).toContainText('认证刚被别人改过');

@@ -6,27 +6,11 @@
 // 点单页的 CY-01 同组汇总、CY-02 已点菜品、CY-03 侧边栏能滚是在旧版点单上测的，8.3.24 随旧版删了（店主 2026-12-03 QM10；
 //   同组汇总的接口见 tests/futian-1126.test.ts，新版点单的下单按钮在屏幕里见 frontline-order.spec.ts 的三台目标设备）。
 // 只在独立演示库跑，可以重复跑。账号：店主 linlan，密码 yuzu2026。
-import { expect, test, type Page } from '@playwright/test';
+import { expect, test } from '@playwright/test';
+import { getJson } from './api';
 import type { RoomCenterBoard } from '../src/shared/room-center';
 import type { RoomCenterRules } from '../src/shared/room-center-rules';
-import { passPortal } from './portal';
-
-const PASSWORD = 'yuzu2026';
-
-async function login(page: Page, username: string) {
-  await page.goto('/login');
-  await page.fill('#username', username);
-  await page.fill('#password', PASSWORD);
-  await page.getByRole('button', { name: '登录', exact: true }).click();
-  await passPortal(page);
-  await expect(page.getByRole('navigation', { name: '主导航' })).toBeVisible({ timeout: 30_000 });
-}
-
-async function getJson<T>(page: Page, url: string): Promise<T> {
-  const res = await page.request.get(url);
-  expect(res.ok(), `${url} → ${res.status()}`).toBe(true);
-  return (await res.json()) as T;
-}
+import { loginToMain as login } from './portal';
 
 test.describe('福田店整改 2026-11-26', () => {
   test.skip(({ viewport }) => (viewport?.width ?? 0) < 1280, '会写数据的流程只在门店电脑尺寸执行一次');

@@ -13,6 +13,7 @@
 // 每页的设置从默认（关着）开始、结束时恢复成默认；写进去的内容带时间；自建的券模板结束时停用，可重复执行。
 import { randomUUID } from 'node:crypto';
 import { expect, test, type Locator, type Page } from '@playwright/test';
+import { getJson } from './api';
 import type {
   MpAdminData,
   MpBookingAdminData,
@@ -32,20 +33,10 @@ import type {
   MpReminderMessageAdmin,
   MpReminderStatus,
 } from '../src/shared/mp';
-import { passPortal } from './portal';
+import { loginToMain as login } from './portal';
 
-const PASSWORD = 'yuzu2026';
 /** 本机「结果待确认」记录（src/client/features/mp/mpPending.ts） */
 const PENDING_KEY = 'yuzu.mpPending.v1';
-
-async function login(page: Page, username: string) {
-  await page.goto('/login');
-  await page.fill('#username', username);
-  await page.fill('#password', PASSWORD);
-  await page.getByRole('button', { name: '登录' }).click();
-  await passPortal(page);
-  await expect(page.getByRole('navigation', { name: '主导航' })).toBeVisible({ timeout: 30_000 });
-}
 
 /** 各页设置的默认值（与 src/shared/mp.ts 的 DEFAULT_MP_*_RULES 一致）；不带版本号：不管现在是什么都改回去 */
 const DEFAULTS = {
@@ -62,11 +53,6 @@ async function resetRules(page: Page, tab: keyof typeof DEFAULTS) {
   expect(res.ok(), `恢复 ${tab} 的设置 → ${res.status()} ${await res.text()}`).toBe(true);
 }
 
-async function getJson<T>(page: Page, url: string): Promise<T> {
-  const res = await page.request.get(url);
-  expect(res.ok(), `${url} → ${res.status()}`).toBe(true);
-  return (await res.json()) as T;
-}
 const adminData = (page: Page) => getJson<MpAdminData>(page, '/api/admin/mp');
 
 /**

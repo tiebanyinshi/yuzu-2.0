@@ -22,11 +22,12 @@
 // 只读的几条不发牌、不收款：挑一张此刻在店的手牌打开看。完整流程自己发牌、自己结掉；自己开的班结束时交掉，可重复执行。
 import { randomUUID } from 'node:crypto';
 import { expect, test, type Browser, type Page } from '@playwright/test';
+import { getJson } from './api';
 import { KITCHEN_STATUS_LABELS } from '../src/shared/dining';
 import { formatYuan } from '../src/shared/money';
 import { pinyinInitials } from '../src/shared/pinyin-initials';
 import { expectFits } from './fits';
-import { passPortal } from './portal';
+import { loginToMain as login } from './portal';
 import { closeShiftAtExpected } from './shift';
 import { pickStaff } from './pick-staff';
 
@@ -46,21 +47,6 @@ const DEVICES = [
   { name: '小米平板 6S Pro 12.4', viewport: { width: 1355, height: 903 }, mobile: false },
   { name: '商米 V3', viewport: { width: 360, height: 800 }, mobile: true },
 ] as const;
-
-async function login(page: Page, username: string) {
-  await page.goto('/login');
-  await page.fill('#username', username);
-  await page.fill('#password', PASSWORD);
-  await page.getByRole('button', { name: '登录' }).click();
-  await passPortal(page);
-  await expect(page.getByRole('navigation', { name: '主导航' })).toBeVisible({ timeout: 30_000 });
-}
-
-async function getJson<T>(page: Page, url: string): Promise<T> {
-  const res = await page.request.get(url);
-  expect(res.ok(), `${url} → ${res.status()}`).toBe(true);
-  return (await res.json()) as T;
-}
 
 async function postJson<T>(page: Page, url: string, data: unknown): Promise<T> {
   const res = await page.request.post(url, { data });

@@ -4,28 +4,13 @@
 // （到期提醒、补充期名单与今天的降档，本月可享的项目券，后台会员权益）。只读，不改数据（跑完 check、demo-check 照样通过）。
 // 只在准备好的演示库上跑：playwright.config.ts 默认不收这个文件，要设 E2E_DEMO_SHOWCASE=1（CI「演示数据」job 这样跑），只在门店电脑尺寸跑。
 // 账号：店主 linlan，密码 yuzu2026。全部是合成数据。
-import { expect, test, type Page } from '@playwright/test';
+import { expect, test } from '@playwright/test';
+import { getJson } from './api';
 import type { ClockroomBoard } from '../src/shared/clockroom';
 import type { KitchenBoard } from '../src/shared/dining';
 import type { FrontdeskBoard } from '../src/shared/frontdesk';
 import expected from '../src/server/demo/showcase-expected.json' with { type: 'json' };
-import { passPortal } from './portal';
-
-const PASSWORD = 'yuzu2026';
-
-async function login(page: Page, username: string) {
-  await page.goto('/login');
-  await page.fill('#username', username);
-  await page.fill('#password', PASSWORD);
-  await page.getByRole('button', { name: '登录' }).click();
-  await passPortal(page);
-  await expect(page.getByRole('navigation', { name: '主导航' })).toBeVisible({ timeout: 30_000 });
-}
-async function getJson<T>(page: Page, url: string): Promise<T> {
-  const res = await page.request.get(url);
-  expect(res.ok(), `${url} → ${res.status()}`).toBe(true);
-  return (await res.json()) as T;
-}
+import { loginToMain as login } from './portal';
 
 test.skip(({ viewport }) => (viewport?.width ?? 0) < 1440, '只在门店电脑尺寸跑：只读核对演示场景在页面上看得到');
 

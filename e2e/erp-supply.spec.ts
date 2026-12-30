@@ -8,19 +8,10 @@
 // 依赖演示数据（seed-demo 与 seed-inventory-demo：店主 linlan，密码 yuzu2026）。会登记单据，只在门店电脑尺寸执行；名称与货架带时间戳，重跑不撞。
 // 收货只进部门小仓（不动总仓的数，不改别的用例要看的总仓库存）；采购单只下不收，留在途里。
 import { randomUUID } from 'node:crypto';
-import { expect, test, type Page } from '@playwright/test';
-import { passPortal } from './portal';
+import { expect, test } from '@playwright/test';
+import { loginToMainOrErp as login } from './portal';
 import { addReceiptPhoto } from './receipt-photo';
 import { pickItem } from './pick-item';
-
-async function login(page: Page) {
-  await page.goto('/login');
-  await page.fill('#username', 'linlan');
-  await page.fill('#password', 'yuzu2026');
-  await page.getByRole('button', { name: '登录' }).click();
-  await passPortal(page);
-  await expect(page.getByRole('navigation', { name: /主导航|ERP 导航/ })).toBeVisible({ timeout: 30_000 });
-}
 
 const today = () => new Date(Date.now() + 8 * 3600_000).toISOString().slice(0, 10);
 
@@ -39,15 +30,15 @@ test.describe('ERP 供应链优化 P03（2026-12-09）', () => {
     test.setTimeout(120_000);
     const tag = String(Date.now()).slice(-5);
     const shelf = `P03${tag} 吧台下柜`;
-    await login(page);
+    await login(page, 'linlan');
     const supplier = ((await (await page.request.get('/api/inventory/suppliers')).json()) as { id: number }[])[0]!;
     const mat = ((await (await page.request.get('/api/inventory/materials')).json()) as { id: number; code: string }[]).find((m) => m.code === 'M006')!;
-    const today = ((await (await page.request.get('/api/auth/me')).json()) as { calendarToday: string }).calendarToday;
+    const calendarToday = ((await (await page.request.get('/api/auth/me')).json()) as { calendarToday: string }).calendarToday;
     const made = await page.request.post('/api/purchase-orders', {
       data: {
         clientKey: randomUUID(),
         supplierId: supplier.id,
-        orderDate: today,
+        orderDate: calendarToday,
         approveNow: true,
         lines: [{ materialId: mat.id, purchaseQtyMilli: 1000, priceCents: 500 }],
       },
@@ -87,7 +78,7 @@ test.describe('ERP 供应链优化 P03（2026-12-09）', () => {
     test.setTimeout(150_000);
     const tag = String(Date.now()).slice(-6);
     const supplierInfo = `P03 东门市场 王老板 ${tag}`;
-    await login(page);
+    await login(page, 'linlan');
     const dept = ((await (await page.request.get('/api/inventory/departments')).json()) as { id: number; name: string }[])[0]!;
     const meta = (await (await page.request.get('/api/erp/requests/meta')).json()) as { materials: { id: number; code: string }[]; suppliers: { id: number; code: string; name: string }[] };
     const mat = meta.materials.find((m) => m.code === 'M016')!; // 一次性护理床单，1 箱 = 500 张
@@ -154,7 +145,7 @@ test.describe('ERP 供应链优化 P03（2026-12-09）', () => {
   });
 
   test('需求 8：盘点单选盘点库位（默认全部，可单选）', async ({ page }) => {
-    await login(page);
+    await login(page, 'linlan');
     await page.goto('/inventory/new/count');
     const picker = page.getByTestId('count-locations');
     await expect(picker).toBeVisible();
@@ -174,7 +165,7 @@ test.describe('ERP 供应链优化 P03（2026-12-09）', () => {
     const code = `ZE${tag}`;
     const name = `E2E 证照供应商 ${tag}`;
     const licNo = `91E2E${tag}`;
-    await login(page);
+    await login(page, 'linlan');
     await page.goto('/erp/info/suppliers');
     await page.getByRole('button', { name: '新增供应商' }).click();
     const dlg = page.getByRole('dialog', { name: '新增供应商' });
@@ -220,7 +211,7 @@ test.describe('ERP 供应链优化 P03（2026-12-09）', () => {
     const name = `E2E 证照照片 ${tag}`;
     const licNo = `91PIC${tag}`;
     const png = Buffer.from('iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNk+M9QDwADhgGAWjR9awAAAABJRU5ErkJggg==', 'base64');
-    await login(page);
+    await login(page, 'linlan');
     const list = (await (await page.request.post('/api/inventory/suppliers', { data: { code, name } })).json()) as { id: number; code: string }[];
     const sup = list.find((x) => x.code === code)!;
     expect((await page.request.post(`/api/inventory/suppliers/${sup.id}/licenses`, { data: { kind: 'business', licenseNo: licNo } })).ok()).toBe(true);
@@ -272,7 +263,7 @@ test.describe('ERP 供应链优化 P03（2026-12-09）', () => {
     const credit = creditCode(`91440300MA5${tag}`);
     const head = '供应商全称,主体类型,统一社会信用代码,供货品类,联系人,联系电话,适用门店,供货方式,供应商编码';
     const csv = (cc: string, phone = '0755-1234') => [head, `${name},境内企业,${cc},布草、工服,林,${phone},宝安店,现货,${code}`].join('\n');
-    await login(page);
+    await login(page, 'linlan');
     await page.goto('/erp/info/suppliers');
     await page.getByTestId('supplier-import-link').click();
     await expect(page).toHaveURL(/\/inventory\/suppliers\/import/);

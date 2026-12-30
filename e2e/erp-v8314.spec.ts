@@ -5,17 +5,8 @@
 //     店主 2026-12-27 全部覆盖能退回（ES85，会建三样物料，表里照原样列上别的，不停用演示库的）
 //   · FR-08 单价保密：库管（lixiao）读到的物料参考价、单据金额为空，收货单详情上不显示「确认货款」；店主看得到
 // 导入会建一样物料（编码每次不同），只在门店电脑尺寸执行。账号：店主 linlan、物资 lixiao，密码 yuzu2026。
-import { expect, test, type Page } from '@playwright/test';
-import { passPortal } from './portal';
-
-async function login(page: Page, username: string) {
-  await page.goto('/login');
-  await page.fill('#username', username);
-  await page.fill('#password', 'yuzu2026');
-  await page.getByRole('button', { name: '登录' }).click();
-  await passPortal(page);
-  await expect(page.getByRole('navigation', { name: /主导航|ERP 导航/ })).toBeVisible({ timeout: 30_000 });
-}
+import { expect, test } from '@playwright/test';
+import { loginToMainOrErp as login } from './portal';
 
 test.describe('8.3.14 ERP 单价与导入', () => {
   test.skip(({ viewport }) => (viewport?.width ?? 0) < 1280, '会建物料，只在门店电脑尺寸执行一次');

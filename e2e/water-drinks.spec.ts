@@ -7,14 +7,14 @@
 // 依赖演示数据（仅独立演示库）；账号：店主 linlan，密码 yuzu2026。每次用不同的后缀建菜，结束时都删除；专用档口留着下次沿用。可重复执行。
 import { randomUUID } from 'node:crypto';
 import { expect, test, type Page } from '@playwright/test';
+import { getJson } from './api';
 import type { DiningAdmin } from '../src/shared/dining';
 import type { DishRow, DishSaveResult, DishesBoard } from '../src/shared/dishes';
 import { buildWorkbook } from '../src/server/lib/xlsx';
 import { readXlsx } from '../src/server/lib/xlsx-read';
 import { expectFits } from './fits';
-import { passPortal } from './portal';
+import { loginToMainOrErp as login } from './portal';
 
-const PASSWORD = 'yuzu2026';
 const BAR = 'E2E 菜品 水吧';
 const RUN = Date.now().toString(36).slice(-5).toUpperCase();
 const NEW_DRINK = `杨枝甘露 ${RUN}`;
@@ -23,21 +23,6 @@ const PEARL = `加珍珠 ${RUN}`;
 const COCO = `椰子水 ${RUN}`;
 const OOLONG = `桂花乌龙 ${RUN}`;
 const TARO = `芋圆奶茶 ${RUN}`;
-
-async function login(page: Page, username: string) {
-  await page.goto('/login');
-  await page.fill('#username', username);
-  await page.fill('#password', PASSWORD);
-  await page.getByRole('button', { name: '登录' }).click();
-  await passPortal(page);
-  await expect(page.getByRole('navigation', { name: /主导航|ERP 导航/ })).toBeVisible({ timeout: 30_000 });
-}
-
-async function getJson<T>(page: Page, url: string): Promise<T> {
-  const res = await page.request.get(url);
-  expect(res.ok(), `${url} → ${res.status()}`).toBe(true);
-  return (await res.json()) as T;
-}
 
 async function send<T = unknown>(page: Page, method: 'post' | 'put', url: string, data?: unknown): Promise<T> {
   const res = await page.request[method](url, data === undefined ? {} : { data });

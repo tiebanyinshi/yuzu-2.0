@@ -8,20 +8,11 @@ import type { EmenuMenuAdmin } from '../src/shared/emenu-menus';
 import { diningTest } from './dining-setup';
 import { ensureDish, ensureStation, offDish, offStation } from './dish-fixture';
 import { expectFits } from './fits';
-import { passPortal } from './portal';
+import { loginThroughPortal as login } from './portal';
 
-const PASSWORD = 'yuzu2026';
 // 点到菜品管理去的那一条要餐饮功能开着（用完照原样还回去）
 const test = diningTest();
 const MENU = 'E2E 午餐菜单';
-
-async function login(page: Page) {
-  await page.goto('/login');
-  await page.fill('#username', 'linlan');
-  await page.fill('#password', PASSWORD);
-  await page.getByRole('button', { name: '登录' }).click();
-  await passPortal(page);
-}
 
 const menus = async (page: Page) => (await (await page.request.get('/api/admin/emenu/menus')).json()) as { menus: EmenuMenuAdmin[] };
 
@@ -29,7 +20,7 @@ test.describe('电子菜单第 E2 批：菜单', () => {
   test('新建一份菜单（位置 + 午餐）→ 卡片写着位置与时间 → 排版面跳到这一份', async ({ page }, info) => {
     test.skip(info.project.name !== '门店电脑', '会写电子菜单的流程只在门店电脑这一组执行一次');
     test.setTimeout(120_000);
-    await login(page);
+    await login(page, 'linlan');
     await page.goto('/admin/emenu/menus');
     await expect(page.getByTestId('emenu-menus-tab')).toBeVisible();
     const had = (await menus(page)).menus.find((m) => m.name === MENU);
@@ -77,7 +68,7 @@ test.describe('电子菜单第 E2 批：菜单', () => {
 
   test('菜品图文每道菜的菜名后面「去菜品管理改」：打开那道菜，能一下回到菜品图文', async ({ page, diningOwner }, info) => {
     test.skip(info.project.name !== '门店电脑', '会建菜，只在门店电脑这一组执行一次');
-    await login(page);
+    await login(page, 'linlan');
     const DISH = 'E2E 图文跳转试菜';
     const STATION = 'E2E 图文跳转档口';
     try {

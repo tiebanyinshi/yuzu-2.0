@@ -3,24 +3,15 @@
 //       （店主 2026-12-04 QM15；门店不需要手动叫没派钟的技师，新版只重叫派了钟还没到房的），播报、重叫的用例在 frontline-screens.spec.ts；
 //   5-3 岗位权限的第一个页签叫「设立岗位」，老的 ?tab=positions 照旧打开它，页面上不再有「新岗位（按部门）」。
 // 依赖演示数据（店主 linlan，密码 yuzu2026）。只读，只在门店电脑跑。
-import { expect, test, type Page } from '@playwright/test';
+import { expect, test } from '@playwright/test';
 import { navLink } from './nav';
-import { passPortal } from './portal';
-
-async function login(page: Page) {
-  await page.goto('/login');
-  await page.fill('#username', 'linlan');
-  await page.fill('#password', 'yuzu2026');
-  await page.getByRole('button', { name: '登录' }).click();
-  await passPortal(page);
-  await expect(page.getByRole('navigation', { name: '主导航' })).toBeVisible({ timeout: 30_000 });
-}
+import { loginToMain as login } from './portal';
 
 test.describe('回测整改 上钟播报独立菜单；设立岗位', () => {
   test.skip(({ viewport }) => (viewport?.width ?? 0) < 1280, '只在门店电脑尺寸跑一次');
 
   test('技师组里钟房与上钟播报平级；进的是大屏的上钟播报那块屏；钟房里的老地址跳过去', async ({ page }) => {
-    await login(page);
+    await login(page, 'linlan');
     await page.goto('/crm');
     const nav = page.getByTestId('nav-domain-technicians');
     await expect(nav.locator('[data-nav-item="上钟播报"]')).toHaveCount(1);
@@ -39,7 +30,7 @@ test.describe('回测整改 上钟播报独立菜单；设立岗位', () => {
   });
 
   test('岗位权限的第一个页签叫「设立岗位」，老的 ?tab=positions 照旧打开它', async ({ page }) => {
-    await login(page);
+    await login(page, 'linlan');
     await page.goto('/admin/permissions?tab=positions');
     await expect(page.getByRole('radio', { name: '设立岗位' })).toBeChecked();
     await expect(page.getByText('新岗位（按部门）')).toHaveCount(0);

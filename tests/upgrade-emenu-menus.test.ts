@@ -6,14 +6,15 @@
 
 import { describe, expect, it } from 'vitest';
 import { migrate } from '../src/server/migrate';
-import { migrationsFrom, schemaBefore, upgradeSql } from './helpers';
+import { migrationsFrom } from './helpers';
+import { restoreBefore } from './schema-snapshot';
 
 const FILE = '897_emenu_menus.sql';
-const sql = upgradeSql();
+const restore = restoreBefore(FILE);
 
 describe('迁移 897 · 现有分类挂到「现在的菜单」', () => {
   it('有分类的库：建一份全勾的「现在的菜单」，分类全挂上；同一份菜单里不重名，几份之间可以', async () => {
-    await schemaBefore(sql, FILE);
+    const sql = await restore();
     const [staff] = await sql<{ id: number }[]>`INSERT INTO staff (username, display_name, role, password_hash) VALUES ('u_owner', '店主', 'owner', 'x') RETURNING id`;
     for (const [name, active] of [
       ['面食', true],
@@ -41,7 +42,7 @@ describe('迁移 897 · 现有分类挂到「现在的菜单」', () => {
   });
 
   it('没有分类的库（新装）不建菜单', async () => {
-    await schemaBefore(sql, FILE);
+    const sql = await restore();
     expect(await migrate(sql)).toEqual(migrationsFrom(FILE));
     expect(await sql`SELECT 1 FROM emenu_menus`).toHaveLength(0);
   });

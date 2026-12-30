@@ -8,30 +8,16 @@
 // 会写工作台的草稿（用完放回内置的默认版面，不发布）；专用分类用完停用。只在独立演示库。可重复执行。
 import { randomUUID } from 'node:crypto';
 import { expect, test, type Page } from '@playwright/test';
+import { getJson } from './api';
 import type { DishesBoard } from '../src/shared/dishes';
 import type { EmenuAdmin } from '../src/shared/emenu';
 import { defaultStudioDoc, type StudioState } from '../src/shared/studio';
 import { ensureDish } from './dish-fixture';
-import { passPortal } from './portal';
+import { loginThroughPortal as login } from './portal';
 
-const PASSWORD = 'yuzu2026';
 const CATEGORY = 'E2E 自由编辑';
 const STATION = 'E2E 自由编辑档口';
 const NAMES = ['E2E 自由甲', 'E2E 自由乙', 'E2E 自由丙', 'E2E 自由丁', 'E2E 自由戊', 'E2E 自由己'];
-
-async function login(page: Page) {
-  await page.goto('/login');
-  await page.fill('#username', 'linlan');
-  await page.fill('#password', PASSWORD);
-  await page.getByRole('button', { name: '登录' }).click();
-  await passPortal(page);
-}
-
-async function getJson<T>(page: Page, url: string): Promise<T> {
-  const res = await page.request.get(url);
-  expect(res.ok(), `${url} → ${res.status()}`).toBe(true);
-  return (await res.json()) as T;
-}
 
 async function send<T = unknown>(page: Page, method: 'post' | 'put', url: string, data: unknown = {}): Promise<T> {
   const res = await page.request[method](url, { data });
@@ -117,7 +103,7 @@ test.describe('8.4.x 工作台元素自由编辑', () => {
   test('元素各自选中改样子、只改这一页与应用到同版式的所有页、吸附与越界检查、两档联动、顶栏等距、恢复默认（会写草稿，不发布）', async ({ page }, info) => {
     test.skip(info.project.name !== '门店电脑', '整套流程只跑一次');
     test.setTimeout(180_000);
-    await login(page);
+    await login(page, 'linlan');
     expect(await resetDraft(page)).toBe(true);
     await prepare(page);
     const canvas = page.getByTestId('studio-template-canvas');
@@ -288,7 +274,7 @@ test.describe('8.4.x 工作台元素自由编辑', () => {
     } finally {
       // 先离开编辑器（不再自动保存），再把草稿放回默认、停用专用分类。路上那次自动保存的版本号旧了，落不到放回默认之后
       await page.goto('about:blank');
-      await login(page);
+      await login(page, 'linlan');
       await expect.poll(() => resetDraft(page), { timeout: 15_000 }).toBe(true);
       await retire(page);
     }
