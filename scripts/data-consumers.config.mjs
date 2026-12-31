@@ -174,11 +174,13 @@ export const TABLES = {
       'src/server/modules/dish-cleanup.ts': ['UPDATE active dish_deleted_at'],
       'src/server/modules/dish-sheet.ts': ['UPDATE *', 'UPDATE dish_deleted_at'],
       'src/server/modules/dishes.ts': ['INSERT name category price active', 'UPDATE *', 'UPDATE active', 'UPDATE active dish_deleted_at', 'UPDATE dish_deleted_at', 'UPDATE price'],
-      'src/server/modules/item-room-groups.ts': ['UPDATE active'],
+      'src/server/modules/item-room-groups.ts': ['UPDATE active', 'UPDATE category'],
       'src/server/modules/price-catalog/audit.ts': ['UPDATE active'],
+      'src/server/modules/price-catalog/edit.ts': ['UPDATE *'],
       'src/server/modules/price-catalog/links.ts': ['UPDATE price'],
       'src/server/modules/price-catalog/massage-sync.ts': ['INSERT *', 'UPDATE *', 'UPDATE active'],
       'src/server/modules/price-catalog/materialize.ts': ['INSERT *', 'UPDATE active', 'UPDATE category', 'UPDATE name duration_minutes active'],
+      'src/server/modules/technicians.ts': ['UPDATE category'],
     },
     readers: {
       'src/server/modules/benefit-tiers.ts': '按档阶算权益、赠券值多少钱',
@@ -278,9 +280,9 @@ export const TABLES = {
       'src/server/modules/price-catalog/index.ts': ['INSERT *'],
     },
     readers: {
+      'src/server/modules/item-room-groups.ts': '改分类名或项目换类时同步刷新按摩条目 section 与 room_group_id',
       'src/server/modules/price-catalog/item-codes.ts': '发项目编码',
       'src/server/modules/price-catalog/read.ts': '价目表页面、对接、试算都从这里读',
-      'src/server/modules/price-catalog/room-sync.ts': '「项目与房间」写回价目表',
       'src/server/modules/product-library/sources.ts': '商品库的档案来源',
       'src/server/modules/room-price.ts': '旧「房间价格」，见 RETIRED',
     },
@@ -290,6 +292,7 @@ export const TABLES = {
     watch: ['item_id', 'entry_key'],
     domains: ['prices'],
     writers: {
+      'src/server/modules/item-room-groups.ts': ['UPDATE entry_key'],
       'src/server/modules/price-catalog/edit.ts': ['UPDATE entry_key'],
       'src/server/modules/price-catalog/links.ts': ['DELETE', 'INSERT item_id entry_key'],
       'src/server/modules/price-catalog/massage-sync.ts': ['DELETE', 'INSERT item_id entry_key'],
@@ -297,12 +300,10 @@ export const TABLES = {
     },
     readers: {
       'src/server/modules/catalog.ts': '消费项目列表标「价目表管着」',
-      'src/server/modules/item-room-groups.ts': '哪些项目不在价目表里',
       'src/server/modules/leisure.ts': '娱乐条目对应的台费项目',
       'src/server/modules/price-catalog/audit.ts': '价目核对',
       'src/server/modules/price-catalog/checks.ts': '分类核对',
       'src/server/modules/price-catalog/linked.ts': '价目表管着的字段不许在别处改',
-      'src/server/modules/price-catalog/room-sync.ts': '「项目与房间」按对接的项目设',
     },
   },
   price_catalog_sets: {
@@ -447,7 +448,6 @@ export const TABLES = {
 /** 价目表后面跟着做的同步：只从登记的文件调，那里接得住没做成（docs/PRICE_CATALOG.md 第 18 节） */
 export const SYNC_CALLERS = {
   syncLeisureTables: ['src/server/modules/price-catalog/sync-run.ts'],
-  syncPriceCatalogRooms: ['src/server/modules/price-catalog/sync-run.ts'],
 };
 
 // ---------- 15. 退役读取 ----------
@@ -517,10 +517,10 @@ export const ENTRY_READS = {
   filtered: /§[^§]*PRICE_(?:LIVE_ENTRY|MANAGED_SHEETS)[^§]*§/,
   hint: 'price-catalog/read.ts 的 PRICE_LIVE_ENTRY',
   allowed: {
+    'src/server/modules/item-room-groups.ts': { n: 1, why: '项目换类时按 sheet = massage 刷新生效/草稿按摩条目镜像' },
     'src/server/modules/price-catalog/edit.ts': { n: 5, why: '按编号取一条（搬走的在后面拒绝）、同一张表里比重名、排在最后的序号' },
     'src/server/modules/price-catalog/item-codes.ts': { n: 1, why: '这一份里已经发过的编码，搬走的也占着号' },
     'src/server/modules/price-catalog/read.ts': { n: 1, why: 'retiredRoomCodes，见 RETIRED' },
-    'src/server/modules/price-catalog/room-sync.ts': { n: 2, why: '按编号加锁' },
     'src/server/modules/room-price.ts': { n: 1, why: '旧「房间价格」，见 RETIRED' },
   },
 };

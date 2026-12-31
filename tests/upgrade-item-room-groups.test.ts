@@ -53,11 +53,15 @@ describe('迁移 1022 · 按摩项目分类', () => {
     expect(groupOf.get(foot)).toBe(id('合成足部疗愈'));
     expect([groupOf.get(onlyInactive), groupOf.get(water), groupOf.get(blank), groupOf.get(long)]).toEqual([null, null, null, null]);
 
-    // 别的列一样不改（updated_at 也不动）
+    // 别的列一样不改（1194/MC3 会将含前后空格的 category 镜像刷齐为去空格的分类名并更新该行 updated_at，其余行 updated_at 也不动）
     const rows = await sql`SELECT * FROM service_items WHERE id IN ${sql(mine)} ORDER BY id`;
     // 1155 加的两列（技师项目照价目表同步）老项目上都是默认值
     const added = { catalogCategoryKept: false, catalogStopAt: null };
-    expect(rows.map(({ roomGroupId: _, ...rest }) => rest)).toEqual(before.map((r) => ({ ...r, ...added })));
+    const normRow = (r: Record<string, unknown>) => {
+      const { roomGroupId: _rg, updatedAt: _u, ...rest } = r;
+      return r.id === spa ? rest : { ...rest, updatedAt: r.updatedAt };
+    };
+    expect(rows.map((r) => normRow(r))).toEqual(before.map((r) => normRow({ ...r, ...added, ...(r.id === spa ? { category: '合成SPA身体' } : {}) })));
     // 外键与索引在 1023
     const [fk] = await sql<{ validated: boolean }[]>`SELECT convalidated AS validated FROM pg_constraint WHERE conname = 'service_items_room_group_id_fkey'`;
     expect(fk!.validated).toBe(true);
@@ -86,13 +90,15 @@ describe('迁移 1022 · 按摩项目分类', () => {
 
     const names = (await sql<{ name: string }[]>`SELECT name FROM item_room_groups ORDER BY sort_order, id`).map((g) => g.name);
     expect(names).toContain('合成康疗');
-    expect(names).not.toContain('合成SPA身体');
+    // 1194（MC3 分类统一收口）要求所有在用技师项均归入唯一项目分类，故升级到最新后未对接价目表的在用项 official 也已补建并归入「合成SPA身体」
+    expect(names).toContain('合成SPA身体');
     const after = new Map(
       (await sql<{ id: number; roomGroupId: number | null }[]>`SELECT id::int AS id, room_group_id::int AS room_group_id FROM service_items WHERE id IN ${sql([listed, official, sameName])}`).map(
         (r) => [r.id, r.roomGroupId],
       ),
     );
     const [kang] = await sql<{ id: number }[]>`SELECT id::int AS id FROM item_room_groups WHERE name = '合成康疗'`;
-    expect([after.get(Number(listed)), after.get(Number(sameName)), after.get(Number(official))]).toEqual([kang!.id, kang!.id, null]);
+    const [spaG] = await sql<{ id: number }[]>`SELECT id::int AS id FROM item_room_groups WHERE name = '合成SPA身体'`;
+    expect([after.get(Number(listed)), after.get(Number(sameName)), after.get(Number(official))]).toEqual([kang!.id, kang!.id, spaG!.id]);
   });
 });

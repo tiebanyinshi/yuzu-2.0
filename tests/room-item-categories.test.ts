@@ -19,6 +19,7 @@ const item: Record<'lobby' | 'foot' | 'spa' | 'special', number> = { lobby: 0, f
 const tech: Record<'01' | '02' | '03' | '04', number> = { '01': 0, '02': 0, '03': 0, '04': 0 };
 let tagNo = 0;
 let footRoom = 0;
+let spaRoom = 0;
 let hallRoom = 0;
 let partyRoom = 0;
 let hotelRoom = 0;
@@ -38,7 +39,7 @@ const SPACES_CSV = [
 const enter = () => checkinTag(ctx, seqTag('K', ++tagNo), { zone: 'female' });
 const register = (code: string, tagCode: string, itemId: number, technicianId = tech['01']) => registerRoom(code, { tagCode, itemId, technicianId, expectedTotal: 19800 });
 const sessionOf = async (code: string) => (await room(code)).guests[0]!.sessions[0]!;
-const setCategories = (categoryId: number, categories: string[] | null, cookie = ctx.owner) =>
+const setCategories = (categoryId: number, categories: string[], cookie = ctx.owner) =>
   api<RoomCategoriesAdmin>(ctx.app, cookie, 'PUT', `/api/admin/room-categories/${categoryId}/item-categories`, { categories });
 const refused = (r: { status: number; body: { error?: { code: string; message: string } } }, category: string) => {
   expect(r.status, JSON.stringify(r.body)).toBe(422);
@@ -70,6 +71,7 @@ beforeAll(async () => {
   expect((await api(ctx.app, ctx.owner, 'PUT', '/api/admin/room-center-rules', { ...rc, tagCheck: false })).status).toBe(200);
   const cats = (await api<RoomCategoriesAdmin>(ctx.app, ctx.owner, 'GET', '/api/admin/room-categories')).body.categories;
   footRoom = cats.find((c) => c.name === '足浴房')!.id;
+  spaRoom = cats.find((c) => c.businessTypes.includes('SPA'))!.id;
   hallRoom = cats.find((c) => c.name === '休息大厅')!.id;
   partyRoom = cats.find((c) => c.name === '派对房')!.id;
   hotelRoom = cats.find((c) => c.source === 'hotel')!.id;
@@ -77,27 +79,31 @@ beforeAll(async () => {
 afterAll(async () => ctx?.close());
 
 describe('后台：房型能做的项目分类', () => {
-  it('没设的不限；能勾的是在用、要技师的项目的分类；只有能改经营规则的岗位能设，客房这类不能设（派对房 RF136 起能设）', async () => {
+  it('MC4 显式矩阵：未配置的房型默认不能做（[]）；只有能改经营规则的岗位能设，客房不能设（派对房 RF136 起能设）', async () => {
     const before = (await api<RoomCategoriesAdmin>(ctx.app, ctx.owner, 'GET', '/api/admin/room-categories')).body;
     expect(before.itemCategories).toEqual({});
     expect(before.itemCategoryOptions).toEqual(expect.arrayContaining(['大堂按摩', '足部疗愈', 'SPA身体']));
     expect((await setCategories(footRoom, ['大堂按摩'], ctx.clerk)).status).toBe(403);
-    // 店主 2026-12-18（RF136）：开单即占用的派对房、轰趴房也能设；改回没设
+    // MC4：不再接受 null（不限）
+    expect((await api(ctx.app, ctx.owner, 'PUT', `/api/admin/room-categories/${partyRoom}/item-categories`, { categories: null })).status).toBe(400);
+    // 店主 2026-12-18（RF136）：开单即占用的派对房、轰趴房也能设；清空为 []
     const party = await setCategories(partyRoom, ['大堂按摩']);
     expect(party.status, JSON.stringify(party.body)).toBe(200);
-    expect((await setCategories(partyRoom, null)).body.itemCategories[String(partyRoom)]).toBeUndefined();
+    expect((await setCategories(partyRoom, [])).body.itemCategories[String(partyRoom)]).toEqual([]);
     const hotel = await setCategories(hotelRoom, ['大堂按摩']);
     expect(hotel.status).toBe(422);
     expect((hotel.body as unknown as { error: { code: string } }).error.code).toBe('ROOM_CATEGORY_NO_ITEMS');
     const saved = await setCategories(footRoom, ['大堂按摩', '足部疗愈', '足部疗愈']);
     expect(saved.status, JSON.stringify(saved.body)).toBe(200);
-    expect(saved.body.itemCategories).toEqual({ [String(footRoom)]: ['大堂按摩', '足部疗愈'] });
+    expect(saved.body.itemCategories).toEqual({ [String(partyRoom)]: [], [String(footRoom)]: ['大堂按摩', '足部疗愈'] });
     expect((await setCategories(hallRoom, ['大堂按摩'])).body.itemCategories[String(hallRoom)]).toEqual(['大堂按摩']);
-    // 房态看板的房间带上（前台先选房间只列能做的项目、先选项目只列能做的房间）；没设的房型为 null
-    const b = await board();
-    expect(b.rooms.find((r) => r.code === 'F311')!.itemCategories).toEqual(['大堂按摩', '足部疗愈']);
-    expect(b.rooms.find((r) => r.code === 'H201')!.itemCategories).toEqual(['大堂按摩']);
-    expect(b.rooms.find((r) => r.code === 'S301')!.itemCategories).toBeNull();
+    // 房态看板的房间带上显式允许列表；未配的房型默认为 []（不能做），配好 SPA 房后为 ['SPA身体']
+    const b0 = await board();
+    expect(b0.rooms.find((r) => r.code === 'F311')!.itemCategories).toEqual(['大堂按摩', '足部疗愈']);
+    expect(b0.rooms.find((r) => r.code === 'H201')!.itemCategories).toEqual(['大堂按摩']);
+    expect(b0.rooms.find((r) => r.code === 'S301')!.itemCategories).toEqual([]);
+    expect((await setCategories(spaRoom, ['SPA身体'])).status).toBe(200);
+    expect((await board()).rooms.find((r) => r.code === 'S301')!.itemCategories).toEqual(['SPA身体']);
     // 房态中心规则那张卡保存（不带这一项）不冲掉
     const rc = (await api(ctx.app, ctx.owner, 'GET', '/api/admin/room-center-rules')).body;
     expect((await api(ctx.app, ctx.owner, 'PUT', '/api/admin/room-center-rules', { ...rc, itemCategories: {} })).status).toBe(200);
@@ -196,9 +202,9 @@ test('设了的房型只做勾的那几类（每个入口都核对）', async ({
     const s = await sessionOf('F311');
     refused(await api(ctx.app, ctx.clerk, 'POST', `/api/clockroom/sessions/${s.id}/change`, { clientKey: randomUUID(), itemId: item.spa, quantity: 1, expectedTotal: 19800 }), 'SPA身体');
   });
-  await step('改回不限：足浴房又什么项目都能下（升级前一样）', async () => {
-    expect((await setCategories(footRoom, null)).body.itemCategories[String(footRoom)]).toBeUndefined();
-    expect((await room('F312')).itemCategories).toBeNull();
+  await step('给足浴房显式勾上「SPA身体」：足浴房才能下 SPA（MC4 取消不限）', async () => {
+    expect((await setCategories(footRoom, ['大堂按摩', '足部疗愈', 'SPA身体'])).body.itemCategories[String(footRoom)]).toEqual(['大堂按摩', '足部疗愈', 'SPA身体']);
+    expect((await room('F312')).itemCategories).toEqual(['大堂按摩', '足部疗愈', 'SPA身体']);
     const g = await enter();
     // 技师都在钟上：候排（先开房、不排技师）
     const r = await api(ctx.app, ctx.clerk, 'POST', on('F312', 'register'), {

@@ -14,7 +14,7 @@ import { createStaff } from '../src/server/modules/staff';
 import { sessionMinutes } from '../src/server/modules/commission';
 import { api, hireStaff, login, PASSWORD, setup, type TestContext } from './helpers';
 import { checkinTag, seqTag, addItem, addTechnician } from './desk-kit';
-import { importSpaces } from './room-kit';
+import { allowAllRoomMatrix, importSpaces } from './room-kit';
 
 let ctx: TestContext;
 let foot = 0;
@@ -87,6 +87,7 @@ beforeAll(async () => {
   rtId = await createStaff(ctx.sql, { username: 'rt0001', displayName: '包房终端号', role: 'room_terminal', password: PASSWORD, mustChangePassword: false });
   rt1 = withDevice(await login(ctx.app, 'rt0001'), k1);
   rt2 = withDevice(await login(ctx.app, 'rt0001'), k2);
+  await allowAllRoomMatrix(ctx);
 });
 afterAll(async () => ctx.close());
 

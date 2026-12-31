@@ -54,13 +54,21 @@ beforeAll(async () => {
   };
   foot = await add({ name: '足疗', category: '足疗', durationMinutes: 60, price: 19800 });
   ear = await add({ name: '采耳', category: '采耳', durationMinutes: 30, price: 8800 });
-  for (const [no, skills] of [
-    ['01', ['足疗']],
-    ['02', ['足疗']],
-    ['03', ['足疗']],
-    ['09', ['采耳']],
+  for (const [no, skillItemIds] of [
+    ['01', [foot]],
+    ['02', [foot]],
+    ['03', [foot]],
+    ['09', [ear]],
   ] as const) {
-    tech[no] = await addTechnician(ctx, { techNo: no, name: `技师${no}`, gender: 'female', grade: 'professional', skills, star: no === '02' ? 5 : undefined });
+    tech[no] = await addTechnician(ctx, {
+      techNo: no,
+      name: `技师${no}`,
+      gender: 'female',
+      grade: 'professional',
+      allItems: false,
+      skillItemIds: [...skillItemIds],
+      star: no === '02' ? 5 : undefined,
+    });
   }
   expect((await api(ctx.app, ctx.owner, 'PUT', '/api/admin/technicians/rules', { enabled: true })).status).toBe(200);
   expect((await api(ctx.app, ctx.clerk, 'POST', '/api/clockroom/sign-in-all')).status).toBe(200);
@@ -185,6 +193,8 @@ test('换项目 / 换工种', async ({ step }) => {
     await voidAll();
     await lineUp(['01', '02', '03']);
     const deepId = await addItem(ctx, { technicianRequired: true, name: '深层足疗', category: '足疗', durationMinutes: 90, price: 25800 });
+    // MC1：新增单品不自动赋给技师，显式勾选给 01 号技师后才可换做
+    expect((await api(ctx.app, ctx.owner, 'POST', '/api/admin/technicians/assign-item', { itemId: deepId, technicianIds: [tech['01']] })).status).toBe(200);
     const v = await enter();
     expect((await dispatch({ visitId: v, itemId: foot, technicianId: tech['01'], callType: 'rotation', expectedTotal: 19800 })).status).toBe(200);
     const before = await queue();

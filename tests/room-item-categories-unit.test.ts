@@ -15,21 +15,21 @@ import { roomPicks } from '../src/client/features/frontline/roomArrangeModel';
 const fit = (category: string, p: Partial<ItemFit> = {}): ItemFit => ({ category, technicianRequired: true, roomCategoryIds: [], roomSpaceIds: [], ...p });
 const FOOT_LIST = ['大堂按摩', '足部疗愈'];
 
-test('房型准不准做这个项目', async ({ step }) => {
-  await step('没设的房型不限；设了的只做勾的那几类（分类去首尾空白比）；不要技师的零售、杂项不管；设了空的一样都不做', () => {
-    expect(roomTypeAllows(null, fit('SPA身体'))).toBe(true);
+test('房型准不准做这个项目（MC4 显式矩阵，未配默认不能做）', async ({ step }) => {
+  await step('未设的房型默认不能做；设了的只做勾的那几类（分类去首尾空白比）；不要技师的零售、杂项不管；设了空的一样都不做', () => {
+    expect(roomTypeAllows(null, fit('SPA身体'))).toBe(false);
     expect(roomTypeAllows(FOOT_LIST, fit('足部疗愈'))).toBe(true);
     expect(roomTypeAllows(FOOT_LIST, fit(' 大堂按摩 '))).toBe(true);
     expect(roomTypeAllows(FOOT_LIST, fit('SPA身体'))).toBe(false);
     expect(roomTypeAllows(FOOT_LIST, fit('零售', { technicianRequired: false }))).toBe(true);
     expect(roomTypeAllows([], fit('大堂按摩'))).toBe(false);
   });
-  await step('项目自己配了可用房型、房间的照项目的（房型的分类不再限）；没配的照房型', () => {
+  await step('项目自己配了可用房型、房间的照项目的（房型的分类不再限）；没配的照房型矩阵（未配默认不能做）', () => {
     const slot = { spaceId: 7, categoryId: 2, itemCategories: FOOT_LIST };
     expect(itemFitsRoom(fit('SPA身体'), slot)).toBe(false);
     expect(itemFitsRoom(fit('SPA身体', { roomSpaceIds: [7] }), slot)).toBe(true);
     expect(itemFitsRoom(fit('足部疗愈', { roomCategoryIds: [9] }), slot)).toBe(false);
-    expect(itemFitsRoom(fit('足部疗愈'), { ...slot, itemCategories: null })).toBe(true);
+    expect(itemFitsRoom(fit('足部疗愈'), { ...slot, itemCategories: null })).toBe(false);
   });
   await step('拒绝的那一句：照项目的可用房间说一句，照房型的说是哪一类、去哪里配', () => {
     expect(itemNotFitText({ ...fit('SPA身体'), name: '精油 SPA' }, 'F311')).toBe('「精油 SPA」是「SPA身体」的项目，F311 不做这一类：请换一间能做的（房型能做哪几类在后台「房间 → 项目与房间」里配）');
@@ -66,10 +66,10 @@ test('「按店主说的填好」', async ({ step }) => {
 });
 
 describe('排队留房、前台的选项', () => {
-  it('空出来的房间不留给做不了的项目：足浴房只做足浴类，排 SPA 的客人留到没设的 SPA 房', () => {
+  it('空出来的房间不留给做不了的项目：足浴房只做足浴类，排 SPA 的客人留到配置允许 SPA 的房间', () => {
     const free = [
       { spaceId: 1, categoryId: 2, itemCategories: FOOT_LIST },
-      { spaceId: 2, categoryId: 3, itemCategories: null },
+      { spaceId: 2, categoryId: 3, itemCategories: ['SPA身体', '足部疗愈'] },
     ];
     expect(
       planHolds(
@@ -118,19 +118,18 @@ describe('排队留房、前台的选项', () => {
       ...p,
     }) as unknown as RoomCard;
   const F311 = room('F311', 1, FOOT_LIST);
-  const S301 = room('S301', 2, null, { businessType: 'SPA' });
+  const S301 = room('S301', 2, ['SPA身体', '足部疗愈', '大堂按摩'], { businessType: 'SPA' });
   const H201 = room('H201', 3, ['大堂按摩'], { kind: 'hall', businessType: '休息大厅' });
   const spa = item(1, 'SPA身体');
   const foot = item(2, '足部疗愈');
   const lobby = item(3, '大堂按摩');
 
   test('先选房间或先选项目时的筛选', async ({ step }) => {
-    await step('先选房间：项目只列这间能做的（休息大厅只剩大堂项目）', () => {
+    await step('先选房间：项目只列这间能做的（休息大厅只剩大堂项目）；未配矩阵的房型默认不能做（MC4）', () => {
       expect(itemsForRoom([spa, foot, lobby], H201).map((i) => i.id)).toEqual([3]);
       expect(itemsForRoom([spa, foot, lobby], F311).map((i) => i.id)).toEqual([2, 3]);
       expect(itemsForRoom([spa, foot, lobby], null).map((i) => i.id)).toEqual([1, 2, 3]);
-      // 旧版服务端没带这一项的照不限
-      expect(fitsItem(spa, { ...F311, itemCategories: undefined as unknown as null })).toBe(true);
+      expect(fitsItem(spa, { ...F311, itemCategories: undefined as unknown as null })).toBe(false);
     });
     await step('先选项目：选房列表不列做不了的房间（做得了、只是有人在用的照旧列出来写原因）', () => {
       const busy = room('F312', 4, FOOT_LIST, { status: 'in_use', guests: [{ tagCode: 'K001' }] as RoomCard['guests'] });

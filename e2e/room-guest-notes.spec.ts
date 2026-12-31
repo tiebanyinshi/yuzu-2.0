@@ -11,6 +11,7 @@ import type { BoardTag } from '../src/shared/frontdesk';
 import type { RoomCenterBoard, RoomCheckoutPreview } from '../src/shared/room-center';
 import type { SpaceLedger } from '../src/shared/spaces';
 import { loginThroughPortal as login } from './portal';
+import { allowCategoryInRoomMatrix } from './room-matrix-helper';
 
 const ROOM = 'Q395';
 const ITEM = { name: 'E2E上次备注足疗', category: 'E2E 上次备注', price: 8800, durationMinutes: 60, technicianRequired: true };
@@ -39,12 +40,14 @@ async function prepare(owner: Page) {
   if (!oldItem) await send(owner, 'post', '/api/items', ITEM);
   else if (!oldItem.active) await send(owner, 'put', `/api/items/${oldItem.id}`, { ...ITEM, active: true });
   const itemId = (await items()).find((i) => i.name === ITEM.name)!.id;
-  type AdminTech = { id: number; techNo: string; name: string; gender: string; grade: string; kind: string; active: boolean };
+  await allowCategoryInRoomMatrix(owner.request, ITEM.category, ['SPA']);
+  type AdminTech = { id: number; techNo: string; name: string; gender: string; grade: string; kind: string; allItems?: boolean; active: boolean };
   const admin = await getJson<{ rules: { enabled: boolean }; technicians: AdminTech[] }>(owner, '/api/admin/technicians');
   if (!admin.rules.enabled) await send(owner, 'put', '/api/admin/technicians/rules', { enabled: true });
   const old = admin.technicians.find((x) => x.techNo === TECH.techNo);
-  if (!old) await send(owner, 'post', '/api/admin/technicians', { ...TECH, gender: 'female', grade: 'professional' });
-  else if (!old.active) await send(owner, 'put', `/api/admin/technicians/${old.id}`, { name: old.name, gender: old.gender, grade: old.grade, kind: old.kind, active: true });
+  if (!old) await send(owner, 'post', '/api/admin/technicians', { ...TECH, gender: 'female', grade: 'professional', allItems: true });
+  else if (!old.active || !old.allItems)
+    await send(owner, 'put', `/api/admin/technicians/${old.id}`, { name: old.name, gender: old.gender, grade: old.grade, kind: old.kind, allItems: true, active: true });
   const clock = await getJson<{ technicians: { id: number; techNo: string; state: string }[] }>(owner, '/api/clockroom');
   const tech = clock.technicians.find((c) => c.techNo === TECH.techNo)!;
   if (tech.state !== 'on') await send(owner, 'post', `/api/clockroom/technicians/${tech.id}/state`, { action: 'sign_in' });

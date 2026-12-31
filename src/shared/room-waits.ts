@@ -3,7 +3,7 @@
 //   · 没有能做的空房时客人排队；房间空出来时按排队先后留给项目对得上、排最前的那位（一间房只留给一位、一位只留一间）。
 // 服务端登记时的核对、每分钟的扫描、房态中心的推荐与提醒用同一个算法（这里），不各写一份。
 
-import { isBathMassageSection, isLobbyMassageItem, massageFits, massageSection, massageScopeLabel } from './massage-rooms';
+import type { ItemVenueScope } from './item-room-groups';
 import { isPartyHostType } from './room-center';
 import { TECHNICIAN_BUSINESS_TYPES } from './spaces';
 import type { PriceTier } from './catalog';
@@ -15,43 +15,65 @@ export interface ItemRooms {
   roomSpaceIds: number[];
 }
 
-/** 判断项目进不进得了一间房要看的：可用房型、房间，加上项目的分类（归了按摩项目分类的照项目分类）、要不要技师（店主 2026-12-15 需求 4：房型能做哪几类） */
+/** 判断项目进不进得了一间房要看的（MC2 / MC4）：三档场所属性、单项白名单、唯一项目分类 ID / 名称、要不要技师 */
 export interface ItemFit extends ItemRooms {
   catalogCategory?: { code: string; name: string } | null;
+  /** @deprecated MC2 起废弃排房作用，仅保留字段兼容旧接口 */
   massageRoomTypes?: readonly string[] | null;
   category: string;
-  /** 按摩项目分类（店主 2026-12-18，迁移 1022，docs/ITEM_ROOM_GROUPS.md）：归了项目分类的排房照它；没归的（null、不带）照原来的分类 */
+  /** 唯一项目分类 ID（item_room_groups.id，MC3 主关联键） */
+  roomGroupId?: number | null;
+  /** 唯一项目分类名（item_room_groups.name） */
   roomGroup?: string | null;
+  /** 三档场所属性（MC2）：room 房厅可排房 / pool_bath 泡池助浴 / bath_care 浴区护理 */
+  roomGroupVenueScope?: ItemVenueScope | null;
   technicianRequired: boolean;
 }
 
-/** 排房按的项目分类（「项目与房间」那张表的行）：归了按摩项目分类的照项目分类，没归的照项目原来的分类（升级前一样） */
+/** 排房按的项目分类名：归了项目分类的照项目分类，没归的照项目原来的分类 */
 export const roomGroupOf = (i: Pick<ItemFit, 'category' | 'roomGroup'>) => (i.roomGroup ?? i.category).trim();
 
+/** 该项目是否属于仅浴区项目（pool_bath / bath_care）：一律禁止进任何房间（含轰趴房与跨房型二次确认） */
+export function isBathVenueItem(i: Pick<ItemFit, 'roomGroupVenueScope' | 'catalogCategory' | 'category' | 'roomGroup'>): boolean {
+  if (i.roomGroupVenueScope !== undefined && i.roomGroupVenueScope !== null) return i.roomGroupVenueScope !== 'room';
+  const code = i.catalogCategory?.code ?? '';
+  if (code === 'massage.08' || code === 'massage.09') return true;
+  const g = roomGroupOf(i);
+  return g === '助浴' || g === '泡池助浴' || g === '护理' || g === '浴区护理';
+}
+
 /**
- * 一间房：空间编号、属于哪个房型（room_categories.id；没归到房型的为 null）、这个房型能做的项目分类
- * （房态中心规则里设的；没设、不限的为 null）
+ * 一间房：空间编号、属于哪个房型（room_categories.id；没归到房型的为 null）、这个房型能做与首选的项目分类（按唯一 ID 优先，兼容名称数组）
  */
 export interface RoomSlot {
   businessType?: string;
   spaceId: number;
   categoryId: number | null;
+  /** 按唯一项目分类 ID 存的可做列表（MC2 / MC3 / MC4 主真相；空数组 = 不能做） */
+  itemCategoryIds?: readonly number[] | null;
+  /** 按唯一项目分类 ID 存的首选列表 */
+  preferredCategoryIds?: readonly number[];
+  /** 旧版按分类名存的可做列表（兼容过渡） */
   itemCategories: readonly string[] | null;
-  /** 店主 2026-12-15（FJ35）：这个房型首选的项目分类（「房间 → 项目与房间」设的）；没设为空或不带 */
+  /** 旧版按分类名存的首选列表（兼容过渡） */
   preferredCategories?: readonly string[];
   /** 核定人数（房间价格表 5e-2c，第 5 节）：同一级里人数小的先排；没设的排在设了的后面 */
   capacity?: number | null;
 }
 
-/** 项目限定了房间（配了房型或房间） */
+/** 项目限定了房间（人工显式配了单项可用房型或房间） */
 export const itemRoomLimited = (i: ItemRooms) => i.roomCategoryIds.length > 0 || i.roomSpaceIds.length > 0;
 
-/** 房型准不准做这个项目（需求 4）：没设的房型不限；不要技师的项目（零售、杂项）不管；设了的只做勾的那几类 */
-export const roomTypeAllows = (list: readonly string[] | null, i: Pick<ItemFit, 'category' | 'roomGroup' | 'technicianRequired'>) =>
-  list === null || !i.technicianRequired || list.includes(roomGroupOf(i));
+/** 房型准不准做这个项目（MC4 显式态，取消 null = 不限）：不要技师的零售/杂项不管；未配置列（null / []）默认不能做 */
+export const roomTypeAllows = (list: readonly string[] | null, i: Pick<ItemFit, 'category' | 'roomGroup' | 'roomGroupId' | 'technicianRequired'>, idList?: readonly number[] | null) => {
+  if (!i.technicianRequired) return true;
+  if (idList !== undefined && idList !== null) return i.roomGroupId !== undefined && i.roomGroupId !== null && idList.includes(i.roomGroupId);
+  if (list !== null) return list.includes(roomGroupOf(i));
+  return false;
+};
 
-/** 「项目与房间」能设的房型种类：技师服务的房间、休息大厅，店主 2026-12-18（RF136）起加上开单即占用的（按小时收的足浴包房、轰趴房）；客房、虫洞位不设 */
-export const itemsColumnSource = (source: string) => source === 'service' || source === 'hall' || source === 'party';
+/** 「项目与房间」能设的房型种类：技师服务的房间、休息大厅、开单即占用的房，或价格表组头显式开了「派技师」（JG57）；普通客房、虫洞位不设 */
+export const itemsColumnSource = (source: string, groupDispatch = false) => source === 'service' || source === 'hall' || source === 'party' || groupDispatch;
 
 /** 业态是技师服务类，或名字里带一种（价格表导入时业态写成了房间类型名，如「足浴包房」，第 69 节：改成「足浴」才开得了房） */
 const technicianLike = (t: string) => TECHNICIAN_BUSINESS_TYPES.some((x) => t.toUpperCase().includes(x.toUpperCase()));
@@ -71,49 +93,54 @@ export function itemColumnKind(source: string, businessTypes: readonly string[])
 }
 
 /**
- * 轰趴房（业态带「轰趴」「派对」，开了房才能安排项目，第 59 节）能做哪些项目照「项目与房间」里它那一列（店主 2026-12-18：「轰趴房要能做很多其他项目」，RF136）：
- * 这一列设过的，表上写什么就是什么——价目表的支持房型（RF124：轰趴房只进大堂项目）不再管它，大堂项目也照表；没设过的照原来的（RF124）。
- * 助浴、护理这类浴区项目照旧只在浴区做，表上设了也不进轰趴房（与康美部手动确认也不放行浴区项目同一条）
+ * 轰趴房（业态带「轰趴」「派对」）在 MC2 / MC4 下与其他房型一样完全按「项目与房间」矩阵判定，不再存在「没设照价目表」隐式状态
  */
-export const partyRoomByTable = (r: Pick<RoomSlot, 'businessType' | 'itemCategories'>) => r.businessType !== undefined && isPartyHostType(r.businessType) && r.itemCategories !== null;
+export const partyRoomByTable = (r: Pick<RoomSlot, 'businessType' | 'itemCategories' | 'itemCategoryIds'>) =>
+  r.businessType !== undefined && isPartyHostType(r.businessType) && (r.itemCategoryIds !== undefined || r.itemCategories !== null);
 
 /**
- * 这个项目能不能在这间房做。项目自己配了可用房型、房间的照项目的：房间单独勾了、或房间所在的房型勾了（1206-05）；
- * 没配的照房型能做的项目分类（需求 4）；两样都没设不限（升级前一样）。服务端登记、加项目、换项目、派钟、排队留房与页面的选项都用它。
- * 轰趴房那一列设过的不看价目表的支持房型（partyRoomByTable）
+ * 排房单一闸门判定（MC2 / MC4，店主 2026-12-31）：只看三层明确规则，彻底取消价目表支持房型与隐式不限/大堂特判——
+ *   1) venue_scope !== 'room'（泡池助浴 / 浴区护理）→ 一律不可进任何房间（含轰趴房，也不允许单项白名单或二次确认放行）；
+ *   2) 人工显式配置了单项白名单（roomCategoryIds / roomSpaceIds）→ 按单项白名单；
+ *   3) 查当前门店「房间 → 项目与房间」矩阵中该房型列对该 category_id（兼容旧名称列表）的显式配置，未配置默认不能做。
  */
 export const itemFitsRoom = (i: ItemFit, r: RoomSlot) => {
-  const byTable = partyRoomByTable(r);
-  const section = massageSection(i);
-  if (byTable && section && isBathMassageSection(section)) return false;
-  const fit = r.businessType === undefined || byTable ? null : massageFits(i, r.businessType);
-  if (fit === false) return false;
-  // 单项「单独设」（在「房间 → 项目与房间」里给单个项目明确勾选房型/房间）：保存时已同步回写 massage_room_types，这里按单项白名单核对
+  if (!i.technicianRequired) return true;
+  if (isBathVenueItem(i)) return false;
   if (itemRoomLimited(i)) return i.roomSpaceIds.includes(r.spaceId) || (r.categoryId !== null && i.roomCategoryIds.includes(r.categoryId));
-  // 若「房间 → 项目与房间」面板对该房型有明确设置（r.itemCategories !== null），以面板最新勾选为准（导入与手改均与 massage_room_types 双向同步）
-  if (r.itemCategories !== null) return roomTypeAllows(r.itemCategories, i);
-  // 面板未设（不限）：大堂项目所有非客房房间通用
-  if (fit && isLobbyMassageItem(i)) return true;
-  return true;
+  return roomTypeAllows(r.itemCategories, i, r.itemCategoryIds);
 };
 
 /** 一间房对一个项目：首选 / 能做 / 不能做（「房间 → 项目与房间」那张表的一格；店主 2026-12-15 FJ24、FJ35） */
 export type RoomFitLevel = 'preferred' | 'ok' | 'no';
 
 /** 首选：能做、房型把这个项目的分类设成了首选 */
-export const roomFitLevel = (i: ItemFit, r: RoomSlot): RoomFitLevel =>
-  !itemFitsRoom(i, r) ? 'no' : i.technicianRequired && (r.preferredCategories ?? []).includes(roomGroupOf(i)) ? 'preferred' : 'ok';
+export const roomFitLevel = (i: ItemFit, r: RoomSlot): RoomFitLevel => {
+  if (!itemFitsRoom(i, r)) return 'no';
+  if (!i.technicianRequired) return 'ok';
+  if (r.preferredCategoryIds !== undefined && i.roomGroupId !== undefined && i.roomGroupId !== null) {
+    return r.preferredCategoryIds.includes(i.roomGroupId) ? 'preferred' : 'ok';
+  }
+  return (r.preferredCategories ?? []).includes(roomGroupOf(i)) ? 'preferred' : 'ok';
+};
 
 /** 表上一格的意思（后台、页面提示同一套字） */
 export const ROOM_FIT_LABELS: Record<RoomFitLevel, string> = { preferred: '首选', ok: '能做', no: '不能做' };
 
-/** 不能做时说的那一句（服务端拒绝、页面提示同一句） */
-export const itemNotFitText = (i: ItemFit & { name: string }, roomLabel: string, r?: Pick<RoomSlot, 'businessType' | 'itemCategories'>) =>
-  itemRoomLimited(i)
-    ? `「${i.name}」只在配好的房型、房间里做，${roomLabel} 不在里面：请换一间（项目的可用房间在后台「房间 → 项目与房间」里配）`
-    : massageSection(i) && (!(r && partyRoomByTable(r)) || isBathMassageSection(massageSection(i)!))
-      ? `「${i.name}」不能在${roomLabel}做，价目表支持${massageScopeLabel(massageSection(i)!, i.massageRoomTypes)}，请核对项目与房间设置`
-      : `「${i.name}」是「${roomGroupOf(i) || '没分类'}」的项目，${roomLabel} 不做这一类：请换一间能做的（房型能做哪几类在后台「房间 → 项目与房间」里配）`;
+/** 不能做时说的那一句（MC2：不再读价目表支持房型；浴区拦截直指场所属性，房型拦截可带本店矩阵允许的房型名列表） */
+export const itemNotFitText = (i: ItemFit & { name: string }, roomLabel: string, _r?: Pick<RoomSlot, 'businessType' | 'itemCategories' | 'itemCategoryIds'>, allowedRoomNames?: readonly string[]) => {
+  if (isBathVenueItem(i)) {
+    const scopeText = i.roomGroupVenueScope === 'pool_bath' ? '泡池助浴' : i.roomGroupVenueScope === 'bath_care' ? '浴区护理' : '仅浴区';
+    return `「${i.name}」是${scopeText}项目，只能在浴区做，不能安排到房间 ${roomLabel}`;
+  }
+  if (itemRoomLimited(i)) {
+    return `「${i.name}」只在配好的房型、房间里做，${roomLabel} 不在里面：请换一间（项目的可用房间在后台「房间 → 项目与房间」里配）`;
+  }
+  if (allowedRoomNames && allowedRoomNames.length > 0) {
+    return `「${i.name}」是「${roomGroupOf(i) || '未分类'}」的项目，${roomLabel} 不做这一类；门店矩阵允许房型：${allowedRoomNames.join('、')}（可在后台「房间 → 项目与房间」调整）`;
+  }
+  return `「${i.name}」是「${roomGroupOf(i) || '未分类'}」的项目，${roomLabel} 不做这一类：请换一间能做的（房型能做哪几类在后台「房间 → 项目与房间」里配）`;
+};
 
 /**
  * 「按店主说的填好」（需求 4，店主 2026-12-15）：按房型的名称与业态、照店里现有的项目分类给一份建议，后台核对后保存（待确认 RF82）——

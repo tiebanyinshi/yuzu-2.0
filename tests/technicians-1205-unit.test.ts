@@ -8,7 +8,13 @@ import { canServe, gradeTier, tierFor, unlistedText } from '../src/shared/techni
 
 const DUAL = { id: 1, category: 'SPA', prices: [{ tier: 'professional' as PriceTier }, { tier: 'premium' as PriceTier }] };
 const OLD_TWO = { id: 2, category: '足疗', prices: [{ tier: 'standard' as PriceTier }, { tier: 'professional' as PriceTier }] };
-const who = (grade: PriceTier, skills: string[] = []) => ({ grade, skills, skillItems: [], active: true });
+const who = (grade: PriceTier, opts: { allItems?: boolean; skillItems?: { id: number; name: string; category: string }[] } = {}) => ({
+  grade,
+  allItems: opts.allItems ?? opts.skillItems === undefined,
+  skills: [] as string[],
+  skillItems: opts.skillItems ?? [],
+  active: true,
+});
 
 test('技师等级在项目上取哪一档（gradeTier）', async ({ step }) => {
   // 1205-10 原来「标准技师碰上只有专业、优选两档的项目按专业档」（RD10），店主 2026-12-06（1206-04，RE04）改为严格对档位：没有他这一档就做不了
@@ -26,9 +32,9 @@ test('技师等级在项目上取哪一档（gradeTier）', async ({ step }) => 
     expect(canServe(who('premium'), OLD_TWO, true)).toBe('这个项目没有资深档价格'); // 技师项目的 premium 档叫资深（12.08 TK1）
     // 价格不跟等级：照所选的档
     expect(tierFor(who('standard'), DUAL, 'premium', false)).toBe('premium');
-    // 能做的项目：绑了别的分类的做不了，没绑的全部能做
-    expect(canServe(who('professional', ['足疗']), DUAL, true)).toBe('不做「SPA」');
-    expect(canServe(who('professional', ['SPA']), DUAL, true)).toBeNull();
+    // MC1：按单品技能或显式 allItems 判断
+    expect(canServe(who('professional', { allItems: false, skillItems: [{ id: 2, name: '足疗', category: '足疗' }] }), DUAL, true)).toBe('不做「SPA」');
+    expect(canServe(who('professional', { allItems: false, skillItems: [{ id: 1, name: 'SPA', category: 'SPA' }] }), DUAL, true)).toBeNull();
   });
   await step('未挂牌的提示与钟房筛选：未挂牌的不列', () => {
     expect(unlistedText({ techNo: '08', name: '李娜' })).toBe('08 号 李娜 未挂牌，不能上牌 / 排班 / 派钟；先在技师管理里设为挂牌');

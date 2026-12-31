@@ -27,16 +27,16 @@ beforeAll(async () => {
 });
 afterAll(async () => ctx?.close());
 
-const HEAD: Row = ['板块分类', '编号', '项目名称', '类型', '时长', '专业价', '资深价', '核心针对人群', '服务操作内容', '项目亮点', '核心定位', '思路', '支持房型'];
+const HEAD: Row = ['板块分类', '编号', '项目名称', '类型', '时长', '专业价', '资深价', '核心针对人群', '服务操作内容', '项目亮点', '核心定位', '思路'];
 /** 一份价目表：电竞台的价 + 三个按摩项目 */
 const book = (play: { price: string; extra: string }, massagePrice = 380) =>
   priceWorkbook({
     娱乐价格: priceSheet('娱乐价格', [['合成门店'], ['类型', '数量', '价格', '备注'], ['大厅电竞', 2, play.price, `加钟/${play.extra}`]]),
     按摩及助浴价格: priceSheet('按摩及助浴价格', [
       HEAD,
-      ['SPA', 1, '合成精油一', 'SPA房间', '60min', massagePrice, '', '', '', '', '', '', 'SPA房间'],
-      ['SPA', 2, '合成精油二', 'SPA房间', '70min', 680, 780, '', '', '', '', '', 'SPA房间'],
-      ['足疗', 3, '合成足疗一', '足浴房间', '60min', 300, '', '', '', '', '', '', '足浴房间'],
+      ['SPA', 1, '合成精油一', '房间', '60min', massagePrice, '', '', '', '', '', ''],
+      ['SPA', 2, '合成精油二', '房间', '70min', 680, 780, '', '', '', '', ''],
+      ['足疗', 3, '合成足疗一', '房间', '60min', 300, '', '', '', '', '', ''],
     ]),
   });
 
@@ -44,11 +44,7 @@ async function draftOf(xlsxBase64: string, title: string): Promise<number> {
   const file = { fileName: `${title}.xlsx`, xlsxBase64 };
   const p = await ok<PriceImportPreview & { digest: string }>(api(ctx.app, ctx.owner, 'POST', `${URL}/import/preview`, file));
   expect(p.issues.filter((i) => i.level === 'error')).toEqual([]);
-  const assignments = Object.fromEntries((p.roomSync?.items ?? []).map((i) => [i.entryKey, i.suggestedGroup]));
-  const made = await ok<PriceCatalogSet>(
-    api(ctx.app, ctx.owner, 'POST', `${URL}/import`, { ...file, title, previewDigest: p.digest, opKey: randomUUID(), roomGroupAssignments: assignments, roomSyncConfirmed: true }),
-    201,
-  );
+  const made = await ok<PriceCatalogSet>(api(ctx.app, ctx.owner, 'POST', `${URL}/import`, { ...file, title, previewDigest: p.digest, opKey: randomUUID() }), 201);
   return made.id;
 }
 const activate = (draftId: number, cookie = ctx.owner) => api<PriceActivateResult>(ctx.app, cookie, 'POST', `${URL}/activate`, { draftId, opKey: randomUUID(), countReason: '用例：合成的小表' });
@@ -83,10 +79,9 @@ async function failing<T>(where: string, fn: () => Promise<T>): Promise<T> {
   }
 }
 const LEISURE = `NEW.action = 'leisure_setup'`;
-const ROOMS = `NEW.detail->>'action' = 'room_sync'`;
 
 describe('同步没做成：主操作算成、留痕、能重做', () => {
-  it('切换生效时两样都没同步成：价目表照样生效，亮两条提示；重新同步以后补上、提示消失、审计里有始有终', async () => {
+  it('切换生效时台位没同步成：价目表照样生效，亮提示；重新同步以后补上、提示消失、审计里有始有终（MC2 已移除价目表↔房间双向同步）', async () => {
     await ok(activate(await draftOf(book({ price: '39/2h', extra: '19.9' }), '合成一版')));
     const rooms = await ok<RoomCategoriesAdmin>(api(ctx.app, ctx.owner, 'GET', '/api/admin/room-categories'));
     expect(rooms.categories.length).toBeGreaterThan(0);
@@ -96,23 +91,23 @@ describe('同步没做成：主操作算成、留痕、能重做', () => {
     expect(await status()).toEqual([]);
 
     const draft = await draftOf(book({ price: '59/3h', extra: '29' }), '合成二版');
-    const act = await failing(`${LEISURE} OR ${ROOMS}`, () => activate(draft));
+    const act = await failing(LEISURE, () => activate(draft));
     expect(act.status, JSON.stringify(act.body)).toBe(200);
     expect(act.body.active?.title).toBe('合成二版');
     expect(act.body.leisure?.skippedAll).toContain('重新同步');
-    expect(act.body.roomSync?.skippedAll).toContain('重新同步');
+    expect(act.body.roomSync).toBeNull();
     // 台位还按旧的起步时长、加钟收：提示说的就是这件事
     expect(await pricing()).toMatchObject({ minMinutes: 120, extraPrice: 1990 });
     const list = await status();
-    expect(list.map((f) => f.kind).sort()).toEqual(['leisure', 'rooms']);
+    expect(list.map((f) => f.kind)).toEqual(['leisure']);
     expect(list.every((f) => f.source.includes('合成二版') && f.staffName === '测试店主' && f.reason !== '')).toBe(true);
-    expect((await audited('price_sync_failed')).map((d) => d.kind).sort()).toEqual(['leisure', 'rooms']);
+    expect((await audited('price_sync_failed')).map((d) => d.kind)).toEqual(['leisure']);
 
     const r = await retry(list.map((f) => f.id));
-    expect(r).toMatchObject({ failures: [], done: 2, skipped: [] });
+    expect(r).toMatchObject({ failures: [], done: 1, skipped: [] });
     expect(await pricing()).toMatchObject({ minMinutes: 180, extraPrice: 2900 });
     expect(await status()).toEqual([]);
-    expect((await audited('price_sync_retried')).map((d) => d.kind).sort()).toEqual(['leisure', 'rooms']);
+    expect((await audited('price_sync_retried')).map((d) => d.kind)).toEqual(['leisure']);
   });
 
   it('整体回滚：台位计费跟着回到上一版；没跟上的也亮提示', async () => {
@@ -171,78 +166,19 @@ describe('同步没做成：主操作算成、留痕、能重做', () => {
     expect(await status()).toEqual([]);
   });
 
-  it('「项目与房间」存了、没写回价目表：面板的设置在，重新同步只补价目表，不把面板盖回去', async () => {
+  it('MC2 单闸门：「项目与房间」存完直接生效，绝不反向回写价目表、绝不产生 massage_types 同步失败', async () => {
     const rooms = await ok<RoomCategoriesAdmin>(api(ctx.app, ctx.owner, 'GET', '/api/admin/room-categories'));
     const foot = rooms.categories.find((c) => c.businessTypes.includes('足浴'))!;
     const spa = await groupOf('合成精油一');
     const footGroup = await groupOf('合成足疗一');
     expect(spa).not.toBeNull();
     const allowed = [...new Set([...(rooms.itemCategories[String(foot.id)] ?? []), spa!, footGroup!])];
-    const before = (await entry('合成精油一')).massageRoomTypes ?? [];
-    expect(before).not.toContain('足浴');
-    const saved = await failing(`NEW.detail->>'action' = 'matrix_sync_back'`, () =>
-      api<RoomCategoriesAdmin>(ctx.app, ctx.owner, 'PUT', '/api/admin/room-item-matrix', { types: [{ categoryId: foot.id, categories: allowed, preferred: [] }] }),
-    );
+    const saved = await api<RoomCategoriesAdmin>(ctx.app, ctx.owner, 'PUT', '/api/admin/room-item-matrix', {
+      types: [{ categoryId: foot.id, categories: allowed, preferred: [] }],
+    });
     expect(saved.status, JSON.stringify(saved.body)).toBe(200);
     expect(saved.body.itemCategories[String(foot.id)]).toContain(spa);
-    expect((await entry('合成精油一')).massageRoomTypes ?? []).toEqual(before);
-    const list = await status();
-    expect(list.map((f) => f.kind)).toEqual(['massage_types']);
-
-    expect(await retry(list.map((f) => f.id))).toMatchObject({ failures: [], done: 1 });
-    expect((await entry('合成精油一')).massageRoomTypes).not.toEqual(before);
-    const after = await ok<RoomCategoriesAdmin>(api(ctx.app, ctx.owner, 'GET', '/api/admin/room-categories'));
-    expect(after.itemCategories[String(foot.id)]).toContain(spa);
-  });
-
-  it('面板没写回价目表时，整份同步又没做成（切换原样重提）：两条都留着，重新同步先写回、再重设，面板不被盖；换了一份的才照新的那份来', async () => {
-    const rooms = () => ok<RoomCategoriesAdmin>(api(ctx.app, ctx.owner, 'GET', '/api/admin/room-categories'));
-    const foot = (await rooms()).categories.find((c) => c.businessTypes.includes('足浴'))!;
-    const canDo = async () => (await rooms()).itemCategories[String(foot.id)] ?? [];
-    const types = async () => (await entry('合成精油一')).massageRoomTypes ?? [];
-    const BACK = `NEW.detail->>'action' = 'matrix_sync_back'`;
-    const savePanel = (categories: string[]) => failing(BACK, () => api(ctx.app, ctx.owner, 'PUT', '/api/admin/room-item-matrix', { types: [{ categoryId: foot.id, categories, preferred: [] }] }));
-    const kinds = async () => (await status()).map((f) => f.kind).sort();
-
-    // 上一条用例让足浴房能做这一类了，先改回不能做
-    const spa = (await groupOf('合成精油一'))!;
-    await ok(api(ctx.app, ctx.owner, 'PUT', '/api/admin/room-item-matrix', { types: [{ categoryId: foot.id, categories: (await canDo()).filter((g) => g !== spa), preferred: [] }] }));
-    expect(await status()).toEqual([]);
-    // 切换生效时排房没同步成；接着面板上改了、也没写回价目表；再把那次切换原样提交一遍，还是没同步成
-    const body = { draftId: await draftOf(book({ price: '49/2h', extra: '25' }), '合成五版'), opKey: randomUUID(), countReason: '用例：合成的小表' };
-    const first = await failing(ROOMS, () => api<PriceActivateResult>(ctx.app, ctx.owner, 'POST', `${URL}/activate`, body));
-    expect(first.status, JSON.stringify(first.body)).toBe(200);
-    expect(await kinds()).toEqual(['rooms']);
-    const before = await types();
-    expect(before).not.toContain('足浴');
-    await savePanel([...new Set([...(await canDo()), spa])]);
-    expect(await kinds()).toEqual(['massage_types', 'rooms']);
-    expect((await failing(ROOMS, () => api(ctx.app, ctx.owner, 'POST', `${URL}/activate`, body))).status).toBe(200);
-    expect(await kinds()).toEqual(['massage_types', 'rooms']);
-    expect(await retry((await status()).map((f) => f.id))).toMatchObject({ failures: [], done: 2 });
-    expect(await canDo()).toContain(spa);
-    expect(await types()).not.toEqual(before);
-
-    // 面板又改了没写回，这时换了一份价目表、排房没同步成：面板该照新的那份来，旧面板不再写进新表
-    await savePanel((await canDo()).filter((g) => g !== spa));
-    expect(await kinds()).toEqual(['massage_types']);
-    const next = await draftOf(book({ price: '49/2h', extra: '25' }), '合成六版');
-    await failing(ROOMS, () => activate(next));
-    expect(await kinds()).toEqual(['rooms']);
-
-    // 晚到的旧切换重提：那份已经不生效了，什么都没做，不能把还没写回的面板改动清掉
-    await retry((await status()).map((f) => f.id));
-    expect(await status()).toEqual([]);
-    const late = { draftId: await draftOf(book({ price: '49/2h', extra: '25' }), '合成七版'), opKey: randomUUID(), countReason: '用例：合成的小表' };
-    await failing(ROOMS, () => api(ctx.app, ctx.owner, 'POST', `${URL}/activate`, late));
-    await ok(activate(await draftOf(book({ price: '49/2h', extra: '25' }), '合成八版')));
-    expect(await status()).toEqual([]);
-    const now = await canDo();
-    await savePanel(now.includes(spa) ? now.filter((g) => g !== spa) : [...now, spa]);
-    expect(await kinds()).toEqual(['massage_types']);
-    expect((await api(ctx.app, ctx.owner, 'POST', `${URL}/activate`, late)).status).toBe(200);
-    expect(await kinds()).toEqual(['massage_types']);
-    await retry((await status()).map((f) => f.id));
+    expect((await entry('合成精油一')).massageRoomTypes).toBeUndefined();
     expect(await status()).toEqual([]);
   });
 
@@ -280,7 +216,7 @@ describe('哪次做成能清掉哪条旧记录', () => {
     expect(supersededBy(rooms(1, null), panel)).toBe(false);
   });
 
-  it('同一份价目表排房接连没做成：先前抄下的人工确认分类留着，不因为草稿方案被换掉就丢了', async () => {
+  it('MC2 已退出的 rooms 同步失败记录不再展示，仅保留仍在用的 leisure 同步失败', async () => {
     const setId = (await overview()).active!.id;
     const op = { actor: { id: (await ctx.sql<{ id: number }[]>`SELECT id::int AS id FROM staff WHERE username = 'boss'`)[0]!.id } as never, ip: '127.0.0.1' };
     const fail = async (redo: Parameters<typeof runCatalogSync>[2]['redo']) => {
@@ -289,10 +225,10 @@ describe('哪次做成能清掉哪条旧记录', () => {
       quiet.mockRestore();
     };
     await fail({ ...rooms(setId, null), assignments: { k: 'SPA' } });
-    await fail(rooms(setId, null));
-    const [row] = await ctx.sql<{ value: { redo: { assignments?: Record<string, string> } }[] }[]>`SELECT value FROM settings WHERE key LIKE 'price_sync_failures_%'`;
-    expect(row!.value).toHaveLength(1);
-    expect(row!.value[0]!.redo.assignments).toEqual({ k: 'SPA' });
+    await fail({ kind: 'leisure', types: ['台球'] });
+    const shown = await status();
+    expect(shown).toHaveLength(1);
+    expect(shown[0]!.kind).toBe('leisure');
     await ctx.sql`DELETE FROM settings WHERE key LIKE 'price_sync_failures_%'`;
   });
 

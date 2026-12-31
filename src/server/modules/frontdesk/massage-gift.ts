@@ -44,9 +44,13 @@ export async function massageLinesOf(db: Db, billIds: readonly number[]) {
     SELECT l.id, l.bill_id, l.amount, d.final_amount
     FROM bill_lines l
     JOIN service_items i ON i.id = l.item_id
+    LEFT JOIN item_room_groups g ON g.id = i.room_group_id
     LEFT JOIN bill_line_discounts d ON d.line_id = l.id AND d.status = 'active' AND d.rule IS DISTINCT FROM 'team_member'
     WHERE l.status = 'active' AND l.bill_id IN ${db([...billIds])}
-      AND (i.catalog_key LIKE 'massage|%' OR i.category = ANY(${[...MASSAGE_GIFT_CATEGORIES]}::text[]))
+      AND (
+        (i.room_group_id IS NOT NULL AND g.gift_eligible)
+        OR (i.room_group_id IS NULL AND (i.catalog_key LIKE 'massage|%' OR i.category = ANY(${[...MASSAGE_GIFT_CATEGORIES]}::text[])))
+      )
     ORDER BY l.id`;
 }
 

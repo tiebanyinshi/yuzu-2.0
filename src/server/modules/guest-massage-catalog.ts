@@ -14,7 +14,7 @@ import {
   DEFAULT_GUEST_MASSAGE_CONFIG,
   displayGroupNameFor,
   durationOptionsOf,
-  groupsForMode,
+  groupRefsForMode,
   GUEST_MASSAGE_CONFIG_KEY,
   GUEST_MASSAGE_UPCOMING_WINDOW_MINUTES,
   guestDisplayGroupLabel,
@@ -22,6 +22,7 @@ import {
   normalizeGuestMassageConfig,
   type GuestMassageActiveSession,
   type GuestMassageConfig,
+  type GuestMassageGroupRef,
   type GuestMassageItem,
   type GuestMassageMode,
   type GuestMassageTech,
@@ -42,7 +43,7 @@ import { currentStoreId } from '../lib/store-context';
 import { settingRow } from '../lib/store-settings';
 import { clockroomBoard, loadClockroomRules, statusMap } from './clockroom';
 import { businessDate } from './frontdesk';
-import { itemCategoryOptions } from './item-room-groups';
+import { itemRoomGroupOptions } from './item-room-groups';
 import { loadPricedItems, priceLine } from './pricing';
 import { loadSettings } from './settings';
 import { approvedLeavesOn, scheduleOn, type DaySchedule } from './technician-day';
@@ -255,9 +256,9 @@ export async function loadExtendableSessions(db: Db, filter: { spaceId?: number;
 export async function guestMassageView(deps: Deps, bound: BoundSpaceInfo, mode: GuestMassageMode): Promise<GuestMassageView> {
   const { sql } = deps;
   const store = currentStoreId();
-  const [config, allGroupOptions, board, rankingRules] = await Promise.all([
+  const [config, roomGroupOpts, board, rankingRules] = await Promise.all([
     loadGuestMassageConfig(sql),
-    itemCategoryOptions(sql),
+    itemRoomGroupOptions(sql, { onlyRoom: true }),
     sharedRead(sql, 'clockroom', () => clockroomBoard(sql, deps)),
     loadRankingRules(sql),
   ]);
@@ -379,20 +380,28 @@ export async function guestMassageView(deps: Deps, bound: BoundSpaceInfo, mode: 
     wallCandidates.map((c) => c.bt.id),
   );
 
-  // 3) 读取在用、需技师、固定价项目，按模式分类与休息按摩足浴/采耳聚焦规则筛选，并按后台单双钟规则算出各档价与加钟选项
-  const activeGroups = groupsForMode(allGroupOptions, mode, config);
-  const groupSet = new Set(activeGroups);
+  // 3) 读取在用、需技师、固定价且非浴区（venue_scope = 'room'）项目，按唯一分类 ID（MC3）筛选，并按对客展示名渲染
+  const groupRefs: GuestMassageGroupRef[] = roomGroupOpts.map((g) => ({ id: g.id, name: g.name, guestDisplayName: g.guestDisplayName }));
+  const activeGroupRefs = groupRefsForMode(groupRefs, mode, config);
+  const activeGroupIds = new Set(activeGroupRefs.map((g) => g.id));
+  const activeGroupNames = new Set(activeGroupRefs.map((g) => g.name));
 
-  const rawItems = await sql<{ id: number; name: string; category: string; groupName: string; durationMinutes: number | null; clockKind: ClockKind | null }[]>`
-    SELECT i.id::int AS id, i.name, btrim(i.category) AS category,
+  const rawItems = await sql<
+    { id: number; name: string; category: string; roomGroupId: number | null; groupName: string; guestDisplayName: string | null; durationMinutes: number | null; clockKind: ClockKind | null }[]
+  >`
+    SELECT i.id::int AS id, i.name, btrim(i.category) AS category, i.room_group_id::int AS room_group_id,
            coalesce(g.name, nullif(btrim(i.category), ''), '其他') AS group_name,
-           i.duration_minutes, i.clock_kind
+           g.guest_display_name, i.duration_minutes, i.clock_kind
     FROM service_items i
     LEFT JOIN item_room_groups g ON g.id = i.room_group_id
     WHERE i.active AND i.technician_required AND i.dish_deleted_at IS NULL AND i.price_mode = 'fixed'
+      AND coalesce(g.venue_scope, 'room') = 'room'
     ORDER BY coalesce(g.sort_order, 9999), coalesce(i.catalog_sort, i.sort_order), i.sort_order, i.id`;
 
-  const modeItems = rawItems.filter((it) => groupSet.has(it.groupName) && itemMatchesMode(it, mode, config));
+  const modeItems = rawItems.filter((it) => {
+    const allowed = it.roomGroupId != null ? activeGroupIds.has(it.roomGroupId) : activeGroupNames.has(it.groupName);
+    return allowed && itemMatchesMode({ groupName: it.groupName, name: it.name }, mode, config);
+  });
   const pricedMap = await loadPricedItems(
     sql,
     modeItems.map((it) => it.id),
@@ -401,6 +410,7 @@ export async function guestMassageView(deps: Deps, bound: BoundSpaceInfo, mode: 
   const techItemsMap = new Map<number, number[]>();
   const items: GuestMassageItem[] = [];
   const groupOrder: string[] = [];
+  const hasExplicitLounge = (config.loungeGroupIds?.length ?? 0) > 0 || config.loungeGroups.length > 0;
 
   for (const row of modeItems) {
     const pricedItem = pricedMap.get(row.id);
@@ -441,7 +451,8 @@ export async function guestMassageView(deps: Deps, bound: BoundSpaceInfo, mode: 
       }
     }
 
-    const displayGroup = displayGroupNameFor(row, mode, config);
+    const displayGroup =
+      mode === 'lounge' && !hasExplicitLounge ? displayGroupNameFor(row, mode, config) : guestDisplayGroupLabel({ name: row.groupName, guestDisplayName: row.guestDisplayName }, mode);
     if (!groupOrder.includes(displayGroup)) groupOrder.push(displayGroup);
 
     items.push({
@@ -460,16 +471,16 @@ export async function guestMassageView(deps: Deps, bound: BoundSpaceInfo, mode: 
     });
   }
 
-  // 将系统原始分类顺序映射为对客展示名顺序并去重（如包房按摩中「中医」展示为「中式理疗」）
+  // 将唯一项目分类顺序映射为对客展示名顺序并去重（优先读 item_room_groups.guest_display_name）
   const activeDisplayGroups: string[] = [];
-  for (const g of activeGroups) {
+  for (const g of activeGroupRefs) {
     const label = guestDisplayGroupLabel(g, mode);
     if (!activeDisplayGroups.includes(label)) activeDisplayGroups.push(label);
   }
 
-  // 分类排序：休息按摩未手工指定时固定「足浴」「采耳」顺序；其余按系统分类原顺序保留有项目的展示分类
+  // 分类排序：休息按摩未手工指定时固定「足浴」「采耳」顺序；其余按唯一项目分类顺序保留有项目的展示分类
   const orderedGroups =
-    mode === 'lounge' && config.loungeGroups.length === 0
+    mode === 'lounge' && !hasExplicitLounge
       ? [...groupOrder].sort((a, b) => {
           const rank = (g: string) => (g === '足浴' ? 0 : g === '采耳' ? 1 : 2);
           return rank(a) - rank(b);

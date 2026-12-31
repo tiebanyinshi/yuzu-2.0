@@ -148,20 +148,20 @@ test('价目表各模块单独的模板', async ({ step }) => {
     const d = await api(ctx.app, ctx.owner, 'POST', '/api/admin/price-catalog/import/preview', { fileName: 'dish.xlsx', xlsxBase64: buildWorkbook([dishes]).toString('base64'), sheet: 'dish' });
     expect(d.status).toBe(400);
     expect((await ctx.app.inject({ method: 'GET', url: '/api/admin/price-catalog/template?sheet=dish', headers: { cookie: ctx.owner } })).statusCode).toBe(400);
-    // 非法数据：价格带字、缺名称、板块不存在 → 报错，写明文件、行号、字段
+    // 非法数据：缺板块分类、价格带字、缺名称 → 报错，写明文件、行号、字段（MC3 允许自定义板块名，不限制死名单）
     const bad = priceSheet('按摩及助浴价格', [
       ['板块分类', '编号', '项目名称', '类型', '时长', '专业价', '资深价', '核心针对人群', '服务操作内容', '项目亮点'],
-      ['康疗', 1, '古法中式', '房间', '80min', '499元起', 599],
-      [null, 2, null, '房间', '90min', 599, 699],
-      ['美甲', 3, '手部护理', '房间', '30min', 200],
+      [null, 1, '无板块护理', '房间', '30min', 200],
+      ['康疗', 2, '古法中式', '房间', '80min', '499元起', 599],
+      [null, 3, null, '房间', '90min', 599, 699],
     ]);
     const b = await preview(buildWorkbook([bad]).toString('base64'), 'massage', '按摩及助浴价格.xlsx');
     const errors = b.issues.filter((i) => i.level === 'error').map((i) => [i.file, i.row, i.field]);
     expect(errors).toEqual(
       expect.arrayContaining([
-        ['按摩及助浴价格.xlsx', 2, '专业价'],
-        ['按摩及助浴价格.xlsx', 3, '项目名称'],
-        ['按摩及助浴价格.xlsx', 4, '板块分类'],
+        ['按摩及助浴价格.xlsx', 2, '板块分类'],
+        ['按摩及助浴价格.xlsx', 3, '专业价'],
+        ['按摩及助浴价格.xlsx', 4, '项目名称'],
       ]),
     );
     const refused = await api(ctx.app, ctx.owner, 'POST', '/api/admin/price-catalog/import', {

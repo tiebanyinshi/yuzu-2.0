@@ -16,7 +16,7 @@ import { DEFAULT_KANGMEI_RULES, type KangmeiCommissionSettings, type KangmeiRule
 import { migrate, splitSimpleStatements } from '../src/server/migrate';
 import { api, login, PASSWORD, setup, type TestContext } from './helpers';
 import { checkinTag, seqTag, addItem, addTechnician } from './desk-kit';
-import { importSpaces } from './room-kit';
+import { allowAllRoomMatrix, importSpaces } from './room-kit';
 
 let ctx: TestContext;
 let kmLeadCookie = '';
@@ -112,6 +112,7 @@ beforeAll(async () => {
   kmLeadCookie = await login(ctx.app, 'kmlead');
   kmStaffCookie = await login(ctx.app, 'kmstaff');
   businessDate = (await api(ctx.app, ctx.owner, 'GET', '/api/clockroom')).body.businessDate as string;
+  await allowAllRoomMatrix(ctx);
 }, 90_000);
 
 afterAll(async () => ctx?.close());
@@ -385,8 +386,8 @@ describe('康美部员工出单统计与多场景提成（集成）', () => {
       expect(reg3.status, JSON.stringify(reg3.body)).toBe(200);
       await finishRoomSessions(space3);
 
-      // 使用真实结账接口 + 整单优惠（¥1,000）结账客人 3
-      const prev3 = (await api(ctx.app, ctx.owner, 'GET', `/api/frontdesk/checkout-preview?ids=${g3.visitId}`)).body as { totalAmount: number };
+      // 使用真实结账接口 + 整单优惠（¥1,000）结账客人 3（关闭按摩礼遇以单独核验整单优惠按全单分摊）
+      const prev3 = (await api(ctx.app, ctx.owner, 'GET', `/api/frontdesk/checkout-preview?ids=${g3.visitId}&massageGift=off`)).body as { totalAmount: number };
       const grant = await api(ctx.app, ctx.owner, 'POST', '/api/auth/authorize', {
         purpose: 'checkout_discount',
         scope: { visitIds: [g3.visitId], amount: 100_000, reason: '测试整单优惠' },
@@ -398,6 +399,7 @@ describe('康美部员工出单统计与多场景提成（集成）', () => {
       const ck3Res = await api(ctx.app, ctx.owner, 'POST', '/api/frontdesk/checkouts', {
         clientKey: randomUUID(),
         visitIds: [g3.visitId],
+        massageGift: false,
         expectedTotal: prev3.totalAmount,
         payments: [
           { method: 'discount', amount: 100_000, grantId: grant.body.grantId },

@@ -15,6 +15,10 @@ export const CLOCK_KINDS = ['single', 'double'] as const;
 export type ClockKind = (typeof CLOCK_KINDS)[number];
 export const CLOCK_KIND_LABELS: Record<ClockKind, string> = { single: '单钟', double: '双钟' };
 
+/** 三档场所属性（MC2）：room 房厅可排房 / pool_bath 泡池助浴 / bath_care 浴区护理 */
+export const ITEM_VENUE_SCOPES = ['room', 'pool_bath', 'bath_care'] as const;
+export type ItemVenueScope = (typeof ITEM_VENUE_SCOPES)[number];
+
 /**
  * 半个项目的价格（分）：双钟项目加单钟（半个项目）按客人这一档价格的一半，四舍五入到整分、至少 1 分。
  * 加钟入账（clockroom.ts quoteExtension）与商品库的半价编码（-4 专业加单钟、-5 资深加单钟）用的是这同一个算法
@@ -71,14 +75,25 @@ export interface ItemCategoryTab {
   /** 上一级（零点菜品的餐段、工作表名）；不是价目表来的为空 */
   group: string;
   count: number;
+  /** 唯一项目分类 ID（按摩项目） */
+  roomGroupId?: number | null;
+  /** 挂在唯一项目分类上的数字快捷键（1–9） */
+  hotkey?: string | null;
 }
 
-type TabItem = { category: string; catalogCategory?: { code: string; name: string; group: string; sort: number } | null };
+type TabItem = {
+  category: string;
+  catalogCategory?: { code: string; name: string; group: string; sort: number } | null;
+  roomGroupId?: number | null;
+  roomGroup?: string | null;
+  roomGroupSortOrder?: number | null;
+  roomGroupHotkey?: string | null;
+};
 
-/** 一个项目在分类切换里属于哪一格 */
-export const itemCategoryKey = (i: TabItem): string => (i.catalogCategory ? i.catalogCategory.code : `item:${i.category || '其他'}`);
+/** 一个项目在分类切换里属于哪一格：归属唯一项目分类的按 group:<id>（改名不丢 Tab 定位），其余照价目表分类或收银分类 */
+export const itemCategoryKey = (i: TabItem): string => (i.roomGroupId != null && i.roomGroup ? `group:${i.roomGroupId}` : i.catalogCategory ? i.catalogCategory.code : `item:${i.category || '其他'}`);
 
-/** 分类切换的各格（不含「全部」）：价目表的按表格顺序，其余按出现先后；同名的分类（早餐、午餐都有「面食」）标上上一级 */
+/** 分类切换的各格（不含「全部」）：按摩项目按唯一项目分类顺序，其余价目表按表格顺序，非价目表按出现先后 */
 export function itemCategoryTabs(items: readonly TabItem[]): ItemCategoryTab[] {
   const tabs = new Map<string, ItemCategoryTab & { sort: number; order: number }>();
   items.forEach((i, order) => {
@@ -88,25 +103,47 @@ export function itemCategoryTabs(items: readonly TabItem[]): ItemCategoryTab[] {
       had.count += 1;
       return;
     }
+    if (i.roomGroupId != null && i.roomGroup) {
+      const sort = i.roomGroupSortOrder != null ? 3000 + i.roomGroupSortOrder : (i.catalogCategory?.sort ?? 3999);
+      tabs.set(key, {
+        key,
+        label: i.roomGroup,
+        group: i.catalogCategory?.group ?? '按摩及助浴价格',
+        count: 1,
+        roomGroupId: i.roomGroupId,
+        hotkey: i.roomGroupHotkey ?? null,
+        sort,
+        order,
+      });
+      return;
+    }
     const c = i.catalogCategory;
     tabs.set(key, { key, label: c ? c.name : i.category || '其他', group: c?.group ?? '', count: 1, sort: c ? c.sort : Number.MAX_SAFE_INTEGER, order });
   });
   const list = [...tabs.values()].sort((a, b) => a.sort - b.sort || a.order - b.order);
   const dup = new Set(list.map((t) => t.label).filter((l, i, all) => all.indexOf(l) !== i));
-  return list.map(({ key, label, group, count }) => ({ key, label: dup.has(label) && group ? `${group} · ${label}` : label, group, count }));
+  return list.map(({ key, label, group, count, roomGroupId, hotkey }) => ({
+    key,
+    label: dup.has(label) && group ? `${group} · ${label}` : label,
+    group,
+    count,
+    ...(roomGroupId !== undefined ? { roomGroupId } : {}),
+    ...(hotkey !== undefined ? { hotkey } : {}),
+  }));
 }
 
-/** 分类的数字快捷键（12.08 第 3 批，后台可改）：分类名 → '1'–'9'；没设过的按分类切换的先后给 1–9 */
+/** 分类的数字快捷键（12.08 第 3 批 / 2026-12-31 MC5）：优先用唯一项目分类挂的 hotkey，其余兼容 item_category_keys 或按先后 1–9 */
 export const CATEGORY_HOTKEYS = ['1', '2', '3', '4', '5', '6', '7', '8', '9'] as const;
 export type CategoryHotkeys = Record<string, string>;
-/** 一格分类的名字（快捷键按它对）：门店自己的分类按分类名，价目表的按价目表分类名 */
+/** 一格分类的名字（快捷键按它对）：门店自己的分类按分类名，其余按标签名 */
 export const categoryTabName = (t: Pick<ItemCategoryTab, 'key' | 'label'>) => (t.key.startsWith('item:') ? t.key.slice(5) : t.label);
-/** 各格分类的快捷键：设过的按设的（没列的分类没有键），没设过的按先后 1–9 */
-export function categoryHotkeyMap(tabs: readonly Pick<ItemCategoryTab, 'key' | 'label'>[], keys: CategoryHotkeys | null | undefined): Map<string, string> {
+/** 各格分类的快捷键：唯一项目分类自带的 hotkey 优先；有手工配置的按配置（含 item_category_keys），全都没有的按先后 1–9 */
+export function categoryHotkeyMap(tabs: readonly Pick<ItemCategoryTab, 'key' | 'label' | 'hotkey'>[], keys: CategoryHotkeys | null | undefined): Map<string, string> {
   const out = new Map<string, string>();
-  const set = keys && Object.keys(keys).length > 0;
+  const hasGroupHotkey = tabs.some((t) => !!t.hotkey);
+  const set = (keys && Object.keys(keys).length > 0) || hasGroupHotkey;
   tabs.forEach((t, i) => {
-    const k = set ? keys[categoryTabName(t)] : CATEGORY_HOTKEYS[i];
+    const k = t.hotkey ?? (set ? keys?.[categoryTabName(t)] : CATEGORY_HOTKEYS[i]);
     if (k) out.set(t.key, k);
   });
   return out;

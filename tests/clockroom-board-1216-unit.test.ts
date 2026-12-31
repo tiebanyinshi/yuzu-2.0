@@ -26,6 +26,7 @@ const tech = (p: Partial<Tech> = {}): Tech => ({
   kind: '足疗',
   active: true,
   listed: true,
+  allItems: p.allItems ?? p.skillItems === undefined,
   skills: [],
   skillItems: [],
   grade: 'professional',
@@ -146,11 +147,13 @@ describe('缺技师（JF2）', () => {
   const order = (itemId: number, m: number) => ({ itemId, since: new Date(T0 - m * MIN).toISOString() });
 
   it('单按会做的人最多的工种归队；单比空闲的人多才缺', () => {
+    const footSkill = [{ id: 1, name: '足疗', category: '足疗' }];
+    const massageSkill = [{ id: 2, name: '按摩', category: '按摩' }];
     const techs = [
-      tech({ kind: '足疗', skills: ['足疗'] }),
-      tech({ kind: '足疗', skills: ['足疗'], busy: { sessionId: 1, status: 'serving' } }),
-      tech({ kind: '按摩', skills: ['按摩'], busy: { sessionId: 2, status: 'serving' } }),
-      tech({ kind: '按摩', skills: ['按摩'], booking: { startsAt: '', locked: true } }),
+      tech({ kind: '足疗', allItems: false, skillItems: footSkill }),
+      tech({ kind: '足疗', allItems: false, skillItems: footSkill, busy: { sessionId: 1, status: 'serving' } }),
+      tech({ kind: '按摩', allItems: false, skillItems: massageSkill, busy: { sessionId: 2, status: 'serving' } }),
+      tech({ kind: '按摩', allItems: false, skillItems: massageSkill, booking: { startsAt: '', locked: true } }),
     ];
     const out = shortageByKind(techs, [order(1, 3), order(1, 8), order(2, 6)], items, true, ['足疗', '按摩']);
     expect(out).toEqual([
@@ -160,7 +163,13 @@ describe('缺技师（JF2）', () => {
   });
 
   it('没人会做的归未分工种；停用、未挂牌的不算会做', () => {
-    const techs = [tech({ kind: '足疗', skills: ['足疗'] }), tech({ kind: '按摩', skills: ['按摩'], active: false }), tech({ kind: '按摩', skills: ['按摩'], listed: false })];
+    const footSkill = [{ id: 1, name: '足疗', category: '足疗' }];
+    const massageSkill = [{ id: 2, name: '按摩', category: '按摩' }];
+    const techs = [
+      tech({ kind: '足疗', allItems: false, skillItems: footSkill }),
+      tech({ kind: '按摩', allItems: false, skillItems: massageSkill, active: false }),
+      tech({ kind: '按摩', allItems: false, skillItems: massageSkill, listed: false }),
+    ];
     expect(shortageByKind(techs, [order(2, 1)], items, true).map((x) => x.kind)).toEqual(['未分工种']);
     expect(shortageByKind(techs, [], items, true)).toEqual([]);
   });
@@ -180,7 +189,7 @@ describe('兼做工种（第 4 批，JF1）', () => {
     // 四位都会做：按摩 3 位、足疗 2 位（一位兼做）——一样按会做的人数归队，归按摩
     expect(shortageByKind(techs, [order(2)], items, true, ['足疗', '按摩'])).toMatchObject([{ kind: '按摩', orders: 1, idle: 1, short: 0 }]);
     // 只有足疗的人会做：归足疗，兼做的那位空闲，不缺
-    const footOnly = techs.map((t, i) => (i >= 2 ? { ...t, skills: ['按摩'] } : t));
+    const footOnly = techs.map((t, i) => (i >= 2 ? { ...t, allItems: false, skillItems: [{ id: 2, name: '按摩', category: '按摩' }] } : t));
     expect(shortageByKind(footOnly, [order(2), order(1)], items, true, ['足疗', '按摩'])).toMatchObject([{ kind: '足疗', orders: 2, idle: 1, short: 1 }]);
   });
 

@@ -65,7 +65,7 @@ async function send<T = unknown>(page: Page, method: 'post' | 'put', url: string
   return (await res.json()) as T;
 }
 
-type AdminTech = { id: number; techNo: string; name: string; gender: 'male' | 'female'; grade: string; kind: string; active: boolean };
+type AdminTech = { id: number; techNo: string; name: string; gender: 'male' | 'female'; grade: string; kind: string; allItems?: boolean; active: boolean };
 type Items = { items: { id: number; name: string; active: boolean }[] };
 const clockOf = (page: Page) => getJson<ClockroomBoard>(page, '/api/clockroom');
 
@@ -73,9 +73,9 @@ const clockOf = (page: Page) => getJson<ClockroomBoard>(page, '/api/clockroom');
 async function setUp(page: Page) {
   const admin = await getJson<{ technicians: AdminTech[] }>(page, '/api/admin/technicians');
   const old = admin.technicians.find((x) => x.techNo === TECH.techNo);
-  const body = { name: TECH.name, gender: TECH.gender, grade: 'professional', kind: '', active: true };
+  const body = { name: TECH.name, gender: TECH.gender, grade: 'professional', kind: '', allItems: true, active: true };
   if (!old) await send(page, 'post', '/api/admin/technicians', { ...body, techNo: TECH.techNo });
-  else if (!old.active || old.kind !== '') await send(page, 'put', `/api/admin/technicians/${old.id}`, body);
+  else if (!old.active || old.kind !== '' || !old.allItems) await send(page, 'put', `/api/admin/technicians/${old.id}`, body);
   let clock = await clockOf(page);
   const t = clock.technicians.find((x) => x.techNo === TECH.techNo)!;
   if (t.state !== 'on') await send(page, 'post', `/api/clockroom/technicians/${t.id}/state`, { action: 'sign_in' });

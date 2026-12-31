@@ -1,12 +1,15 @@
-// 网页导入技师（8.2.2，docs/V8222_TECHNICIANS.md 第 8 节）：上传 Excel / CSV，自动认表头，先预览逐行核对，有一处问题一行都不写。
+// 网页导入技师（8.2.2，docs/V8222_TECHNICIANS.md 第 8 节；MC1 支持选填「可做项目分类」与导入后一键按分类补配技能）：
+// 上传 Excel / CSV，自动认表头，先预览逐行核对，有一处问题一行都不写。
 // 再导一次同一份文件结果一样（都是「不变」）；结果不明时重新预览就看得出导没导进去（导进去了的都是「不变」）。
 
 import { useState } from 'react';
-import { useQueryClient } from '@tanstack/react-query';
-import { Download, FileSearch, FileUp } from 'lucide-react';
+import { useQuery, useQueryClient } from '@tanstack/react-query';
+import { Check, Download, FileSearch, FileUp } from 'lucide-react';
+import type { ItemRoomGroupsAdmin } from '@shared/item-room-groups';
 import { TECH_IMPORT_ACTION_LABELS, type TechnicianImportPreview } from '@shared/technician-import-web';
 import { api, errorMessage } from '../../lib/api';
 import { useTableImport } from '../../lib/useTableImport';
+import { cn } from '../../lib/utils';
 import { DataTable } from '../../components/DataTable';
 import { useToast } from '../../components/Toast';
 import { Badge, Button, Card, Field, Input, Notice, SectionTitle, Segmented } from '../../components/ui';
@@ -17,13 +20,28 @@ export function TechnicianImportCard() {
   const { file, preview, setPreview, busy, setBusy, error, setError, choose, runPreview: previewWith } = useTableImport<TechnicianImportPreview>();
   const [gender, setGender] = useState<'none' | 'female' | 'male'>('none');
   const [gradeMap, setGradeMap] = useState('');
+  const [pickedGroupIds, setPickedGroupIds] = useState<number[]>([]);
+  const [assignBusy, setAssignBusy] = useState(false);
+  const [assignedDone, setAssignedDone] = useState(false);
+  const unskilledIds = preview?.applied ? (preview.createdUnskilledIds ?? []) : [];
+  const groupsQuery = useQuery({
+    queryKey: ['admin', 'item-room-groups'],
+    queryFn: () => api.get<ItemRoomGroupsAdmin>('/api/admin/item-room-groups'),
+    enabled: unskilledIds.length > 0,
+  });
   const body = () => ({ fileName: file!.fileName, csv: file!.csv, xlsxBase64: file!.xlsxBase64, defaultGender: gender === 'none' ? null : gender, gradeMap: gradeMap.trim() });
 
-  const runPreview = () => previewWith(() => api.post<TechnicianImportPreview>('/api/admin/technicians/import/preview', body()));
+  const runPreview = () => {
+    setPickedGroupIds([]);
+    setAssignedDone(false);
+    return previewWith(() => api.post<TechnicianImportPreview>('/api/admin/technicians/import/preview', body()));
+  };
   const apply = async () => {
     if (!file || !preview) return;
     setBusy('apply');
     setError(null);
+    setPickedGroupIds([]);
+    setAssignedDone(false);
     try {
       const r = await api.post<TechnicianImportPreview>('/api/admin/technicians/import', { ...body(), planHash: preview.planHash });
       setPreview(r);
@@ -35,6 +53,26 @@ export function TechnicianImportCard() {
       setError(`${errorMessage(e)}（请重新预览核对：已经导进去的会显示「不变」）`);
     } finally {
       setBusy(null);
+    }
+  };
+
+  const assignSkills = async () => {
+    if (unskilledIds.length === 0 || pickedGroupIds.length === 0) return;
+    setAssignBusy(true);
+    setError(null);
+    try {
+      const res = await api.post<{ updated: number; itemCount: number }>('/api/admin/technicians/assign-categories', {
+        technicianIds: unskilledIds,
+        groupIds: pickedGroupIds,
+      });
+      setAssignedDone(true);
+      void qc.invalidateQueries({ queryKey: ['admin', 'technicians'] });
+      void qc.invalidateQueries({ queryKey: ['technician-admin'] });
+      toast({ tone: 'success', title: `已为 ${res.updated} 位新技师补配 ${res.itemCount} 项单品技能` });
+    } catch (e) {
+      setError(errorMessage(e));
+    } finally {
+      setAssignBusy(false);
     }
   };
 
@@ -55,8 +93,9 @@ export function TechnicianImportCard() {
         导入技师（Excel / CSV）
       </SectionTitle>
       <p className="mt-1 text-[12.5px] text-ink-3">
-        认得的表头：工号（技师号）、姓名、花名（昵称）、性别、电话（手机、手机号）、组别、身高、体重、星级、技师等级、入职日期；表头前面有说明行也认。
-        工号已有的只更新表里有值、和名册不一样的花名、电话、组别、身高、体重、星级；姓名、性别、等级不改。有一处问题一行都不写。
+        认得的表头：工号（技师号）、姓名、花名（昵称）、性别、电话（手机、手机号）、组别、身高、体重、星级、技师等级、入职日期、可做项目分类（选填，多个分类用顿号/逗号隔开，按当前在用单品展开写入）；表头前面有说明行也认。
+        工号已有的只更新表里有值、和名册不一样的花名、电话、组别、身高、体重、星级；姓名、性别、等级不改。未填「可做项目分类」的新建技师默认暂未开通技能（0
+        项），导入完成后可一键按分类补配。有一处问题一行都不写。
       </p>
       <div className="mt-4 grid grid-cols-1 gap-3 md:grid-cols-3">
         <Field label="文件">
@@ -109,6 +148,44 @@ export function TechnicianImportCard() {
             {preview.groupsCreated.length > 0 && `；新建分组 ${preview.groupsCreated.join('、')}`}
             {preview.groupsReactivated.length > 0 && `；重新启用 ${preview.groupsReactivated.join('、')}`}
           </p>
+          {!preview.applied && (preview.unskilledNewCount ?? 0) > 0 && (
+            <Notice tone="warning" title={`有 ${preview.unskilledNewCount} 位新建技师未填「可做项目分类」，导入后暂未开通技能（0 项）`} data-testid="technician-import-unskilled-warn">
+              导入后这些技师默认无法被派钟；可先在表格里补填「可做项目分类」列，或在导入完成后使用下方「按分类一键补配技能」。
+            </Notice>
+          )}
+          {preview.applied && unskilledIds.length > 0 && !assignedDone && (
+            <div className="space-y-2.5 rounded-lg border border-ember/40 bg-ember-soft/30 p-3.5" data-testid="technician-import-assign-box">
+              <p className="text-[13.5px] font-semibold text-ink">有 {unskilledIds.length} 位新导入技师尚未配置技能（0 项，暂不可派钟）：勾选项目分类后可一键展开当前在用单品写入技能</p>
+              <div className="flex flex-wrap gap-2">
+                {(groupsQuery.data?.groups ?? []).map((g) => {
+                  const on = pickedGroupIds.includes(g.id);
+                  return (
+                    <button
+                      key={g.id}
+                      type="button"
+                      aria-pressed={on}
+                      onClick={() => setPickedGroupIds((cur) => (on ? cur.filter((x) => x !== g.id) : [...cur, g.id]))}
+                      data-testid={`import-assign-group-${g.id}`}
+                      className={cn(
+                        'inline-flex h-9 items-center gap-1 rounded-full border px-3 text-[13px] font-semibold transition-colors',
+                        on ? 'border-pine bg-pine-tint text-pine' : 'border-line-strong bg-card text-ink-2 hover:border-pine',
+                      )}
+                    >
+                      {on && <Check className="size-3.5" aria-hidden />}
+                      {g.name}
+                      <span className="num text-[12px] font-normal text-ink-3">({g.items})</span>
+                    </button>
+                  );
+                })}
+              </div>
+              <div className="flex flex-wrap items-center gap-2">
+                <Button size="sm" variant="primary" loading={assignBusy} disabled={pickedGroupIds.length === 0} onClick={() => void assignSkills()} data-testid="technician-import-assign-btn">
+                  一键为这 {unskilledIds.length} 位技师补配所选分类技能
+                </Button>
+                <span className="text-[12px] text-ink-3">也可稍后在「技师名册」逐位精细勾选单品</span>
+              </div>
+            </div>
+          )}
           {preview.errors.length > 0 && (
             <Notice tone="error" title={`有 ${preview.errors.length} 行要改，一行都不会导入`}>
               <ul className="mt-1 space-y-0.5 text-[12.5px]">

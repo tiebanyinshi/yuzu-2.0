@@ -11,7 +11,7 @@ import { randomUUID } from 'node:crypto';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import type { RoomCheckoutPreview, RoomGuestLookup } from '../src/shared/room-center';
 import { api, login, PASSWORD, setup, type TestContext } from './helpers';
-import { roomKit, importSpaces } from './room-kit';
+import { allowAllRoomMatrix, roomKit, importSpaces } from './room-kit';
 import { addItem, addTechnician } from './desk-kit';
 
 let ctx: TestContext;
@@ -88,6 +88,7 @@ beforeAll(async () => {
   expect(made.status, JSON.stringify(made.body)).toBe(201);
   await ctx.sql`UPDATE staff SET must_change_password = false WHERE username = ${USERNAME}`;
   km = await login(ctx.app, USERNAME);
+  await allowAllRoomMatrix(ctx);
 });
 afterAll(async () => ctx.close());
 

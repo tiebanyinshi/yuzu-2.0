@@ -15,7 +15,7 @@ import type { RoomCenterBoard } from '@shared/room-center';
 import { readXlsx, type XlsxSheet } from '../src/server/lib/xlsx-read';
 import { api, setup, type TestContext } from './helpers';
 import { addItem as createItem, checkinTag, seqTag } from './desk-kit';
-import { importSpaces } from './room-kit';
+import { allowAllRoomMatrix, importSpaces } from './room-kit';
 
 let ctx: TestContext;
 const spaceId: Record<string, number> = {};
@@ -74,11 +74,12 @@ beforeAll(async () => {
   await addItem('只有资深价', 60, 'single', { premium: 50000 });
   await addItem('只有标准价双钟', 90, 'double', { standard: 19800 });
 
-  const t1 = await api(ctx.app, ctx.owner, 'POST', '/api/admin/technicians', { techNo: '21', name: '许清禾', gender: 'female', grade: 'professional', kind: 'SPA' });
-  const t2 = await api(ctx.app, ctx.owner, 'POST', '/api/admin/technicians', { techNo: '22', name: '温以宁', gender: 'female', grade: 'premium', kind: 'SPA' });
+  const t1 = await api(ctx.app, ctx.owner, 'POST', '/api/admin/technicians', { techNo: '21', name: '许清禾', gender: 'female', grade: 'professional', kind: 'SPA', allItems: true });
+  const t2 = await api(ctx.app, ctx.owner, 'POST', '/api/admin/technicians', { techNo: '22', name: '温以宁', gender: 'female', grade: 'premium', kind: 'SPA', allItems: true });
   proTech = (t1.body.technicians as { id: number; techNo: string }[]).find((t) => t.techNo === '21')!.id;
   seniorTech = (t2.body.technicians as { id: number; techNo: string }[]).find((t) => t.techNo === '22')!.id;
   for (const id of [proTech, seniorTech]) expect((await api(ctx.app, ctx.clerk, 'POST', `/api/clockroom/technicians/${id}/state`, { action: 'sign_in' })).status).toBe(200);
+  await allowAllRoomMatrix(ctx);
 }, 90_000);
 
 afterAll(async () => {

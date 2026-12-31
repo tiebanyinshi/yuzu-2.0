@@ -5,7 +5,7 @@
 // 没写细的默认做法都标「待确认」（docs/TECHNICIANS_V8115.md 第 10 节，JS1–JS18）。
 
 import { matchesQuery } from './pinyin-initials';
-import { skillsLimited, type TechSkillGroup, type Technician } from './technicians';
+import type { TechSkillGroup, Technician } from './technicians';
 
 /** 技师类型的默认清单（待确认）：技师管理的名册页签里可以改 */
 export const DEFAULT_TECH_KINDS: readonly string[] = ['足浴', '按摩', 'SPA', '采耳', '其他'];
@@ -18,11 +18,9 @@ export const techCallName = (t: { name: string; nickname: string }) => t.nicknam
 /** 搜索：姓名、花名、工号，以及姓名、花名的拼音首字母。query 传归一过的（normalizeQuery） */
 export const matchesTechnician = (query: string, t: Pick<Technician, 'name' | 'nickname' | 'techNo'>) => matchesQuery(query, [t.name, t.nickname, t.techNo]);
 
-/** 这位技师做不做这一类项目（钟房按分类筛选用）：没限定的表示全部；整类勾了、或单独勾了这一类里的项目（1206-04）都算 */
-export const servesCategory = (t: Pick<Technician, 'skills'> & Partial<Pick<Technician, 'skillItems'>>, category: string) => {
-  const own = { skills: t.skills, skillItems: t.skillItems ?? [] };
-  return !skillsLimited(own) || own.skills.includes(category) || own.skillItems.some((x) => x.category === category);
-};
+/** 这位技师做不做这一类项目（钟房按分类筛选用，MC1）：全能技师全部匹配；其余看其可做单品中是否有归属该分类的项目 */
+export const servesCategory = (t: { allItems?: boolean; skillItems?: readonly { category: string }[]; skills?: readonly string[] }, category: string) =>
+  Boolean(t.allItems) || (t.skillItems ?? []).some((x) => x.category === category);
 
 // ───────────────────────── 组别 ─────────────────────────
 

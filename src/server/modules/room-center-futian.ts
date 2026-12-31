@@ -164,7 +164,9 @@ async function saveRoomCenterRules(deps: Deps, raw: unknown, ctx: OpContext): Pr
         // 打开的那一刻记下；已经开着的不改时刻；关掉留着上次打开的时刻、把打开着的这一段记下（关掉以前开的照新规矩收完）
         newRoomFee: input.newRoomFee === undefined ? before.newRoomFee : toggleNewRoomFee(before.newRoomFee, input.newRoomFee.enabled, ctx.at ?? new Date()),
         autoExcluded: input.autoExcluded ? await activeSpaceIds(tx, input.autoExcluded) : before.autoExcluded,
-        // 需求 4、FJ35：房型能做、首选的项目分类在后台「房间 → 项目与房间」里单独存（saveRoomItemMatrix），这里不改
+        // 需求 4、FJ35、MC3/MC4：房型能做、首选的项目分类（ID 主键 + 名称镜像）在后台「房间 → 项目与房间」里单独存，这里原样保留
+        itemCategoryIds: before.itemCategoryIds,
+        itemPreferredIds: before.itemPreferredIds,
         itemCategories: before.itemCategories,
         itemPreferred: before.itemPreferred,
       });

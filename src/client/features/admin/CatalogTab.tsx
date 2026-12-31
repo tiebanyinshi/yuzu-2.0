@@ -39,7 +39,6 @@ import { PriceCatalogPane } from './PriceCatalogPane';
 import { TicketTypesCard } from './TicketTypesCard';
 import { PlayPassCard } from './PlayPassCard';
 import { ItemRoomGroupsPane } from './ItemRoomGroupsPane';
-import { OfficialTablePane } from './OfficialTablePane';
 import type { ItemRooms } from '@shared/room-waits';
 import { ADMIN_SECTIONS } from '@shared/admin';
 import { AddButton, OnOffSwitch, DialogActions } from './formParts';
@@ -60,10 +59,8 @@ const CATALOG_TABS = [
   { key: 'items', label: '消费项目' },
   // 全品类价目表（店主 2026-11-22，docs/PRICE_CATALOG.md）：导入、条数对照、列表与搜索、草稿与生效对比
   { key: 'full', label: '全品类价目表' },
-  // 汤崎技师项目正式表（店主 2026-12-08，docs/TECH_COMMISSION_1208.md 第 6 节）：时长、单钟/双钟、分类快捷键
-  { key: 'official', label: '技师项目正式表' },
-  // 按摩项目分类（店主 2026-12-18，docs/ITEM_ROOM_GROUPS.md）：「房间 → 项目与房间」那张表的行，项目归哪一类
-  { key: 'groups', label: '按摩项目分类' },
+  // 唯一项目分类（MC3/MC5，docs/MASSAGE_CATEGORY_UNIFICATION.md）：名称、3档场所属性、对客展示名、礼遇、快捷键、商品库归类
+  { key: 'groups', label: '项目分类' },
   { key: 'tickets', label: '门票' },
   // 6 小时浴票 + 畅玩券（店主 2026-12-10，docs/PLAY_PASS.md）：规则、说明、统计
   { key: 'pass', label: '畅玩券' },
@@ -71,10 +68,10 @@ const CATALOG_TABS = [
 ];
 
 /**
- * 1206-03：以前按价目表的门票、夜间票、餐票建出来又停用了的收银项目不再列（门票只在「门票」页配）；
- * 菜品理顺第 3b 批（LS1）：菜只在「餐饮 → 菜品管理」改，这里不列
+ * MC5：「消费项目」只保留非按摩、非菜品的杂项收银项目（如房费、开台费、零售杂项）；
+ * 菜品在「餐饮 → 菜品管理」，按摩及助浴（含辅助属性）统一在「全品类价目表」维护，门票在「门票」页配
  */
-const listed = (i: ServiceItem) => !i.dish && (i.active || !PRICE_MOVED_CATEGORY_CODES.includes(i.catalogCategory?.code ?? ''));
+const listed = (i: ServiceItem) => !i.dish && !i.technicianRequired && (i.active || !PRICE_MOVED_CATEGORY_CODES.includes(i.catalogCategory?.code ?? ''));
 
 /** 搜索比对：不分大小写、不管空格 */
 const searchKey = (s: string) => s.replace(/\s+/g, '').toLowerCase();
@@ -133,7 +130,7 @@ export function CatalogTab() {
             消费项目
           </SectionTitle>
           <p className="mt-1 text-[12.5px] text-ink-3">
-            价目表里有的项目（带分类编码）名称、价格以「全品类价目表」为准，这里只改属性；价目表管不到的收银项目（如房费、开台费）在这里新增和改价。改价后，正在登记的消费会提示重新核对。门票在「门票」页配，不在这里建。
+            这里维护非按摩、非菜品的杂项收银项目（如房费、开台费、零售、赔偿等）；按摩及助浴项目（含钟型、力道、精油等属性）请在「全品类价目表」维护，门票在「门票」页配。改价后，正在登记的消费会提示重新核对。
           </p>
           <p className="mt-1 text-[12.5px] text-ink-3" data-testid="catalog-items-dishes-moved">
             菜（餐厅、水吧、果吧的菜品）不在这里列，改价、改名、上下架、删除都在
@@ -261,9 +258,6 @@ export function CatalogTab() {
       </SubPane>
       <SubPane tab="full">
         <PriceCatalogPane />
-      </SubPane>
-      <SubPane tab="official">
-        <OfficialTablePane />
       </SubPane>
       <SubPane tab="groups">
         <ItemRoomGroupsPane />

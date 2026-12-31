@@ -38,10 +38,10 @@ const CATS = [
   { key: 'c4', name: '按摩房' },
 ];
 const room = (code: string, capacity: number | null, categoryKey: string, p: Partial<RoomCard> = {}) => arrangeRoom(code, capacity, { businessType: 'SPA', categoryKey, ...p });
-const SPA1 = room('S301', 1, 'c1');
-const HEAD1 = room('S310', 1, 'c2');
-const HEAD2 = room('S312', 2, 'c2');
-const FOOT2 = room('F201', 2, 'c3');
+const SPA1 = room('S301', 1, 'c1', { itemCategories: ['SPA身体', '中医'] });
+const HEAD1 = room('S310', 1, 'c2', { itemCategories: ['头疗', '中医'] });
+const HEAD2 = room('S312', 2, 'c2', { itemCategories: ['头疗', '中医'] });
+const FOOT2 = room('F201', 2, 'c3', { itemCategories: ['伊索足浴', '中医'] });
 const ROOMS = [SPA1, HEAD1, HEAD2, FOOT2];
 
 const guest = (n: number) => ({ visitId: n, tagCode: `B900${n}`, zone: 'female', guest: `女宾散客${n}`, registeredIn: null }) as unknown as RoomGuestLookup;
@@ -60,14 +60,13 @@ describe('项目对得上哪几类房', () => {
   const choices = choicesOf(ROOMS);
 
   test('默认房型与可选范围', async ({ step }) => {
-    await step('没配可用房型的按名字对：头疗分类的进头疗房，不进 SPA 房；足浴的进足浴房；对不上的为空（不限）', () => {
+    await step('MC4 按显式矩阵识别房型：头疗分类进头疗房，足浴进足浴房，SPA 身体进 SPA 房，三类房都允许的中医返回三类，未配分类为空', () => {
       expect([...itemRoomTypes(HEAD, choices, ROOMS)]).toEqual(['c2']);
       expect([...itemRoomTypes(FOOT, choices, ROOMS)]).toEqual(['c3']);
       expect([...itemRoomTypes(mkItem(9, 'SPA 身体精油', 'SPA身体'), choices, ROOMS)]).toEqual(['c1']);
-      expect(itemRoomTypes(TCM, choices, ROOMS).size).toBe(0);
+      expect([...itemRoomTypes(TCM, choices, ROOMS)]).toEqual(['c1', 'c2', 'c3']);
+      expect(itemRoomTypes(mkItem(10, '未配置分类项目', '未知分类', { catalogCategory: null }), choices, ROOMS).size).toBe(0);
       expect(itemRoomTypes(null, choices, ROOMS).size).toBe(0);
-      // 分类没写、名字里有也算（「头疗」两个字在项目名里）
-      expect([...itemRoomTypes(mkItem(10, '精油头疗', '康疗', { catalogCategory: null }), choices, ROOMS)]).toEqual(['c2']);
     });
     await step('后台给项目配了可用房型、房间的照配置（不再按名字对）', () => {
       expect([...itemRoomTypes(mkItem(11, '卡诗头疗', '头疗', { roomCategoryIds: [1] }), choices, ROOMS)]).toEqual(['c1']);
@@ -83,13 +82,13 @@ describe('项目对得上哪几类房', () => {
       ]);
     });
     await step('勾选框里打勾的：没动过是这几个项目对上的合起来；勾过的照勾的（不在列的房型不算）', () => {
-      expect([...shownTypes(null, [HEAD, FOOT, TCM, null], choices, ROOMS)]).toEqual(['c2', 'c3']);
+      expect([...shownTypes(null, [HEAD, FOOT, null], choices, ROOMS)]).toEqual(['c2', 'c3']);
       expect([...shownTypes(['c3', 'c9'], [HEAD], choices, ROOMS)]).toEqual(['c3']);
       expect(shownTypes([], [HEAD], choices, ROOMS).size).toBe(0);
     });
-    await step('房型范围：没动过按项目（对不上为 null 不限）；勾了几类、项目对上其中一部分的先排那一部分', () => {
+    await step('房型范围：没动过按矩阵对上的房型；勾了几类、项目对上其中一部分的先排那一部分', () => {
       expect(autoTypeScope(null, HEAD, choices, ROOMS)).toEqual({ keys: new Set(['c2']), names: '头疗房', prefer: null, preferNames: '', confirm: false });
-      expect(autoTypeScope(null, TCM, choices, ROOMS)).toBeNull();
+      expect(autoTypeScope(null, TCM, choices, ROOMS)).toEqual({ keys: new Set(['c1', 'c2', 'c3']), names: 'SPA 房、头疗房、足浴房', prefer: null, preferNames: '', confirm: false });
       expect(autoTypeScope([], HEAD, choices, ROOMS)).toBeNull();
       expect(autoTypeScope(['c2', 'c3'], HEAD, choices, ROOMS)).toEqual({ keys: new Set(['c2', 'c3']), names: '头疗房、足浴房', prefer: new Set(['c2']), preferNames: '头疗房', confirm: false });
       // 勾的里面没有和项目对得上的：勾的都一样
@@ -99,48 +98,55 @@ describe('项目对得上哪几类房', () => {
 });
 
 test('自动排房按项目、按勾的房型排', async ({ step }) => {
-  await step('没动过勾选：头疗的排进头疗房（不进更小、房号更前的 SPA 房），足浴的排进足浴房；不给范围时照旧不分房型', () => {
+  await step('没动过勾选：头疗的排进头疗房（不进更小、房号更前的 SPA 房），足浴的排进足浴房；不给范围时按矩阵挑能做的空房', () => {
     const rows = [row(1, HEAD), row(2, FOOT)];
     const got = autoArrange(rows, env(ROOMS), opts(null));
     expect(codes(rows, got)).toEqual(['S310', 'F201']);
     expect(got.misses).toEqual([]);
-    expect(codes([row(1, HEAD)], autoArrange([row(1, HEAD)], env(ROOMS), { excluded: new Set(), seed: 0.25 }))).toEqual(['S301']);
+    expect(codes([row(1, HEAD)], autoArrange([row(1, HEAD)], env(ROOMS), { excluded: new Set(), seed: 0.25 }))).toEqual(['S310']);
   });
-  await step('项目对不上房型的（中医）不限房型', () => {
+  await step('所有房型都允许的中医项目：按最小空房排进 SPA 房', () => {
     const rows = [row(1, TCM)];
     expect(codes(rows, autoArrange(rows, env(ROOMS), opts(null)))).toEqual(['S301']);
   });
-  await step('勾了头疗房：只排进头疗房，两位一起进双人间；头疗房满了写「勾的房型没有空房」，不往别的房型塞', () => {
+  await step('勾了头疗房：只排进头疗房，两位一起进双人间；头疗房满了且别的房型允许头疗时写「勾的房型没有空房」，不往别的房型塞', () => {
     const two = [row(1, HEAD), row(2, HEAD)];
     const got = autoArrange(two, env(ROOMS), opts(['c2']));
     expect(codes(two, got)).toEqual(['S312', 'S312']);
     const full = [HEAD1, HEAD2].map((r) => ({ ...r, status: 'dirty' }) as RoomCard);
-    const none = autoArrange([row(1, HEAD)], env([SPA1, ...full, FOOT2]), opts(['c2'], [SPA1, ...full, FOOT2]));
+    const footAlsoHead = room('F201', 2, 'c3', { itemCategories: ['伊索足浴', '头疗', '中医'] });
+    const rooms = [SPA1, ...full, footAlsoHead];
+    const none = autoArrange([row(1, HEAD)], env(rooms), opts(['c2'], rooms));
     expect(none.seats.size).toBe(0);
     expect(none.misses).toEqual([{ row: 1, text: '勾的房型（头疗房）没有能做「卡诗黑钻头疗」的空房：多勾几类再自动排房，或手动选一间' }]);
   });
-  await step('勾了足浴房、项目是头疗（没配可用房型）：照勾的排进足浴房', () => {
+  await step('勾了足浴房、项目是头疗且足浴房矩阵也允许头疗：照勾的排进足浴房', () => {
+    const footAllowsHead = room('F201', 2, 'c3', { itemCategories: ['伊索足浴', '头疗', '中医'] });
+    const flexRooms = [SPA1, HEAD1, HEAD2, footAllowsHead];
     const rows = [row(1, HEAD)];
-    expect(codes(rows, autoArrange(rows, env(ROOMS), opts(['c3'])))).toEqual(['F201']);
+    expect(codes(rows, autoArrange(rows, env(flexRooms), opts(['c3'], flexRooms)))).toEqual(['F201']);
   });
-  await step('都不勾：不限房型（与以前一样）', () => {
+  await step('都不勾：按矩阵能做的空房排', () => {
     const rows = [row(1, HEAD)];
-    expect(codes(rows, autoArrange(rows, env(ROOMS), opts([])))).toEqual(['S301']);
+    expect(codes(rows, autoArrange(rows, env(ROOMS), opts([])))).toEqual(['S310']);
   });
-  await step('勾了头疗房、足浴房，一批里有头疗有足浴：各进各的；头疗房排满了才排进勾的足浴房，写为什么', () => {
+  await step('勾了头疗房、足浴房，一批里有头疗有足浴：各进各的；头疗房排满了才排进矩阵允许头疗的足浴房，写为什么', () => {
     const rows = [row(1, HEAD), row(2, FOOT)];
     expect(codes(rows, autoArrange(rows, env(ROOMS), opts(['c2', 'c3'])))).toEqual(['S310', 'F201']);
-    // 头疗房只剩一间单人间：第 1 位进头疗房，第 2 位头疗排进足浴房（与足浴的第 3 位同房）
-    const rooms = [HEAD1, FOOT2];
+    // 头疗房（首选）只剩一间单人间，足浴房也允许头疗：第 1 位进头疗房，第 2 位头疗排进足浴房（与足浴的第 3 位同房）
+    const prefHead = room('S310', 1, 'c2', { itemCategories: ['头疗', '中医'], preferredCategories: ['头疗'] });
+    const footAlsoHead = room('F201', 2, 'c3', { itemCategories: ['伊索足浴', '头疗', '中医'], preferredCategories: ['伊索足浴'] });
+    const rooms = [prefHead, footAlsoHead];
     const three = [row(1, HEAD), row(2, HEAD), row(3, FOOT)];
     const got = autoArrange(three, env(rooms), opts(['c2', 'c3'], rooms));
     expect(codes(three, got)).toEqual(['S310', 'F201', 'F201']);
     expect(got.seats.get('r2')!.reason).toBe('和第 3 位同房 · 2 人间 · 头疗房没有空位了，排进勾的别的房型');
     expect(got.seats.get('r3')!.reason).toBe('2 人间，够 1 位里最小的');
   });
-  await step('勾的房型这一批排满了：写勾的哪几类排满了', () => {
+  await step('勾的房型这一批排满了（别的房型也能做头疗）：写勾的哪几类排满了', () => {
+    const footAlsoHead = room('F201', 2, 'c3', { itemCategories: ['伊索足浴', '头疗', '中医'] });
     const rows = [row(1, HEAD), row(2, HEAD)];
-    const got = autoArrange(rows, env([HEAD1, FOOT2]), opts(['c2'], [HEAD1, FOOT2]));
+    const got = autoArrange(rows, env([HEAD1, footAlsoHead]), opts(['c2'], [HEAD1, footAlsoHead]));
     expect(codes(rows, got)).toEqual(['S310', null]);
     expect(got.misses).toEqual([{ row: 2, text: '勾的房型（头疗房）这一批都排满了：多勾几类再自动排房，或手动选一间' }]);
   });

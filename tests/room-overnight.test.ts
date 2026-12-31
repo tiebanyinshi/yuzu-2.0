@@ -13,7 +13,7 @@ import type { VisitDetail } from '../src/shared/frontdesk';
 import type { RoomCenterRules } from '../src/shared/room-center-rules';
 import { api, setup, type TestContext, errCode as code } from './helpers';
 import { checkinTag, seqTag, checkoutPreview, frontdeskChecksOk, addItem, addTechnician } from './desk-kit';
-import { roomKit, importSpaces } from './room-kit';
+import { roomKit, importSpaces, allowAllRoomMatrix } from './room-kit';
 
 let ctx: TestContext;
 let massage = 0;
@@ -67,6 +67,7 @@ beforeAll(async () => {
   expect((await api(ctx.app, ctx.owner, 'PUT', '/api/admin/technicians/rules', { enabled: true })).status).toBe(200);
   for (const id of Object.values(tech)) expect((await api(ctx.app, ctx.clerk, 'POST', `/api/clockroom/technicians/${id}/state`, { action: 'sign_in' })).status).toBe(200);
   await rules({ tagCheck: false });
+  await allowAllRoomMatrix(ctx);
   // 在用的价目表「房间价格」：足浴房 399 元含 2 小时，超时 199 元 / 小时，封顶 999（房型名对上，F611、F612、F613 都按它）
   const [set] = await ctx.sql<{ id: number }[]>`
     INSERT INTO price_catalog_sets (status, title, created_by, activated_by, activated_at) VALUES ('active', '合成价目表', ${ctx.ownerId}, ${ctx.ownerId}, now()) RETURNING id`;

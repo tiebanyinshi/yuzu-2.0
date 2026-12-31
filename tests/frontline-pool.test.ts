@@ -20,7 +20,7 @@ const { badgeCode, bindCardLookup, bindUidOf, isBadgeCode, POOL_SWIPE_TEXT, pool
 const { afterDispatchText, afterFinishText, menuGroupOf, menuGroups, needsTier, nextStop, poolItems, poolMenu, poolPrice, poolQueues, poolStops, queueTechs, rotationPick, sideOfKind, techNoOf } =
   await import('../src/client/features/frontline/poolDeskModel');
 
-type T = Pick<BoardTechnician, 'id' | 'techNo' | 'kind' | 'active' | 'position' | 'state' | 'busy' | 'suspendedAt' | 'booking' | 'skills' | 'skillItems' | 'grade'>;
+type T = Pick<BoardTechnician, 'id' | 'techNo' | 'kind' | 'active' | 'position' | 'state' | 'busy' | 'suspendedAt' | 'booking' | 'allItems' | 'skills' | 'skillItems' | 'grade'>;
 const tech = (over: Partial<T>): T => ({
   id: 1,
   techNo: 'C1',
@@ -31,6 +31,7 @@ const tech = (over: Partial<T>): T => ({
   busy: null,
   suspendedAt: null,
   booking: null,
+  allItems: over.allItems ?? over.skillItems === undefined,
   skills: [],
   skillItems: [],
   grade: 'professional',
@@ -122,7 +123,7 @@ test('泡池 · 轮到谁（需求方 2 A：不刷工牌直接回车）', async 
       tech({ id: 1, position: 1, busy: { sessionId: 9, status: 'serving' } }),
       tech({ id: 2, position: 2, suspendedAt: '2026-12-01T00:00:00Z' }),
       tech({ id: 3, position: 3, booking: { startsAt: '2026-12-01T10:00:00Z', locked: true } }),
-      tech({ id: 4, position: 4, skills: ['足浴'] }),
+      tech({ id: 4, position: 4, allItems: false, skillItems: [{ id: 99, name: '足浴', category: '足浴' }] }),
       tech({ id: 5, position: 6 }),
       tech({ id: 6, position: 5 }),
       tech({ id: 7, position: null, state: 'rest' }),

@@ -11,7 +11,7 @@ import { shiftDate } from '../src/shared/labels';
 import { sweepQueuedClocks } from '../src/server/modules/room-center-queue';
 import { api, setup, type TestContext } from './helpers';
 import { checkinTag, seqTag, addItem, addTechnician } from './desk-kit';
-import { roomKit, importSpaces } from './room-kit';
+import { allowAllRoomMatrix, roomKit, importSpaces } from './room-kit';
 
 let ctx: TestContext;
 let foot = 0;
@@ -53,6 +53,7 @@ beforeAll(async () => {
   // 这个文件测的是排钟、改安排，到房核对另见 room-center-v8237.test.ts：先关掉（开房即上钟）
   const rc = (await api(ctx.app, ctx.owner, 'GET', '/api/admin/room-center-rules')).body;
   expect((await api(ctx.app, ctx.owner, 'PUT', '/api/admin/room-center-rules', { ...rc, tagCheck: false })).status).toBe(200);
+  await allowAllRoomMatrix(ctx);
 });
 afterAll(async () => ctx.close());
 

@@ -984,7 +984,7 @@ export function RoomArrangePage() {
         overridePicks={activeOverridePicks}
         overrideMessage={(p) => {
           const it = active ? itemOf(active) : null;
-          return it ? overrideRoomFitText(it, p.room) : `${roomName(p.room)} 不在支持房型内，请再次确认。`;
+          return it ? overrideRoomFitText(it, p.room, board.rooms, board.categories) : `${roomName(p.room)} 不在支持房型内，请再次确认。`;
         }}
         notes={holds.texts}
         categories={board.categories}

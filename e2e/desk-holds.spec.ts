@@ -103,16 +103,16 @@ async function prepare(page: Page) {
   return itemId;
 }
 
-type AdminTech = { id: number; techNo: string; active: boolean };
+type AdminTech = { id: number; techNo: string; allItems?: boolean; active: boolean };
 /** 两位专用技师上牌；off：做完停用 */
 async function prepareTechs(page: Page): Promise<[number, number]> {
   const admin = await call<{ rules: { enabled: boolean }; technicians: AdminTech[] }>(page, 'get', '/api/admin/technicians');
   if (!admin.rules.enabled) await call(page, 'put', '/api/admin/technicians/rules', { enabled: true });
   for (const t of TECHS) {
     const old = admin.technicians.find((x) => x.techNo === t.techNo);
-    const body = { name: t.name, gender: 'female', grade: 'professional' };
+    const body = { name: t.name, gender: 'female', grade: 'professional', allItems: true };
     if (!old) await call(page, 'post', '/api/admin/technicians', { ...body, techNo: t.techNo });
-    else if (!old.active) await call(page, 'put', `/api/admin/technicians/${old.id}`, { ...body, kind: '', active: true });
+    else if (!old.active || !old.allItems) await call(page, 'put', `/api/admin/technicians/${old.id}`, { ...body, kind: '', active: true });
   }
   const clock = await call<ClockroomBoard>(page, 'get', '/api/clockroom');
   const mine = TECHS.map((t) => clock.technicians.find((c) => c.techNo === t.techNo)!);

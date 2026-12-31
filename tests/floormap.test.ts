@@ -13,7 +13,7 @@ import { spaceChecks } from '../src/server/modules/spaces';
 import { createStaff } from '../src/server/modules/staff';
 import { api, login, PASSWORD, setup, type TestContext, expectAllOk } from './helpers';
 import { checkinTag, seqTag, payInCash, addItem, addTechnician } from './desk-kit';
-import { importSpaces, spaceFields as fieldsOf } from './room-kit';
+import { allowAllRoomMatrix, importSpaces, spaceFields as fieldsOf } from './room-kit';
 
 let ctx: TestContext;
 let manager: string; // 客户经理：没有客房、钟房权限
@@ -58,6 +58,7 @@ beforeAll(async () => {
   expect((await editSpace('S303', { sellable: false })).status).toBe(200);
   expect((await api(ctx.app, ctx.owner, 'POST', '/api/frontdesk/tags/batch', { prefix: 'F', from: 1, to: 30, width: 3, zone: 'female' })).status).toBe(200);
   foot = await addItem(ctx, { name: '足疗', category: '足疗', durationMinutes: 90, technicianRequired: true, price: 19800 });
+  await allowAllRoomMatrix(ctx);
   for (const no of ['01', '02', '03']) {
     tech[no] = await addTechnician(ctx, { techNo: no, name: `技师${no}`, gender: 'female', grade: 'professional' });
   }

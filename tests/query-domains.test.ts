@@ -19,7 +19,6 @@ const MUST: Record<QueryDomain, readonly (readonly unknown[])[]> = {
     ['price-catalog', 'links'],
     ['catalog', true],
     ['catalog', 'store-prices'],
-    ['admin', 'catalog-official'],
     ['service-fee-exempt'],
     ['admin', 'product-library'],
     ['dining', 'dishes'],

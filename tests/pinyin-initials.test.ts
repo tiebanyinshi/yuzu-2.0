@@ -69,10 +69,11 @@ test('搜索', async ({ step }) => {
     // 没有花名的只按姓名、工号
     expect(matchesTechnician('xy', { name: '张小明', nickname: '', techNo: '08' })).toBe(false);
   });
-  await step('可做项目：没设分类的什么都做', () => {
-    expect(servesCategory({ skills: [] }, '足疗')).toBe(true);
-    expect(servesCategory({ skills: ['足疗'] }, '足疗')).toBe(true);
-    expect(servesCategory({ skills: ['足疗'] }, '按摩')).toBe(false);
+  await step('可做项目（MC1）：全能技师全部匹配；否则按单品分类匹配（空 = 0 项不匹配）', () => {
+    expect(servesCategory({ allItems: true, skillItems: [] }, '足疗')).toBe(true);
+    expect(servesCategory({ allItems: false, skillItems: [] }, '足疗')).toBe(false);
+    expect(servesCategory({ allItems: false, skillItems: [{ category: '足疗' }] }, '足疗')).toBe(true);
+    expect(servesCategory({ allItems: false, skillItems: [{ category: '足疗' }] }, '按摩')).toBe(false);
   });
 });
 
@@ -97,14 +98,16 @@ test('叫号念的那一句、班次的时间', async ({ step }) => {
 });
 
 describe('钟房的筛选与排序', () => {
-  type T = Pick<BoardTechnician, 'active' | 'name' | 'nickname' | 'techNo' | 'kind' | 'skills' | 'suspendedAt' | 'busy' | 'state' | 'position'>;
+  type T = Pick<BoardTechnician, 'active' | 'name' | 'nickname' | 'techNo' | 'kind' | 'allItems' | 'skills' | 'skillItems' | 'suspendedAt' | 'busy' | 'state' | 'position'>;
   const tech = (techNo: string, name: string, patch: Partial<T> = {}): T => ({
     active: true,
     name,
     nickname: '',
     techNo,
     kind: '',
+    allItems: true,
     skills: [],
+    skillItems: [],
     suspendedAt: null,
     busy: null,
     state: 'off',
@@ -112,8 +115,8 @@ describe('钟房的筛选与排序', () => {
     ...patch,
   });
   const list: T[] = [
-    tech('11', '张小明', { nickname: '小雅', kind: '足浴', skills: ['足疗'], state: 'on', position: 2 }),
-    tech('12', '李婷', { kind: '按摩', skills: ['身体护理'], state: 'on', position: 1, busy: { sessionId: 1, status: 'serving' } }),
+    tech('11', '张小明', { nickname: '小雅', kind: '足浴', allItems: false, skillItems: [{ id: 1, name: '足疗60分', category: '足疗' }], state: 'on', position: 2 }),
+    tech('12', '李婷', { kind: '按摩', allItems: false, skillItems: [{ id: 2, name: '推拿', category: '身体护理' }], state: 'on', position: 1, busy: { sessionId: 1, status: 'serving' } }),
     tech('13', '王芳', { kind: '足浴', state: 'leave' }),
     tech('14', '赵敏', { state: 'on', position: 3, busy: { sessionId: 2, status: 'waiting' } }),
     tech('2', '周琪', { kind: 'SPA', state: 'rest' }),

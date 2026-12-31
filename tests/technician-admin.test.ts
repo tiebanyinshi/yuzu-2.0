@@ -15,7 +15,7 @@ import type { ScheduleView, TechLeave, TechnicianAdminView } from '../src/shared
 import { createStaff } from '../src/server/modules/staff';
 import { api, login, PASSWORD, setup, type TestContext } from './helpers';
 import { checkinTag, seqTag, addItem, addTechnician } from './desk-kit';
-import { importSpaces } from './room-kit';
+import { allowAllRoomMatrix, importSpaces } from './room-kit';
 
 let ctx: TestContext;
 let backoffice: string; // 后勤：没有钟房、技师名册权限
@@ -70,6 +70,7 @@ beforeAll(async () => {
     tech[no] = await addTechnician(ctx, { techNo: no, name, gender: 'female', grade: 'professional' });
   }
   expect((await api(ctx.app, ctx.owner, 'PUT', '/api/admin/technicians/rules', { enabled: true, requireTechnician: false })).status).toBe(200);
+  await allowAllRoomMatrix(ctx);
   today = (await view()).businessDate;
 });
 afterAll(async () => ctx.close());
@@ -90,14 +91,22 @@ test('名册：花名、类型、入职日期', async ({ step }) => {
     expect((await board()).kinds).toContain('修脚');
   });
   await step('花名、类型、入职日期保存进名册，钟房看板马上看得到；类型不在清单里的拒绝；后台原来的保存（不带这三样）不动它们', async () => {
-    const base = { name: '张小明', gender: 'female', grade: 'professional', skills: ['足疗'], note: '', active: true, sortOrder: 0 };
+    const base = { name: '张小明', gender: 'female', grade: 'professional', allItems: false, skillItemIds: [foot], note: '', active: true, sortOrder: 0 };
     const bad = await api(ctx.app, ctx.owner, 'PUT', `/api/admin/technicians/${tech['11']}`, { ...base, kind: '美甲' });
     expect(bad.status).toBe(400);
     expect(bad.body.error.message).toContain('不在清单里');
     const ok = await api(ctx.app, ctx.owner, 'PUT', `/api/admin/technicians/${tech['11']}`, { ...base, nickname: '小雅', kind: '足浴', hiredOn: '2025-03-01' });
     expect(ok.status, JSON.stringify(ok.body)).toBe(200);
     const mine = (await view()).technicians.find((t) => t.techNo === '11')!;
-    expect(mine).toMatchObject({ nickname: '小雅', kind: '足浴', hiredOn: '2025-03-01', leftOn: null, groupId: null, groupName: null, skills: ['足疗'] });
+    expect(mine).toMatchObject({
+      nickname: '小雅',
+      kind: '足浴',
+      hiredOn: '2025-03-01',
+      leftOn: null,
+      groupId: null,
+      groupName: null,
+      skillItems: [expect.objectContaining({ id: foot, name: '足疗' })],
+    });
     expect(await boardTech('11')).toMatchObject({ nickname: '小雅', kind: '足浴', groupName: null, shiftToday: null, restToday: false, approvedLeave: null });
     // 后台名册卡片的保存不带花名、类型、入职日期：原来的不动
     expect((await api(ctx.app, ctx.owner, 'PUT', `/api/admin/technicians/${tech['11']}`, { ...base, note: '擅长足疗' })).status).toBe(200);
@@ -115,7 +124,7 @@ test('名册：花名、类型、入职日期', async ({ step }) => {
     expect((await view()).technicians.find((t) => t.techNo === '19')).toMatchObject({ nickname: '琪琪', kind: 'SPA', hiredOn: '2026-01-15' });
   });
   await step('停用（离职）记下离职日期，重新启用清掉', async () => {
-    const body = { name: '周琪', gender: 'female', grade: 'professional', skills: [], note: '', sortOrder: 0 };
+    const body = { name: '周琪', gender: 'female', grade: 'professional', allItems: true, note: '', sortOrder: 0 };
     expect((await api(ctx.app, ctx.owner, 'PUT', `/api/admin/technicians/${tech['19']}`, { ...body, active: false })).status).toBe(200);
     expect((await view()).technicians.find((t) => t.techNo === '19')).toMatchObject({ active: false, leftOn: today, nickname: '琪琪' });
     expect((await api(ctx.app, ctx.owner, 'PUT', `/api/admin/technicians/${tech['19']}`, { ...body, active: true })).status).toBe(200);

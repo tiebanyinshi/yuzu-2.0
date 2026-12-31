@@ -17,7 +17,7 @@ import { createStaff } from '../src/server/modules/staff';
 import { pinBusinessDayAwayFromNow } from './business-day-pin';
 import { api, login, PASSWORD, setup, type TestContext, expectAllOk, errCode as code } from './helpers';
 import { checkinTag, seqTag, payInCash, addItem, addTechnician } from './desk-kit';
-import { spaceFields } from './room-kit';
+import { allowAllRoomMatrix, spaceFields } from './room-kit';
 
 let ctx: TestContext;
 let foot = 0;
@@ -128,6 +128,7 @@ beforeAll(async () => {
   }
   expect((await api(ctx.app, ctx.owner, 'PUT', '/api/admin/technicians/rules', { enabled: true })).status).toBe(200);
   for (const no of ['01', '02', '03']) expect((await api(ctx.app, ctx.clerk, 'POST', `/api/clockroom/technicians/${tech[no]}/state`, { action: 'sign_in' })).status).toBe(200);
+  await allowAllRoomMatrix(ctx);
 });
 afterAll(async () => ctx?.close());
 
@@ -306,6 +307,7 @@ test('《房间与房价》导入、客房移到别的房型：改完不再算�
       rowId[name] = r.body.id;
     }
     await cell(rowId['客房甲']!, 'K601');
+    await allowAllRoomMatrix(ctx);
     const v = await enter();
     expect((await api(ctx.app, ctx.clerk, 'POST', `/api/clockroom/technicians/${tech['04']}/state`, { action: 'sign_in' })).status).toBe(200);
     const d = await dispatch({ visitId: v, technicianId: tech['04'], spaceId: (await space('K601')).id });

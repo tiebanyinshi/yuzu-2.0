@@ -12,7 +12,7 @@ import { normalizeTagCode } from '@shared/frontdesk';
 import { CARD_UID_PATTERN, normalizeCardUid } from '@shared/frontdesk-risk';
 import type { ClockroomBoard } from '@shared/clockroom';
 import { can } from '@shared/permissions';
-import { POOL_CATEGORY, type PoolGuest, type PoolTechnician } from '@shared/pool';
+import type { PoolGuest, PoolTechnician } from '@shared/pool';
 import type { Db } from '../db';
 import { guard, guardAny } from '../auth/guard';
 import { ctxOf, type Deps, type OpContext } from '../lib/context';
@@ -98,13 +98,12 @@ export async function bindTechnicianCard(deps: Deps, id: number, raw: unknown, c
 }
 
 /**
- * 泡池那一类项目（与页面 poolMenu 同一个认法：menuGroupOf——价目表的分类名优先，没有的看项目自己的分类，空的算「其他」）。
- * 只认要技师的项目（服务端派钟碰到不要技师的本来就拒）
+ * 泡池那一类项目（MC2，店主 2026-12-31）：认唯一项目分类的 venue_scope = 'pool_bath'（泡池助浴）；
+ * 即使将「助浴」改名为「泡池助浴」等任意名称，泡池工作台与 technician.pool 权限依然正常放行；bath_care 与 room 均严格排除。
  */
 const poolItemWhere = (db: Db) => db`
   i.technician_required
-  AND (CASE WHEN i.catalog_category_code IS NOT NULL AND btrim(coalesce(i.catalog_category_name, '')) <> '' THEN btrim(i.catalog_category_name)
-            WHEN btrim(coalesce(i.category, '')) <> '' THEN btrim(i.category) ELSE '其他' END) = ${POOL_CATEGORY}`;
+  AND EXISTS (SELECT 1 FROM item_room_groups g WHERE g.id = i.room_group_id AND g.venue_scope = 'pool_bath')`;
 
 /** 钟房以外的岗位看技师：备注、停牌与暂离的原因、今天的轮次、上牌时刻与在牌上的分钟数不给 */
 const withoutPrivate = <T extends ClockroomBoard['technicians'][number]>(t: T): T => ({

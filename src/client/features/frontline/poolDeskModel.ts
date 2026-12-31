@@ -83,12 +83,11 @@ export function rotationPick<T extends Pick<BoardTechnician, 'position' | 'skill
 }
 
 /**
- * 项目面板（一级）列的项目：在用、「需要技师」（服务端派钟碰到不需要技师的会拒绝）、归「助浴」这一类的（店主 2026-12-15），
- * 男女都列（限性别的标出来），照价目表原来的先后。归哪一类同面板的分段（menuGroupOf：价目表的分类优先，没有的看项目自己的分类），
- * 面板上就只有「助浴」一段。原来「需要技师」的都列、「泡池」分类排前（12-02 合并、12-14 两级）到这里为止
+ * 项目面板（一级）列的项目（MC2 场所属性隔离）：在用、「需要技师」、归属场所属性为 pool_bath（泡池助浴）的项目，
+ * 不再写死分类名称「助浴」（改名为「泡池助浴」等照常可用）；老数据尚未带 venueScope 时兜底认「助浴」。
  */
 export function poolMenu(items: readonly ServiceItem[]): ServiceItem[] {
-  return items.filter((i) => i.active && i.technicianRequired && menuGroupOf(i) === BATH_CATEGORY);
+  return items.filter((i) => i.active && i.technicianRequired && (i.roomGroupVenueScope ? i.roomGroupVenueScope === 'pool_bath' : menuGroupOf(i) === BATH_CATEGORY));
 }
 
 /** 这一边能下的项目：项目面板里性别不限或同性别的 */
@@ -96,8 +95,8 @@ export function poolItems(items: readonly ServiceItem[], side: PoolSide): Servic
   return poolMenu(items).filter((i) => !i.gender || i.gender === side);
 }
 
-/** 项目在面板上归哪一类：价目表的分类名，没有的用项目自己的分类；都空的归「其他」 */
-export const menuGroupOf = (i: Pick<ServiceItem, 'category' | 'catalogCategory'>) => i.catalogCategory?.name.trim() || i.category.trim() || '其他';
+/** 项目在面板上归哪一类：唯一项目分类名优先，没有的用价目表分类名或项目自己的分类；都空的归「其他」 */
+export const menuGroupOf = (i: Pick<ServiceItem, 'category' | 'catalogCategory' | 'roomGroup'>) => i.roomGroup?.trim() || i.catalogCategory?.name.trim() || i.category.trim() || '其他';
 
 /** 项目面板的分类（一级的页签与分段）：照 poolMenu 的先后，每类第一次出现的位置定先后；只留助浴以后只有一段，页签不显示 */
 export function menuGroups(list: readonly ServiceItem[]): { name: string; items: ServiceItem[] }[] {

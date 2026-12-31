@@ -182,6 +182,7 @@
 - [`MALL_V8151.md`](MALL_V8151.md)：8.1.51 · 采购商城试点：定制 / 非定制、原单补资料、BP 接单与成交方案、收货待补
 - [`MALL_V826.md`](MALL_V826.md)：8.2.6 · 采购商城 v0.2：分批发配、退回补资料、终止申购、收货待判
 - [`MASCOT.md`](MASCOT.md)：看板娘「柚子」（第二版：手绘动画，待店主确认）
+- [`MASSAGE_CATEGORY_UNIFICATION.md`](MASSAGE_CATEGORY_UNIFICATION.md)：按摩及助浴项目分类统一方案（需求设计稿）
 - [`MEMBERSHIP.md`](MEMBERSHIP.md)：会员体系 v2（设计稿；店主 2026-11-03 两次答复后修订；第一期 v0.7.23 已按本稿实现，见第 14 节）
 - [`MEMBERSHIP_FINISH.md`](MEMBERSHIP_FINISH.md)：会员体系收尾（v0.7.26）
 - [`MEMBERSHIP_P3.md`](MEMBERSHIP_P3.md)：会员体系 v2 第三期：会员折扣、邀请体验与赠送会籍（v0.7.25）

@@ -8,7 +8,7 @@ import type { ItemRoomGroupsAdmin } from '../src/shared/item-room-groups';
 import type { Catalog } from '../src/shared/types';
 import { loginToMain as login } from './portal';
 
-test('按摩项目分类：加分类、项目归进去、项目与房间跟着列、改名、改回不归类、删掉', async ({ page }, info) => {
+test('项目分类（MC3 / MC5）：加分类、调项目归类、项目与房间跟着列、改名联动、500结果待确认恢复、空分类删掉', async ({ page }, info) => {
   test.skip(info.project.name !== '门店电脑', '会改项目分类（做完还原），只在门店电脑尺寸跑一次');
   await login(page, 'linlan');
   const s = String(Date.now()).slice(-5);
@@ -31,26 +31,24 @@ test('按摩项目分类：加分类、项目归进去、项目与房间跟着�
     await expect(page.getByTestId(`item-group-${group}`)).toContainText('还没有项目');
     await expect(page.getByTestId('item-group-name')).toHaveValue('');
 
-    // 项目归进去：搜出来、在下拉里选
+    // 项目调归类：新建项目已自动归在同名唯一分类「cat」，改归到新建分类「group」
     await page.getByTestId('item-groups-search').fill(name);
     const row = page.getByTestId(`item-groups-row-${name}`);
-    await expect(row).toContainText(`原来的分类：${cat}`);
-    await expect(row).toContainText('没归类');
+    await expect(row).toBeVisible();
     await row.getByTestId(`item-groups-select-${name}`).selectOption({ label: group });
     await expect(page.getByTestId(`item-group-${group}`)).toContainText('1 个项目');
-    await expect(row).not.toContainText('没归类');
+    await expect(page.getByTestId(`item-group-${cat}`)).toContainText('还没有项目');
 
-    // 「项目与房间」：这一行按项目分类列出来，点开看得到项目；原来的分类那一行没有了
+    // 「项目与房间」：这一行按项目分类列出来，点开看得到项目
     await page.goto('/admin/rooms/items');
     const card = page.getByTestId('room-item-matrix');
     await expect(card).toBeVisible();
-    await expect(card).toContainText('价目与套餐 → 按摩项目分类');
+    await expect(card).toContainText('价目与套餐 → 项目分类');
     await expect(card.getByTestId(`rim-expand-${group}`)).toContainText('1 个');
-    await expect(card.getByTestId(`rim-row-${cat}`)).toHaveCount(0);
     await card.getByTestId(`rim-expand-${group}`).click();
     await expect(card.getByTestId(`rim-item-${name}`)).toBeVisible();
 
-    // 改名：那张表跟着改
+    // 改名：那张表按 category_id 跟着改，不需要手工补改
     await page.goto('/admin/catalog/groups');
     await page.getByTestId(`item-group-edit-${group}`).click();
     await page.getByTestId('item-group-edit-name').fill(renamed);
@@ -60,33 +58,35 @@ test('按摩项目分类：加分类、项目归进去、项目与房间跟着�
     await expect(page.getByTestId('room-item-matrix').getByTestId(`rim-expand-${renamed}`)).toContainText('1 个');
     await expect(page.getByTestId('room-item-matrix').getByTestId(`rim-row-${group}`)).toHaveCount(0);
 
-    // 有项目的不能删（没有删除按钮）；改回不归类以后删掉
+    // 有项目的不能删（没有删除按钮）；把项目调回原分类（模拟 500 回复丢失 → 结果待确认并重新读回）后再删空分类
     await page.goto('/admin/catalog/groups');
     await page.getByTestId(`item-group-edit-${renamed}`).click();
     await expect(page.getByTestId('item-group-delete')).toHaveCount(0);
     await page.keyboard.press('Escape');
     await page.getByTestId('item-groups-search').fill(name);
-    // 改回不归类时回复丢了（服务端已经改好）：页面说「结果待确认」，重新读回来看得到已经改好
-    // 拦截一直留着（页面只发这一次）：用 times: 1 的话，这一次用完 Playwright 就关掉拦截，正好撞上页面重新读回的那一条，
-    // 那条 GET 发出去没有回应，页面停在「1 个项目」（2026-12-19 列车 run 50511529641，docs/VERIFICATION.md 第 6 节）
     await page.route('**/api/admin/item-room-groups/items', async (route) => {
       await route.fetch();
       await route.fulfill({ status: 500, contentType: 'application/json', body: JSON.stringify({ error: { code: 'INTERNAL', message: '模拟：回复丢了' } }) });
     });
-    await page.getByTestId(`item-groups-select-${name}`).selectOption({ label: `不归类（照「${cat}」）` });
+    await page.getByTestId(`item-groups-select-${name}`).selectOption({ label: cat });
     await expect(page.getByTestId('item-groups-error')).toContainText('结果待确认');
     await expect(page.getByTestId(`item-group-${renamed}`)).toContainText('还没有项目');
-    await expect(page.getByTestId(`item-groups-row-${name}`)).toContainText('没归类');
+    await expect(page.getByTestId(`item-group-${cat}`)).toContainText('1 个项目');
     await page.getByTestId(`item-group-edit-${renamed}`).click();
     await page.getByTestId('item-group-delete').click();
     await page.getByTestId('item-group-delete-confirm').click();
     await expect(page.getByTestId(`item-group-${renamed}`)).toHaveCount(0);
   } finally {
-    await page.request.put(`/api/admin/item-room-groups/items`, { data: { itemIds: [itemId], groupId: null } });
-    const left = (await (await page.request.get('/api/admin/item-room-groups')).json()) as { groups: { id: number; name: string }[] };
-    for (const g of left.groups.filter((x) => x.name === group || x.name === renamed)) await page.request.post(`/api/admin/item-room-groups/${g.id}/delete`, { data: {} });
+    await page.unrouteAll({ behavior: 'ignoreErrors' });
+    const groupsNow = (await (await page.request.get('/api/admin/item-room-groups')).json()) as { groups: { id: number; name: string }[] };
+    const keepGroup = groupsNow.groups.find((x) => x.name !== cat && x.name !== group && x.name !== renamed);
+    if (keepGroup) await page.request.put(`/api/admin/item-room-groups/items`, { data: { itemIds: [itemId], groupId: keepGroup.id } });
     const cur = ((await (await page.request.get('/api/catalog?all=1')).json()) as Catalog).items.find((i) => i.id === itemId);
     if (cur) await page.request.put(`/api/items/${itemId}`, { data: { name: cur.name, category: cur.category, durationMinutes: 60, technicianRequired: true, price: 9900, active: false } });
+    const left = (await (await page.request.get('/api/admin/item-room-groups')).json()) as { groups: { id: number; name: string; items: number }[] };
+    for (const g of left.groups.filter((x) => (x.name === cat || x.name === group || x.name === renamed) && x.items === 0)) {
+      await page.request.post(`/api/admin/item-room-groups/${g.id}/delete`, { data: {} });
+    }
   }
 });
 

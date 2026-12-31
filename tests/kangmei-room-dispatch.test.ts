@@ -17,7 +17,7 @@ import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import type { RoomCenterBoard, RoomCheckoutPreview } from '../src/shared/room-center';
 import { api, login, PASSWORD, setup, type TestContext, errCode as code } from './helpers';
 import { checkinTag, seqTag, addItem, addTechnician } from './desk-kit';
-import { roomKit, importSpaces } from './room-kit';
+import { allowAllRoomMatrix, roomKit, importSpaces } from './room-kit';
 
 let ctx: TestContext;
 let massage = 0;
@@ -83,6 +83,7 @@ beforeAll(async () => {
   expect(made.status, JSON.stringify(made.body)).toBe(201);
   await ctx.sql`UPDATE staff SET must_change_password = false WHERE username = ${USERNAME}`;
   km = await login(ctx.app, USERNAME);
+  await allowAllRoomMatrix(ctx);
 });
 afterAll(async () => ctx.close());
 
@@ -135,6 +136,7 @@ describe('康美部在康美养生退房、换房（店主 2026-12-16，docs/CRM
     expect(started.body).not.toHaveProperty('technicians');
     expect((await post(second.id, 'finish')).status).toBe(200);
     const extraId = await addItem(ctx, { name: '合成局部加项', category: '大堂局部', durationMinutes: 30, technicianRequired: true, price: 10800 });
+    await allowAllRoomMatrix(ctx);
     const add = await kmAct('S711', 'add-item', {
       visitId: a.visitId,
       itemId: massage,

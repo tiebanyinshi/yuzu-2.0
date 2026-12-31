@@ -33,7 +33,6 @@ const ITEMS = [
   ['catalog'],
   ['price-catalog'],
   ['admin', 'price-catalog'],
-  ['admin', 'catalog-official'],
   ['service-fee-exempt'],
   ['admin', 'item-room-groups'],
   ['admin', 'room-categories'],

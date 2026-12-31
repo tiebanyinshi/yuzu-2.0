@@ -18,6 +18,27 @@ export async function importSpaces(ctx: TestContext, files: { zones?: string; sp
   return Object.fromEntries(ledger.spaces.map((s) => [s.code, s.id])) as Record<string, number>;
 }
 
+/**
+ * MC4 显式矩阵测试辅助：为无关房态用例（只测开房、换房、计费、预约等，不测矩阵拦截的）把当前所有在用可排房房型与全部房厅项目分类显式勾成「能做」，
+ * 避免未配矩阵默认「不能做」挡住无关测试的正常开房步骤。
+ */
+export async function allowAllRoomMatrix(ctx: TestContext) {
+  const admin = (
+    await api<{
+      categories: { id: number; active: boolean; source: string; groupDispatch?: boolean }[];
+      itemRoomGroups: { id: number; venueScope: string }[];
+    }>(ctx.app, ctx.owner, 'GET', '/api/admin/room-categories')
+  ).body;
+  const groupIds = admin.itemRoomGroups.filter((g) => g.venueScope === 'room').map((g) => g.id);
+  const types = admin.categories
+    .filter((c) => c.active && (c.source === 'service' || c.source === 'hall' || c.source === 'party' || c.groupDispatch))
+    .map((c) => ({ categoryId: c.id, categoryIds: groupIds, preferredIds: [] as number[] }));
+  if (groupIds.length > 0 && types.length > 0) {
+    const r = await api(ctx.app, ctx.owner, 'PUT', '/api/admin/room-item-matrix', { types });
+    expect(r.status, JSON.stringify(r.body)).toBe(200);
+  }
+}
+
 /** 编辑空间的请求体：读到的字段与版本号，再改 patch 里的 */
 export const spaceFields = (s: SpaceLedger['spaces'][number], patch: Record<string, unknown> = {}) => ({
   floorId: s.floorId,

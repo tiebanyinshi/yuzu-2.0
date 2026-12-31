@@ -3,12 +3,11 @@ import { buildWorkbook } from '../src/server/lib/xlsx';
 import { readXlsx } from '../src/server/lib/xlsx-read';
 import { priceSheet as exportSheet } from '../src/server/modules/price-catalog/sheet-io';
 import { parsePriceCatalog } from '../src/server/spreadsheets/price-catalog/parse';
-import { isLobbyMassageScope, massageFits, massageScopeLabel } from '../src/shared/massage-rooms';
 import { massageWorkbook as workbook, priceSheet } from './price-workbook';
 
 const parse = (buf: Buffer) => parsePriceCatalog(readXlsx(buf), { only: 'massage' });
 
-it('旧表类型与新表支持房型，多种写法去重，未知、客房和浴区冲突要定位行列', () => {
+it('MC2：旧表「支持房型」列不再阻断导入，跳过并温和提示，不写入 massageRoomTypes', () => {
   const old = parse(
     workbook(
       [
@@ -19,11 +18,11 @@ it('旧表类型与新表支持房型，多种写法去重，未知、客房和�
     ),
   );
   expect(old.issues.filter((i) => i.level === 'error')).toEqual([]);
-  expect(old.entries[0]?.massageRoomTypes).toEqual(['SPA', '头疗']);
+  expect(old.entries[0]?.massageRoomTypes).toBeUndefined();
   expect(old.entries[1]?.massageRoomTypes).toBeUndefined();
 
-  // 店主 2026-12-19 新表：SPA 板块可按表写「SPA 按摩 头疗房间」「头疗房间」「按摩房」；客房、未知房、浴区指定房间/大堂须拦截
-  const wrong = parse(
+  // 带旧版「支持房型」列时温和提示并忽略该列（房间可用性统一改在「房间 → 项目与房间」矩阵配置）
+  const legacy = parse(
     workbook([
       ['加项', '房间', '头疗房、客房'],
       ['加项', '房间', '未知房'],
@@ -31,14 +30,19 @@ it('旧表类型与新表支持房型，多种写法去重，未知、客房和�
       ['助浴', '浴区', '大堂'],
     ]),
   );
-  expect(wrong.issues.filter((i) => i.level === 'error').map((i) => [i.row, i.field])).toEqual([2, 3, 4, 5].map((n) => [n, '支持房型']));
+  expect(legacy.issues.filter((i) => i.level === 'error')).toEqual([]);
+  expect(legacy.issues.some((i) => i.level === 'warning' && i.field === '支持房型')).toBe(true);
+  expect(legacy.entries.every((e) => e.massageRoomTypes === undefined)).toBe(true);
 
   const entry = parse(workbook([['加项', '头疗房', '按摩房、踩背房/按摩房']])).entries[0]!;
-  expect(entry.massageRoomTypes).toEqual(['按摩', '踩背']);
-  expect(parse(buildWorkbook([exportSheet('massage', [entry], '合成')])).entries[0]?.massageRoomTypes).toEqual(entry.massageRoomTypes);
+  expect(entry.massageRoomTypes).toBeUndefined();
+  const exported = exportSheet('massage', [entry], '合成');
+  const headLabels = (exported.rows[0]?.cells ?? []).map((c) => (c && typeof c === 'object' ? c.v : c));
+  expect(headLabels).not.toContain('支持房型');
+  expect(parse(buildWorkbook([exported])).entries[0]?.massageRoomTypes).toBeUndefined();
 });
 
-it('按店主新全品类价目表识别 9 大新板块、支持房型、大堂全非客房通用、中医房及尾部空编号跳过', () => {
+it('按店主新全品类价目表识别 9 大新分类、双价、时长与尾部空编号跳过，导出再导回无「支持房型」且零错误', () => {
   const sheet = priceSheet(
     'Sheet1',
     [
@@ -65,40 +69,19 @@ it('按店主新全品类价目表识别 9 大新板块、支持房型、大堂�
   const parsed = parse(buildWorkbook([sheet]));
   expect(parsed.issues.filter((i) => i.level === 'error')).toEqual([]);
   expect(parsed.issues.some((i) => i.level === 'warning' && i.row === 17 && i.message.includes('70'))).toBe(true);
+  expect(parsed.issues.some((i) => i.level === 'warning' && i.field === '支持房型')).toBe(true);
   expect(parsed.entries).toHaveLength(15);
 
   const byName = (name: string) => parsed.entries.find((e) => e.name === name)!;
-  expect(byName('古法中式').massageRoomTypes).toEqual(['SPA', '按摩', '头疗']);
-  expect(byName('瑜伽泰式')).toMatchObject({ section: '康美', massageRoomTypes: ['SPA', '按摩', '头疗'] });
-  expect(massageScopeLabel('康美', null)).toBe('SPA房、按摩房、头疗房');
-  expect(byName('瑞典舒压全身按摩').massageRoomTypes).toEqual(['SPA', '按摩', '头疗']);
-  expect(byName('头疗入静.SPA归心套餐').massageRoomTypes).toEqual(['头疗']);
-  expect(byName('法尔曼清透亮白身体护理')).toMatchObject({ durationMinutes: 100, priceCents: 130000, price2Cents: 140000, massageRoomTypes: ['SPA', '按摩', '头疗'] });
-  expect(byName('卡诗双重洗护').massageRoomTypes).toEqual(['头疗']);
-  expect(byName('足部疗愈').massageRoomTypes).toEqual(['大堂', '足浴']);
-  expect(isLobbyMassageScope('足疗', byName('足部疗愈').massageRoomTypes)).toBe(true);
-  expect(massageScopeLabel('足疗', byName('足部疗愈').massageRoomTypes)).toContain('不含客房');
-  expect(byName('伊索足浴（房间）').massageRoomTypes).toEqual(['足浴']);
-  expect(byName('匠心采耳').massageRoomTypes).toEqual(['大堂', '足浴']);
-  expect(byName('拔罐/刮痧').massageRoomTypes).toEqual(['按摩']);
-  expect(byName('古法艾灸').massageRoomTypes).toEqual(['中医']);
-  expect(byName('经络搓背').massageRoomTypes).toBeUndefined();
+  expect(byName('瑜伽泰式')).toMatchObject({ section: '康美', code: '2', durationMinutes: 60, priceCents: 38000 });
+  expect(byName('法尔曼清透亮白身体护理')).toMatchObject({ durationMinutes: 100, priceCents: 130000, price2Cents: 140000 });
+  expect(byName('经络搓背')).toMatchObject({ section: '助浴', code: '51', durationMinutes: 45, priceCents: 30000 });
+  expect(parsed.entries.every((e) => e.massageRoomTypes === undefined)).toBe(true);
 
-  // 导出再导回保持完全一致（含「大堂、足浴房」与「中医房」）
+  // 导出不再带「支持房型」列，再导回保持名称/分类/编号/价格完全一致且无支持房型警告
   const exported = buildWorkbook([exportSheet('massage', parsed.entries, '汤崎')]);
   const reparsed = parse(exported);
   expect(reparsed.issues.filter((i) => i.level === 'error')).toEqual([]);
-  expect(reparsed.entries.map((e) => [e.name, e.massageRoomTypes])).toEqual(parsed.entries.map((e) => [e.name, e.massageRoomTypes]));
-
-  // 大堂项目支持全部非客房房间（含中医、SPA、按摩、头疗、足浴、休息大厅、轰趴房），客房永远不支持
-  const lobbyItem = {
-    category: '足疗',
-    catalogCategory: { code: 'massage.13', name: '足疗' },
-    massageRoomTypes: byName('足部疗愈').massageRoomTypes,
-    technicianRequired: true,
-  };
-  for (const okType of ['SPA', '按摩', '踩背', '头疗', '足浴', '投影足浴', '中医', '休息大厅', '轰趴房']) {
-    expect(massageFits(lobbyItem, okType), okType).toBe(true);
-  }
-  expect(massageFits(lobbyItem, '客房')).toBe(false);
+  expect(reparsed.issues.filter((i) => i.field === '支持房型')).toEqual([]);
+  expect(reparsed.entries.map((e) => [e.code, e.section, e.name, e.priceCents, e.price2Cents])).toEqual(parsed.entries.map((e) => [e.code, e.section, e.name, e.priceCents, e.price2Cents]));
 });

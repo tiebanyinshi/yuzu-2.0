@@ -100,9 +100,9 @@ export async function setSessionSpace(deps: Deps, id: number, raw: unknown, ctx:
     if (reg && Number(reg.spaceId) !== input.spaceId) {
       throw conflict('SESSION_REGISTERED', `这位客人在房态中心登记在 ${spaceLabel(reg.code, reg.displayName)}，换房请到房态中心点「换房」（客人和钟一起换）`);
     }
-    // 店主 2026-12-15 需求 4：补选、改到的房间要能做这张钟单的项目（房态中心「换房」在那边核对）
-    if (input.spaceId !== null) await assertSessionFitsSpace(tx, id, input.spaceId);
-    await setSessionSpaceTx(tx, deps, id, input, ctx, note);
+    // 店主 2026-12-15 需求 4：补选、改到的房间要能做这张钟单的项目（在 lockServiceSpace 确认目标为在用可售技师房后再核对）
+    const fitCheck = input.spaceId !== null ? () => assertSessionFitsSpace(tx, id, input.spaceId!) : undefined;
+    await setSessionSpaceTx(tx, deps, id, input, ctx, note, fitCheck);
   });
   return clockroomBoard(deps.sql, deps);
 }

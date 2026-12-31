@@ -49,11 +49,11 @@ afterAll(async () => ctx.close());
 
 test('技师名册', async ({ step }) => {
   await step('店主、店总可以新建与编辑；店员、值班经理不能；工号唯一且保存后不变；改动记审计', async () => {
-    const r = await tech('08', { name: '小李', grade: 'professional', skills: ['足疗', '足疗'] });
+    const r = await tech('08', { name: '小李', grade: 'professional' });
     expect(r.status).toBe(200);
     const li = r.body.technicians.find((t: { techNo: string }) => t.techNo === '08');
-    expect(li).toMatchObject({ name: '小李', gender: 'female', grade: 'professional', skills: ['足疗'], active: true, lineCount: 0 });
-    expect((await api(ctx.app, boss, 'POST', '/api/admin/technicians', { techNo: '12', name: '小王', gender: 'male', grade: 'premium' })).status).toBe(200);
+    expect(li).toMatchObject({ name: '小李', gender: 'female', grade: 'professional', allItems: false, skills: [], skillItems: [], active: true, lineCount: 0 });
+    expect((await api(ctx.app, boss, 'POST', '/api/admin/technicians', { techNo: '12', name: '小王', gender: 'male', grade: 'premium', allItems: true })).status).toBe(200);
     expect((await api(ctx.app, ctx.clerk, 'POST', '/api/admin/technicians', { techNo: '13', name: 'x', gender: 'male', grade: 'professional' })).status).toBe(403);
     expect((await api(ctx.app, duty, 'POST', '/api/admin/technicians', { techNo: '13', name: 'x', gender: 'male', grade: 'professional' })).status).toBe(403);
 
@@ -65,7 +65,7 @@ test('技师名册', async ({ step }) => {
 
     // 编辑：工号不在可改字段里，带了也不改
     const id = li.id as number;
-    const u = await api(ctx.app, boss, 'PUT', `/api/admin/technicians/${id}`, { techNo: '99', name: '李娜', gender: 'female', grade: 'professional', skills: ['足疗'], note: '擅长足疗' });
+    const u = await api(ctx.app, boss, 'PUT', `/api/admin/technicians/${id}`, { techNo: '99', name: '李娜', gender: 'female', grade: 'professional', note: '擅长足疗' });
     expect(u.status).toBe(200);
     expect(u.body.technicians.find((t: { id: number }) => t.id === id)).toMatchObject({ techNo: '08', name: '李娜', note: '擅长足疗' });
     expect((await api(ctx.app, ctx.clerk, 'PUT', `/api/admin/technicians/${id}`, { name: 'x', gender: 'female', grade: 'professional' })).status).toBe(403);
@@ -131,6 +131,11 @@ test('技师名册', async ({ step }) => {
     const audit = await ctx.sql<{ detail: { required: string[] } }[]>`SELECT detail FROM audit_logs WHERE action = 'items_technician_updated'`;
     expect(audit[0]!.detail.required.sort()).toEqual(['刮痧', '足疗'].sort());
     expect((await api(ctx.app, ctx.owner, 'PUT', '/api/admin/technicians/items', { items: [{ id: 999999, required: true }] })).status).toBe(404);
+    // MC1：技师纯单品配置——给 08 号李娜勾选「足疗」单品（不勾刮痧）
+    const liId = await techId('08');
+    expect(
+      (await api(ctx.app, boss, 'PUT', `/api/admin/technicians/${liId}`, { name: '李娜', gender: 'female', grade: 'professional', allItems: false, skillItemIds: [foot], note: '擅长足疗' })).status,
+    ).toBe(200);
   });
 });
 
@@ -207,15 +212,15 @@ test('挂账选技师', async ({ step }) => {
     const noTier = await post(v, [{ itemId: tuina, quantity: 1, technicianId: wang, callType: 'designated' }], 18800);
     expect(noTier.body.error).toMatchObject({ code: 'TECHNICIAN_UNAVAILABLE', message: '12 号 小王：这个项目没有资深档价格，请换一位技师' });
     // 停用的技师不能再选。8.1.37：手上还有派了没上的钟不能停用（不然停用了还占着排位）——先取消派钟再停用
-    const busy = await api(ctx.app, ctx.owner, 'PUT', `/api/admin/technicians/${wang}`, { name: '小王', gender: 'male', grade: 'premium', active: false });
+    const busy = await api(ctx.app, ctx.owner, 'PUT', `/api/admin/technicians/${wang}`, { name: '小王', gender: 'male', grade: 'premium', allItems: true, active: false });
     expect(busy.body.error).toMatchObject({ code: 'TECHNICIAN_BUSY' });
     const waiting = ((await api(ctx.app, ctx.clerk, 'GET', '/api/clockroom')).body.sessions as { id: number; technicianId: number }[]).filter((x) => x.technicianId === wang);
     expect(waiting.length).toBe(1);
     expect((await api(ctx.app, ctx.clerk, 'POST', `/api/clockroom/sessions/${waiting[0]!.id}/void`, { reason: '客人不做了' })).status).toBe(200);
-    expect((await api(ctx.app, ctx.owner, 'PUT', `/api/admin/technicians/${wang}`, { name: '小王', gender: 'male', grade: 'premium', active: false })).status).toBe(200);
+    expect((await api(ctx.app, ctx.owner, 'PUT', `/api/admin/technicians/${wang}`, { name: '小王', gender: 'male', grade: 'premium', allItems: true, active: false })).status).toBe(200);
     expect((await post(v, [{ itemId: gua, quantity: 1, technicianId: wang, callType: 'designated' }], 12800)).body.error.code).toBe('TECHNICIAN_UNAVAILABLE');
     expect((await api(ctx.app, ctx.clerk, 'GET', '/api/frontdesk/technicians')).body.technicians.map((t: { techNo: string }) => t.techNo)).toEqual(['08']);
-    await api(ctx.app, ctx.owner, 'PUT', `/api/admin/technicians/${wang}`, { name: '小王', gender: 'male', grade: 'premium', active: true });
+    await api(ctx.app, ctx.owner, 'PUT', `/api/admin/technicians/${wang}`, { name: '小王', gender: 'male', grade: 'premium', allItems: true, active: true });
     expect((await post(v, [{ itemId: gua, quantity: 1, technicianId: 999999, callType: 'designated' }], 12800)).status).toBe(404);
   });
   await step('价格不跟等级时按所选档；不要求必须选技师时可以暂不指定；关闭功能后与升级前一样', async () => {

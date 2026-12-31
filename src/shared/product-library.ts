@@ -262,6 +262,8 @@ export interface ProductFacts {
   builtinCategory?: string;
   /** 价格表的房型：组头的商品类目（没设的照 @shared/room-groups 的默认），JG27 */
   roomCategory?: string;
+  /** 唯一按摩项目分类的商品库二级类目编码（item_room_groups.product_category_code，MC3） */
+  roomGroupProductCategoryCode?: string | null;
 }
 
 const DRINK_WORDS = /酒|饮料|饮品|茶|咖啡/;
@@ -364,6 +366,7 @@ export function classifyProduct(f: ProductFacts): string | null {
       return prefix ? otherCategoryCode(prefix) : null;
     }
     case 'service_item': {
+      if (f.roomGroupProductCategoryCode && /^AM-[0-9]{2}(-[0-9]{2})?$/.test(f.roomGroupProductCategoryCode)) return f.roomGroupProductCategoryCode;
       const fromCatalog = f.catalogCategoryCode ? byCatalogCode(f.catalogCategoryCode) : null;
       if (fromCatalog && !(fromCatalog === 'CP-01' && f.dish)) return fromCatalog;
       if (f.dish) return dishCategory(f);

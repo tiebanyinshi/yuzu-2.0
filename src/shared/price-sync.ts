@@ -44,6 +44,5 @@ export interface PriceSyncRetryResult extends PriceSyncStatus {
   skipped: string[];
 }
 
-/** 这几样在哪一块页面上提示：台位页只看台位计费，房间页看排房那两样 */
+/** 这几样在哪一块页面上提示：台位页只看台位计费；MC2 起取消价目表与房间矩阵的双向回写 */
 export const TABLE_SYNC_KINDS: readonly PriceSyncKind[] = ['leisure'];
-export const ROOM_SYNC_KINDS: readonly PriceSyncKind[] = ['rooms', 'massage_types'];

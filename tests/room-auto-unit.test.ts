@@ -149,10 +149,16 @@ describe('自动排的房间出单带 autoRoom', () => {
   });
 });
 
-describe('康美按价目板块和实际空位匹配', () => {
-  const spa = { ...FOOT, category: '旧分类', name: '合成精油', catalogCategory: { code: 'massage.02', name: 'SPA', group: '按摩及助浴价格', sort: 2 } };
-  const local = { ...spa, id: 2, catalogCategory: { ...spa.catalogCategory, code: 'massage.06', name: '大堂按摩' } };
-  const r = (n: number, capacity: number | null, type = 'SPA', p: Partial<RoomCard> = {}) => arrangeRoom('K' + n, capacity, { businessType: type, categoryKey: 'c' + n, ...p });
+describe('康美按矩阵配置和实际空位匹配（MC2 / MC4）', () => {
+  const spa = { ...FOOT, category: 'SPA', roomGroup: 'SPA', name: '合成精油', catalogCategory: { code: 'massage.02', name: 'SPA', group: '按摩及助浴价格', sort: 2 } };
+  const local = { ...spa, id: 2, category: '大堂按摩', roomGroup: '大堂按摩', catalogCategory: { ...spa.catalogCategory, code: 'massage.06', name: '大堂按摩' } };
+  const r = (n: number, capacity: number | null, type = 'SPA', p: Partial<RoomCard> = {}) =>
+    arrangeRoom('K' + n, capacity, {
+      businessType: type,
+      categoryKey: 'c' + n,
+      itemCategories: type === 'SPA' ? ['SPA', '大堂按摩'] : ['大堂按摩'],
+      ...p,
+    });
   const rows = [row(1), row(2), row(3, { itemId: 2 })];
   const match = (rooms: RoomCard[], count = 1, seed = 0) => autoArrange(rows.slice(0, count), env(rooms, { items: [spa, local] }), { ...NONE, seed });
   it('单人优先已知单人间，房号不会锁死；抽签对同一份候选稳定', () => {
@@ -166,7 +172,7 @@ describe('康美按价目板块和实际空位匹配', () => {
     }
     expect(picked).toEqual(new Set(['K2', 'K4']));
   });
-  it('只剩双人或未填容量要确认，不能把不合适的单人按摩房当备选', () => {
+  it('只剩双人或未填容量要确认，不能把矩阵不允许的单人按摩房当备选', () => {
     const result = match([r(1, 1, '按摩'), r(2, 2), r(3, 3)]);
     expect(result.seats.get('r1')).toMatchObject({ confirm: true, room: { code: 'K2' }, reason: expect.stringContaining('没有合适的单人间') });
     expect(match([r(2, null)]).seats.get('r1')?.confirm).toBe(true);
@@ -179,12 +185,14 @@ describe('康美按价目板块和实际空位匹配', () => {
     expect(codes(rows, split)).toEqual(['K2', 'K2', 'K1']);
     expect([...split.seats.values()].every((s) => !s.confirm)).toBe(true);
   });
-  it('板块、手勾房型、单项白名单取交集；单人间优先于首选多人间', () => {
+  it('矩阵、手勾房型、单项白名单取交集；单人间优先于首选多人间', () => {
     const rooms = [r(1, 1, '按摩'), r(2, 2), r(3, 1)];
     const scope = () => ({ keys: new Set(['c1', 'c2', 'c3']), prefer: new Set(['c2']), confirm: true, names: '全部', preferNames: '首选' });
     const choice = autoArrange([row(1)], env(rooms, { items: [spa] }), { ...NONE, scope });
     expect(choice.seats.get('r1')).toMatchObject({ room: { code: 'K3' }, confirm: true });
-    expect(autoArrange([row(1)], env(rooms, { items: [{ ...spa, roomSpaceIds: [1] }] }), { ...NONE, scope }).seats.size).toBe(0);
+    // 单项白名单限定不存在的房间（或不在手勾范围 c1/c3 内的 c2）时交集为空
+    const scopeNoC2 = () => ({ keys: new Set(['c1', 'c3']), prefer: null, confirm: false, names: 'c1/c3', preferNames: '' });
+    expect(autoArrange([row(1)], env(rooms, { items: [{ ...spa, roomSpaceIds: [2] }] }), { ...NONE, scope: scopeNoC2 }).seats.size).toBe(0);
     expect(autoArrange([row(1)], env(rooms, { items: [] }), NONE).seats.size).toBe(0);
   });
 });

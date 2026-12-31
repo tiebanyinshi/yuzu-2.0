@@ -57,7 +57,7 @@ const served = (sessionId: number, minutes: number) => ctx.sql`UPDATE technician
 const pay = (visitId: number, confirmUnstarted?: string[]) => payInCash(ctx, [visitId], confirmUnstarted ? { confirmUnstarted } : {});
 
 const addTech = async (no: string, extra: Record<string, unknown> = {}) => {
-  const r = await api(ctx.app, ctx.owner, 'POST', '/api/admin/technicians', { techNo: no, name: `技师${no}`, gender: 'female', grade: 'professional', ...extra });
+  const r = await api(ctx.app, ctx.owner, 'POST', '/api/admin/technicians', { techNo: no, name: `技师${no}`, gender: 'female', grade: 'professional', allItems: true, ...extra });
   expect(r.status, JSON.stringify(r.body)).toBe(200);
   tech[no] = r.body.technicians.find((t: { techNo: string }) => t.techNo === no).id;
   return tech[no]!;

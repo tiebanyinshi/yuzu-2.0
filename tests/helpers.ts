@@ -1074,6 +1074,8 @@ export const ALL_MIGRATIONS: readonly string[] = [
   '1191_cabinet_parity_odd_upper.sql',
   '1192_large_group_visit_ids_cap.sql',
   '1193_large_group_visit_ids_cap_validate.sql',
+  '1194_massage_category_unification.sql',
+  '1195_massage_category_unification_validate.sql',
   '1196_taige_locker_consumption_and_clean_op.sql',
   '1197_taige_locker_consumption_and_clean_op_validate.sql',
   '1198_ent_restaurant_drinks.sql',

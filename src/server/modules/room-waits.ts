@@ -17,14 +17,14 @@ import type { FastifyInstance, preHandlerAsyncHookHandler } from 'fastify';
 import { z } from 'zod';
 import { PRICE_TIERS, type PriceTier } from '@shared/catalog';
 import type { FrontdeskOpLookup } from '@shared/frontdesk';
-import { isBathMassageSection, massageScopeLabel, massageSection } from '@shared/massage-rooms';
+import type { ItemVenueScope } from '@shared/item-room-groups';
 import { hostsTechnicians, roomKindOf } from '@shared/room-center';
-import { itemCategoriesOf, itemPreferredOf } from '@shared/room-center-rules';
+import { itemCategoriesOf, itemCategoryIdsOf, itemPreferredIdsOf, itemPreferredOf } from '@shared/room-center-rules';
 import {
+  isBathVenueItem,
   itemFitsRoom,
   itemNotFitText,
   itemRoomLimited,
-  partyRoomByTable,
   planHoldsWithPriority,
   roomGroupOf,
   type ItemFit,
@@ -67,7 +67,7 @@ const roomsOf = (r: { roomCategoryIds: number[] | null; roomSpaceIds: number[] |
   roomCategoryIds: (r.roomCategoryIds ?? []).map(Number),
   roomSpaceIds: (r.roomSpaceIds ?? []).map(Number),
 });
-/** 项目进房要看的几样（可用房型、房间，分类，要不要技师） */
+/** 项目进房要看的几样（可用房型、房间，唯一项目分类 ID / 名称 / 场所属性，要不要技师） */
 type FitRow = {
   roomCategoryIds: number[] | null;
   roomSpaceIds: number[] | null;
@@ -76,15 +76,17 @@ type FitRow = {
   catalogCategoryCode: string | null;
   catalogCategoryName: string | null;
   massageRoomTypes: string[] | null;
-  /** 按摩项目分类的名称（迁移 1022）：没归的为 null，照 category */
+  roomGroupId: number | null;
   roomGroup: string | null;
+  roomGroupVenueScope: ItemVenueScope | null;
 };
 const fitOf = (r: FitRow): ItemFit => ({
   catalogCategory: r.catalogCategoryCode ? { code: r.catalogCategoryCode, name: r.catalogCategoryName ?? '' } : null,
-  massageRoomTypes: r.massageRoomTypes,
   ...roomsOf(r),
   category: r.category,
+  roomGroupId: r.roomGroupId ?? null,
   roomGroup: r.roomGroup ?? null,
+  roomGroupVenueScope: r.roomGroupVenueScope ?? null,
   technicianRequired: r.technicianRequired,
 });
 
@@ -117,22 +119,42 @@ function itemColumnResolver(rows: readonly CategoryRow[]): (categoryId: number |
   };
 }
 
-/** 一间房能做哪几类、首选哪几类（按房间类型读，见 itemColumnResolver） */
+/** 一间房能做哪几类、首选哪几类（按房间类型读，MC2 / MC3 / MC4：按 category_id 优先，未配置默认空 = 不能做） */
 function slotOf(
-  rules: Parameters<typeof itemCategoriesOf>[0] & Parameters<typeof itemPreferredOf>[0],
+  rules: Parameters<typeof itemCategoriesOf>[0] & Parameters<typeof itemPreferredOf>[0] & Parameters<typeof itemCategoryIdsOf>[0] & Parameters<typeof itemPreferredIdsOf>[0],
   column: (id: number | null) => number | null,
   spaceId: number,
   categoryId: number | null,
   businessType: string,
 ): RoomSlot {
   const col = column(categoryId);
-  return { spaceId, categoryId, businessType, itemCategories: itemCategoriesOf(rules, col), preferredCategories: itemPreferredOf(rules, col) };
+  const ids = itemCategoryIdsOf(rules, col);
+  const names = itemCategoriesOf(rules, col);
+  return {
+    spaceId,
+    categoryId,
+    businessType,
+    itemCategoryIds: ids ?? (names === null ? [] : null),
+    preferredCategoryIds: itemPreferredIdsOf(rules, col),
+    itemCategories: names ?? [],
+    preferredCategories: itemPreferredOf(rules, col),
+  };
 }
 
 /** 房态卡片上这间房能做、首选的项目（与登记核对、自动排房同一个口径）：返回按房型编号取的函数。只读 */
 export async function itemSlotsOf(db: Db, rules: Parameters<typeof slotOf>[0]) {
   const column = itemColumnResolver(await activeCategories(db));
-  return (categoryId: number | null) => ({ itemCategories: itemCategoriesOf(rules, column(categoryId)), preferredCategories: itemPreferredOf(rules, column(categoryId)) });
+  return (categoryId: number | null) => {
+    const col = column(categoryId);
+    const ids = itemCategoryIdsOf(rules, col);
+    const names = itemCategoriesOf(rules, col);
+    return {
+      itemCategoryIds: ids ?? (names === null ? [] : null),
+      preferredCategoryIds: itemPreferredIdsOf(rules, col),
+      itemCategories: names ?? [],
+      preferredCategories: itemPreferredOf(rules, col),
+    };
+  };
 }
 
 /**
@@ -190,20 +212,20 @@ export async function assertItemsFitRoom(
   if (!ids.length) return null;
   const items = await tx<(FitRow & { name: string })[]>`
     SELECT i.name, i.category, i.technician_required, i.room_category_ids, i.room_space_ids, i.catalog_category_code, i.catalog_category_name, i.massage_room_types,
-      g.name AS room_group
+      i.room_group_id::int AS room_group_id, g.name AS room_group, g.venue_scope AS room_group_venue_scope
     FROM service_items i LEFT JOIN item_room_groups g ON g.id = i.room_group_id WHERE i.id IN ${tx(ids)} ORDER BY i.id`;
   const [cats, rules] = await Promise.all([activeCategories(tx), loadRoomCenterRules(tx)]);
-  const slot = slotOf(rules, itemColumnResolver(cats), a.spaceId, categoryResolver(cats)(a), a.businessType);
+  const column = itemColumnResolver(cats);
+  const slot = slotOf(rules, column, a.spaceId, categoryResolver(cats)(a), a.businessType);
   const bad = items.find((i) => !itemFitsRoom(fitOf(i), slot));
   if (!bad) return null;
   const fit = fitOf(bad);
-  const section = massageSection(fit);
-  if (!a.overrideRoomFit || a.businessType === ROOM_BUSINESS_TYPE || (section && isBathMassageSection(section))) {
-    throw unprocessable('ROOM_NOT_FOR_ITEM', itemNotFitText({ ...fit, name: bad.name }, a.label, slot));
+  // 从本店「项目与房间」矩阵计算该分类允许的房型名列表（MC2：不再读价目表支持房型）
+  const allowedRoomNames = [...new Set(cats.filter((c) => itemFitsRoom(fit, slotOf(rules, column, -1, Number(c.id), c.businessTypes[0] ?? c.name))).map((c) => c.name))];
+  if (!a.overrideRoomFit || a.businessType === ROOM_BUSINESS_TYPE || isBathVenueItem(fit)) {
+    throw unprocessable('ROOM_NOT_FOR_ITEM', itemNotFitText({ ...fit, name: bad.name }, a.label, slot, allowedRoomNames));
   }
-  // 轰趴房那一列设过的照表（RF136）：说的是表上的类，不说价目表的支持房型
-  const scope = partyRoomByTable(slot) ? null : section;
-  const expectedScope = scope ? massageScopeLabel(scope, bad.massageRoomTypes) : itemRoomLimited(fit) ? '项目限定房型' : `支持「${roomGroupOf(fit) || '未分类'}」的房型`;
+  const expectedScope = itemRoomLimited(fit) ? '项目限定房型' : allowedRoomNames.length > 0 ? allowedRoomNames.join('、') : `支持「${roomGroupOf(fit) || '未分类'}」的房型`;
   return { itemName: bad.name, expectedScope, actualBusinessType: a.businessType };
 }
 
@@ -275,7 +297,8 @@ export async function createWait(deps: Deps, raw: unknown, ctx: OpContext): Prom
     if (!v) throw conflict('VISIT_NOT_OPEN', '这位客人已经结账离店或不在本店，不能排队');
     const [item] = await tx<(FitRow & { name: string; active: boolean })[]>`
       SELECT i.name, i.active, i.technician_required, i.category, i.room_category_ids, i.room_space_ids,
-             i.catalog_category_code, i.catalog_category_name, i.massage_room_types, g.name AS room_group
+             i.catalog_category_code, i.catalog_category_name, i.massage_room_types,
+             i.room_group_id::int AS room_group_id, g.name AS room_group, g.venue_scope AS room_group_venue_scope
       FROM service_items i LEFT JOIN item_room_groups g ON g.id = i.room_group_id WHERE i.id = ${input.itemId}`;
     if (!item?.active || !item.technicianRequired) throw unprocessable('ITEM_NOT_FOR_ROOM', '只有在用、要技师的项目能排队等房');
     if (input.vip || input.targetCategoryId !== null) {
@@ -445,7 +468,7 @@ export async function settleRoomWaits(deps: Pick<Deps, 'sql' | 'config'>, at = n
   >`
     SELECT w.id, w.status, w.held_space_id, w.target_category_id, w.vip, w.priority_protected_at, w.created_at,
       i.room_category_ids, i.room_space_ids, i.category, i.technician_required, i.catalog_category_code, i.catalog_category_name, i.massage_room_types,
-      g.name AS room_group
+      i.room_group_id::int AS room_group_id, g.name AS room_group, g.venue_scope AS room_group_venue_scope
     FROM room_waits w JOIN service_items i ON i.id = w.item_id LEFT JOIN item_room_groups g ON g.id = i.room_group_id
     WHERE w.store_id = ${store} AND w.status IN ('waiting', 'held') ORDER BY w.id`;
   if (waits.length === 0) return 0;

@@ -19,6 +19,7 @@ import {
   isTechGrade,
   MAX_EXTRA_KINDS,
   MAX_TECH_NAME,
+  MAX_TECH_SKILL_ITEMS,
   TECH_GRADES,
   MAX_TECH_STAR,
   TECH_NO_PATTERN,
@@ -33,7 +34,9 @@ import type { Db } from '../db';
 import { guard, guardAny } from '../auth/guard';
 import type { Deps } from '../lib/context';
 import { ctxOf } from '../lib/context';
-import { badRequest, conflict, notFound } from '../lib/errors';
+import { badRequest, conflict, notFound, unprocessable } from '../lib/errors';
+import { lockGroups } from './item-room-groups';
+import { resolveItemRoomGroup } from './catalog';
 import { productWrite } from './product-library-hook';
 import { pricesColumn } from './pricing';
 import { auditOp } from '../lib/op-audit';
@@ -59,12 +62,13 @@ export async function loadTechnicianKinds(db: Db): Promise<string[]> {
   return Array.isArray(row?.value) ? row.value : [...DEFAULT_TECH_KINDS];
 }
 
-// skill_items（1206-04）：单独勾的项目，名字、分类取项目当前的；项目删了的自然不在
+// skill_items（MC1）：只列当前在用、未删的单品，名字与分类跟随唯一项目分类；已停用项目的 ID 仍在 technicians.skill_item_ids 中保留，重新启用后自动恢复
 const TECH_COLUMNS = (db: Db) => db`
-  t.id, t.tech_no, t.name, t.gender, t.grade, t.skills, t.active, t.sort_order, t.note, t.is_synthetic, t.suspended_at, t.suspended_reason,
+  t.id, t.tech_no, t.name, t.gender, t.grade, t.all_items, t.skills, t.active, t.sort_order, t.note, t.is_synthetic, t.suspended_at, t.suspended_reason,
   t.nickname, t.kind, t.extra_kinds, t.hired_on, t.left_on, t.group_id, t.height_cm, t.weight_kg, t.star, t.listed, t.intro, t.skill_tags, t.customer_visible,
-  coalesce((SELECT json_agg(json_build_object('id', si.id, 'name', si.name, 'category', coalesce(nullif(si.category, ''), '其他')) ORDER BY si.sort_order, si.id)
-            FROM service_items si WHERE si.id = ANY(t.skill_item_ids)), '[]'::json) AS skill_items`;
+  coalesce((SELECT json_agg(json_build_object('id', si.id, 'name', si.name, 'category', coalesce(g.name, nullif(si.category, ''), '其他'), 'roomGroupId', si.room_group_id::int) ORDER BY coalesce(g.sort_order, 9999), si.sort_order, si.id)
+            FROM service_items si LEFT JOIN item_room_groups g ON g.id = si.room_group_id
+            WHERE si.id = ANY(t.skill_item_ids) AND si.active AND si.dish_deleted_at IS NULL), '[]'::json) AS skill_items`;
 
 /** 按工号排序：数字工号按数值（2 号在 10 号前面），其余按字母 */
 const ORDER = (db: Db) => db`t.active DESC, t.sort_order, (t.tech_no ~ '^[0-9]+$') DESC, length(t.tech_no), t.tech_no COLLATE "C", t.id`;
@@ -130,42 +134,76 @@ export async function technicianAdmin(db: Db): Promise<TechnicianAdmin> {
 }
 
 /**
- * 编辑技师「能做的项目」的选项（1206-04，店主 2026-12-06「只展示按摩及助浴板块，按照单个项目匹配」）：
- * 只列在用、要技师的项目（入场、餐饮、娱乐没有要技师的项目，自然不列），按分类分组，分类与项目都照价目表的顺序；
- * tiers 是本店这个项目有哪几档价（等级对不上的页面上标出来）
+ * 编辑技师「能做的项目」的选项（MC1）：按唯一项目分类（item_room_groups.sort_order, id）分组，
+ * 只列在用、未删、要技师的项目，与价目表/房间矩阵 100% 同分类、同顺序；tiers 是本店这个项目有哪几档价
  */
 export async function loadSkillOptions(db: Db): Promise<TechSkillGroup[]> {
-  const rows = await db<{ id: number; category: string; name: string; prices: { tier: PriceTier }[] }[]>`
-    SELECT i.id, coalesce(nullif(i.category, ''), '其他') AS category, i.name, ${pricesColumn(db)} AS prices
-    FROM service_items i WHERE i.technician_required AND i.active ORDER BY i.sort_order, i.id`;
+  const rows = await db<{ id: number; groupId: number | null; category: string; name: string; prices: { tier: PriceTier }[] }[]>`
+    SELECT i.id, i.room_group_id::int AS group_id, coalesce(g.name, nullif(btrim(i.category), ''), '其他') AS category, i.name, ${pricesColumn(db)} AS prices
+    FROM service_items i
+    LEFT JOIN item_room_groups g ON g.id = i.room_group_id
+    WHERE i.technician_required AND i.active AND i.dish_deleted_at IS NULL
+    ORDER BY coalesce(g.sort_order, 9999), g.id NULLS LAST, i.sort_order, i.id`;
   const groups = new Map<string, TechSkillGroup>();
   for (const r of rows) {
-    const g = groups.get(r.category) ?? { category: r.category, items: [] };
+    const key = r.groupId !== null ? `g:${r.groupId}` : `c:${r.category}`;
+    const g = groups.get(key) ?? { groupId: r.groupId, category: r.category, items: [] };
     g.items.push({ id: Number(r.id), name: r.name, tiers: sortTiers(r.prices).map((p) => p.tier) });
-    groups.set(r.category, g);
+    groups.set(key, g);
   }
   return [...groups.values()];
 }
 
 /**
- * 保存前核对单独勾的项目（1206-04）：都要是收银项目里有的、要技师的；整类已经勾了的那一类里的项目不再单独记
- * （整类 = 这一类以后新加的项目也做）。返回要写进 skill_item_ids 的编号
+ * 保存前核对技师可做单品（MC1）：
+ *   · 纯单品落库，绝不按 skills 折叠整类；若旧调用方传了非空 skills 且未传 skillItemIds，则展开当前在用同分类单品 ID；
+ *   · 编辑保存时自动保留该技师名下当前处于「已停用」状态的 skill_item_ids（不因季节性/临时停用再启用而悄悄丢技能）；
+ *   · 上限 MAX_TECH_SKILL_ITEMS（500）。
  */
-async function skillItemIdsOf(db: Db, skills: string[], ids: number[]): Promise<number[]> {
-  const unique = [...new Set(ids)];
-  if (unique.length === 0) return [];
-  const rows = await db<{ id: number; category: string; technicianRequired: boolean }[]>`
-    SELECT id, coalesce(nullif(category, ''), '其他') AS category, technician_required FROM service_items WHERE id IN ${db(unique)}`;
-  const found = new Map(rows.map((r) => [Number(r.id), r]));
-  for (const id of unique) {
-    if (!found.get(id)?.technicianRequired) throw badRequest('能做的项目里有已经不在、或不需要技师的项目，请刷新页面后重新勾选', { field: 'skillItemIds' });
+async function resolveSkillItemIds(db: Db, opts: { submittedIds?: number[]; legacySkills?: string[]; existingRawIds?: number[] }): Promise<number[]> {
+  let base: number[];
+  if (opts.submittedIds !== undefined) {
+    base = [...new Set(opts.submittedIds)];
+    if (base.length > 0) {
+      const rows = await db<{ id: number; technicianRequired: boolean }[]>`
+        SELECT id::int AS id, technician_required FROM service_items WHERE id IN ${db(base)}`;
+      const found = new Map(rows.map((r) => [r.id, r]));
+      for (const id of base) {
+        if (!found.get(id)?.technicianRequired) {
+          throw badRequest('能做的项目里有已经不在、或不需要技师的项目，请刷新页面后重新勾选', { field: 'skillItemIds' });
+        }
+      }
+    }
+    // 编辑保存保护（MC1）：自动保留该技师名下当前已停用项目的技能 ID
+    if (opts.existingRawIds && opts.existingRawIds.length > 0) {
+      const inactive = await db<{ id: number }[]>`
+        SELECT id::int AS id FROM service_items
+        WHERE id IN ${db(opts.existingRawIds)} AND technician_required AND (NOT active OR dish_deleted_at IS NOT NULL)`;
+      const merged = new Set(base);
+      for (const r of inactive) merged.add(r.id);
+      base = [...merged];
+    }
+  } else if (opts.legacySkills && opts.legacySkills.length > 0) {
+    const expanded = await db<{ id: number }[]>`
+      SELECT i.id::int AS id
+      FROM service_items i
+      LEFT JOIN item_room_groups g ON g.id = i.room_group_id
+      WHERE i.active AND i.technician_required AND i.dish_deleted_at IS NULL
+        AND coalesce(g.name, nullif(btrim(i.category), ''), '其他') = ANY(${opts.legacySkills}::text[])
+      ORDER BY i.id`;
+    base = [...new Set([...(opts.existingRawIds ?? []), ...expanded.map((r) => r.id)])];
+  } else {
+    base = [...new Set(opts.existingRawIds ?? [])];
   }
-  return unique.filter((id) => !skills.includes(found.get(id)!.category));
+  if (base.length > MAX_TECH_SKILL_ITEMS) {
+    throw unprocessable('TECH_SKILL_LIMIT', `单品技能最多配置 ${MAX_TECH_SKILL_ITEMS} 个项目`);
+  }
+  return base;
 }
 
 const skillsInput = z
-  .array(z.string().trim().min(1, '分类不能为空').max(16, '分类最多 16 个字'))
-  .max(30, '可做的分类最多 30 个')
+  .array(z.string().trim().min(1, '分类不能为空').max(20, '分类最多 20 个字'))
+  .max(40, '可做的分类最多 40 个')
   .default([])
   .transform((list) => [...new Set(list)]);
 
@@ -174,9 +212,11 @@ const TechnicianInput = z.object({
   gender: z.enum(['male', 'female'], '请选择性别'),
   // 12.08（TK1）：新建、改等级只能专业 / 资深；还没迁的「标准」修改别的资料时可以原样带回（handler 里核对）
   grade: z.enum(PRICE_TIERS, '请选择技师等级'),
+  /** 显式全能开关（MC1）：true = 全店需技师项目都能做；false = 仅 skillItemIds 中的单品可做（空 = 0 项） */
+  allItems: z.boolean().optional(),
   skills: skillsInput,
-  // 1206-04：单独勾的项目（service_items.id）。不带的（导入、旧页面）新建时为空、修改时不动
-  skillItemIds: z.array(z.number().int().positive()).max(300, '单独勾的项目最多 300 个').optional(),
+  // MC1：可做单品 ID 列表（上限 500）。不带时新建为空、修改时不动
+  skillItemIds: z.array(z.number().int().positive()).max(MAX_TECH_SKILL_ITEMS, `可做项目最多 ${MAX_TECH_SKILL_ITEMS} 个`).optional(),
   note: z.string().trim().max(100, '备注最多 100 字').default(''),
   active: z.boolean().default(true),
   // 1205-10：挂牌 / 未挂牌。不带的新建时挂牌、修改时不动
@@ -387,13 +427,14 @@ export function registerTechnicianRoutes(app: FastifyInstance, deps: Deps) {
     const t = parse(NewTechnicianInput, req.body);
     await assertKind(sql, t.kind);
     const extraKinds = await cleanExtraKinds(sql, t.kind ?? '', t.extraKinds ?? []);
+    const allItems = t.allItems ?? false;
     await sql
       .begin(async (tx) => {
-        const skillItemIds = await skillItemIdsOf(tx, t.skills, t.skillItemIds ?? []);
+        const skillItemIds = allItems ? [] : await resolveSkillItemIds(tx, { submittedIds: t.skillItemIds, legacySkills: t.skills });
         const [row] = await tx<{ id: number }[]>`
-          INSERT INTO technicians (tech_no, name, gender, grade, skills, skill_item_ids, active, sort_order, note, created_by, nickname, kind, extra_kinds, hired_on, phone,
+          INSERT INTO technicians (tech_no, name, gender, grade, all_items, skills, skill_item_ids, active, sort_order, note, created_by, nickname, kind, extra_kinds, hired_on, phone,
                                    height_cm, weight_kg, star, listed, intro, skill_tags, customer_visible)
-          VALUES (${t.techNo}, ${t.name}, ${t.gender}, ${t.grade}, ${t.skills}::text[], ${skillItemIds}::bigint[], ${t.active}, ${t.sortOrder}, ${t.note}, ${req.actor.id},
+          VALUES (${t.techNo}, ${t.name}, ${t.gender}, ${t.grade}, ${allItems}, '{}'::text[], ${skillItemIds}::bigint[], ${t.active}, ${t.sortOrder}, ${t.note}, ${req.actor.id},
                   ${t.nickname ?? ''}, ${t.kind ?? ''}, ${extraKinds}::text[], ${t.hiredOn ?? null}, ${t.phone ?? ''}, ${t.heightCm ?? null}, ${t.weightKg ?? null}, ${t.star ?? null}, ${t.listed ?? true},
                   ${t.intro ?? ''}, ${t.skillTags ?? []}::text[], ${t.customerVisible ?? false})
           RETURNING id`;
@@ -401,7 +442,7 @@ export function registerTechnicianRoutes(app: FastifyInstance, deps: Deps) {
           action: 'technician_saved',
           targetType: 'technician',
           targetId: row!.id,
-          detail: { ...t, extraKinds, skillItemIds, listed: t.listed ?? true, phone: t.phone ? maskPhone(t.phone) : '', summary: `新建技师 ${describeTechnician(t)}` },
+          detail: { ...t, allItems, skills: [], extraKinds, skillItemIds, listed: t.listed ?? true, phone: t.phone ? maskPhone(t.phone) : '', summary: `新建技师 ${describeTechnician(t)}` },
         });
       })
       .catch(takenAs(null, () => conflict('TECH_NO_TAKEN', `工号 ${t.techNo} 已有技师在用（停用的也算），请换一个工号`)));
@@ -416,8 +457,9 @@ export function registerTechnicianRoutes(app: FastifyInstance, deps: Deps) {
       // 技师板块第 4 批：改工种、兼做工种也改他在哪几列排队，同样先拿队列锁，和派钟、调排位串行（派钟按工种核对排在前面的人）
       if (!t.active || t.listed === false || t.kind !== undefined || t.extraKinds !== undefined) await lockQueue(tx);
       if (!t.active) await tx`SELECT id FROM technician_groups WHERE leader_id = ${id} ORDER BY id FOR UPDATE`;
-      const [before] = await tx<(Technician & { phone: string; staffId: number | null })[]>`
-        SELECT ${TECH_COLUMNS(tx)}, t.phone, t.staff_id FROM technicians t WHERE t.id = ${id} AND t.store_id = ${currentStoreId()} FOR UPDATE`;
+      const [before] = await tx<(Technician & { phone: string; staffId: number | null; rawSkillItemIds: number[] })[]>`
+        SELECT ${TECH_COLUMNS(tx)}, t.phone, t.staff_id, t.skill_item_ids AS raw_skill_item_ids
+        FROM technicians t WHERE t.id = ${id} AND t.store_id = ${currentStoreId()} FOR UPDATE`;
       if (!before) throw notFound('技师不存在');
       assertGrade(t.grade, before.grade);
       const label = `${before.techNo} 号 ${before.name}`;
@@ -445,10 +487,16 @@ export function registerTechnicianRoutes(app: FastifyInstance, deps: Deps) {
         skillTags: t.skillTags ?? before.skillTags,
         customerVisible: t.customerVisible ?? before.customerVisible,
       };
-      // 1206-04：单独勾的项目没带的不动（整类改了以后，落在整类里的那几项顺手去掉）
-      const skillItemIds = await skillItemIdsOf(tx, t.skills, t.skillItemIds ?? before.skillItems.map((x) => x.id));
+      // MC1：显式全能开关 + 纯单品 skill_item_ids（自动保留已停用项目的技能 ID）
+      const allItems = t.allItems === undefined ? before.allItems : t.allItems;
+      const existingRawIds = (before.rawSkillItemIds ?? []).map(Number);
+      const skillItemIds = await resolveSkillItemIds(tx, {
+        submittedIds: t.skillItemIds,
+        legacySkills: t.skills,
+        existingRawIds,
+      });
       await tx`
-        UPDATE technicians SET name = ${t.name}, gender = ${t.gender}, grade = ${t.grade}, skills = ${t.skills}::text[], skill_item_ids = ${skillItemIds}::bigint[], active = ${t.active},
+        UPDATE technicians SET name = ${t.name}, gender = ${t.gender}, grade = ${t.grade}, all_items = ${allItems}, skills = '{}'::text[], skill_item_ids = ${skillItemIds}::bigint[], active = ${t.active},
                sort_order = ${t.sortOrder}, note = ${t.note}, nickname = ${extra.nickname}, kind = ${extra.kind}, extra_kinds = ${extraKinds}::text[], hired_on = ${extra.hiredOn},
                left_on = ${leftOn}, phone = ${profile.phone}, height_cm = ${profile.heightCm}, weight_kg = ${profile.weightKg}, star = ${profile.star},
                listed = ${listed}, intro = ${facing.intro}, skill_tags = ${facing.skillTags}::text[], customer_visible = ${facing.customerVisible},
@@ -464,8 +512,8 @@ export function registerTechnicianRoutes(app: FastifyInstance, deps: Deps) {
             name: before.name,
             gender: before.gender,
             grade: before.grade,
-            skills: before.skills,
-            skillItemIds: before.skillItems.map((x) => x.id),
+            allItems: before.allItems,
+            skillItemIds: existingRawIds,
             active: before.active,
             listed: before.listed,
             sortOrder: before.sortOrder,
@@ -482,13 +530,120 @@ export function registerTechnicianRoutes(app: FastifyInstance, deps: Deps) {
             skillTags: before.skillTags,
             customerVisible: before.customerVisible,
           },
-          after: { ...t, ...extra, extraKinds, ...profile, ...facing, skillItemIds, listed, phone: profile.phone ? maskPhone(profile.phone) : '' },
+          after: { ...t, allItems, skills: [], ...extra, extraKinds, ...profile, ...facing, skillItemIds, listed, phone: profile.phone ? maskPhone(profile.phone) : '' },
           summary: `修改技师 ${describeTechnician({ ...t, listed, techNo: before.techNo })}`,
         },
       });
     });
     wakeGuestMassageCatalogWatchers();
     return technicianAdmin(sql);
+  });
+
+  // MC1 新建按摩项目后「顺手勾选能做的技师」（设计稿第 5 节锁序）：
+  // 独立小事务：按 technicians.id 升序 FOR UPDATE → 只读校验项目存在且 technician_required = true → 追加 itemId（去重，上限 500）→ 审计并唤醒对客屏
+  const AssignItemInput = z.object({
+    itemId: z.number('缺少项目编号').int().positive(),
+    technicianIds: z
+      .array(z.number().int().positive())
+      .max(500, '一次最多勾选 500 位技师')
+      .transform((ids) => [...new Set(ids)]),
+  });
+  app.post('/api/admin/technicians/assign-item', { preHandler: guard('technician.manage') }, async (req) => {
+    const { itemId, technicianIds } = parse(AssignItemInput, req.body);
+    const ids = [...technicianIds].sort((a, b) => a - b);
+    let updated = 0;
+    await sql.begin(async (tx) => {
+      const techs = ids.length
+        ? await tx<{ id: number; techNo: string; name: string; allItems: boolean; skillItemIds: number[] }[]>`
+            SELECT id::int AS id, tech_no, name, all_items, skill_item_ids
+            FROM technicians WHERE id IN ${tx(ids)} AND store_id = ${currentStoreId()} ORDER BY id FOR UPDATE`
+        : [];
+      if (techs.length !== ids.length) throw notFound('勾选的技师里有不在本店的，请刷新后重试');
+      const [item] = await tx<{ id: number; name: string; technicianRequired: boolean }[]>`
+        SELECT id::int AS id, name, technician_required FROM service_items WHERE id = ${itemId} AND dish_deleted_at IS NULL`;
+      if (!item || !item.technicianRequired) throw unprocessable('ITEM_NOT_TECH', '该项目不存在或不需要技师');
+      for (const tech of techs) {
+        if (tech.allItems) continue;
+        const cur = (tech.skillItemIds ?? []).map(Number);
+        if (cur.includes(itemId)) continue;
+        const next = [...cur, itemId];
+        if (next.length > MAX_TECH_SKILL_ITEMS) {
+          throw unprocessable('TECH_SKILL_LIMIT', `${tech.techNo} 号 ${tech.name} 的可做单品已达 ${MAX_TECH_SKILL_ITEMS} 项上限`);
+        }
+        await tx`UPDATE technicians SET skill_item_ids = ${next}::bigint[], updated_at = now() WHERE id = ${tech.id}`;
+        updated += 1;
+      }
+      if (updated > 0) {
+        await auditOp(tx, req, {
+          action: 'technician_saved',
+          targetType: 'item',
+          targetId: itemId,
+          detail: { itemId, itemName: item.name, technicianIds: ids, updated, summary: `为新项目「${item.name}」开通 ${updated} 位技师可做权限` },
+        });
+      }
+    });
+    if (updated > 0) wakeGuestMassageCatalogWatchers();
+    return { itemId, updated };
+  });
+
+  // MC1 技师导入完成后一键按项目分类补配单品技能（独立小事务：按 technicians.id 升序 FOR UPDATE → 展开选中分类在用项目 ID 追加）
+  const AssignCategoriesInput = z.object({
+    technicianIds: z
+      .array(z.number().int().positive())
+      .min(1, '请选择技师')
+      .max(500, '一次最多补配 500 位技师')
+      .transform((ids) => [...new Set(ids)]),
+    groupIds: z
+      .array(z.number().int().positive())
+      .min(1, '请至少选择一个项目分类')
+      .max(40)
+      .transform((ids) => [...new Set(ids)]),
+  });
+  app.post('/api/admin/technicians/assign-categories', { preHandler: guard('technician.manage') }, async (req) => {
+    const { technicianIds, groupIds } = parse(AssignCategoriesInput, req.body);
+    const ids = [...technicianIds].sort((a, b) => a - b);
+    let updated = 0;
+    let itemCount = 0;
+    await sql.begin(async (tx) => {
+      const techs = await tx<{ id: number; techNo: string; name: string; allItems: boolean; skillItemIds: number[] }[]>`
+        SELECT id::int AS id, tech_no, name, all_items, skill_item_ids
+        FROM technicians WHERE id IN ${tx(ids)} AND store_id = ${currentStoreId()} ORDER BY id FOR UPDATE`;
+      if (techs.length !== ids.length) throw notFound('勾选的技师里有不在本店的，请刷新后重试');
+      const groups = await tx<{ id: number; name: string }[]>`SELECT id::int AS id, name FROM item_room_groups WHERE id IN ${tx(groupIds)} ORDER BY sort_order, id`;
+      if (groups.length !== groupIds.length) throw notFound('有项目分类不存在，请刷新');
+      const items = await tx<{ id: number }[]>`
+        SELECT id::int AS id FROM service_items
+        WHERE active AND technician_required AND dish_deleted_at IS NULL AND room_group_id IN ${tx(groupIds)} ORDER BY id`;
+      const addIds = items.map((i) => i.id);
+      itemCount = addIds.length;
+      for (const tech of techs) {
+        if (tech.allItems || addIds.length === 0) continue;
+        const cur = (tech.skillItemIds ?? []).map(Number);
+        const merged = [...new Set([...cur, ...addIds])];
+        if (merged.length === cur.length) continue;
+        if (merged.length > MAX_TECH_SKILL_ITEMS) {
+          throw unprocessable('TECH_SKILL_LIMIT', `${tech.techNo} 号 ${tech.name} 补配后超出 ${MAX_TECH_SKILL_ITEMS} 项单品上限`);
+        }
+        await tx`UPDATE technicians SET skill_item_ids = ${merged}::bigint[], updated_at = now() WHERE id = ${tech.id}`;
+        updated += 1;
+      }
+      if (updated > 0) {
+        await auditOp(tx, req, {
+          action: 'technician_saved',
+          targetType: 'technician',
+          detail: {
+            technicianIds: ids,
+            groupIds,
+            groupNames: groups.map((g) => g.name),
+            itemCount,
+            updated,
+            summary: `批量按分类「${groups.map((g) => g.name).join('、')}」为 ${updated} 位技师补配 ${itemCount} 项单品技能`,
+          },
+        });
+      }
+    });
+    if (updated > 0) wakeGuestMassageCatalogWatchers();
+    return { updated, itemCount };
   });
 
   // 批量改等级（技师项目与提成 12.08，TK1）：把还没迁的「标准」（或勾选的任意几位）一次改成专业 / 资深。
@@ -535,21 +690,30 @@ export function registerTechnicianRoutes(app: FastifyInstance, deps: Deps) {
     return technicianAdmin(sql);
   });
 
-  // 需要技师的项目：只提交要改的项目（与同时进行的项目编辑按项目 id 升序加锁，串行）
+  // 需要技师的项目：只提交要改的项目（严格锁序：可能补绑项目分类时先取 item_room_groups 咨询锁，再按项目 id 升序锁 service_items）
   app.put('/api/admin/technicians/items', { preHandler: guard('catalog.manage'), ...productWrite(deps, '设要不要技师') }, async (req) => {
     const { items } = parse(ItemsInput, req.body);
     const ids = [...new Set(items.map((i) => i.id))];
     if (ids.length !== items.length) throw badRequest('同一个项目提交了两次');
     await sql.begin(async (tx) => {
-      const rows = await tx<{ id: number; name: string; technicianRequired: boolean }[]>`
-        SELECT id, name, technician_required FROM service_items WHERE id IN ${tx(ids)} ORDER BY id FOR UPDATE`;
+      if (items.some((i) => i.required)) await lockGroups(tx);
+      const rows = await tx<{ id: number; name: string; category: string; active: boolean; technicianRequired: boolean; roomGroupId: number | null }[]>`
+        SELECT id, name, category, active, technician_required, room_group_id::int AS room_group_id FROM service_items WHERE id IN ${tx(ids)} ORDER BY id FOR UPDATE`;
       if (rows.length !== ids.length) throw notFound('有项目不存在，请刷新后重试');
       const want = new Map(items.map((i) => [i.id, i.required]));
       const changed = rows.filter((r) => r.technicianRequired !== want.get(r.id));
       if (changed.length === 0) return;
-      const on = changed.filter((r) => want.get(r.id)).map((r) => r.id);
+      const onRows = changed.filter((r) => want.get(r.id));
+      const on = onRows.map((r) => r.id);
       const off = changed.filter((r) => !want.get(r.id)).map((r) => r.id);
-      if (on.length) await tx`UPDATE service_items SET technician_required = true, updated_at = now() WHERE id IN ${tx(on)}`;
+      for (const r of onRows) {
+        if (r.active && r.roomGroupId === null) {
+          const resolved = await resolveItemRoomGroup(tx, { category: r.category }, true);
+          await tx`UPDATE service_items SET technician_required = true, room_group_id = ${resolved.roomGroupId}, category = ${resolved.category}, updated_at = now() WHERE id = ${r.id}`;
+        } else {
+          await tx`UPDATE service_items SET technician_required = true, updated_at = now() WHERE id = ${r.id}`;
+        }
+      }
       if (off.length) await tx`UPDATE service_items SET technician_required = false, updated_at = now() WHERE id IN ${tx(off)}`;
       const names = (list: number[]) => rows.filter((r) => list.includes(r.id)).map((r) => r.name);
       await auditOp(tx, req, {
@@ -562,6 +726,7 @@ export function registerTechnicianRoutes(app: FastifyInstance, deps: Deps) {
         },
       });
     });
+    wakeGuestMassageCatalogWatchers();
     return { updated: items.length };
   });
 }

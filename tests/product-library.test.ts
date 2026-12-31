@@ -109,7 +109,8 @@ describe('商品库：统一建档与 SKU 编码（店主 2026-12-11）', () => 
       await runMinuteJobs({ sql: ctx.sql, config: ctx.config }, { info: () => {}, error: (msg, err) => expect.fail(`${msg} ${String(err)}`) }, { birthday: false });
       const lib = await library();
       expect(product(lib, '足疗 60 分钟')).toMatchObject({ skuCode: 'AM0001', codeOrigin: 'library', priceText: '¥198.00', active: true, link: '/admin/catalog/items' });
-      expect(codeOf(lib, product(lib, '足疗 60 分钟'))).toBe('AM-99');
+      // MC3：新建技师项目自动归到「康美」唯一项目分类（product_category_code = AM-01），商品库按唯一分类编码归档
+      expect(codeOf(lib, product(lib, '足疗 60 分钟'))).toBe('AM-01');
       const spa = product(lib, '泰式 SPA');
       expect(spa).toMatchObject({ skuCode: 'AM0002', priceText: '专业 ¥499.00 / 资深 ¥599.00' });
       expect(spa.prices.map((t) => [t.tier, t.label, t.cents])).toEqual([

@@ -12,6 +12,7 @@ import { pinBusinessDayAwayFromNow } from './business-day-pin';
 import { expectFits } from './fits';
 import { loginToMain as login } from './portal';
 import { dropPriceRow, makePriceRow, priceTag } from './price-room';
+import { allowCategoryInRoomMatrix } from './room-matrix-helper';
 
 pinBusinessDayAwayFromNow();
 
@@ -53,10 +54,17 @@ async function prepare(ctx: APIRequestContext) {
   const old = (await items()).find((i) => i.name === ITEM.name);
   if (!old) await send(ctx, 'post', '/api/items', ITEM);
   else if (!old.active) await send(ctx, 'put', `/api/items/${old.id}`, { ...ITEM, active: true });
-  const admin = await get<{ rules: { enabled: boolean }; technicians: { techNo: string }[] }>(ctx, '/api/admin/technicians');
+  await allowCategoryInRoomMatrix(ctx, ITEM.category, ['SPA']);
+  const admin = await get<{ rules: { enabled: boolean }; technicians: { id: number; techNo: string; name: string; gender: string; grade: string; allItems?: boolean; active: boolean }[] }>(
+    ctx,
+    '/api/admin/technicians',
+  );
   if (!admin.rules.enabled) await send(ctx, 'put', '/api/admin/technicians/rules', { enabled: true });
-  for (const techNo of TECHS)
-    if (!admin.technicians.some((t) => t.techNo === techNo)) await send(ctx, 'post', '/api/admin/technicians', { techNo, name: `E2E ${techNo}`, gender: 'female', grade: 'professional' });
+  for (const techNo of TECHS) {
+    const tOld = admin.technicians.find((t) => t.techNo === techNo);
+    if (!tOld) await send(ctx, 'post', '/api/admin/technicians', { techNo, name: `E2E ${techNo}`, gender: 'female', grade: 'professional', allItems: true });
+    else if (!tOld.active || !tOld.allItems) await send(ctx, 'put', `/api/admin/technicians/${tOld.id}`, { name: tOld.name, gender: tOld.gender, grade: tOld.grade, allItems: true, active: true });
+  }
   const clock = await clockOf(ctx);
   for (const techNo of TECHS) {
     const t = clock.technicians.find((x) => x.techNo === techNo)!;
@@ -218,7 +226,7 @@ test('价格表把一组改成「派」：钟房能选的房里有这组、能�
   let visitId: number | null = null;
   const codes = async () => (await get<{ code: string }[]>(boss, '/api/clockroom/spaces')).map((x) => x.code);
   try {
-    const { spaceId } = await makePriceRow(boss, {
+    const { categoryId, spaceId } = await makePriceRow(boss, {
       group,
       row: `E2E泰式单人${s}`,
       businessType: `泰式${s}`,
@@ -242,8 +250,9 @@ test('价格表把一组改成「派」：钟房能选的房里有这组、能�
     await expect(dialog).toHaveCount(0);
     await expect(section).toContainText('派技师');
 
-    // 钟房能选的房里有它了；派一个钟进去，房态上这间是使用中
+    // 钟房能选的房里有它了；把测试项目分类配置给该新房型后派一个钟进去，房态上这间是使用中
     expect(await codes()).toContain(code);
+    await allowCategoryInRoomMatrix(boss, ITEM.category, undefined, [categoryId]);
     const board = await get<{ tags: { code: string; zone: string; kind: string; active: boolean; locked: boolean; visit: unknown }[] }>(boss, '/api/frontdesk/board');
     const tag = board.tags.filter((t) => t.zone === 'male' && t.kind === 'normal' && t.active && !t.locked && !t.visit).reverse()[0]!;
     const r = await send<{ visits: { id: number }[] }>(boss, 'post', '/api/frontdesk/checkins', { clientKey: randomUUID(), guests: [{ tagCode: tag.code, zone: 'male', guestLabel: 'E2E 泰式房' }] });

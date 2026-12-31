@@ -143,16 +143,12 @@ test('切换生效：同步、新建、停用、恢复', async ({ step }) => {
       [id.busy, 'busy', '正在做 1 位'],
       [id.card, 'unused', '次卡 1 张没用完'],
     ]);
-    // 康养板块的老项目用着「康养」「足部疗愈」两个分类：认不准，要选；SPA 只用「SPA身体」、中医没有老项目，都不用选
-    expect(plan.choose.map((c) => [c.name, [...c.options].sort()])).toEqual([['合成腰背疏通', ['康养', '足部疗愈'].sort()]]);
+    // MC3 唯一分类收口：每个板块对应唯一项目分类，不再有多分类歧义，plan.choose 为空
+    expect(plan.choose).toEqual([]);
 
-    const none = await activate(first.id, { planHash: plan.planHash });
-    expect([none.status, errCode(none)]).toEqual([422, 'PRICE_ITEM_CATEGORY_NEEDED']);
-    const bad = await activate(first.id, { planHash: plan.planHash, itemCategories: { [plan.choose[0]!.entryKey]: '随便写的' } });
-    expect([bad.status, errCode(bad)]).toEqual([422, 'PRICE_ITEM_CATEGORY_NEEDED']);
     // 看过以后又多了一个不在表里的：拒绝，再看一眼
     const late = await makeItem('合成旧项目丁', 'SPA身体');
-    const stale = await activate(first.id, { planHash: plan.planHash, itemCategories: { [plan.choose[0]!.entryKey]: '康养' } });
+    const stale = await activate(first.id, { planHash: plan.planHash });
     expect([stale.status, errCode(stale)]).toEqual([409, 'PRICE_PLAN_CHANGED']);
     await ctx.sql`UPDATE service_items SET active = false WHERE id = ${late}`;
     expect((await get<PriceCatalogOverview>('/api/admin/price-catalog')).active).toBeNull();
@@ -161,19 +157,19 @@ test('切换生效：同步、新建、停用、恢复', async ({ step }) => {
     expect((await api(ctx.app, ctx.clerk, 'GET', `/api/admin/price-catalog/sets/${first.id}/item-plan`)).status).toBe(403);
   });
 
-  await step('切换：名称、时长、钟型、价格照价目表，分类不动；括号写法不同的是同一个；新建的分类接得上；停掉的不删；原样重提不再做一遍', async () => {
+  await step('切换：名称、时长、钟型、价格、分类照价目表与唯一项目分类对齐；括号写法不同的是同一个；停掉的不删；旧单提成不变；原样重提不再做一遍', async () => {
     const plan = await planOf(first.id);
-    const body = { opKey: randomUUID(), draftId: first.id, planHash: plan.planHash, itemCategories: { [plan.choose[0]!.entryKey]: '足部疗愈' } };
+    const body = { opKey: randomUUID(), draftId: first.id, planHash: plan.planHash };
     const r = await post('/api/admin/price-catalog/activate', body);
     expect(r.status, JSON.stringify(r.body)).toBe(200);
 
-    // 60 分钟单钟 → 80 分钟双钟（70 分钟以内是单钟）：原来标的单钟去掉、按时长算；分类照旧
-    expect(await item(id.full)).toMatchObject({ name: '合成全身舒压', category: 'SPA身体', durationMinutes: 80, clockKind: null, active: true, catalogManaged: false });
+    // 60 分钟单钟 → 80 分钟双钟（70 分钟以内是单钟）：分类与唯一项目分类（SPA / 康养 / 中医 / 助浴）对齐，旧单走 spec_history 提成不变
+    expect(await item(id.full)).toMatchObject({ name: '合成全身舒压', category: 'SPA', durationMinutes: 80, clockKind: null, active: true, catalogManaged: false });
     expect(await tiers(id.full)).toEqual({ professional: 49900, premium: 59900 });
     expect(await item(id.bath)).toMatchObject({ name: '合成药浴（女宾）', category: '助浴', active: true });
     expect(await named('合成药浴（女宾）')).toHaveLength(1);
-    expect((await named('合成热石舒压'))[0]).toMatchObject({ category: 'SPA身体', durationMinutes: 90, active: true, catalogManaged: true });
-    expect((await named('合成腰背疏通'))[0]).toMatchObject({ category: '足部疗愈', active: true });
+    expect((await named('合成热石舒压'))[0]).toMatchObject({ category: 'SPA', durationMinutes: 90, active: true, catalogManaged: true });
+    expect((await named('合成腰背疏通'))[0]).toMatchObject({ category: '康养', active: true });
     expect((await named('合成艾灸'))[0]).toMatchObject({ category: '中医', active: true });
     expect([(await item(id.gone)).active, (await item(id.busy)).active, (await item(id.card)).active, (await item(id.water)).active]).toEqual([false, true, true, true]);
     expect([(await item(id.busy)).stopAt, (await item(id.card)).stopAt].every(Boolean)).toBe(true);
@@ -231,7 +227,7 @@ test('切换生效：同步、新建、停用、恢复', async ({ step }) => {
     expect([names(plan.create), names(plan.stop), plan.choose]).toEqual([[], ['合成旧项目丙', '合成艾灸'].sort(), []]);
     const r = await activate(second.id, { planHash: plan.planHash });
     expect(r.status, JSON.stringify(r.body)).toBe(200);
-    expect(await item(id.gone)).toMatchObject({ active: true, category: 'SPA身体' });
+    expect(await item(id.gone)).toMatchObject({ active: true, category: 'SPA' });
     expect(await tiers(id.gone)).toEqual({ professional: 45900, premium: 55900 });
     const moxa = (await named('合成艾灸'))[0]!;
     expect(moxa.active).toBe(false);
@@ -255,7 +251,7 @@ test('切换生效：同步、新建、停用、恢复', async ({ step }) => {
     const e = await entry('合成全身舒压');
     const edited = await post(`/api/admin/price-catalog/entries/${e.id}`, { ...e, name: '合成全身舒压（新）', durationMinutes: 70, opKey: randomUUID() });
     expect(edited.status, JSON.stringify(edited.body)).toBe(200);
-    expect(await item(id.full)).toMatchObject({ name: '合成全身舒压（新）', durationMinutes: 70, category: 'SPA身体', active: true });
+    expect(await item(id.full)).toMatchObject({ name: '合成全身舒压（新）', durationMinutes: 70, category: 'SPA', active: true });
     expect(await commissionBase()).toBe(baseBefore);
 
     const hot = (await named('合成热石舒压'))[0]!;
@@ -286,14 +282,14 @@ test('技师项目正式表：照生效中的价目表核对、套用', async ({
     await switchTo([['SPA', 1, '合成全身舒压（新）', '房间', '80min', 499, 599], NEW_SPA, CARE], '第三份');
     const full = (await named('合成全身舒压（新）'))[0]!;
     const hot = (await named('合成热石舒压')).find((i) => i.active)!;
-    // 以前的样子：从价目表新建的分类写板块名「SPA」；时长也被人在消费项目里改过
-    await ctx.sql`UPDATE service_items SET category = 'SPA', catalog_category_kept = false WHERE id = ${hot.id}`;
+    // 以前的样子：旧分类写「SPA身体」与唯一分类「SPA」不一致；时长也被人在消费项目里改过
+    await ctx.sql`UPDATE service_items SET category = 'SPA身体', catalog_category_kept = false WHERE id = ${hot.id}`;
     await ctx.sql`UPDATE service_items SET duration_minutes = 50 WHERE id = ${full.id}`;
     const stray = await makeItem('合成另建项目', 'SPA身体');
     const plan = await get<OfficialPlan>(URL);
     expect(plan.counts).toMatchObject({ same: 1, update: 2, create: 0, outside: 1 });
     const row = (name: string) => plan.rows.find((r) => r.name === name)!;
-    expect(row('合成热石舒压').changes.join()).toContain('分类 SPA → SPA身体');
+    expect(row('合成热石舒压').changes.join()).toContain('分类 SPA身体 → SPA');
     expect(row('合成全身舒压（新）').changes).toEqual(['时长 50 分钟 → 80 分钟']);
     expect(row('合成另建项目')).toMatchObject({ action: 'outside', itemId: stray, stop: 'now' });
     expect(plan.toStop).toBe(1);
@@ -309,7 +305,7 @@ test('技师项目正式表：照生效中的价目表核对、套用', async ({
     expect(done.map((r) => r.status)).toEqual([200, 200]);
     expect(done.map((r) => r.body.replayed).sort()).toEqual([false, true]);
     for (const r of done) expect(r.body).toMatchObject({ updated: 2, created: 0, stopped: 1 });
-    expect(await item(hot.id)).toMatchObject({ category: 'SPA身体' });
+    expect(await item(hot.id)).toMatchObject({ category: 'SPA' });
     expect(await item(full.id)).toMatchObject({ durationMinutes: 80 });
     expect((await item(stray)).active).toBe(false);
     expect((await ctx.sql<{ n: number }[]>`SELECT count(*)::int AS n FROM service_item_spec_history`)[0]!.n).toBe(before + 2);
@@ -321,10 +317,10 @@ test('技师项目正式表：照生效中的价目表核对、套用', async ({
     expect([other.status, errCode(other)]).toEqual([409, 'CLIENT_KEY_REUSED']);
     const stale = await post(URL, { clientKey: randomUUID(), planHash: plan.planHash });
     expect([stale.status, errCode(stale)]).toEqual([409, 'OFFICIAL_PLAN_STALE']);
-    // 改分类以后启动对齐不会又改回板块名
+    // 改分类以后启动对齐保持唯一项目分类
     const { alignPriceItemCategories } = await import('../src/server/modules/price-catalog');
     await alignPriceItemCategories(ctx.sql);
-    expect((await item(hot.id)).category).toBe('SPA身体');
+    expect((await item(hot.id)).category).toBe('SPA');
   });
   await step('次卡没用完的列着、能自己点停；旧时长历史只追加', async () => {
     const stray = await makeItem('合成次卡项目', 'SPA身体');

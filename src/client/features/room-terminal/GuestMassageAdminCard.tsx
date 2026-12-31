@@ -44,6 +44,21 @@ export function GuestMassageAdminCard() {
 
   if (!data || !draft) return null;
 
+  const groupList = data.groups ?? [];
+
+  const toggleGroupId = (field: 'room' | 'lounge', id: number) => {
+    setDraft((cur) => {
+      if (!cur) return cur;
+      const idField = field === 'room' ? 'roomGroupIds' : 'loungeGroupIds';
+      const nameField = field === 'room' ? 'roomGroups' : 'loungeGroups';
+      const curIds = cur[idField] ?? [];
+      const nextIds = curIds.includes(id) ? curIds.filter((x) => x !== id) : [...curIds, id];
+      const byId = new Map(groupList.map((g) => [g.id, g.name]));
+      const nextNames = nextIds.map((x) => byId.get(x)).filter((n): n is string => Boolean(n));
+      return { ...cur, [idField]: nextIds, [nameField]: nextNames };
+    });
+  };
+
   const toggleGroup = (field: 'roomGroups' | 'loungeGroups', groupName: string) => {
     setDraft((cur) => {
       if (!cur) return cur;
@@ -196,34 +211,70 @@ export function GuestMassageAdminCard() {
 
       {/* 2. 系统项目分类映射与解锁参数 */}
       <div className="space-y-3 rounded-lg border border-line bg-paper/60 p-3.5">
-        <div className="text-[14px] font-semibold">系统项目分类归属（留空则按默认规则自动匹配）</div>
+        <div className="text-[14px] font-semibold">系统项目分类归属（按唯一项目分类编号联动，改名不失效；留空按默认规则匹配）</div>
         <div className="grid grid-cols-1 gap-4 lg:grid-cols-2">
           <div>
-            <p className="mb-2 text-[13px] font-medium text-ink-2">包房按摩 APK（默认匹配：SPA / 康养 / 中医（对客显示「中式理疗」） / 面护 / 头疗 / 足浴包房）</p>
+            <p className="mb-2 text-[13px] font-medium text-ink-2">包房按摩 APK（仅列房厅可排房分类；对客展示名可在「项目分类」中自定义）</p>
             <div className="flex flex-wrap gap-2">
-              {data.allGroups.map((g) => {
-                const on = draft.roomGroups.includes(g);
-                return (
-                  <Button key={`room-${g}`} size="sm" variant={on ? 'primary' : 'secondary'} disabled={!data.canEditConfig || busy} onClick={() => toggleGroup('roomGroups', g)}>
-                    {g}
-                  </Button>
-                );
-              })}
+              {groupList.length > 0
+                ? groupList.map((g) => {
+                    const on = (draft.roomGroupIds ?? []).includes(g.id);
+                    return (
+                      <Button
+                        key={`room-${g.id}`}
+                        size="sm"
+                        variant={on ? 'primary' : 'secondary'}
+                        disabled={!data.canEditConfig || busy}
+                        onClick={() => toggleGroupId('room', g.id)}
+                        data-testid={`gm-room-group-${g.id}`}
+                      >
+                        {g.name}
+                        {g.guestDisplayName ? `（对客：${g.guestDisplayName}）` : ''}
+                      </Button>
+                    );
+                  })
+                : data.allGroups.map((g) => {
+                    const on = draft.roomGroups.includes(g);
+                    return (
+                      <Button key={`room-${g}`} size="sm" variant={on ? 'primary' : 'secondary'} disabled={!data.canEditConfig || busy} onClick={() => toggleGroup('roomGroups', g)}>
+                        {g}
+                      </Button>
+                    );
+                  })}
             </div>
           </div>
           <div>
-            <p className="mb-2 text-[13px] font-medium text-ink-2">休息按摩 APK（对应休息沙发，默认匹配：足浴 / 采耳；足浴包房等包房分类已统一归属包房按摩）</p>
+            <p className="mb-2 text-[13px] font-medium text-ink-2">休息按摩 APK（对应休息沙发，默认匹配：大堂按摩 / 足浴 / 采耳；包房足浴等包房分类统一归属包房按摩）</p>
             <div className="flex flex-wrap gap-2">
-              {data.allGroups
-                .filter((g) => !isRoomOnlyMassageGroup(g))
-                .map((g) => {
-                  const on = draft.loungeGroups.includes(g);
-                  return (
-                    <Button key={`lounge-${g}`} size="sm" variant={on ? 'primary' : 'secondary'} disabled={!data.canEditConfig || busy} onClick={() => toggleGroup('loungeGroups', g)}>
-                      {g}
-                    </Button>
-                  );
-                })}
+              {groupList.length > 0
+                ? groupList
+                    .filter((g) => !isRoomOnlyMassageGroup(g.name))
+                    .map((g) => {
+                      const on = (draft.loungeGroupIds ?? []).includes(g.id);
+                      return (
+                        <Button
+                          key={`lounge-${g.id}`}
+                          size="sm"
+                          variant={on ? 'primary' : 'secondary'}
+                          disabled={!data.canEditConfig || busy}
+                          onClick={() => toggleGroupId('lounge', g.id)}
+                          data-testid={`gm-lounge-group-${g.id}`}
+                        >
+                          {g.name}
+                          {g.guestDisplayName ? `（对客：${g.guestDisplayName}）` : ''}
+                        </Button>
+                      );
+                    })
+                : data.allGroups
+                    .filter((g) => !isRoomOnlyMassageGroup(g))
+                    .map((g) => {
+                      const on = draft.loungeGroups.includes(g);
+                      return (
+                        <Button key={`lounge-${g}`} size="sm" variant={on ? 'primary' : 'secondary'} disabled={!data.canEditConfig || busy} onClick={() => toggleGroup('loungeGroups', g)}>
+                          {g}
+                        </Button>
+                      );
+                    })}
             </div>
           </div>
         </div>

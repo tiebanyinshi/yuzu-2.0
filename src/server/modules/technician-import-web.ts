@@ -11,7 +11,7 @@
 import { createHash } from 'node:crypto';
 import type { FastifyInstance } from 'fastify';
 import { z } from 'zod';
-import { TECH_GRADE_LABELS } from '@shared/technicians';
+import { MAX_TECH_SKILL_ITEMS, TECH_GRADE_LABELS } from '@shared/technicians';
 import { maskPhone } from '@shared/mask';
 import { TECHNICIAN_IMPORT_HEADERS, type TechnicianImportRowLoose } from '@shared/technician-import';
 import type { TechnicianImportPreview } from '@shared/technician-import-web';
@@ -25,6 +25,7 @@ import { csvReply, toCsv } from '../lib/csv';
 import { currentStoreId } from '../lib/store-context';
 import { withTx } from '../lib/tx';
 import { readTechnicianFile } from '../spreadsheets/run';
+import { wakeGuestMassageCatalogWatchers } from './guest-massage-live';
 
 const FileInput = z
   .object({
@@ -45,6 +46,8 @@ interface Existing {
   name: string;
   gender: string;
   grade: string;
+  allItems: boolean;
+  skillItemIds: number[];
   nickname: string;
   phone: string;
   groupId: number | null;
@@ -61,27 +64,65 @@ async function plan(
   tx: Tx,
   f: z.output<typeof FileInput>,
   parsed: Awaited<ReturnType<typeof readTechnicianFile>>,
-): Promise<{ preview: TechnicianImportPreview; rows: TechnicianImportRowLoose[]; existing: Map<string, Existing> }> {
+): Promise<{
+  preview: TechnicianImportPreview;
+  rows: TechnicianImportRowLoose[];
+  existing: Map<string, Existing>;
+  skillIdsByTechNo: Map<string, number[]>;
+}> {
   const storeId = currentStoreId();
   const existing = new Map(
     (
       await tx<Existing[]>`
-        SELECT id, tech_no, name, gender, grade, nickname, phone, group_id, height_cm, weight_kg, star, updated_at FROM technicians WHERE store_id = ${storeId}`
-    ).map((t) => [t.techNo, t]),
+        SELECT id, tech_no, name, gender, grade, all_items, skill_item_ids, nickname, phone, group_id, height_cm, weight_kg, star, updated_at
+        FROM technicians WHERE store_id = ${storeId}`
+    ).map((t) => [t.techNo, { ...t, skillItemIds: (t.skillItemIds ?? []).map(Number) }]),
   );
   const groupRows = await tx<{ id: number; name: string; active: boolean }[]>`SELECT id, name, active FROM technician_groups WHERE store_id = ${storeId}`;
   const groups = new Map(groupRows.map((g) => [gk(g.name), g]));
   const groupName = new Map(groupRows.map((g) => [Number(g.id), g.name]));
+  // MC1：按唯一项目分类展开当前在用需技师项目 ID
+  const itemGroups = await tx<{ id: number; name: string }[]>`SELECT id::int AS id, name FROM item_room_groups ORDER BY sort_order, id`;
+  const itemGroupByName = new Map(itemGroups.map((g) => [g.name, g.id]));
+  const itemRows = await tx<{ id: number; roomGroupId: number }[]>`
+    SELECT id::int AS id, room_group_id::int AS room_group_id
+    FROM service_items
+    WHERE active AND technician_required AND dish_deleted_at IS NULL AND room_group_id IS NOT NULL
+    ORDER BY id`;
+  const itemsByGroupId = new Map<number, number[]>();
+  for (const it of itemRows) {
+    itemsByGroupId.set(it.roomGroupId, [...(itemsByGroupId.get(it.roomGroupId) ?? []), it.id]);
+  }
+
   const errors = [...parsed.errors];
   const out: TechnicianImportPreview['rows'] = [];
   const newGroups = new Map<string, string>();
   const reactivate = new Map<string, string>();
+  const skillIdsByTechNo = new Map<string, number[]>();
+  let unskilledNewCount = 0;
+
   for (const r of parsed.rows) {
     if (r.group) {
       const g = groups.get(gk(r.group));
       if (!g) newGroups.set(gk(r.group), r.group);
       else if (!g.active) reactivate.set(gk(r.group), g.name);
     }
+    const cats = r.skillCategories ?? [];
+    let expandedSkillIds: number[] = [];
+    if (cats.length > 0) {
+      const unknown = cats.filter((c) => !itemGroupByName.has(c));
+      if (unknown.length > 0) {
+        errors.push({ line: r.line, message: `可做项目分类「${unknown.join('、')}」不存在，请对照「价目与套餐 → 项目分类」填写` });
+        continue;
+      }
+      expandedSkillIds = [...new Set(cats.flatMap((c) => itemsByGroupId.get(itemGroupByName.get(c)!) ?? []))];
+      if (expandedSkillIds.length > MAX_TECH_SKILL_ITEMS) {
+        errors.push({ line: r.line, message: `按分类展开的单品技能超出 ${MAX_TECH_SKILL_ITEMS} 项上限` });
+        continue;
+      }
+      skillIdsByTechNo.set(r.techNo, expandedSkillIds);
+    }
+
     const had = existing.get(r.techNo);
     if (!had) {
       const gender = r.gender ?? f.defaultGender;
@@ -89,7 +130,26 @@ async function plan(
         errors.push({ line: r.line, message: `工号 ${r.techNo} 是新技师，要写性别（或在上面选「没写性别的按」）` });
         continue;
       }
-      out.push({ line: r.line, techNo: r.techNo, name: r.name, action: 'create', changes: [`${gender === 'male' ? '男' : '女'}，${TECH_GRADE_LABELS[r.grade]}`, ...profileText(r)], notes: [] });
+      const notes: string[] = [];
+      const skillText: string[] = [];
+      if (cats.length > 0) {
+        skillText.push(`可做分类「${cats.join('、')}」（展开 ${expandedSkillIds.length} 项单品）`);
+        if (expandedSkillIds.length === 0) {
+          unskilledNewCount += 1;
+          notes.push('所选分类下当前无在用项目：导入后暂未开通技能（0 项）');
+        }
+      } else {
+        unskilledNewCount += 1;
+        notes.push('未填「可做项目分类」：导入后暂未开通技能（0 项），请在导入完成后一键按分类补配');
+      }
+      out.push({
+        line: r.line,
+        techNo: r.techNo,
+        name: r.name,
+        action: 'create',
+        changes: [`${gender === 'male' ? '男' : '女'}，${TECH_GRADE_LABELS[r.grade]}`, ...profileText(r), ...skillText],
+        notes,
+      });
       continue;
     }
     const changes: string[] = [];
@@ -102,6 +162,16 @@ async function plan(
     if (r.heightCm !== null && r.heightCm !== had.heightCm) changes.push(`身高 ${had.heightCm ?? '空'} → ${r.heightCm} 厘米`);
     if (r.weightKg !== null && r.weightKg !== had.weightKg) changes.push(`体重 ${had.weightKg ?? '空'} → ${r.weightKg} 公斤`);
     if (r.star !== null && r.star !== had.star) changes.push(`星级 ${had.star ?? '空'} → ${r.star} 星`);
+    if (cats.length > 0 && !had.allItems) {
+      const added = expandedSkillIds.filter((id) => !had.skillItemIds.includes(id));
+      if (added.length > 0) {
+        if (had.skillItemIds.length + added.length > MAX_TECH_SKILL_ITEMS) {
+          errors.push({ line: r.line, message: `工号 ${r.techNo} 追加技能后超出 ${MAX_TECH_SKILL_ITEMS} 项单品上限` });
+          continue;
+        }
+        changes.push(`追加可做项目 ${added.length} 项（按「${cats.join('、')}」）`);
+      }
+    }
     const notes: string[] = [];
     if (r.name !== had.name) notes.push(`名册里叫「${had.name}」，姓名不改`);
     if (r.gender && r.gender !== had.gender) notes.push('性别与名册不同，不改');
@@ -120,13 +190,14 @@ async function plan(
     rows: out,
     planHash: '',
     applied: false,
+    unskilledNewCount,
   };
   // 摘要：要做的事 + 要改的那几位技师此刻的版本（预览以后被别人改过就对不上）
   const touched = out.filter((r) => r.action === 'update').map((r) => existing.get(r.techNo)!);
   preview.planHash = createHash('sha256')
     .update(JSON.stringify({ rows: parsed.rows, out, errors, groups: preview.groupsCreated, versions: touched.map((t) => [t.id, new Date(t.updatedAt).toISOString()]), store: storeId }))
     .digest('hex');
-  return { preview, rows: parsed.rows, existing };
+  return { preview, rows: parsed.rows, existing, skillIdsByTechNo };
 }
 
 function profileText(r: TechnicianImportRowLoose): string[] {
@@ -153,9 +224,9 @@ export async function previewTechnicianImport(deps: Deps, raw: unknown): Promise
 export async function applyTechnicianImport(deps: Deps, raw: unknown, ctx: OpContext): Promise<TechnicianImportPreview> {
   const f = parse(ApplyInput, raw);
   const parsed = await readTechnicianFile(f);
-  return withTx(deps.sql, async (tx) => {
+  const result = await withTx(deps.sql, async (tx) => {
     await lockImport(tx);
-    const { preview, rows, existing } = await plan(tx, f, parsed);
+    const { preview, rows, existing, skillIdsByTechNo } = await plan(tx, f, parsed);
     if (preview.errors.length) throw unprocessable('IMPORT_INVALID', `有 ${preview.errors.length} 行要改，一行都没有导入；改好后重新预览`);
     if (preview.planHash !== f.planHash) throw conflict('IMPORT_STALE', '预览以后名册或文件变了，请重新预览再导入');
     const storeId = currentStoreId();
@@ -170,13 +241,17 @@ export async function applyTechnicianImport(deps: Deps, raw: unknown, ctx: OpCon
     }
     const groups = new Map((await tx<{ id: number; name: string }[]>`SELECT id, name FROM technician_groups WHERE store_id = ${storeId}`).map((g) => [gk(g.name), Number(g.id)]));
     const groupOf = (name: string | null) => (name ? (groups.get(gk(name)) ?? null) : null);
+    const createdUnskilledIds: number[] = [];
     for (const p of preview.rows.filter((x) => x.action === 'create')) {
       const r = byNo.get(p.techNo)!;
-      await tx`
-        INSERT INTO technicians (store_id, tech_no, name, gender, grade, skills, active, sort_order, note, created_by, nickname, kind, hired_on, group_id,
+      const skillItemIds = skillIdsByTechNo.get(p.techNo) ?? [];
+      const [ins] = await tx<{ id: number }[]>`
+        INSERT INTO technicians (store_id, tech_no, name, gender, grade, all_items, skills, skill_item_ids, active, sort_order, note, created_by, nickname, kind, hired_on, group_id,
                                  phone, height_cm, weight_kg, star, listed)
-        VALUES (${storeId}, ${r.techNo}, ${r.name}, ${r.gender ?? f.defaultGender!}, ${r.grade}, '{}'::text[], true, 0, '', ${ctx.actor.id}, ${r.nickname}, '', ${r.hiredOn},
-                ${groupOf(r.group)}, ${r.phone ?? ''}, ${r.heightCm}, ${r.weightKg}, ${r.star}, true)`;
+        VALUES (${storeId}, ${r.techNo}, ${r.name}, ${r.gender ?? f.defaultGender!}, ${r.grade}, false, '{}'::text[], ${skillItemIds}::bigint[], true, 0, '', ${ctx.actor.id}, ${r.nickname}, '', ${r.hiredOn},
+                ${groupOf(r.group)}, ${r.phone ?? ''}, ${r.heightCm}, ${r.weightKg}, ${r.star}, true)
+        RETURNING id::int AS id`;
+      if (skillItemIds.length === 0 && ins) createdUnskilledIds.push(ins.id);
     }
     const updates = preview.rows.filter((x) => x.action === 'update').sort((a, b) => existing.get(a.techNo)!.id - existing.get(b.techNo)!.id);
     for (const p of updates) {
@@ -188,9 +263,12 @@ export async function applyTechnicianImport(deps: Deps, raw: unknown, ctx: OpCon
       if (!now || new Date(now.updatedAt).getTime() !== new Date(had.updatedAt).getTime()) {
         throw conflict('IMPORT_STALE', `预览以后 ${p.techNo} 号的档案被改过，请重新预览再导入`);
       }
+      const addIds = skillIdsByTechNo.get(p.techNo) ?? [];
+      const nextSkillIds = !had.allItems && addIds.length > 0 ? [...new Set([...had.skillItemIds, ...addIds])] : had.skillItemIds;
       await tx`
         UPDATE technicians SET nickname = ${r.nickname || had.nickname}, phone = ${r.phone ?? had.phone}, group_id = ${r.group ? groupOf(r.group) : had.groupId},
-               height_cm = ${r.heightCm ?? had.heightCm}, weight_kg = ${r.weightKg ?? had.weightKg}, star = ${r.star ?? had.star}, updated_at = now()
+               height_cm = ${r.heightCm ?? had.heightCm}, weight_kg = ${r.weightKg ?? had.weightKg}, star = ${r.star ?? had.star},
+               skill_item_ids = ${nextSkillIds}::bigint[], updated_at = now()
         WHERE id = ${had.id}`;
     }
     await auditOp(tx, ctx, {
@@ -203,14 +281,18 @@ export async function applyTechnicianImport(deps: Deps, raw: unknown, ctx: OpCon
         updated: updates.map((x) => ({ techNo: x.techNo, changes: x.changes })),
       },
     });
-    return { ...preview, applied: true };
+    return { ...preview, applied: true, createdUnskilledIds };
   });
+  wakeGuestMassageCatalogWatchers();
+  return result;
 }
 
 /** 模板：第一行是填写须知（导入时跳过），第二行是表头 */
 export function technicianImportTemplate(): string {
   return toCsv([
-    ['填写须知：一行一位技师；工号、姓名必填，新技师还要写性别；电话 11 位；身高写厘米、体重写公斤（写「斤」的按一半算）；星级 1–10；技师等级写 专业 / 资深（不写按专业）；这一行导入时跳过'],
+    [
+      '填写须知：一行一位技师；工号、姓名必填，新技师还要写性别；电话 11 位；身高写厘米、体重写公斤（写「斤」的按一半算）；星级 1–10；技师等级写 专业 / 资深（不写按专业）；可做项目分类选填（多个用顿号或逗号分隔，按分类展开当前在用单品；不填则导入后暂未开通技能）；这一行导入时跳过',
+    ],
     [...TECHNICIAN_IMPORT_HEADERS],
   ]);
 }
