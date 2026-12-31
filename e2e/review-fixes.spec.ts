@@ -1,5 +1,6 @@
 // 首版审查问题的回归验证（依赖演示数据：店主 linlan / 店员 xiaozhou，密码 yuzu2026）。
 import { expect, test, type Page } from '@playwright/test';
+import type { Catalog } from '../src/shared/types';
 import { ensureShift } from './shift';
 import { relaxRechargeMinimum } from './membership';
 import { passPortal } from './portal';
@@ -143,6 +144,53 @@ test.describe('待确认操作在关闭、刷新、重新登录后仍可处理',
     expect(await rechargeCount(page, '秦朗')).toBe(countBefore + 1);
   });
 
+  test('重提充值时本机读取失败：核对页仍锁定，原请求迟到后按原号查回一次', async ({ page }) => {
+    await login(page, 'xiaozhou');
+    await openMember(page, '唐果');
+    const before = await balance(page, '唐果');
+    const countBefore = await rechargeCount(page, '唐果');
+    const late = await lateRequest(page, '**/api/recharges');
+    await prepareRecharge(page, /轻享 300/, '现金');
+    const submit = page.getByRole('button', { name: /确认入账/ });
+    const check = page.getByRole('button', { name: '查询这笔操作的结果' });
+    await submit.click();
+    await check.click();
+    const saved = () => page.evaluate(() => localStorage.getItem('yuzu.pendingOps.v1'));
+    const original = await saved();
+    expect(original).toContain(late.key());
+    let retries = 0;
+    page.on('request', (r) => {
+      if (r.url().endsWith('/api/recharges') && r.method() === 'POST') retries++;
+    });
+
+    // 只让重提时读取原单失败一次，避免页面其他读取先触发故障。
+    await page.getByRole('button', { name: '按原内容重新提交' }).evaluate((button: HTMLButtonElement) => {
+      const get = Storage.prototype.getItem;
+      Storage.prototype.getItem = function (key) {
+        if (key === 'yuzu.pendingOps.v1') {
+          Storage.prototype.getItem = get;
+          throw new DOMException('读取失败', 'SecurityError');
+        }
+        return get.call(this, key);
+      };
+      button.click();
+    });
+    await expect(page.getByRole('button', { name: '返回修改' })).toBeDisabled();
+    await expect(submit).toBeDisabled();
+    await expect(page.getByText(/本机无法核对原单，未重新提交/)).toBeVisible();
+    await expect(check).toBeVisible();
+    expect(await saved()).toBe(original);
+    expect((await late.deliver()).status).toBe(200);
+    const lookup = page.waitForResponse(`**/api/operations/${late.key()}?type=recharge`);
+    await check.click();
+    expect((await lookup).ok()).toBe(true);
+    await expect(page.getByRole('heading', { name: '充值已入账' })).toBeVisible();
+    expect(retries).toBe(0);
+    expect(await saved()).toBeNull();
+    expect(await balance(page, '唐果')).toEqual({ principal: before.principal + 30000, bonus: before.bonus });
+    expect(await rechargeCount(page, '唐果')).toBe(countBefore + 1);
+  });
+
   test('查不到时确认作废：原请求随后才到达也不入账，重新填写只入账一次', async ({ page }) => {
     await login(page, 'xiaozhou');
     await openMember(page, '姜禾');
@@ -247,6 +295,44 @@ test.describe('待确认操作在关闭、刷新、重新登录后仍可处理',
     const after = await balance(page, '黎明月');
     expect(before.principal + before.bonus - (after.principal + after.bonus)).toBe(5800);
   });
+});
+
+test('核实收款后同一充值套餐改价，必须重新核实新金额', async ({ page }) => {
+  await page.clock.install();
+  await login(page, 'xiaozhou');
+  await openMember(page, '秦朗');
+  await prepareRecharge(page, /轻享 300/, '现金');
+  const submit = page.getByRole('button', { name: /确认入账/ });
+  await expect(submit).toContainText('300.00');
+  await expect(submit).toBeEnabled();
+
+  // 模拟另一台电脑调价，触发正常的目录刷新，不改共享套餐。
+  await page.route('**/api/catalog', async (route) => {
+    const catalog = (await (await route.fetch()).json()) as Catalog;
+    catalog.plans.find((plan) => plan.name === '轻享 300')!.payAmount = 50000;
+    await route.fulfill({ json: catalog });
+  });
+  const refreshCatalog = async () => {
+    await page.clock.fastForward(61_000);
+    await page.evaluate(() => window.dispatchEvent(new Event('focus')));
+  };
+  await refreshCatalog();
+  await expect(submit).toContainText('500.00');
+  await expect(submit).toBeDisabled();
+  await expect(page.getByRole('checkbox', { name: /我已核实/ })).not.toBeChecked();
+  await page.getByText('我已核实').click();
+  await expect(submit).toBeEnabled();
+
+  // 按新价提交后断网，目录恢复原价也只能处理已提交的 500 元。
+  const late = await lateRequest(page, '**/api/recharges');
+  await submit.click();
+  await expect(page.getByRole('button', { name: '查询这笔操作的结果' })).toBeVisible();
+  await page.unroute('**/api/catalog');
+  await refreshCatalog();
+  await expect(page.getByText('上一笔充值结果待确认')).toBeVisible();
+  await expect(page.getByText('实收金额', { exact: true }).locator('..')).toContainText('500.00');
+  await expect(page.getByText(late.key().slice(0, 8), { exact: true })).toBeVisible();
+  await expect(submit).toHaveCount(0);
 });
 
 test('扣款规则在确认期间被修改：按新构成重新确认后才入账', async ({ page }) => {

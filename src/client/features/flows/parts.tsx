@@ -156,6 +156,7 @@ const UNCERTAIN_REASON = {
   timeout: '服务器长时间没有响应',
   network: '网络连接中断',
   server: '服务器出现异常',
+  storage: '本机无法核对原单，未重新提交',
 } as const;
 
 export function OperationStatus({
