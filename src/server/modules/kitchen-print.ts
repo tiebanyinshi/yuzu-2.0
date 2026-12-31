@@ -51,7 +51,7 @@ import { ctxOf, type Deps, type OpContext } from '../lib/context';
 import { conflict, notFound, unprocessable } from '../lib/errors';
 import { lockOpKey } from '../lib/fences';
 import { auditOp } from '../lib/op-audit';
-import { currentStoreId } from '../lib/store-context';
+import { currentStoreId, DEFAULT_STORE_ID } from '../lib/store-context';
 import { idParam, parse } from '../lib/validate';
 import { enqueueJob } from './devices';
 import { registerKitchenWebUsbRoutes } from './kitchen-webusb';
@@ -644,19 +644,28 @@ const liveSql = (db: Db) => db`
 
 const webusbSql = (db: Db) => db`(d.connection = 'none' AND coalesce((d.options->>'webusb')::boolean, false))`;
 
+/** 按单据所在门店（storeExpr）读取有效打印方式：分店在 store_settings 覆写过的用分店值，否则落回全公司 settings，默认 'local' */
+const storePrintModeSql = (db: Db, storeExpr: ReturnType<Db>) => db`
+  coalesce(
+    CASE WHEN ${storeExpr} <> ${DEFAULT_STORE_ID} THEN (SELECT ss.value #>> '{}' FROM store_settings ss WHERE ss.store_id = ${storeExpr} AND ss.key = 'print_mode') END,
+    (SELECT st.value #>> '{}' FROM settings st WHERE st.key = 'print_mode'),
+    'local'
+  )`;
+
 /**
  * 打印机现在能收厨房单（与 slipPrinterProblem 同一套条件，事务里锁住以后还会再核对一遍）：
  * 停用的、不是小票机、没配好地址的、不是这家店的不进候选——不然它们每一轮都被选中又被跳过，占满一页，后面的单子轮不到（Codex #275 第 1 轮）。
- * 浏览器 WebUSB 直连小票机不受「本机打印」限制；离线、缺纸照样进：交给打印机的「等恢复」队列。
+ * 浏览器 WebUSB 直连小票机不受「本机打印」限制；网口小票机按单据所在门店自己的 print_mode 过滤；离线、缺纸照样进：交给打印机的「等恢复」队列。
  */
-const printerReady = (db: Db, localPrint: boolean) =>
-  localPrint
-    ? db`(d.enabled AND d.kind = 'printer' AND ${webusbSql(db)} AND d.store_id = t.store_id)`
-    : db`(d.enabled AND d.kind = 'printer' AND ((d.connection IN ${db([...NETWORK_CONNECTIONS])} AND d.host IS NOT NULL AND d.port IS NOT NULL) OR ${webusbSql(db)}) AND d.store_id = t.store_id)`;
+const printerReady = (db: Db) => db`
+  (d.enabled AND d.kind = 'printer' AND d.store_id = t.store_id
+   AND (${webusbSql(db)}
+        OR (${storePrintModeSql(db, db`t.store_id`)} <> 'local'
+            AND d.connection IN ${db([...NETWORK_CONNECTIONS])}
+            AND d.host IS NOT NULL AND d.port IS NOT NULL)))`;
 
 /** 派发任务要处理的一页（厨房单 id 大于 after）：首次派发不过期；已有打印记录的自动回补只看最近 24 小时。 */
 async function findCandidates(sql: Sql, now: Date, after: number, limit: number): Promise<Candidate[]> {
-  const localPrint = (await loadSettings(sql)).printMode === 'local';
   const since = new Date(now.getTime() - KITCHEN_TICKET_SCAN_MS);
   const rows = await sql<{ ticketId: number; storeId: number; latestPrintId: number | null; deviceId: number; reason: Exclude<KitchenPrintReason, 'manual'> }[]>`
     WITH latest AS (
@@ -669,7 +678,7 @@ async function findCandidates(sql: Sql, now: Date, after: number, limit: number)
       SELECT t.id AS ticket_id, t.store_id, NULL::bigint AS latest_print_id, d.id AS device_id, 'first' AS reason
       FROM kitchen_tickets t
       JOIN devices d ON d.id = ${printerOf(sql)}
-      WHERE t.id > ${after} AND t.dismissed_at IS NULL AND ${printerReady(sql, localPrint)}
+      WHERE t.id > ${after} AND t.dismissed_at IS NULL AND ${printerReady(sql)}
         AND NOT EXISTS (SELECT 1 FROM kitchen_ticket_prints p WHERE p.ticket_id = t.id) AND ${liveSql(sql)}
       UNION ALL
       -- 打过的：补打打回上一次那台
@@ -683,7 +692,7 @@ async function findCandidates(sql: Sql, now: Date, after: number, limit: number)
                  THEN 'paper_out'
              END AS reason
       FROM latest l JOIN kitchen_tickets t ON t.id = l.ticket_id JOIN device_jobs j ON j.id = l.job_id JOIN devices d ON d.id = j.device_id
-      WHERE ${printerReady(sql, localPrint)} AND ${liveSql(sql)}) x
+      WHERE ${printerReady(sql)} AND ${liveSql(sql)}) x
     WHERE reason IS NOT NULL
     ORDER BY ticket_id LIMIT ${limit}`;
   return rows.map((r) => ({

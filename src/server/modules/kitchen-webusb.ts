@@ -43,6 +43,7 @@ const StatusQuery = z.object({
 const BindInput = z.object({
   clientKey: z.uuid('缺少有效的操作编号，请刷新页面后重试'),
   clientId: z.uuid('浏览器终端标识格式不正确'),
+  expectedVersion: z.number().int().min(0).optional(),
   name: z.string().trim().max(40, '名称最多 40 个字').optional(),
   stationIds: z.array(z.number().int().positive()).max(32),
   barMaster: z.boolean(),
@@ -177,6 +178,7 @@ export async function getBarWebUsbStatus(db: Db, clientId: string): Promise<BarW
           code: mine.code,
           name: mine.name,
           enabled: mine.enabled,
+          version: mine.version,
           status: mine.status,
           statusCode: mine.statusCode,
           queuedCount,
@@ -220,7 +222,9 @@ export async function bindBarWebUsbPrinter(deps: Deps, raw: unknown, ctx: OpCont
     const allBarIds = barStations.map((s) => s.id).sort((a, b) => a - b);
     if (allBarIds.length > 0) {
       await tx`SELECT id FROM kitchen_stations WHERE id IN ${tx(allBarIds)} ORDER BY id FOR NO KEY UPDATE`;
-      await tx`SELECT station_id FROM kitchen_station_printers WHERE store_id = ${storeId} AND station_id IN ${tx(allBarIds)} ORDER BY station_id FOR UPDATE`;
+      await tx`
+        SELECT station_id FROM kitchen_station_printers
+        WHERE store_id = ${storeId} AND station_id IN ${tx(allBarIds)} ORDER BY station_id FOR UPDATE`;
     }
 
     const mKey = barMasterKey(storeId);
@@ -243,6 +247,26 @@ export async function bindBarWebUsbPrinter(deps: Deps, raw: unknown, ctx: OpCont
         }
         return;
       }
+      const myBound =
+        allBarIds.length > 0
+          ? (
+              await tx<{ stationId: number }[]>`
+                SELECT station_id FROM kitchen_station_printers
+                WHERE store_id = ${storeId} AND device_id = ${existing.id} AND station_id IN ${tx(allBarIds)} ORDER BY station_id`
+            ).map((r) => Number(r.stationId))
+          : [];
+      const activeWanted = input.enabled ? wantedStations : [];
+      const wantedMaster = input.enabled && input.barMaster;
+      const myMaster = masterWas === Number(existing.id);
+      const sameName = !input.name?.trim() || input.name.trim() === existing.name;
+      if (existing.enabled === input.enabled && sameName && myMaster === wantedMaster && myBound.length === activeWanted.length && myBound.every((id, idx) => id === activeWanted[idx])) {
+        return;
+      }
+      if (input.expectedVersion !== undefined && existing.version !== input.expectedVersion) {
+        throw conflict('VERSION_CONFLICT', '本机 USB 出单机设置刚改过，请刷新页面后再保存');
+      }
+    } else if (input.expectedVersion !== undefined && input.expectedVersion !== 0) {
+      throw conflict('VERSION_CONFLICT', '本机 USB 出单机状态已变化，请刷新页面后再保存');
     }
 
     for (const sid of wantedStations) {

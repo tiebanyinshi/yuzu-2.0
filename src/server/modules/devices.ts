@@ -59,7 +59,7 @@ import { probe, sendToPrinter } from '../devices/netprint';
 import { erpOpAbandoned } from './erp-ops';
 import { loadSettings } from './settings';
 import { ctxOf } from '../lib/context';
-import { currentStoreId } from '../lib/store-context';
+import { currentStoreId, DEFAULT_STORE_ID } from '../lib/store-context';
 
 // ───────────────────────── 读 ─────────────────────────
 
@@ -777,8 +777,9 @@ async function runJob(deps: Deps, jobId: number) {
     if (isWebUsbPrinter(device)) return null;
     const [cur] = await tx<{ kind: DeviceJobKind }[]>`SELECT kind FROM device_jobs WHERE id = ${jobId} AND status = 'queued' FOR UPDATE`;
     if (!cur) return null;
-    // 打印方式是「本机打印」（8.0.7）或显式禁用网口打印（PRINTER_NETWORK_DISABLED=true）：排着的也不再往网口打印机发
-    if (isNetworkPrinterDisabled() || (await loadSettings(tx)).printMode === 'local') {
+    // 打印方式是「本机打印」（8.0.7）或显式禁用网口打印（PRINTER_NETWORK_DISABLED=true）：按任务所在门店的 print_mode 核对
+    const [jobStore] = await tx<{ mode: string }[]>`SELECT ${storePrintModeSql(tx, tx`j.store_id`)} AS mode FROM device_jobs j WHERE j.id = ${jobId}`;
+    if (isNetworkPrinterDisabled() || jobStore?.mode === 'local') {
       await tx`
         UPDATE device_jobs SET status = 'failed', error_code = 'PRINT_MODE_LOCAL', error_message = ${DEVICE_ERROR_LABELS.PRINT_MODE_LOCAL}, finished_at = now()
         WHERE id = ${jobId} AND status = 'queued'`;
@@ -871,6 +872,13 @@ export async function recoverJobs(deps: Deps, log?: (msg: string, err: unknown) 
   for (const j of queued) enqueueJob(deps, j.id, j.deviceId, log);
 }
 
+const storePrintModeSql = (db: Db, storeExpr: ReturnType<Db>) => db`
+  coalesce(
+    CASE WHEN ${storeExpr} <> ${DEFAULT_STORE_ID} THEN (SELECT ss.value #>> '{}' FROM store_settings ss WHERE ss.store_id = ${storeExpr} AND ss.key = 'print_mode') END,
+    (SELECT st.value #>> '{}' FROM settings st WHERE st.key = 'print_mode'),
+    'local'
+  )`;
+
 /**
  * 断网打印队列（v0.7.28）：每轮心跳之后调用。
  *   · 等了超过「小票机断网时最多等几分钟」（N7，默认 30 分钟，8.0.7 起可改）的不再打，记失败（DEVICE_WAIT_EXPIRED）；
@@ -879,18 +887,16 @@ export async function recoverJobs(deps: Deps, log?: (msg: string, err: unknown) 
 export async function resumeWaitingJobs(deps: Deps, opts: { now?: Date; log?: (msg: string, err: unknown) => void } = {}): Promise<{ resumed: number; expired: number }> {
   const { sql } = deps;
   const now = opts.now ?? new Date();
-  const { printWaitMinutes, printMode } = await loadSettings(sql);
-  // 「本机打印」（8.0.7）：服务器不往网口小票机发，网口机上等恢复的单子也不再等（浏览器 WebUSB 直连机不受本机打印限制，照常等恢复）
-  let droppedCount = 0;
-  if (printMode === 'local') {
-    const dropped = await sql`
-      UPDATE device_jobs j SET status = 'failed', error_code = 'PRINT_MODE_LOCAL', error_message = ${DEVICE_ERROR_LABELS.PRINT_MODE_LOCAL}, finished_at = now()
-      FROM devices d
-      WHERE j.device_id = d.id AND j.status = 'waiting'
-        AND NOT (d.kind = 'printer' AND d.connection = 'none' AND coalesce((d.options->>'webusb')::boolean, false))
-      RETURNING j.id`;
-    droppedCount = dropped.length;
-  }
+  const { printWaitMinutes } = await loadSettings(sql);
+  // 「本机打印」（8.0.7）：按设备所在门店自己的 print_mode 判断，网口机上等恢复的单子不再等（浏览器 WebUSB 直连机不受本机打印限制，照常等恢复）
+  const dropped = await sql`
+    UPDATE device_jobs j SET status = 'failed', error_code = 'PRINT_MODE_LOCAL', error_message = ${DEVICE_ERROR_LABELS.PRINT_MODE_LOCAL}, finished_at = now()
+    FROM devices d
+    WHERE j.device_id = d.id AND j.status = 'waiting'
+      AND NOT (d.kind = 'printer' AND d.connection = 'none' AND coalesce((d.options->>'webusb')::boolean, false))
+      AND ${storePrintModeSql(sql, sql`d.store_id`)} = 'local'
+    RETURNING j.id`;
+  const droppedCount = dropped.length;
   // 厨房单（餐厅第 1 批，ZB7）不过期：等多久都按顺序补打，只有人点「不用打了」才不打（docs/DINING_BUFFET_ROOM.md 第 4.2 节）
   const expired = await sql`
     UPDATE device_jobs SET status = 'failed', error_code = 'DEVICE_WAIT_EXPIRED', error_message = ${`等打印机恢复超过 ${printWaitMinutes} 分钟，没有再打`}, finished_at = now()

@@ -68,13 +68,15 @@ describe('kitchen-webusb shared pure helpers', () => {
     expect(pickWebUsbBulkEndpoint(mixedCfg)?.endpointNumber).toBe(3);
   });
 
-  it('matches saved USB devices strictly by serialNumber first and falls back to unique VID+PID', () => {
+  it('matches saved USB devices strictly by serialNumber first and rejects serial mismatches', () => {
     const d1 = { vendorId: EPSON_USB_VID, productId: 0x0e28, serialNumber: 'X5ZF015772' };
     const d2 = { vendorId: EPSON_USB_VID, productId: 0x0e28, serialNumber: 'X5ZF015799' };
     expect(matchSavedWebUsbDevice([d1, d2], { vendorId: EPSON_USB_VID, productId: 0x0e28, serialNumber: 'X5ZF015799' })).toBe(d2);
+    // Saved serial COFFEE with only MILKTEA connected must return null instead of routing tickets to the wrong printer
+    expect(matchSavedWebUsbDevice([d2], { vendorId: EPSON_USB_VID, productId: 0x0e28, serialNumber: 'X5ZF015772' })).toBeNull();
     // Two identical models without serial saved: refuse ambiguous auto-pick
     expect(matchSavedWebUsbDevice([d1, d2], { vendorId: EPSON_USB_VID, productId: 0x0e28, serialNumber: null })).toBeNull();
-    // Single connected printer without serial reported: safe to auto-reconnect
+    // Single connected printer without serial saved: safe to auto-reconnect
     const noSerial = { vendorId: EPSON_USB_VID, productId: 0x0e28, serialNumber: '' };
     expect(matchSavedWebUsbDevice([noSerial], { vendorId: EPSON_USB_VID, productId: 0x0e28, serialNumber: null })).toBe(noSerial);
   });

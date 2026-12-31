@@ -4,7 +4,9 @@ import { afterAll, beforeAll, describe, expect } from 'vitest';
 import { test } from './steps';
 import type { BarWebUsbPollResponse, BarWebUsbStatus } from '../src/shared/kitchen-webusb';
 import { decodePrintedText } from '../src/server/devices/escpos';
+import { startMockPrinter } from '../src/server/devices/mock-printer';
 import { checkDevicesOnce, resumeWaitingJobs, waitForDeviceJobs } from '../src/server/modules/devices';
+import { dispatchKitchenTickets } from '../src/server/modules/kitchen-print';
 import { createStaff } from '../src/server/modules/staff';
 import { addItem, checkinTag, seqTag } from './desk-kit';
 import { api, login, PASSWORD, setup, type TestContext } from './helpers';
@@ -301,5 +303,79 @@ describe('水吧果吧谷歌浏览器 WebUSB 直连自动接单出单', () => {
       jobId: p3.body.job!.jobId,
       ok: true,
     });
+  });
+
+  test('多门店打印方式独立 + 绑定版本号并发保护：本店 local 不阻断分店 network 网口自动出单，过期版本号拒绝覆盖', async () => {
+    // 过期 expectedVersion 拒绝覆盖
+    const cur = await api<BarWebUsbStatus>(ctx.app, entStaff, 'GET', `/api/kitchen/webusb/status?clientId=${coffeeClientId}`);
+    const staleBind = await api(ctx.app, entStaff, 'POST', '/api/kitchen/webusb/bind', {
+      clientKey: randomUUID(),
+      clientId: coffeeClientId,
+      expectedVersion: (cur.body.device?.version ?? 1) - 1,
+      stationIds: [stationIds['水吧-咖啡']!, stationIds['果吧']!],
+      barMaster: false,
+      enabled: true,
+    });
+    expect(staleBind.status).toBe(409);
+
+    // 新建二店，二店单独覆写 printMode = 'network' 并配网口模拟小票机（一店仍为 'local'）
+    const entity = await api<{ id: number }>(ctx.app, ctx.owner, 'POST', '/api/admin/entities', { name: '二店测试主体' });
+    expect(entity.status).toBe(201);
+    const store2Res = await api<{ id: number }>(ctx.app, ctx.owner, 'POST', '/api/admin/stores', {
+      code: 'WB2',
+      name: '二店福田',
+      entityId: entity.body.id,
+    });
+    expect(store2Res.status).toBe(201);
+
+    const netMock = await startMockPrinter();
+    try {
+      expect((await api(ctx.app, ctx.owner, 'POST', '/api/auth/store', { storeId: store2Res.body.id })).status).toBe(200);
+      expect((await api(ctx.app, ctx.owner, 'PUT', '/api/settings', { printMode: 'network' })).status).toBe(200);
+      expect((await api(ctx.app, ctx.owner, 'PUT', '/api/admin/dining/rules', { enabled: true })).status).toBe(200);
+      const dev = await api<{ id: number }>(ctx.app, ctx.owner, 'POST', '/api/devices', {
+        clientKey: randomUUID(),
+        code: 'PRN-S2-01',
+        name: '二店网口热菜机',
+        kind: 'printer',
+        area: '后厨',
+        connection: 'network',
+        host: netMock.host,
+        port: netMock.port,
+        options: { touchill: false },
+      });
+      expect(dev.status, JSON.stringify(dev.body)).toBe(200);
+      await checkDevicesOnce(ctx);
+      expect(
+        (
+          await api(ctx.app, ctx.owner, 'PUT', `/api/admin/dining/stations/${stationIds['热菜测试口']!}`, {
+            name: '热菜测试口',
+            outlet: 'restaurant',
+            sortOrder: 10,
+            active: true,
+            printerDeviceId: dev.body.id,
+          })
+        ).status,
+      ).toBe(200);
+      expect((await api(ctx.app, ctx.owner, 'POST', '/api/frontdesk/tags/batch', { prefix: 'S', from: 1, to: 5, width: 3, zone: 'male' })).status).toBe(200);
+      const v2 = await checkinTag(ctx, 'S001', undefined, { cookie: ctx.owner });
+      const ord2 = await api(ctx.app, ctx.owner, 'POST', '/api/dining/orders', {
+        clientKey: randomUUID(),
+        visitId: v2.id,
+        lines: [{ itemId: itemIds['小炒黄牛肉']!, quantity: 1 }],
+        expectedTotal: 5800,
+      });
+      expect(ord2.status, JSON.stringify(ord2.body)).toBe(200);
+      expect((await api(ctx.app, ctx.owner, 'POST', '/api/auth/store', { storeId: 1 })).status).toBe(200);
+
+      // 不带门店上下文跑全局派发（与服务端 2 秒心跳一致）：一店是 local，但二店自己的 network 厨房单必须正常派发到二店网口机
+      const made = await dispatchKitchenTickets({ sql: ctx.sql, config: ctx.config });
+      expect(made).toBeGreaterThanOrEqual(1);
+      await waitForDeviceJobs();
+      expect(netMock.texts().join('\n')).toContain('小炒黄牛肉');
+    } finally {
+      await api(ctx.app, ctx.owner, 'POST', '/api/auth/store', { storeId: 1 }).catch(() => undefined);
+      await netMock.close();
+    }
   });
 });

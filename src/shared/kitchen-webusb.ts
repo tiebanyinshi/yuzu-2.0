@@ -35,6 +35,7 @@ export interface BarWebUsbStatus {
     code: string;
     name: string;
     enabled: boolean;
+    version: number;
     status: DeviceStatus;
     statusCode: DeviceErrorCode | null;
     queuedCount: number;
@@ -148,7 +149,7 @@ export function matchSavedWebUsbDevice<T extends UsbDeviceIdentityLike>(devices:
   const serial = (saved.serialNumber ?? '').trim();
   if (serial) {
     const exact = devices.find((d) => d.vendorId === saved.vendorId && d.productId === saved.productId && (d.serialNumber ?? '').trim() === serial);
-    if (exact) return exact;
+    return exact ?? null;
   }
   const sameModel = devices.filter((d) => d.vendorId === saved.vendorId && d.productId === saved.productId);
   return sameModel.length === 1 ? sameModel[0]! : null;

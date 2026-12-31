@@ -53,7 +53,60 @@ interface StoredWebUsbPref {
 }
 
 const STORAGE_KEY = 'yuzu.bar.webusb.v1';
+const PENDING_ACK_KEY = 'yuzu.bar.webusb.pendingAck.v1';
 const UUID_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
+
+export interface PendingWebUsbAck {
+  clientId: string;
+  jobId: number;
+  ok: boolean;
+  beforeWrite?: boolean;
+  errorCode?: 'BRIDGE_OFFLINE' | 'DEVICE_INTERRUPTED';
+  errorMessage?: string;
+}
+
+const isPendingAck = (x: unknown): x is PendingWebUsbAck => {
+  if (typeof x !== 'object' || x === null || Array.isArray(x)) return false;
+  const r = x as Record<string, unknown>;
+  if (typeof r.clientId !== 'string' || !UUID_RE.test(r.clientId)) return false;
+  if (typeof r.jobId !== 'number' || !Number.isInteger(r.jobId) || r.jobId <= 0) return false;
+  if (typeof r.ok !== 'boolean') return false;
+  if (r.beforeWrite !== undefined && typeof r.beforeWrite !== 'boolean') return false;
+  if (r.errorCode !== undefined && r.errorCode !== 'BRIDGE_OFFLINE' && r.errorCode !== 'DEVICE_INTERRUPTED') return false;
+  if (r.errorMessage !== undefined && (typeof r.errorMessage !== 'string' || r.errorMessage.length > 300)) return false;
+  return true;
+};
+
+export function loadPendingWebUsbAck(clientId: string): PendingWebUsbAck | null {
+  if (typeof window === 'undefined') return null;
+  try {
+    const raw = window.localStorage.getItem(PENDING_ACK_KEY);
+    if (!raw) return null;
+    const parsed: unknown = JSON.parse(raw);
+    return isPendingAck(parsed) && parsed.clientId === clientId ? parsed : null;
+  } catch {
+    return null;
+  }
+}
+
+export function savePendingWebUsbAck(ack: PendingWebUsbAck): void {
+  if (typeof window === 'undefined') return;
+  try {
+    window.localStorage.setItem(PENDING_ACK_KEY, JSON.stringify(ack));
+  } catch {
+    /* 忽略隐私模式配额限制 */
+  }
+}
+
+export function clearPendingWebUsbAck(clientId: string, jobId: number): void {
+  const cur = loadPendingWebUsbAck(clientId);
+  if (!cur || cur.jobId !== jobId) return;
+  try {
+    window.localStorage.removeItem(PENDING_ACK_KEY);
+  } catch {
+    /* ignore */
+  }
+}
 
 function getUsbApi(): BrowserUsbNavigator | null {
   if (typeof window === 'undefined' || typeof navigator === 'undefined') return null;
