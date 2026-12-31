@@ -251,32 +251,47 @@ function RosterCard() {
   );
 }
 
-/** 需要技师的项目：按分类勾选，可以整类勾上 */
+/** 需要技师的项目：按分类勾选，可以整类勾上；默认只列在用未删项目，按唯一项目分类优先排序 */
 function ItemsCard() {
   const can = useCan();
   const qc = useQueryClient();
   const toast = useToast();
   const catalog = useCatalog(true);
   const [draft, setDraft] = useState<Map<number, boolean>>(new Map());
+  const [showInactive, setShowInactive] = useState(false);
   const { busy, error, run } = useSaving();
   // 消费项目里删除了的不列（店主 2026-12-11，CY2）
-  const items = useMemo(() => (catalog.data?.items ?? []).filter((i) => !i.deleted), [catalog.data]);
+  const allItems = useMemo(() => (catalog.data?.items ?? []).filter((i) => !i.deleted), [catalog.data]);
+  const inactiveCount = useMemo(() => allItems.filter((i) => !i.active).length, [allItems]);
+  const items = useMemo(() => allItems.filter((i) => showInactive || i.active), [allItems, showInactive]);
   const groups = useMemo(() => {
-    const map = new Map<string, typeof items>();
-    for (const i of items) map.set(i.category || '其他', [...(map.get(i.category || '其他') ?? []), i]);
-    return [...map];
+    const map = new Map<string, { list: typeof items; order: number; groupId: number }>();
+    for (const i of items) {
+      const cat = i.category || '其他';
+      const order = i.roomGroupId != null ? (i.roomGroupSortOrder ?? 9998) : 9999;
+      const gid = i.roomGroupId ?? Number.MAX_SAFE_INTEGER;
+      const cur = map.get(cat);
+      if (cur) {
+        cur.list.push(i);
+        if (order < cur.order) cur.order = order;
+        if (gid < cur.groupId) cur.groupId = gid;
+      } else {
+        map.set(cat, { list: [i], order, groupId: gid });
+      }
+    }
+    return [...map.entries()].sort((a, b) => a[1].order - b[1].order || a[1].groupId - b[1].groupId).map(([cat, v]) => [cat, v.list] as const);
   }, [items]);
   if (catalog.isPending) return <Skeleton className="h-56" />;
   const editable = can('catalog.manage');
   const value = (id: number, original: boolean) => draft.get(id) ?? original;
-  const changes = items.filter((i) => draft.has(i.id) && draft.get(i.id) !== i.technicianRequired);
+  const changes = allItems.filter((i) => draft.has(i.id) && draft.get(i.id) !== i.technicianRequired);
   const toggle = (id: number, original: boolean, on: boolean) => {
     const next = new Map(draft);
     if (on === original) next.delete(id);
     else next.set(id, on);
     setDraft(next);
   };
-  const required = items.filter((i) => i.active && value(i.id, i.technicianRequired)).length;
+  const required = allItems.filter((i) => i.active && value(i.id, i.technicianRequired)).length;
 
   const save = () =>
     run(async () => {
@@ -291,8 +306,20 @@ function ItemsCard() {
       <SectionTitle aside={!editable && <Badge>能管理价目的岗位可改</Badge>}>需要技师的项目</SectionTitle>
       <p className="mt-1 text-[12.5px] text-ink-3">勾上的项目在技师功能开启后挂账时要选技师（按摩、足疗、搓澡等）。也可以在「价目与套餐」里逐个项目设置。现在 {required} 个在售项目需要技师。</p>
       <PriceSheetLink />
+      {inactiveCount > 0 && (
+        <label className="mt-2 inline-flex cursor-pointer items-center gap-1.5 text-[12.5px] text-ink-3">
+          <input
+            type="checkbox"
+            className="size-4 accent-[var(--color-pine)]"
+            checked={showInactive}
+            onChange={(e) => setShowInactive(e.target.checked)}
+            data-testid="technician-items-show-inactive"
+          />
+          显示已停用项目（{inactiveCount} 个）
+        </label>
+      )}
       {items.length === 0 ? (
-        <p className="mt-4 rounded-lg border border-dashed border-line-strong px-4 py-8 text-center text-[13px] text-ink-3">价目表里还没有项目</p>
+        <p className="mt-4 rounded-lg border border-dashed border-line-strong px-4 py-8 text-center text-[13px] text-ink-3">价目表里还没有在用项目</p>
       ) : (
         <div className="mt-3 grid grid-cols-1 gap-3 md:grid-cols-2">
           {groups.map(([cat, list]) => {

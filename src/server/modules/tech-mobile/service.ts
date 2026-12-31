@@ -1064,7 +1064,7 @@ export async function getMyCommission(db: Db, deps: Deps, actor: Actor, tech: Li
       itemName: u.name,
       callType: u.callType,
       quantity: u.quantity,
-      minutes: mins,
+      minutes: c.board !== null ? c.minutes : mins,
       amountCents: u.amount,
       baseCents: c.base,
       callBonusCents: c.bonus,

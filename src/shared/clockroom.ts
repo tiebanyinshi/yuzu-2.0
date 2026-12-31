@@ -697,13 +697,18 @@ export type TechCommissionTier = (typeof TECH_COMMISSION_TIERS)[number];
 /** 一个项目（或默认）的提成：历史按明细金额比例（基点，40% = 4000），或每钟固定金额（两档：专业 / 资深，分） */
 export type CommissionBase = { kind: 'percent'; rateBp: number } | { kind: 'fixed'; perClock: Partial<Record<PriceTier, number>> };
 
+/** 提成板块的计费方式（TK22）：按实际分钟 × 单价（缺省默认，兼容历史版本）或按钟固定（钟数 × 单价） */
+export type BoardUnit = 'minute' | 'clock';
+
 /**
- * 按分钟的一个板块（技师项目与提成 12.08，docs/TECH_COMMISSION_1208.md 第 4 节）：专业、资深每分钟各多少（分，1.9 元 = 190）。
- * 不分等级的（助浴）两个写同一个数
+ * 提成板块（技师项目与提成 12.08，docs/TECH_COMMISSION_1208.md 第 4 节；TK22 支持按分钟与按钟固定混配）：
+ * 专业、资深各多少（分；按分钟如 1.9 元 = 190，按钟固定如 60 元 = 6000）。不分等级的（助浴等）两个写同一个数
  */
 export interface MinuteBoard {
   key: string;
   name: string;
+  /** 计费方式（TK22）：缺省等价 'minute'，兼容历史版本 */
+  unit?: BoardUnit;
   professional: number;
   premium: number;
 }
@@ -755,7 +760,12 @@ export const DEFAULT_COMMISSION_RULES: CommissionRules = {
 export const MAX_RATE_BP = 10_000;
 /** 每分钟单价的上限（分）：100 元一分钟 */
 export const MAX_MINUTE_RATE = 10_000;
+/** 按钟固定板块单价的上限（分）：10,000 元一钟（与 perClock 上限一致） */
+export const MAX_CLOCK_BOARD_RATE = 1_000_000;
 export const MAX_MINUTE_BOARDS = 12;
+
+/** 板块计费方式：未写或 'minute' 均按分钟，'clock' 按钟固定（TK22） */
+export const boardUnitOf = (b: Pick<MinuteBoard, 'unit'>): BoardUnit => (b.unit === 'clock' ? 'clock' : 'minute');
 
 const yuan2 = (cents: number) => `¥${(cents / 100).toFixed(2)}`;
 
@@ -813,6 +823,14 @@ export function lineCommission(
     const callPer = v2 && line.callType === 'call' && (rules.callBonus ?? 0) > 0 ? rules.callBonus! : 0;
     const callBonus = callPer * line.quantity;
     const board = minuteBoardOf(rules.perMinute, { itemId: line.itemId, roomGroupId: line.roomGroupId ?? null, category: line.category ?? null });
+    if (board && boardUnitOf(board) === 'clock') {
+      const rate = minuteRateOf(board, line.tier);
+      const base = rate * line.quantity;
+      const grade = board.professional === board.premium ? '不分等级' : line.tier === 'premium' ? '资深' : '专业';
+      let formula = `${line.quantity} 钟 × ${yuan2(rate)}（${board.name} · ${grade}）= ${yuan2(base)}`;
+      if (callBonus > 0) formula += ` + 扩钟提成 ${line.quantity} × ${yuan2(callPer)} = ${yuan2(base + callBonus)}`;
+      return { base, bonus: callBonus, formula, minutes: null, board: board.name };
+    }
     if (board && line.minutes !== null && line.minutes !== undefined) {
       const rate = minuteRateOf(board, line.tier);
       const base = Math.round(line.minutes * rate);
@@ -918,13 +936,13 @@ const TANGQI_CATEGORIES: Record<string, string> = {
 const TANGQI_CARE_ITEMS = ['腿部经络疏通', '精致修脚'];
 
 export function tangqiMinutePreset(
-  items: readonly { id: number; name: string; category: string; roomGroupId?: number | null; technicianRequired: boolean }[],
+  items: readonly { id: number; name: string; category: string; roomGroupId?: number | null; technicianRequired: boolean; active?: boolean; deleted?: boolean }[],
   groups: readonly { id: number; name: string }[] = [],
 ): PerMinuteRules {
+  const live = items.filter((i) => i.technicianRequired && i.active !== false && !i.deleted);
   const categories: Record<string, string> = {};
   const categoryIds: Record<string, string> = {};
-  const present = new Set(items.filter((i) => i.technicianRequired).map((i) => i.category));
-  for (const [c, b] of Object.entries(TANGQI_CATEGORIES)) if (present.has(c)) categories[c] = b;
+  const groupIds = new Set(groups.map((g) => g.id));
   for (const g of groups) {
     const b = TANGQI_CATEGORIES[g.name];
     if (b) {
@@ -932,14 +950,19 @@ export function tangqiMinutePreset(
       categories[g.name] = b;
     }
   }
-  for (const i of items) {
-    if (!i.technicianRequired || i.roomGroupId == null) continue;
-    const b = TANGQI_CATEGORIES[i.category];
-    if (b) categoryIds[String(i.roomGroupId)] = b;
+  const ungroupedPresent = new Set(live.filter((i) => groups.length === 0 || i.roomGroupId == null || !groupIds.has(i.roomGroupId)).map((i) => i.category));
+  for (const [c, b] of Object.entries(TANGQI_CATEGORIES)) {
+    if (ungroupedPresent.has(c) && !categories[c]) categories[c] = b;
+  }
+  if (groups.length === 0) {
+    for (const i of live) {
+      if (i.roomGroupId == null) continue;
+      const b = TANGQI_CATEGORIES[i.category];
+      if (b) categoryIds[String(i.roomGroupId)] = b;
+    }
   }
   const own: Record<string, string> = {};
-  for (const i of items) {
-    if (!i.technicianRequired) continue;
+  for (const i of live) {
     const name = i.name.trim();
     const board = name.includes('坐洗') ? 'bath' : TANGQI_CARE_ITEMS.includes(name) ? 'care' : null;
     const inherited = (i.roomGroupId != null ? categoryIds[String(i.roomGroupId)] : undefined) ?? categories[i.category];
@@ -949,10 +972,10 @@ export function tangqiMinutePreset(
 }
 
 /** 需要技师、在用、却没归板块的项目（后台列出来，TK5） */
-export const unboardedItems = <T extends { id: number; category: string; roomGroupId?: number | null; technicianRequired: boolean; active: boolean }>(
+export const unboardedItems = <T extends { id: number; category: string; roomGroupId?: number | null; technicianRequired: boolean; active: boolean; deleted?: boolean }>(
   rules: PerMinuteRules,
   items: readonly T[],
-): T[] => items.filter((i) => i.technicianRequired && i.active && !minuteBoardOf(rules, { itemId: i.id, roomGroupId: i.roomGroupId ?? null, category: i.category }));
+): T[] => items.filter((i) => i.technicianRequired && i.active && !i.deleted && !minuteBoardOf(rules, { itemId: i.id, roomGroupId: i.roomGroupId ?? null, category: i.category }));
 
 export const describeCommissionBase = (b: CommissionBase) =>
   b.kind === 'percent'
@@ -961,9 +984,18 @@ export const describeCommissionBase = (b: CommissionBase) =>
         .map((t) => `${{ standard: '标准', professional: '专业', premium: '资深' }[t]} ¥${(b.perClock[t]! / 100).toFixed(2)}`)
         .join(' / ')}`;
 
-/** 按分钟的规则写成一句（后台总览、历史版本） */
-export const describePerMinute = (r: PerMinuteRules, callBonus?: number | null) =>
-  `按分钟：${r.boards.map((b) => (b.professional === b.premium ? `${b.name} ${yuan2(b.professional)}/分钟` : `${b.name} 专业 ${yuan2(b.professional)} · 资深 ${yuan2(b.premium)}/分钟`)).join('；')}${callBonus && callBonus > 0 ? `；扩钟提成另加 ${yuan2(callBonus)}/钟` : ''}`;
+/** 按板块（按分钟 / 按钟固定混配）的规则写成一句（后台总览、历史版本） */
+export const describePerMinute = (r: PerMinuteRules, callBonus?: number | null) => {
+  const hasClock = r.boards.some((b) => boardUnitOf(b) === 'clock');
+  const prefix = hasClock ? '按板块：' : '按分钟：';
+  const body = r.boards
+    .map((b) => {
+      const unit = boardUnitOf(b) === 'clock' ? '/钟' : '/分钟';
+      return b.professional === b.premium ? `${b.name} ${yuan2(b.professional)}${unit}` : `${b.name} 专业 ${yuan2(b.professional)} · 资深 ${yuan2(b.premium)}${unit}`;
+    })
+    .join('；');
+  return `${prefix}${body}${callBonus && callBonus > 0 ? `；扩钟提成另加 ${yuan2(callBonus)}/钟` : ''}`;
+};
 
 export interface CommissionVersion {
   id: number | null;

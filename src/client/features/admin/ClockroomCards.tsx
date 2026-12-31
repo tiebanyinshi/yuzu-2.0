@@ -7,6 +7,7 @@ import { Trash2 } from 'lucide-react';
 import {
   AFTER_DESIGNATED_LABELS,
   AFTER_ROTATION_LABELS,
+  boardUnitOf,
   DEFAULT_CLOCKROOM_RULES,
   MAX_PREP_MINUTES,
   PREP_OVERDUE,
@@ -18,11 +19,14 @@ import {
   describePerMinute,
   isV2Commission,
   lineCommission,
+  minuteBoardOf,
   tangqiMinutePreset,
+  unboardedItems,
   type ClockroomRules,
   type CommissionBase,
   type CommissionRules,
   type CommissionSettings,
+  type PerMinuteRules,
 } from '@shared/clockroom';
 import { parseYuan } from '@shared/money';
 import { TECH_TIER_LABELS, type TechnicianAdmin } from '@shared/technicians';
@@ -312,6 +316,24 @@ function BaseEditor({ value, onChange, disabled, label }: { value: BaseDraft; on
   );
 }
 
+const stableRecord = <T,>(rec: Record<string, T> | undefined) => Object.fromEntries(Object.entries(rec ?? {}).sort(([a], [b]) => a.localeCompare(b)));
+
+const comparablePerMinute = (pm: PerMinuteRules | null | undefined) =>
+  pm
+    ? {
+        boards: pm.boards.map((b) => ({
+          key: b.key,
+          name: b.name,
+          unit: boardUnitOf(b),
+          professional: b.professional,
+          premium: b.premium,
+        })),
+        categoryIds: stableRecord(pm.categoryIds),
+        categories: stableRecord(pm.categories),
+        items: stableRecord(pm.items),
+      }
+    : null;
+
 export function CommissionCard() {
   const can = useCan();
   const qc = useQueryClient();
@@ -321,29 +343,63 @@ export function CommissionCard() {
   const [base, setBase] = useState<BaseDraft | null>(null);
   const [bonus, setBonus] = useState('');
   const [items, setItems] = useState<{ itemId: number; base: BaseDraft }[]>([]);
-  // 扩钟提成（固定金额，元）：按分钟或固定金额下，如有扩钟均额外加上，并到「扩钟提成」页确认金额
+  // 扩钟提成（固定金额，元）：按板块或固定金额下，如有扩钟均额外加上，并到「扩钟提成」页确认金额
   const [callBonus, setCallBonus] = useState('');
   const [note, setNote] = useState('');
   const [pick, setPick] = useState('');
-  // 12.08：按分钟（实际分钟 × 板块单价）；null 是不按分钟（每钟固定金额）
+  // 12.08 / TK22：按板块（按分钟 / 按钟固定混配）；null 是全店「每钟固定金额」
   const [perMinute, setPerMinute] = useState<PerMinuteDraft | null>(null);
+  const [fallbackOpen, setFallbackOpen] = useState(false);
+  const [sampleCat, setSampleCat] = useState('');
+  const [sampleQuery, setSampleQuery] = useState('');
+  const [sampleOnlySpecial, setSampleOnlySpecial] = useState(false);
+  const [sampleShowAll, setSampleShowAll] = useState(false);
   const { busy, error, run } = useSaving();
+
+  const allTechItems = useMemo(() => (catalog.data?.items ?? []).filter((i) => i.technicianRequired), [catalog.data]);
+  const activeTechItems = useMemo(() => allTechItems.filter((i) => i.active && !i.deleted), [allTechItems]);
+  const itemRoomGroups = useMemo(() => q.data?.itemRoomGroups ?? [], [q.data]);
+
   useEffect(() => {
     if (!q.data) return;
     const r = q.data.current.rules;
-    setPerMinute(r.perMinute ? toMinuteDraft(r.perMinute) : null);
+    const groups = q.data.itemRoomGroups ?? [];
+    setPerMinute(r.perMinute ? toMinuteDraft(r.perMinute, groups) : null);
     setBase(toDraft(r.base, true));
     setBonus(String(r.designatedBonus / 100));
-    setItems(Object.entries(r.items).map(([id, b]) => ({ itemId: Number(id), base: toDraft(b) })));
+    const itemEntries = Object.entries(r.items).map(([id, b]) => ({ itemId: Number(id), base: toDraft(b) }));
+    setItems(itemEntries);
     setCallBonus(r.callBonus === null || r.callBonus === undefined ? '0' : String(r.callBonus / 100));
     setNote('');
+    setFallbackOpen(itemEntries.length > 0);
   }, [q.data]);
-  const techItems = useMemo(() => (catalog.data?.items ?? []).filter((i) => i.technicianRequired), [catalog.data]);
-  if (!q.data || !base) return <Skeleton className="h-56" />;
-  const editable = can('settings.manage');
-  const legacyPercent = q.data.current.rules.base.kind === 'percent' && !q.data.current.rules.perMinute;
 
-  const built = (() => {
+  const sortedActiveItems = useMemo(() => {
+    const orderByGroup = new Map(itemRoomGroups.map((g, idx) => [g.id, idx]));
+    return [...activeTechItems].sort((a, b) => {
+      const oa = a.roomGroupId != null ? (orderByGroup.get(a.roomGroupId) ?? 9998) : 9999;
+      const ob = b.roomGroupId != null ? (orderByGroup.get(b.roomGroupId) ?? 9998) : 9999;
+      return oa - ob || a.sortOrder - b.sortOrder || a.id - b.id;
+    });
+  }, [activeTechItems, itemRoomGroups]);
+
+  const sampleCategories = useMemo(() => {
+    const seen = new Set<string>();
+    const out: string[] = [];
+    for (const i of sortedActiveItems) {
+      if (!seen.has(i.category)) {
+        seen.add(i.category);
+        out.push(i.category);
+      }
+    }
+    return out;
+  }, [sortedActiveItems]);
+
+  const parsedBase = useMemo(() => (base ? fromDraft(base) : null), [base]);
+  const callBonusCents = useMemo(() => (callBonus.trim() ? (parseYuan(callBonus) ?? 0) : 0), [callBonus]);
+
+  const built = useMemo<CommissionRules | string | null>(() => {
+    if (!base) return null;
     const b = fromDraft(base);
     if (typeof b === 'string') return b;
     const bonusCents = perMinute ? 0 : bonus.trim() ? parseYuan(bonus) : 0;
@@ -351,27 +407,60 @@ export function CommissionCard() {
     const map: Record<string, CommissionBase> = {};
     for (const it of items) {
       const x = fromDraft(it.base);
-      if (typeof x === 'string') return `${techItems.find((i) => i.id === it.itemId)?.name ?? '项目'}：${x}`;
+      if (typeof x === 'string') return `${allTechItems.find((i) => i.id === it.itemId)?.name ?? '项目'}：${x}`;
       map[String(it.itemId)] = x;
     }
     const callCents = callBonus.trim() ? parseYuan(callBonus) : 0;
     if (callCents === null) return '扩钟提成金额不正确';
-    const pm = perMinute ? fromMinuteDraft(perMinute) : null;
-    if (typeof pm === 'string') return `按分钟：${pm}`;
+    const pm = perMinute ? fromMinuteDraft(perMinute, itemRoomGroups, activeTechItems) : null;
+    if (typeof pm === 'string') return `按板块：${pm}`;
     return { base: b, designatedBonus: bonusCents, items: map, callBonus: callCents, stars: {}, perMinute: pm, calcVersion: 2 } satisfies CommissionRules;
-  })();
+  }, [base, bonus, items, allTechItems, callBonus, perMinute, itemRoomGroups, activeTechItems]);
+
+  const rules = built && typeof built !== 'string' ? built : null;
+  const unboardedCount = useMemo(() => (rules?.perMinute ? unboardedItems(rules.perMinute, activeTechItems).length : 0), [rules, activeTechItems]);
+
+  useEffect(() => {
+    if (unboardedCount > 0) setFallbackOpen(true);
+  }, [unboardedCount]);
+
+  if (!q.data || !base) return <Skeleton className="h-56" />;
+  const editable = can('settings.manage');
+  const legacyPercent = q.data.current.rules.base.kind === 'percent' && !q.data.current.rules.perMinute;
   const problem = typeof built === 'string' ? built : null;
-  const rules = typeof built === 'string' ? null : built;
-  const comparable = (r: CommissionRules) => JSON.stringify({ ...r, callBonus: r.callBonus ?? 0, stars: r.stars ?? {}, perMinute: r.perMinute ?? null, calcVersion: r.calcVersion ?? 1 });
+
+  const comparable = (r: CommissionRules) =>
+    JSON.stringify({
+      base: r.base,
+      designatedBonus: r.designatedBonus,
+      items: stableRecord(r.items),
+      callBonus: r.callBonus ?? 0,
+      stars: stableRecord(r.stars),
+      perMinute: comparablePerMinute(r.perMinute),
+      calcVersion: r.calcVersion ?? 1,
+    });
   const dirty = rules ? comparable(rules) !== comparable(q.data.current.rules) : true;
-  // 试算：每个需要技师的项目、每档价格的一钟，轮钟 / 点钟 / 扩钟（建议）各多少
-  const sample = rules
-    ? techItems.slice(0, 6).flatMap((i) =>
-        i.prices.map((p) => ({
+
+  // 全量在用项目试算：支持按分类、按项目名、只看例外/待配筛选
+  const normalizedQuery = sampleQuery.trim().toLowerCase();
+  const sampleFiltering = Boolean(sampleCat || normalizedQuery || (perMinute && sampleOnlySpecial));
+  const allSampleRows = rules
+    ? sortedActiveItems.flatMap((i) => {
+        if (sampleCat && i.category !== sampleCat) return [];
+        if (normalizedQuery && !i.name.toLowerCase().includes(normalizedQuery)) return [];
+        const matchedBoard = rules.perMinute ? minuteBoardOf(rules.perMinute, { itemId: i.id, roomGroupId: i.roomGroupId ?? null, category: i.category }) : null;
+        const isItemOverride = Boolean(rules.perMinute?.items[String(i.id)]);
+        const isUnboarded = Boolean(rules.perMinute && !matchedBoard);
+        if (perMinute && sampleOnlySpecial && !isItemOverride && !isUnboarded) return [];
+        return i.prices.map((p) => ({
           key: `${i.id}:${p.tier}`,
           name: i.prices.length > 1 ? `${i.name}（${TECH_TIER_LABELS[p.tier]}）` : i.name,
+          category: i.category,
+          durationMinutes: i.durationMinutes,
+          matchedBoard,
+          isItemOverride,
+          hasFixedOverride: Boolean(rules.items[String(i.id)]),
           price: p.price,
-          // 按分钟的按项目时长（一钟做满）试算
           rotation: lineCommission(rules, {
             itemId: i.id,
             roomGroupId: i.roomGroupId ?? null,
@@ -402,9 +491,10 @@ export function CommissionCard() {
             category: i.category,
             minutes: i.durationMinutes,
           }),
-        })),
-      )
+        }));
+      })
     : [];
+  const displayedSample = sampleFiltering || sampleShowAll ? allSampleRows : allSampleRows.slice(0, 10);
 
   const save = async () => {
     if (!rules) return;
@@ -415,11 +505,78 @@ export function CommissionCard() {
     });
   };
 
+  const fallbackFields = (
+    <div className="space-y-4">
+      <Field label={perMinute ? '没归板块的项目按（专业 / 资深每钟固定）' : '默认（专业 / 资深每钟固定金额）'}>
+        <BaseEditor value={base} onChange={(v) => editable && setBase(v)} disabled={!editable} label="默认" />
+      </Field>
+      {!perMinute && (
+        <Field label="点钟每钟另加（元）" hint="加钟记为点钟时同样另加；按板块模式下不另加点钟奖">
+          <Input
+            value={bonus}
+            inputMode="decimal"
+            disabled={!editable}
+            onChange={(e) => setBonus(e.target.value)}
+            fullWidth={false}
+            className="num h-9 w-28"
+            aria-label="点钟奖励"
+            data-testid="commission-bonus"
+          />
+        </Field>
+      )}
+      <Field label="单独设置的项目" hint={perMinute ? '只对没归板块的项目有效；归了板块的按上面的板块单价算，这里设了不用' : '同步前端技师两档等级（专业 / 资深），按每钟固定金额设置'}>
+        <div className="space-y-2">
+          {items.length === 0 && <p className="text-[12.5px] text-ink-3">都按默认</p>}
+          {items.map((it, i) => (
+            <div key={it.itemId} className="flex flex-wrap items-center gap-2 rounded-lg border border-line bg-card px-3 py-2">
+              <span className="min-w-[120px] text-[13.5px] font-semibold">{allTechItems.find((x) => x.id === it.itemId)?.name ?? `项目 ${it.itemId}`}</span>
+              <BaseEditor
+                value={it.base}
+                onChange={(v) => editable && setItems(items.map((x, j) => (j === i ? { ...x, base: v } : x)))}
+                disabled={!editable}
+                label={allTechItems.find((x) => x.id === it.itemId)?.name ?? ''}
+              />
+              {editable && (
+                <button
+                  type="button"
+                  aria-label="移除"
+                  className="tap relative ml-auto flex size-8 items-center justify-center rounded-md text-ink-3 hover:bg-clay-soft hover:text-clay"
+                  onClick={() => setItems(items.filter((_, j) => j !== i))}
+                >
+                  <Trash2 className="size-4" />
+                </button>
+              )}
+            </div>
+          ))}
+          {editable && (
+            <div className="flex flex-wrap items-center gap-2">
+              <Select value={pick} onChange={(e) => setPick(e.target.value)} fullWidth={false} className="h-9 w-auto text-[13px]" aria-label="选择项目">
+                <option value="">选择需要技师的项目…</option>
+                {optionList(
+                  activeTechItems.filter((i) => !items.some((x) => x.itemId === i.id)),
+                  (i) => [i.id, i.name],
+                )}
+              </Select>
+              <AddButton
+                label="单独设置"
+                disabled={!pick}
+                onClick={() => {
+                  setItems([...items, { itemId: Number(pick), base: blankFixedDraft() }]);
+                  setPick('');
+                }}
+              />
+            </div>
+          )}
+        </div>
+      </Field>
+    </div>
+  );
+
   return (
     <Card className="p-5" data-testid="commission-card">
       <SectionTitle aside={!editable && <Badge>只有店主能改</Badge>}>
         <span className="inline-flex items-center gap-2">
-          技师提成 <PendingBadge title="已同步前端专业 / 资深两档；按分钟为实际分钟 × 板块单价 + 扩钟提成（到扩钟页确认金额）" />
+          技师提成 <PendingBadge title="已同步前端专业 / 资深两档；支持按分钟与按钟固定板块混配 + 扩钟提成（到扩钟页确认金额）" />
         </span>
       </SectionTitle>
       <p className="mt-1 text-[12.5px] text-ink-3">
@@ -427,25 +584,37 @@ export function CommissionCard() {
       </p>
       {legacyPercent && (
         <Notice tone="info" title="当前生效版本为历史按售价比例规则" className="mt-3">
-          已取消「按售价比例」与「按星级」设置；请切换到「按分钟」按正式表填好或填写专业 / 资深两档固定金额后保存为新版本。
+          已取消「按售价比例」与「按星级」设置；请切换到「按板块」按正式表填好或填写专业 / 资深两档固定金额后保存为新版本。
         </Notice>
       )}
       <div className="mt-4 space-y-4">
-        <Field label="提成方式" hint="按实际分钟 × 板块单价，如有扩钟另加扩钟提成并到扩钟提成页确认金额">
-          <Segmented
-            ariaLabel="提成方式"
-            value={perMinute ? 'minute' : 'fixed'}
-            onChange={(v) => editable && setPerMinute(v === 'minute' ? toMinuteDraft(tangqiMinutePreset(techItems, q.data.itemRoomGroups ?? [])) : null)}
-            options={[
-              { value: 'minute', label: '按分钟（实际分钟 × 板块单价）', disabled: !editable },
-              { value: 'fixed', label: '每钟固定金额（专业 / 资深）', disabled: !editable },
-            ]}
-            className="flex-wrap"
-            data-testid="commission-mode"
-          />
+        <Field label="提成方式" hint="按板块支持按分钟与按钟固定混配，同分类多工种可展开逐项覆盖；如有扩钟另加扩钟提成并到扩钟提成页确认金额">
+          <div data-testid="commission-mode">
+            <Segmented
+              ariaLabel="提成方式"
+              value={perMinute ? 'minute' : 'fixed'}
+              onChange={(v) => editable && setPerMinute(v === 'minute' ? toMinuteDraft(tangqiMinutePreset(activeTechItems, itemRoomGroups), itemRoomGroups) : null)}
+              options={[
+                { value: 'minute', label: '按板块（按分钟 / 按钟固定）', disabled: !editable },
+                { value: 'fixed', label: '每钟固定金额（专业 / 资深）', disabled: !editable },
+              ]}
+              className="flex-wrap"
+            />
+          </div>
         </Field>
-        {perMinute && <PerMinuteEditor value={perMinute} onChange={setPerMinute} techItems={techItems} itemRoomGroups={q.data.itemRoomGroups ?? []} disabled={!editable} />}
-        <Field label="扩钟提成（元 / 钟）" hint="如有扩钟情况，在「实际分钟 × 板块单价」（或基础提成）上额外加上此固定金额；实际发放仍需到「技师管理 → 扩钟提成」页面确认金额，填 0 表示不额外加。">
+        {perMinute && (
+          <PerMinuteEditor
+            value={perMinute}
+            onChange={setPerMinute}
+            techItems={activeTechItems}
+            allTechItems={allTechItems}
+            itemRoomGroups={itemRoomGroups}
+            fallbackBase={parsedBase && typeof parsedBase !== 'string' ? parsedBase : null}
+            callBonusCents={callBonusCents}
+            disabled={!editable}
+          />
+        )}
+        <Field label="扩钟提成（元 / 钟）" hint="如有扩钟情况，在板块提成（按分钟或按钟固定）或基础提成上额外加上此固定金额；实际发放仍需到「技师管理 → 扩钟提成」页面确认金额，填 0 表示不额外加。">
           <Input
             value={callBonus}
             inputMode="decimal"
@@ -458,105 +627,152 @@ export function CommissionCard() {
             data-testid="commission-call-bonus"
           />
         </Field>
-        <Field label={perMinute ? '没归板块的项目按（专业 / 资深每钟固定）' : '默认（专业 / 资深每钟固定金额）'}>
-          <BaseEditor value={base} onChange={(v) => editable && setBase(v)} disabled={!editable} label="默认" />
-        </Field>
-        {!perMinute && (
-          <Field label="点钟每钟另加（元）" hint="加钟记为点钟时同样另加；按分钟模式下不另加点钟奖">
-            <Input
-              value={bonus}
-              inputMode="decimal"
-              disabled={!editable}
-              onChange={(e) => setBonus(e.target.value)}
-              fullWidth={false}
-              className="num h-9 w-28"
-              aria-label="点钟奖励"
-              data-testid="commission-bonus"
-            />
-          </Field>
+        {perMinute ? (
+          <details
+            open={fallbackOpen}
+            onToggle={(e) => setFallbackOpen(e.currentTarget.open)}
+            className="rounded-lg border border-line bg-paper-2/40 px-3.5 py-2.5"
+            data-testid="commission-fallback-details"
+          >
+            <summary className="flex cursor-pointer flex-wrap items-center gap-2 text-[13px] font-semibold text-ink-2">
+              <span>未归板块兜底规则（一般无需单独改）</span>
+              {unboardedCount > 0 && <Badge tone="ember">{unboardedCount} 项待归板块</Badge>}
+              {items.length > 0 && <Badge tone="lake">{items.length} 项单独兜底</Badge>}
+            </summary>
+            <div className="mt-3 border-t border-line/70 pt-3">{fallbackFields}</div>
+          </details>
+        ) : (
+          fallbackFields
         )}
-        <Field label="单独设置的项目" hint={perMinute ? '按分钟时只对没归板块的项目有效；归了板块的按上面的板块单价算，这里设了不用' : '同步前端技师两档等级（专业 / 资深），按每钟固定金额设置'}>
+        {rules && sortedActiveItems.length > 0 && (
           <div className="space-y-2">
-            {items.length === 0 && <p className="text-[12.5px] text-ink-3">都按默认</p>}
-            {items.map((it, i) => (
-              <div key={it.itemId} className="flex flex-wrap items-center gap-2 rounded-lg border border-line px-3 py-2">
-                <span className="min-w-[120px] text-[13.5px] font-semibold">{techItems.find((x) => x.id === it.itemId)?.name ?? `项目 ${it.itemId}`}</span>
-                <BaseEditor
-                  value={it.base}
-                  onChange={(v) => editable && setItems(items.map((x, j) => (j === i ? { ...x, base: v } : x)))}
-                  disabled={!editable}
-                  label={techItems.find((x) => x.id === it.itemId)?.name ?? ''}
+            <div className="flex flex-wrap items-center gap-2">
+              <span className="text-[13px] font-semibold text-ink-2">全店在用项目试算</span>
+              <span className="text-[12px] text-ink-3">共 {allSampleRows.length} 条档位明细（按分钟按项目时长做满试算，按钟固定按 1 钟试算）</span>
+              <div className="ml-auto flex flex-wrap items-center gap-2">
+                <Select
+                  fullWidth={false}
+                  className="h-8 w-auto min-w-[128px] text-[12.5px]"
+                  value={sampleCat}
+                  onChange={(e) => setSampleCat(e.target.value)}
+                  aria-label="试算按分类筛选"
+                  data-testid="commission-sample-category"
+                >
+                  <option value="">全部分类</option>
+                  {optionList(sampleCategories, (c) => [c, c])}
+                </Select>
+                <Input
+                  value={sampleQuery}
+                  onChange={(e) => setSampleQuery(e.target.value)}
+                  placeholder="搜项目名…"
+                  fullWidth={false}
+                  className="h-8 w-36 text-[12.5px]"
+                  aria-label="试算搜索项目名"
+                  data-testid="commission-sample-search"
                 />
-                {editable && (
-                  <button
-                    type="button"
-                    aria-label="移除"
-                    className="ml-auto flex size-8 items-center justify-center rounded-md text-ink-3 hover:bg-clay-soft hover:text-clay"
-                    onClick={() => setItems(items.filter((_, j) => j !== i))}
-                  >
-                    <Trash2 className="size-4" />
-                  </button>
+                {perMinute && (
+                  <label className="inline-flex cursor-pointer items-center gap-1.5 text-[12.5px] text-ink-2">
+                    <input
+                      type="checkbox"
+                      className="size-4 accent-[var(--color-pine)]"
+                      checked={sampleOnlySpecial}
+                      onChange={(e) => setSampleOnlySpecial(e.target.checked)}
+                      data-testid="commission-sample-only-special"
+                    />
+                    只看例外 / 待配
+                  </label>
                 )}
               </div>
-            ))}
-            {editable && (
-              <div className="flex flex-wrap items-center gap-2">
-                <Select value={pick} onChange={(e) => setPick(e.target.value)} fullWidth={false} className="h-9 w-auto text-[13px]" aria-label="选择项目">
-                  <option value="">选择需要技师的项目…</option>
-                  {optionList(
-                    techItems.filter((i) => !i.deleted && !items.some((x) => x.itemId === i.id)),
-                    (i) => [i.id, i.name],
+            </div>
+            <div className="overflow-x-auto rounded-lg border border-line">
+              <table className="w-full min-w-[680px] text-[12.5px]" data-testid="commission-sample">
+                <thead className="bg-paper-2/70 font-bold text-ink-3">
+                  <tr>
+                    <th className="px-3 py-1.5 text-left">项目与档位</th>
+                    <th className="px-3 py-1.5 text-left">分类</th>
+                    <th className="px-3 py-1.5 text-left">命中板块</th>
+                    <th className="px-3 py-1.5 text-right">售价</th>
+                    <th className="px-3 py-1.5 text-right">轮钟提成</th>
+                    <th className="px-3 py-1.5 text-right">点钟提成</th>
+                    <th className="px-3 py-1.5 text-right">扩钟提成（建议）</th>
+                  </tr>
+                </thead>
+                <tbody className="divide-y divide-line/70">
+                  {displayedSample.length === 0 ? (
+                    <tr>
+                      <td colSpan={7} className="px-3 py-4 text-center text-ink-3">
+                        没有符合条件的项目
+                        {sampleFiltering && (
+                          <Button
+                            size="sm"
+                            variant="ghost"
+                            className="ml-2"
+                            onClick={() => {
+                              setSampleCat('');
+                              setSampleQuery('');
+                              setSampleOnlySpecial(false);
+                            }}
+                          >
+                            清除筛选
+                          </Button>
+                        )}
+                      </td>
+                    </tr>
+                  ) : (
+                    displayedSample.map((r) => (
+                      <tr key={r.key}>
+                        <td className="px-3 py-1.5">
+                          <span className="font-medium text-ink">{r.name}</span>
+                          {r.durationMinutes ? <span className="ml-1.5 text-[12px] text-ink-4">{r.durationMinutes}分</span> : null}
+                        </td>
+                        <td className="px-3 py-1.5 text-ink-3">{r.category}</td>
+                        <td className="px-3 py-1.5">
+                          {perMinute ? (
+                            r.matchedBoard ? (
+                              <span className="inline-flex flex-wrap items-center gap-1">
+                                <span className="font-medium text-ink">{r.matchedBoard.name}</span>
+                                <Badge tone={boardUnitOf(r.matchedBoard) === 'clock' ? 'lake' : 'pine'}>{boardUnitOf(r.matchedBoard) === 'clock' ? '按钟固定' : '按分钟'}</Badge>
+                                {r.isItemOverride && <Badge tone="neutral">例外</Badge>}
+                              </span>
+                            ) : (
+                              <Badge tone="ember">未归板块 · 兜底</Badge>
+                            )
+                          ) : r.hasFixedOverride ? (
+                            <Badge tone="lake">单独设置</Badge>
+                          ) : (
+                            <Badge tone="neutral">默认规则</Badge>
+                          )}
+                        </td>
+                        <td className="px-3 py-1.5 text-right">
+                          <Money cents={r.price} />
+                        </td>
+                        <td className="px-3 py-1.5 text-right">
+                          <Money cents={r.rotation.base + r.rotation.bonus} />
+                        </td>
+                        <td className="px-3 py-1.5 text-right font-semibold">
+                          <Money cents={r.designated.base + r.designated.bonus} />
+                        </td>
+                        <td className="px-3 py-1.5 text-right font-semibold text-pine">
+                          <Money cents={r.call.base + r.call.bonus} />
+                        </td>
+                      </tr>
+                    ))
                   )}
-                </Select>
-                <AddButton
-                  label="单独设置"
-                  disabled={!pick}
-                  onClick={() => {
-                    setItems([...items, { itemId: Number(pick), base: blankFixedDraft() }]);
-                    setPick('');
-                  }}
-                />
+                </tbody>
+              </table>
+            </div>
+            {!sampleFiltering && allSampleRows.length > 10 && (
+              <div className="flex justify-center">
+                <Button size="sm" variant="ghost" onClick={() => setSampleShowAll((v) => !v)} data-testid="commission-sample-toggle-all">
+                  {sampleShowAll ? '收起只看前 10 项' : `展开全部 ${allSampleRows.length} 项`}
+                </Button>
               </div>
             )}
-          </div>
-        </Field>
-        {sample.length > 0 && (
-          <div className="overflow-x-auto rounded-lg border border-line">
-            <table className="w-full min-w-[520px] text-[12.5px]" data-testid="commission-sample">
-              <thead className="bg-paper-2/70 font-bold text-ink-3">
-                <tr>
-                  <th className="px-3 py-1.5 text-left">{perMinute ? '试算：一钟按项目时长做满' : '试算：一钟'}</th>
-                  <th className="px-3 py-1.5 text-right">售价</th>
-                  <th className="px-3 py-1.5 text-right">轮钟提成</th>
-                  <th className="px-3 py-1.5 text-right">点钟提成</th>
-                  <th className="px-3 py-1.5 text-right">扩钟提成（建议）</th>
-                </tr>
-              </thead>
-              <tbody className="divide-y divide-line/70">
-                {sample.map((r) => (
-                  <tr key={r.key}>
-                    <td className="px-3 py-1.5">{r.name}</td>
-                    <td className="px-3 py-1.5 text-right">
-                      <Money cents={r.price} />
-                    </td>
-                    <td className="px-3 py-1.5 text-right">
-                      <Money cents={r.rotation.base + r.rotation.bonus} />
-                    </td>
-                    <td className="px-3 py-1.5 text-right font-semibold">
-                      <Money cents={r.designated.base + r.designated.bonus} />
-                    </td>
-                    <td className="px-3 py-1.5 text-right font-semibold text-pine">
-                      <Money cents={r.call.base + r.call.bonus} />
-                    </td>
-                  </tr>
-                ))}
-              </tbody>
-            </table>
           </div>
         )}
         {editable && (
           <Field label="这次修改的说明（选填）" htmlFor="commission-note">
-            <Input id="commission-note" value={note} maxLength={100} onChange={(e) => setNote(e.target.value)} placeholder="例如：同步专业/资深两档并设置扩钟提成" />
+            <Input id="commission-note" value={note} maxLength={100} onChange={(e) => setNote(e.target.value)} placeholder="例如：同步专业/资深两档并设置按分钟/按钟板块" />
           </Field>
         )}
       </div>

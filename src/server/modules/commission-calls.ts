@@ -137,9 +137,9 @@ export function registerCommissionCallRoutes(app: FastifyInstance, deps: Deps) {
     if (done) return done;
     const date = await settledDateOf(sql, lineId);
     if (!date) throw notFound('这条明细没有结账或已反结账');
-    // 建议金额与这条是不是按分钟算的扩钟：照报表同一算法算（事务外，只读）
+    // 建议金额与这条是不是按板块算的扩钟：照报表同一算法算（事务外，只读）
     const line = (await withCommission(sql, await settledTechnicianLines(sql, date, date))).find((l) => Number(l.lineId) === lineId && l.sign > 0);
-    if (!line?.call) throw badRequest('这条明细不是按分钟算的扩钟，不用确认');
+    if (!line?.call) throw badRequest('这条明细不是按板块算的扩钟，不用确认');
     if (input.amount !== line.call.suggested && !input.reason) throw badRequest('金额与建议金额不同，请写原因');
     const write = sql.begin(async (tx) => {
       await tx`SELECT pg_advisory_xact_lock(hashtextextended(${`commission_call:${lineId}`}, 0))`;

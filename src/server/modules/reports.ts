@@ -675,7 +675,8 @@ export function registerDashboardReportRoutes(app: FastifyInstance, deps: Deps) 
         ...lines.map((l) => {
           const link = staffByTech.get(Number(l.technicianId));
           const { cells, formula, confirmed } = commissionCells(l, techs, yuanNum);
-          return { cells: [link?.empNo ?? '', link?.staffId ?? '', ...cells, l.adjustedMinutes ?? '', formula, confirmed] };
+          const adj = l.board !== null && l.minutes === null ? '' : (l.adjustedMinutes ?? '');
+          return { cells: [link?.empNo ?? '', link?.staffId ?? '', ...cells, adj, formula, confirmed] };
         }),
       ],
     };

@@ -8,8 +8,10 @@ import type { FastifyInstance } from 'fastify';
 import { z } from 'zod';
 import { PRICE_TIERS, type PriceTier } from '@shared/catalog';
 import {
+  boardUnitOf,
   DEFAULT_COMMISSION_RULES,
   lineCommission,
+  MAX_CLOCK_BOARD_RATE,
   MAX_MINUTE_BOARDS,
   MAX_MINUTE_RATE,
   MAX_RATE_BP,
@@ -261,7 +263,7 @@ export async function withCommission(db: Db, lines: CommissionLine[]) {
     let base = c.base;
     let bonus = c.bonus;
     let formula = c.formula;
-    const usedAdjusted = perMinute && l.sessionId !== null && l.adjustedMinutes != null && sessionMinutes(l.startedAt, l.endedAt, l.checkoutAt, l.pausedSeconds ?? 0) === 0;
+    const usedAdjusted = perMinute && c.minutes !== null && l.sessionId !== null && l.adjustedMinutes != null && sessionMinutes(l.startedAt, l.endedAt, l.checkoutAt, l.pausedSeconds ?? 0) === 0;
     if (usedAdjusted) formula = `${formula}（补录时长 ${Number(l.adjustedMinutes)} 分钟）`;
     let call: CallCommission | null = null;
     if (perMinute && l.callType === 'call') {
@@ -282,7 +284,7 @@ export async function withCommission(db: Db, lines: CommissionLine[]) {
         if (r.confirmedAmount !== suggested) formula = `${formula}；扩钟确认为 ¥${(r.confirmedAmount / 100).toFixed(2)}`;
       } else formula = `${formula}（扩钟待确认）`;
     }
-    return { ...l, versionId, minutes: m, formula, board: c.board, call, base: l.sign * base, bonus: l.sign * bonus };
+    return { ...l, versionId, minutes: c.board !== null ? c.minutes : m, formula, board: c.board, call, base: l.sign * base, bonus: l.sign * bonus };
   });
 }
 
@@ -296,14 +298,26 @@ const baseInput = z.discriminatedUnion('kind', [
   }),
 ]);
 
-const minuteRate = (label: string) => z.number().int(`${label}请填到分`).min(0, `${label}不能为负`).max(MAX_MINUTE_RATE, `${label}过大`);
+const boardRate = (label: string) => z.number().int(`${label}请填到分`).min(0, `${label}不能为负`).max(MAX_CLOCK_BOARD_RATE, `${label}过大`);
 const boardKey = z.string().regex(/^[a-z0-9_]{1,20}$/, '板块编号不正确');
+const boardInput = z
+  .object({
+    key: boardKey,
+    name: z.string().trim().min(1, '板块请写名称').max(20, '板块名称最多 20 字'),
+    unit: z.enum(['minute', 'clock']).optional(),
+    professional: boardRate('专业单价'),
+    premium: boardRate('资深单价'),
+  })
+  .superRefine((b, ctx) => {
+    const isClock = boardUnitOf(b) === 'clock';
+    const max = isClock ? MAX_CLOCK_BOARD_RATE : MAX_MINUTE_RATE;
+    const unitLabel = isClock ? '每钟' : '每分钟';
+    if (b.professional > max) ctx.addIssue({ code: 'custom', path: ['professional'], message: `专业${unitLabel}金额过大` });
+    if (b.premium > max) ctx.addIssue({ code: 'custom', path: ['premium'], message: `资深${unitLabel}金额过大` });
+  });
 const perMinuteInput = z
   .object({
-    boards: z
-      .array(z.object({ key: boardKey, name: z.string().trim().min(1, '板块请写名称').max(20, '板块名称最多 20 字'), professional: minuteRate('专业每分钟'), premium: minuteRate('资深每分钟') }))
-      .min(1, '按分钟至少要一个板块')
-      .max(MAX_MINUTE_BOARDS, `板块最多 ${MAX_MINUTE_BOARDS} 个`),
+    boards: z.array(boardInput).min(1, '按板块至少要一个板块').max(MAX_MINUTE_BOARDS, `板块最多 ${MAX_MINUTE_BOARDS} 个`),
     categoryIds: z.record(z.string().regex(/^[1-9]\d*$/, '项目分类编号不正确'), boardKey).optional(),
     categories: z.record(z.string().trim().min(1).max(40), boardKey).default({}),
     items: z.record(z.string().regex(/^\d+$/, '项目编号不正确'), boardKey).default({}),
@@ -344,34 +358,64 @@ export function registerCommissionRoutes(app: FastifyInstance, deps: Deps) {
       const found = await sql<{ id: number }[]>`SELECT id FROM service_items WHERE id IN ${sql(itemIds)}`;
       if (found.length !== itemIds.length) throw badRequest('有项目不存在，请刷新后重试');
     }
-    // MC3：按分钟提成补齐 categoryIds ↔ categories 双向对齐（主关联键为唯一分类 ID，改名不断链）
-    let perMinute = rules.perMinute;
-    if (perMinute) {
-      const allGroups = await itemRoomGroupOptions(sql);
-      const byId = new Map(allGroups.map((g) => [g.id, g.name]));
-      const byName = new Map(allGroups.map((g) => [g.name, g.id]));
-      const catIds: Record<string, string> = {};
-      const cats: Record<string, string> = { ...perMinute.categories };
-      if (perMinute.categoryIds) {
-        const reqIds = Object.keys(perMinute.categoryIds).map(Number);
-        if (reqIds.some((id) => !byId.has(id))) throw badRequest('有项目分类不存在，请刷新后重试');
-        for (const [idStr, bk] of Object.entries(perMinute.categoryIds)) {
-          catIds[idStr] = bk;
-          cats[byId.get(Number(idStr))!] = bk;
-        }
-      } else {
-        for (const [name, bk] of Object.entries(perMinute.categories)) {
-          const gid = byName.get(name);
-          if (gid !== undefined) catIds[String(gid)] = bk;
-        }
-      }
-      perMinute = { ...perMinute, categoryIds: catIds, categories: cats };
-    }
-    // 新保存的版本显式打上 calcVersion: 2（按分钟扩钟叠加 callBonus + 两档优先序），历史版本不改写
-    const savedRules: CommissionRules = { ...rules, perMinute, calcVersion: 2 };
     await sql.begin(async (tx) => {
       await lockSettings(tx);
       const before = (await commissionSettings(tx)).current.rules;
+      // MC3：按板块提成补齐 categoryIds ↔ categories 双向对齐（主关联键为唯一分类 ID，改名不断链），
+      // 并静默清洗上一版本遗留的已删空分类 ID 与停用脏旧分类名，彻底避免删分类后保存卡死
+      let perMinute = rules.perMinute;
+      if (perMinute) {
+        const [allGroups, ungroupedCats] = await Promise.all([
+          itemRoomGroupOptions(tx),
+          tx<{ category: string }[]>`
+            SELECT DISTINCT btrim(category) AS category
+            FROM service_items
+            WHERE technician_required AND active AND dish_deleted_at IS NULL AND room_group_id IS NULL AND btrim(category) <> ''`,
+        ]);
+        const byId = new Map(allGroups.map((g) => [g.id, g.name]));
+        const byName = new Map(allGroups.map((g) => [g.name, g.id]));
+        const liveUngrouped = new Set(ungroupedCats.map((r) => r.category));
+        const prevCatIds = new Set(Object.keys(before.perMinute?.categoryIds ?? {}));
+        const normalizedBoards = perMinute.boards.map((b) =>
+          boardUnitOf(b) === 'clock'
+            ? { key: b.key, name: b.name, unit: 'clock' as const, professional: b.professional, premium: b.premium }
+            : { key: b.key, name: b.name, professional: b.professional, premium: b.premium },
+        );
+        const catIds: Record<string, string> = {};
+        const cats: Record<string, string> = {};
+        if (perMinute.categoryIds !== undefined) {
+          for (const [idStr, bk] of Object.entries(perMinute.categoryIds)) {
+            const gname = byId.get(Number(idStr));
+            if (gname !== undefined) {
+              catIds[idStr] = bk;
+              cats[gname] = bk;
+            } else if (!prevCatIds.has(idStr)) {
+              throw badRequest('有项目分类不存在，请刷新后重试');
+            }
+          }
+          for (const [name, bk] of Object.entries(perMinute.categories)) {
+            const gid = byName.get(name);
+            if (gid !== undefined) {
+              // 兼容 categoryIds 不完整但 categories 带有有效正式分类名映射的旧规则/调用方，回填 ID 避免静默掉板块
+              if (catIds[String(gid)] === undefined) {
+                catIds[String(gid)] = bk;
+                cats[name] = bk;
+              }
+            } else if (allGroups.length === 0 || liveUngrouped.has(name)) {
+              cats[name] = bk;
+            }
+          }
+        } else {
+          for (const [name, bk] of Object.entries(perMinute.categories)) {
+            cats[name] = bk;
+            const gid = byName.get(name);
+            if (gid !== undefined) catIds[String(gid)] = bk;
+          }
+        }
+        perMinute = { ...perMinute, boards: normalizedBoards, categoryIds: catIds, categories: cats };
+      }
+      // 新保存的版本显式打上 calcVersion: 2（按板块扩钟叠加 callBonus + 两档优先序），历史版本不改写
+      const savedRules: CommissionRules = { ...rules, perMinute, calcVersion: 2 };
       // 生效时间用应用的时钟：结账时刻（checkouts.created_at）也是应用的时钟记的，按它取规则。原来用数据库的 now()，
       // 数据库的时钟比应用慢时（例如跑在时钟漂移的虚拟机里），刚结的钟会被算成改规则之后结的（Codex 在 main v0.7.20 复测首轮）
       const effectiveAt = new Date();
