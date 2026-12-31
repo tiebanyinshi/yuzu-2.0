@@ -121,16 +121,21 @@ const nameRoom = (width: number, large: boolean) => width - 2 * plusSize(large);
  * 加号改为「跟价格」时（2026-12-31），价格里的货币符号 / 数字 / 单位若在工作台里单独改过字号或偏移（Part 的占位不动、可见字绝对定位），
  * 这里按同一套公式算出价格视觉右沿与竖直中心的位移，让加号始终紧跟在价格实际位置右侧、竖直居中，不随菜名长度或介绍行数乱飞
  */
-export function pricePlusAnchorOffset(opts: { priceOv?: ResolvedPart; curOv?: ResolvedPart; unitOv?: ResolvedPart; hasUnit: boolean; digitsLen: number }): { x: number; y: number } {
+export function pricePlusAnchorOffset(opts: { priceOv?: ResolvedPart; curOv?: ResolvedPart; unitOv?: ResolvedPart; hasUnit: boolean; digitsLen: number; unitLen?: number; unitEn?: boolean }): {
+  x: number;
+  y: number;
+} {
   const pSize = opts.priceOv?.size ?? 14;
   const y = opts.priceOv?.dy !== undefined || opts.priceOv?.size !== undefined ? (opts.priceOv?.dy ?? 0) + (pSize - 14) / 2 : (opts.curOv?.dy ?? opts.unitOv?.dy ?? 0);
   const unitShown = opts.hasUnit && !opts.unitOv?.hidden;
   const priceExtraW = Math.max(0, (pSize - 14) * opts.digitsLen * 0.58);
+  const unitBase = opts.unitEn ? 8 : 7.54;
+  const unitExtraW = unitShown && opts.unitOv?.size !== undefined ? Math.max(0, (opts.unitOv.size - unitBase) * (opts.unitLen ?? 1) * (opts.unitEn ? 0.55 : 1)) : 0;
   let x = 0;
   if (unitShown) {
-    if (opts.unitOv?.dx !== undefined) x = opts.unitOv.dx;
-    else if (opts.priceOv?.dx !== undefined) x = opts.priceOv.dx + priceExtraW;
-    else x = priceExtraW;
+    if (opts.unitOv?.dx !== undefined) x = opts.unitOv.dx + unitExtraW;
+    else if (opts.priceOv?.dx !== undefined) x = opts.priceOv.dx + priceExtraW + unitExtraW;
+    else x = priceExtraW + unitExtraW;
   } else {
     x = (opts.priceOv?.dx ?? opts.curOv?.dx ?? 0) + priceExtraW;
   }
@@ -429,14 +434,17 @@ export function DishText({
   // 放大一档整块放大、跟着大）；最少收到 0（不叠在一起）。块的高跟着内容，所以工作台里的框跟着变
   const pgap = cfg?.pgap ?? 0;
   const para = (base: number) => (pgap ? Math.max(0, base + pgap) : base);
+  const unit = dishUnit(dish, lang);
   const priceAnchor =
     plusByPrice && spec
       ? pricePlusAnchorOffset({
           priceOv: pp.ov('price'),
           curOv: pp.ov('cur'),
           unitOv: pp.ov('unit'),
-          hasUnit: !!dishUnit(dish, lang).text,
+          hasUnit: !!unit.text,
           digitsLen: yuan(spec.price).length,
+          unitLen: unit.text.length,
+          unitEn: unit.en,
         })
       : undefined;
   // 固定高（8.4.x）：文字块按设的高裁掉多出来的；没设是跟随内容
@@ -470,7 +478,7 @@ export function DishText({
             className={`em-clamp ${name.mainEn ? 'em-en ' : ''}${clickable ? 'em-press' : ''}`.trim()}
             style={
               name.mainEn
-                ? { ...TWO_LINES, fontSize: 14, lineHeight: '16px', minWidth: 0, flex: 'none', cursor: clickable ? 'pointer' : undefined, maxWidth: nameWidth }
+                ? { ...TWO_LINES, fontSize: 16, lineHeight: '18px', minWidth: 0, flex: 'none', cursor: clickable ? 'pointer' : undefined, maxWidth: nameWidth }
                 : { ...TWO_LINES, fontSize: 16, lineHeight: '16px', minWidth: 0, flex: 'none', cursor: clickable ? 'pointer' : undefined, maxWidth: nameWidth }
             }
             data-testid={`emenu-name-${dish.id}`}
@@ -910,6 +918,8 @@ function Trio({ layout, page, ctx }: { layout: 'trio_row' | 'trio_mixed'; page: 
 
 /** 文字陈列的一行里，菜名连同后面的加号最多排到哪（价格从 196.2 开始，留 8 的空） */
 const TEXT_ROW_NAME_W = 188;
+/** 文字陈列里价格已移到菜名下方且加号跟价格时，英文菜名可占满整行 232px，避免较长英文饮品名过早截断 */
+const TEXT_ROW_FULL_W = 232;
 
 /**
  * 菜名最多两行，第二行放不下的末尾显示「…」（MU16、MU17；点开详情看全名）。多出来的行由样式表里的 .em-clamp 裁掉
@@ -955,16 +965,23 @@ function TextRow({ dish, x, y, ctx, slot, cfg }: { dish: EmenuDishView; x: numbe
   const k = (large ? BIG.row : 1) * (cfg ? slotScale(cfg, large ? 'big' : 'design') : 1);
   const pp = partsOf(slot, cfg, large);
   const plusOv = pp.ov('plus');
+  const priceOv = pp.ov('price');
   const plusByPrice = plusOv?.anchor === 'price' && !!spec;
+  const priceMovedDown = (priceOv?.dy ?? 0) >= 24;
   const rowNameMaxW = plusByPrice ? TEXT_ROW_NAME_W : nameRoom(TEXT_ROW_NAME_W, large);
+  const enRowNameW = plusByPrice && priceMovedDown ? TEXT_ROW_FULL_W : TEXT_ROW_NAME_W;
+  const enRowNameMaxW = plusByPrice ? enRowNameW : nameRoom(enRowNameW, large);
+  const unit = dishUnit(dish, lang);
   const priceAnchor =
     plusByPrice && spec
       ? pricePlusAnchorOffset({
-          priceOv: pp.ov('price'),
+          priceOv,
           curOv: pp.ov('cur'),
           unitOv: pp.ov('unit'),
-          hasUnit: !!dishUnit(dish, lang).text,
+          hasUnit: !!unit.text,
           digitsLen: yuan(spec.price).length,
+          unitLen: unit.text.length,
+          unitEn: unit.en,
         })
       : undefined;
   // 长菜名（MU16、MU17）：中文名最多折两行，折了两行时英文名与属性跟着往下挪一行（一键导入已在它后面空出一格）
@@ -995,26 +1012,23 @@ function TextRow({ dish, x, y, ctx, slot, cfg }: { dish: EmenuDishView; x: numbe
     >
       <div className={ctx.flashId === dish.id ? 'em-flash' : undefined} style={{ ...box(0, 0, 232, 74), transform: k === 1 ? undefined : `scale(${k})`, transformOrigin: '0 0' }}>
         {name.mainEn ? (
-          <div style={{ width: 186 }}>
-            <div style={{ display: 'flex', alignItems: 'flex-start', width: TEXT_ROW_NAME_W }}>
+          <div style={{ width: enRowNameW }}>
+            <div style={{ display: 'flex', alignItems: 'flex-start', width: enRowNameW }}>
               <Part
                 as="div"
                 id={pp.id('name')}
                 ov={pp.ov('name')}
                 role={clickable ? 'button' : undefined}
                 onClick={open}
-                className={`em-en${clickable ? ' em-press' : ''}`}
+                className={`em-clamp em-en${clickable ? ' em-press' : ''}`}
                 style={{
-                  fontSize: 13,
-                  lineHeight: '15px',
+                  ...TWO_LINES,
+                  fontSize: 16,
+                  lineHeight: '18px',
                   minWidth: 0,
-                  maxWidth: rowNameMaxW,
+                  maxWidth: enRowNameMaxW,
                   flex: 'none',
                   cursor: clickable ? 'pointer' : undefined,
-                  display: '-webkit-box',
-                  WebkitLineClamp: 2,
-                  WebkitBoxOrient: 'vertical',
-                  overflow: 'hidden',
                 }}
                 data-testid={`emenu-name-${dish.id}`}
               >
@@ -1023,13 +1037,17 @@ function TextRow({ dish, x, y, ctx, slot, cfg }: { dish: EmenuDishView; x: numbe
               </Part>
               {plus}
             </div>
-            <Part as="div" block id={pp.id('en')} ov={pp.ov('en')} className="em-clip" style={{ fontSize: 9, lineHeight: '9px', marginTop: 2.6, color: MUTE }}>
-              {name.sub}
-            </Part>
-            <Part as="div" block id={pp.id('attrs')} ov={pp.ov('attrs')} className={attrs.en ? 'em-en' : undefined} style={{ fontSize: 8.5, lineHeight: '9px', color: MUTE, marginTop: 4 }}>
-              {attrRows}
-              {why && <div className="em-en">{why.main}</div>}
-            </Part>
+            {name.sub && (
+              <Part as="div" block id={pp.id('en')} ov={pp.ov('en')} className="em-clip" style={{ fontSize: 9, lineHeight: '9px', marginTop: 2.6, color: MUTE }}>
+                {name.sub}
+              </Part>
+            )}
+            {(attrs.list.length > 0 || why) && (
+              <Part as="div" block id={pp.id('attrs')} ov={pp.ov('attrs')} className={attrs.en ? 'em-en' : undefined} style={{ fontSize: 9, lineHeight: '9px', color: MUTE, marginTop: 6 }}>
+                {attrRows}
+                {why && <div className="em-en">{why.main}</div>}
+              </Part>
+            )}
           </div>
         ) : (
           <>

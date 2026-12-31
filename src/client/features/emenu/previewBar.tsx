@@ -221,6 +221,7 @@ function PreviewPanel({ view, list, en, onChange, onClose }: { view: StudioPrevi
           maxHeight: 700,
           overflowY: 'auto',
           overscrollBehavior: 'contain',
+          touchAction: 'pan-y',
           display: 'flex',
           flexDirection: 'column',
           gap: 10,

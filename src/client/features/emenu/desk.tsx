@@ -231,7 +231,8 @@ function DeskLock({ onUnlock, onOffline, onExit, notice }: { onUnlock: (pin: str
   };
   return (
     <div
-      className="fixed inset-0 z-40 flex items-center justify-center overflow-y-auto overscroll-none bg-ink/90 pt-[max(1rem,env(safe-area-inset-top))] pr-[max(1rem,env(safe-area-inset-right))] pb-[max(1rem,env(safe-area-inset-bottom))] pl-[max(1rem,env(safe-area-inset-left))]"
+      className="fixed inset-0 z-40 flex touch-pan-y items-center justify-center overflow-y-auto overscroll-contain bg-ink/90 pt-[max(1rem,env(safe-area-inset-top))] pr-[max(1rem,env(safe-area-inset-right))] pb-[max(1rem,env(safe-area-inset-bottom))] pl-[max(1rem,env(safe-area-inset-left))]"
+      data-emenu-scroll="y"
       data-testid="emenu-desk-locked"
     >
       {notice && (
@@ -291,7 +292,8 @@ function DeskLock({ onUnlock, onOffline, onExit, notice }: { onUnlock: (pin: str
 function MenuChoice({ meal, ended, menus, onChoose }: { meal: string | null; ended: string | null; menus: TabletMenus['menus']; onChoose: (m: TabletMenus['menus'][number]) => void }) {
   return (
     <div
-      className="space-y-4 overflow-y-auto pt-6 pr-[max(1.5rem,env(safe-area-inset-right))] pb-[max(1.5rem,env(safe-area-inset-bottom))] pl-[max(1.5rem,env(safe-area-inset-left))]"
+      className="touch-pan-y space-y-4 overflow-y-auto overscroll-contain pt-6 pr-[max(1.5rem,env(safe-area-inset-right))] pb-[max(1.5rem,env(safe-area-inset-bottom))] pl-[max(1.5rem,env(safe-area-inset-left))]"
+      data-emenu-scroll="y"
       data-testid="emenu-desk-menus"
     >
       {ended && (
@@ -657,7 +659,10 @@ function TablePicker({
           {error}
         </p>
       )}
-      <div className="grid min-h-0 flex-1 auto-rows-min grid-cols-3 gap-3 overflow-y-auto pr-[max(1.25rem,env(safe-area-inset-right))] pb-[max(1.25rem,env(safe-area-inset-bottom))] pl-[max(1.25rem,env(safe-area-inset-left))] sm:grid-cols-4 lg:grid-cols-6">
+      <div
+        className="grid min-h-0 flex-1 auto-rows-min touch-pan-y grid-cols-3 gap-3 overflow-y-auto overscroll-contain pr-[max(1.25rem,env(safe-area-inset-right))] pb-[max(1.25rem,env(safe-area-inset-bottom))] pl-[max(1.25rem,env(safe-area-inset-left))] sm:grid-cols-4 lg:grid-cols-6"
+        data-emenu-scroll="y"
+      >
         {current && shown.length === 0 && <p className="col-span-full text-[15px] text-black/60">{tables.length === 0 ? '这份菜单所在的位置还没有桌：请在后台「餐饮 → 桌台」里建。' : '没有这张桌'}</p>}
         {shown.map((t) => {
           const off = clearing ? !(clearable(t) && t.state !== 'free') : t.state === 'cashier' || (t.state === 'dirty' && !t.tablet);

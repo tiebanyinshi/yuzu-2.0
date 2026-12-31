@@ -272,18 +272,41 @@
   }
 }
 
-/* 菜单页一页一页左右翻（8.0.13 起跟手拖动，strip.tsx）：横向的拖动交给页面自己，浏览器不接手 */
-.emenu-strip {
-  overflow: hidden;
-  touch-action: pan-y;
-  overscroll-behavior-x: none;
+/*
+ * 平板电子菜单全屏视口锁定（2026-12-31）：
+ * 锁定 html / body 尺寸与滚动，彻底阻止 iPadOS Safari 与安卓平板上下拖动露出底部空白，仅保留左右翻页与局部抽屉滚动。
+ */
+html.emenu-page-lock,
+html.emenu-page-lock body {
+  overflow: hidden !important;
+  overscroll-behavior: none !important;
+  height: 100% !important;
+  width: 100% !important;
+  position: fixed !important;
+  inset: 0 !important;
+  margin: 0 !important;
+  touch-action: none !important;
+  background: var(--em-bg, #f4f3f2);
 }
 
-/* 能上下滑的一块（订单抽屉里的菜、搜索结果）：滚动是浏览器自己的，到头的阻尼与回弹在 motion.tsx 的 ScrollArea 里 */
+.emenu.emenu-stage-root {
+  overscroll-behavior: none;
+  touch-action: none;
+}
+
+/* 菜单页一页一页左右翻（8.0.13 起跟手拖动，strip.tsx）：仅由脚本接管横向翻页，彻底禁止浏览器竖向滑动与橡皮筋回弹 */
+.emenu-strip {
+  overflow: hidden;
+  touch-action: none;
+  overscroll-behavior: none;
+}
+
+/* 能上下滑的一块（订单抽屉里的菜、搜索结果）：允许容器内竖向滚动且不穿透到整页 */
 .emenu-scroll {
   overflow-y: auto;
   scrollbar-width: none;
-  overscroll-behavior: none;
+  overscroll-behavior: contain;
+  touch-action: pan-y;
   -webkit-overflow-scrolling: touch;
 }
 .emenu-scroll::-webkit-scrollbar {
