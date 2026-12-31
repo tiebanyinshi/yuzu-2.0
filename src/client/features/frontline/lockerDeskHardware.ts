@@ -22,6 +22,7 @@ import {
   type LockerModeResult,
   type LockerOpenResult,
   type LockerPending,
+  type LockerRetryResult,
   type LockerSelectPending,
   type LockerSelectResult,
   type LockerSelectView,
@@ -35,6 +36,7 @@ import { uuid } from '../../lib/utils';
 import { lockerPending, useLockerPending } from '../frontdesk/lockerPending';
 import type { useAsk } from './deskKit';
 import type { ReasonSpec } from './lockerDeskAsk';
+import { retrySyncText } from './lockerDeskModel';
 import type { Recent } from './lockerDeskSide';
 import { ASK_TAGS, NEED_TAGS } from './tagPoolAccess';
 
@@ -513,13 +515,8 @@ export function useLockerHardware(o: {
     if (busy) return;
     await run(async () => {
       try {
-        const r = await api.post<{ attempted: number; succeeded: number; failed: number }>('/api/lockers/sync/retry', {});
-        o.say({
-          title: r.attempted === 0 ? '当前没有待重试的衣柜同步' : `补发泰格衣柜同步：成功 ${r.succeeded} / ${r.attempted}`,
-          body: r.failed > 0 ? `仍有 ${r.failed} 个没成功，请检查泰格 9001 接口网络后重试` : undefined,
-          code: null,
-          tone: r.failed > 0 ? 'warn' : 'ok',
-        });
+        const r = await api.post<LockerRetryResult>('/api/lockers/sync/retry', {});
+        o.say({ ...retrySyncText(r), code: null });
       } catch (e) {
         o.say({ title: '重试同步失败', body: errorMessage(e), code: null, tone: 'error' });
       }

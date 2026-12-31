@@ -5,10 +5,11 @@
 import { describe, expect, it } from 'vitest';
 import { areaStatuses, issueAreaOrder } from '../src/shared/desk-areas';
 import type { BoardTag } from '../src/shared/frontdesk';
-import { isLockerFaultNote, isLockerNeedsCleaning, parseLockerSource, type LockerSyncItemView } from '../src/shared/lockers';
+import { isLockerFaultNote, isLockerNeedsCleaning, parseLockerSource, type LockerRetryResult, type LockerSyncItemView } from '../src/shared/lockers';
 import { areaText, planTags, type AvoidTags, type Sex } from '../src/client/features/frontline/issueDeskModel';
 import { faultRepairNote } from '../src/client/features/frontline/issueDeskFault';
 import { dirtyTagsText, offlineTagsText } from '../src/client/features/frontline/issueDeskLockers';
+import { retrySyncText } from '../src/client/features/frontline/lockerDeskModel';
 import { buildRecoveredList } from '../src/client/features/frontline/lockerDeskTriageModel';
 
 const NOW = Date.parse('2027-01-01T02:00:00Z');
@@ -154,5 +155,29 @@ describe('「已修好待上架」只收因为锁故障标的', () => {
     ];
     const all = [...byLock, ...byStaff];
     expect(buildRecoveredList(all, new Map(all.map((t) => sync(t.id)))).map((r) => r.tag.code)).toEqual(['A8000', 'A8010', 'A8020', 'A8030']);
+  });
+});
+
+describe('柜况页「一键重试」写哪几句', () => {
+  const r = (over: Partial<LockerRetryResult>): LockerRetryResult => ({ attempted: 0, succeeded: 0, failed: 0, bridgeUnavailable: false, remaining: 0, ...over });
+
+  it('桥不回话：写明先停下、还有几个、自动接着补', () => {
+    const t = retrySyncText(r({ attempted: 1, failed: 1, bridgeUnavailable: true, remaining: 40 }));
+    expect(t).toMatchObject({ title: '柜锁桥没有回话，先停下', tone: 'warn' });
+    expect(t.body).toContain('还有 40 个没补，每分钟自动接着补，在店客人的先补');
+  });
+
+  it('到时间了还有剩的：不说失败，写还有几个', () => {
+    expect(retrySyncText(r({ attempted: 30, succeeded: 30, remaining: 12 }))).toEqual({
+      title: '补发泰格衣柜同步：成功 30 / 30',
+      body: '还有 12 个没补，每分钟自动接着补，在店客人的先补。',
+      tone: 'ok',
+    });
+  });
+
+  it('全补完、没有可补的、有几个没成功', () => {
+    expect(retrySyncText(r({ attempted: 3, succeeded: 3 }))).toEqual({ title: '补发泰格衣柜同步：成功 3 / 3', body: undefined, tone: 'ok' });
+    expect(retrySyncText(r({}))).toEqual({ title: '当前没有待重试的衣柜同步', body: undefined, tone: 'ok' });
+    expect(retrySyncText(r({ attempted: 3, succeeded: 2, failed: 1 }))).toMatchObject({ body: '1 个没成功，请检查泰格 9001 接口网络后重试。', tone: 'warn' });
   });
 });

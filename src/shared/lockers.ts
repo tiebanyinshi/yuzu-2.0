@@ -502,6 +502,15 @@ export interface LockerSyncSummary {
   consumptionLocked: number;
 }
 
+/** 一次批量补发的结果（每分钟任务、柜况页「一键重试」）：bridgeUnavailable 试到桥不回话就停了；remaining 这次没轮到的 */
+export interface LockerRetryResult {
+  attempted: number;
+  succeeded: number;
+  failed: number;
+  bridgeUnavailable: boolean;
+  remaining: number;
+}
+
 export interface LockerSyncOverview {
   enabled: boolean;
   summary: LockerSyncSummary;

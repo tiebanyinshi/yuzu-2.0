@@ -23,6 +23,7 @@ import {
   type LockerClothesMeta,
   type LockerClothesMode,
   type LockerModeResult,
+  type LockerRetryResult,
   type LockerRemoteHandStatus,
   type LockerRemoteMode,
   type LockerRemoteRunStatus,
@@ -89,6 +90,11 @@ const AUTO_RECONCILE_INTERVAL_MS = 5 * 60_000;
  * 客人拿着手牌开不了柜。桥不回话试一个就停，照旧不拖长共享的每分钟任务
  */
 const SWEEP_BUDGET_MS = 5_000;
+/**
+ * 柜况页「一键重试」一次最多花多久：桥不回话时一笔要等约 11 秒（下发 5 秒超时 + 回查 5 秒超时），页面 15 秒就当失败，
+ * 所以试到不回话就停，前面最多补 3 秒；剩下的每分钟任务接着补
+ */
+export const MANUAL_RETRY_BUDGET_MS = 3_000;
 /** 花满预算时补了这么多个以上：桥是快的、只是积压多，照样对账；没到这么多就是桥慢，这一轮不对账 */
 const SWEEP_FAST_BRIDGE = 10;
 
@@ -824,13 +830,16 @@ export async function reconcileClothesLockers(
   return overview;
 }
 
-/** 立刻重试本店待同步 / 失败 / 待确认的衣柜（定时任务带时间预算与桥不可达熔断，防拖住共享每分钟任务调度器） */
+/**
+ * 立刻重试本店待同步 / 失败 / 待确认的衣柜。每分钟任务与柜况页「一键重试」都带总时长和「不回话就停」：
+ * 前者不拖住共享的每分钟任务，后者不让页面先等超时。remaining 是这次没轮到的
+ */
 export async function retryFailedClothesSync(
   deps: SyncDeps,
   ctx?: OpContext,
   controller: LockerController = lockerControllerFor(deps.config.lockers),
   opts: { maxDurationMs?: number; stopOnUncertain?: boolean } = {},
-): Promise<{ attempted: number; succeeded: number; failed: number; bridgeUnavailable: boolean; remaining: number }> {
+): Promise<LockerRetryResult> {
   const storeId = currentStoreId();
   if (!canSyncForStore(deps.config, storeId, controller)) {
     if (ctx) throw new AppError(503, 'LOCKER_SYNC_NOT_CONFIGURED', '还没有接泰格衣柜同步能力（LOCKER_CAPABILITIES 需含 sync）');
@@ -858,8 +867,10 @@ export async function retryFailedClothesSync(
     async (r) => {
       if (opts.stopOnUncertain && bridgeUnavailable) return;
       if (opts.maxDurationMs !== undefined && attempted > 0 && Date.now() - startedAt >= opts.maxDurationMs) return;
-      attempted += 1;
       const tagId = Number(r.tagId);
+      // 这一柜正在下发（刚发牌、刚结账那一笔还没回来）：不排在它后面再等一遍
+      if (tagChains.has(tagId)) return;
+      attempted += 1;
       let res: LockerModeResult | null = null;
       await enqueueSerial(tagId, async () => {
         res = await drainTagSync(deps, tagId, controller, ctx ?? null);

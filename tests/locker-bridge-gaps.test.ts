@@ -247,4 +247,24 @@ test('柜锁桥没接、中途接上、断开都走得下去', async ({ step }) 
     expect(modes.map((r) => r.path)).toEqual([...inStore.map(() => '/clothes/setCabinetIn'), ...empty.map(() => '/clothes/setCabinetFree')]);
     for (const v of visits) await cancel(ctx.app, v);
   });
+
+  await step('桥不回话时「一键重试」试一个就停，说得清还剩几个', async () => {
+    await ctx.sql`
+      UPDATE locker_sync_states SET desired_mode = 'free', desired_seq = desired_seq + 1, sync_status = 'failed', next_retry_at = now()
+      WHERE tag_code IN ('B8101', 'B8102', 'B8103', 'B8104', 'B8105')`;
+    taige.failWith = { httpStatus: 500 };
+    const from = taige.requests.length;
+    try {
+      const r = ok(await api(ctx.app, ctx.owner, 'POST', '/api/lockers/sync/retry', {}));
+      expect(r).toMatchObject({ attempted: 1, succeeded: 0, failed: 1, bridgeUnavailable: true, remaining: 4 });
+      expect(taige.requests.slice(from).filter((x) => x.path.startsWith('/clothes/setCabinet'))).toHaveLength(1);
+    } finally {
+      taige.failWith = null;
+    }
+    // 桥回来了：再点一次，机器慢没轮到的由每分钟任务接着补，合起来一个不落
+    const again = ok(await api<LockerRetryResult>(ctx.app, ctx.owner, 'POST', '/api/lockers/sync/retry', {}));
+    expect(again).toMatchObject({ failed: 0, bridgeUnavailable: false });
+    expect(again.attempted + again.remaining).toBe(5);
+    expect(again.succeeded + (await sweep())).toBe(5);
+  });
 });

@@ -4,7 +4,7 @@
  */
 import { CABINET_TIERS, cabinetTierOf, normalizeTagCode, tagArea, TAG_CODE_PATTERN, ZONE_LABELS, type BoardTag, type CabinetParity, type CabinetTier, type TagZone } from '@shared/frontdesk';
 import { toHalfWidth } from '@shared/halfwidth';
-import { lockerState, LOCKER_SELECT_ISSUE_LABELS, LOCKER_STATE_LABELS, type LockerSelectView, type LockerState } from '@shared/lockers';
+import { lockerState, LOCKER_SELECT_ISSUE_LABELS, LOCKER_STATE_LABELS, type LockerRetryResult, type LockerSelectView, type LockerState } from '@shared/lockers';
 import { looksLikeScan } from './deskTagText';
 
 export { looksLikeScan };
@@ -241,4 +241,17 @@ export function afterText(t: BoardTag): string {
   if (t.locked) parts.push(`锁定了（${t.lockReason ?? '没写原因'}）`);
   if (t.serviceStatus !== 'normal') parts.push(`${t.serviceStatus === 'repair' ? '维修中' : '暂停使用'}${t.serviceNote ? `（${t.serviceNote}）` : ''}`);
   return parts.length ? `还${parts.join('、')}，发卡台照旧不发` : '现在可以发';
+}
+
+// ───────────── 泰格衣柜同步「一键重试」 ─────────────
+
+/** 一键重试以后写哪几句：桥不回话就停下（不一个一个等超时），没轮到的由每分钟任务接着补 */
+export function retrySyncText(r: LockerRetryResult): { title: string; body: string | undefined; tone: 'ok' | 'warn' } {
+  const rest = r.remaining > 0 ? `还有 ${r.remaining} 个没补，每分钟自动接着补，在店客人的先补。` : '';
+  if (r.bridgeUnavailable) {
+    return { title: '柜锁桥没有回话，先停下', body: `成功 ${r.succeeded} / ${r.attempted}。${rest}请检查柜锁桥和泰格 9001 接口的网络。`, tone: 'warn' };
+  }
+  if (r.attempted === 0) return { title: rest ? '衣柜同步正在下发，稍等再看' : '当前没有待重试的衣柜同步', body: undefined, tone: 'ok' };
+  const failed = r.failed > 0 ? `${r.failed} 个没成功，请检查泰格 9001 接口网络后重试。` : '';
+  return { title: `补发泰格衣柜同步：成功 ${r.succeeded} / ${r.attempted}`, body: `${failed}${rest}` || undefined, tone: r.failed > 0 ? 'warn' : 'ok' };
 }

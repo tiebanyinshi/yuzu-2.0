@@ -55,7 +55,15 @@ import { currentStoreId, runInStore } from '../lib/store-context';
 import { withTx } from '../lib/tx';
 import { parse } from '../lib/validate';
 import { businessDate, wakeMasterTagLogWatchers, withMasterCardSyncLock } from './frontdesk/index';
-import { getClothesSyncOverview, reconcileClothesLockers, recordBridgeCabinetStatus, retryFailedClothesSync, syncClothesManual, updateClothesCleaningState } from './locker-sync';
+import {
+  getClothesSyncOverview,
+  MANUAL_RETRY_BUDGET_MS,
+  reconcileClothesLockers,
+  recordBridgeCabinetStatus,
+  retryFailedClothesSync,
+  syncClothesManual,
+  updateClothesCleaningState,
+} from './locker-sync';
 
 const idParam = z.object({ id: z.coerce.number().int().positive() });
 const CleanInput = z.object({ clientKey: z.uuid('缺少操作编号') });
@@ -196,7 +204,9 @@ export function registerLockerRoutes(app: FastifyInstance, deps: Deps, controlle
     return syncClothesManual(deps, id, mode, reason, ctxOf(req), controller);
   });
 
-  app.post('/api/lockers/sync/retry', { preHandler: guard('frontdesk.lockers') }, async (req) => retryFailedClothesSync(deps, ctxOf(req), controller));
+  app.post('/api/lockers/sync/retry', { preHandler: guard('frontdesk.lockers') }, async (req) =>
+    retryFailedClothesSync(deps, ctxOf(req), controller, { maxDurationMs: MANUAL_RETRY_BUDGET_MS, stopOnUncertain: true }),
+  );
 
   app.post('/api/lockers/sync/reconcile', { preHandler: guard('frontdesk.lockers') }, async (req) => {
     const { pullCards } = parse(ReconcileInput, req.body ?? {});
