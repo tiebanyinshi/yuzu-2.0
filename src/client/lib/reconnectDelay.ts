@@ -17,7 +17,8 @@ const screenPages = new Set(['/crm/guide', '/crm/announcer', '/crm/tech-board', 
 export function reconnectDelay(path: string, pending: boolean): number {
   const random = Math.random();
   const page = path.replace(/\/+$/, '');
-  if (pending || priorityPages.has(page) || page.startsWith('/crm/settlement/') || /^\/print\/(checkout|prebill|refund|member-refund|prepay|shift|settlement)\//.test(page)) return Math.round(2000 * random);
+  if (pending || priorityPages.has(page) || page.startsWith('/crm/settlement/') || /^\/print\/(checkout|prebill|refund|member-refund|prepay|shift|settlement)\//.test(page))
+    return Math.round(2000 * random);
   if (screenPages.has(page) || /^\/(guest-massage|seat-screen|room-terminal|q)(\/|$)/.test(page)) return 5100 + Math.round(1400 * random);
   return 2200 + Math.round(2700 * random);
 }
