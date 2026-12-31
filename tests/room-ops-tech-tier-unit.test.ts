@@ -20,7 +20,7 @@ const byGrade = { enabled: true, tierByGrade: true } as unknown as TechnicianRul
 const noGrade = { enabled: true, tierByGrade: false } as unknown as TechnicianRules;
 const dual = (id: number, name: string, professional = 23800, premium = 27800, more: Partial<ServiceItem> = {}) =>
   arrangeItem(id, name, {
-    catalogCategory: 'foot' as ServiceItem['catalogCategory'],
+    catalogCategory: { code: 'massage.foot', name: '足浴', group: '按摩及助浴价格', sort: 1 },
     prices: [
       { tier: 'professional', price: professional },
       { tier: 'premium', price: premium },
