@@ -21,7 +21,18 @@
 import { useEffect, useMemo, useRef, useState, type KeyboardEvent as ReactKeyboardEvent } from 'react';
 import { Navigate } from 'react-router';
 import { useQuery, useQueryClient } from '@tanstack/react-query';
-import { CABINET_TIER_LABELS, cabinetTierOf, isPlaceholderTag, TAG_ZONES, ZONE_LABELS, type BoardTag, type FrontdeskBoard, type TagException, type TagZone } from '@shared/frontdesk';
+import {
+  CABINET_TIER_LABELS,
+  cabinetTierOf,
+  DEFAULT_FRONTDESK_RULES,
+  isPlaceholderTag,
+  TAG_ZONES,
+  ZONE_LABELS,
+  type BoardTag,
+  type FrontdeskBoard,
+  type TagException,
+  type TagZone,
+} from '@shared/frontdesk';
 import { UNLOCK_PERMISSIONS } from '@shared/guest-pending';
 import { lockerState, LOCKER_STATE_LABELS } from '@shared/lockers';
 import { maskMasterCardUid, MASTER_TAG_OPEN_REASONS, masterTagLabel } from '@shared/master-tags';
@@ -143,7 +154,7 @@ function LockerDesk() {
   const inZone = useMemo(() => (!cur || isPhone ? [] : zoneTags(tags, cur)), [tags, cur, isPhone]);
   // 8.3.36 I10：闲置最久的排前面（推荐先发空得最久的）；本机记着，下次打开照旧
   const [idleSort, setIdleSort] = useState(() => readPref(IDLE_SORT_PREF) === '1');
-  const parity = boardQ.data?.rules.cabinetParity ?? 'none';
+  const parity = boardQ.data?.rules.cabinetParity ?? DEFAULT_FRONTDESK_RULES.cabinetParity;
   const zoneTierCounts = useMemo(() => countTiers(inZone, parity), [inZone, parity]);
   const hasTierChips = zoneTierCounts.upper + zoneTierCounts.lower + zoneTierCounts.full > 0;
   const list = useMemo(() => {

@@ -18,6 +18,7 @@ import {
   CABINET_TIER_LABELS,
   CABINET_TIERS,
   cabinetTierOf,
+  DEFAULT_FRONTDESK_RULES,
   type CabinetParity,
   type CabinetTier,
   type FrontdeskRules,
@@ -145,7 +146,7 @@ export function TagsTab() {
           ) : (
             TAG_ZONES.map((z) => {
               const list = tags.data?.filter((t) => t.zone === z) ?? [];
-              const parity = rules.data?.cabinetParity ?? 'none';
+              const parity = rules.data?.cabinetParity ?? DEFAULT_FRONTDESK_RULES.cabinetParity;
               if (list.length === 0) return null;
               return (
                 <div key={z} className="mt-5" data-testid={`admin-zone-${z}`}>
@@ -624,15 +625,15 @@ function RulesCard({ rules, onSaved }: { rules: FrontdeskRules | undefined; onSa
   const [minutes, setMinutes] = useState('');
   const [fee, setFee] = useState('');
   const [grace, setGrace] = useState('0');
-  /** 上下柜提示（8.3.36 I10）：没设上柜 / 下柜的牌按单双号提示 */
-  const [parity, setParity] = useState<CabinetParity>('none');
+  /** 上下柜提示（8.3.36 I10，2026-12-30 默认单号上柜、双号下柜）：没设上柜 / 下柜的牌按单双号提示 */
+  const [parity, setParity] = useState<CabinetParity>(DEFAULT_FRONTDESK_RULES.cabinetParity);
   const { busy, error, run } = useSaving();
   useEffect(() => {
     if (!rules) return;
     setMinutes(String(rules.selfVoidMinutes));
     setFee(yuan(rules.lostTagFeeCents));
     setGrace(String(rules.overtimeGraceMinutes ?? 0));
-    setParity(rules.cabinetParity ?? 'none');
+    setParity(rules.cabinetParity ?? DEFAULT_FRONTDESK_RULES.cabinetParity);
   }, [rules]);
 
   const n = Number(minutes);
