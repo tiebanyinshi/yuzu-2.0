@@ -226,7 +226,7 @@ test('价格表把一组改成「派」：钟房能选的房里有这组、能�
   let visitId: number | null = null;
   const codes = async () => (await get<{ code: string }[]>(boss, '/api/clockroom/spaces')).map((x) => x.code);
   try {
-    const { spaceId } = await makePriceRow(boss, {
+    const { categoryId, spaceId } = await makePriceRow(boss, {
       group,
       row: `E2E泰式单人${s}`,
       businessType: `泰式${s}`,
@@ -252,7 +252,7 @@ test('价格表把一组改成「派」：钟房能选的房里有这组、能�
 
     // 钟房能选的房里有它了；把测试项目分类配置给该新房型后派一个钟进去，房态上这间是使用中
     expect(await codes()).toContain(code);
-    await allowCategoryInRoomMatrix(boss, ITEM.category, [`泰式${s}`]);
+    await allowCategoryInRoomMatrix(boss, ITEM.category, undefined, [categoryId]);
     const board = await get<{ tags: { code: string; zone: string; kind: string; active: boolean; locked: boolean; visit: unknown }[] }>(boss, '/api/frontdesk/board');
     const tag = board.tags.filter((t) => t.zone === 'male' && t.kind === 'normal' && t.active && !t.locked && !t.visit).reverse()[0]!;
     const r = await send<{ visits: { id: number }[] }>(boss, 'post', '/api/frontdesk/checkins', { clientKey: randomUUID(), guests: [{ tagCode: tag.code, zone: 'male', guestLabel: 'E2E 泰式房' }] });
