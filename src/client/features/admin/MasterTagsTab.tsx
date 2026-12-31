@@ -37,6 +37,7 @@ import { Badge, Button, Card, ConfirmCheck, Field, Input, Notice, SectionTitle, 
 import { MasterSwipePendingBanner } from '../frontdesk/MasterSwipePendingBanner';
 import { startMasterSwipe, useMasterSwipePending, type MasterSwipePending } from '../frontdesk/masterSwipePending';
 import { ReaderStatusLine, useCardReader, type CardMessage } from '../frontdesk/TagCardInput';
+import { NEED_TAGS } from '../frontline/tagPoolAccess';
 import { DialogActions, OnOffSwitch, optionList } from './formParts';
 import { useSaving } from './useSaving';
 
@@ -1061,8 +1062,8 @@ function MasterSwipeOpenDialog({
       <div className="space-y-4" data-testid="master-swipe-open-dialog">
         {hasPending && <MasterSwipePendingBanner list={pendingOps} staffId={staffId} canManage={canPickByTag} compact onSettled={onSettled} onMessage={onPendingMessage} />}
         {hwBlockedForClerk && (
-          <Notice tone="warning" title="需要「维护手牌池」权限">
-            当前门店已接联网柜锁控制器，经网页触发硬件开柜需要店长或值班经理账号（「维护手牌池」权限）；现场可直接在柜锁终端刷实体万能卡。
+          <Notice tone="warning" title={NEED_TAGS}>
+            当前门店已接联网柜锁控制器，经网页触发硬件开柜{NEED_TAGS}（店主在后台「岗位权限」里给）；现场可直接在柜锁终端刷实体万能卡。
           </Notice>
         )}
         <ReaderStatusLine message={note} />

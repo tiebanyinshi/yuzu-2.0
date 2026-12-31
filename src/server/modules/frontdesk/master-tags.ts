@@ -703,10 +703,10 @@ async function swipeOpenWithMasterTag(deps: Deps, raw: unknown, ctx: OpContext):
   const sameStore = store === deps.config.lockers.storeId;
   const willActuate = sameStore && ((snap.lockerKind === 'clothes' && controller.info.canOpen) || (snap.lockerKind === 'phone' && controller.info.canSelect));
 
-  // ② 联网柜锁实际触发硬件开柜时，浏览器请求无法作为物理卡片在场证明，须具备「维护手牌池」权限（店长/值班经理），
+  // ② 联网柜锁实际触发硬件开柜时，浏览器请求无法作为物理卡片在场证明，须具备「维护手牌池」权限（给谁由店主在「岗位权限」里定），
   // 否则须直接在柜锁终端刷实体万能卡走柜锁桥回调（/api/lockers/bridge/master-swipe，PR #938 安全 P1）
   if (willActuate && !canManage) {
-    throw forbidden('触发联网柜锁控制器开柜需要「维护手牌池」权限（店长、值班经理），或在柜锁终端现场刷实体万能卡');
+    throw forbidden('触发联网柜锁控制器开柜需要「维护手牌池」权限（店主在后台「岗位权限」里给），或在柜锁终端现场刷实体万能卡');
   }
 
   const [master] = await deps.sql<{ id: number; code: string; name: string; cardUid: string | null; active: boolean; holderName: string | null }[]>`

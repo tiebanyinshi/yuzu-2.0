@@ -11,6 +11,7 @@ import { useCan, useSession } from '../../lib/session';
 import { fk, useBoard } from '../frontdesk/queries';
 import { lockerFaultLabel, type LockerFaultKind } from './issueDeskFault';
 import { useLockerDeskPending } from './lockerDeskPending';
+import { NEED_TAGS } from './tagPoolAccess';
 import { sendTagServiceOp, TagServicePendingBox } from './tagServicePending';
 import type { LeaveDone } from './cashierDeskTeamLeave';
 
@@ -124,6 +125,11 @@ export function CashierFaultReturnBox({ items }: { items: readonly ReturnedFault
           );
         })}
       </ul>
+      {!canTags && (
+        <p className="mt-1 text-ink-2" data-testid="pay-done-repair-no-perm">
+          标为待修{NEED_TAGS}：你只管放进待修盒，请有这项权限的人在「柜况」里标。
+        </p>
+      )}
       {err && <p className="mt-1 text-[12px] font-semibold text-clay">{err}</p>}
       <div className="mt-1.5">
         <TagServicePendingBox

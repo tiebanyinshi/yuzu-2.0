@@ -9,6 +9,7 @@ import { cn } from '../../lib/utils';
 import { Kbd } from '../../components/ui';
 import { lockerFaultLabel } from './issueDeskFault';
 import { formatOffShelfChecklist, type TriageOffShelfGroup, type TriageRecoveredItem, type TriageScanEntry } from './lockerDeskTriageModel';
+import { ASK_TAGS, NEED_TAGS } from './tagPoolAccess';
 
 export type TriageTab = 'off_shelf' | 'recovered' | 'scan';
 
@@ -108,6 +109,13 @@ export function LockerTriagePanel({
             <X className="size-3.5" /> 返回柜况 <Kbd>Esc</Kbd>
           </button>
         </div>
+
+        {/* 没有这项权限的看不到「标为待修」「恢复上架」的按钮：写清要什么、找谁，他还能做什么（试营业前排查，2026-12-31） */}
+        {!canTags && (
+          <p className="text-[12.5px] text-ink-2" data-testid="locker-triage-no-perm">
+            标为待修、恢复上架{NEED_TAGS}，{ASK_TAGS}。你可以先复制、打印清单，扫牌分拣。
+          </p>
+        )}
 
         <div role="tablist" aria-label="清池分拣模式" className="flex flex-wrap gap-1.5">
           <button

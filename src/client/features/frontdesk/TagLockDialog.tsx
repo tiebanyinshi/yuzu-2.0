@@ -3,6 +3,7 @@
 import { useState } from 'react';
 import { Lock } from 'lucide-react';
 import { normalizeTagCode, TAG_LOCK_KIND_LABELS, uniqueTagMatch, ZONE_LABELS, type BoardTag, type TagLockKind } from '@shared/frontdesk';
+import { UNLOCK_PERMISSIONS } from '@shared/guest-pending';
 import { api } from '../../lib/api';
 import { useSubmit } from '../../lib/useSubmit';
 import { useCan, useReasons } from '../../lib/session';
@@ -158,7 +159,7 @@ export function TagLockDialog({
             <Input value={reason} onChange={(e) => setReason(e.target.value)} placeholder="或填写其他原因" maxLength={100} className="mt-2" aria-label="锁定原因" />
           </Field>
         )}
-        {tag?.locked && !can('frontdesk.tags') && <Notice tone="info" title="解锁需要值班经理、店总或店主" />}
+        {tag?.locked && !UNLOCK_PERMISSIONS.some((p) => can(p)) && <Notice tone="info" title="解锁归前厅部负责人及以上" />}
         {error && <Notice tone="error" title={error} />}
       </div>
     </Dialog>

@@ -7,6 +7,7 @@
  */
 import type { BoardTag } from '@shared/frontdesk';
 import type { Ask } from './deskKit';
+import { NEED_TAGS } from './tagPoolAccess';
 import { sendTagServiceOp } from './tagServicePending';
 
 export type LockerFaultKind = NonNullable<BoardTag['lockerFault']>;
@@ -25,7 +26,8 @@ export function buildFaultTagAsk(tag: Pick<BoardTag, 'code' | 'lockerFault'>, ca
   const label = lockerFaultLabel(fault);
   return {
     title: `${tag.code} 当前${label}，是否仍要发放？`,
-    prompt: `该柜当前${label}，发给客人可能打不开衣柜。建议抽出放入「待修盒」，直接换下一张好牌刷卡。`,
+    // 标待修要「维护手牌池」：没有的只把牌抽出来，写清要谁来标，不留他找不到那一项（试营业前排查，2026-12-31）
+    prompt: `该柜当前${label}，发给客人可能打不开衣柜。建议抽出放入「待修盒」，直接换下一张好牌刷卡。${canManageTags ? '' : `标为待修${NEED_TAGS}：先放进待修盒，请有这项权限的人在「柜况」里标。`}`,
     options: [
       {
         label: '不发，换一张',
