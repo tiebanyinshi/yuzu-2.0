@@ -15,7 +15,7 @@
 
 import type { FastifyInstance } from 'fastify';
 import { z } from 'zod';
-import { DEVICE_ERROR_LABELS, isWebUsbPrinter, NETWORK_CONNECTIONS, PRINT_PAYLOAD_MAX_BYTES, type DeviceErrorCode, type DeviceStatus } from '@shared/devices';
+import { DEVICE_ERROR_LABELS, NETWORK_CONNECTIONS, PRINT_PAYLOAD_MAX_BYTES, type DeviceErrorCode, type DeviceStatus } from '@shared/devices';
 import { isDiningOutlet, stationOutletByName, type BarMasterConfig, type DiningOutlet } from '@shared/dining';
 import { mergeCopyTasks } from '@shared/dish-print-stations';
 import { INSTANCE_LABELS } from '@shared/instance';
@@ -54,7 +54,6 @@ import { auditOp } from '../lib/op-audit';
 import { currentStoreId, DEFAULT_STORE_ID } from '../lib/store-context';
 import { idParam, parse } from '../lib/validate';
 import { enqueueJob } from './devices';
-import { registerKitchenWebUsbRoutes } from './kitchen-webusb';
 import {
   assertSlipPrinter,
   dispatchSlips,
@@ -104,46 +103,25 @@ export async function registerKitchenTickets(tx: Tx, a: { orderNo: string; date:
   const copies = await tx<{ itemId: number; stationId: number }[]>`
     SELECT k.item_id, c.station_id FROM kitchen_item_copies c JOIN kitchen_items k ON k.id = c.kitchen_item_id
     WHERE k.order_no = ${a.orderNo} AND k.store_id = yuzu_store() ORDER BY c.id`;
+  // 本机打印（8.0.7，ZB11）：服务器不往网口打印机发，连厨房单也不登记（省得横幅报「没打出来」）；等改回服务器直连再按新单出纸
+  if ((await loadSettings(tx)).printMode === 'local') return;
   // 这家店（与厨房单 store_id 的默认值同一个 yuzu_store()）配的打印机：档口的出单打印机、传菜方案与传菜口、区域打印机、水吧果吧送房/平板总单机
-  const [stationPrinters0, [pass], passPrinters0, [head], [barMaster0], settings] = await Promise.all([
-    tx<{ stationId: number; deviceId: number; webusb: boolean }[]>`
-      SELECT sp.station_id, sp.device_id,
-             (d.kind = 'printer' AND d.connection = 'none' AND coalesce((d.options->>'webusb')::boolean, false)) AS webusb
-      FROM kitchen_station_printers sp JOIN devices d ON d.id = sp.device_id
-      WHERE sp.store_id = yuzu_store()`,
+  const [stationPrinters, [pass], passPrinters, [head], [barMaster]] = await Promise.all([
+    tx<{ stationId: number; deviceId: number }[]>`SELECT station_id, device_id FROM kitchen_station_printers WHERE store_id = yuzu_store()`,
     tx<{ mode: KitchenPassMode }[]>`SELECT mode FROM kitchen_pass_settings WHERE store_id = yuzu_store()`,
-    tx<{ stationId: number; webusb: boolean }[]>`
-      SELECT pp.station_id,
-             (d.kind = 'printer' AND d.connection = 'none' AND coalesce((d.options->>'webusb')::boolean, false)) AS webusb
-      FROM kitchen_pass_printers pp JOIN devices d ON d.id = pp.device_id
-      WHERE pp.store_id = yuzu_store()`,
+    tx<{ stationId: number }[]>`SELECT station_id FROM kitchen_pass_printers WHERE store_id = yuzu_store()`,
     tx<{ area: string; isDelivery: boolean }[]>`
       SELECT coalesce(dt.area, '') AS area,
              (k.table_session_id IS NOT NULL OR btrim(k.deliver_room) <> '' OR btrim(k.deliver_to) <> '') AS is_delivery
       FROM kitchen_items k
       LEFT JOIN table_sessions ts ON ts.id = k.table_session_id LEFT JOIN dining_tables dt ON dt.id = ts.table_id
       WHERE k.order_no = ${a.orderNo} AND k.store_id = yuzu_store() ORDER BY k.id LIMIT 1`,
-    tx<{ deviceId: number | null; webusb: boolean }[]>`
-      SELECT d.id AS device_id,
-             (d.kind = 'printer' AND d.connection = 'none' AND coalesce((d.options->>'webusb')::boolean, false)) AS webusb
-      FROM settings st JOIN devices d ON d.id = (st.value->>'deviceId')::bigint
-      WHERE st.key = 'bar_master_printer:' || yuzu_store()`,
-    loadSettings(tx),
+    tx<{ deviceId: number | null }[]>`
+      SELECT (value->>'deviceId')::bigint AS device_id FROM settings WHERE key = 'bar_master_printer:' || yuzu_store()`,
   ]);
-  const localPrint = settings.printMode === 'local';
-  const stationPrinters = localPrint ? stationPrinters0.filter((r) => r.webusb) : stationPrinters0;
-  const passPrinters = localPrint ? passPrinters0.filter((r) => r.webusb) : passPrinters0;
-  const barMaster = localPrint && !barMaster0?.webusb ? undefined : barMaster0;
   const mode = pass?.mode ?? 'none';
   const area = head?.area ?? KITCHEN_AREA_OTHER;
-  const [areaPrinter0] =
-    mode === 'area'
-      ? await tx<{ area: string; webusb: boolean }[]>`
-          SELECT ap.area, (d.kind = 'printer' AND d.connection = 'none' AND coalesce((d.options->>'webusb')::boolean, false)) AS webusb
-          FROM kitchen_area_printers ap JOIN devices d ON d.id = ap.device_id
-          WHERE ap.store_id = yuzu_store() AND ap.area IN ${tx([area, KITCHEN_AREA_OTHER])} LIMIT 1`
-      : [];
-  const areaPrinter = localPrint && !areaPrinter0?.webusb ? undefined : areaPrinter0;
+  const [areaPrinter] = mode === 'area' ? await tx<{ area: string }[]>`SELECT area FROM kitchen_area_printers WHERE store_id = yuzu_store() AND area IN ${tx([area, KITCHEN_AREA_OTHER])} LIMIT 1` : [];
   const stationPrinterOf = new Map(stationPrinters.map((r) => [Number(r.stationId), Number(r.deviceId)]));
   const printing = new Set(stationPrinterOf.keys());
   const passing = new Set(mode === 'pass' ? passPrinters.map((r) => Number(r.stationId)) : []);
@@ -642,8 +620,6 @@ const liveSql = (db: Db) => db`
                ELSE c.station_id = t.station_id
              END)))`;
 
-const webusbSql = (db: Db) => db`(d.connection = 'none' AND coalesce((d.options->>'webusb')::boolean, false))`;
-
 /** 按单据所在门店（storeExpr）读取有效打印方式：分店在 store_settings 覆写过的用分店值，否则落回全公司 settings，默认 'local' */
 const storePrintModeSql = (db: Db, storeExpr: ReturnType<Db>) => db`
   coalesce(
@@ -655,14 +631,13 @@ const storePrintModeSql = (db: Db, storeExpr: ReturnType<Db>) => db`
 /**
  * 打印机现在能收厨房单（与 slipPrinterProblem 同一套条件，事务里锁住以后还会再核对一遍）：
  * 停用的、不是小票机、没配好地址的、不是这家店的不进候选——不然它们每一轮都被选中又被跳过，占满一页，后面的单子轮不到（Codex #275 第 1 轮）。
- * 浏览器 WebUSB 直连小票机不受「本机打印」限制；网口小票机按单据所在门店自己的 print_mode 过滤；离线、缺纸照样进：交给打印机的「等恢复」队列。
+ * 按单据所在门店自己的 print_mode 过滤；离线、缺纸照样进：交给打印机的「等恢复」队列。
  */
 const printerReady = (db: Db) => db`
   (d.enabled AND d.kind = 'printer' AND d.store_id = t.store_id
-   AND (${webusbSql(db)}
-        OR (${storePrintModeSql(db, db`t.store_id`)} <> 'local'
-            AND d.connection IN ${db([...NETWORK_CONNECTIONS])}
-            AND d.host IS NOT NULL AND d.port IS NOT NULL)))`;
+   AND ${storePrintModeSql(db, db`t.store_id`)} <> 'local'
+   AND d.connection IN ${db([...NETWORK_CONNECTIONS])}
+   AND d.host IS NOT NULL AND d.port IS NOT NULL)`;
 
 /** 派发任务要处理的一页（厨房单 id 大于 after）：首次派发不过期；已有打印记录的自动回补只看最近 24 小时。 */
 async function findCandidates(sql: Sql, now: Date, after: number, limit: number): Promise<Candidate[]> {
@@ -714,7 +689,7 @@ async function dispatchOne(deps: Deps, c: Candidate, now: Date): Promise<SlipJob
     const deviceId = c.reason === 'first' ? t.printerDeviceId : c.deviceId;
     if (deviceId === null) return null;
     const d = (await shareSlipPrinters(tx, [deviceId])).get(Number(deviceId));
-    if (!isWebUsbPrinter(d) && (await loadSettings(tx)).printMode === 'local') return null;
+    if ((await loadSettings(tx)).printMode === 'local') return null;
     // 打印机不能用的（停用了、没配好）：不建任务，横幅里写为什么，等人处理
     if (slipPrinterProblem(KITCHEN_SLIP, d, Number(t.storeId))) return null;
     return insertPrint(tx, deps, t, d!, c.reason, { staffId: null, now });
@@ -740,33 +715,32 @@ export async function kitchenPrintAlerts(db: Db, now = new Date()): Promise<Kitc
   // 这家店配的打印机：档口的出单打印机；第 2 批按现在的传菜方案，加上传菜口、区域打印机（横幅里「影响哪几个」写成 传菜口 · 中厨、区域 · 散桌）
   // 注意项（店主 2026-12-15《后厨&吧台功能优化需求》第 1、3 条）：还要设备编号与这个状态从什么时候开始的（停用的记最近一次改设置的时刻）
   const stationPrinters = await db<
-    { stationName: string; deviceId: number; code: string; name: string; enabled: boolean; status: DeviceStatus; statusCode: DeviceErrorCode | null; webusb: boolean; since: Date | null }[]
+    { stationName: string; deviceId: number; code: string; name: string; enabled: boolean; status: DeviceStatus; statusCode: DeviceErrorCode | null; since: Date | null }[]
   >`
-    SELECT station_name, device_id, code, name, enabled, status, status_code, webusb,
+    SELECT station_name, device_id, code, name, enabled, status, status_code,
            CASE WHEN enabled THEN coalesce(status_changed_at, updated_at) ELSE updated_at END AS since FROM (
       SELECT s.name AS station_name, d.id AS device_id, d.code, d.name, d.enabled, d.status, d.status_code,
-             (d.kind = 'printer' AND ${webusbSql(db)}) AS webusb, d.status_changed_at, d.updated_at,
-             0 AS grp, s.sort_order AS ord, s.id AS ord2
+             d.status_changed_at, d.updated_at, 0 AS grp, s.sort_order AS ord, s.id AS ord2
       FROM kitchen_station_printers sp JOIN kitchen_stations s ON s.id = sp.station_id JOIN devices d ON d.id = sp.device_id
       WHERE s.active AND sp.store_id = ${storeId}
       UNION ALL
       SELECT '传菜口 · ' || s.name, d.id, d.code, d.name, d.enabled, d.status, d.status_code,
-             (d.kind = 'printer' AND ${webusbSql(db)}), d.status_changed_at, d.updated_at, 1, s.sort_order, s.id
+             d.status_changed_at, d.updated_at, 1, s.sort_order, s.id
       FROM kitchen_pass_printers pp JOIN kitchen_pass_settings ps ON ps.store_id = pp.store_id AND ps.mode = 'pass'
       JOIN kitchen_stations s ON s.id = pp.station_id JOIN devices d ON d.id = pp.device_id
       WHERE s.active AND s.parent_id IS NULL AND pp.store_id = ${storeId}
       UNION ALL
       SELECT '区域 · ' || CASE WHEN ap.area = '' THEN ${KITCHEN_AREA_OTHER_LABEL} ELSE ap.area END, d.id, d.code, d.name, d.enabled, d.status, d.status_code,
-             (d.kind = 'printer' AND ${webusbSql(db)}), d.status_changed_at, d.updated_at, 2, 0, 0
+             d.status_changed_at, d.updated_at, 2, 0, 0
       FROM kitchen_area_printers ap JOIN kitchen_pass_settings ps ON ps.store_id = ap.store_id AND ps.mode = 'area' JOIN devices d ON d.id = ap.device_id
       WHERE ap.store_id = ${storeId}
       UNION ALL
       SELECT ${BAR_MASTER_STATION_NAME} || ' · 总单', d.id, d.code, d.name, d.enabled, d.status, d.status_code,
-             (d.kind = 'printer' AND ${webusbSql(db)}), d.status_changed_at, d.updated_at, 3, 0, 0
+             d.status_changed_at, d.updated_at, 3, 0, 0
       FROM settings st JOIN devices d ON d.id = (st.value->>'deviceId')::bigint
       WHERE st.key = 'bar_master_printer:' || ${storeId}) x
     ORDER BY grp, ord, ord2, station_name`;
-  const localMode = stationPrinters.some((p) => !p.webusb) && (await loadSettings(db)).printMode === 'local';
+  const localMode = stationPrinters.length > 0 && (await loadSettings(db)).printMode === 'local';
   const issues = new Map<number, KitchenPrinterIssue>();
   for (const p of stationPrinters) {
     const bad = !p.enabled || p.status !== 'online';
@@ -909,7 +883,7 @@ export async function reprintKitchenTicket(deps: Deps, id: number, raw: unknown,
     if (!target) throw unprocessable('DEVICE_NOT_CONFIGURED', '这个档口没配出单打印机，请选一台打印机');
     const printers = await shareSlipPrinters(tx, latest ? [Number(target), latest.deviceId] : [Number(target)]);
     const targetPrinter = printers.get(Number(target));
-    if (!isWebUsbPrinter(targetPrinter) && (await loadSettings(tx)).printMode === 'local') {
+    if ((await loadSettings(tx)).printMode === 'local') {
       throw unprocessable('PRINT_MODE_LOCAL', DEVICE_ERROR_LABELS.PRINT_MODE_LOCAL);
     }
     const problem = slipPrinterProblem(KITCHEN_SLIP, targetPrinter, Number(t.storeId));
@@ -925,7 +899,7 @@ export async function reprintKitchenTicket(deps: Deps, id: number, raw: unknown,
     });
     return r;
   });
-  if (made?.queued && !made.webusb) enqueueJob(deps, made.jobId, made.deviceId, log);
+  if (made?.queued) enqueueJob(deps, made.jobId, made.deviceId, log);
   return { ok: true as const };
 }
 
@@ -1038,5 +1012,4 @@ export function registerKitchenPrintRoutes(app: FastifyInstance, deps: Deps) {
   app.post('/api/kitchen/tickets/:id/dismiss', { preHandler: guardAny('dining.kitchen', 'dining.order') }, async (req) =>
     dismissKitchenTicket(deps, parse(idParam, req.params).id, req.body, ctxOf(req)),
   );
-  registerKitchenWebUsbRoutes(app, deps);
 }
