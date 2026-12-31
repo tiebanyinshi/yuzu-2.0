@@ -69,7 +69,9 @@ import {
   BUFFET_MODE_TEXT,
   BUFFET_VOID_WHY,
   guestOf,
+  isGiftLine,
   lineState,
+  type Line,
   mainTagLabel,
   mainTagProblem,
   mainTagOf,
@@ -626,7 +628,7 @@ export function TableDeskPage() {
     if (!x || blocked()) return;
     if (!can('dining.order')) return no('催菜要「餐饮点单」权限');
     const { line: l, p } = x;
-    if (l.status === 'voided') return no(`${l.name} 已经退了`);
+    if (l.status === 'voided' && (!isGiftLine(l) || l.kitchen?.status === 'cancelled')) return no(`${l.name} 已经退了`);
     if (!p) return no(l.kitchen ? `${l.name} 已经上了` : `${l.name} 不进厨房，不用催`);
     if (p.hold) return no(`${l.name} 在等叫，先按 F2 起菜`);
     // 厨房屏停用（SM22）：餐厅的菜出单就算出餐，出了单还没上的照样能催，档口打一张「催单」
@@ -641,7 +643,7 @@ export function TableDeskPage() {
     if (!x || blocked()) return;
     if (!can('dining.order')) return no('划菜要「餐饮点单」权限');
     const { line: l, p } = x;
-    if (l.status === 'voided') return no(`${l.name} 已经退了`);
+    if (l.status === 'voided' && (!isGiftLine(l) || l.kitchen?.status === 'cancelled')) return no(`${l.name} 已经退了`);
     if (!p) return no(l.kitchen ? `${l.name} 已经上过了` : `${l.name} 不进厨房，不用划`);
     if (p.hold) return no(`${l.name} 还在等叫，先按 F2 起菜`);
     // 需求方第 4 条 A：照柚子，厨房出餐以后才能划
@@ -994,11 +996,12 @@ export function TableDeskPage() {
   const mainName = nameOfSession(s?.mergedInto);
   const subs = sel ? subsOf(sel) : [];
   const mainTag = mainTagOf(s?.guestLabel);
+  const lineNetOf = (l: Line) => (l.discount ? l.discount.finalAmount : l.amount);
   const detailLines: DetailLine[] = lines.map((x) => ({
     id: x.line.id,
     name: x.line.name,
     quantity: x.line.quantity,
-    amount: x.line.amount + x.addons.reduce((n, a) => n + a.amount, 0),
+    amount: lineNetOf(x.line) + x.addons.reduce((n, a) => n + lineNetOf(a), 0),
     sub: [
       x.line.kitchen?.note ?? '',
       x.addons.length ? `加料 ${x.addons.map((a) => a.name).join('、')}` : '',
@@ -1006,6 +1009,7 @@ export function TableDeskPage() {
       x.p?.rushCount ? `催 ${x.p.rushCount} 次` : '',
       x.p?.urgent ? '加急' : '',
       x.p?.takeaway ? '打包' : '',
+      x.line.status === 'active' && x.line.discount ? x.line.discount.reason : '',
       x.line.status === 'voided' && x.line.voidReason ? `退：${x.line.voidReason}` : '',
       x.line.postedByName,
     ]
@@ -1013,7 +1017,7 @@ export function TableDeskPage() {
       .join(' · '),
     state: lineState(x.line, x.p, x.water, now, warn),
     voided: x.line.status === 'voided',
-    gift: x.line.status === 'voided' && (x.line.voidReason ?? '').startsWith('赠送'),
+    gift: (x.line.status === 'voided' && (x.line.voidReason ?? '').startsWith('赠送')) || (x.line.status === 'active' && x.line.discount?.finalAmount === 0),
   }));
   // 拼台的另一张、挂账的单：明细取到以前只有几样（8.3.25）
   const billRough = !!bill && !detail;

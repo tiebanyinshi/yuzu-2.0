@@ -51,8 +51,12 @@ export async function tableChargesOf(db: Db, sessionIds: number[], timeZone: str
     SELECT s.id AS session_id, t.name AS table_name, t.min_spend, t.service_fee_bp, s.guests, s.opened_at,
            CASE WHEN rt.id IS NULL THEN NULL ELSE json_build_object('name', rt.name, 'chargeMode', rt.charge_mode, 'minSpend', rt.min_spend, 'midSpend', rt.mid_spend,
              'midStart', rt.mid_start_minute, 'midEnd', rt.mid_end_minute, 'midMaxGuests', rt.mid_max_guests, 'roomFee', rt.room_fee) END AS room_type,
-           coalesce((SELECT sum(l.amount) FROM bill_lines l WHERE l.bill_id = s.bill_id AND l.status = 'active' AND l.charge_kind IS NULL), 0)::bigint AS subtotal,
-           coalesce((SELECT sum(l.amount) FROM bill_lines l LEFT JOIN service_items si ON si.id = l.item_id
+           coalesce((SELECT sum(coalesce(d.final_amount, l.amount))
+                     FROM bill_lines l LEFT JOIN bill_line_discounts d ON d.line_id = l.id AND d.status = 'active'
+                     WHERE l.bill_id = s.bill_id AND l.status = 'active' AND l.charge_kind IS NULL), 0)::bigint AS subtotal,
+           coalesce((SELECT sum(coalesce(d.final_amount, l.amount))
+                     FROM bill_lines l LEFT JOIN service_items si ON si.id = l.item_id
+                     LEFT JOIN bill_line_discounts d ON d.line_id = l.id AND d.status = 'active'
                      WHERE l.bill_id = s.bill_id AND l.status = 'active' AND l.charge_kind IS NULL AND NOT coalesce(si.no_service_fee, false)), 0)::bigint AS fee_base,
            coalesce((SELECT sum(l.amount) FROM bill_lines l WHERE l.bill_id = s.bill_id AND l.status = 'active' AND l.charge_kind IS NOT NULL), 0)::bigint AS old
     FROM table_sessions s JOIN dining_tables t ON t.id = s.table_id LEFT JOIN dining_room_types rt ON rt.id = t.room_type_id
@@ -196,7 +200,9 @@ export async function parkedTableSessions(db: Db) {
       parkKind: 'park' | 'close';
     }[]
   >`
-    SELECT s.id, s.session_no, s.table_id, t.name AS table_name, s.guest_label, m.name AS member_name, b.amount_cents AS amount,
+    SELECT s.id, s.session_no, s.table_id, t.name AS table_name, s.guest_label, m.name AS member_name,
+           (b.amount_cents - coalesce((SELECT sum(d.list_amount - d.final_amount) FROM bill_line_discounts d JOIN bill_lines l ON l.id = d.line_id
+                                       WHERE d.bill_id = b.id AND d.status = 'active' AND l.status = 'active'), 0))::bigint AS amount,
            s.parked_at, st.display_name AS parked_by_name, s.park_reason AS reason, s.park_kind
     FROM table_sessions s JOIN dining_tables t ON t.id = s.table_id JOIN bills b ON b.id = s.bill_id
     JOIN staff st ON st.id = s.parked_by LEFT JOIN members m ON m.id = s.member_id

@@ -431,7 +431,7 @@ export async function computeTableDiscountPool(
   const billIds = openRows.map((r) => Number(r.billId));
   const charges = await tableChargesOf(db, openIds, timezone);
   const lineDisc = await manualLineDiscountsOf(db, billIds);
-  let grossPreFee = 0;
+  let grossPreFee = lineDisc.autoOrWaiverTotal + lineDisc.manualTotal;
   for (const id of openIds) {
     const c = charges.get(id);
     if (c) grossPreFee += c.subtotal + c.roomFee + c.shortfall;

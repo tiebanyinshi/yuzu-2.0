@@ -246,7 +246,7 @@ export async function revokeBuffetOfMeal(tx: Tx, a: { mealLineId: number; billId
          nx AS (SELECT min(m.created_at) AS t FROM meal_entries m, e WHERE m.visit_id = e.visit_id AND m.created_at > e.created_at)
     UPDATE bill_line_discounts d SET status = 'revoked', revoked_by = ${a.staffId}, revoked_at = ${a.at}, revoke_reason = '餐费作废，自助折扣一并撤下'
     FROM bill_lines l, e, nx
-    WHERE d.line_id = l.id AND d.status = 'active' AND d.tier = 'auto' AND d.rule = 'buffet' AND l.bill_id = ${a.billId}
+    WHERE d.line_id = l.id AND d.status = 'active' AND d.tier = 'auto' AND d.rule = 'buffet' AND d.reason <> '免费水果' AND l.bill_id = ${a.billId}
       AND l.posted_at >= e.created_at AND (nx.t IS NULL OR l.posted_at < nx.t)
     RETURNING d.id`;
   return rows.length;
