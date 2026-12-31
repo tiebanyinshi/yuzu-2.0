@@ -187,11 +187,17 @@ describe('包房转挂账（R9）', () => {
     // 桌台空出来：下一桌照常开
     const next = await open(table['包1']!);
     expect((await board()).find((t) => t.id === table['包1'])!.session!.id).toBe(next);
-    // 挂账的单照常结（低消不够的同样要补足）
+    // 挂账的单照常结（低消不够的同样要补足）。「结账后先待清台」开着（出厂默认），见下面桌台的状态
+    const dirty = async (clearAfterCheckout: boolean) => expect((await api(ctx.app, ctx.owner, 'PUT', '/api/admin/dining/rules', { clearAfterCheckout })).status).toBe(200);
+    await dirty(true);
     const p = await preview([s]);
     const done = await pay([s], p.totalAmount + p.minSpendShortfall, p.minSpendShortfall ? { minSpendTopUp: true } : {});
     expect(done.status, JSON.stringify(done.body)).toBe(200);
+    await dirty(false);
     expect((await api(ctx.app, ctx.clerk, 'GET', '/api/dining/tables/parked')).body.parked).toEqual([]);
+    // 桌子早就空出来、已经开给下一拨了：结挂账的单不把它标回「待清台」（试营业前排查，2026-12-31；原来下一拨换走以后这张桌开不了台）
+    const stateOf = async () => (await ctx.sql<{ state: string }[]>`SELECT state FROM dining_tables WHERE id = ${table['包1']!}`)[0]!.state;
+    expect(await stateOf()).toBe('available');
     const [a] = await ctx.sql<{ detail: { reason: string } }[]>`SELECT detail FROM audit_logs WHERE action = 'table_park' AND target_id = ${s}`;
     expect(a!.detail.reason).toBe('低消没结清，客户经理跟进');
     // 反结账挂账的单：桌台被下一桌占着也能恢复（挂账的单不占桌台）

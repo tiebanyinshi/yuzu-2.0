@@ -152,7 +152,7 @@ export async function applyTableCharges(
 
 const ParkInput = z.object({ reason: z.string('请写转挂账的原因').trim().min(2, '请写转挂账的原因（至少 2 个字）').max(200, '原因最多 200 字') });
 
-/** 转挂账：账单不结，桌台空出来（结账以后待清台的规则照旧：转挂账的桌也先待清台） */
+/** 转挂账：账单不结，桌台空出来（直接可用，不标待清台）；以后结这张单也不动桌台——那时早给了别的客人 */
 export async function parkTableSession(deps: Deps, id: number, raw: unknown, ctx: OpContext) {
   const { reason } = parse(ParkInput, raw);
   await withTx(deps.sql, async (tx) => {

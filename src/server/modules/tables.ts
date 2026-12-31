@@ -1073,8 +1073,8 @@ export async function checkoutTables(deps: Deps, raw: unknown, ctx: OpContext): 
     await tx`UPDATE bills SET status = 'settled', closed_at = ${at} WHERE id IN ${tx(billIds)}`;
     await tx`UPDATE table_sessions SET status = 'settled', closed_at = ${at}, closed_by = ${ctx.actor.id} WHERE id IN ${tx(ids)}`;
     // 8.1.15（块 B1）：桌台先待清台（餐饮规则可以关：关了结账后直接可用，与原来一样）。
-    // 餐厅第 4 批：包房结单的单在结单时包房就待清台了，之后清过台、开给下一拨客人的不再标回待清台
-    await markTablesDirty(tx, [...new Set([...locked.values()].filter((s) => s.parkKind !== 'close').map((s) => s.tableId))], at);
+    // 转挂账、包房结单的单早就不占桌了（结单时包房已经标过待清台）：之后清过台、开给下一拨客人的不再标回待清台（试营业前排查，2026-12-31：转挂账的原来漏了）
+    await markTablesDirty(tx, [...new Set([...locked.values()].filter((s) => !s.parkedAt).map((s) => s.tableId))], at);
     await saveKey(tx, key, 'table_checkout', requestHash, checkoutId, ctx.actor.id);
     await auditOp(tx, ctx, {
       action: 'frontdesk_checkout',
