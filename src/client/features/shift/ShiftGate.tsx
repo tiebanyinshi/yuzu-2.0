@@ -10,6 +10,7 @@ import { useToast } from '../../components/Toast';
 import { LoadFailed } from '../../components/LoadFailed';
 import { Button, Card, Field, MoneyInput, Notice, SectionTitle, Select, Skeleton } from '../../components/ui';
 import { createSwipeRecognizer } from '../frontline/deskCard';
+import { cashEnter } from './cashEnter';
 
 // 收款前必须先开班（R1.2，店主 2026-10-29 签认，经营规则可关闭）：充值、结账、反结账的页面上没有开班时就地开班，
 // 不用先跳到「交班」页。服务端同样核对（SHIFT_REQUIRED），页面只是提前提示。
@@ -207,7 +208,7 @@ export function StartShiftForm({
    * （试营业前排查 2026-12-31）。只管有键盘的电脑：平板上抢光标会把屏幕键盘顶出来
    */
   const cashRef = useRef<HTMLInputElement>(null);
-  /** 读卡器打进备用金框的卡号（弹窗里没有收银台那套整页认刷卡）：不当备用金，它带的回车也不开班；beforeSwipe = 刷卡以前框里的数 */
+  /** 读卡器打进备用金框的卡号（弹窗里没有收银台那套整页认刷卡）：不当备用金，它带的回车也不开班（cashEnter）；beforeSwipe = 这一串开头时框里的字 */
   const swipe = useRef(createSwipeRecognizer());
   const beforeSwipe = useRef('');
   const formUp = confirmed && board.isSuccess;
@@ -271,16 +272,18 @@ export function StartShiftForm({
         onChange={(e) => setCash(e.target.value)}
         onKeyDown={(e) => {
           const step = swipe.current.feed({ key: e.key, at: e.timeStamp, repeat: e.repeat, modifier: e.ctrlKey || e.metaKey || e.altKey, composing: e.nativeEvent.isComposing });
-          if (step.start) beforeSwipe.current = cash;
+          if (step.start) beforeSwipe.current = e.currentTarget.value;
           // 敲完备用金回车就开班：哪个页面上的这一块都一样（原来只有收银台结账这一处，front3-3）
           if (e.key !== 'Enter' || e.nativeEvent.isComposing) return;
           e.preventDefault();
-          if (step.code !== null) {
-            setCash(beforeSwipe.current);
-            onSwipe?.(step.code);
-            return toast({ tone: 'info', title: onSwipe ? '卡号记下了，还没开班' : '还没开班，刷卡没有读', body: '先敲备用金、回车开班，再接着办' });
+          const did = cashEnter({ code: step.code, before: beforeSwipe.current, value: e.currentTarget.value });
+          if (did.kind === 'start') return void (canStart && !busy && start());
+          setCash('');
+          if (did.kind === 'card' && onSwipe) {
+            onSwipe(did.code);
+            return toast({ tone: 'info', title: '卡号记下了，还没开班', body: '先敲备用金、回车开班，再接着办' });
           }
-          if (canStart && !busy) void start();
+          toast({ tone: 'info', title: '还没开班，刷卡没有读', body: '备用金框清空了：敲好备用金、回车开班，再刷卡' });
         }}
         aria-label="备用金"
         data-testid="shift-opening-cash"

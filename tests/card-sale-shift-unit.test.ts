@@ -3,6 +3,7 @@
 import { expect, test } from 'vitest';
 import { createSwipeRecognizer } from '../src/client/features/frontline/deskCard';
 import { cardShiftBlock, nextCardSaleField } from '../src/client/features/membership/cardSale';
+import { cashEnter } from '../src/client/features/shift/cashEnter';
 
 test('开完班接着填哪一格：姓名、手机号、卡号里第一个空着的，都填了到收款方式；匿名卡不催手机号', () => {
   const v = { name: '李四', phone: '13811110009', phoneNeeded: true, cardNo: '99000009' };
@@ -35,4 +36,30 @@ test('备用金框里：人手敲 300、1000 再回车是备用金；读卡器�
   expect(run('10001', 10)).toBe('10001');
   // 慢的读卡器（每位 80 毫秒左右）打的 8 位以上卡号也认
   expect(run('99000009', 80)).toBe('99000009');
+});
+
+test('备用金框里的回车：整串认出来的卡号才交出去；一张卡中间断开的，半截既不当卡号、也不当备用金开班', () => {
+  /** 照页面的接法喂一遍：gaps[i] = 第 i 个字之前隔多久，最后一个是回车之前；had = 框里原来就有的字 */
+  const press = (text: string, gaps: (i: number) => number, had = '') => {
+    const r = createSwipeRecognizer();
+    let at = 1000;
+    let value = had;
+    let before = '';
+    [...text].forEach((key, i) => {
+      if (r.feed({ key, at: (at += gaps(i)) }).start) before = value;
+      value += key;
+    });
+    const code = r.feed({ key: 'Enter', at: (at += gaps(text.length)) }).code;
+    return cashEnter({ code, before, value });
+  };
+  expect(press('300', () => 150)).toEqual({ kind: 'start' });
+  expect(press('1000.50', () => 150)).toEqual({ kind: 'start' });
+  expect(press('', () => 150)).toEqual({ kind: 'start' }); // 空着回车按 ¥0 开班，和按钮一样
+  expect(press('9745735168', () => 8)).toEqual({ kind: 'card', code: '9745735168' });
+  // 打到第 5 个字顿了一下：后半截「735168」自己也像一张卡，不能登记成卡号
+  expect(press('9745735168', (i) => (i === 4 ? 200 : 8))).toEqual({ kind: 'unread' });
+  // 快打完才顿：后半截太短认不出来，框里是整串卡号，不能当成备用金开班
+  expect(press('9745735168', (i) => (i === 8 ? 200 : 8))).toEqual({ kind: 'unread' });
+  // 先敲了 300 再刷卡：两样都不要，请人重来
+  expect(press('9745735168', () => 8, '300')).toEqual({ kind: 'unread' });
 });
