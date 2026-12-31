@@ -39,6 +39,7 @@ import { RefundDrawerPicker } from '../shift/RefundDrawerPicker';
 import { NetPrintButton } from '../print/NetPrintButton';
 import { SHIFT_ERRORS, shiftKeys, ShiftGate, useShiftReady } from '../shift/ShiftGate';
 import { pendingFor, useFrontdeskPending } from './pending';
+import { isVoidRequest } from './pendingName';
 import { CheckoutReceipt, isTableCheckout } from './CheckoutReceipt';
 import { RefundPanel, RefundsList } from './RefundPanel';
 import { VoidRequestForm } from './CashierRequests';
@@ -214,11 +215,14 @@ function CheckoutDetailView({ id, onBack }: { id: number; onBack: () => void }) 
   const shiftReady = useShiftReady(true);
   const [voiding, setVoiding] = useState(false);
   const [requestingVoid, setRequestingVoid] = useState(false);
-  // 退款单（v0.7.20）：这张单上有结果待确认的退款时直接打开退款区处理；8.2.30 退款申请同样
+  // 退款单（v0.7.20）：这张单上有结果待确认的退款时直接打开退款区处理；8.2.30 退款申请同样。反结账申请打开它自己那一块（rel4-1）
   const pendingAll = useFrontdeskPending();
-  const pendingRefund = pendingFor(pendingAll, 'checkout_refund', null, { checkoutId: id }) ?? pendingFor(pendingAll, 'cashier_request', null, { checkoutId: id });
+  const pendingRequest = pendingFor(pendingAll, 'cashier_request', null, { checkoutId: id });
+  const voidAsked = isVoidRequest(pendingRequest);
+  const pendingRefund = pendingFor(pendingAll, 'checkout_refund', null, { checkoutId: id }) ?? pendingRequest;
   const [refunding, setRefunding] = useState(false);
-  const showRefund = refunding || !!pendingRefund;
+  const showRefund = !voidAsked && (refunding || !!pendingRefund);
+  const showVoidRequest = requestingVoid || voidAsked;
   const [reason, setReason] = useState('');
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
@@ -291,12 +295,12 @@ function CheckoutDetailView({ id, onBack }: { id: number; onBack: () => void }) 
             </Button>
           )}
           {/* 8.2.30（CM-5）：没有「开退款单」「反结账」权限的收银员提交申请，值班经理批准时再执行 */}
-          {d.status === 'completed' && !can('frontdesk.refund') && can('frontdesk.checkout') && !voiding && !showRefund && !requestingVoid && (
+          {d.status === 'completed' && !can('frontdesk.refund') && can('frontdesk.checkout') && !voiding && !showRefund && !showVoidRequest && (
             <Button variant="secondary" icon={<Undo2 className="size-4" />} onClick={() => setRefunding(true)} data-testid="checkout-refund-request">
               申请部分退款
             </Button>
           )}
-          {d.status === 'completed' && !can('frontdesk.checkoutVoid') && can('frontdesk.checkout') && !hasRefund && !voiding && !showRefund && !requestingVoid && (
+          {d.status === 'completed' && !can('frontdesk.checkoutVoid') && can('frontdesk.checkout') && !hasRefund && !voiding && !showRefund && !showVoidRequest && (
             <Button variant="secondary" icon={<Undo2 className="size-4" />} onClick={() => setRequestingVoid(true)} data-testid="checkout-void-request">
               申请反结账
             </Button>
@@ -307,7 +311,7 @@ function CheckoutDetailView({ id, onBack }: { id: number; onBack: () => void }) 
               我提交的申请
             </Link>
           )}
-          {requestingVoid && <VoidRequestForm checkoutId={d.id} checkoutNo={d.checkoutNo} onClose={() => setRequestingVoid(false)} />}
+          {showVoidRequest && <VoidRequestForm checkoutId={d.id} checkoutNo={d.checkoutNo} onClose={() => setRequestingVoid(false)} />}
           {showRefund && d.status === 'completed' && (
             <RefundPanel
               asRequest={!can('frontdesk.refund')}

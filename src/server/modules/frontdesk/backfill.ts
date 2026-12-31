@@ -190,11 +190,13 @@ export async function assertAfterVisits(tx: Tx, at: Date, visitIds: number[], ki
            (SELECT max(l.posted_at) FROM bill_lines l JOIN visits v2 ON v2.bill_id = l.bill_id
             WHERE v2.id IN ${tx(visitIds)} AND l.status = 'active') AS posted_at
     FROM visits v WHERE v.id IN ${tx(visitIds)}`;
+  // 纸质单只写到分钟，系统记到秒：落在同一分钟里的，提示上两个时间一模一样，写明往后写一分钟（试营业前排查，2027-01-01）
+  const fix = (than: string) => (fmt(than, timeZone) === fmt(at, timeZone) ? '是同一分钟里的，往后写一分钟就行' : '请核对纸质单');
   if (row?.checkedInAt && at < new Date(row.checkedInAt)) {
-    throw unprocessable('BACKFILL_ORDER', `补录的${ORDER_TEXT[kind]}（${fmt(row.checkedInAt, timeZone)}），请核对纸质单`);
+    throw unprocessable('BACKFILL_ORDER', `补录的${ORDER_TEXT[kind]}（${fmt(row.checkedInAt, timeZone)}），${fix(row.checkedInAt)}`);
   }
   if (kind === 'checkout' && row?.postedAt && at < new Date(row.postedAt)) {
-    throw unprocessable('BACKFILL_ORDER', `补录的结账时间早于最后一项挂账（${fmt(row.postedAt, timeZone)}），请核对纸质单`);
+    throw unprocessable('BACKFILL_ORDER', `补录的结账时间早于最后一项挂账（${fmt(row.postedAt, timeZone)}），${fix(row.postedAt)}`);
   }
 }
 

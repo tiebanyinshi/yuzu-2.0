@@ -119,6 +119,7 @@ describe('点单记录里能撤的几行（照旧版点单记录）', () => {
     quantity: 1,
     unitPrice: 1000,
     amount: 1000,
+    due: 1000,
     note: '',
     status,
     voidReason: null,

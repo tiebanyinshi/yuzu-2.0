@@ -71,6 +71,17 @@ export async function bookedTechnicianIds(tx: Tx, a: { technicianIds: number[]; 
   return new Set(rows.map((r) => Number(r.technicianId)));
 }
 
+/** 这位会员自己约了这位技师、这一段里还没报到（bookedTechnicianIds 不算他自己约的）：轮钟核对时写明该怎么办，见 clockroom.ts */
+export async function bookedByMember(tx: Tx, a: { technicianId: number; from: number; to: number; memberId: number | null }): Promise<boolean> {
+  if (a.memberId === null || a.to <= a.from) return false;
+  const hold = await technicianHoldMs(tx);
+  const rows = await tx`
+    SELECT 1 FROM bookings b
+    WHERE b.technician_id = ${a.technicianId} AND b.member_id = ${a.memberId} AND b.status IN ${tx(ACTIVE_BOOKING_STATUSES)}
+      AND b.starts_at < ${new Date(a.to + hold)} AND b.ends_at > ${new Date(a.from)} LIMIT 1`;
+  return rows.length > 0;
+}
+
 /**
  * 每位技师今天接下来的预约（8.1.38：前台选技师、钟房派钟的格子上写「几点有预约」，锁定期内写「已锁给预约」）。
  * 只看还占着时段、还没结束的；只读、不取锁

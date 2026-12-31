@@ -2,14 +2,13 @@
 //   · 平板刷手牌开的台：选了那张手牌就认得他坐哪桌（原来桌台页叫去点单页、点单页又叫去桌台页，两边互相推）；
 //   · 没开台的手牌点餐厅的菜要先选桌（SM17）；送客房、房间点单、只点酒水的岗位（issue #1230）不用；
 //   · 厨房屏停用、档口没绑打印机：点单页、厨房出品的注意项写出来，桌台页那一道写「厨房没收到纸单」。
-import { expect } from 'vitest';
+import { expect, vi } from 'vitest';
 import { test } from './steps';
 import type { DiningGuest, PendingDish, TablesBoard } from '../src/shared/dining';
 import type { BillLine } from '../src/shared/frontdesk';
 import { kitchenAttentionItems, noPaperText, type KitchenNoPaper } from '../src/shared/kitchen-print';
 import { noPaperDishes } from '../src/client/features/dining/NoPaperNotice';
-import type { Target } from '../src/client/features/frontline/orderDeskCart';
-import { savedFor, urlMatches, type SavedCart } from '../src/client/features/frontline/orderDeskCart';
+import { parseSaved, savedFor, urlMatches, type CartLine, type SavedCart, type Target } from '../src/client/features/frontline/orderDeskCart';
 import { askSeat, isTableDish, lacksSeat, openTableHref, seatOf, tableNamed, whoText } from '../src/client/features/frontline/orderDeskSeat';
 import { carriedTag, jumpTarget } from '../src/client/features/frontline/tableDeskBills';
 import { lineState, type Tile } from '../src/client/features/frontline/tableDeskModel';
@@ -58,7 +57,8 @@ test('这一单送到哪张桌', async ({ step }) => {
 
 test('「客人坐哪桌」敲的桌还空着、去桌台页开台：桌号、手牌、菜都带着（试营业前排查，2026-12-31：原来只跳过去，三样都要重敲）', async ({ step }) => {
   const a05 = { id: 5, name: 'A05', state: 'available', session: null } as unknown as TablesBoard['tables'][number];
-  const toDesk = async (hasCart: boolean) => {
+  const target = { kind: 'guest', g: { visitId: 7, tagCode: 'A8069', via: 'tag', roomNo: null, deliverRoom: null } } as unknown as Extract<Target, { kind: 'guest' }>;
+  const toDesk = async (hasCart: boolean, line?: CartLine | null) => {
     const subs: (string | undefined)[] = [];
     const answers = ['a5', 'desk'];
     const kit = {
@@ -67,13 +67,37 @@ test('「客人坐哪桌」敲的桌还空着、去桌台页开台：桌号、�
         return answers.shift() ?? null;
       },
     } as unknown as Parameters<typeof askSeat>[0]['kit'];
-    return { to: await askSeat({ kit, toast: () => undefined, tables: async () => [a05], tagCode: 'A8069', dish: '沙姜炒鸡', roomNo: null, hasCart, staffId: 1 }), sub: subs[1] };
+    return { to: await askSeat({ kit, toast: () => undefined, tables: async () => [a05], target, dish: '沙姜炒鸡', line, hasCart, staffId: 1 }), sub: subs[1] };
   };
   await step('选「去桌台页」：地址带着这张桌、这张手牌，选项上写会带什么过去', async () => {
     const r = await toDesk(true);
     expect(r.to).toEqual({ href: openTableHref(5, 'A8069') });
     expect(r.sub).toBe('选中桌 A05、带上手牌 A8069；这一单先留着，开好台从那一桌点「加菜」回来接着点');
     expect((await toDesk(false)).sub).toBe('选中桌 A05、带上手牌 A8069');
+  });
+  await step('问的那一道也留着（2027-01-01：原来开好台回来就缺它，第一道就问的整单是空的）；要选做法、称重时价的留不下，写明回来再点', async () => {
+    const mem = new Map<string, string>();
+    vi.stubGlobal('window', { sessionStorage: { getItem: (k: string) => mem.get(k) ?? null, setItem: (k: string, v: string) => void mem.set(k, v), removeItem: (k: string) => void mem.delete(k) } });
+    try {
+      const line: CartLine = { key: 'k1', dishId: 31, quantity: 2, note: '' };
+      const saved = () => (JSON.parse(mem.get('yuzu.frontline.order.cart') ?? 'null') as SavedCart | null)!;
+      expect((await toDesk(false, line)).sub).toBe('选中桌 A05、带上手牌 A8069；「沙姜炒鸡」先留着，开好台从那一桌点「加菜」回来接着点');
+      expect(saved()).toMatchObject({ staffId: 1, toTable: 'A05', target: { kind: 'guest', visitId: 7 }, lines: [line] });
+      // 单里已经有一杯饮品：接在后面，备注也留着
+      const drink: CartLine = { key: 'k0', dishId: 9, quantity: 1, note: '少冰' };
+      mem.set('yuzu.frontline.order.cart', JSON.stringify({ ...saved(), at: Date.now(), lines: [drink], orderNote: '快一点', toTable: undefined }));
+      expect((await toDesk(true, line)).sub).toBe('选中桌 A05、带上手牌 A8069；「沙姜炒鸡」和这一单都先留着，开好台从那一桌点「加菜」回来接着点');
+      expect(saved()).toMatchObject({ toTable: 'A05', orderNote: '快一点', lines: [drink, line] });
+      // 回来放进那张桌：读得出、点给那张桌
+      const back = savedFor(parseSaved(mem.get('yuzu.frontline.order.cart')!, 1, Date.now())!, new URLSearchParams('table=70'), () => ({ sessionId: 70, name: 'A05' }));
+      expect(back).toMatchObject({ target: { kind: 'table', sessionId: 70 }, lines: [drink, line] });
+      // 要选做法的
+      mem.clear();
+      expect((await toDesk(false, null)).sub).toBe('选中桌 A05、带上手牌 A8069；开好台从那一桌点「加菜」回来，「沙姜炒鸡」再点一次');
+      expect(mem.size).toBe(0);
+    } finally {
+      vi.unstubAllGlobals();
+    }
   });
   await step('桌台页认得出：选中 A05，问主牌时先填 A8069；没带手牌、桌台没有了的不填', () => {
     const at = (href: string) => new URL(href, 'http://yuzu.test');

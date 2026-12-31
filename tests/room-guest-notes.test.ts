@@ -134,7 +134,9 @@ describe('手牌上次安排项目写的备注（店主 2026-12-16，docs/CRM_RO
       ['S723 · 合成SPA 丙', null, '要女技师'],
       ['S721 · 合成SPA 甲', null, '力度轻，肩颈怕痒'],
     ]);
-    expect(mine).toMatchObject({ billAmount: 0, memberGradeLabel: null, profile: { remark: '', massage: { amount: 0, count: 0 } } });
+    // 清成 0 的要标明是不给看（kang4-1）：页面照这个写「这个账号看不到」，不写「按摩项目 0 项」「备注 无」
+    expect(mine).toMatchObject({ billAmount: 0, memberGradeLabel: null, profile: { hidden: true, remark: '', massage: { amount: 0, count: 0 } } });
+    expect(full.profile.hidden).toBeUndefined();
     expect(JSON.stringify(mine)).not.toContain(ITEM);
     await release('S723');
   });

@@ -69,6 +69,14 @@ export function lineOpTakesKeys(strip: Box | null, target: EventTarget | null, c
 
 const OP_LABELS: Record<LineOp, string> = { free: '赠送', rate: '打折', price: '改价', void: '退项', restore: '恢复原价', waive: '免房费' };
 
+/** 按了回车办不成时写的那一句（cash4-2，试营业前排查 2026-12-31）：原来原因只写 1 个字、几折写成 80，回车没反应、按钮灰着，不说为什么 */
+export function lineOpWhyNot(kind: LineOp | null, finalAmount: number | null, reason: string): string | null {
+  if (kind === 'rate' && finalAmount === null) return '打几折写 8 或 8.5 这样的数：8 是八折，8.5 是八五折';
+  if (kind === 'price' && finalAmount === null) return '先写改成多少钱，只写数字，例如 100 或 99.5';
+  if ((kind === 'free' || kind === 'void') && reason.trim().length < 2) return `${OP_LABELS[kind]}原因至少写 2 个字，接着敲就行`;
+  return null;
+}
+
 export function LineOpStrip({
   visit,
   line,
@@ -103,6 +111,8 @@ export function LineOpStrip({
   const [kind, setKind] = useState<LineOp | null>(start ?? null);
   const [text, setText] = useState('');
   const [reason, setReason] = useState('');
+  /** 按过回车、没办成：写明还差什么（lineOpWhyNot；填好了自己收起） */
+  const [tried, setTried] = useState(false);
   const [grant, setGrant] = useState<LineDiscountGrant | null>(null);
   const [authOpen, setAuthOpen] = useState(false);
   const [voiding, setVoiding] = useState(false);
@@ -167,6 +177,7 @@ export function LineOpStrip({
   const needsGrant = discounting && finalAmount !== null && !problem && !withinTierCap(tier, policy, pool.baseCents, nextTotalCents);
   const grantOk = !needsGrant || (!!grant && grant.scope.lineId === line.id && grant.scope.finalAmount === finalAmount && new Date(grant.expiresAt).getTime() > serverNowMs());
   const reasonOk = reason.trim().length >= 2;
+  const whyNot = lineOpWhyNot(kind, finalAmount, reason);
   const busy = op.busy || voiding;
   const ready =
     !busy &&
@@ -189,6 +200,7 @@ export function LineOpStrip({
     setKind(k);
     setText('');
     setReason('');
+    setTried(false);
     setGrant(null);
   };
   useEffect(() => {
@@ -222,7 +234,7 @@ export function LineOpStrip({
   };
 
   const submit = async () => {
-    if (!ready || !kind) return;
+    if (!ready || !kind) return setTried(true);
     if (needsGrant && !grantOk) {
       setAuthOpen(true);
       return;
@@ -414,7 +426,7 @@ export function LineOpStrip({
                     ? `原价 ${formatYuan(list)} → 收 ${formatYuan(finalAmount)}，本项优惠 ${formatYuan(list - finalAmount)}。${manualPoolSummaryText({ tier, policy, baseCents: pool.baseCents, usedCents: otherUsedCents, nextTotalCents })}`
                     : `原价 ${formatYuan(list)}。你是${WCP_DISCOUNT_TIER_SHORT_LABELS[tier]}（${tierCapLabel(policy[tier])}）；${manualPoolSummaryText({ tier, policy, baseCents: pool.baseCents, usedCents: pool.usedCents, nextTotalCents: pool.usedCents })}`)}
               </p>
-              {problem && <Notice tone="error" title={problem} />}
+              {problem ? <Notice tone="error" title={problem} /> : tried && whyNot && <Notice tone="error" title={whyNot} data-testid="line-op-why" />}
               {needsGrant && (
                 <Notice
                   tone={grantOk ? 'success' : 'warning'}

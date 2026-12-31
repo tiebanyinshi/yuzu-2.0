@@ -56,14 +56,24 @@ export function GuestProfileBox({ guest, showMoney }: { guest: RoomGuestLookup; 
   const p = guest.profile;
   return (
     <div className="contents" data-testid="room-guest-profile">
-      <SpendLine label="餐饮娱乐" unit="件" s={p.dining} showMoney={showMoney} />
-      <SpendLine label="按摩项目" unit="项" s={p.massage} showMoney={showMoney} />
-      <p className="flex items-baseline gap-2">
-        <span className={GUEST_LABEL}>备注</span>
-        <span className="min-w-0 flex-1 break-words whitespace-pre-wrap text-ink" data-testid="room-guest-remark">
-          {p.remark || '无'}
-        </span>
-      </p>
+      {p.hidden ? (
+        // 康美部不看客人的消费与前台备注（FT-13）：写明看不到。原来写「按摩项目 0 项」「备注 无」，会当成客人没做过、前台没交代（kang4-1）
+        <p className="flex items-baseline gap-2" data-testid="room-guest-hidden">
+          <span className={GUEST_LABEL}>备注</span>
+          <span className="min-w-0 flex-1 text-ink-3">前台写的备注、这次的消费，这个账号看不到，要看请问前厅</span>
+        </p>
+      ) : (
+        <>
+          <SpendLine label="餐饮娱乐" unit="件" s={p.dining} showMoney={showMoney} />
+          <SpendLine label="按摩项目" unit="项" s={p.massage} showMoney={showMoney} />
+          <p className="flex items-baseline gap-2">
+            <span className={GUEST_LABEL}>备注</span>
+            <span className="min-w-0 flex-1 break-words whitespace-pre-wrap text-ink" data-testid="room-guest-remark">
+              {p.remark || '无'}
+            </span>
+          </p>
+        </>
+      )}
       <div className="flex items-baseline gap-2">
         <span className={GUEST_LABEL}>上次备注</span>
         <div className="min-w-0 flex-1 text-ink">{guest.itemNotes?.length ? <GuestItemNotes guest={guest} testId="room-guest-item-notes" /> : <span data-testid="room-guest-item-notes">无</span>}</div>

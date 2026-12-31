@@ -31,7 +31,7 @@ import { DeskStatusRow, type DeskStatus } from './CashierDeskStatus';
 import { CashierFaultReturnBox, type ReturnedFaultTag } from './cashierDeskLockerFault';
 import { CashierDeskAllCmds } from './CashierDeskAllCmds';
 import { HeldPayNote, type HeldPay } from './cashierDeskHeld';
-import { settleRefusedNote } from './cashierDeskPayNote';
+import { RECOUNT_NOTE, settleRefusedNote } from './cashierDeskPayNote';
 import type { DeskFix, PayByLeaveView } from './cashierDeskPayByLeave';
 import { askTakesText, DeskInput, PayingBarNote, type DeskField } from './cashierDeskPayField';
 import type { ReviewCheck } from './cashierDeskPreSettle';
@@ -958,7 +958,7 @@ export function CashierDeskCheckout({
               {ask && askDone && <AskPanel ask={ask} askCur={askCur} askText={askText} askDone={askDone} echo={!askTakesText(ask)} className="mb-2 shadow-none" />}
               {/* SY 第二批：这一笔的金额就在按钮正上方敲（原来在左下命令栏）；核对时、结果待确认时不画 */}
               {(ask ? askTakesText(ask) : !reviewing && !op.locked) && <DeskInput field={field} at="pay" className="mb-2" />}
-              {!ask && payNote && !reviewing && <PayNoteLine note={payNote} className="mb-2" />}
+              {!ask && payNote && (!reviewing || payNote === RECOUNT_NOTE) && <PayNoteLine note={payNote} className="mb-2" />}
               {/* 按「结清」被拒的原因（front3-4）：核对清单还开着也写，就在按钮正上方 */}
               {!ask && refused && <PayNoteLine note={refused} className="mb-2" testId="settle-refused" />}
               {/* 结果待确认时收款锁住，大字写清（CX47）：就地查回，查不到的到中栏「结果待确认」里重提或作废 */}

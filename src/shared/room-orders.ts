@@ -63,7 +63,10 @@ export interface RoomOrderLineView extends VoidTrail {
   name: string;
   quantity: number;
   unitPrice: number;
+  /** 菜单价的合计：退大额菜要不要授权服务端按它定，授权框里写它；免费的水果也是原价（原来写 0，看不出为什么要授权） */
   amount: number;
+  /** 实际收多少：水吧赠的那一杯、免费的水果是 0（一行两杯只赠一杯的是另一杯的价），页面上写它 */
+  due: number;
   /** 口味备注（做法、加料也写在这里），印在出品单上 */
   note: string;
   status: 'posted' | 'voided';

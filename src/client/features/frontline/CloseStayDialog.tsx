@@ -98,7 +98,7 @@ function CloseStayDialog({ stay, onClose, onDone }: { stay: StayDetail; onClose:
                   {p.depositByMethod.map((m) => `${PAYMENT_METHOD_LABELS[m.method]} ${formatYuan(m.balance)}`).join('、')}。现金从你当班的钱箱退，扫码、银行卡在商户后台退。
                 </Notice>
               )}
-              {p.depositBalance > 0 && <ShiftGate action="退押金" />}
+              {p.depositBalance > 0 && <ShiftGate action="退押金" focus />}
             </>
           )
         )}

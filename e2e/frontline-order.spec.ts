@@ -530,6 +530,25 @@ test.describe('前端线 · 点单（新版）· 下单', () => {
       await page.keyboard.press('Escape');
       await expect(sheet).toHaveCount(0);
       await expect(page.getByTestId('order-dishes')).toBeVisible();
+
+      // 这张桌撤了台：问桌号时去桌台页开台，问的这一道跟着留下；开好台从那一桌回来，它还在单里、点给那张桌（2027-01-01：原来回来单里是空的）
+      await closeOrderTable(owner, TABLE);
+      await openDesk(page);
+      await chooseGuest(page, tag!);
+      await page.getByTestId(`dish-${itemId}`).click();
+      await expect(ask).toContainText('客人坐哪桌');
+      await page.keyboard.type(TABLE, { delay: 40 });
+      await expect(page.getByTestId('order-input')).toHaveValue(TABLE);
+      await page.keyboard.press('Enter');
+      await expect(ask).toContainText('这张桌还没开台');
+      await expect(ask).toContainText(`「${DISH.name}」先留着`);
+      await ask.getByRole('button', { name: /去桌台页/ }).click();
+      await expect(page).toHaveURL(/\/crm\/dining\/tables\?pick=\d+&tag=/);
+      const again = await ensureOrderTable(owner, TABLE, { guestLabel: 'E2E 前端线点单桌' });
+      await page.goto(`${NEW_URL}?table=${again.sessionId}`);
+      await expect(page.getByTestId('order-target')).toContainText(`桌 ${TABLE}`);
+      await expect(page.getByTestId('cart-0')).toContainText(DISH.name);
+      await expect(page.getByTestId('order-go')).toContainText(`下单 1 道 · ${formatYuan(DISH.price)} · 记到桌 ${TABLE}`);
     } finally {
       // 收尾（店主，接口；不拦住前面真正的失败）：点的菜退掉、撤台、这张牌撤销；专用菜从档口上拿下来并下架、档口停用，菜单里不留
       if (tableOpened) await closeOrderTable(owner, TABLE);

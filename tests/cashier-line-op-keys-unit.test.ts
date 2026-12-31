@@ -3,7 +3,7 @@
 // 拦什么：页面在问一句、上面盖着别的框、光标在别的输入框里，它还接键。它自己的子步骤（打几折、改成多少、原因）照旧。秒级，不连数据库。
 import { expect } from 'vitest';
 import { test } from './steps';
-import { lineOpTakesKeys } from '../src/client/features/frontline/CashierLineOps';
+import { lineOpTakesKeys, lineOpWhyNot } from '../src/client/features/frontline/CashierLineOps';
 
 /** 假的页面元素：装着哪几样 */
 const box = (...inside: object[]) => {
@@ -41,4 +41,15 @@ test('单项操作接不接键盘', async ({ step }) => {
   await step('还没画出来：不接', () => {
     expect(lineOpTakesKeys(null, body, [], false)).toBe(false);
   });
+});
+
+test('按了回车办不成，写明还差什么（cash4-2）；填够了不写', () => {
+  expect(lineOpWhyNot('void', null, '退')).toBe('退项原因至少写 2 个字，接着敲就行');
+  expect(lineOpWhyNot('free', 0, ' 送 ')).toBe('赠送原因至少写 2 个字，接着敲就行');
+  expect(lineOpWhyNot('rate', null, '')).toContain('8 是八折'); // 八折写成 80
+  expect(lineOpWhyNot('price', null, '')).toContain('先写改成多少钱');
+  expect(lineOpWhyNot('void', null, '客人不要了')).toBeNull();
+  expect(lineOpWhyNot('rate', 8000, '')).toBeNull(); // 打折、改价的原因选填
+  expect(lineOpWhyNot('restore', null, '')).toBeNull();
+  expect(lineOpWhyNot(null, null, '')).toBeNull();
 });

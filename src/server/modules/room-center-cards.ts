@@ -125,7 +125,7 @@ export function arrangeOnlyGuest(g: RoomGuestLookup): RoomGuestLookup {
     ...g,
     memberGradeLabel: null,
     billAmount: 0,
-    profile: { gender: g.profile.gender, phone: null, dining: { ...NO_SPEND }, massage: { ...NO_SPEND }, remark: '' },
+    profile: { hidden: true, gender: g.profile.gender, phone: null, dining: { ...NO_SPEND }, massage: { ...NO_SPEND }, remark: '' },
     itemNotes: g.itemNotes.map((n) => ({ ...n, item: null })),
   };
 }

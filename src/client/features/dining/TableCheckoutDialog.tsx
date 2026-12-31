@@ -265,7 +265,8 @@ export function TableCheckoutDialog({
       {pinPrompt.node /* 储值付款问消费密码（收银台改版 CX61） */}
       <PendingPanel op={op} onResolved={(d) => setResult(d)} />
       <div className="space-y-4" data-testid="table-checkout">
-        <ShiftGate action="结账" />
+        {/* 没开班：光标先落在备用金框，敲完回车就开班（同收银台）。原来光标在弹窗外框上，敲的 500 哪也没进、回车没反应（din5-1，试营业前排查 2026-12-31） */}
+        <ShiftGate action="结账" focus />
         {/* 桌 */}
         <div>
           <div className="flex flex-wrap gap-1.5">

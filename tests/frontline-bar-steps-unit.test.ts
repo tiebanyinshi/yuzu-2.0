@@ -1,11 +1,14 @@
 // 试营业前排查（2026-12-31，第三遍走店 dining3-6、dining3-7、dining3-8、leisure3-1、relay3-1）：
 // 推完一单手快多按的不算到下一单头上；没推上、没收到回话的几句话读得通；出品卡片写人在哪；房里点单写实际收多少；没有手牌的操作怎么称呼。
 import { describe, expect, it } from 'vitest';
-import { pendingName, tagsAnd } from '../src/client/features/frontdesk/pendingName';
+import { isVoidRequest, pendingName, tagsAnd } from '../src/client/features/frontdesk/pendingName';
 import { barTickets, bringTo, cardMark, stepTexts, STEP_VERBS } from '../src/client/features/frontline/barDeskModel';
 import { NEXT_GUARD_MS, pressedOver, type StepDone, type StepPress } from '../src/client/features/frontline/deskStepGuard';
 import { cellSpot, rowWhere } from '../src/client/features/frontline/kitchenDeskModel';
+import { freeText } from '../src/client/features/frontline/placedOrder';
 import { roomOrderPaid } from '../src/client/features/frontline/roomDeskMerge';
+import { offBill } from '../src/client/features/frontline/roomDeskOrders';
+import type { DiningReceiptOrder } from '../src/shared/dining';
 import type { KitchenItem } from '../src/shared/dining';
 import { queuedItem } from './kitchen-fixtures';
 
@@ -129,6 +132,23 @@ describe('房里点单写实际收多少（leisure3-1）', () => {
     expect(roomOrderPaid({ outlet: 'water', due: 2000, freeQty: 0 }, 'A8117', 2000)).toBe('¥20.00 挂在手牌 A8117');
     expect(roomOrderPaid({ outlet: 'fruit', due: 0, freeQty: 1 }, 'A8117', 3800)).toBe('免费（¥0.00） 挂在手牌 A8117');
   });
+
+  it('点单页下完单、房里撤一样：有赠的、免费的写明实际记了多少（din5-2，试营业前排查 2026-12-31）', () => {
+    const line = (outlet: string, quantity: number, unitPrice: number, amount: number, state = 'waiting') => ({ outlet, quantity, unitPrice, amount, state }) as DiningReceiptOrder['lines'][number];
+    const say = (...lines: DiningReceiptOrder['lines']) => freeText({ lines });
+    // 康美部从房间点两瓶水、赠一瓶：原来只写「已下单」，客人问价要报 ¥10
+    expect(say(line('water', 1, 0, 0), line('water', 1, 1000, 1000))).toBe('记账 ¥10.00，赠的、免费的没算钱');
+    // 老单一行两杯只赠一杯的也认得出来；整单都免的直说不收钱
+    expect(say(line('water', 2, 1000, 1000))).toBe('记账 ¥10.00，赠的、免费的没算钱');
+    expect(say(line('fruit', 1, 0, 0))).toBe('赠的、免费的，不收钱');
+    // 都照价收的、餐厅 0 元的加料、没认出是哪一单的不写；退掉的不看
+    expect(say(line('water', 1, 1000, 1000))).toBe('');
+    expect(say(line('restaurant', 1, 4800, 4800), line('restaurant', 1, 0, 0))).toBe('');
+    expect(say(line('water', 1, 0, 0, 'voided'), line('water', 1, 1000, 1000))).toBe('');
+    expect(freeText(null)).toBe('');
+    expect(offBill({ due: 1000 }, 'A8117')).toBe('¥10.00 从手牌 A8117 的账上减掉');
+    expect(offBill({ due: 0 }, 'A8117')).toBe('这一样没收钱，手牌 A8117 的账不变');
+  });
   it('没拿到这一单的（查回来只知道生效了）：写明是菜单价，不当成实收', () => {
     expect(roomOrderPaid(null, 'A8117', 2000)).toBe('菜单价 ¥20.00，挂在手牌 A8117（有免费的不收，实际收多少看账单）');
     expect(roomOrderPaid(null, 'A8117', 0)).toBe('免费（¥0.00） 挂在手牌 A8117');
@@ -140,6 +160,13 @@ describe('结果待确认的一笔怎么称呼（relay3-1）', () => {
     expect(`已查回：${pendingName({ tagCodes: ['A8061', 'A8062'], summary: '挂账 足疗' }, '挂账')}已生效`).toBe('已查回：A8061、A8062 的挂账已生效');
     expect(`已查回：${pendingName({ tagCodes: [], summary: '退款申请 · 结账单 CO-1' }, '收银申请')}已生效`).toBe('已查回：「退款申请 · 结账单 CO-1」已生效');
     expect(pendingName({ tagCodes: [], summary: '' }, '收银申请')).toBe('「收银申请」');
+  });
+  it('收银申请分得出是退款还是反结账：各自打开自己那一块（rel4-1）', () => {
+    expect(isVoidRequest({ type: 'cashier_request', body: { kind: 'void', checkoutId: 1, reason: '收款方式记错' } })).toBe(true);
+    expect(isVoidRequest({ type: 'cashier_request', body: { kind: 'refund', checkoutId: 1 } })).toBe(false);
+    expect(isVoidRequest({ type: 'checkout_refund', body: { kind: 'void' } })).toBe(false); // 直接开退款单
+    expect(isVoidRequest({ type: 'cashier_request', body: null })).toBe(false); // 老记录没有原请求
+    expect(isVoidRequest(undefined)).toBe(false);
   });
   it('手牌和摘要连着写：没有手牌的前面不留空的「 · 」', () => {
     expect(tagsAnd(['A8061'], '挂账 足疗')).toBe('A8061 · 挂账 足疗');

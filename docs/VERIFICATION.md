@@ -384,6 +384,10 @@ CI 里「重试后才通过」本来就算失败（[`docs/TESTING.md`](TESTING.m
 | 2026-12-31 | 团队结束、重新打开来回两次以后，最早那次「结束」原样重提，又把正在接待的团结束掉（#1237 的 Codex 审查 P1） | 重提的用例只来回了一次；预订上只记最近一次的编号 | `tests/group-status-1206.test.ts` 来回两次以后重提每一个旧编号 | 本次 |
 | 2026-12-31 | 试营业前第三遍走店：同房先做完的客人去不了别的房；上钟断网没收到回话写成「没上钟」，再按一次反而下了钟；带加料的菜留着划不掉的「待上 1」 | 同房用例做完就结账；断网的用例只断收银台；划菜用例的菜都不带加料 | `tests/room-leave-shared.test.ts`、`tests/desk-ask-again-unit.test.ts`、`tests/table-addons-unit.test.ts` | 本次 |
 | 2026-12-31 | 待取餐页手快连按几下空格，后面几位客人的单一起记成已取；收银台点中一项再按 F8，敲的金额进了「单项操作」改错价 | 连按的用例只有按住不放；单项操作的用例从不接着按功能键 | `tests/frontline-bar-steps-unit.test.ts`、`e2e/frontline-bar.spec.ts`、`tests/cashier-line-op-keys-unit.test.ts`、`e2e/frontline-cashier.spec.ts` | 本次 |
+| 2026-12-31 | 试营业前最后一遍核对：没开班从桌台结账，敲的备用金哪也没进、班开不成；收银台补录改完时间按回车没反应；退菜原因写短了按回车没反应 | 开班的用例都先点进格子再敲；补录、退菜的用例只走填对的那一次 | `e2e/shift-drawers.spec.ts`「没开班时从桌台结账」、`e2e/frontline-cashier.spec.ts`「断网补录」与退菜两条、`tests/cashier-settle-refused-unit.test.ts`、`tests/cashier-line-op-keys-unit.test.ts` | 本次 |
+| 2026-12-31 | 试营业前最后一遍核对：房里点水赠了一瓶，房间卡片与点单记录仍按菜单价写，和账单对不上 | `tests/room-orders.test.ts` 把菜单价写死成对的数，没有拿账单对过 | `tests/room-orders.test.ts`、`tests/fruit-free-bar-master.test.ts`、`tests/frontline-bar-steps-unit.test.ts`、`e2e/kangmei-room.spec.ts` | 本次 |
+| 2026-12-31 | 试营业前最后一遍核对：康美部不给看的消费与前台备注写成「0 项」「无」；反结账申请没收到回话，同时写「已提交退款申请」 | 用例只核对不漏内容，没有核对写的话对不对；待确认的用例只断普通结账 | `tests/room-guest-notes.test.ts`、`e2e/kangmei-room.spec.ts`、`tests/frontline-bar-steps-unit.test.ts`、`e2e/frontline-cashier.spec.ts`「反结账申请没收到回话」 | 本次 |
+| 2027-01-01 | 试营业前最后一遍核对：点单页问「客人坐哪桌」，去桌台页开好台回来，问的那一道不在单里（第一道就问的整单是空的） | 用例只核对去桌台页带了桌号、手牌，没有走到回来那一步 | `tests/order-desk-seat-unit.test.ts`「问的那一道也留着」、`e2e/frontline-order.spec.ts` 下单那一条的最后一段 | 本次 |
 
 补哪一样，按这个顺序选：能机械判断的写成检查脚本（`check:*`）；有明确输入输出的写成用例；是「PR 绿了、`main` 全量才红」的，补测试计划的对应关系（`scripts/test-plan.config.mjs` 的 `AREAS` / `HUBS`，让下次改到这里会挑到那条用例）；要读代码才能判断的写成可靠性清单条目。只写进文档不算补。
 

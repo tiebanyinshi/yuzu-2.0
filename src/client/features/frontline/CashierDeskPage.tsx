@@ -82,7 +82,7 @@ import { CashierDeskAwayRecords } from './CashierDeskAwayList';
 import { deskSearchHandlers } from './cashierDeskSearch';
 import { keptCents, payEscOf, useHeldStore, usePayHeld } from './cashierDeskHeld';
 import { autoFocusField } from '../../lib/keysMode';
-import { usePayEntry, usePayMore } from './cashierDeskPayNote';
+import { RECOUNT_NOTE, retryFromBackfill, usePayEntry, usePayMore } from './cashierDeskPayNote';
 import { useOpErrorToast, useVisitOp } from './visitOps';
 
 export function CashierDeskPage() {
@@ -334,6 +334,7 @@ export function CashierDeskPage() {
   };
   useCashierDeskResume({ selectedId, v, open, ticked: opened, paying, startPay, setRecordsId }); // 带着 resume 过来（cashierDeskResume.ts）
   const submit = async () => {
+    if (paying && !awayPlan && preview.isFetching) return setPayNote(RECOUNT_NOTE);
     if (!ready || (!p && !awayPlan)) return void notifyOverPaid(paying ? pay.remaining : null, toast);
     // 核对清单里还要确认的（没上钟的钟单、找零特别大多半敲错了一位）：回车一项项确认，就写在核对清单里（SY 第二批，cashierDeskPreSettle.ts）
     const check = checks.find((c) => !c.ok);
@@ -940,7 +941,7 @@ export function CashierDeskPage() {
       }
       if (paying && tab === 'lines') {
         // 收款时：焦点不在输入框也照样管用——回车收这一笔，↑↓ 换方式，敲的字进左边输入框
-        if (typing) return;
+        if (typing && !retryFromBackfill(e, op.state)) return;
         // 鼠标点了收款方式以后焦点停在那个按钮上：回车照样是收这一笔，不是再点一次那个按钮（2026-12-04 收银需求 01：原来点了「建行支付」
         // 「星POS」再按回车没反应）。只管收款方式与「记下交易号」这类确认按钮；别的按钮（「改金额」等）回车照它自己的（Codex 审查）
         const el = e.target as HTMLElement | null;
@@ -1454,7 +1455,7 @@ export function CashierDeskPage() {
           payStep={payStep}
           payGo={payGo}
           payEsc={payEsc}
-          reviewing={settle.reviewing && (settle.ripe ? 'ripe' : 'wait')}
+          reviewing={settle.reviewing && (settle.ripe && !preview.isPlaceholderData ? 'ripe' : 'wait')} // 改了补录时间、新的应收还没回来：按钮先灰着
           depositOffset={depositOffset}
           depositLabel={depositWord(offsetDeposits)}
           showRows={showRows}

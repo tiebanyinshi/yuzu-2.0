@@ -42,6 +42,16 @@ export function settleRefusedNote(state: OpState): PayNote | null {
 }
 
 /**
+ * 「改好时间，再按回车」：改完光标还停在补录条里，这一下回车就是再结一次（cash4-1，试营业前排查 2026-12-31；原来要先点别处，
+ * 照提示按没反应）。没有这句提示的时候，补录条里按回车照旧什么都不收
+ */
+export const retryFromBackfill = (e: KeyboardEvent, state: OpState) =>
+  e.key === 'Enter' && state.phase === 'error' && BACKFILL_FIXABLE.has(state.code ?? '') && !!(e.target as Element | null)?.closest('[data-testid="cashier-backfill"]');
+
+/** 按「结清」的那一下账正在重取（改完补录时间马上按、30 秒一次的核对）：没结，写明再按一次；原来不出声，像没反应 */
+export const RECOUNT_NOTE: PayNote = { tone: 'info', title: '刚才账在重新算，还没结', body: '看一眼金额，再按一次回车' };
+
+/**
  * 这一次收款的记号（同一组、同一次 F12）：等过网络、问过一句以后先对一下，退出了收款或换了一组就不再往收款里记
  * （Codex #790 P1：原来接着记到正在收的那一单上，串单；同 CashierDeskPage 加别组手牌时的 teamKeyRef）。
  * 用法：开头 const alive = scope()；每次 await 之后 if (!alive()) return

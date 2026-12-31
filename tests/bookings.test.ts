@@ -320,6 +320,28 @@ describe('前台派钟、加钟与技师预约不重叠（测试会话 ded1958 �
         { actor: owner, at: new Date(at) },
         { session: { dispatch: { startNow: true } } },
       );
+    // 前台排轮钟：排在前面的是甲。别的客人照旧提示要跳过怎么办；约了甲、还没报到的会员，写明先报到或改点钟（试营业前排查，2027-01-01：
+    // 原来只写「应派给甲」，点轮钟又自动选下一位，来回被拒）
+    const rotate = (visitId: number, technicianId: number) =>
+      errorOf(
+        postCharges(
+          deps,
+          visitId,
+          { clientKey: randomUUID(), lines: [{ itemId, quantity: 1, tier: 'standard', technicianId, callType: 'rotation' }], expectedTotal: 16800 },
+          { actor: owner, at: new Date(atStore(10, 45)) },
+        ),
+      );
+    const plain = await rotate(await visitOf(), tech['B2']!);
+    expect(plain).toMatchObject({ code: 'SKIP_REASON_REQUIRED' });
+    expect(plain.message).toContain('轮钟应派给排在前面的 B1 号');
+    expect(plain.message).toContain('交给钟房派钟');
+    const m0 = await member('约甲的会员');
+    const his = await create({ kind: 'technician', itemId, technicianId: tech['B1'], startsAt: atStore(11), memberId: m0 });
+    expect(his.status, JSON.stringify(his.body)).toBe(200);
+    const own = await rotate(await visitOf(m0), tech['B2']!);
+    expect(own).toMatchObject({ code: 'SKIP_REASON_REQUIRED' });
+    expect(own.message).toContain('这位客人约的就是 B1 号：先把预约报到，或者改选「点钟」');
+    expect((await change(his.body.id, { action: 'cancel', reason: '客人改天' })).status).toBe(200);
     // 12:30 派乙 60 分钟：和 13:00 的预约重叠，拒绝，什么都不写
     const v1 = await visitOf();
     const refused = await errorOf(dispatchAt(v1, tech['B2']!, atStore(12, 30)));

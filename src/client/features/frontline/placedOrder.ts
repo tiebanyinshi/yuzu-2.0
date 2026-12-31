@@ -1,5 +1,6 @@
 // 点单、吧台共用。先认回包里和操作编号对应的出品单，其次核对点菜单和实发明细，不按新旧猜取餐号。
 // 等叫、加急、打包随下单一起发，按原编号查回或重提成功也不用补标。
+import { formatYuan } from '@shared/money';
 import type { DiningGuest, DiningReceipt, DiningReceiptOrder, PendingDish, TableSessionDetail } from '@shared/dining';
 import type { FrontdeskOpLookup } from '@shared/frontdesk';
 import type { RoomOrderResult } from '@shared/room-orders';
@@ -86,6 +87,17 @@ export function marksText(sent: readonly SentLine[], unit: string): string {
     return n ? [`${NAMES[f]} ${n} ${unit}`] : [];
   });
   return parts.length ? `${parts.join('、')}，下单时一起标上了` : '';
+}
+
+/**
+ * 这一单有水吧赠的、免费的水果：写明实际记了多少钱，客人问价照它答（din5-2，试营业前排查 2026-12-31：康美部从房间点两瓶水赠一瓶，
+ * 只写「已下单」，房里又写两瓶的钱）。都照价收的不写；餐厅的菜没有赠的，不看
+ */
+export function freeText(order: Pick<DiningReceiptOrder, 'lines'> | null): string {
+  const live = (order?.lines ?? []).filter((l) => l.state !== 'voided');
+  if (!live.some((l) => (l.outlet === 'water' || l.outlet === 'fruit') && (l.unitPrice === 0 || l.amount < l.unitPrice * l.quantity))) return '';
+  const paid = live.reduce((n, l) => n + l.amount, 0);
+  return paid ? `记账 ${formatYuan(paid)}，赠的、免费的没算钱` : '赠的、免费的，不收钱';
 }
 
 // 房态按回包里的出品单号，桌台只取本次操作编号的明细。明确的关联缺失时不再按菜品猜。
