@@ -2,6 +2,7 @@
 // 包房电视底栏「一键呼叫服务」后，康美养生房态页右上角 0.5 秒内弹出「××房一键呼叫服务」并响起双音提示音，只能人工关闭、不自动消失。
 // 长轮询 /api/room-terminals/calls/live：服务端有新呼叫当场唤醒（同一进程），另外每 2 秒自查一次（TO3）。
 // 「关闭」只关这一台电脑上的这一条（记在本机，刷新也不再弹）；「响应」是告诉包房「有人来了」，别的电脑上的弹窗跟着写「已由 ×× 响应」（TO4）。
+// 位置由页面定：和对客按摩新单叠成右上角的一列，呼叫排在上面（RoomDeskPage.tsx 的 room-desk-alerts，试营业前排查 2026-12-31），不各自固定、互相盖住。
 import { useEffect, useRef, useState } from 'react';
 import { BellRing, Volume2, VolumeX, X } from 'lucide-react';
 import { callAlertText, LIVE_CALL_WAIT_SECONDS, SERVICE_CALL_STATUS_LABELS, type ServiceCall, type ServiceCallLive } from '@shared/room-terminal';
@@ -110,12 +111,7 @@ export function RoomCallAlerts() {
   };
 
   return (
-    <div
-      className="fixed top-3 right-3 z-[55] flex max-h-[calc(100dvh-24px)] w-[min(340px,calc(100vw-24px))] flex-col gap-2 overflow-y-auto print:hidden"
-      role="alert"
-      aria-live="assertive"
-      data-testid="room-call-alerts"
-    >
+    <div className="flex flex-col gap-2" role="alert" aria-live="assertive" data-testid="room-call-alerts">
       <div className="flex items-center justify-end gap-1.5">
         {!muted && soundBlocked && (
           <button

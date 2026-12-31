@@ -1176,10 +1176,15 @@ export function RoomDeskPage({ dept = 'kangmei' }: { dept?: RoomDepartment }) {
 
   return (
     <div className="flex h-full min-h-0 flex-col bg-paper" data-testid="room-desk">
-      {/* 12.13 第 2 条 / 12.18 方案 B2：包房一键呼叫服务，仅康美养生页右上角弹窗并响提示音、只能人工关 */}
-      {dept !== 'leisure' && canViewRoomCalls(can) && <RoomCallAlerts />}
-      {/* 12.19 方式 C：对客按摩双 APK 实时新单（0.5 秒推送 + 提示音 + 立即刷新房态） */}
-      {dept !== 'leisure' && canViewGuestMassageOrders(can) && <GuestMassageAlerts surface="desk" onOrderArrived={() => void boardQ.refetch()} />}
+      {/* 右上角的实时提醒叠成一列（试营业前排查 2026-12-31）：原来两样各自固定在右上角，按摩新单盖住呼叫的「响应」点不到；在页头下面，不挡页头的按钮 */}
+      {dept !== 'leisure' && (
+        <div className="fixed top-20 right-3 z-[56] flex max-h-[calc(100dvh-92px)] w-[min(370px,calc(100vw-24px))] flex-col gap-2 overflow-y-auto print:hidden" data-testid="room-desk-alerts">
+          {/* 12.13 第 2 条 / 12.18 方案 B2：包房一键呼叫服务，仅康美养生页右上角弹窗并响提示音、只能人工关 */}
+          {canViewRoomCalls(can) && <RoomCallAlerts />}
+          {/* 12.19 方式 C：对客按摩双 APK 实时新单（0.5 秒推送 + 提示音 + 立即刷新房态） */}
+          {canViewGuestMassageOrders(can) && <GuestMassageAlerts surface="desk" onOrderArrived={() => void boardQ.refetch()} />}
+        </div>
+      )}
       <header className="flex shrink-0 flex-wrap items-center gap-x-2 gap-y-1 border-b border-line bg-paper-2 px-4 py-2 lg:gap-x-6 lg:px-6 lg:py-2.5">
         {/* 第二份文档需求 3：房态中心改名「康美养生」；休闲娱乐的房间另是一页（侧栏「休闲娱乐」，页头可换到台位） */}
         <h1 className="shrink-0 text-[16px] font-bold" data-testid="room-desk-title">

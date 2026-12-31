@@ -4,10 +4,12 @@
 //       - 包房按摩（mode = 'room', status = 'pending'）：待康美排房单，在项目安排页点「一键填入安排」自动填入客人手牌、项目与指定技师，
 //         选房出单后自动标记为已排房；在康美养生页点「去项目安排排房」直达 /crm/room-arrange?massageOrder=<id>；
 //       - 休息按摩（mode = 'lounge', status = 'dispatched'）：已直连挂账派钟，立即弹窗提醒康美并触发房态即时刷新。
+//   · 试营业前排查（2026-12-31）：康美养生（surface = 'desk'）不自己固定在右上角，排在包房呼叫下面的一列里（RoomDeskPage.tsx 的 room-desk-alerts）——
+//     原来两样都固定在右上角，按摩新单盖住呼叫的「响应」点不到；待排房的没有「关闭」、排房以前一直盖着右栏，加「收起」只留一行，来了新单自己展开。
 
 import { useEffect, useRef, useState } from 'react';
 import { useNavigate } from 'react-router';
-import { BellRing, CalendarClock, Check, PlusCircle, Sparkles, Volume2, VolumeX, X } from 'lucide-react';
+import { BellRing, CalendarClock, Check, ChevronDown, ChevronUp, PlusCircle, Sparkles, Volume2, VolumeX, X } from 'lucide-react';
 import { EXTEND_MODE_LABELS } from '@shared/clockroom';
 import {
   canHandleGuestMassageOrders,
@@ -56,6 +58,8 @@ export function GuestMassageAlerts({
   const [busyId, setBusyId] = useState<number | null>(null);
   const [cancelTarget, setCancelTarget] = useState<GuestMassageDeskOrder | null>(null);
   const [muted, setMuted] = useState(() => readCallSoundMuted());
+  /** 收成一行：待排房的关不掉，先让开右栏；只管这一次打开页面 */
+  const [folded, setFolded] = useState(false);
   const chimeRef = useRef<CallChimePlayer | null>(null);
   const seenIds = useRef<Set<number> | null>(null);
   const autoFilledRef = useRef<number | null>(null);
@@ -86,6 +90,7 @@ export function GuestMassageAlerts({
     const fresh = activeIds.filter((id) => !seenIds.current!.has(id));
     for (const id of activeIds) seenIds.current.add(id);
     if (fresh.length > 0) {
+      setFolded(false);
       if (!muted) void chimeRef.current?.play();
       onOrderArrived?.();
     }
@@ -129,7 +134,7 @@ export function GuestMassageAlerts({
     <>
       {visible.length > 0 && (
         <div
-          className={cn('fixed right-3 z-[56] flex max-h-[calc(100dvh-24px)] w-[min(370px,calc(100vw-24px))] flex-col gap-2 overflow-y-auto print:hidden', surface === 'desk' ? 'top-20' : 'top-3')}
+          className={cn('flex flex-col gap-2', surface === 'arrange' && 'fixed top-3 right-3 z-[56] max-h-[calc(100dvh-24px)] w-[min(370px,calc(100vw-24px))] overflow-y-auto print:hidden')}
           role="alert"
           aria-live="assertive"
           data-testid="guest-massage-alerts"
@@ -139,13 +144,25 @@ export function GuestMassageAlerts({
               <Sparkles className="size-3.5 text-clay" aria-hidden />
               对客按摩实时新单（{visible.length}）
             </span>
-            <button type="button" onClick={toggleMute} className="tap relative inline-flex items-center gap-1 rounded px-2 py-0.5 text-[12px] text-ink-2 hover:bg-ink/5">
-              {muted ? <VolumeX className="size-3.5" aria-hidden /> : <Volume2 className="size-3.5" aria-hidden />}
-              {muted ? '已静音' : '提示音开'}
-            </button>
+            <span className="flex shrink-0 items-center gap-1">
+              <button type="button" onClick={toggleMute} className="tap relative inline-flex items-center gap-1 rounded px-2 py-0.5 text-[12px] text-ink-2 hover:bg-ink/5">
+                {muted ? <VolumeX className="size-3.5" aria-hidden /> : <Volume2 className="size-3.5" aria-hidden />}
+                {muted ? '已静音' : '提示音开'}
+              </button>
+              <button
+                type="button"
+                onClick={() => setFolded((x) => !x)}
+                aria-expanded={!folded}
+                className="tap relative inline-flex items-center gap-1 rounded px-2 py-0.5 text-[12px] font-semibold text-ink-2 hover:bg-ink/5"
+                data-testid="gm-alerts-fold"
+              >
+                {folded ? <ChevronDown className="size-3.5" aria-hidden /> : <ChevronUp className="size-3.5" aria-hidden />}
+                {folded ? '展开' : '收起'}
+              </button>
+            </span>
           </div>
 
-          {[...visible].reverse().map((o) => {
+          {(folded ? [] : [...visible].reverse()).map((o) => {
             const isPendingArrange = o.status === 'pending';
             const isExtend = o.orderKind === 'extend';
             const titleText = isExtend ? (o.mode === 'room' ? '包房按摩加钟' : '休息按摩加钟') : o.mode === 'room' ? '包房按摩新单' : '休息按摩新单';
