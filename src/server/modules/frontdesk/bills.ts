@@ -475,6 +475,8 @@ export async function postChargesTx(tx: Tx, deps: Deps, visitId: number, input: 
         quantity: l.quantity,
         technicianId: l.technicianId!,
         callType: l.callType!,
+        // 客人点了档的带上（lines 的前几行就是 input.lines 那几行）；没点的不带，l.tier 是按技师定出来的，不算客人点的
+        tier: input.lines[lines.indexOf(l)]?.tier,
         ...(l.plannedMinutes !== null ? { plannedMinutes: l.plannedMinutes } : {}),
         ...(l.clockExtendMode !== null ? { extendMode: l.clockExtendMode } : {}),
       })),

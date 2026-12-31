@@ -87,6 +87,12 @@ export interface SessionLine {
   quantity: number;
   technicianId: number;
   callType: CallType;
+  /**
+   * 客人点的是哪一档（双价项目的专业价、资深价）：请求里带了档才有。价格跟技师等级时别的档的技师做不了这一档，
+   * 轮钟「该派给谁」只和做得了这一档的比（试营业前排查，2026-12-31：资深的排在最前，点了专业价的客人就派不出去）。
+   * 没带的由技师定档，谁来都行，和队里所有做得了这个项目的比；明细上已经定好档的（补派、转钟、排队的钟）走 dispatch.fixedTier
+   */
+  tier?: PriceTier;
   /** 加钟明细的计划总时长（分钟，如双钟加单钟为半时长）；缺省时按项目时长 × 数量 */
   plannedMinutes?: number;
   /** 单双钟加钟选择（记录日志用） */
