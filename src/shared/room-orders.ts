@@ -90,12 +90,33 @@ export interface RoomOrderView {
   lines: RoomOrderLineView[];
 }
 
+/**
+ * 点单页下的、送到这间房的一单（从房间点餐饮走的就是点单页，RF98；试营业前排查 2026-12-31）：照出品单读出来，只看不改，退菜在点单页
+ */
+export interface RoomDiningOrderView {
+  /** 出品单号 */
+  orderNo: string;
+  tagCode: string;
+  /** 这位客人还在店（手牌没结账） */
+  visitOpen: boolean;
+  /** 现在的合计（退掉的不算） */
+  total: number;
+  staffName: string;
+  createdAt: string;
+  lines: RoomOrderLineView[];
+}
+
+/** 点单页的单子往前翻几天：出品单没有按房间的索引，按营业日翻 */
+export const ROOM_DINING_HISTORY_DAYS = 7;
+
 export interface RoomOrderHistory {
   roomKey: string;
   roomCode: string;
-  /** 现在房里的客人点的（卡片上那两个数） */
+  /** 现在房里的客人点的（卡片上那两个数）：房态点单加点单页送到房间的 */
   current: RoomOrderSummary;
   orders: RoomOrderView[];
+  /** 点单页下的、送到这间房的（最近几天），新的在前 */
+  dining: RoomDiningOrderView[];
   limit: number;
   truncated: boolean;
 }

@@ -19,12 +19,14 @@ import { MAX_ORDER_NOTE } from '@shared/dining-v8115';
 import {
   MAX_ROOM_ORDER_LINES,
   MAX_ROOM_ORDER_QUANTITY,
+  ROOM_DINING_HISTORY_DAYS,
   ROOM_ORDER_HISTORY_LIMIT,
   ROOM_ORDER_OUTLET_LABELS,
   ROOM_ORDER_PERMISSIONS,
   ROOM_ORDER_OUTLETS,
   isRoomOrderOutlet,
   parseRoomKey,
+  type RoomDiningOrderView,
   type RoomOrderHistory,
   type RoomOrderOutlet,
   type RoomOrderResult,
@@ -355,10 +357,73 @@ async function loadOrders(db: Db, f: OrderFilter): Promise<RoomOrderView[]> {
   });
 }
 
+/** 免费水果（自助餐）那一行客人不付钱，算进房间的合计时按 0（与房态点单同一个口径） */
+const freeFruitSql = (db: Db) => db`EXISTS (SELECT 1 FROM bill_line_discounts d WHERE d.line_id = l.id AND d.status = 'active' AND d.rule = 'buffet' AND d.reason = '免费水果')`;
+
+/**
+ * 点单页下的、送到这间房的单子（试营业前排查 2026-12-31）：康美部从房间点餐饮走的是点单页（RF98），只出一张写着「房 X」的出品单、不进 room_orders，
+ * 这间房的点单记录里就没有它，客人问「点的菜呢」时查不到。这里照出品单读出来，只看不改：账、出品、退菜都还是点单页的。
+ * 客房「送到客房」写的是「客房 X」，也算；房态点单出的那几行（room_order_lines）不重复列
+ */
+async function loadRoomDining(db: Db, ref: RoomRef, code: string): Promise<RoomDiningOrderView[]> {
+  const rows = await db<
+    {
+      orderNo: string;
+      tagCode: string;
+      visitOpen: boolean;
+      staffName: string;
+      createdAt: string;
+      lineId: number;
+      name: string;
+      quantity: number;
+      unitPrice: number;
+      amount: number;
+      freeFruit: boolean;
+      note: string;
+      status: string;
+      voidReason: string | null;
+      voidedByName: string | null;
+      voidedAt: string | null;
+    }[]
+  >`
+    SELECT k.order_no, h.code AS tag_code, v.status = 'open' AS visit_open, s.display_name AS staff_name, k.created_at,
+           l.id AS line_id, l.name, l.quantity, l.unit_price, l.amount, ${freeFruitSql(db)} AS free_fruit, k.note, l.status, l.void_reason,
+           vs.display_name AS voided_by_name, l.voided_at
+    FROM kitchen_items k JOIN bill_lines l ON l.id = k.bill_line_id JOIN visits v ON v.id = k.visit_id JOIN hand_tags h ON h.id = v.tag_id
+    JOIN staff s ON s.id = k.created_by LEFT JOIN staff vs ON vs.id = l.voided_by
+    WHERE k.store_id = ${currentStoreId()} AND k.business_date > (SELECT max(business_date) FROM kitchen_items WHERE store_id = ${currentStoreId()}) - ${ROOM_DINING_HISTORY_DAYS}::int
+      AND (k.deliver_room = ${code}${'roomId' in ref ? db` OR k.deliver_to = ${`客房 ${code}`}` : db``})
+      AND NOT EXISTS (SELECT 1 FROM room_order_lines ol WHERE ol.bill_line_id = l.id)
+    ORDER BY k.id DESC`;
+  const out = new Map<string, RoomDiningOrderView>();
+  for (const r of rows) {
+    const o = out.get(r.orderNo) ?? { orderNo: r.orderNo, tagCode: r.tagCode, visitOpen: r.visitOpen, total: 0, staffName: r.staffName, createdAt: r.createdAt, lines: [] };
+    const amount = r.freeFruit ? 0 : r.amount;
+    const voided = r.status === 'voided';
+    if (!voided) o.total += amount;
+    // 按编号倒着取的（新的一单在前），一单里的几样放回下单的先后
+    o.lines.unshift({
+      lineId: Number(r.lineId),
+      name: r.name,
+      quantity: r.quantity,
+      unitPrice: r.freeFruit ? 0 : r.unitPrice,
+      amount,
+      note: r.note,
+      status: voided ? 'voided' : 'posted',
+      voidReason: r.voidReason,
+      voidedByName: r.voidedByName,
+      voidedAt: r.voidedAt,
+    });
+    out.set(r.orderNo, o);
+  }
+  return [...out.values()].slice(0, ROOM_ORDER_HISTORY_LIMIT);
+}
+
 /** 一间房的点单记录：最近的在前；current 是现在房里的客人点的（卡片上那两个数） */
 export async function roomOrderHistory(db: Db, roomKey: string): Promise<RoomOrderHistory> {
   const { ref, code } = await resolveRoom(db, roomKey);
   const orders = await loadOrders(db, { ref, limit: ROOM_ORDER_HISTORY_LIMIT + 1 });
+  const dining = await loadRoomDining(db, ref, code);
   const visits = await currentVisitIds(db, ref);
   const sums = await roomOrderSums(db, visits);
   const current: RoomOrderSummary = { count: 0, amount: 0 };
@@ -366,25 +431,30 @@ export async function roomOrderHistory(db: Db, roomKey: string): Promise<RoomOrd
     current.count += s.count;
     current.amount += s.amount;
   }
-  return { roomKey, roomCode: code, current, orders: orders.slice(0, ROOM_ORDER_HISTORY_LIMIT), limit: ROOM_ORDER_HISTORY_LIMIT, truncated: orders.length > ROOM_ORDER_HISTORY_LIMIT };
+  return { roomKey, roomCode: code, current, orders: orders.slice(0, ROOM_ORDER_HISTORY_LIMIT), dining, limit: ROOM_ORDER_HISTORY_LIMIT, truncated: orders.length > ROOM_ORDER_HISTORY_LIMIT };
 }
 
 /**
- * 几位在店客人从房态点的单：按来访合计（还有没退的行的单数、没退的金额）。房态中心看板给每间房的卡片按房里现在的客人加起来。
- * 只算还在店的来访；退光了的单不算一单
+ * 几位在店客人在房里点的单：按来访合计（还有没退的行的单数、没退的金额）。房态中心看板给每间房的卡片按房里现在的客人加起来。
+ * 从房态点的，加上点单页送到房间的（餐饮走点单页，2026-12-31）；只算还在店的来访；退光了的单不算一单
  */
 export async function roomOrderSums(db: Db, visitIds: number[]): Promise<Map<number, RoomOrderSummary>> {
   const ids = [...new Set(visitIds)];
   if (ids.length === 0) return new Map();
   const rows = await db<{ visitId: number; count: number; amount: number }[]>`
-    SELECT o.visit_id, count(DISTINCT o.id) FILTER (WHERE l.status <> 'voided')::int AS count,
-           coalesce(sum(CASE WHEN EXISTS (
-             SELECT 1 FROM bill_line_discounts d
-             WHERE d.line_id = l.id AND d.status = 'active' AND d.rule = 'buffet' AND d.reason = '免费水果'
-           ) THEN 0 ELSE l.amount END) FILTER (WHERE l.status <> 'voided'), 0)::int AS amount
-    FROM room_orders o JOIN room_order_lines ol ON ol.room_order_id = o.id JOIN bill_lines l ON l.id = ol.bill_line_id
-    WHERE o.visit_id IN ${db(ids)} AND o.store_id = ${currentStoreId()}
-    GROUP BY o.visit_id`;
+    SELECT x.visit_id, count(DISTINCT x.order_ref)::int AS count, coalesce(sum(CASE WHEN ${freeFruitSql(db)} THEN 0 ELSE l.amount END), 0)::int AS amount
+    FROM (
+      SELECT o.visit_id, 'R' || o.id AS order_ref, ol.bill_line_id
+      FROM room_orders o JOIN room_order_lines ol ON ol.room_order_id = o.id
+      WHERE o.visit_id IN ${db(ids)} AND o.store_id = ${currentStoreId()}
+      UNION ALL
+      SELECT k.visit_id, 'K' || k.order_no, k.bill_line_id
+      FROM kitchen_items k
+      WHERE k.visit_id IN ${db(ids)} AND k.store_id = ${currentStoreId()} AND (k.deliver_room <> '' OR k.deliver_to LIKE '客房 %')
+        AND NOT EXISTS (SELECT 1 FROM room_order_lines ol WHERE ol.bill_line_id = k.bill_line_id)
+    ) x JOIN bill_lines l ON l.id = x.bill_line_id
+    WHERE l.status <> 'voided'
+    GROUP BY x.visit_id`;
   return new Map(rows.map((r) => [Number(r.visitId), { count: r.count, amount: r.amount }]));
 }
 
