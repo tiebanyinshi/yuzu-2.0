@@ -159,6 +159,38 @@ async function upsertDesiredModeTx(tx: Tx, storeId: number, tagId: number, tagCo
   return Number(row!.desiredSeq);
 }
 
+/**
+ * 没接桥时客人用过的柜照样要打扫（试营业前排查，2026-12-31）：只记「待打扫」，没有锁要动、不排下发。
+ * 以前接过桥、锁还停在进场的（或那次没收到回话的）留成待同步，桥回来以后关上
+ */
+async function markDirtyTx(tx: Tx, storeId: number, tagId: number, tagCode: string, source: LockerSyncSource, reason: string): Promise<void> {
+  await tx`
+    INSERT INTO locker_sync_states (
+      tag_id, store_id, tag_code, desired_mode, desired_seq, desired_source, desired_reason, desired_at,
+      sync_status, retry_count, updated_at
+    ) VALUES (
+      ${tagId}, ${storeId}, ${tagCode}, 'free', 0, ${source}, ${reason}, now(),
+      'idle', 0, now()
+    )
+    ON CONFLICT (tag_id) DO UPDATE SET
+      store_id = EXCLUDED.store_id,
+      tag_code = EXCLUDED.tag_code,
+      desired_mode = EXCLUDED.desired_mode,
+      desired_seq = locker_sync_states.desired_seq + 1,
+      desired_source = EXCLUDED.desired_source,
+      desired_reason = EXCLUDED.desired_reason,
+      desired_at = now(),
+      sync_status = CASE
+        WHEN locker_sync_states.sync_status = 'uncertain' THEN 'pending'
+        WHEN locker_sync_states.applied_mode IS NULL THEN 'idle'
+        WHEN locker_sync_states.applied_mode = 'free' THEN 'synced'
+        ELSE 'pending' END,
+      retry_count = 0,
+      next_retry_at = now(),
+      last_error = NULL,
+      updated_at = now()`;
+}
+
 interface SyncRow {
   tagId: string;
   storeId: string;
@@ -267,16 +299,18 @@ async function drainTagSync(deps: SyncDeps, tagId: number, controller: LockerCon
 /**
  * 在前台业务事务内原子落盘目标衣柜模式与 desired_seq（与发牌/换牌/结账/离场/撤销同事务提交，严格按业务提交顺序定序）：
  *   · 按 tag_id 升序写入，始终排在所有业务表锁之后，绝不死锁；
- *   · 事务回滚时一并回滚；事务提交后再调用 dispatchClothesSync 在事务外异步下发硬件。
+ *   · 事务回滚时一并回滚；事务提交后再调用 dispatchClothesSync 在事务外异步下发硬件；
+ *   · 没接桥（或桥接的是别的店）时没有锁要动，客人用过的柜照样标「待打扫」。返回的只有要下发的。
  */
 export async function stageClothesSyncTx(tx: Tx, deps: SyncDeps, tasks: readonly ClothesSyncTask[], controller: LockerController = lockerControllerFor(deps.config.lockers)): Promise<number[]> {
   if (!tasks.length) return [];
   const fallbackStore = currentStoreId();
-  const dedup = new Map<number, ClothesSyncTask & { storeId: number }>();
+  const dedup = new Map<number, ClothesSyncTask & { storeId: number; sync: boolean }>();
   for (const t of tasks) {
     const storeId = t.storeId ?? fallbackStore;
-    if (!canSyncForStore(deps.config, storeId, controller)) continue;
-    dedup.set(t.tagId, { ...t, storeId });
+    const sync = canSyncForStore(deps.config, storeId, controller);
+    if (!sync && !isLockerNeedsCleaning({ inStore: false, desiredSource: t.source })) continue;
+    dedup.set(t.tagId, { ...t, storeId, sync });
   }
   if (!dedup.size) return [];
 
@@ -290,6 +324,10 @@ export async function stageClothesSyncTx(tx: Tx, deps: SyncDeps, tasks: readonly
     const tagId = Number(r.id);
     const task = dedup.get(tagId);
     if (!task || Number(r.storeId) !== task.storeId) continue;
+    if (!task.sync) {
+      await markDirtyTx(tx, task.storeId, tagId, r.code, task.source, task.reason);
+      continue;
+    }
     await upsertDesiredModeTx(tx, task.storeId, tagId, r.code, task.mode, task.source, task.reason);
     staged.push(tagId);
   }

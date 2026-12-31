@@ -100,6 +100,36 @@ afterAll(async () => {
 });
 
 test('柜锁桥没接、中途接上、断开都走得下去', async ({ step }) => {
+  await step('没接桥：结账、换牌、先离场、代付离场照样标「待打扫」，手牌板带上，打扫完能刷新', async () => {
+    await checkout(bare, await enter(bare, 'A8060'));
+    const swapped = await enter(bare, 'A8061');
+    ok(await api(bare, ctx.owner, 'POST', `/api/frontdesk/visits/${swapped}/swap`, { clientKey: randomUUID(), toTagCode: 'A8062', reason: '客人要求换柜' }));
+    const deps = { sql: ctx.sql, config: bareConfig };
+    await runInStore(1, () =>
+      ctx.sql.begin((tx) =>
+        stageClothesSyncTx(tx as never, deps, [
+          { tagId: id('A8063'), mode: 'free', source: 'team_leave', reason: '团员先走' },
+          { tagId: id('A8064'), mode: 'free', source: 'pay_by_leave', reason: '代付离场' },
+          { tagId: id('A8065'), mode: 'free', source: 'cancel', reason: '撤销来访' },
+        ]),
+      ),
+    );
+    const sync = await overview(bare);
+    expect(sync.enabled).toBe(false);
+    expect(sync.items.filter((x) => x.needsCleaning).map((x) => x.code)).toEqual(['A8060', 'A8061', 'A8063', 'A8064']);
+    expect(sync.summary.needsCleaning).toBe(4);
+    // 没接桥时没有要下发的东西：不留「待同步」
+    expect(await stateOf('A8060')).toMatchObject({ desiredMode: 'free', desiredSource: 'checkout', syncStatus: 'idle' });
+    expect((await boardTag(bare, 'A8060')).needsCleaning).toBe(true);
+    expect((await boardTag(bare, 'A8062')).needsCleaning).toBe(false);
+
+    const cleaned = ok(await api<{ updated: number }>(bare, ctx.owner, 'POST', '/api/lockers/clean-batch', { clientKey: randomUUID(), tagIds: [id('A8060'), id('A8061'), id('A8063'), id('A8064')] }));
+    expect(cleaned.updated).toBe(4);
+    expect((await overview(bare)).summary.needsCleaning).toBe(0);
+    expect((await boardTag(bare, 'A8060')).needsCleaning).toBe(false);
+    await cancel(bare, swapped);
+  });
+
   await step('手牌板只透出这家店接着桥、15 分钟内报的锁故障：过期、拆掉桥都当不知道', async () => {
     taige.setCabinet('A8067', { runStatus: '1', sex: '1' });
     ok(await api(ctx.app, ctx.owner, 'POST', '/api/lockers/sync/reconcile', { pullCards: false }));
