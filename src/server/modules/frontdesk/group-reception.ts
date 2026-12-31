@@ -11,7 +11,7 @@
 
 import { z } from 'zod';
 import type { FastifyInstance } from 'fastify';
-import { ISO_DATE } from '@shared/business-date';
+import { businessDayStart, ISO_DATE } from '@shared/business-date';
 import {
   EMPTY_COVER_RULES,
   GROUP_BOOKING_SOURCES,
@@ -42,6 +42,7 @@ import {
   type GroupQuotaLine,
 } from '@shared/group-reception';
 import { lineName, PRICE_TIERS, sortTiers, type PriceTier } from '@shared/catalog';
+import { shiftDate } from '@shared/labels';
 import { formatYuan } from '@shared/money';
 import { can } from '@shared/permissions';
 import { tierLabelsOf } from '@shared/technicians';
@@ -59,6 +60,7 @@ import { derivedKey } from './guest-tx';
 import { rulesOf } from './group-cover-rules';
 import { teamCardOf } from './group-team-card';
 import { pricesColumn } from '../pricing';
+import { loadSettings } from '../settings';
 
 export { rulesOf };
 
@@ -508,8 +510,13 @@ function bookingRows(db: Db, where: Fragment) {
     WHERE b.store_id = ${currentStoreId()} ${where}`;
 }
 
+/** 按团队名、负责人、预订号、电话搜；没填不筛 */
+function bookingSearch(db: Db, q: string): Fragment {
+  const like = `%${q.replace(/[\\%_]/g, (c) => `\\${c}`)}%`;
+  return q ? db`AND (b.team_name ILIKE ${like} OR b.leader_name ILIKE ${like} OR b.booking_no ILIKE ${like} OR b.leader_phone LIKE ${like})` : db``;
+}
+
 export async function listBookings(db: Db, o: { date: string; q: string; all: boolean; open?: boolean }): Promise<GroupBookingSummary[]> {
-  const like = `%${o.q.replace(/[\\%_]/g, (c) => `\\${c}`)}%`;
   // 还没结束的（1205-07、1206-02）：预订着、接待中，而且不是「人都发齐了、都结账离场」（那样的算已结束，@shared 的 groupBookingShownStatus 同一个口径）
   const live = db`(b.status IN ('reserved', 'in_progress')
                    AND NOT (b.status = 'in_progress'
@@ -524,8 +531,28 @@ export async function listBookings(db: Db, o: { date: string; q: string; all: bo
         : // 团队预订页：按日期看；不勾「连已结束、已取消的」时只列没结束的（1206-02：都离场的不再当接待中列着）
           db`b.business_date = ${o.date} ${o.all ? db`` : db`AND ${live}`}`
     }
-       ${o.q ? db`AND (b.team_name ILIKE ${like} OR b.leader_name ILIKE ${like} OR b.booking_no ILIKE ${like} OR b.leader_phone LIKE ${like})` : db``}
+       ${bookingSearch(db, o.q)}
        ORDER BY ${live} DESC, b.business_date DESC, b.id`,
+  );
+  const bp = await serviceFeeBpOf(db);
+  return rows.map((r) => toSummary(r, bp));
+}
+
+/**
+ * 发卡台「今天结束的」（试营业前排查，2026-12-31）：这个营业日里点了「结束接待」、还有团员在店或没到齐的团。
+ * 「没结束的团队」不列它们，结束早了、切走再回来就找不到，点不到「重新打开」（团队预订页前台又没权限）。
+ * 到齐又都走了的不列：没有人要再发牌。刚结束的排最前。只读，另放一栏，不和正在接待的混在一起
+ */
+export async function listEndedBookings(db: Db, timezone: string, o: { date: string; q: string }): Promise<GroupBookingSummary[]> {
+  const { businessDayStartHour: h } = await loadSettings(db);
+  const rows = await bookingRows(
+    db,
+    db`AND b.status = 'completed'
+       AND b.closed_at >= ${businessDayStart(o.date, timezone, h)} AND b.closed_at < ${businessDayStart(shiftDate(o.date, 1), timezone, h)}
+       AND (EXISTS (SELECT 1 FROM visits v WHERE v.group_booking_id = b.id AND v.status = 'open')
+            OR (SELECT count(*) FROM visits v WHERE v.group_booking_id = b.id AND v.status <> 'cancelled') < b.expected_count)
+       ${bookingSearch(db, o.q)}
+       ORDER BY b.closed_at DESC, b.id DESC`,
   );
   const bp = await serviceFeeBpOf(db);
   return rows.map((r) => toSummary(r, bp));
@@ -1209,7 +1236,9 @@ export function registerGroupRoutes(app: FastifyInstance, deps: Deps) {
   app.get('/api/group-bookings', { preHandler: guardAny('group.manage', 'frontdesk.read') }, async (req) => {
     const q = parse(ListQuery, req.query);
     const date = q.date ?? (await businessDate(sql, deps, new Date()));
-    return { date, bookings: await listBookings(sql, { date, q: q.q, all: q.all === '1', open: q.open === '1' }) };
+    const bookings = await listBookings(sql, { date, q: q.q, all: q.all === '1', open: q.open === '1' });
+    // 发卡台（open=1）另带「今天结束的」：结束早了，切走再回来还找得到、能重新打开
+    return q.open === '1' ? { date, bookings, ended: await listEndedBookings(sql, deps.config.timezone, { date, q: q.q }) } : { date, bookings };
   });
   // 2026-12-04 收银需求 10：团队手牌的套餐与备注（收银台、点单页；只读）
   app.get('/api/frontdesk/visits/:id/team', { preHandler: guardAny('frontdesk.read', 'dining.order') }, async (req) => {

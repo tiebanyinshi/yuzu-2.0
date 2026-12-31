@@ -180,4 +180,52 @@ test('1206-02 团队都离场以后的状态', async ({ step }) => {
     expect((await api(ctx.app, ctx.owner, 'POST', `/api/group-bookings/${none.id}/close`, { clientKey: randomUUID(), action: 'cancel', reason: '不来了' })).status).toBe(200);
     expect((await close(none.id, { clientKey: randomUUID(), action: 'reopen' })).body.error.code).toBe('GROUP_BOOKING_CLOSED');
   });
+  // 试营业前排查（2026-12-31，front3-1）：前台点了「结束接待」以后切走再回来，发卡台上还找得到这个团、能重新打开；原来只在当时那一屏上有「重新打开」
+  await step('发卡台「今天结束的」：还有人在店或没到齐的才列、不混进没结束的里；搜得到；重新打开以后回到上面；前几天结束的、到齐又都走了的、取消的不列', async () => {
+    type Desk = { bookings: GroupBookingSummary[]; ended: GroupBookingSummary[] };
+    const desk = async (q = '') => {
+      const r = await api<Desk>(ctx.app, ctx.clerk, 'GET', `/api/group-bookings?date=${today}&open=1&q=${encodeURIComponent(q)}`);
+      expect(r.status, JSON.stringify(r.body)).toBe(200);
+      return { open: r.body.bookings.map((b) => b.id), ended: r.body.ended.map((b) => b.id), rows: r.body.ended };
+    };
+    const close = (id: number, action: 'complete' | 'reopen') => api<GroupBookingDetail>(ctx.app, ctx.clerk, 'POST', `/api/group-bookings/${id}/close`, { clientKey: randomUUID(), action });
+    const before = await desk();
+
+    // 甲：4 人到了 2 位；乙：2 人都到了还在店；丙：都到了、都走了；丁：一位没到
+    const a = await booking({ businessDate: today, teamName: '松柏甲', leaderName: '王导', expectedCount: 4 });
+    const b = await booking({ businessDate: today, teamName: '松柏乙', leaderName: '李导', expectedCount: 2 });
+    const c = await booking({ businessDate: today, teamName: '松柏丙', leaderName: '赵导', expectedCount: 1 });
+    const d = await booking({ businessDate: today, teamName: '松柏丁', leaderName: '钱导', expectedCount: 3 });
+    await issue(a.id, ['G011', 'G012']);
+    const inB = await issue(b.id, ['G013', 'G014']);
+    const [inC] = await issue(c.id, ['G015']);
+    await settle(inC!);
+    for (const x of [a, b, c, d]) expect((await close(x.id, 'complete')).body.status).toBe('completed');
+    const now = await desk();
+    // 没结束的一栏一个也不多；今天结束的另放一栏，刚结束的在最前
+    expect(now.open).toEqual(before.open);
+    expect(now.ended.filter((id) => !before.ended.includes(id))).toEqual([d.id, b.id, a.id]);
+    expect(now.rows.find((x) => x.id === a.id)).toMatchObject({ teamName: '松柏甲', status: 'completed', issuedCount: 2, openCount: 2, expectedCount: 4 });
+    // 按团名、负责人搜得到；搜别的不列
+    expect((await desk('松柏甲')).ended).toEqual([a.id]);
+    expect((await desk('李导')).ended).toEqual([b.id]);
+    expect((await desk('松柏丙')).ended).toEqual([]);
+    expect((await desk('没有这个团')).ended).toEqual([]);
+    // 都到齐、后来也都走了：不用再发牌，不列
+    for (const v of inB) await settle(v);
+    expect((await desk()).ended).not.toContain(b.id);
+
+    // 前台自己重新打开：回到没结束的，接着给后到的人发牌
+    expect((await close(a.id, 'reopen')).body.status).toBe('in_progress');
+    const back = await desk('松柏甲');
+    expect(back.open).toEqual([a.id]);
+    expect(back.ended).toEqual([]);
+    await issue(a.id, ['G016']);
+
+    // 前一个营业日结束的不列
+    await ctx.sql`UPDATE group_bookings SET closed_at = closed_at - interval '1 day' WHERE id = ${d.id}`;
+    expect((await desk('松柏丁')).ended).toEqual([]);
+    // 团队预订页照旧，不带这一栏
+    expect((await api<Partial<Desk>>(ctx.app, ctx.owner, 'GET', `/api/group-bookings?date=${today}`)).body.ended).toBeUndefined();
+  });
 });
