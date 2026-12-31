@@ -248,6 +248,9 @@ export const TSPL_STATUS_QUERY = Buffer.from([0x1b, 0x21, 0x3f]);
 /** 状态字节都有固定位（bit1 = 1、bit4 = 1、bit0 = 0、bit7 = 0） */
 const isStatusByte = (b: number) => (b & 0x93) === 0x12;
 
+/** 回复里是否包含有效的 ESC/POS 状态字节（用于区分「从不回状态的型号」与「平时回状态、此刻缺纸卡死无回复」） */
+export const hasValidEscPosStatus = (reply: Buffer): boolean => [...reply].filter(isStatusByte).length >= 2;
+
 /**
  * 解析 DLE EOT 1 / 2 / 4 的回复（按顺序各一个字节）。回复不全或不是状态字节时按「在线、详情未知」处理（有的型号网口不回）。
  * 返回 null 表示正常。
