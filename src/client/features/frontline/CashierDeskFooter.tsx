@@ -7,7 +7,7 @@ import { useLayoutEffect, useRef, useState, type Dispatch, type SetStateAction }
 import { checkoutReceivedOf, type CheckoutDetail } from '@shared/checkout';
 import type { VisitDetail } from '@shared/frontdesk';
 import { collectSplitOf, dueWithStays, payScopeLabel, skipCodesOf, type CollectSplit, type DoneSplit, type StayLine } from './cashierDeskStay';
-import { codesText, goLabelOf } from './cashierDeskGoLabel';
+import { codesText, goLabelOf, swapMasterHint } from './cashierDeskGoLabel';
 import { formatHkd, hkdWorth } from '@shared/cashier-v8230';
 import { formatYuan, parseYuan } from '@shared/money';
 import { pinyinInitials } from '@shared/pinyin-initials';
@@ -1097,6 +1097,12 @@ export function CashierDeskCheckout({
                 </Button>
               ))}
             </div>
+          )}
+          {/* 主手牌自己要先走的第三条路（换主手牌），写在两个「去办」下面；一行，不把上面三栏挤矮 */}
+          {fixes[0]?.key === 'tick-also' && (
+            <p className="mb-2 text-[12.5px] leading-snug text-ink-2" data-testid="checkout-swap-master">
+              {swapMasterHint(mates.find((m) => m.master && payIds.includes(m.visitId))?.tagCode)}
+            </p>
           )}
           {/* 前台体验 01：登记过的收款留着，写清已登记多少、还差多少（不按全额再收一遍） */}
           {held && v && open && (

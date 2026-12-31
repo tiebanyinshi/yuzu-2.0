@@ -27,6 +27,7 @@ import { ROUND_OFF_LABELS } from '@shared/frontdesk-billing';
 import { api, errorMessage, UncertainError } from '../../lib/api';
 import type { useCan, useSession } from '../../lib/session';
 import { formatTime, uuid } from '../../lib/utils';
+import { swapMasterHint } from './cashierDeskGoLabel';
 import { confirmWaive, isWaiveWord, WAIVE_LIVE, type usePerks } from './cashierDeskPerks';
 import type { useToast } from '../../components/Toast';
 import { payKeys, savePending, type PendingScan } from '../pay/ScanPay';
@@ -1338,7 +1339,7 @@ export function checkoutBlock(o: {
   unticked?: readonly string[];
 }): string | null {
   if (o.picked === 0) return '左边一张手牌都没勾，这次不买单';
-  if (o.unticked?.length) return `团里还在店的 ${o.unticked.join('、')} 没勾：勾上由主手牌一起付，或先让他们走（只付自己的）`;
+  if (o.unticked?.length) return `团里还在店的 ${o.unticked.join('、')} 没勾：勾上由主手牌一起付，或先让他们走（只付自己的）；${swapMasterHint()}`;
   if (o.needsTicket)
     return `有手牌还没选票种（${(o.p?.visits ?? [])
       .filter((x) => x.needsTicket)

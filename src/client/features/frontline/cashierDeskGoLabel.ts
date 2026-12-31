@@ -22,6 +22,12 @@ export function codesText(codes: readonly string[]): string {
   return `${codes.length} 张`;
 }
 
+/**
+ * 主手牌自己要先走、团里别人还在店：除了「也勾上」「先让他们走」，还能把主手牌换给留下的一位，换完这张就照普通团员结（试营业前排查，2026-12-31：
+ * 原来没提，只好让全团先走）。换主手牌在发卡台「团队」页签「已发的牌」那一排，按钮叫「设为主手牌」，要「接待发牌、同行绑牌、挂账、换牌」（frontdesk.operate）
+ */
+export const swapMasterHint = (code?: string) => `${code ? `${code} ` : '主手牌'}要先走：先在发卡台「团队」给留下的那张点「设为主手牌」`;
+
 /** 团里的（不算并进来的）都在这次里，并且有主手牌 */
 function wholeTeam(mates: readonly Mate[], payIds: readonly number[]): boolean {
   const team = mates.filter((m) => !m.merged);
