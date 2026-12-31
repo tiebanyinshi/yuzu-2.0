@@ -125,17 +125,20 @@ function readClosed(): string | null {
 /** 这次收款能不能直接办理：规则关闭，或本人已开班 */
 export function useShiftReady(enabled = true) {
   const session = useSession();
+  // 班次的接口都要「看当日流水」。男宾、女宾、娱乐、餐饮、保健部没有这一项，开不了班：不去查（查了是 403，收银台页头一直写「当前班次加载失败 重试」）
+  const mayOpen = useCan()('ledger.readToday');
   const required = session.rules.requireOpenShift;
-  const current = useCurrentShift(enabled && required);
+  const current = useCurrentShift(enabled && required && mayOpen);
   const ready = !required || !!current.data?.shift;
-  const loading = required && current.isPending;
+  const loading = required && mayOpen && current.isPending;
   const failed = !ready && !loading && (current.isError || current.data?.shift !== null);
   return {
     required,
     loading,
     ready,
+    mayOpen,
     current,
-    checkMessage: loading ? '正在查班次' : failed ? '当前班次加载失败' : null,
+    checkMessage: !required || ready ? null : !mayOpen ? '这个账号不开班，不能收款' : loading ? '正在查班次' : failed ? '当前班次加载失败' : null,
     shift: current.data?.shift ?? null,
   };
 }
@@ -148,7 +151,7 @@ export function ShiftStatus({ state, showRetry }: { state: ReturnType<typeof use
   return (
     <>
       {state.checkMessage}
-      {showRetry && !state.loading && (
+      {showRetry && state.mayOpen && !state.loading && (
         <Button size="sm" variant="ghost" loading={state.current.isFetching} onClick={() => void state.current.refetch()}>
           重试
         </Button>

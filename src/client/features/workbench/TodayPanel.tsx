@@ -4,6 +4,7 @@ import { describeDate } from '@shared/labels';
 import { useLedger, useSettlement } from '../../lib/queries';
 import { useBusinessToday } from '../../lib/revenue';
 import { errorMessage } from '../../lib/api';
+import { useCan } from '../../lib/session';
 import { formatTime } from '../../lib/utils';
 import { EmptyState } from '../../components/EmptyState';
 import { Money } from '../../components/Money';
@@ -14,8 +15,10 @@ import { ENTRY_META } from './ActivityList';
 export function TodayPanel() {
   // 8.0.8（A02）：「今天」跟着服务端的营业日走，每 15 秒刷新
   const today = useBusinessToday();
-  const s = useSettlement(today, true);
-  const ledger = useLedger({}, true);
+  // 康美部、保健部、大客户部的员工没有「看当日流水」：不取，也不画那两块——原来写「没有这项操作的权限」，下面还写「今天还没有业务」（试营业前排查 2026-12-31）
+  const mayRead = useCan()('ledger.readToday');
+  const s = useSettlement(today, true, mayRead);
+  const ledger = useLedger({}, true, mayRead);
   const d = describeDate(today);
   const recent = (ledger.data ?? []).slice(0, 6);
 
@@ -30,7 +33,7 @@ export function TodayPanel() {
         </p>
       </div>
 
-      {s.isPending ? (
+      {!mayRead ? null : s.isPending ? (
         <Skeleton className="h-[164px] rounded-lg" />
       ) : s.data ? (
         <div className="overflow-hidden rounded-lg border border-line bg-card shadow-card">
@@ -63,44 +66,46 @@ export function TodayPanel() {
         <p className="rounded-lg border border-line bg-card px-4 py-3 text-[12.5px] text-ink-3">{errorMessage(s.error)}</p>
       ) : null}
 
-      <div className="rounded-lg border border-line bg-card shadow-card">
-        <p className="px-4 pt-3 pb-1 text-[13px] font-bold text-ink-2">刚刚发生</p>
-        {ledger.isPending ? (
-          <div className="space-y-2 p-3">
-            <Skeleton className="h-10" />
-            <Skeleton className="h-10" />
-          </div>
-        ) : recent.length === 0 ? (
-          <EmptyState art="calm" title="今天还没有业务" className="py-6" />
-        ) : (
-          <ul className="px-2 pb-2">
-            {recent.map((r) => {
-              const meta = ENTRY_META[r.entryType];
-              const Icon = meta.icon;
-              return (
-                <li key={r.id} className="flex items-center gap-2.5 rounded-md px-2 py-2">
-                  <span className={`flex size-7 shrink-0 items-center justify-center rounded-full ${meta.tone}`}>
-                    <Icon className="size-3.5" />
-                  </span>
-                  <span className="min-w-0 flex-1">
-                    <span className="block truncate text-[13px] font-semibold">
-                      {r.memberName} · {meta.label}
+      {mayRead && (
+        <div className="rounded-lg border border-line bg-card shadow-card">
+          <p className="px-4 pt-3 pb-1 text-[13px] font-bold text-ink-2">刚刚发生</p>
+          {ledger.isPending ? (
+            <div className="space-y-2 p-3">
+              <Skeleton className="h-10" />
+              <Skeleton className="h-10" />
+            </div>
+          ) : recent.length === 0 ? (
+            <EmptyState art="calm" title="今天还没有业务" className="py-6" />
+          ) : (
+            <ul className="px-2 pb-2">
+              {recent.map((r) => {
+                const meta = ENTRY_META[r.entryType];
+                const Icon = meta.icon;
+                return (
+                  <li key={r.id} className="flex items-center gap-2.5 rounded-md px-2 py-2">
+                    <span className={`flex size-7 shrink-0 items-center justify-center rounded-full ${meta.tone}`}>
+                      <Icon className="size-3.5" />
                     </span>
-                    <span className="num block text-[12px] text-ink-3">
-                      {formatTime(r.createdAt)} · {r.operatorName}
+                    <span className="min-w-0 flex-1">
+                      <span className="block truncate text-[13px] font-semibold">
+                        {r.memberName} · {meta.label}
+                      </span>
+                      <span className="num block text-[12px] text-ink-3">
+                        {formatTime(r.createdAt)} · {r.operatorName}
+                      </span>
                     </span>
-                  </span>
-                  <Money
-                    cents={r.entryType === 'recharge' ? (r.paidAmount ?? 0) : r.principalDelta + r.bonusDelta}
-                    signed={r.entryType !== 'recharge'}
-                    className={`text-[13px] font-bold ${r.entryType === 'recharge' ? 'text-lake' : r.entryType === 'reversal' ? 'text-moss' : 'text-ink'}`}
-                  />
-                </li>
-              );
-            })}
-          </ul>
-        )}
-      </div>
+                    <Money
+                      cents={r.entryType === 'recharge' ? (r.paidAmount ?? 0) : r.principalDelta + r.bonusDelta}
+                      signed={r.entryType !== 'recharge'}
+                      className={`text-[13px] font-bold ${r.entryType === 'recharge' ? 'text-lake' : r.entryType === 'reversal' ? 'text-moss' : 'text-ink'}`}
+                    />
+                  </li>
+                );
+              })}
+            </ul>
+          )}
+        </div>
+      )}
 
       <div className="mt-auto rounded-lg border border-dashed border-line-strong px-4 py-3 text-[12.5px] text-ink-2">
         <p className="mb-2 font-bold text-ink-3">键盘快捷键</p>

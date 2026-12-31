@@ -3,7 +3,7 @@
  * 再按一次回车（或点按钮）才结清；按 Esc 回去改收款（收款明细展开着）。
  * 汇总出来后停一下（SETTLE_PAUSE_MS）才认回车：原来回车从进收款一路连到结清，连按几下就结了账。
  */
-import { useEffect, useState, type RefObject } from 'react';
+import { useEffect, useLayoutEffect, useRef, useState, type RefObject } from 'react';
 import { useQueryClient } from '@tanstack/react-query';
 import type { CheckoutDetail } from '@shared/checkout';
 import { payKeys } from '../pay/ScanPay';
@@ -65,6 +65,25 @@ export async function confirmArrived(askFor: AskFor, say: (t: { title: string; b
   });
   if (r === 'yes') add();
   else say({ title: `${label} 这一笔没记`, body: '看到到账再按回车登记' });
+}
+
+/**
+ * 正在收款的手牌已经结过账了：退出收款，别再收一遍。两种来路——
+ *   · 结果待确认时，顶部提醒先查到并清掉了原号：马上退出旧核对清单，保留「看结账单」；
+ *   · 另一台收银台先结了（试营业前排查 2026-12-31）：原来这一台一直停在「正在取账…」，按回车只说稍等，只有 Esc 退得出来。
+ *     自己这一笔刚结清、还没收尾的那一刻也是「结过账、不在提交」，等一下再认：收尾时会先退出收款，这里就不算数
+ */
+export function useSettledElsewhere(o: { paying: boolean; closed: boolean; locked: boolean; phase: string; leave: () => void }) {
+  const leave = useRef(o.leave);
+  leave.current = o.leave;
+  const on = o.paying && o.closed && !o.locked;
+  const now = o.phase === 'not_found' || o.phase === 'uncertain';
+  useLayoutEffect(() => {
+    if (!on) return;
+    if (now) return void leave.current();
+    const t = setTimeout(() => leave.current(), 300);
+    return () => clearTimeout(t);
+  }, [on, now]);
 }
 
 /** 结清以后再刷新手牌（等小票那次核对停下来再刷，不去核对已经离店的手牌）；从 CashierDeskPage 搬来（那个文件不超过 1500 行） */

@@ -10,7 +10,19 @@ import { test } from './steps';
 import { editedRow, type PayRow } from '../src/client/features/frontdesk/payments';
 import { normalizeQuery } from '../src/shared/pinyin-initials';
 import { deskStatus } from '../src/client/features/frontline/CashierDeskStatus';
-import { CMDS, cmdHit, LOCKED_CMDS, morePayOptions, payAltKey, payChannelShift, payMethodsOf, payRowName, type PayStep } from '../src/client/features/frontline/cashierDeskModel';
+import {
+  billSubtotalOf,
+  billTicketOf,
+  CMDS,
+  cmdHit,
+  LOCKED_CMDS,
+  morePayOptions,
+  payAltKey,
+  payChannelShift,
+  payMethodsOf,
+  payRowName,
+  type PayStep,
+} from '../src/client/features/frontline/cashierDeskModel';
 import { askTakesText, deskFieldLabel, deskHint } from '../src/client/features/frontline/cashierDeskPayField';
 import { accountAsk, askOnAccount, matchAccount } from '../src/client/features/frontline/cashierDeskOnAccount';
 import { cashBackOf, depositOffsetsOf, depositReturnLines, ownCashBackLine, reviewChecksOf } from '../src/client/features/frontline/cashierDeskPreSettle';
@@ -482,6 +494,20 @@ test('挂账就地问（accountAsk、matchAccount、askOnAccount）', async ({ s
     };
     expect(await askOnAccount({ list: units, canNew: true, amount: 30000, askFor: flipLate, alive: () => live })).toEqual({ kind: 'stale' });
   });
+});
+
+test('结过账的手牌：门票已经记在明细里，不再另画预估的那一行、小计不翻倍（两台收银台开着同一张牌，另一台先结了）', () => {
+  const ticket = { amount: 49_900, discount: null, pick: { mealAmount: 0, leisureAmount: 0 } };
+  const at = (status: string, amountCents: number) => ({ status, ticket, bill: { amountCents, discountCents: 0 } }) as never;
+  // 在店：明细还没有门票，预估的那一行算进小计
+  expect(billTicketOf(at('open', 3_800))).toBe(ticket);
+  expect(billSubtotalOf(at('open', 3_800))).toBe(53_700);
+  // 结过账：¥499 已经在明细里了（原来写 ¥998）
+  expect(billTicketOf(at('settled', 49_900))).toBeNull();
+  expect(billSubtotalOf(at('settled', 49_900))).toBe(49_900);
+  // 打过折的门票、单项折扣照旧减
+  const off = { status: 'open', ticket: { ...ticket, discount: { discount: 9_900 } }, bill: { amountCents: 10_000, discountCents: 1_000 } } as never;
+  expect(billSubtotalOf(off)).toBe(10_000 + 49_900 - 9_900 - 1_000);
 });
 
 test('结清之前问完（depositOffsetsOf、depositReturnLines、reviewChecksOf）', async ({ step: checkStep }) => {

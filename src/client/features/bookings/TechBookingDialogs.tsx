@@ -185,7 +185,8 @@ export function TechBookingCreateDialog({ today, onClose }: { today: string; onC
   );
 }
 
-export function TechBookingActionDialog({ row: b, action, onClose }: { row: TechBookingRow; action: TechBookingAction; onClose: () => void }) {
+/** toRooms：这个账号能不能去康美养生选房派钟（列表上「去康美选房」同一个条件） */
+export function TechBookingActionDialog({ row: b, action, toRooms, onClose }: { row: TechBookingRow; action: TechBookingAction; toRooms: boolean; onClose: () => void }) {
   const session = useSession();
   const qc = useQueryClient();
   const toast = useToast();
@@ -207,10 +208,12 @@ export function TechBookingActionDialog({ row: b, action, onClose }: { row: Tech
   const finish = () => {
     void qc.invalidateQueries({ queryKey: ['tech-bookings'] });
     void qc.invalidateQueries({ queryKey: ['bookings'] });
-    toast({ tone: 'success', title: `${b.bookingNo} 已${ACTION_TITLES[action]}` });
+    // 前厅部登记到店、不派钟：留在这一页说清楚接下来谁办（原来照样送去康美养生，那一页弹红「没有派钟权限」。试营业前排查 2026-12-31）
+    const waiting = action === 'arrive' && !toRooms;
+    toast({ tone: 'success', title: `${b.bookingNo} 已${ACTION_TITLES[action]}`, body: waiting ? '等保健部、康美部派钟；派好了这一行写「已派钟」' : undefined });
     onClose();
     // 到店以后默认去康美养生选房派钟（自动带手牌、项目、固定技师与扩钟标记；店主 2026-12-16 确认）
-    if (action === 'arrive') navigate(`/crm/room-center?booking=${b.id}`);
+    if (action === 'arrive' && toRooms) navigate(`/crm/room-center?booking=${b.id}`);
   };
   const submit = async () => {
     if (!ok) return;

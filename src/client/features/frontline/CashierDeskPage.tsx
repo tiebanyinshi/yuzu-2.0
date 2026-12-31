@@ -65,9 +65,9 @@ import { useBillAdjust } from './cashierDeskAdjust';
 import { couponsShown, useGroupBuy } from './cashierDeskGroupBuy';
 import { addPlan, leavePayRows, leaveStayBlock, useLeaveView, useLeftTeamGroups, useTeamLeave } from './cashierDeskTeamLeave';
 import { confirmMerge, useBackfillGuard } from './cashierDeskBackfill';
-import { useCmdSearch, useQuickbar } from './cashierDeskQuickbar';
+import { checkoutCmdStop, useCmdSearch, useQuickbar } from './cashierDeskQuickbar';
 import { deskStatus } from './CashierDeskStatus';
-import { confirmArrived, useSettleAuto, useSettledRefresh, useSettleReview } from './cashierDeskSettle';
+import { confirmArrived, useSettleAuto, useSettledElsewhere, useSettledRefresh, useSettleReview } from './cashierDeskSettle';
 import { useTicketDowngrade } from './cashierDeskTicket';
 import { useWalletPay } from './cashierDeskWalletPay';
 import { useCashierMember, useServerPayBy } from './cashierDeskMember';
@@ -515,6 +515,8 @@ export function CashierDeskPage() {
       return backfill.setState({ active: !backfill.state.active, slipNo: '', at: '' });
     }
     if (id === 'gift' && !can('gift.issue')) return toast({ tone: 'error', title: '这个账号没有发放签赠的权限' });
+    const stop = checkoutCmdStop(id, can);
+    if (stop) return toast({ tone: 'error', ...stop });
     if (away.run(id)) return; // 外出清单、取消超时提醒（cashierDeskAway.ts）
     if (!v) return gate.say();
     if (id === 'undo') return goTab('trail');
@@ -1042,13 +1044,8 @@ export function CashierDeskPage() {
   };
   /** 打开的手牌已结账（同旧版账单上的「结账单」）：去历史账单里看那张结账单，能补打、退款 / 反结账 */
   const closedCheckout = v && !open ? v.checkout : null;
-  // 顶部提醒可能先查到并清掉原号。本页只看到手牌已结账时，退出旧核对清单，保留「看结账单」。
-  useLayoutEffect(() => {
-    if (!paying || !closedCheckout || op.locked || (op.state.phase !== 'not_found' && op.state.phase !== 'uncertain')) return;
-    setPaying(false);
-    setPayText('');
-    toast({ tone: 'info', title: '手牌已结账，勿重复收款', body: '请核对本单实收、找零和预付' });
-  }, [paying, closedCheckout, op.locked, op.state.phase, setPayText, toast]);
+  const settledAway = () => (setPaying(false), setPayText(''), toast({ tone: 'info', title: '手牌已结账，勿重复收款', body: '请核对本单实收、找零和预付' }));
+  useSettledElsewhere({ paying, closed: !!closedCheckout, locked: op.locked, phase: op.state.phase, leave: settledAway }); // 另一台先结了、顶部提醒先查到了（cashierDeskSettle.ts）
   const viewCheckout = closedCheckout
     ? () => {
         goTab('hist');

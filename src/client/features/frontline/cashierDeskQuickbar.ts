@@ -5,6 +5,7 @@
 import { useMemo, useState } from 'react';
 import { readPrefJson, savePref } from './devicePref';
 import { CMDS, cmdHit, cmdsFor, type Cmd } from './cashierDeskModel';
+import type { Permission } from '@shared/permissions';
 import { normalizeQuery } from '@shared/pinyin-initials';
 import { useSession } from '../../lib/session';
 
@@ -58,4 +59,15 @@ export function useQuickbar() {
     savePinned(next);
   };
   return { barEdit, setBarEdit, pinned, savePinned, barCmds, moreCmds, movePinned };
+}
+
+/**
+ * 服务端要「结账」权限的命令。男宾、女宾、娱乐、餐饮、保健部没有这一项，却能从发卡台客人卡进收银台看账单：
+ * 一按就说清楚——原来「减免」一路问到值班经理输完账号密码，才报「当前岗位没有这项操作的权限」（试营业前排查 2026-12-31）。
+ * F12 结账不在这里：它自己的那句「这个账号没有结账权限」照旧，只有「留下 · 先付到现在」时走的是收预付
+ */
+const CHECKOUT_CMDS: ReadonlySet<string> = new Set(['discount', 'reduce', 'comp', 'price', 'proxy', 'coupon', 'single', 'leave']);
+export function checkoutCmdStop(id: string, can: (p: Permission) => boolean): { title: string; body: string } | null {
+  if (!CHECKOUT_CMDS.has(id) || can('frontdesk.checkout')) return null;
+  return { title: `这个账号不能办「${CMDS.find((c) => c.id === id)?.name ?? id}」`, body: '要有结账权限的同事办：请客人带手牌到收银台' };
 }

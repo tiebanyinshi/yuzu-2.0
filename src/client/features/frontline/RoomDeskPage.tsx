@@ -242,7 +242,7 @@ export function RoomDeskPage({ dept = 'kangmei' }: { dept?: RoomDepartment }) {
   const state = useRoomAction(sel ?? { spaceId: null, code: '' }, 'space_state');
   const moves = useRoomAction(sel ?? { spaceId: null, code: '' }, 'space_dispatch');
   /** 房里客人的记账动作（加钟、加项目、换技师、换项目）：按客人认「结果待确认」，提交时带 visitIds */
-  const guestOp = useFrontdeskOp<RoomCenterBoard | true>({ type: 'bill_post', visitId: null, staffName: session.staff.displayName, pick: foundPosted });
+  const guestOp = useFrontdeskOp<RoomCenterBoard | true>({ type: 'bill_post', visitId: null, claim: 'panel', staffName: session.staff.displayName, pick: foundPosted });
   /** 同房加人：按了 F8、还没刷第 2 位客人的手牌时记着是哪一间 */
   const [joinRoom, setJoinRoom] = useState<string | null>(null);
   // 先占住（防并发 BK19，roomDeskHolds.tsx）：别处正在用的房间写谁在用，自己选中的替自己占着

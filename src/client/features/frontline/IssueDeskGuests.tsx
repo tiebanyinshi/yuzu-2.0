@@ -10,7 +10,6 @@ import { kidsCount, kidsLabel, NO_KIDS, normalizeTagCode, tagArea, tagBlockedTex
 import { INCIDENT_KIND_LABELS, type IncidentKind } from '@shared/frontdesk-risk';
 import type { GuestHandledRow, PendingGuest } from '@shared/guest-pending';
 import { formatYuan, parseYuan } from '@shared/money';
-import { ticketExtraOf } from '@shared/ticket-pick';
 import { api } from '../../lib/api';
 import { cn, formatDateTime, formatRecent, formatTime } from '../../lib/utils';
 import { retryPost } from '../../lib/retryPost';
@@ -19,6 +18,7 @@ import type { useToast } from '../../components/Toast';
 import { Button, Kbd, Segmented, Skeleton } from '../../components/ui';
 import type { useAsk } from './deskKit';
 import { openPrebill } from '../frontdesk/hotkeys';
+import { billSubtotalOf } from './cashierDeskModel';
 import { visitMarked, type AskTagFn, type IssueGroup } from './issueDeskModel';
 import type { useDeskMember } from './deskMember';
 import { HandledDays } from '../frontdesk/HandledDays';
@@ -480,7 +480,7 @@ export function guestCardActs({
     });
     if (!note || note.trim().length < 2) return note === null ? undefined : toast({ tone: 'error', title: '至少写 2 个字' });
     if (k === 'report') return incident(x, 'report', { note: note.trim(), assigneeId: null }, `上报（${note.trim()}）`, null, '已通知前厅部负责人');
-    const owed = Math.max(0, x.bill.amountCents - (x.bill.discountCents ?? 0) + (x.ticket?.amount ?? 0) + ticketExtraOf(x.ticket));
+    const owed = Math.max(0, billSubtotalOf(x));
     if (owed <= 0) return toast({ tone: 'info', title: '这张牌现在没有应收的钱', body: '没有欠账，不用记未结离店' });
     return incident(x, 'unsettled', { amount: owed, note: note.trim(), assigneeId: null }, `未结离店 ${formatYuan(owed)}（${note.trim()}）`, owed);
   };

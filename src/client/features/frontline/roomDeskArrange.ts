@@ -225,7 +225,7 @@ export function useArrange(c: ArrangeCtx) {
   /** 没填开单员时记的那个登录账号（页面按登录名查好的；还没查回来写显示名） */
   const selfText = c.seller.data ? `${c.seller.data.no} ${c.seller.data.name}` : c.staffName;
   const askNight = !!room && asksOvernight(room.kind, room.businessType);
-  const op = useFrontdeskOp<RoomCenterBoard | true>({ type: 'bill_post', visitId: order?.guest.visitId ?? null, staffName: c.staffName, pick: foundPosted });
+  const op = useFrontdeskOp<RoomCenterBoard | true>({ type: 'bill_post', visitId: order?.guest.visitId ?? null, claim: 'panel', staffName: c.staffName, pick: foundPosted });
   /** 留夜确认单还在上传（店主 2026-12-11）：传完才派钟，免得照片没跟上这一单 */
   const [slipBusy, setSlipBusy] = useState(false);
   /** 这一单带着的留夜确认单（选了过夜、房间记过夜的才算） */

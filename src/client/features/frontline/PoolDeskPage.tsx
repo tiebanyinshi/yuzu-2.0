@@ -175,6 +175,7 @@ export function PoolDeskPage() {
   const op = useFrontdeskOp<ClockroomBoard | true>({
     type: 'bill_post',
     visitId: waiting?.visitId ?? order?.guest?.visitId ?? null,
+    claim: 'panel',
     staffName: session.staff.displayName,
     pick: () => true,
   });

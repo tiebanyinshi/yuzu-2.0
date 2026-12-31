@@ -48,7 +48,7 @@ import { couponByCode, couponMomentOf, couponLines, withTicketLines } from '../c
 import { previewTableCheckout } from '../tables';
 import { listTicketTypes, saveTicketType, setVisitTicket, type TicketTypeInputData } from './tickets';
 import { frontdeskChecks } from './checks';
-import { businessDate, FRONTDESK_OP_PERMISSIONS, FRONTDESK_OPS, loadFrontdeskRules } from './common';
+import { businessDate, FRONTDESK_OPS, loadFrontdeskRules, mayAbandonOp } from './common';
 import {
   batchCreate,
   deleteHandTag,
@@ -321,7 +321,7 @@ export function registerFrontdeskRoutes(app: FastifyInstance, deps: Deps) {
   app.post('/api/frontdesk/ops/:key/abandon', { preHandler: guard() }, async (req) => {
     const { key } = parse(OpKey, req.params);
     const { type } = parse(z.object({ type: z.enum(FRONTDESK_OPS, '缺少原操作的业务类型') }), req.body ?? {});
-    if (!FRONTDESK_OP_PERMISSIONS[type].every((p) => can(req.actor, p))) throw forbidden('作废这笔要有原业务的权限，请由有权限的员工处理');
+    if (!mayAbandonOp(type, (p) => can(req.actor, p))) throw forbidden('作废这笔要有原业务的权限，请由有权限的员工处理');
     return abandonFrontdeskOp(deps, key, type, ctxOf(req));
   });
 

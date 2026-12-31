@@ -143,7 +143,7 @@ export const FRONTDESK_OPS = [
 export type FrontdeskOp = (typeof FRONTDESK_OPS)[number];
 
 /**
- * 作废「结果待确认」的操作要有原业务本身的权限（全部都要，与原接口一致）：
+ * 作废「结果待确认」的操作要有原业务本身的权限（全部都要，与原接口一致；原接口是任一项的见 ANY_ONE）：
  * 没有结账收款权限的人不能作废结账、桌台结账，没有餐饮点单权限的人不能作废开台、桌台点单。
  * 挂账（含点单、派钟挂到手牌上）按前台挂账权限。
  */
@@ -199,8 +199,8 @@ export const FRONTDESK_OP_PERMISSIONS: Record<FrontdeskOp, readonly Permission[]
   group_buy_hold_remove: ['frontdesk.checkout'],
   team_leave: ['frontdesk.checkout'],
   group_master: ['frontdesk.operate'],
-  // 撤下会员两个台都能办（接口是「发牌、挂账」或「结账」任一项）：作废按收银台的那一项
-  member_detach: ['frontdesk.checkout'],
+  // 撤下会员两个台都能办：有一项就行（见 ANY_ONE）
+  member_detach: ['frontdesk.operate', 'frontdesk.checkout'],
   visit_pay_by: ['frontdesk.checkout'],
   visit_pay_by_leave: ['frontdesk.checkout'],
   team_preauth: ['frontdesk.checkout'],
@@ -208,6 +208,10 @@ export const FRONTDESK_OP_PERMISSIONS: Record<FrontdeskOp, readonly Permission[]
   guest_handled: [HANDLE_PERMISSION],
   visit_kids: ['frontdesk.operate'],
 };
+
+/** 接口本身是「有一项权限就行」的，作废也一样。原来只认「结账」：男宾、女宾、娱乐部撤得了会员，没收到结果时自己却作废不了（试营业前排查 2026-12-31） */
+const ANY_ONE: ReadonlySet<FrontdeskOp> = new Set(['member_detach']);
+export const mayAbandonOp = (type: FrontdeskOp, can: (p: Permission) => boolean): boolean => (ANY_ONE.has(type) ? FRONTDESK_OP_PERMISSIONS[type].some(can) : FRONTDESK_OP_PERMISSIONS[type].every(can));
 
 export const abandonedError = () => conflict('OP_ABANDONED', '这笔操作已在「结果待确认」时由员工作废，不会再生效；如仍需要，请重新填写一笔');
 

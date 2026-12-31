@@ -266,7 +266,7 @@ function BookingBoard({ from, to, today, showDate }: { from: string; to: string;
         (acting.action === 'reschedule' || acting.action === 'no_show' ? (
           <TechBookingChangeDialog row={acting.row} action={acting.action} onClose={() => setActing(null)} />
         ) : (
-          <TechBookingActionDialog row={acting.row} action={acting.action} onClose={() => setActing(null)} />
+          <TechBookingActionDialog row={acting.row} action={acting.action} toRooms={canRoomCenter} onClose={() => setActing(null)} />
         ))}
     </Card>
   );

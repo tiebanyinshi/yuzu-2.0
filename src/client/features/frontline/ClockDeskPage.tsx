@@ -280,7 +280,7 @@ export function ClockDeskPage() {
   const catalog = useCatalog();
   const pendingLines = useMemo(() => board?.pending ?? [], [board]);
   const [pendCur, setPendCur] = useState(0);
-  const pendOp = useFrontdeskOp<ClockroomBoard | true>({ type: 'bill_post', visitId: null, staffName: session.staff.displayName, pick: doneOnFound });
+  const pendOp = useFrontdeskOp<ClockroomBoard | true>({ type: 'bill_post', visitId: null, claim: 'panel', staffName: session.staff.displayName, pick: doneOnFound });
   /** 补派、按预约派钟共用的：就地问、提交（「结果待确认」记在 pendOp）、做完写进「刚刚」；fromLine：前台已经点了（不另收费） */
   const pendCtx = (carry: BookingCarry | null, fromLine: boolean) => ({
     board,

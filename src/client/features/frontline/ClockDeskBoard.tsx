@@ -12,14 +12,16 @@ import { AlarmClock } from 'lucide-react';
 import { Link, NavLink } from 'react-router';
 import { EVENT_KIND_LABELS, type BoardSession, type ClockEvent, type ClockroomBoard } from '@shared/clockroom';
 import { spaceLabel } from '@shared/spaces';
+import { sectionPageBlocked } from '@shared/store-sections';
 import { CALL_TYPE_LABELS } from '@shared/technicians';
 import { useServerNow } from '../../lib/serverClock';
+import { useSession } from '../../lib/session';
 import { cn, formatTime } from '../../lib/utils';
 import { DataTable, type DataColumn } from '../../components/DataTable';
 import { Badge } from '../../components/ui';
 import { readPref, savePref } from './devicePref';
 import { logAlert, servingLook, waitingLook } from './clockDeskModel';
-import { FRONTLINE_PATHS } from './frontlinePaths';
+import { FRONTLINE_PATHS, LEISURE_ROOMS_PATH } from './frontlinePaths';
 
 const PICKED = 'bg-yuzu-soft/40 outline outline-1 -outline-offset-1 outline-yuzu';
 const room = (s: BoardSession) => (s.space ? spaceLabel(s.space.code, s.space.displayName) : '没选房间');
@@ -33,12 +35,17 @@ const callBadge = (s: BoardSession) => (
 
 /** 页签顶上一行说明：这一页能做什么、别的去房态 */
 function TabNote({ children }: { children: ReactNode }) {
+  // 娱乐部进不了「康美养生」：带到自己那一页的房间，也能下钟、加钟（原来点了被送回首页）；男宾、女宾两页都进不了，不给链接
+  const { staff } = useSession();
+  const rooms = !sectionPageBlocked(staff, 'kangmei') ? FRONTLINE_PATHS.rooms : !sectionPageBlocked(staff, 'leisure') ? LEISURE_ROOMS_PATH : null;
   return (
     <p className="border-b border-line px-4 py-2 text-[12.5px] text-ink-3">
       {children}{' '}
-      <NavLink to={FRONTLINE_PATHS.rooms} className="font-semibold text-pine underline-offset-2 hover:underline">
-        去房态 →
-      </NavLink>
+      {rooms && (
+        <NavLink to={rooms} className="font-semibold text-pine underline-offset-2 hover:underline">
+          去房态 →
+        </NavLink>
+      )}
     </p>
   );
 }

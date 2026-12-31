@@ -11,6 +11,7 @@ import type { TagDepositKind } from '@shared/tag-deposit';
 import type { Permission } from '@shared/permissions';
 import type { ServiceItem } from '@shared/types';
 import { pinyinInitials } from '@shared/pinyin-initials';
+import { ticketExtraOf } from '@shared/ticket-pick';
 
 /**
  * 命令（照 demo 收银台的顺序与键位）：带 F 键的默认放在快捷栏上，其余在「更多」和「/」命令里。
@@ -482,11 +483,12 @@ export function remarkKeyFor(prev: { sig: string; key: string } | null, sig: str
  */
 export function depositBlock(
   canOperate: boolean,
-  shift: { required: boolean; loading: boolean; ready: boolean; checkMessage?: string | null },
+  shift: { required: boolean; loading: boolean; ready: boolean; mayOpen?: boolean; checkMessage?: string | null },
   what = '收、退押金',
 ): { title: string; body?: string } | null {
   if (!canOperate) return { title: `这个账号不能${what}`, body: '要有「前台挂账」权限的同事办' };
   if (!shift.required || shift.ready) return null;
+  if (shift.mayOpen === false) return { title: `这个账号不能${what}`, body: '要当班收银的同事办：请客人带手牌到收银台' };
   if (shift.loading) return { title: `正在查班次，稍等再${what}` };
   if (shift.checkMessage) return { title: shift.checkMessage, body: '请到交班页重试' };
   return { title: '还没开班', body: `${what}要先开班：按 F12 进收款时在中间开班，或敲 /交班 去交班页开班` };
@@ -505,3 +507,16 @@ export function lineOpBlock(kind: 'free' | 'rate' | 'price' | 'void' | 'restore'
 
 /** 这个账号能用的命令（命令表里带 need 的要有那个权限） */
 export const cmdsFor = (can: (p: Permission) => boolean): readonly Cmd[] => CMDS.filter((c) => !c.need || can(c.need));
+
+type TicketedVisit = Pick<VisitDetail, 'status' | 'ticket'> & { bill: Pick<VisitDetail['bill'], 'amountCents' | 'discountCents'> };
+/**
+ * 账单上要另画的那一行预估门票：只有在店的手牌才画。结过账的，门票已经记在明细里了——原来照画，同一张门票两行、小计翻倍
+ * （两台收银台开着同一张牌，另一台先结了；直接打开结过账的牌也一样。试营业前排查 2026-12-31）
+ */
+export const billTicketOf = (v: TicketedVisit): VisitDetail['ticket'] => (v.status === 'open' ? v.ticket : null);
+
+/** 这张手牌的小计：明细 + 预估的门票与随票另收的餐费、娱乐费 − 门票折扣 − 单项折扣 */
+export function billSubtotalOf(v: TicketedVisit): number {
+  const t = billTicketOf(v);
+  return v.bill.amountCents + (t ? t.amount + ticketExtraOf(t) - (t.discount?.discount ?? 0) : 0) - (v.bill.discountCents ?? 0);
+}
