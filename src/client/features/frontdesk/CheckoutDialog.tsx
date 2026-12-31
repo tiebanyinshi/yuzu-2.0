@@ -282,7 +282,7 @@ function CheckoutDetailView({ id, onBack }: { id: number; onBack: () => void }) 
             </PrintButton>
             <NetPrintButton doc={{ type: 'checkout', id: d.id }} testId="checkout-renetprint" />
             {/* 8.0.21 开票申请：按实收开（储值、券、优惠、挂账不在这里开） */}
-            <InvoiceRequestButton sourceType="checkout" sourceId={d.id} size="md" />
+            <InvoiceRequestButton sourceType="checkout" sourceId={d.id} mark={d.invoice} size="md" />
           </div>
           <RefundsList refunds={d.refunds ?? []} onChanged={() => void detail.refetch()} />
           {d.status === 'completed' && can('frontdesk.refund') && !voiding && !showRefund && (

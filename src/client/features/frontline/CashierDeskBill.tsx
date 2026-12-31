@@ -345,7 +345,7 @@ export function CashierDeskBill({
                 <PrintButton path={`/print/checkout/${histId}`} size="sm" testId="hist-print">
                   补打结账单
                 </PrintButton>
-                <InvoiceRequestButton sourceType="checkout" sourceId={histId} />
+                {histDetail.data && <InvoiceRequestButton sourceType="checkout" sourceId={histId} mark={histDetail.data.invoice} />}
                 <Button variant="secondary" size="sm" onClick={() => setRecordsId(histId)} data-testid="hist-refund">
                   退款 / 反结账
                 </Button>

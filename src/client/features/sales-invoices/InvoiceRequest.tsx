@@ -10,6 +10,8 @@ import {
   SALES_INVOICE_KIND_LABELS,
   SALES_INVOICE_STATUS_LABELS,
   TAX_NO_PATTERN,
+  canOpenInvoice,
+  type InvoiceMark,
   type InvoiceSourceInfo,
   type InvoiceSourceType,
   type InvoiceTitleType,
@@ -52,8 +54,10 @@ export const refreshInvoiceViews = (qc: QueryClient) =>
 
 const sourceKey = (type: InvoiceSourceType, id: number) => ['sales-invoices', 'source', type, id] as const;
 
-export function InvoiceRequestButton({ sourceType, sourceId, size = 'sm' }: { sourceType: InvoiceSourceType; sourceId: number; size?: 'sm' | 'md' }) {
+/** mark：列表、详情带回来的开票状态，没有能开的不放按钮（canOpenInvoice）；手上没有这个状态的不传，照旧放 */
+export function InvoiceRequestButton({ sourceType, sourceId, mark, size = 'sm' }: { sourceType: InvoiceSourceType; sourceId: number; mark?: InvoiceMark | null; size?: 'sm' | 'md' }) {
   const [open, setOpen] = useState(false);
+  if (!open && !canOpenInvoice(mark)) return null;
   return (
     <>
       <Button

@@ -180,6 +180,11 @@ export interface InvoiceMark {
   /** 申请 / 开出的金额 */
   amountCents: number | null;
 }
+/**
+ * 放不放「开票」按钮：null 是没有能开的、也没申请过（反结账、作废、整单免单、退完了的），不放——点开只有「不能申请开票」
+ * （试营业前排查，2026-12-31）；申请过、开过的照旧能看；这个列表没带开票状态（undefined）的照旧放
+ */
+export const canOpenInvoice = (mark: InvoiceMark | null | undefined): boolean => mark !== null;
 
 // ── 开票对账表（CZT13，财务 → 开票 → 对账表）──
 
