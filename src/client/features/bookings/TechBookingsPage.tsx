@@ -33,6 +33,7 @@ import {
 } from '@shared/tech-bookings';
 import { api } from '../../lib/api';
 import { useCan, useSession } from '../../lib/session';
+import { serverNowMs } from '../../lib/serverClock';
 import { cn, formatTime } from '../../lib/utils';
 import { PageHeader } from '../../components/AppShell';
 import { canSeeRooms } from '../../components/storeNav';
@@ -202,7 +203,7 @@ function BookingBoard({ from, to, today, showDate }: { from: string; to: string;
     return <Skeleton className="h-60" />;
   }
   // 订单状态按此刻算（「已超时」跟着时间走）；页面每次取回列表时重算
-  const now = Date.now();
+  const now = serverNowMs();
   const query = normalizeQuery(text);
   const rows = list.rows
     .map((r) => ({ row: r, status: orderStatusOf(r, now, list.noShowMinutes) }))

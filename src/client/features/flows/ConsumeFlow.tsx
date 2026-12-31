@@ -12,6 +12,7 @@ import { findPending } from '../../lib/pendingOps';
 import { CartLineName, cartKey, cartLines as toCartLines, ItemCard } from '../catalog/ItemCard';
 import { qk, useCatalog } from '../../lib/queries';
 import { useCan, useSession } from '../../lib/session';
+import { serverNowMs } from '../../lib/serverClock';
 import { cn } from '../../lib/utils';
 import { EmptyState } from '../../components/EmptyState';
 import { LoadFailed } from '../../components/LoadFailed';
@@ -78,7 +79,7 @@ export function ConsumeFlow({ member, onClose, onSwitchToRecharge }: { member: M
   const quota = member.spendQuota;
   const overLimit = total > session.rules.maxConsumeCents || manualOver;
   const grantScope = { kind: 'consume' as const, memberId: member.id, amount: total, ...(manualOver && total <= session.rules.maxConsumeCents ? { manual: customAmount! } : {}) };
-  const grantOk = !overLimit || overLimitGrantFits(grant, grantScope);
+  const grantOk = !overLimit || overLimitGrantFits(grant, grantScope, serverNowMs());
 
   const add = (key: string, delta: number) => {
     setQtyHint(null);

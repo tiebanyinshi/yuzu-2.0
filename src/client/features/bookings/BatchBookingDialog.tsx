@@ -11,6 +11,7 @@ import { DEFAULT_BATCH_BOOKING_ROWS, MAX_BATCH_BOOKINGS, type BookingBoard, type
 import { normalizeTagCode, TAG_CODE_PATTERN } from '@shared/frontdesk';
 import { describeDate, shiftDate } from '@shared/labels';
 import { useSession } from '../../lib/session';
+import { bookingStartsAt } from '../../lib/storeTime';
 import { Dialog, DialogActions } from '../../components/Overlay';
 import { useToast } from '../../components/Toast';
 import { Button, Field, IconButton, Input, Notice, Options, Select } from '../../components/ui';
@@ -28,13 +29,6 @@ interface Row {
 
 let nextRid = 1;
 const blank = (itemId: number | null, time = ''): Row => ({ rid: nextRid++, guestName: '', tagCode: '', guestPhone: '', itemId, technicianId: null, time });
-
-/** 营业日 + 几点几分 → 时刻（营业时段跨零点的，早于开门时间的算第二天凌晨） */
-function startsAtOf(day: string, time: string, openTime: string, closeTime: string): string {
-  const overnight = closeTime <= openTime;
-  const date = overnight && time < openTime ? shiftDate(day, 1) : day;
-  return new Date(`${date}T${time}:00`).toISOString();
-}
 
 export function BatchBookingDialog({ board, date, lastDay, onClose }: { board: BookingBoard; date: string; lastDay: string; onClose: (createdOn: string | null) => void }) {
   const session = useSession();
@@ -75,7 +69,7 @@ export function BatchBookingDialog({ board, date, lastDay, onClose }: { board: B
         guestPhone: r.guestPhone.trim(),
         itemId: r.itemId,
         technicianId: r.technicianId,
-        startsAt: startsAtOf(day, r.time, board.rules.openTime, board.rules.closeTime),
+        startsAt: bookingStartsAt(day, r.time, board.rules.openTime, board.rules.closeTime),
       })),
     };
     const res = await op.submit((key) => ({

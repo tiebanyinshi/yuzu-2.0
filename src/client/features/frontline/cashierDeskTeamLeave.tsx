@@ -24,6 +24,7 @@ import type { WalletAuth } from '@shared/wallet-proof';
 import { useToast } from '../../components/Toast';
 import { api, errorMessage } from '../../lib/api';
 import { useLivePoll } from '../../lib/livePoll';
+import { serverNowMs } from '../../lib/serverClock';
 import { displayTimeZone } from '../../lib/utils';
 import { useSession } from '../../lib/session';
 import { useFrontdeskOp } from '../frontdesk/pending';
@@ -260,7 +261,7 @@ export function useTeamLeave(o: { v: VisitDetail | null; askFor: AskFor; refresh
     if (!days) return;
     const who = await o.askFor({ title, prompt: '担保人（持卡人或对接人；担保手续线下办，这里只记名字）', placeholder: '担保人' });
     if (!who?.trim()) return;
-    const expiresAt = new Date(Date.now() + Number(days) * 86_400_000).toISOString();
+    const expiresAt = new Date(serverNowMs() + Number(days) * 86_400_000).toISOString();
     const done = await preauthOp.submit((key) => ({
       url: `/api/frontdesk/visits/${x.id}/team-preauths`,
       body: { clientKey: key, amount, posRef, expiresAt, guarantor: who.trim() },

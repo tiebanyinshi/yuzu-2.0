@@ -6,6 +6,7 @@ import { useNavigate } from 'react-router';
 import { ChevronDown, ChevronRight, FilePen, Inbox, Trash2, X } from 'lucide-react';
 import type { RequestDraft, RequestDraftSummary } from '@shared/requests';
 import { errorMessage } from '../../lib/api';
+import { serverNowMs } from '../../lib/serverClock';
 import { cn, formatDateTime } from '../../lib/utils';
 import { EmptyState } from '../../components/EmptyState';
 import { ImageThumbs } from '../../components/Images';
@@ -18,7 +19,7 @@ import { useRequestMeta } from './queries';
 import { useRun } from '../inventory/useRun';
 
 /** 还有几天过期（不足一天算今天） */
-export function daysLeft(expiresAt: string, now = Date.now()): number {
+export function daysLeft(expiresAt: string, now = serverNowMs()): number {
   return Math.max(0, Math.floor((Date.parse(expiresAt) - now) / 86_400_000));
 }
 

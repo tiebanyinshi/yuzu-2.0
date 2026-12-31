@@ -4,6 +4,7 @@ import { matchTags, normalizeTagCode, tagBlockedText, tagIssuable, uniqueTagMatc
 import { grantCovers, type VipGrant } from '@shared/grants';
 import { formatYuan } from '@shared/money';
 import { useReasons, useSession } from '../../lib/session';
+import { serverNowMs } from '../../lib/serverClock';
 import { cn, formatTime } from '../../lib/utils';
 import { useResetOnOpen } from '../../lib/useResetOnOpen';
 import { Dialog, DialogActions } from '../../components/Overlay';
@@ -91,7 +92,7 @@ export function SwapDialog({
   const vipShort = !!rules?.vipMemberOnly && !!target && !problem && target.kind === 'vip' && guestLevel < target.vipLevel!;
   const overrideOn = !!rules?.vipOverrideEnabled;
   const needs = vipShort ? [{ code: target!.code, memberId: visit.member?.id ?? null }] : [];
-  const grantOk = needs.length === 0 || (!!grant && grantCovers(grant.scope, needs) && new Date(grant.expiresAt).getTime() > Date.now());
+  const grantOk = needs.length === 0 || (!!grant && grantCovers(grant.scope, needs) && new Date(grant.expiresAt).getTime() > serverNowMs());
   const ready = !!target && !problem && reason.trim().length >= 2 && (!vipShort || (overrideOn && grantOk)) && (!chargeFee || lockOld);
   const guestText = visit.member ? `会员「${visit.member.name}」（${visit.memberGrade?.label ?? ''}，能用 ${guestLevel} 级柜）` : '散客';
   const locked = op.locked;

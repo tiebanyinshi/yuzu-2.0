@@ -11,6 +11,7 @@ import { normalizeTagCode, TAG_CODE_PATTERN } from '@shared/frontdesk';
 import { api } from '../../lib/api';
 import { useReasons, useSession } from '../../lib/session';
 import { ReasonChips } from '../../components/ReasonChips';
+import { serverNowMs } from '../../lib/serverClock';
 import { cn, formatTime } from '../../lib/utils';
 import { LoadFailed } from '../../components/LoadFailed';
 import { Dialog } from '../../components/Overlay';
@@ -74,7 +75,7 @@ export function SlotPicker({
       );
     // 预计到店：能约的时段内每半小时，已经过了的不列
     const options: string[] = [];
-    for (let t = Date.parse(s.startsAt); t < Date.parse(s.endsAt); t += 30 * 60_000) if (t >= Date.now() - 5 * 60_000) options.push(new Date(t).toISOString());
+    for (let t = Date.parse(s.startsAt); t < Date.parse(s.endsAt); t += 30 * 60_000) if (t >= serverNowMs() - 5 * 60_000) options.push(new Date(t).toISOString());
     return (
       <div className="space-y-1">
         <p className="text-[13px]">

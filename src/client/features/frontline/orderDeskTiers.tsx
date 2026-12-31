@@ -13,6 +13,7 @@ import type { MealPeriod, MealPeriodKey } from '@shared/dining-meals';
 import { minuteOfDay } from '@shared/business-date';
 import { defaultMeal, inMeal, mealLabel, mealNow, mealTabsOf, onFloor } from '@shared/menu-tiers';
 import { roomSetGuestsText } from '@shared/room-sets';
+import { serverNowMs } from '../../lib/serverClock';
 import { cn } from '../../lib/utils';
 import { Kbd, Select } from '../../components/ui';
 import { useDeviceFloor } from './orderDeskFloor';
@@ -51,7 +52,7 @@ export function useMenuTiers(args: {
   const floorText = floorsOn && tableZone !== undefined && target?.kind === 'table' ? `按桌 ${target.name}：${tableZone?.name ?? '没有分区'}` : '';
   const visible = useMemo(() => (floorId === undefined ? dishes : dishes.filter((d) => onFloor(d, floorId))), [dishes, floorId]);
   const inOutlet = useMemo(() => visible.filter((d) => d.outlet === outlet), [visible, outlet]);
-  const minute = minuteOfDay(new Date(), args.timeZone);
+  const minute = minuteOfDay(new Date(serverNowMs()), args.timeZone);
   const rooms = useMemo(() => inOutlet.filter((d) => d.roomSet).sort(byPrice), [inOutlet]);
   const plain = useMemo(() => (rooms.length ? inOutlet.filter((d) => !d.roomSet) : inOutlet), [inOutlet, rooms.length]);
   const meals = useMemo(() => mealTabsOf(plain), [plain]);

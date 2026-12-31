@@ -16,6 +16,7 @@ import { MAX_BOOKING_NOTE, type BookingBoard } from '@shared/bookings';
 import { shiftDate } from '@shared/labels';
 import { api } from '../../lib/api';
 import { useReasons, useSession } from '../../lib/session';
+import { parseStoreWall } from '../../lib/storeTime';
 import { formatTime } from '../../lib/utils';
 import { ReasonChips } from '../../components/ReasonChips';
 import { Dialog } from '../../components/Overlay';
@@ -68,7 +69,8 @@ export function TechBookingCreateDialog({ today, onClose }: { today: string; onC
   };
   const submit = async () => {
     if (missing.length || tagBad || !tech || !item) return;
-    const startsAt = new Date(`${day}T${time}:00`).toISOString();
+    const startsAt = parseStoreWall(`${day}T${time}`)?.toISOString();
+    if (!startsAt) return;
     const body = {
       bookingType: type,
       tagCode,

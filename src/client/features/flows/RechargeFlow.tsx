@@ -10,6 +10,7 @@ import type { MemberDetail, OperationResult } from '@shared/types';
 import { findPending } from '../../lib/pendingOps';
 import { qk, useCatalog } from '../../lib/queries';
 import { useCan, useSession } from '../../lib/session';
+import { serverNowMs } from '../../lib/serverClock';
 import { cn } from '../../lib/utils';
 import { Money } from '../../components/Money';
 import { useRecordHold } from '../../components/RecordHold';
@@ -117,7 +118,7 @@ function RechargeSteps({ member, onClose, onSwitchToConsume, due, onPhase }: Rec
   const limit = session.rules.maxRechargeCents;
   const overLimit = paid != null && paid > limit;
   const grantScope = { kind: 'recharge' as const, memberId: member.id, amount: paid ?? 0 };
-  const grantOk = !overLimit || overLimitGrantFits(grant, grantScope);
+  const grantOk = !overLimit || overLimitGrantFits(grant, grantScope, serverNowMs());
   // 至少充多少（8.3.37 I13）：与服务端的储值额度同一个算法
   const suggestCtx: RechargeContext | null =
     due && rules && g

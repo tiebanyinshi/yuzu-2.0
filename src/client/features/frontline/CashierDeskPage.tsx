@@ -27,6 +27,7 @@ import { waivedOf } from '@shared/tag-deposit';
 import { depositWord } from './cashierDeskPrepay';
 import { useCatalog } from '../../lib/queries';
 import { useCan, useReasons, useSession } from '../../lib/session';
+import { serverNowMs } from '../../lib/serverClock';
 import { isTypingTarget } from '../../lib/utils';
 import { Money } from '../../components/Money';
 import { useToast } from '../../components/Toast';
@@ -283,7 +284,7 @@ export function CashierDeskPage() {
     open: paying,
     total: due,
     members: payMembers,
-    grantFits: (grant, cents) => discountGrantFits(grant, visitIds, cents),
+    grantFits: (grant, cents) => discountGrantFits(grant, visitIds, cents, serverNowMs()),
     backfill: backfill.state.active,
     scopeName: '手牌',
     locked: op.locked,
