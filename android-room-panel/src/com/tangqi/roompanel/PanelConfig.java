@@ -20,8 +20,8 @@ import java.util.UUID;
  */
 public final class PanelConfig {
 
-    public static final String APP_VERSION_NAME = "2.2.0";
-    public static final int APP_VERSION_CODE = 202000;
+    public static final String APP_VERSION_NAME = "2.2.1";
+    public static final int APP_VERSION_CODE = 202100;
 
     public static final String MODE_NATIVE = "native";
     public static final String MODE_CLOUD_WEB = "cloud_web";
