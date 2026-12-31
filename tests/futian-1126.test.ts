@@ -519,12 +519,16 @@ describe('CY-01 同组点单汇总', () => {
     expect((await order(b!.visitId, 1)).status).toBe(200);
     const sum = (await api(ctx.app, ctx.clerk, 'GET', `/api/dining/group?visit=${a!.visitId}`)).body as DiningGroupSummary;
     expect(sum.groupId).not.toBeNull();
+    // 金额写客人实际要付的（试营业前排查，2026-12-31）：每位水吧赠的第一杯不收，a 点两杯收一杯、b 的那杯不收，与收银台要收的一致
     expect(sum.members.map((m) => [m.tagCode, m.quantity, m.amount])).toEqual([
-      [a!.tagCode, 2, 5600],
-      [b!.tagCode, 1, 2800],
+      [a!.tagCode, 2, 2800],
+      [b!.tagCode, 1, 0],
     ]);
-    expect(sum.members[0]!.lines[0]).toMatchObject({ name: '合成橙汁', unitPrice: 2800, quantity: 2, amount: 5600 });
-    expect([sum.quantity, sum.amount]).toEqual([3, 8400]);
+    expect(sum.members[0]!.lines[0]).toMatchObject({ name: '合成橙汁', unitPrice: 2800, quantity: 2, amount: 2800 });
+    expect([sum.quantity, sum.amount]).toEqual([3, 2800]);
+    const preview = await api(ctx.app, ctx.owner, 'GET', `/api/frontdesk/checkout-preview?ids=${a!.visitId},${b!.visitId}`);
+    expect(preview.status, JSON.stringify(preview.body)).toBe(200);
+    expect((preview.body.visits as { linesAmount: number; lineDiscount: number }[]).reduce((n, v) => n + v.linesAmount - v.lineDiscount, 0)).toBe(sum.amount);
     const [solo] = await enter();
     expect((await order(solo!.visitId, 1)).status).toBe(200);
     const one = (await api(ctx.app, ctx.clerk, 'GET', `/api/dining/group?visit=${solo!.visitId}`)).body as DiningGroupSummary;

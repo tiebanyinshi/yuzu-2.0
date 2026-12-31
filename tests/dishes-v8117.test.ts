@@ -192,11 +192,14 @@ test('BW6 做法分组、加价、必选：点单', async ({ step }) => {
     const rows = ledger.rows.filter((x) => x.tagCode === v.code);
     expect(rows.map((x) => `${x.name}|${x.unitPrice}|${x.amount}`)).toEqual(['水煮鱼|4500|9000', '柠檬茶|1500|1500']);
     const receipt = (await api(ctx.app, ctx.owner, 'GET', `/api/dining/receipt?visit=${v.id}`)).body as DiningReceipt;
-    expect(receipt.totals.amount).toBe(total);
     // 结账核对的应收与账单一致
     const preview = await api(ctx.app, ctx.owner, 'GET', `/api/frontdesk/checkout-preview?ids=${v.id}`);
     expect(preview.status, JSON.stringify(preview.body)).toBe(200);
     expect(preview.body.visits[0].linesAmount).toBe(total);
+    // 点菜单写客人实际要付的钱（试营业前排查，2026-12-31）：柠檬茶是水吧赠的那一杯，写 0；合计等于收银台减掉赠的以后要收的
+    expect(receipt.orders.flatMap((o) => o.lines).map((x) => `${x.name}|${x.amount}`)).toEqual(['水煮鱼|9000', '柠檬茶|0']);
+    expect(preview.body.visits[0].lineDiscount).toBe(1500);
+    expect(receipt.totals.amount).toBe(total - preview.body.visits[0].lineDiscount);
   });
   await step('同一个操作编号原样重提只记一次；前台「加项目」不查必选（还选不了做法），带了做法照样核对', async () => {
     const fish = await dishOf('水煮鱼');
