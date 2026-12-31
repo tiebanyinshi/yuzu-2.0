@@ -150,6 +150,7 @@ function LockerDesk() {
   const isPhone = cur === PHONE_ZONE;
   const [filter, setFilter] = useState<LockerFilter>('all');
   const [tierFilter, setTierFilter] = useState<LockerTierFilter>('all');
+  const [subFilter, setSubFilter] = useState<'none' | 'cleaning' | 'fault'>('none');
   const [pfilter, setPfilter] = useState<PhoneFilter>('all');
   const inZone = useMemo(() => (!cur || isPhone ? [] : zoneTags(tags, cur)), [tags, cur, isPhone]);
   // 8.3.36 I10：闲置最久的排前面（推荐先发空得最久的）；本机记着，下次打开照旧
@@ -157,13 +158,6 @@ function LockerDesk() {
   const parity = boardQ.data?.rules.cabinetParity ?? DEFAULT_FRONTDESK_RULES.cabinetParity;
   const zoneTierCounts = useMemo(() => countTiers(inZone, parity), [inZone, parity]);
   const hasTierChips = zoneTierCounts.upper + zoneTierCounts.lower + zoneTierCounts.full > 0;
-  const list = useMemo(() => {
-    const byState = filter === 'all' ? inZone : inZone.filter((t) => lockerState(t) === filter);
-    const byTier = tierFilter === 'all' ? byState : byState.filter((t) => cabinetTierOf(t, parity) === tierFilter);
-    return idleSort ? idleFirst(byTier, now) : byTier;
-  }, [inZone, filter, tierFilter, parity, idleSort, now]);
-  const [selCode, setSelCode] = useState<string | null>(null);
-  const sel = list.find((t) => t.code === selCode) ?? list[0] ?? null;
   const [selNo, setSelNo] = useState<string | null>(null);
   const [text, setText] = useState('');
   const [recent, setRecent] = useState<Recent[]>([]);
@@ -326,6 +320,24 @@ function LockerDesk() {
   const selPhone = phoneList.find((s) => s.no === selNo) ?? phoneList[0] ?? null;
   const holding = useMemo(() => new Map(phones.filter((s) => s.holder).map((s) => [s.holder!.code, s.no])), [phones]);
   const syncByTagId = useMemo(() => new Map((hw.syncOverview?.items ?? []).map((x) => [x.tagId, x])), [hw.syncOverview]);
+  const zoneDirtyTags = useMemo(() => inZone.filter((t) => !t.visit && Boolean(syncByTagId.get(t.id)?.needsCleaning)), [inZone, syncByTagId]);
+  const zoneFaultCount = useMemo(() => inZone.filter((t) => Boolean(syncByTagId.get(t.id)?.remoteRunStatus && syncByTagId.get(t.id)?.remoteRunStatus !== 'ok')).length, [inZone, syncByTagId]);
+  const list = useMemo(() => {
+    const byState = filter === 'all' ? inZone : inZone.filter((t) => lockerState(t) === filter);
+    const byTier = tierFilter === 'all' ? byState : byState.filter((t) => cabinetTierOf(t, parity) === tierFilter);
+    const bySub =
+      subFilter === 'cleaning'
+        ? byTier.filter((t) => !t.visit && Boolean(syncByTagId.get(t.id)?.needsCleaning))
+        : subFilter === 'fault'
+          ? byTier.filter((t) => {
+              const st = syncByTagId.get(t.id);
+              return Boolean((st?.remoteRunStatus && st.remoteRunStatus !== 'ok') || st?.issues.length);
+            })
+          : byTier;
+    return idleSort ? idleFirst(bySub, now) : bySub;
+  }, [inZone, filter, tierFilter, subFilter, syncByTagId, parity, idleSort, now]);
+  const [selCode, setSelCode] = useState<string | null>(null);
+  const sel = list.find((t) => t.code === selCode) ?? list[0] ?? null;
 
   // ── 找柜子、换区 ──
   const goTo = (t: BoardTag) => {
@@ -333,6 +345,7 @@ function LockerDesk() {
     setZone(zoneKeyOf(t));
     setFilter('all');
     setTierFilter('all');
+    setSubFilter('none');
     setSelCode(t.code);
   };
   const turnZone = (d: number) => {
@@ -340,6 +353,7 @@ function LockerDesk() {
     setZone(zones[(i + d + zones.length) % zones.length]!);
     setFilter('all');
     setTierFilter('all');
+    setSubFilter('none');
     setPfilter('all');
     setSelCode(null);
     setSelNo(null);
@@ -356,6 +370,7 @@ function LockerDesk() {
     setZone(null);
     setFilter('all');
     setTierFilter('all');
+    setSubFilter('none');
     setSelCode(null);
     setMsg({ tone: 'ok', text: `换到${sexText(next)}柜` });
   };
@@ -379,6 +394,7 @@ function LockerDesk() {
       setZone(r.zone);
       setFilter('all');
       setTierFilter('all');
+      setSubFilter('none');
       setSelCode(null);
       return setMsg({ tone: 'ok', text: `换到${zoneTitle(r.zone)}` });
     }
@@ -449,7 +465,10 @@ function LockerDesk() {
     if (key === 'F9') return void hw.readCard();
     if (key === 'F12') return turnFilter();
     if (key === 'F6') return no('本区一键开空柜打扫：暂未开放', '现在可以选中一个空柜按 F5 开（接了柜锁控制器才行）');
-    if (key === 'F7') return no('本区打扫完：暂未开放', '打扫好的柜照常能发');
+    if (key === 'F7') {
+      if (isPhone || !cur) return no('手机柜页签不用刷新打扫状态', '切到普通柜或 VIP 柜分区再按 F7');
+      return void hw.cleanZoneLockers(zoneTitle(cur), zoneDirtyTags);
+    }
     if (isPhone) {
       if (key !== 'Enter' && key !== 'F5') return no(`${key} 在手机柜页签没有用`, '手机柜只有 Enter 释放、F5 远程开');
       if (!ctl?.canSelect) return no('这家店还没有接手机柜（自选柜）的锁');
@@ -628,9 +647,10 @@ function LockerDesk() {
       } else if (e.key === 'Escape') {
         if ((pend.length || masterPend.length) && !pendHidden) setPendHidden(true);
         else if (text) setText('');
-        else if (filter !== 'all' || tierFilter !== 'all' || pfilter !== 'all') {
+        else if (filter !== 'all' || tierFilter !== 'all' || subFilter !== 'none' || pfilter !== 'all') {
           setFilter('all');
           setTierFilter('all');
+          setSubFilter('none');
           setPfilter('all');
         } else setMsg(null);
       } else if (e.key === 'Tab') {
@@ -654,10 +674,11 @@ function LockerDesk() {
   const freshAt = Date.now() - JUST_MS;
   const justCodes = new Set(recent.filter((r) => r.at > freshAt && r.code).map((r) => r.code!));
   const issues = phones.filter((s) => s.issue).length;
+  const totalDirtyCount = hw.syncOverview?.summary.needsCleaning ?? 0;
   const tagActs = (t: BoardTag): Act[] => {
     const s = lockerState(t);
     const busyUse = s === 'in_use' ? '客人在用' : '';
-    return [
+    const acts: Act[] = [
       { key: 'Enter', name: t.locked ? '解锁' : '锁定', why: busyUse || (s === 'inactive' ? '停用了' : t.locked ? (canUnlock ? '' : '要前厅部负责人及以上') : canLock ? '' : '要前台权限') },
       { key: 'F3', name: t.serviceStatus === 'repair' ? '修好了' : '报修', why: busyUse || (canTags ? '' : '要值班经理及以上') },
       {
@@ -666,10 +687,12 @@ function LockerDesk() {
         why: busyUse || (s === 'inactive' ? '停用了' : t.serviceStatus === 'repair' ? '先修好' : canTags ? '' : '要值班经理及以上'),
       },
       { key: 'F5', name: s === 'in_use' ? '开在用的柜（要再确认）' : '开柜', why: !ctl?.canOpen ? '没接柜锁控制器' : canLockers ? '' : '要柜况与远程开柜权限' },
-      { key: 'F6', name: '本区开空柜打扫', why: '暂未开放' },
-      { key: 'F7', name: '本区打扫完', why: '暂未开放' },
-      { key: 'F10', name: '写卡', why: !ctl?.canCard ? '没接发卡器' : canTags ? '' : '要值班经理及以上' },
+      { key: 'F7', name: `本区打扫完（${zoneDirtyTags.length}）`, why: !canLockers ? '要柜况权限' : zoneDirtyTags.length === 0 ? '本区无待打扫' : '' },
     ];
+    if (ctl?.canCard) {
+      acts.push({ key: 'F10', name: '写卡', why: canTags ? '' : '要值班经理及以上' });
+    }
+    return acts;
   };
   const phoneActs = (s: NonNullable<typeof selPhone>): Act[] => [
     { key: 'Enter', name: '释放', why: !canTags ? '要值班经理及以上' : !s.uid ? '空着' : '' },
@@ -737,8 +760,14 @@ function LockerDesk() {
               </span>
               {boardQ.data && (
                 <span className="text-[12.5px] text-ink-2" data-testid="locker-summary">
-                  全店 <b className="num text-ink">{tags.length}</b> 个 · 在用 <b className="num text-ink">{total.in_use}</b> · 空闲 <b className="num text-ink">{total.free}</b> · 锁定 / 维修 / 暂停 /
-                  停用 <b className="num text-ink">{total.locked + total.repair + total.paused + total.inactive}</b>
+                  全店 <b className="num text-ink">{tags.length}</b> 个 · 在用 <b className="num text-ink">{total.in_use}</b> · 空闲 <b className="num text-ink">{total.free}</b>
+                  {totalDirtyCount > 0 ? (
+                    <>
+                      {' '}
+                      · 待打扫 <b className="num text-yuzu-deep">{totalDirtyCount}</b>
+                    </>
+                  ) : null}{' '}
+                  · 锁定 / 维修 / 暂停 / 停用 <b className="num text-ink">{total.locked + total.repair + total.paused + total.inactive}</b>
                 </span>
               )}
             </div>
@@ -755,6 +784,7 @@ function LockerDesk() {
                 {zones.map((z) => {
                   const zt = z === PHONE_ZONE ? [] : zoneTags(tags, z);
                   const c = z === PHONE_ZONE ? null : countStates(zt);
+                  const zDirty = z === PHONE_ZONE ? 0 : zt.filter((t) => !t.visit && Boolean(syncByTagId.get(t.id)?.needsCleaning)).length;
                   return (
                     <button
                       key={z}
@@ -765,6 +795,7 @@ function LockerDesk() {
                         setZone(z);
                         setFilter('all');
                         setTierFilter('all');
+                        setSubFilter('none');
                         setPfilter('all');
                         setSelCode(null);
                         setSelNo(null);
@@ -778,7 +809,13 @@ function LockerDesk() {
                     >
                       <span className="text-[13px] leading-tight font-bold">{zoneTitle(z, true)}</span>
                       <span className="num text-[12px] leading-tight opacity-85">
-                        {c ? `空 ${c.free}` : !ctl?.canSelect ? '没接' : hw.phones ? `占 ${phones.filter((s) => s.uid).length} / ${phones.length}${issues ? ` · 要处理 ${issues}` : ''}` : '…'}
+                        {c
+                          ? `空 ${c.free}${zDirty > 0 ? ` · 待扫 ${zDirty}` : ''}`
+                          : !ctl?.canSelect
+                            ? '没接'
+                            : hw.phones
+                              ? `占 ${phones.filter((s) => s.uid).length} / ${phones.length}${issues ? ` · 要处理 ${issues}` : ''}`
+                              : '…'}
                       </span>
                     </button>
                   );
@@ -800,21 +837,59 @@ function LockerDesk() {
                       {PHONE_FILTER_LABELS[f]} <span className="num">{phones.filter((s) => phoneMatches(s, f)).length}</span>
                     </button>
                   ))
-                : LOCKER_FILTERS.map((f) => (
-                    <button
-                      key={f}
-                      type="button"
-                      onClick={() => {
-                        setFilter(f);
-                        setSelCode(null);
-                      }}
-                      className={cn('tap relative h-8 rounded-full px-3 text-[12.5px] font-semibold', f === filter ? 'bg-ink text-paper' : 'bg-paper-3 text-ink-2')}
-                      data-testid={`locker-filter-${f}`}
-                    >
-                      {f !== 'all' && <span className={cn('mr-1 inline-block size-2.5 rounded-sm border align-middle', STATE_STYLE[f])} />}
-                      {filterLabel(f)} <span className="num">{f === 'all' ? inZone.length : zoneCounts[f]}</span>
-                    </button>
-                  ))}
+                : LOCKER_FILTERS.map((f) => {
+                    const cnt = f === 'all' ? inZone.length : zoneCounts[f];
+                    if ((f === 'repair' || f === 'paused' || f === 'inactive') && cnt === 0 && filter !== f) return null;
+                    return (
+                      <button
+                        key={f}
+                        type="button"
+                        onClick={() => {
+                          setFilter(f);
+                          setSelCode(null);
+                        }}
+                        className={cn('tap relative h-8 rounded-full px-3 text-[12.5px] font-semibold', f === filter ? 'bg-ink text-paper' : 'bg-paper-3 text-ink-2')}
+                        data-testid={`locker-filter-${f}`}
+                      >
+                        {f !== 'all' && <span className={cn('mr-1 inline-block size-2.5 rounded-sm border align-middle', STATE_STYLE[f])} />}
+                        {filterLabel(f)} <span className="num">{cnt}</span>
+                      </button>
+                    );
+                  })}
+              {!isPhone && (zoneDirtyTags.length > 0 || ctl?.canSync || subFilter === 'cleaning') && (
+                <button
+                  type="button"
+                  aria-pressed={subFilter === 'cleaning'}
+                  onClick={() => {
+                    setSubFilter(subFilter === 'cleaning' ? 'none' : 'cleaning');
+                    setSelCode(null);
+                  }}
+                  className={cn(
+                    'tap relative h-8 rounded-full border px-3 text-[12.5px] font-semibold',
+                    subFilter === 'cleaning' ? 'border-yuzu bg-yuzu text-on-bright' : 'border-yuzu/50 bg-yuzu-soft/60 text-yuzu-deep',
+                  )}
+                  data-testid="locker-filter-cleaning"
+                >
+                  待打扫 <span className="num">{zoneDirtyTags.length}</span>
+                </button>
+              )}
+              {!isPhone && (ctl?.canSync || zoneFaultCount > 0 || subFilter === 'fault') && (
+                <button
+                  type="button"
+                  aria-pressed={subFilter === 'fault'}
+                  onClick={() => {
+                    setSubFilter(subFilter === 'fault' ? 'none' : 'fault');
+                    setSelCode(null);
+                  }}
+                  className={cn(
+                    'tap relative h-8 rounded-full border px-3 text-[12.5px] font-semibold',
+                    subFilter === 'fault' ? 'border-clay bg-clay text-paper' : 'border-line bg-paper-2 text-ink-2',
+                  )}
+                  data-testid="locker-filter-fault"
+                >
+                  锁离线/异常 <span className="num">{zoneFaultCount}</span>
+                </button>
+              )}
               <span className="text-[12px] text-ink-3">
                 <Kbd>F12</Kbd> 按状态筛
               </span>
@@ -934,33 +1009,30 @@ function LockerDesk() {
                   sync={syncByTagId.get(sel.id)}
                   canSync={!!ctl?.canSync}
                   canLockers={canLockers}
+                  busy={hw.busy}
                   onSyncClothes={(mode) => void hw.syncClothes(sel, mode)}
+                  onToggleClean={(dirty) => void hw.setLockerCleaning(sel, dirty)}
                   acts={tagActs(sel)}
                   onAct={press}
                 />
               )}
           {ctl?.canSync && (
-            <TaigeSyncBox
-              overview={hw.syncOverview}
-              failedText={hw.syncFailed}
-              busy={hw.busy}
-              onReconcile={() => void hw.reconcileClothes(false)}
-              onPullCards={() => void hw.reconcileClothes(true)}
-              onRetry={() => void hw.retryFailedSync()}
+            <TaigeSyncBox overview={hw.syncOverview} failedText={hw.syncFailed} busy={hw.busy} onReconcile={() => void hw.reconcileClothes(false)} onRetry={() => void hw.retryFailedSync()} />
+          )}
+          {(ctl?.canCard || hw.cardPending.length > 0) && (
+            <EncoderBox
+              canCard={!!ctl?.canCard}
+              card={hw.card}
+              canClear={canTags}
+              pending={hw.cardPending}
+              onClear={() => void hw.clearCard()}
+              onDismiss={(id) => {
+                const p = hw.cardPending.find((x) => x.id === id);
+                lockerPending.remove(id);
+                if (p) say({ title: `已核对：${p.op === 'write' ? `写卡 柜 ${p.code}` : '清卡'} · 芯片号 ${p.uid}`, body: '去掉了这一笔待确认', code: null, tone: 'warn' });
+              }}
             />
           )}
-          <EncoderBox
-            canCard={!!ctl?.canCard}
-            card={hw.card}
-            canClear={canTags}
-            pending={hw.cardPending}
-            onClear={() => void hw.clearCard()}
-            onDismiss={(id) => {
-              const p = hw.cardPending.find((x) => x.id === id);
-              lockerPending.remove(id);
-              if (p) say({ title: `已核对：${p.op === 'write' ? `写卡 柜 ${p.code}` : '清卡'} · 芯片号 ${p.uid}`, body: '去掉了这一笔待确认', code: null, tone: 'warn' });
-            }}
-          />
           {isPhone && hw.selectPending.length > 0 && (
             <div className="rounded-[14px] border border-yuzu bg-yuzu-soft/40 px-4 py-2.5 text-[12.5px]" data-testid="locker-phone-pending">
               <p className="font-bold">释放结果待确认：列表刷新后自动核对</p>
@@ -972,7 +1044,16 @@ function LockerDesk() {
               ))}
             </div>
           )}
-          <CleanBox />
+          {!isPhone && (
+            <CleanBox
+              zoneLabel={cur ? zoneTitle(cur) : '本区'}
+              zoneDirtyCount={zoneDirtyTags.length}
+              totalDirtyCount={totalDirtyCount}
+              canLockers={canLockers}
+              busy={hw.busy}
+              onCleanZone={() => cur && void hw.cleanZoneLockers(zoneTitle(cur), zoneDirtyTags)}
+            />
+          )}
           <RulesBox />
         </aside>
       </main>

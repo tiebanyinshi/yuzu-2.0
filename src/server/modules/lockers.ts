@@ -55,9 +55,10 @@ import { currentStoreId, runInStore } from '../lib/store-context';
 import { withTx } from '../lib/tx';
 import { parse } from '../lib/validate';
 import { businessDate, wakeMasterTagLogWatchers, withMasterCardSyncLock } from './frontdesk/index';
-import { getClothesSyncOverview, reconcileClothesLockers, recordBridgeCabinetStatus, retryFailedClothesSync, syncClothesManual } from './locker-sync';
+import { getClothesSyncOverview, reconcileClothesLockers, recordBridgeCabinetStatus, retryFailedClothesSync, syncClothesManual, updateClothesCleaningState } from './locker-sync';
 
 const idParam = z.object({ id: z.coerce.number().int().positive() });
+const CleanBatchInput = z.object({ tagIds: z.array(z.coerce.number().int().positive()).min(1, '请至少选择一个衣柜').max(1000, '一次最多刷新 1000 个衣柜') });
 const DoorsInput = z.object({ codes: z.array(z.string().trim().min(1).max(16)).max(1000, '一次最多问 1000 个柜门') });
 const OpenInput = z.object({ reason: z.string('请写开柜原因').trim().min(2, '请写开柜原因').max(100, '原因最多 100 个字') });
 const SyncInput = z.object({
@@ -196,6 +197,22 @@ export function registerLockerRoutes(app: FastifyInstance, deps: Deps, controlle
   app.post('/api/lockers/sync/reconcile', { preHandler: guard('frontdesk.lockers') }, async (req) => {
     const { pullCards } = parse(ReconcileInput, req.body ?? {});
     return reconcileClothesLockers(deps, { pullCards, ctx: ctxOf(req) }, controller);
+  });
+
+  // 前台自主刷新清洁状态（无需泰格实体清洁卡）：单柜标已打扫、单柜标待打扫、本区一键已打扫（F7）
+  app.post('/api/lockers/:id/clean', { preHandler: guard('frontdesk.lockers') }, async (req) => {
+    const { id } = parse(idParam, req.params);
+    return updateClothesCleaningState(deps, [id], ctxOf(req), { dirty: false, batch: false }, controller);
+  });
+
+  app.post('/api/lockers/:id/dirty', { preHandler: guard('frontdesk.lockers') }, async (req) => {
+    const { id } = parse(idParam, req.params);
+    return updateClothesCleaningState(deps, [id], ctxOf(req), { dirty: true, batch: false }, controller);
+  });
+
+  app.post('/api/lockers/clean-batch', { preHandler: guard('frontdesk.lockers') }, async (req) => {
+    const { tagIds } = parse(CleanBatchInput, req.body ?? {});
+    return updateClothesCleaningState(deps, tagIds, ctxOf(req), { dirty: false, batch: true }, controller);
   });
 
   app.post('/api/lockers/bridge/cabinet-status', async (req) => recordBridgeCabinetStatus(deps, req.body));

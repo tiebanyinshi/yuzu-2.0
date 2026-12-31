@@ -83,6 +83,9 @@ test('泰格 V4.0 衣柜联动、权限边界、异常补偿与双向对账', as
       expect((await api(ctx.app, denied, 'POST', `/api/lockers/${tagA}/open`, { reason: '客人忘带手牌' })).status).toBe(403);
       expect((await api(ctx.app, denied, 'POST', `/api/lockers/${tagA}/sync`, { mode: 'in', reason: '异常校准' })).status).toBe(403);
       expect((await api(ctx.app, denied, 'POST', '/api/lockers/sync/reconcile', { pullCards: false })).status).toBe(403);
+      expect((await api(ctx.app, denied, 'POST', `/api/lockers/${tagA}/clean`, {})).status).toBe(403);
+      expect((await api(ctx.app, denied, 'POST', `/api/lockers/${tagA}/dirty`, {})).status).toBe(403);
+      expect((await api(ctx.app, denied, 'POST', '/api/lockers/clean-batch', { tagIds: [tagA] })).status).toBe(403);
     }
 
     // 前厅部普通员工可以查看控制器、远程开衣柜、查看同步总览
@@ -105,6 +108,10 @@ test('泰格 V4.0 衣柜联动、权限边界、异常补偿与双向对账', as
     const visitId = enter.body.visits[0]!.id;
     await waitForLockerSyncIdle();
     expect(taige.cabinets.get('A|8060|1')?.runMode).toBe('1');
+    // 在店使用中的衣柜禁止单柜标清洁/待清洁（409），批量刷新自动跳过在用柜
+    expect((await api(ctx.app, frontStaff, 'POST', `/api/lockers/${tagA}/clean`, {})).status).toBe(409);
+    expect((await api(ctx.app, frontStaff, 'POST', `/api/lockers/${tagA}/dirty`, {})).status).toBe(409);
+    expect((await api<{ updated: number }>(ctx.app, frontStaff, 'POST', '/api/lockers/clean-batch', { tagIds: [tagA] })).body.updated).toBe(0);
 
     // 2. 锁牌外出：按店主决定不转泰格消费模式，保持进场模式 '1'
     const away = await api(ctx.app, frontStaff, 'POST', `/api/frontdesk/visits/${visitId}/away-lock`, {
@@ -255,8 +262,9 @@ test('泰格 V4.0 衣柜联动、权限边界、异常补偿与双向对账', as
     expect(pushDigits.statusCode).toBe(200);
     expect(pushDigits.json()).toEqual({ ok: true, updated: 1 });
 
-    // 2. 泰格侧 A8060 芯片号与柚子本地（04A1B2C3）不同，对账带 pullCards=true 检出 card_mismatch
+    // 2. 泰格侧 A8060 芯片号与柚子本地（04A1B2C3）字节序不同时不再误报 card_mismatch，且准确拆分 lockFault 与 commFault
     taige.setCabinet('A8060', { runStatus: '2', cardNumber: '04FFFFFF', sex: '1' });
+    taige.setCabinet('A8061', { runStatus: '1', sex: '1' });
     const reconciled = await api<LockerSyncOverview>(ctx.app, frontStaff, 'POST', '/api/lockers/sync/reconcile', { pullCards: true });
     expect(reconciled.status).toBe(200);
     const itemA = reconciled.body.items.find((x) => x.tagId === tagA);
@@ -264,10 +272,28 @@ test('泰格 V4.0 衣柜联动、权限边界、异常补偿与双向对账', as
       remoteRunStatus: 'lock_fault',
       remoteCardUid: '04FFFFFF',
       localCardUid: '04A1B2C3',
-      issues: expect.arrayContaining(['hardware_fault', 'card_mismatch']),
+      issues: ['hardware_fault'],
     });
-    expect(reconciled.body.summary.fault).toBeGreaterThanOrEqual(1);
-    expect(reconciled.body.summary.cardMismatch).toBeGreaterThanOrEqual(1);
+    expect(reconciled.body.summary.lockFault).toBeGreaterThanOrEqual(1);
+    expect(reconciled.body.summary.commFault).toBeGreaterThanOrEqual(1);
+    expect(reconciled.body.summary.fault).toBe(reconciled.body.summary.lockFault + reconciled.body.summary.commFault);
+
+    // 3. 免清洁卡前台自主清洁状态刷新：换牌/离场后 A8060 标 needsCleaning=true，前台可单柜刷新、手动标脏及按区批量刷新，在用柜拒绝标清洁
+    expect(itemA?.needsCleaning).toBe(true);
+    const cleanedOne = await api<{ ok: boolean; updated: number; codes: string[] }>(ctx.app, frontStaff, 'POST', `/api/lockers/${tagA}/clean`, {});
+    expect(cleanedOne.status).toBe(200);
+    expect(cleanedOne.body).toEqual({ ok: true, updated: 1, codes: ['A8060'] });
+    expect((await api<LockerSyncOverview>(ctx.app, frontStaff, 'GET', '/api/lockers/sync')).body.items.find((x) => x.tagId === tagA)?.needsCleaning).toBe(false);
+
+    const markedDirty = await api<{ ok: boolean; updated: number; codes: string[] }>(ctx.app, frontStaff, 'POST', `/api/lockers/${tagB}/dirty`, {});
+    expect(markedDirty.status).toBe(200);
+    expect(markedDirty.body).toEqual({ ok: true, updated: 1, codes: ['A8061'] });
+    expect((await api<LockerSyncOverview>(ctx.app, frontStaff, 'GET', '/api/lockers/sync')).body.summary.needsCleaning).toBeGreaterThanOrEqual(1);
+
+    const batchCleaned = await api<{ ok: boolean; updated: number; codes: string[] }>(ctx.app, frontStaff, 'POST', '/api/lockers/clean-batch', { tagIds: [tagA, tagB] });
+    expect(batchCleaned.status).toBe(200);
+    expect(batchCleaned.body.updated).toBe(2);
+    expect((await api<LockerSyncOverview>(ctx.app, frontStaff, 'GET', '/api/lockers/sync')).body.items.find((x) => x.tagId === tagB)?.needsCleaning).toBe(false);
   });
 
   await step('Codex P1 回归：事务内定序防迟到派发覆盖新客、万能卡开女宾/VIP柜透传元数据、桥不可达时定时任务快速熔断', async () => {

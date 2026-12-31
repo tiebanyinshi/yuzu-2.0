@@ -365,8 +365,8 @@ export type LockerRemoteSellStatus = (typeof LOCKER_REMOTE_SELL_STATUSES)[number
 export const LOCKER_REMOTE_HAND_STATUSES = ['absent', 'present'] as const;
 export type LockerRemoteHandStatus = (typeof LOCKER_REMOTE_HAND_STATUSES)[number];
 
-/** 触发衣柜同步的业务来源 */
-export const LOCKER_SYNC_SOURCES = ['checkin', 'swap_in', 'swap_out', 'checkout', 'team_leave', 'pay_by_leave', 'cancel', 'manual'] as const;
+/** 触发衣柜同步或前台清洁标记的业务来源 */
+export const LOCKER_SYNC_SOURCES = ['checkin', 'swap_in', 'swap_out', 'checkout', 'team_leave', 'pay_by_leave', 'cancel', 'manual', 'cleaned', 'dirty'] as const;
 export type LockerSyncSource = (typeof LOCKER_SYNC_SOURCES)[number];
 export const LOCKER_SYNC_SOURCE_LABELS: Record<LockerSyncSource, string> = {
   checkin: '前台开牌',
@@ -377,7 +377,17 @@ export const LOCKER_SYNC_SOURCE_LABELS: Record<LockerSyncSource, string> = {
   pay_by_leave: '代付离场收牌',
   cancel: '撤销来访',
   manual: '手动同步',
+  cleaned: '前台已打扫',
+  dirty: '待打扫',
 };
+
+/** 客人实际用过衣柜离场或前台巡场标脏后进入「待打扫」（不依赖泰格实体清洁卡，前台可自主刷新） */
+export const LOCKER_DIRTY_SOURCES = ['checkout', 'team_leave', 'pay_by_leave', 'swap_out', 'dirty'] as const;
+
+export function isLockerNeedsCleaning(input: { inStore: boolean; desiredSource: LockerSyncSource | null }): boolean {
+  if (input.inStore || !input.desiredSource) return false;
+  return (LOCKER_DIRTY_SOURCES as readonly string[]).includes(input.desiredSource);
+}
 
 /** 传给柜锁桥的衣柜元数据（用于泰格 V4.0 拆分区号、四位编号、性别与可选 qrCode 卡号） */
 export interface LockerClothesMeta {
@@ -409,20 +419,20 @@ export interface LockerRemoteStatus {
   message?: string;
 }
 
-/** 衣柜同步异常类别：hardware 锁具故障 / sync_error 下发失败或待确认 / mode_mismatch 泰格模式与在店状态不一致 / card_mismatch 芯片号不一致 */
-export type LockerSyncIssue = 'hardware_fault' | 'sync_error' | 'mode_mismatch' | 'card_mismatch';
+/** 衣柜同步异常类别：hardware_fault 锁具硬件离线或异常 / sync_error 下发失败或待确认 / mode_mismatch 泰格模式与在店状态不一致（泰格与柚子读卡器字节序不同且按柜号控制，不报芯片号差异） */
+export type LockerSyncIssue = 'hardware_fault' | 'sync_error' | 'mode_mismatch';
 export const LOCKER_SYNC_ISSUE_LABELS: Record<LockerSyncIssue, string> = {
   hardware_fault: '锁具故障',
   sync_error: '同步失败',
   mode_mismatch: '锁态不一致',
-  card_mismatch: '芯片号不一致',
 };
 
-/** 柜况页展示的一张衣柜实时同步视图 */
+/** 柜况页展示的一张衣柜实时同步与待打扫视图 */
 export interface LockerSyncItemView {
   tagId: number;
   code: string;
   inStore: boolean;
+  needsCleaning: boolean;
   expectedMode: LockerClothesMode;
   desiredMode: LockerClothesMode | null;
   desiredSeq: number;
@@ -452,8 +462,10 @@ export interface LockerSyncSummary {
   pending: number;
   failed: number;
   fault: number;
+  commFault: number;
+  lockFault: number;
   modeMismatch: number;
-  cardMismatch: number;
+  needsCleaning: number;
 }
 
 export interface LockerSyncOverview {
@@ -462,21 +474,20 @@ export interface LockerSyncOverview {
   items: LockerSyncItemView[];
 }
 
-/** 计算单柜存在的同步异常（用于柜况页标红告警与对账汇总） */
+/** 计算单柜存在的同步异常（用于柜况页告警与对账汇总；不比对芯片号字节序差异） */
 export function computeLockerSyncIssues(input: {
   inStore: boolean;
   syncStatus: LockerSyncStatus;
   remoteMode: LockerRemoteMode | null;
   remoteRunStatus: LockerRemoteRunStatus | null;
-  remoteCardUid: string | null;
-  localCardUid: string | null;
+  remoteCardUid?: string | null;
+  localCardUid?: string | null;
 }): LockerSyncIssue[] {
   const issues: LockerSyncIssue[] = [];
   if (input.remoteRunStatus && input.remoteRunStatus !== 'ok') issues.push('hardware_fault');
   if (input.syncStatus === 'failed' || input.syncStatus === 'uncertain') issues.push('sync_error');
   const expected: LockerClothesMode = input.inStore ? 'in' : 'free';
   if (input.remoteMode && input.remoteMode !== expected) issues.push('mode_mismatch');
-  if (input.remoteCardUid && input.localCardUid && input.remoteCardUid !== input.localCardUid) issues.push('card_mismatch');
   return issues;
 }
 

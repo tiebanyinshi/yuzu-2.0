@@ -76,7 +76,7 @@ export function useLockerHardware(o: {
   const [syncFailed, setSyncFailed] = useState<string | null>(null);
 
   const loadSync = async (isLive: () => boolean = () => true) => {
-    if (!ctl?.canSync) return;
+    if (!o.canLockers) return;
     try {
       const r = await api.get<LockerSyncOverview>('/api/lockers/sync');
       if (!isLive()) return;
@@ -88,9 +88,9 @@ export function useLockerHardware(o: {
   };
   useLivePoll(
     async (isLive) => {
-      if (ctl?.canSync) await loadSync(isLive);
+      if (o.canLockers) await loadSync(isLive);
     },
-    [ctl?.canSync, o.storeId],
+    [o.canLockers, ctl?.canSync, o.storeId],
     { intervalMs: 10_000 },
   );
 
@@ -370,7 +370,7 @@ export function useLockerHardware(o: {
     const label = LOCKER_CLOTHES_MODE_LABELS[mode];
     const reason = await o.askReason({
       title: `手动同步 ${t.code} → ${label}`,
-      pre: mode === 'in' ? '下发泰格「进场模式」后，客人手牌随时可刷开这个衣柜。' : '下发泰格「空闲模式」后，客人手牌将不能再开这个衣柜（仅清扫卡可开）。',
+      pre: mode === 'in' ? '下发泰格「进场模式」后，客人手牌随时可刷开这个衣柜。' : '下发泰格「空闲模式」后，客人手牌将不能再开这个衣柜。',
       options: ctl.syncReasons?.length ? ctl.syncReasons : [...LOCKER_MANUAL_SYNC_REASONS],
     });
     if (reason === null) return;
@@ -391,7 +391,7 @@ export function useLockerHardware(o: {
     });
   };
 
-  const reconcileClothes = async (pullCards: boolean) => {
+  const reconcileClothes = async (pullCards = false) => {
     if (!ctl?.canSync) return o.no('这家店还没有接泰格衣柜同步能力（LOCKER_CAPABILITIES 需含 sync）');
     if (!o.canLockers) return o.no(`拉取泰格状态${NEED_LOCKERS}`);
     if (busy) return;
@@ -401,15 +401,71 @@ export function useLockerHardware(o: {
         setSyncOverview(r);
         setSyncFailed(null);
         const s = r.summary;
-        const warn = s.fault + s.modeMismatch + s.cardMismatch + s.failed;
+        const actionable = s.modeMismatch + s.failed + s.pending;
         o.say({
-          title: pullCards ? '已与泰格核对全店状态与芯片号' : '已拉取泰格全店衣柜状态',
-          body: `共 ${s.total} 个 · 已同步 ${s.synced} · 失败/待重试 ${s.failed + s.pending} · 锁故障 ${s.fault} · 锁态不一致 ${s.modeMismatch}${pullCards ? ` · 芯片号不一致 ${s.cardMismatch}` : ''}`,
+          title: '已拉取泰格全店衣柜实时状态',
+          body: `共 ${s.total} 个 · 已同步 ${s.synced} · 在线正常 ${Math.max(0, s.total - s.fault)} · 锁离线 ${s.commFault} · 锁异常 ${s.lockFault}${s.needsCleaning ? ` · 待打扫 ${s.needsCleaning}` : ''}`,
           code: null,
-          tone: warn > 0 ? 'warn' : 'ok',
+          tone: actionable > 0 ? 'warn' : 'ok',
         });
       } catch (e) {
         o.say({ title: '拉取泰格状态失败', body: errorMessage(e), code: null, tone: 'error' });
+      }
+    });
+  };
+
+  /** 前台自主刷新单柜清洁状态（无需泰格实体清洁卡） */
+  const setLockerCleaning = async (t: BoardTag, dirty: boolean) => {
+    if (!o.canLockers) return o.no(`刷新衣柜清洁状态${NEED_LOCKERS}`);
+    if (o.blocked() || busy) return;
+    if (t.visit) return o.no(`${t.code} 有客人在用，退牌后再刷新清洁状态`);
+    await run(async () => {
+      try {
+        await api.post(`/api/lockers/${t.id}/${dirty ? 'dirty' : 'clean'}`, {});
+        o.say({
+          title: dirty ? `${t.code} 已标为待打扫` : `${t.code} 已刷新为已打扫`,
+          body: dirty ? '打扫完成后可点「标为已打扫」或按 F7 本区一键刷新' : '无需实体清洁卡，当前可正常发牌',
+          code: t.code,
+          tone: 'ok',
+        });
+        await loadSync();
+      } catch (e) {
+        o.say({ title: `${t.code} 刷新清洁状态失败`, body: errorMessage(e), code: t.code, tone: 'error' });
+      }
+    });
+  };
+
+  /** F7 本区一键刷新全部待打扫空柜为「已打扫」（无需泰格实体清洁卡） */
+  const cleanZoneLockers = async (zoneLabel: string, dirtyTags: readonly BoardTag[]) => {
+    if (!o.canLockers) return o.no(`刷新衣柜清洁状态${NEED_LOCKERS}`);
+    if (o.blocked() || busy) return;
+    const targets = dirtyTags.filter((t) => !t.visit);
+    if (!targets.length) {
+      return o.no(`${zoneLabel}当前没有待打扫的衣柜`, '客人结账或换牌离场后会自动标为待打扫，也可选中空柜手动标为待打扫');
+    }
+    const sample = targets
+      .slice(0, 5)
+      .map((t) => t.code)
+      .join('、');
+    const yes = await confirm(
+      `本区打扫完 · ${zoneLabel}（${targets.length} 个）`,
+      `把 ${zoneLabel} 待打扫的 ${targets.length} 个空柜（${sample}${targets.length > 5 ? ' 等' : ''}）全部刷新为「已打扫」？（无需实体清洁卡）`,
+      '确认全部已打扫',
+      '记审计',
+    );
+    if (!yes) return o.say({ title: `没有刷新 ${zoneLabel} 清洁状态`, code: null, tone: 'warn' });
+    await run(async () => {
+      try {
+        const r = await api.post<{ ok: boolean; updated: number; codes: string[] }>('/api/lockers/clean-batch', { tagIds: targets.map((t) => t.id) });
+        o.say({
+          title: `${zoneLabel} 已刷新 ${r.updated} 个衣柜为已打扫`,
+          body: r.codes.length ? `${r.codes.slice(0, 6).join('、')}${r.codes.length > 6 ? ' 等' : ''}` : undefined,
+          code: r.codes[0] ?? null,
+          tone: 'ok',
+        });
+        await loadSync();
+      } catch (e) {
+        o.say({ title: '本区刷新清洁状态失败', body: errorMessage(e), code: null, tone: 'error' });
       }
     });
   };
@@ -454,5 +510,7 @@ export function useLockerHardware(o: {
     syncClothes,
     reconcileClothes,
     retryFailedSync,
+    setLockerCleaning,
+    cleanZoneLockers,
   };
 }
