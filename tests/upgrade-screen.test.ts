@@ -226,3 +226,42 @@ it('页面代码重试失败时还有业务在提交，保留在途结果，不�
   finish(Response.json({ saved: true }));
   await expect(pending).resolves.toEqual({ saved: true });
 });
+
+it('收款原单查回短断只借已有心跳补查一次，升级、业务拒绝和已接管的记录都不补查', async () => {
+  const { pendingLookup } = await import('../src/client/lib/pendingLookup');
+  const url = '/api/operations/original?type=recharge';
+  const lookup = (active = true) => pendingLookup(url, () => active).catch((error: unknown) => error);
+  const lost = () => {
+    throw new TypeError('connection reset');
+  };
+  const healthy = vi.fn(() => Response.json(ping));
+  heartbeat = healthy;
+  send = vi.fn(lost);
+  const interrupted = lookup();
+  await vi.advanceTimersByTimeAsync(3000);
+  expect(await interrupted).toBeInstanceOf(api.UncertainError);
+  expect(send).toHaveBeenCalledTimes(2);
+  expect(healthy).toHaveBeenCalledTimes(2); // 每次 GET 中断由请求层探测一次
+
+  const released = lookup(false);
+  await vi.advanceTimersByTimeAsync(3000);
+  expect(await released).toBeInstanceOf(api.UncertainError);
+  expect(send).toHaveBeenCalledTimes(3);
+
+  send = vi.fn(async () => Response.json({ error: { code: 'FORBIDDEN' } }, { status: 403 }));
+  const denied = lookup();
+  await vi.advanceTimersByTimeAsync(3000);
+  expect(await denied).toBeInstanceOf(api.ApiError);
+  expect(send).toHaveBeenCalledTimes(1);
+  expect(healthy).toHaveBeenCalledTimes(3);
+
+  send = vi.fn(lost);
+  const interruptedAgain = lookup();
+  await vi.advanceTimersByTimeAsync(0);
+  heartbeat = upgrading;
+  await conn.probe();
+  heartbeat = healthy;
+  await vi.advanceTimersByTimeAsync(6000);
+  expect(await interruptedAgain).toBeInstanceOf(api.UncertainError);
+  expect(send).toHaveBeenCalledTimes(1);
+});

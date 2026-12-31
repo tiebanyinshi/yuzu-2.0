@@ -1094,7 +1094,11 @@ test.describe('前端线 · 收银台（新版）· 现金结账', () => {
         // 原请求生效后只收到 500，首次查询暂未查到。用结账区的按钮查回真实单号。
         let checkoutNo = '';
         const lookup = '**/api/frontdesk/ops/*?type=checkout';
-        await page.route(lookup, (route) => route.fulfill({ json: { found: false, abandoned: false } }));
+        let misses = 0;
+        await page.route(lookup, (route) => {
+          misses++;
+          return route.fulfill({ json: { found: false, abandoned: false } });
+        });
         await page.route(
           '**/api/frontdesk/checkouts',
           async (route) => {
@@ -1107,6 +1111,8 @@ test.describe('前端线 · 收银台（新版）· 现金结账', () => {
         );
         await settleNow(page);
         await expect(page.getByText(/暂未查到已生效的结果/)).toBeVisible();
+        await page.clock.fastForward(3000);
+        expect(misses, '正常查不到时不追加查询').toBe(1);
         await page.unroute(lookup);
         await page.getByTestId('pay-locked-check').click();
         expect(checkoutNo).toMatch(/^JZ/);
@@ -1192,7 +1198,7 @@ test.describe('前端线 · 收银台（新版）· 现金结账', () => {
       expect(id).toBeGreaterThan(0);
 
       const pending = () => page.evaluate(() => JSON.parse(localStorage.getItem('yuzu.frontdeskPending.v1') ?? '[]'));
-      const original = [`GET /api/frontdesk/ops/${body.clientKey}?type=checkout`];
+      const original = `GET /api/frontdesk/ops/${body.clientKey}?type=checkout`;
       await test.step('结清后升级、回包丢失，恢复时再次短断，自动查回一次', async () => {
         const screen = page.getByTestId('upgrade-screen');
         const ping = '**/api/ping';
@@ -1224,9 +1230,12 @@ test.describe('前端线 · 收银台（新版）· 现金结账', () => {
         // 连续成功也只唤醒一次。第二次心跳发出时，第一次检查已结束，推进完整的错峰窗口。
         await probe();
         await probe();
-        await page.clock.fastForward(2000);
+        await page.route('**/api/frontdesk/ops/*?type=checkout', (route) => route.abort('connectionreset'), { times: 1 });
+        await Promise.all([page.waitForResponse(ping), page.clock.fastForward(2000)]);
+        expect(lookups, '恢复后只唤醒一次，首次查回自身中断').toEqual([original]);
+        expect(await pending()).toMatchObject([{ key: body.clientKey, type: 'checkout', body }]);
         await page.clock.resume();
-        await expect.poll(() => lookups, '再次连通应自动按原编号查回').toEqual(original);
+        await expect.poll(() => lookups, '短断未判离线时仍按原编号补查一次').toEqual([original, original]);
       });
       const done = page.getByTestId('checkout-done');
       await expect(done).toContainText('已结清', { timeout: 30_000 });
@@ -1257,7 +1266,7 @@ test.describe('前端线 · 收银台（新版）· 现金结账', () => {
       expect(list.filter((c) => !before.has(c.id))).toEqual([mine]);
       expect(await pending()).toEqual([]);
       expect(posts).toHaveLength(1);
-      expect(lookups).toEqual(original);
+      expect(lookups).toEqual([original, original]);
 
       // 回车到下一位；再敲这张牌号是「速查」：已经空着、可以发
       await page.keyboard.press('Enter');

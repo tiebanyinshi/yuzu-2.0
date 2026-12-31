@@ -9,6 +9,7 @@ import type { FrontdeskOpLookup } from '@shared/frontdesk';
 import { BILL_SETTLING_CODE, SETTLING_SEEN_HEADER, settlingOf } from '@shared/desk-presence';
 import { REPEAT_ORDER_CODE, REPEAT_SEEN_HEADER, repeatsOf, seenHeaderValue } from '@shared/repeat-order';
 import { api, errorMessage, isRejected, notSentAsRejection, UncertainError, type ApiError } from '../../lib/api';
+import { pendingLookup } from '../../lib/pendingLookup';
 import { onReconnect } from '../../lib/connection';
 import { useOptionalSession } from '../../lib/session';
 import { dropUnplaced, fromOrderPage, noteUnplaced, setOnPage, settleUnplaced } from './unplaced';
@@ -442,17 +443,20 @@ const reconciling = new Set<string>();
  *      按原编号、原内容重提一次（服务端保证只生效一次）；
  *   ③ 重提被明确拒绝：不代表之前那次不会生效，这里不作废、不下结论，记下原因留给人处理。
  */
-export async function reconcilePending(op: FrontdeskPendingOp, resend = false): Promise<ReconcileOutcome> {
+export async function reconcilePending(op: FrontdeskPendingOp, resend = false, active?: () => boolean): Promise<ReconcileOutcome> {
   if (reconciling.has(op.key)) return { kind: 'pending' };
   reconciling.add(op.key);
   try {
     // 联网事件会同时通知同源各页。抢不到锁就留给持锁页处理，不排队在它完成后再发一遍。
     // 浏览器不支持时沿用单页去重、原单复核和服务端操作编号。锁不可用或出错时不补发。
-    if (typeof navigator === 'undefined' || !navigator.locks) return await reconcileOnce(op, resend);
+    if (typeof navigator === 'undefined' || !navigator.locks) {
+      if (active) await Promise.resolve(); // 没有异步取锁时，也先让同一轮挂载的结账面板认领。
+      return await reconcileOnce(op, resend, active);
+    }
     return await navigator.locks.request(
       `yuzu.frontdesk.reconcile.${op.key}`,
       { ifAvailable: true },
-      async (lock): Promise<ReconcileOutcome> => (lock ? reconcileOnce(op, resend) : { kind: 'pending' }),
+      async (lock): Promise<ReconcileOutcome> => (lock ? reconcileOnce(op, resend, active) : { kind: 'pending' }),
     );
   } catch {
     return { kind: 'pending' };
@@ -461,10 +465,13 @@ export async function reconcilePending(op: FrontdeskPendingOp, resend = false): 
   }
 }
 
-async function reconcileOnce(op: FrontdeskPendingOp, resend: boolean): Promise<ReconcileOutcome> {
+async function reconcileOnce(op: FrontdeskPendingOp, resend: boolean, active?: () => boolean): Promise<ReconcileOutcome> {
   let found: FrontdeskOpLookup;
   try {
-    found = await api.get<FrontdeskOpLookup>(`${opsPath(op)}?type=${op.type}`);
+    if (active && !active()) return { kind: 'pending' };
+    const stillPending = () => (!active || active()) && !!match(op);
+    found = await pendingLookup<FrontdeskOpLookup>(`${opsPath(op)}?type=${op.type}`, op.type === 'checkout' ? stillPending : undefined);
+    if (active && !active()) return { kind: 'pending' };
   } catch {
     return { kind: 'pending' };
   }
@@ -592,10 +599,15 @@ export function useFrontdeskOp<T>(opts: {
   const qc = useQueryClient();
   const { pick } = opts;
   const pendingKey = pending?.key;
+  const claimedKey = useRef<string | null>(null);
   useEffect(() => {
     if (!pendingKey) return;
+    claimedKey.current = pendingKey;
     setClaimed(pendingKey, true);
-    return () => setClaimed(pendingKey, false);
+    return () => {
+      claimedKey.current = null;
+      setClaimed(pendingKey, false);
+    };
   }, [pendingKey]);
 
   // 没加上的单（防并发 BK16，unplaced.ts）：这一处刚被拒绝、还没加上的那几条
@@ -761,16 +773,20 @@ export function useFrontdeskOp<T>(opts: {
   );
 
   /** 只读查回 */
-  const check = useCallback(async () => {
-    if (!pending) return null;
-    setState({ phase: 'busy' });
-    try {
-      return settle(pending, await api.get<FrontdeskOpLookup>(`${opsPath(pending)}?type=${pending.type}`));
-    } catch (error) {
-      setState({ phase: 'uncertain', message: `仍然无法确认：${errorMessage(error)}` });
-      return null;
-    }
-  }, [pending, settle]);
+  const check = useCallback(
+    async (automatic = false) => {
+      if (!pending) return null;
+      setState({ phase: 'busy' });
+      try {
+        const stillPending = automatic && pending.type === 'checkout' ? () => claimedKey.current === pending.key && !!match(pending) : undefined;
+        return settle(pending, await pendingLookup<FrontdeskOpLookup>(`${opsPath(pending)}?type=${pending.type}`, stillPending));
+      } catch (error) {
+        setState({ phase: 'uncertain', message: `仍然无法确认：${errorMessage(error)}` });
+        return null;
+      }
+    },
+    [pending, settle],
+  );
 
   /** 确认作废：原操作已生效时返回其结果，否则服务端登记作废后才删除本机记录 */
   const abandon = useCallback(async () => {
@@ -788,7 +804,7 @@ export function useFrontdeskOp<T>(opts: {
   const reconcile = useCallback(async (): Promise<T | null> => {
     if (!pending) return null;
     setState({ phase: 'busy' });
-    const out = await reconcilePending(pending, true);
+    const out = await reconcilePending(pending, true, pending.type === 'checkout' ? () => claimedKey.current === pending.key : undefined);
     if (out.kind === 'found') {
       setState({ phase: 'idle' });
       return pick(out.lookup);
@@ -831,7 +847,7 @@ export function PendingPanel<T>({ op, onResolved }: { op: ReturnType<typeof useF
   useEffect(() => {
     if (!p || autoChecked.current === p.key) return;
     autoChecked.current = p.key;
-    void run(op.check);
+    void run(() => op.check(true));
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [p?.key]);
   // 网络恢复时自动核对一遍（8.1.15）：已生效的直接完成；发牌没生效的按原编号重提一次；被拒绝的留在这里等人处理

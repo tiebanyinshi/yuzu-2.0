@@ -20,6 +20,7 @@ import {
   useFrontdeskPendingForBanner,
   type FrontdeskPendingOp,
 } from './pending';
+import { useBannerOwner } from '../../lib/pendingLookup';
 import { onReconnect } from '../../lib/connection';
 import { diningTabPath } from '../dining/diningTabs';
 import { MERGE_PAGES } from '../frontline/frontlinePaths';
@@ -34,6 +35,7 @@ export function FrontdeskPendingBanner() {
   const toast = useToast();
   const qc = useQueryClient();
   const checked = useRef(new Set<string>());
+  const owns = useBannerOwner(ops);
 
   useEffect(() => {
     // resend：网络刚恢复时才给——发牌没生效的按原编号重提一次；平时（进页面、每分钟）只查回
@@ -42,7 +44,8 @@ export function FrontdeskPendingBanner() {
         if (checked.current.has(op.key)) continue;
         checked.current.add(op.key);
         // 按原编号核对（8.1.15）：已生效、已作废的移除；发牌没生效的按原编号重提一次；重提被拒绝的留着等人处理
-        void reconcilePending(op, resend).then((out) => {
+        const active = () => owns(op);
+        void reconcilePending(op, resend, op.type === 'checkout' ? active : undefined).then((out) => {
           if (out.kind === 'pending') {
             checked.current.delete(op.key);
             return;
@@ -78,7 +81,7 @@ export function FrontdeskPendingBanner() {
       clearInterval(timer);
       off();
     };
-  }, [ops, qc, toast]);
+  }, [ops, qc, toast, owns]);
 
   if (ops.length === 0) return null;
 
