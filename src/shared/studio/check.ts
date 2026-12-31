@@ -59,6 +59,7 @@ export function slotOverrideIssues(slot: EmenuSlotDef, o: NonNullable<StudioDoc[
       continue;
     }
     if (part.fixedH && !pd.width) err(`「${slot.label}」的「${pd.label}」没有「固定高」这一项`);
+    if (part.anchor !== undefined && key !== 'plus') err(`「${slot.label}」的「${pd.label}」没有「跟随位置」这一项`);
     for (const mode of ['design', 'big'] as const) {
       const p = part[mode];
       if (!p) continue;
