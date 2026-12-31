@@ -4,6 +4,7 @@ import { clockTextOf, stampTextOf } from '@shared/business-date';
 import { CHECKOUT_METHOD_LABELS, COUPON_PLATFORM_LABELS, type CheckoutMethod, type ShiftRecord, type ShiftSummary } from '@shared/checkout';
 import { PAYMENT_METHOD_LABELS } from '@shared/labels';
 import { formatHkd } from '@shared/cashier-v8230';
+import { shiftCashConclusion } from '@shared/shift-cash';
 import type { PrintLayout } from '@shared/print-design';
 import { api, errorMessage } from '../../lib/api';
 import { useSession } from '../../lib/session';
@@ -77,8 +78,12 @@ function ShiftSlipBody({ s, tz, storeName, instance, layout }: { s: ShiftRecord;
             </div>
           </div>
           <div className="mt-1.5 flex items-center justify-between border-t border-dotted border-black pt-1 text-[12px] font-extrabold">
-            <span>钱箱核对结论</span>
-            <span className="num">{diff === 0 ? '账实相符' : diff! > 0 ? `长款 +${yuan(diff!)}` : `短款 −${yuan(-diff!)}`}</span>
+            <span className="shrink-0">钱箱核对结论</span>
+            <div className="num text-right" data-testid="print-shift-conclusion">
+              {shiftCashConclusion(s).map((text) => (
+                <div key={text}>{text}</div>
+              ))}
+            </div>
           </div>
         </div>
       )}

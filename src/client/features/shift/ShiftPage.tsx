@@ -24,6 +24,7 @@ import { PrintButton } from '../print/PrintButton';
 import { NetPrintButton } from '../print/NetPrintButton';
 import { CrossDayShiftNotice, shiftKeys, StartShiftForm, useCurrentShift, useDrawerBoard } from './ShiftGate';
 import { formatHkd } from '@shared/cashier-v8230';
+import { shiftCashDifferences } from '@shared/shift-cash';
 import { DEFAULT_FRONTDESK_RULES, type FrontdeskRules } from '@shared/frontdesk';
 import { HandoverList } from '../frontdesk/CashierRequests';
 
@@ -56,7 +57,7 @@ export function ShiftPage() {
               这几笔不在任何交班的合计里（日结照常算进营业额），对账时请单独核对。
             </Notice>
           )}
-          {current.isPending ? <Skeleton className="h-48" /> : shift ? <OpenShift shift={shift} /> : <StartShift />}
+          {current.isPending ? <Skeleton className="h-48" /> : shift ? <OpenShift key={shift.id} shift={shift} /> : <StartShift />}
           <Card className="p-5">
             <SectionTitle>今天的班次</SectionTitle>
             {list.isPending ? (
@@ -173,7 +174,8 @@ function OpenShift({ shift }: { shift: ShiftRecord }) {
         ...(hkd ? { countedHkd, expectedHkd: hkd.expected } : {}),
         note: note.trim(),
       });
-      toast({ tone: 'success', title: `已交班 ${s.shiftNo}`, body: diff ? `${diff > 0 ? '长款' : '短款'} ¥${(Math.abs(diff) / 100).toFixed(2)}，已记入交班表` : '现金与应有一致' });
+      const differences = shiftCashDifferences(s);
+      toast({ tone: 'success', title: `已交班 ${s.shiftNo}`, body: differences.length ? `${differences.join('，')}，已记入交班表` : '现金与应有一致' });
       void qc.invalidateQueries({ queryKey: shiftKeys.all });
     } catch (e) {
       setError(errorMessage(e));
@@ -261,7 +263,8 @@ function OpenShift({ shift }: { shift: ShiftRecord }) {
           )}
           {!hidden && diff !== null && (
             <p className={cn('pb-2 text-[14px] font-bold', diff === 0 ? 'text-pine' : 'text-clay')} data-testid="shift-diff">
-              {diff === 0 ? '与应有一致' : `${diff > 0 ? '长款' : '短款'} ¥${(Math.abs(diff) / 100).toFixed(2)}`}
+              {hkd && '人民币'}
+              {diff === 0 ? '与应有一致' : `${diff > 0 ? '长款' : '短款'} ${formatYuan(Math.abs(diff))}`}
               {crossDrawer > 0 && diff > 0 && <span className="ml-1 text-[12.5px] font-semibold text-ink-3">（其中跨钱箱退款 ¥{(Math.min(diff, crossDrawer) / 100).toFixed(2)}）</span>}
             </p>
           )}
@@ -576,7 +579,7 @@ function DepositsView({ deposits, card }: { deposits: NonNullable<ShiftSummary['
 
 function ShiftRow({ s }: { s: ShiftRecord }) {
   const [open, setOpen] = useState(false);
-  const diff = s.countedCash !== null && s.expectedCash !== null ? s.countedCash - s.expectedCash : null;
+  const differences = shiftCashDifferences(s);
   return (
     <li>
       <button type="button" onClick={() => setOpen((v) => !v)} className="flex w-full flex-wrap items-center gap-x-3 gap-y-1 px-4 py-3 text-left hover:bg-paper-2/60">
@@ -588,13 +591,14 @@ function ShiftRow({ s }: { s: ShiftRecord }) {
         <span className="flex-1" />
         {s.status === 'open' ? (
           <Badge tone="pine">当班中</Badge>
-        ) : diff === 0 ? (
-          <Badge tone="neutral">现金一致</Badge>
+        ) : differences.length ? (
+          differences.map((text) => (
+            <Badge key={text} tone="clay" icon={<Coins className="size-3" />}>
+              {text}
+            </Badge>
+          ))
         ) : (
-          <Badge tone="clay">
-            <Coins className="size-3" />
-            {diff! > 0 ? '长款' : '短款'} ¥{(Math.abs(diff!) / 100).toFixed(2)}
-          </Badge>
+          <Badge tone="neutral">现金一致</Badge>
         )}
         {/* 交班盲点（8.2.30）：提交实点之前接口不给金额（blind），这里也不显示 */}
         {!s.blind && <Money cents={s.summary.checkouts.total + s.summary.recharges.paid} size="key" />}

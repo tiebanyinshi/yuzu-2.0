@@ -12,7 +12,7 @@ import { test } from './steps';
 import { hkdDue, hkdWorth } from '../src/shared/cashier-v8230';
 import { sweepCashierRequests } from '../src/server/modules/frontdesk/cashier-requests';
 import { createStaff } from '../src/server/modules/staff';
-import { api, login, PASSWORD, setup, type TestContext } from './helpers';
+import { api, holdLock, login, PASSWORD, setup, type TestContext, waitForLockWaiters } from './helpers';
 import { checkinTag, seqTag } from './desk-kit';
 
 let ctx: TestContext;
@@ -147,6 +147,9 @@ test('港元现金', async ({ step }) => {
     const changed = await api(ctx.app, ctx.clerk, 'POST', `/api/shifts/${full.id}/blind-count`, { countedCash: full.summary.cash.expected + 100, countedHkd: 59000 });
     expect(changed.status).toBe(409);
     expect(changed.body.error.code).toBe('BLIND_COUNTED');
+    const changedHkd = await api(ctx.app, ctx.clerk, 'POST', `/api/shifts/${full.id}/blind-count`, { countedCash: full.summary.cash.expected, countedHkd: 59001 });
+    expect(changedHkd.status).toBe(409);
+    expect(changedHkd.body.error.code).toBe('BLIND_COUNTED');
     expect((await api(ctx.app, ctx.clerk, 'GET', '/api/shifts/current')).body.shift.summary.cash.expected).toBe(full.summary.cash.expected);
     const mismatch = await api(ctx.app, ctx.clerk, 'POST', `/api/shifts/${full.id}/close`, {
       countedCash: full.summary.cash.expected + 100,
@@ -181,6 +184,19 @@ test('港元现金', async ({ step }) => {
     expect((await api(ctx.app, ctx.clerk, 'POST', '/api/shifts', { openingCash: 0 })).status).toBe(200);
     const s2 = await shiftOf(ctx.clerk);
     expect(s2.summary.hkd).toBeUndefined();
+    // 两端都走到插入再放行，只有实际写入的金额能报成功。
+    const submit = (countedCash: number) => api(ctx.app, ctx.clerk, 'POST', `/api/shifts/${s2.id}/blind-count`, { countedCash });
+    const release = await holdLock(ctx.sql, (tx) => tx`LOCK TABLE shift_blind_counts IN SHARE MODE`);
+    const amounts = [100, 200];
+    const requests = amounts.map(submit);
+    await waitForLockWaiters(ctx.sql, 2).finally(release);
+    const results = await Promise.all(requests);
+    expect(results.map((r) => r.status).sort()).toEqual([200, 409]);
+    expect(results.find((r) => r.status === 409)!.body.error.code).toBe('BLIND_COUNTED');
+    const winner = results.findIndex((r) => r.status === 200);
+    const saved = results[winner]!.body.blindCount;
+    expect(saved).toMatchObject({ countedCash: amounts[winner], countedHkd: null });
+    expect((await submit(amounts[winner]!)).body.blindCount).toEqual(saved);
     expect((await api(ctx.app, ctx.owner, 'PUT', '/api/frontdesk/rules', { shiftBlind: false })).status).toBe(200);
   });
 });

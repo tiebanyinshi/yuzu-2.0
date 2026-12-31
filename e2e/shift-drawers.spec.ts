@@ -2,8 +2,11 @@
 // 交班表列出当班的人与各人经办 → 交班 → 切回按人交班。依赖演示数据（仅独立演示库）；账号：店主 linlan、店员 ajie，密码 yuzu2026。
 // 交班方式是全店的规则：用例结束（含失败）时切回按人交班，之后的用例照旧按人开班（浏览器验收串行执行）。可重复执行。
 import { randomUUID } from 'node:crypto';
-import { expect, test, type APIRequestContext } from '@playwright/test';
+import { expect, test, type APIRequestContext, type Page } from '@playwright/test';
 import type { ShiftRecord } from '../src/shared/checkout';
+import type { FrontdeskBoard } from '../src/shared/frontdesk';
+import { getJson } from './api';
+import { refreshOnReturn } from './refresh-on-return';
 import { loginToMain as login } from './portal';
 import { closeShiftAtExpected } from './shift';
 
@@ -22,6 +25,29 @@ async function offShift(req: APIRequestContext, leaveOnly = false) {
   }
   const res = await closeShiftAtExpected(req, s, 'E2E：清理未交的班');
   expect(res.ok(), await res.text()).toBe(true);
+}
+
+// 用一笔等额港元结账，不找零，人民币应有数保持不变。
+async function takeHkd(page: Page) {
+  const { tags, rules } = await getJson<FrontdeskBoard>(page, '/api/frontdesk/board');
+  const tag = tags.find((t) => t.zone === 'male' && t.kind === 'normal' && t.active && !t.locked && t.serviceStatus === 'normal' && !t.visit)!;
+  const types = await getJson<{ id: number; isDefault: boolean; active: boolean }[]>(page, '/api/frontdesk/ticket-types');
+  const ticket = types.find((t) => t.isDefault && t.active)!;
+  const checkin = await page.request.post('/api/frontdesk/checkins', { data: { clientKey: randomUUID(), guests: [{ tagCode: tag.code, zone: 'male', ticketTypeId: ticket.id }] } });
+  expect(checkin.ok(), await checkin.text()).toBe(true);
+  const id = ((await checkin.json()) as { visits: { id: number }[] }).visits[0]!.id;
+  const { totalAmount } = await getJson<{ totalAmount: number }>(page, `/api/frontdesk/checkout-preview?ids=${id}`);
+  const ratePpm = 1_000_000;
+  const rate = async (hkdRatePpm: number | null) => expect((await page.request.put('/api/frontdesk/rules', { data: { hkdRatePpm } })).ok()).toBe(true);
+  try {
+    await rate(ratePpm);
+    const payments = [{ method: 'cash', amount: totalAmount, hkd: { tendered: totalAmount, ratePpm } }];
+    const paid = await page.request.post('/api/frontdesk/checkouts', { data: { clientKey: randomUUID(), visitIds: [id], expectedTotal: totalAmount, payments } });
+    expect(paid.ok(), await paid.text()).toBe(true);
+    return totalAmount;
+  } finally {
+    await rate(rules.hkdRatePpm);
+  }
 }
 
 test('按钱箱交班：后台切换 → 选钱箱开班 → 别人加入、收款记进来 → 交班 → 切回按人交班', async ({ page, playwright, baseURL }, info) => {
@@ -56,6 +82,7 @@ test('按钱箱交班：后台切换 → 选钱箱开班 → 别人加入、收�
     }
 
     // ② 交班页：选钱箱、登记备用金、开班
+    await page.clock.install();
     await page.goto('/crm/shift');
     await page.getByTestId('shift-drawer').selectOption(k1.key);
     await page.getByTestId('shift-opening-cash').fill('200');
@@ -64,8 +91,29 @@ test('按钱箱交班：后台切换 → 选钱箱开班 → 别人加入、收�
     await expect(open).toContainText(k1.label);
     await expect(page.getByTestId('shift-members')).toContainText('林岚');
 
+    // 另一端在确认期间交班并用同一个钱箱重新开班，页面直接从上一班刷新到下一班。
+    const cash = page.getByTestId('shift-counted-cash');
+    const note = page.getByLabel('交班备注');
+    const refresh = () => refreshOnReturn(page, (url) => url.endsWith('/api/shifts/current'));
+    await cash.fill('201');
+    await note.fill('上一班多一元');
+    await page.getByTestId('shift-reveal').click();
+    await expect(page.getByTestId('shift-reveal-confirm')).toBeVisible();
+    await refresh();
+    await expect(page.getByTestId('shift-reveal-summary')).toContainText('¥201.00');
+    await expect(note).toHaveValue('上一班多一元');
+    await offShift(page.request);
+    const next = await page.request.post('/api/shifts', { data: { openingCash: 20000, drawer: k1.key } });
+    expect(next.ok(), await next.text()).toBe(true);
+    const shift = (await next.json()) as ShiftRecord;
+    await refresh();
+    await expect(open).toContainText(shift.shiftNo);
+    await expect(page.getByTestId('shift-reveal-confirm')).toHaveCount(0);
+    await expect(cash).toHaveValue('');
+    await expect(note).toHaveValue('');
+    await expect(page.getByTestId('shift-reveal')).toBeDisabled();
+
     // ③ 阿杰加入同一个钱箱，他的现金充值记到这个钱箱的班次
-    const shift = ((await (await page.request.get('/api/shifts/current')).json()) as { shift: ShiftRecord }).shift;
     expect((await ajie.post(`/api/shifts/${shift.id}/join`, { data: {} })).ok()).toBe(true);
     const phone = `194${String(Date.now()).slice(-8)}`;
     const m = (await (await ajie.post('/api/members', { data: { name: `E2E 钱箱 ${phone.slice(-4)}`, phone } })).json()) as { id: number };
@@ -77,28 +125,38 @@ test('按钱箱交班：后台切换 → 选钱箱开班 → 别人加入、收�
       r = await ajie.post('/api/recharges', { data: { ...body, idempotencyKey: randomUUID(), bonusAmount: err.error.details!.bonusCents } });
     }
     expect(r.ok(), await r.text()).toBe(true);
-    await page.reload();
+    await refresh();
     await expect(page.getByTestId('shift-members')).toContainText('阿杰');
     // 交班盲点默认开（CX72）：各人经办的金额在提交实点以后才显示（第 ④ 步再看）
     await expect(page.getByTestId('shift-operators')).toHaveCount(0);
     // 阿杰离开钱箱：班次照常开着
     expect((await ajie.post(`/api/shifts/${shift.id}/leave`, { data: {} })).ok()).toBe(true);
-    await page.reload();
+    const hkd = await takeHkd(page);
+    await refresh();
     await expect(page.getByTestId('shift-members')).toContainText('阿杰');
     await expect(open).toContainText('当班中');
 
-    // ④ 交班：实点 = 应有（备用金 200 + 阿杰收的现金 5,000）。交班盲点默认开（CX72）：先提交实点，才显示差额
-    await page.getByTestId('shift-counted-cash').fill('5200');
+    // ④ 交班：港元短一仙，人民币实点 = 应有（备用金 200 + 阿杰收的现金 5,000）。交班盲点默认开（CX72）：先提交实点，才显示差额
+    await cash.fill('5200');
+    await page.getByTestId('shift-counted-hkd').fill(((hkd - 1) / 100).toFixed(2));
     await expect(page.getByTestId('shift-blind')).toBeVisible();
     await page.getByTestId('shift-reveal').click();
     // 提交实点前再确认一次（S2 流程测试 #7）：写着实点金额，确认了才提交
     await expect(page.getByTestId('shift-reveal-summary')).toContainText('¥5,200.00');
     await page.getByTestId('shift-reveal-confirm').click();
     await expect(page.getByTestId('shift-diff')).toContainText('与应有一致');
+    const shortage = '港元短款 HK$0.01';
+    await expect(page.getByTestId('shift-diff-hkd')).toContainText(shortage);
     await expect(page.getByTestId('shift-operators')).toContainText('阿杰');
     await page.getByTestId('shift-close').click();
     await expect(page.getByText(/已交班 BC/)).toBeVisible();
-    await expect(page.getByTestId('shift-list')).toContainText(`${k1.label}（林岚、阿杰）`);
+    await expect(page.locator('[data-mo-out="toast"]').filter({ hasText: shift.shiftNo })).toContainText(shortage);
+    const row = page.getByTestId('shift-list').getByRole('button').filter({ hasText: shift.shiftNo });
+    await expect(row).toContainText(`${k1.label}（林岚、阿杰）`);
+    await expect(row).toContainText(shortage);
+    await expect(row).not.toContainText('现金一致');
+    await page.goto(`/print/shift/${shift.id}`);
+    await expect(page.getByTestId('print-shift-conclusion')).toHaveText(shortage);
   } finally {
     // 交班方式是全店的规则：切回按人交班，之后的用例照旧；中途失败留下的钱箱班次交掉
     await offShift(ajie, true);
