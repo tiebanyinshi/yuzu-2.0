@@ -4,10 +4,12 @@
 //   · 从 1194 以前的旧库一路升上来：足浴包房、轰趴房各自补上能做的分类，按摩房几种合到一起；棋牌房照旧不能做；存过的列（空的也算）一样不动；
 //   · 已经升到 1198 的库（测试服）：只补没有的列，门店在「项目与房间」里存过、改过的不动，首选不动；再跑一遍不变；
 //   · 分店没有自己的设置行：按本店房型补，写进本店那一行，不动总店。
+// 1194 把「整类都会」的技师展开成一项一项时只取了在用的项目：当时停用、以后重新上架的（留着的草稿价目表启用时就会）派不了这位技师
+//   （TECHNICIAN_UNAVAILABLE）。这里把漏掉的补上：升级以后存过一次的技师（skills 已清空）、升级以后才建的项目不动。
 import { readFile } from 'node:fs/promises';
 import { describe, expect, it } from 'vitest';
 import { migrate } from '../src/server/migrate';
-import { schemaWhere, upgradeSql } from './helpers';
+import { migrateBefore, schemaWhere, upgradeSql } from './helpers';
 
 const FILE = '1199_massage_matrix_party_rooms.sql';
 const sql = upgradeSql();
@@ -95,7 +97,13 @@ describe('迁移 1199 · 升级时漏掉、填少了的房型补上「项目与�
       await space(code, type, id, z);
     // 按摩房：门店把采耳也勾上了，与 1194 填的不是一模一样
     const massage = await factory('按摩房');
-    const saved = { itemCategoryIds: { [closed]: [], [edited]: [b], [massage]: [a, c] }, itemCategories: { [closed]: [], [edited]: ['包房足浴'], [massage]: ['大堂按摩', '采耳'] }, itemPreferredIds: { [edited]: [b] }, itemPreferred: { [edited]: ['包房足浴'] }, cleaningMinutes: 7 };
+    const saved = {
+      itemCategoryIds: { [closed]: [], [edited]: [b], [massage]: [a, c] },
+      itemCategories: { [closed]: [], [edited]: ['包房足浴'], [massage]: ['大堂按摩', '采耳'] },
+      itemPreferredIds: { [edited]: [b] },
+      itemPreferred: { [edited]: ['包房足浴'] },
+      cleaningMinutes: 7,
+    };
     await sql`INSERT INTO settings (key, value) VALUES ('room_center_rules', ${sql.json(saved)})`;
     const [branch] = await sql<{ id: number }[]>`INSERT INTO stores (code, name, entity_id) SELECT 'B1199', '分店', entity_id FROM stores WHERE id = 1 RETURNING id::int AS id`;
     const bz = await floor(branch!.id);
@@ -116,6 +124,67 @@ describe('迁移 1199 · 升级时漏掉、填少了的房型补上「项目与�
     await sql.unsafe(await readFile(new URL(`../docs/rollback/${FILE.replace('.sql', '.down.sql')}`, import.meta.url), 'utf8'));
     expect(await migrate(sql)).toEqual([FILE]);
     expect(await rulesOf()).toEqual(r);
+  });
+
+  const item = async (name: string, categoryName: string, o: { active?: boolean; group?: number | null; massage?: boolean } = {}) =>
+    (
+      await sql<{ id: number }[]>`
+        INSERT INTO service_items (name, category, price, duration_minutes, technician_required, active, room_group_id)
+        VALUES (${name}, ${categoryName}, 39800, 60, ${o.massage ?? true}, ${o.active ?? true}, ${o.group ?? null}) RETURNING id::int AS id`
+    )[0]!.id;
+  const tech = async (no: string, skills: string[], itemIds: number[] = []) =>
+    (
+      await sql<{ id: number }[]>`
+        INSERT INTO technicians (tech_no, name, gender, grade, skills, skill_item_ids) VALUES (${no}, ${`技师${no}`}, 'female', 'professional', ${skills}, ${itemIds}) RETURNING id::int AS id`
+    )[0]!.id;
+  const canDo = async (id: number) => (await sql<{ ids: number[]; all: boolean }[]>`SELECT skill_item_ids::int[] AS ids, all_items AS "all" FROM technicians WHERE id = ${id}`)[0]!;
+  const byId = (...ids: number[]) => ids.toSorted((a, b) => a - b);
+
+  it('旧库里整类都会的技师：当时停用的项目也补上，重新上架还派得了；没勾的分类、非技师项目不补', async () => {
+    await schemaWhere(sql, before(1194));
+    await itemGroups(['SPA', '头疗']);
+    const [spa, head] = (await sql<{ id: number }[]>`SELECT id::int AS id FROM item_room_groups ORDER BY sort_order`).map((g) => g.id);
+    // 旧分类名「SPA身体」与项目分类「SPA」不同名：1194 会把停用项目的分类也刷成「SPA」，只能从规格快照里认
+    const on = await item('经典SPA', 'SPA身体', { group: spa! });
+    const off = await item('瑞典式深度舒压SPA', 'SPA身体', { group: spa!, active: false });
+    const offPlain = await item('冬季暖灸SPA', 'SPA身体', { active: false });
+    const offHead = await item('草本头疗', '头疗', { group: head!, active: false });
+    await item('SPA 精油（零售）', 'SPA身体', { active: false, massage: false });
+    const whole = await tech('812', ['SPA身体']);
+    const both = await tech('813', ['SPA身体', '头疗']);
+    const single = await tech('814', [], [on]);
+    const every = await tech('815', []);
+
+    await migrate(sql);
+    expect((await canDo(whole)).ids).toEqual(byId(on, off, offPlain));
+    expect((await canDo(both)).ids).toEqual(byId(on, off, offPlain, offHead));
+    expect((await canDo(single)).ids).toEqual([on]);
+    expect(await canDo(every)).toEqual({ ids: [], all: true });
+  });
+
+  it('已经升到 1198 的库：漏掉的照补；升级以后存过的技师、升级以后才建或换类的项目不动；再跑不变', async () => {
+    await schemaWhere(sql, before(1194));
+    await itemGroups(['SPA', '头疗']);
+    const [spa, head] = (await sql<{ id: number }[]>`SELECT id::int AS id FROM item_room_groups ORDER BY sort_order`).map((g) => g.id);
+    const on = await item('经典SPA', 'SPA身体', { group: spa! });
+    const off = await item('瑞典式深度舒压SPA', 'SPA身体', { group: spa!, active: false });
+    const moved = await item('头部舒缓', '头疗', { group: head!, active: false });
+    const whole = await tech('812', ['SPA身体']);
+    const saved = await tech('813', ['SPA身体']);
+    await migrateBefore(sql, FILE);
+    // 升级以后：813 在技师档案存过一次（旧列清空、只留在用的那一项）；新建一项；头疗那一项换进 SPA
+    await sql`UPDATE technicians SET skills = '{}'::text[] WHERE id = ${saved}`;
+    await sql`UPDATE service_items SET category = 'SPA', room_group_id = ${spa!} WHERE id = ${moved}`;
+    await item('新上的SPA', 'SPA身体', { active: false });
+    expect((await canDo(whole)).ids).toEqual([on]);
+
+    expect(await migrate(sql)).toEqual([FILE]);
+    expect((await canDo(whole)).ids).toEqual(byId(on, off));
+    expect((await canDo(saved)).ids).toEqual([on]);
+
+    await sql.unsafe(await readFile(new URL(`../docs/rollback/${FILE.replace('.sql', '.down.sql')}`, import.meta.url), 'utf8'));
+    expect(await migrate(sql)).toEqual([FILE]);
+    expect((await canDo(whole)).ids).toEqual(byId(on, off));
   });
 
   it('全新空库（没有项目分类）：不写多余的设置行', async () => {

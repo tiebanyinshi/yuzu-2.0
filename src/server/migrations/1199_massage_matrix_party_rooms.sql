@@ -6,8 +6,10 @@
 --   这里照 1194 的同一张对照表：① 没有的列补上（多看组头和名下房间的业态）；② 与 1194 自动填的一模一样、又认出不止一种的，把几种合到一起
 --   （与后台「按店主说的填好」同一个算法，src/shared/room-waits.ts suggestedItemCategories）。
 --   别的列一律不动：门店自己改过的、存成空的（「都不做」）都照旧；首选不动。可以重复跑。
--- 只改一行设置（settings / store_settings 的 room_center_rules），不改表结构，不碰单据与账本。
--- 风险已知：只放宽能做的分类，不收紧；补多了在后台「房间 → 项目与房间」去掉勾就行。回滚见 docs/rollback/1199_massage_matrix_party_rooms.down.sql。
+-- 顺带补一处技师技能：1194 把「整类都会」（technicians.skills）展开成一项一项（skill_item_ids）时只取了在用的项目，当时停用、以后重新上架的
+--   （启用留着的草稿价目表就会）派不了这位技师（TECHNICIAN_UNAVAILABLE）。按升级前的分类把漏掉的补上，说明见下面第二段。
+-- 只改设置一行（settings / store_settings 的 room_center_rules）和技师的可做项目，不改表结构，不碰单据与账本。
+-- 风险已知：只放宽，不收紧；补多了在后台「房间 → 项目与房间」、技师档案里去掉勾就行。回滚见 docs/rollback/1199_massage_matrix_party_rooms.down.sql。
 
 DO $$
 DECLARE
@@ -100,3 +102,31 @@ BEGIN
     END IF;
   END LOOP;
 END $$;
+
+-- 技师技能：1194 之后没再存过的技师（旧列 skills 还留着；存一次就清空）按升级前的分类补齐当时停用的项目。
+--   升级前的分类：1194 把有项目分类的项目（停用的也算）的 category 刷成了项目分类的名字，旧名记在规格快照里（第一条 until_at 不早于 1194 的就是）；
+--   没有快照的没被改过，用现在的。升级以后才建的项目不补（从那时起按单品开通，MC1）；补完超过 500 项（后台能存的上限）的整位不动。
+WITH unified AS (
+  SELECT applied_at FROM schema_migrations WHERE version = '1194_massage_category_unification.sql'
+), old_item AS (
+  SELECT i.id,
+         COALESCE(NULLIF(btrim(COALESCE(
+           (SELECT h.category FROM service_item_spec_history h WHERE h.item_id = i.id AND h.until_at >= u.applied_at ORDER BY h.until_at, h.id LIMIT 1),
+           i.category)), ''), '其他') AS category
+  FROM service_items i, unified u
+  WHERE i.technician_required AND i.dish_deleted_at IS NULL AND i.created_at <= u.applied_at
+), filled AS (
+  SELECT t.id, array_agg(DISTINCT x.item_id ORDER BY x.item_id) AS ids
+  FROM technicians t
+  CROSS JOIN LATERAL (
+    SELECT unnest(t.skill_item_ids) AS item_id
+    UNION
+    SELECT o.id FROM old_item o WHERE o.category = ANY (t.skills)
+  ) x
+  WHERE NOT t.all_items AND cardinality(t.skills) > 0
+  GROUP BY t.id
+)
+UPDATE technicians t
+SET skill_item_ids = f.ids, updated_at = clock_timestamp()
+FROM filled f
+WHERE t.id = f.id AND cardinality(f.ids) <= 500 AND t.skill_item_ids IS DISTINCT FROM f.ids;
