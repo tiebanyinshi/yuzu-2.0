@@ -25,7 +25,7 @@ import { NightSlipDraft } from './NightSlip';
 import { GuestItemNotes } from './roomDeskGuest';
 import { techByText, techHits, type ArrangeRow } from './roomArrangeModel';
 import { pickedText } from './roomArrangePickers';
-import { canDo, isDual, roomName, techLabel, tierAsked, tierLabel } from './roomDeskModel';
+import { canDo, isDual, roomName, techLabel, techPick, tierAsked, tierLabel } from './roomDeskModel';
 import { capacityText, notIdleText } from './roomDeskCrm';
 
 export interface ArrangeColumnProps {
@@ -280,7 +280,7 @@ export function ArrangeColumn(p: ArrangeColumnProps) {
                 <div className="flex items-center gap-1">
                   <p className="flex min-h-11 w-full min-w-0 flex-col justify-center rounded-md border border-line bg-card px-3 py-1.5 text-[13.5px]" data-testid={`arrange-tech-picked-${n}`}>
                     <span className="truncate font-semibold text-ink">
-                      {CALL_TYPE_LABELS[r.callType ?? 'designated']} · {techLabel(picked)}
+                      {CALL_TYPE_LABELS[r.callType ?? 'designated']} · {techPick(picked)}
                     </span>
                     <span className={cn('text-[12px]', p.techAhead ? 'font-medium text-ember-deep' : 'truncate text-ink-3')} data-testid={`arrange-tech-state-${n}`}>
                       {p.techAhead ?? notIdleText(picked) ?? '空闲'}
@@ -347,7 +347,7 @@ export function ArrangeColumn(p: ArrangeColumnProps) {
                             className="tap relative h-8 rounded-full border border-line bg-card px-2.5 text-[12.5px] font-semibold text-ink-2 transition-colors hover:border-pine hover:text-ink disabled:cursor-not-allowed disabled:opacity-50"
                             data-testid={`arrange-tech-opt-${n}-${t.techNo}`}
                           >
-                            {techLabel(t)}
+                            {techPick(t)}
                             {busy ? `（${busy}）` : ''}
                             {held && <span className="ml-1 font-medium text-yuzu-deep">{held}</span>}
                           </button>

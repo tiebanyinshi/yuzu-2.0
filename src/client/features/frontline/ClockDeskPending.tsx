@@ -21,7 +21,7 @@ import type { useFrontdeskOp } from '../frontdesk/pending';
 import type { useAsk } from './deskKit';
 import type { BookingCarry } from './clockDeskModel';
 import type { TechHolds, TechPick } from './techHolds';
-import { byTechNo, canDo, cantServe, dispatchable, dualTierFor, priceFor, rotationQueue, techLabel } from './roomDeskModel';
+import { byTechNo, canDo, cantServe, dispatchable, dualTierFor, priceFor, rotationQueue, techLabel, techPick } from './roomDeskModel';
 
 type Ctx = {
   board: ClockroomBoard | undefined;
@@ -53,9 +53,9 @@ async function pickTech(c: Ctx, item: ServiceItem, tier: PriceTier | null, head:
   const v = await kit.askFor({
     ...head,
     options: [
-      ...(booked && bookedCall ? [{ label: `预约的 ${techLabel(booked)}`, sub: `记${CALL_TYPE_LABELS[bookedCall]} · ${stateText(booked)}`, value: 'booked' }] : []),
-      { label: '轮钟', sub: queue[0] ? `轮到 ${techLabel(queue[0])}` : '现在没有空闲、会做的', value: 'rotation' },
-      ...list.slice(0, booked ? 7 : 8).map((t) => ({ label: techLabel(t), sub: stateText(t), value: String(t.id) })),
+      ...(booked && bookedCall ? [{ label: `预约的 ${techPick(booked)}`, sub: `记${CALL_TYPE_LABELS[bookedCall]} · ${stateText(booked)}`, value: 'booked' }] : []),
+      { label: '轮钟', sub: queue[0] ? `轮到 ${techPick(queue[0])}` : '现在没有空闲、会做的', value: 'rotation' },
+      ...list.slice(0, booked ? 7 : 8).map((t) => ({ label: techPick(t), sub: stateText(t), value: String(t.id) })),
     ],
     placeholder: '#工号',
   });

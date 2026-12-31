@@ -231,6 +231,16 @@ describe('排候排的技师（F9 / 操作里的按钮）', () => {
   });
 });
 
+describe('选技师的选项写男女（客人常指定男技师、女技师）', () => {
+  const list = () => techs().map((t) => ({ ...t, gender: t.id === 82 ? 'female' : 'male' }) as BoardTechnician);
+  it('康美养生：换技师、排技师的列表与「轮到谁」工号名字旁边写男 / 女', async () => {
+    const p = ops({ techs: list(), answers: [] });
+    await p.api.swapTech(roomWith(session(FOOT, 83, 'professional')));
+    expect(p.asked[0]!.options!.map((x) => x.label)).toEqual(['轮钟', '82 号 技师82 · 女', '84 号 技师84 · 男']);
+    expect(p.asked[0]!.options![0]!.sub).toBe('轮到 82 号 技师82 · 女');
+  });
+});
+
 describe('安排记录里改技师', () => {
   it('只列做得了这张钟单那一档的；敲做不了的工号当场说明，不提交', async () => {
     const record = {

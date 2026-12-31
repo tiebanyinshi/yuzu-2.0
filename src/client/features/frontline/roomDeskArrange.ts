@@ -92,6 +92,7 @@ import {
   roomName,
   rotationQueue,
   techLabel,
+  techPick,
   tierAsked,
   tierLabel,
   waitFound,
@@ -797,9 +798,9 @@ export function useArrange(c: ArrangeCtx) {
                 : { label: `${techLabel(named)} 改记扩钟`, sub: '结账后到「扩钟提成」页确认金额', value: 'toggle-call' },
             ]
           : []),
-        { label: '轮钟（默认）', sub: queue[0] ? `轮到 ${techLabel(queue[0])}` : '现在没人空：先开房候排，钟房补排技师', value: 'rotation' },
+        { label: '轮钟（默认）', sub: queue[0] ? `轮到 ${techPick(queue[0])}` : '现在没人空：先开房候排，钟房补排技师', value: 'rotation' },
         ...list.slice(0, 8).map((t) => ({
-          label: `指定 ${techLabel(t)}`,
+          label: `指定 ${techPick(t)}`,
           sub:
             c.holds.tech.text(t.id) ??
             (t.busy
@@ -1071,7 +1072,7 @@ export function useArrange(c: ArrangeCtx) {
               ? '轮排 · 现在没人空：先开房候排，钟房补排技师（点钟按 F2 敲工号）'
               : '先开房候排，钟房补排技师（F9）'
             : tech
-              ? `${techLabel(tech)} · ${CALL_TYPE_LABELS[order.call]}${order.skipReason ? `（改派：${order.skipReason}）` : ''}${tech.busy ? '（在钟上，要等钟）' : ''}${techAlso(c.holds.tech, tech.id, !named)}`
+              ? `${techPick(tech)} · ${CALL_TYPE_LABELS[order.call]}${order.skipReason ? `（改派：${order.skipReason}）` : ''}${tech.busy ? '（在钟上，要等钟）' : ''}${techAlso(c.holds.tech, tech.id, !named)}`
               : item
                 ? '技师排位还没取到'
                 : '定了项目再定',

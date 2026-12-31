@@ -28,6 +28,7 @@ import { usageOthers, usagePrimary } from '@shared/usages';
 import { canServe, gradeLabel, gradeTier, tierFor, tierLabelsOf, type TechnicianRules } from '@shared/technicians';
 import type { ServiceItem } from '@shared/types';
 import { formatDateTime } from '../../lib/utils';
+import { genderText } from './clockDeskModel';
 import { SWIPE_SLOW_GAP_MS } from './deskCard';
 import type { Ask, useAsk } from './deskKit';
 import { noGuestReason } from './deskTagText';
@@ -147,6 +148,8 @@ export const DIRTY_LATE_MINUTES = 15;
 
 export const roomName = (r: Pick<RoomCard, 'code' | 'name'>) => spaceLabel(r.code, r.name);
 export const techLabel = (t: Pick<BoardTechnician, 'techNo' | 'name'>) => `${t.techNo} 号 ${t.name}`;
+/** 选技师的选项、「轮到谁」：工号名字旁边写男 / 女（客人常指定男技师、女技师；试营业前排查，2026-12-31） */
+export const techPick = (t: Pick<BoardTechnician, 'techNo' | 'name' | 'gender'>) => `${techLabel(t)} · ${genderText(t)}`;
 
 /** 像不像手牌号（柚子的手牌：1～2 个字母加 1～5 位数字，src/shared/frontdesk.ts） */
 export const tagLike = (s: string) => TAG_CODE_PATTERN.test(normalizeTagCode(s));

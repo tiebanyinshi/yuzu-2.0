@@ -133,6 +133,7 @@ import {
   tagLike,
   tagOptionsOf,
   techLabel,
+  techPick,
   type RoomCommand,
 } from './roomDeskModel';
 import { roomDiningHref, roomOrderHref } from './orderDeskRoom';
@@ -463,7 +464,7 @@ export function RoomDeskPage({ dept = 'kangmei' }: { dept?: RoomDepartment }) {
     for (const t of techs.filter((x) => x.techNo.toUpperCase() === techNo && (/^[#＃jJ]/.test(tok) || !!order)))
       hits.push({
         kind: '技师',
-        label: techLabel(t),
+        label: techPick(t),
         sub: order ? '点钟' : t.busy ? '在忙' : t.state === 'on' ? '空闲' : '不在牌上',
         run: () => {
           if (!order)

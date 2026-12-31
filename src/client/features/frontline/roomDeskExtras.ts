@@ -45,6 +45,7 @@ import {
   roomChargeTargets,
   roomName,
   techLabel,
+  techPick,
   tierAsked,
   tierLabel,
   type RoomTalk,
@@ -311,7 +312,7 @@ export function useRoomExtras(c: ExtrasCtx) {
       options: techs
         .filter(canDo(item, rules, dualTier))
         .slice(0, 9)
-        .map((t) => ({ label: techLabel(t), sub: dispatchable(t) ? '在牌上' : '不在牌上', value: String(t.id) })),
+        .map((t) => ({ label: techPick(t), sub: dispatchable(t) ? '在牌上' : '不在牌上', value: String(t.id) })),
       placeholder: '工号',
     });
     if (!tv) return;

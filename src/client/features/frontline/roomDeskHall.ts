@@ -35,6 +35,7 @@ import {
   rotationQueue,
   roomName,
   techLabel,
+  techPick,
   tierAsked,
   tierLabel,
   type RoomTalk,
@@ -203,10 +204,10 @@ async function fillHall(c: HallCtx, preferBed: Room | null, beds: ReturnType<Roo
       title: `${item.name} · 派给谁`,
       prompt: '回车按轮钟（前面几行派过的跳过）；客人点名敲 #工号',
       options: [
-        ...(booked && bookedCall ? [{ label: `预约的 ${techLabel(booked)}`, sub: `记${CALL_TYPE_LABELS[bookedCall]}`, value: 'booked' }] : []),
-        { label: '轮钟', sub: queue[0] ? `轮到 ${techLabel(queue[0])}` : '现在没有空闲、会做的', value: 'rotation' },
+        ...(booked && bookedCall ? [{ label: `预约的 ${techPick(booked)}`, sub: `记${CALL_TYPE_LABELS[bookedCall]}`, value: 'booked' }] : []),
+        { label: '轮钟', sub: queue[0] ? `轮到 ${techPick(queue[0])}` : '现在没有空闲、会做的', value: 'rotation' },
         ...list.slice(0, booked ? 7 : 8).map((t) => ({
-          label: techLabel(t),
+          label: techPick(t),
           sub: c.holds.tech.text(t.id) ?? (t.busy ? (t.busy.status === 'serving' ? '在钟上，点钟要等钟' : '派了还没到房，点钟要等钟') : t.state === 'rest' ? '暂离' : '空闲'),
           value: String(t.id),
         })),
