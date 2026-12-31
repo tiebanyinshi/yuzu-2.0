@@ -80,8 +80,13 @@ async function withDispatchSlot<T>(fn: () => Promise<T>): Promise<T> {
 const RETRY_BASE_SECONDS = 15;
 const RETRY_MAX_SECONDS = 300;
 const AUTO_RECONCILE_INTERVAL_MS = 5 * 60_000;
-const SWEEP_RETRY_LIMIT = 10;
+/**
+ * 每分钟补发限的是总时长，不是个数（试营业前排查，2026-12-31）：原来一轮最多 10 个，桥断过一阵、300 人在店时要补半小时，
+ * 客人拿着手牌开不了柜。桥不回话试一个就停，照旧不拖长共享的每分钟任务
+ */
 const SWEEP_BUDGET_MS = 5_000;
+/** 花满预算时补了这么多个以上：桥是快的、只是积压多，照样对账；没到这么多就是桥慢，这一轮不对账 */
+const SWEEP_FAST_BRIDGE = 10;
 
 function backoffSeconds(retryCount: number): number {
   return Math.min(RETRY_MAX_SECONDS, RETRY_BASE_SECONDS * 2 ** Math.min(Math.max(0, retryCount - 1), 5));
@@ -725,14 +730,13 @@ export async function retryFailedClothesSync(
   deps: SyncDeps,
   ctx?: OpContext,
   controller: LockerController = lockerControllerFor(deps.config.lockers),
-  opts: { limit?: number; maxDurationMs?: number; stopOnUncertain?: boolean } = {},
-): Promise<{ attempted: number; succeeded: number; failed: number; bridgeUnavailable: boolean }> {
+  opts: { maxDurationMs?: number; stopOnUncertain?: boolean } = {},
+): Promise<{ attempted: number; succeeded: number; failed: number; bridgeUnavailable: boolean; remaining: number }> {
   const storeId = currentStoreId();
   if (!canSyncForStore(deps.config, storeId, controller)) {
     if (ctx) throw new AppError(503, 'LOCKER_SYNC_NOT_CONFIGURED', '还没有接泰格衣柜同步能力（LOCKER_CAPABILITIES 需含 sync）');
-    return { attempted: 0, succeeded: 0, failed: 0, bridgeUnavailable: false };
+    return { attempted: 0, succeeded: 0, failed: 0, bridgeUnavailable: false, remaining: 0 };
   }
-  const limit = opts.limit ?? 50;
   const rows = await deps.sql<{ tagId: string; code: string }[]>`
     SELECT s.tag_id, t.code
     FROM locker_sync_states s
@@ -742,8 +746,8 @@ export async function retryFailedClothesSync(
       AND s.desired_mode IS NOT NULL
       AND s.sync_status IN ('pending', 'failed', 'uncertain')
       AND (${Boolean(ctx)} OR s.next_retry_at IS NULL OR s.next_retry_at <= now())
-    ORDER BY s.updated_at ASC
-    LIMIT ${limit}`;
+    -- 客人在店、等着开柜的先补；空柜关锁晚一会儿不耽误人
+    ORDER BY (s.desired_mode = 'in' AND EXISTS (SELECT 1 FROM visits v WHERE v.tag_id = s.tag_id AND v.status = 'open')) DESC, s.updated_at ASC, s.tag_id`;
   const startedAt = Date.now();
   let attempted = 0;
   let succeeded = 0;
@@ -770,7 +774,7 @@ export async function retryFailedClothesSync(
     },
     (r) => `衣柜 ${r.code}`,
   );
-  return { attempted, succeeded, failed, bridgeUnavailable };
+  return { attempted, succeeded, failed, bridgeUnavailable, remaining: rows.length - attempted };
 }
 
 const BridgeCabinetStatusBody = z.object({
@@ -855,18 +859,18 @@ export async function recordBridgeCabinetStatus(deps: SyncDeps, rawBody: unknown
 }
 
 /** 每分钟后台定时任务（jobs.ts 调用）：有界时间预算 + 桥不可达快速熔断重试失败同步，并在桥可达时每 5 分钟轻量对账 */
-export async function sweepClothesLockerSync(deps: SyncDeps, now = new Date()): Promise<number> {
+export async function sweepClothesLockerSync(deps: SyncDeps, now = new Date(), budgetMs = SWEEP_BUDGET_MS): Promise<number> {
   const cfg = deps.config.lockers;
   const controller = lockerControllerFor(cfg);
   if (!controller.info.canSync) return 0;
   return runInStore(cfg.storeId, async () => {
     const startedAt = Date.now();
     const r = await retryFailedClothesSync(deps, undefined, controller, {
-      limit: SWEEP_RETRY_LIMIT,
-      maxDurationMs: SWEEP_BUDGET_MS,
+      maxDurationMs: budgetMs,
       stopOnUncertain: true,
     });
-    if (r.bridgeUnavailable || Date.now() - startedAt >= SWEEP_BUDGET_MS) return r.succeeded;
+    if (r.bridgeUnavailable) return r.succeeded;
+    if (Date.now() - startedAt >= budgetMs && r.attempted < SWEEP_FAST_BRIDGE) return r.succeeded;
     let gate = autoReconcileGate.get(deps.config);
     if (!gate) {
       gate = every(AUTO_RECONCILE_INTERVAL_MS);

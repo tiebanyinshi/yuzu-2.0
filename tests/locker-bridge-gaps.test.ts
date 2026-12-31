@@ -9,7 +9,7 @@ import { afterAll, beforeAll, expect } from 'vitest';
 import { test } from './steps';
 import type { CheckoutPreview } from '../src/shared/checkout';
 import type { FrontdeskBoard } from '../src/shared/frontdesk';
-import type { LockerSyncItemView, LockerSyncOverview } from '../src/shared/lockers';
+import type { LockerRetryResult, LockerSyncItemView, LockerSyncOverview } from '../src/shared/lockers';
 import type { AppConfig } from '../src/server/config';
 import { startMockTaigeServer, startTaigeLockerBridge, type MockTaigeServer, type TaigeLockerBridge } from '../src/server/devices/taige-v4-bridge';
 import { stageClothesSyncTx, sweepClothesLockerSync, waitForLockerSyncIdle } from '../src/server/modules/locker-sync';
@@ -70,7 +70,8 @@ const stateOf = async (code: string) => {
     SELECT desired_mode, desired_source, desired_seq, applied_mode, sync_status FROM locker_sync_states WHERE tag_id = ${id(code)}`;
   return r;
 };
-const sweep = (at = new Date()) => sweepClothesLockerSync({ sql: ctx.sql, config: ctx.config }, at);
+// 总时长给足：机器慢的时候也按「一轮补完」断言，不靠跑得快
+const sweep = (at = new Date()) => sweepClothesLockerSync({ sql: ctx.sql, config: ctx.config }, at, 120_000);
 const modeOf = (code: string) => taige.cabinets.get(`${code[0]}|${code.slice(1)}|1`)?.runMode;
 const syncedAudits = async () => Number((await ctx.sql<{ n: string }[]>`SELECT count(*) AS n FROM audit_logs WHERE action = 'locker_clothes_synced'`)[0]!.n);
 
@@ -122,5 +123,25 @@ test('柜锁桥没接、中途接上、断开都走得下去', async ({ step }) 
     expect((await boardTag(ctx.app, 'A8067')).lockerFault).toBe('comm_fault');
     taige.setCabinet('A8067', { runStatus: '0', sex: '1' });
     ok(await api(ctx.app, ctx.owner, 'POST', '/api/lockers/sync/reconcile', { pullCards: false }));
+  });
+
+  await step('桥恢复以后不再一分钟只补 10 个：先补在店要解锁的，再补别的', async () => {
+    const codes = Array.from({ length: 30 }, (_, i) => `B${String(8101 + i)}`);
+    await addTags(codes);
+    const inStore = codes.slice(24);
+    const empty = codes.slice(0, 24);
+    const visits: number[] = [];
+    for (const c of inStore) visits.push(await enter(bare, c));
+    // 空柜要关锁的先排上（等得更久），在店要解锁的后排上
+    await ctx.sql`
+      INSERT INTO locker_sync_states (tag_id, store_id, tag_code, desired_mode, desired_seq, desired_source, desired_at, sync_status, next_retry_at, updated_at)
+      SELECT id, store_id, code, 'free', 1, 'cancel', now(), 'pending', now(), now() - interval '10 minutes' FROM hand_tags WHERE code IN ${ctx.sql(empty)}
+      UNION ALL
+      SELECT id, store_id, code, 'in', 1, 'checkin', now(), 'pending', now(), now() FROM hand_tags WHERE code IN ${ctx.sql(inStore)}`;
+    const from = taige.requests.length;
+    expect(await sweep()).toBe(30);
+    const modes = taige.requests.slice(from).filter((r) => r.path === '/clothes/setCabinetIn' || r.path === '/clothes/setCabinetFree');
+    expect(modes.map((r) => r.path)).toEqual([...inStore.map(() => '/clothes/setCabinetIn'), ...empty.map(() => '/clothes/setCabinetFree')]);
+    for (const v of visits) await cancel(ctx.app, v);
   });
 });
