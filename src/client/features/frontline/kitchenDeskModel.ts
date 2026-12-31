@@ -172,7 +172,8 @@ export interface StationSummary {
 export function stationSummaries(board: KitchenBoard, now: number): StationSummary[] {
   return deskStations(board).map((station) => {
     const rows = stationRows(board, station.id);
-    const done = board.items.filter((k) => k.stationId === station.id && !isBarItem(k) && k.status === 'done');
+    // 上一拨客人没划掉的不算（和传菜口、「卡住了」一个判断；试营业前排查，2026-12-31：原来这里还数着、标红，传菜口却没有）
+    const done = board.items.filter((k) => k.stationId === station.id && !isBarItem(k) && !leftBehind(k) && k.status === 'done');
     return {
       station,
       queued: rows.filter((r) => !rowHold(r) && rowStatus(r) === 'queued').length,
@@ -220,7 +221,7 @@ const cellOf = (k: KitchenItem): { key: string; label: string; group: CellGroup 
 
 const GROUP_ORDER: CellGroup[] = ['table', 'room', 'tag', 'other'];
 
-/** 上一拨客人没划掉的：人走了、桌子又给了别人或清好了台（tableReused；平板刷手牌开的台看 tableCleared）。不再列在传菜口和「卡住了」 */
+/** 上一拨客人没划掉的：人走了、桌子又给了别人或清好了台（tableReused；平板刷手牌开的台看 tableCleared）。不再列在传菜口、「卡住了」，也不算总控的「压在传菜口」 */
 const leftBehind = (k: KitchenItem) => k.visitClosed && !!(k.tableReused || k.tableCleared);
 
 /** 传菜口一格一格：后厨的菜（水吧、果吧不进），还没上的；有做好了的格子排前面，可以走的最前 */

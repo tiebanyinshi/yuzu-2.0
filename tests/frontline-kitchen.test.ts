@@ -141,6 +141,8 @@ test('传菜口：一桌、一张手牌、一个房间一格（需求方第 8 �
     ]);
     expect(passCells(b, NOW).map((c) => c.label)).toEqual(['桌 A2']);
     expect(stuckList(b, NOW).map((s) => s.text)).toEqual(['桌 A2 宫保鸡丁 ×1']);
+    // 总控的「压在传菜口」和传菜口一个数（试营业前排查，2026-12-31：原来把 A1 那道旧的也算进去、标红，传菜口却没有）
+    expect(stationSummaries(b, NOW).find((x) => x.station.id === 1)!.pressed).toBe(1);
   });
   await checkStep('敲手牌号、桌号筛到那一格', () => {
     const cells = passCells(board([item({ visitId: 900, tagCode: 'A8001' }), item({ tableSessionId: 3, tableName: 'B04', visitId: null, tagCode: null })]), NOW);
