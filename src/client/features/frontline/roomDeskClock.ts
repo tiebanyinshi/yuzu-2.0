@@ -1,11 +1,13 @@
 /**
  * 房间页 F5 上钟 / 下钟（从 RoomDeskPage.tsx 原样拆出来，页面不过 1500 行）：要到房核对的先问客人的手牌号（技师自己填，不带入）；几个钟先问是哪一个。
- * 上钟前核对客人（CRM 房态 P02 需求 8），对了才开始计时；到房核对开着的走技师填手牌那一步
+ * 上钟前核对客人（CRM 房态 P02 需求 8），对了才开始计时；到房核对开着的走技师填手牌那一步；没到钟就下的先问一句（finishAsk.ts）
  */
 import { normalizeTagCode } from '@shared/frontdesk';
 import type { RoomCard as Room, RoomCenterBoard } from '@shared/room-center';
 import { api, ApiError, errorMessage } from '../../lib/api';
 import { keyed } from '../../lib/keysMode';
+import { serverNowMs } from '../../lib/serverClock';
+import { confirmEarlyFinish } from './finishAsk';
 import { askTag, awaitingOf, openSessionsOf, roomName, type RoomTalk } from './roomDeskModel';
 
 export interface ClockToggleCtx extends RoomTalk {
@@ -78,6 +80,9 @@ export function clockToggle(c: ClockToggleCtx) {
         options: [{ label: '上钟', sub: `${roomName(r)} 从待上钟转服务中`, value: 'go' }],
       });
       if (ok !== 'go') return;
+    } else if (!(await confirmEarlyFinish(kit, s, serverNowMs(), `${roomName(r)} · 手牌 ${one.g.tagCode}`))) {
+      // 上钟、下钟是同一个键：没到钟的先问（JB6，finishAsk.ts）
+      return no(`${s.techNo} 号 ${s.techName}没有下钟`, '还在钟上，计时没断');
     }
     try {
       await applyClock(start ? 'start' : 'finish');
