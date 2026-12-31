@@ -7,7 +7,7 @@
 //       3) 足浴包房改名包房足浴、SPA身体收口为 SPA、助浴/护理标 pool_bath/bath_care、中医标 guest_display_name = 中式理疗、快捷键迁入；
 //       4) 下游（room_center_rules / commission_versions / guest_massage_config / coupon_templates）全部补齐 category_id 且取消不限列；
 //       5) 所有新增约束均已 VALIDATE；
-//   · 执行 docs/rollback/1195.down.sql + 1194.down.sql 回滚并再次 migrate(sql) 重升，确认可逆且幂等。
+//   · 执行 docs/rollback/1199.down.sql + 1195.down.sql + 1194.down.sql 回滚并再次 migrate(sql) 重升，确认可逆且幂等。
 import { readFile } from 'node:fs/promises';
 import { describe, expect, it } from 'vitest';
 import { lineCommission, type CommissionRules } from '../src/shared/clockroom';
@@ -15,7 +15,9 @@ import { migrate } from '../src/server/migrate';
 import { schemaWhere, upgradeSql } from './helpers';
 
 const FILES = ['1194_massage_category_unification.sql', '1195_massage_category_unification_validate.sql'];
-const DOWN = ['1195_massage_category_unification_validate', '1194_massage_category_unification'];
+// 之后靠 1194 的列（项目分类的场地 venue_scope）补落定的迁移（1199）：照真实的先后跟在后面升、倒着回滚
+const LATER = ['1199_massage_matrix_party_rooms.sql'];
+const DOWN = ['1199_massage_matrix_party_rooms', '1195_massage_category_unification_validate', '1194_massage_category_unification'];
 const ROLLBACK = new URL('../docs/rollback/', import.meta.url);
 const sql = upgradeSql();
 
@@ -25,7 +27,7 @@ const rollback = async () => {
 
 describe('迁移 1194、1195 · 按摩及助浴项目分类统一收口（升级、旧账无损、回滚与重升）', () => {
   it('旧库存量无损升级 → 历史提成一分不差 → 回滚再重升通过', async () => {
-    await schemaWhere(sql, (f) => !FILES.includes(f));
+    await schemaWhere(sql, (f) => !FILES.includes(f) && !LATER.includes(f));
 
     const [owner] = await sql<{ id: number }[]>`
       INSERT INTO staff (username, display_name, role, password_hash)
@@ -136,7 +138,7 @@ describe('迁移 1194、1195 · 按摩及助浴项目分类统一收口（升级
       RETURNING id::int AS id`;
 
     // 执行升级（1194 + 1195）
-    expect(await migrate(sql)).toEqual(FILES);
+    expect(await migrate(sql)).toEqual([...FILES, ...LATER]);
 
     // 校验所有新增约束均已 VALIDATE
     const unvalidated = await sql<{ conname: string }[]>`
@@ -222,16 +224,16 @@ describe('迁移 1194、1195 · 按摩及助浴项目分类统一收口（升级
     const [tplAfter] = await sql<{ scopeCategoryIds: number[] }[]>`SELECT scope_category_ids FROM coupon_templates WHERE id = ${tpl!.id}`;
     expect(tplAfter!.scopeCategoryIds.map(Number)).toEqual(expect.arrayContaining([gSpa, gFootRoom]));
 
-    // 回滚 1195 → 1194 并核对新列与迁移记录均已移除
+    // 回滚 1199 → 1195 → 1194 并核对新列与迁移记录均已移除
     await rollback();
-    expect(await sql`SELECT version FROM schema_migrations WHERE version IN ${sql(FILES)}`).toEqual([]);
+    expect(await sql`SELECT version FROM schema_migrations WHERE version IN ${sql([...FILES, ...LATER])}`).toEqual([]);
     const colsLeft = await sql<{ columnName: string }[]>`
       SELECT column_name FROM information_schema.columns
       WHERE table_name = 'item_room_groups' AND column_name IN ('venue_scope', 'guest_display_name', 'gift_eligible', 'hotkey', 'product_category_code')`;
     expect(colsLeft).toEqual([]);
 
     // 再次升级回来：幂等无报错且全部约束已校验
-    expect(await migrate(sql)).toEqual(FILES);
+    expect(await migrate(sql)).toEqual([...FILES, ...LATER]);
     const unvalidated2 = await sql<{ conname: string }[]>`
       SELECT conname FROM pg_constraint
       WHERE conrelid IN ('item_room_groups'::regclass, 'price_catalog_entries'::regclass, 'service_item_spec_history'::regclass)
