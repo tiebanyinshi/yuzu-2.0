@@ -24,6 +24,7 @@ import { isFreeTicket } from '@shared/checkout';
 import { TICKET_AUTH_ENABLED } from '@shared/grants';
 import { formatYuan } from '@shared/money';
 import { INCIDENT_KIND_LABELS } from '@shared/frontdesk-risk';
+import { isLockerNeedsCleaning } from '@shared/lockers';
 import { technicianText } from '@shared/technicians';
 import { consumeCheckinRiskGrant, consumeTicketGrant } from '../../auth/grants';
 import type { AppConfig } from '../../config';
@@ -869,6 +870,7 @@ export async function getBoard(db: Db, config?: AppConfig): Promise<FrontdeskBoa
       guestCategory: string | null;
       lastReleasedAt: Date | null;
       lockerRunStatus: string | null;
+      lockerSource: string | null;
       kidBoys: number | null;
       kidGirls: number | null;
     })[]
@@ -901,7 +903,9 @@ export async function getBoard(db: Db, config?: AppConfig): Promise<FrontdeskBoa
            kids.boys AS kid_boys, kids.girls AS kid_girls,
            -- 泰格衣柜锁实时硬件状态（店主 2026-12-31）：发卡台自动分牌好柜先用、锁异常（lock_fault）的跳过。
            -- 没接桥、15 分钟没再报的不透出：不然网关掉线、桥拆掉以后整店一直「离线」，一张都分不出
-           ${liveRunStatusSql(db, !!config && lockerSyncLive(config))} AS locker_run_status
+           ${liveRunStatusSql(db, !!config && lockerSyncLive(config))} AS locker_run_status,
+           -- 上一位用过、还没打扫（只读）：自动分牌排在打扫过的后面，发卡台取到时提示一句
+           s.desired_source AS locker_source
     FROM hand_tags t
     LEFT JOIN locker_sync_states s ON s.tag_id = t.id AND s.store_id = t.store_id
     LEFT JOIN visits v ON v.tag_id = t.id AND v.status = 'open'
@@ -930,6 +934,7 @@ export async function getBoard(db: Db, config?: AppConfig): Promise<FrontdeskBoa
     cabinetTier: r.cabinetTier,
     lastReleasedAt: r.lastReleasedAt ? new Date(r.lastReleasedAt).toISOString() : null,
     lockerFault: r.lockerRunStatus === 'comm_fault' || r.lockerRunStatus === 'lock_fault' ? (r.lockerRunStatus as 'comm_fault' | 'lock_fault') : null,
+    needsCleaning: isLockerNeedsCleaning({ inStore: r.visitId !== null, desiredSource: r.lockerSource }),
     visit: r.visitId
       ? {
           id: r.visitId,
