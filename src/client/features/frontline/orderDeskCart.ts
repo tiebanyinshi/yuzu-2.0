@@ -7,6 +7,7 @@ import { useEffect, useRef } from 'react';
 import type { DiningGuest, MenuDish } from '@shared/dining';
 import type { DishSwapChoice } from '@shared/dishes';
 import { formatYuan } from '@shared/money';
+import { isCustomItem, type CustomItem } from './orderDeskCustom';
 import { isRoomSpot, type RoomSpot } from './orderDeskRoom';
 
 /** 点给谁：手牌（或按房号找到的客人），或者一张已开台的桌（closed：那一桌已经不能再点了，只为处理它那一笔「结果待确认」进来的） */
@@ -28,6 +29,8 @@ export type CartLine = {
   takeaway?: boolean;
   /** 包房套餐里单独等叫的几道（套餐内容里的菜品编号，2026-12-12 RS4） */
   holdParts?: number[];
+  /** F6 临时项目（orderDeskCustom.ts）：带了它的 dishId 是负数、只在这一单里用 */
+  custom?: CustomItem;
 };
 export type Flag = 'hold' | 'urgent' | 'takeaway';
 export const FLAG_LABELS: Record<Flag, string> = { hold: '等叫', urgent: '加急', takeaway: '打包' };
@@ -91,7 +94,15 @@ export function savedTargetOf(t: Target): SavedTarget {
 
 const isLine = (x: unknown): x is CartLine => {
   const l = x as CartLine;
-  return !!l && typeof l.key === 'string' && Number.isInteger(l.dishId) && Number.isInteger(l.quantity) && l.quantity > 0 && typeof l.note === 'string';
+  return (
+    !!l &&
+    typeof l.key === 'string' &&
+    Number.isInteger(l.dishId) &&
+    Number.isInteger(l.quantity) &&
+    l.quantity > 0 &&
+    typeof l.note === 'string' &&
+    (l.dishId < 0 ? isCustomItem(l.custom) : !l.custom)
+  );
 };
 /** 读出来的是不是这一位、没过期、长得对；不对的当没有 */
 export function parseSaved(raw: string | null, staffId: number, now: number): SavedCart | null {

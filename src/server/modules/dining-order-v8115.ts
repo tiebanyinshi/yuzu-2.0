@@ -7,9 +7,10 @@
 // 都不另加锁：权限与菜的分类只读；挂账照旧（来访 → 账单 → 沽清 → 出品单）。
 
 import { z } from 'zod';
-import { DINING_OUTLET_LABELS, diningSlotOf, isRestaurantDrinkSlot, type DiningRules, type DiningSlot } from '@shared/dining';
+import { DINING_OUTLET_LABELS, diningSlotOf, isRestaurantDrinkSlot, type DiningOutlet, type DiningRules, type DiningSlot } from '@shared/dining';
 import { loadDiningOutlets } from './dining-v8139';
 import { assertBarLocations, assertDishLocations } from './dish-locations';
+import { loadCustomStations } from './custom-dishes';
 import { openTagTableOf } from './tag-tables';
 import { canOrderSlot, MAX_DELIVER_ROOM, MAX_ORDER_NOTE, orderDrinksOnly, VOID_BLAMES } from '@shared/dining-v8115';
 import { DEFAULT_ORDER_ROOMS_TEXT, ORDER_SWITCH_LABELS, ORDER_SWITCHES, type OrderSwitch } from '@shared/room-orders';
@@ -100,14 +101,20 @@ async function tablesOn(db: Db): Promise<boolean> {
   return row?.value?.tablesEnabled !== false;
 }
 
+/** 临时项目（点单页 F6）：名称、进哪个档口（custom-dishes.ts 核对过格式） */
+type CustomDish = { name: string; stationId: number };
+/** 临时项目与它的档口属于哪一处 */
+type CustomSlot = { name: string; outlet: DiningOutlet };
+
 /**
- * 单里要选桌的餐厅的菜（菜名）。
+ * 单里要选桌的餐厅的菜（菜名），送到餐厅档口的临时项目也算。
  * 只能在餐厅点酒水的岗位（娱乐部），餐厅的酒水不用选桌：给大厅、包房的客人刷手牌点（店主 2026-12-31，issue #1230）。
  * 别的岗位照旧要选桌
  */
-async function dishesNeedingTable(db: Db, actor: Actor, itemIds: number[]): Promise<string[]> {
+async function dishesNeedingTable(db: Db, actor: Actor, itemIds: number[], customs: readonly CustomSlot[]): Promise<string[]> {
+  const custom = customs.filter((c) => c.outlet === 'restaurant').map((c) => c.name);
   const ids = [...new Set(itemIds)];
-  if (ids.length === 0) return [];
+  if (ids.length === 0) return custom;
   const rows = await db<{ name: string; category: string; diningOutlet: string | null; diningGroup: string; stationName: string | null }[]>`
     SELECT i.name, i.category, i.dining_outlet, i.dining_group, s.name AS station_name
     FROM service_items i LEFT JOIN kitchen_stations s ON s.id = i.station_id WHERE i.id IN ${db(ids)} ORDER BY i.id`;
@@ -117,7 +124,7 @@ async function dishesNeedingTable(db: Db, actor: Actor, itemIds: number[]): Prom
     const slot = diningSlotOf({ outlet: r.diningOutlet, group: r.diningGroup, category: r.category, stationName: r.stationName }, slots);
     return slot.outlet === 'restaurant' && !(drinksOnly && isRestaurantDrinkSlot(slot));
   });
-  return hits.map((r) => r.name);
+  return [...hits.map((r) => r.name), ...custom];
 }
 
 /** 送到这张手牌开着的桌：来访锁住以后再核对一次开着的还是那次开台，返回现在的桌名（刚转了台的写新桌） */
@@ -129,15 +136,13 @@ const tagTableName = (visitId: number, sessionId: number) => async (tx: Tx) => {
 const tagTableChanged = () => conflict('TAG_TABLE_CHANGED', '这张手牌开的台刚刚变了（清了台，或者换了手牌），请重新刷手牌再下单');
 
 /**
- * 临时项目选了档口进厨房（8.2.4）也按出品口核对下单权限（8.2.5，Codex 审查）：没有菜品，按档口名归到出品口
- * （与菜品没设分类时的归法一样：果吧、水吧按档口名，其余归餐厅）。没有小分类，当餐品算：只能点酒水的岗位不能往餐厅的档口下临时项目
+ * 临时项目选了档口进厨房（8.2.4）也按出品口核对下单权限（8.2.5，Codex 审查）：没有菜品，看档口属于哪一处
+ * （后台档口上设的，没设的照名字；custom-dishes.ts 的 loadCustomStations）。没有小分类，当餐品算：只能点酒水的岗位不能往餐厅的档口下临时项目
  */
-export async function assertStationOutlets(db: Db, actor: Actor, lines: { name: string; stationName: string }[]) {
-  if (lines.length === 0) return;
-  const slots = await loadDiningOutlets(db);
+export function assertStationOutlets(actor: Actor, lines: { name: string; outlet: DiningOutlet }[]) {
   denyOutlets(
     actor,
-    lines.map((l) => ({ name: l.name, slot: { outlet: diningSlotOf({ outlet: null, group: null, category: null, stationName: l.stationName }, slots).outlet, group: '' } })),
+    lines.map((l) => ({ name: l.name, slot: { outlet: l.outlet, group: '' } })),
   );
 }
 
@@ -179,8 +184,8 @@ const OrderBody = z
  * 房间点单开关核对（店主 2026-12-19，迁移 1033）：点单页送到房间（deliverRoom 或 toRoom）时，若匹配到本店实际空间或客房，
  * 必须校验本次所有菜品的出品口（餐饮/水吧/果吧）均在该房间的有效点单开关内，避免按摩/SPA/大厅等关闭点单的房型通过点单页绕过。
  */
-async function assertRoomDiningSwitches(db: Db, target: { deliverRoom?: string; toRoom?: boolean; visitId: number }, itemIds: number[]): Promise<void> {
-  if (itemIds.length === 0) return;
+async function assertRoomDiningSwitches(db: Db, target: { deliverRoom?: string; toRoom?: boolean; visitId: number }, itemIds: number[], customs: readonly CustomSlot[]): Promise<void> {
+  if (itemIds.length + customs.length === 0) return;
   let room: { code: string; outlets: OrderSwitch[] } | null = null;
   if (target.toRoom) {
     const [stay] = await db<{ roomId: number; roomNo: string }[]>`
@@ -192,11 +197,13 @@ async function assertRoomDiningSwitches(db: Db, target: { deliverRoom?: string; 
   }
   if (!room) return;
   const ids = [...new Set(itemIds)];
-  const rows = await db<{ name: string; category: string; diningOutlet: string | null; diningGroup: string; stationName: string }[]>`
-    SELECT i.name, i.category, i.dining_outlet, i.dining_group, s.name AS station_name
-    FROM service_items i JOIN kitchen_stations s ON s.id = i.station_id WHERE i.id IN ${db(ids)} ORDER BY i.id`;
+  const rows = ids.length
+    ? await db<{ name: string; category: string; diningOutlet: string | null; diningGroup: string; stationName: string }[]>`
+        SELECT i.name, i.category, i.dining_outlet, i.dining_group, s.name AS station_name
+        FROM service_items i JOIN kitchen_stations s ON s.id = i.station_id WHERE i.id IN ${db(ids)} ORDER BY i.id`
+    : [];
   const slots = await loadDiningOutlets(db);
-  const closed = new Set<OrderSwitch>();
+  const closed = new Set<OrderSwitch>(customs.map((c) => c.outlet).filter((o) => !room.outlets.includes(o)));
   for (const r of rows) {
     const outlet = diningSlotOf({ outlet: r.diningOutlet, group: r.diningGroup, category: r.category, stationName: r.stationName }, slots).outlet;
     if (!room.outlets.includes(outlet)) closed.add(outlet);
@@ -215,7 +222,7 @@ interface OrderPlace {
 
 /**
  * 按房号选客人那一刻就给页面的（试营业前排查，2026-12-31）：这间房没开放的几处点单，和下单时的核对（assertRoomDiningSwitches）认同一处；
- * byTag 是改按手牌点能不能下——桌台开着时餐厅的菜要选桌台（assertNoRestaurantDishes），只能点酒水的岗位不用。不是本店登记的房号下单也不核对，给空的
+ * byTag 是改按手牌点能不能下——桌台开着时餐厅的菜要选桌台（dishesNeedingTable），只能点酒水的岗位不用。不是本店登记的房号下单也不核对，给空的
  */
 export async function closedOutletsOfRoom(db: Db, actor: Actor, roomCode: string) {
   const room = await roomSwitchesByCode(db, roomCode);
@@ -228,7 +235,7 @@ export async function closedOutletsOfRoom(db: Db, actor: Actor, roomCode: string
  * 点单页下单之前（不在事务里）：按出品口核对下单权限；只填房号的给出挂账事务里再核对一次的钩子（PostOptions.toRoom，
  * 出品单的「送到哪」写「房 W301」）。同一编号已有结果的照原样返回第一次的结果，不再核对
  */
-export async function prepareDiningOrder(db: Db, actor: Actor, raw: unknown): Promise<OrderPlace> {
+export async function prepareDiningOrder(db: Db, actor: Actor, raw: unknown, customDishes: readonly CustomDish[] = []): Promise<OrderPlace> {
   const body = parse(OrderBody, raw);
   if (body.tagTable && (body.toRoom || body.roomOnly || body.deliverRoom)) throw badRequest('送到房间与送到桌只能选一样，请刷新后重新下单');
   // 平板刷手牌开的台（试营业前排查，2026-12-31）：点单页选了开着台的手牌，会带上那次开台，菜送到那张桌
@@ -237,14 +244,21 @@ export async function prepareDiningOrder(db: Db, actor: Actor, raw: unknown): Pr
   if (body.roomOnly && !body.deliverRoom) throw badRequest('按房号点单要填房号');
   if (!(await replayed(db, body.clientKey))) {
     const itemIds = (body.lines ?? []).flatMap((l) => (typeof l.itemId === 'number' && Number.isInteger(l.itemId) ? [l.itemId] : []));
+    // 临时项目（F6）没有菜品：看它进的档口属于哪一处，与菜同样核对下单权限、房间开关、要不要选桌
+    const stations = await loadCustomStations(
+      db,
+      customDishes.map((c) => c.stationId),
+    );
+    const customs = customDishes.map((c) => ({ name: c.name, outlet: stations.get(c.stationId)!.outlet }));
     await assertOrderOutlets(db, actor, itemIds);
+    assertStationOutlets(actor, customs);
     if (body.toRoom || body.deliverRoom) {
-      await assertRoomDiningSwitches(db, { deliverRoom: body.deliverRoom, toRoom: body.toRoom, visitId: body.visitId }, itemIds);
+      await assertRoomDiningSwitches(db, { deliverRoom: body.deliverRoom, toRoom: body.toRoom, visitId: body.visitId }, itemIds, customs);
     }
     // 菜品 SKU 表第 2 批：餐厅的菜要选桌台再点（SM17）；送到客房、按房号点的不算（客人不在餐厅坐）。
     // 吧台刷手牌点的水吧、果吧按「水吧台」「果吧台」那一列核对（SM18）
     if (!body.toRoom && !body.roomOnly && !body.deliverRoom && (await tablesOn(db))) {
-      const dishes = await dishesNeedingTable(db, actor, itemIds);
+      const dishes = await dishesNeedingTable(db, actor, itemIds, customs);
       // 没带桌、单里有餐厅的菜的（换版前打开的页面）：这张手牌开着台就是那张桌，不再叫人去选桌台——桌台页的单又叫人回来选手牌，两边互相推
       const table = body.tagTable || dishes.length ? await openTagTableOf(db, body.visitId) : null;
       if (body.tagTable && table?.sessionId !== body.tagTable) throw tagTableChanged();

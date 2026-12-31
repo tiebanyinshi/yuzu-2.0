@@ -9,6 +9,7 @@ import { MAX_MOVE_LINES, normalizeTagCode, TAG_CODE_PATTERN, ZONE_LABELS, type B
 import { CALL_TYPES, canServe, gradeLabel, TECH_TIER_LABELS, technicianText, tierFor, type CallType } from '@shared/technicians';
 import { clockCategoryText, EXTEND_MODES, itemClockCategory, quoteExtension, type ExtendMode } from '@shared/clockroom';
 import { MAX_BILL_LINE_QUANTITY, MAX_DISH_NOTE } from '@shared/dining';
+import { MAX_CUSTOM_DISHES } from '@shared/dining-custom';
 import { writeAudit } from '../../lib/audit';
 import type { Tx } from '../../db';
 import type { Deps, OpContext } from '../../lib/context';
@@ -18,10 +19,11 @@ import { assertBillUnlocked, assertCanFix, assertOpen, businessDate, hashRequest
 import { loadPricedItems, priceLine } from '../pricing';
 import { loadTechnicianRules, loadTechnicians } from '../technicians';
 import { attachSessions, loadClockroomRules, lockQueue, syncSessionAfterVoid, type SessionPostOptions } from '../clockroom';
-import { cancelKitchenItem, createKitchenItems, kitchenStationsOf, loadDiningRules, takeDishLimits } from '../dining';
+import { cancelKitchenItem, createKitchenItems, kitchenStationsOf, takeDishLimits } from '../dining';
 import { authorizeLineVoid } from '../dining-808';
 import { assertOrderOutlets, assertStationOutlets, DeliverRoomField, OrderNoteField, VoidBlameField } from '../dining-order-v8115';
-import { DishLineFields, KitchenFlagFields, kitchenFlagsOf, kitchenPartsOf, limitLinesOf, planDishLines, type ComboPartPlan } from '../dish-lines';
+import { DishLineFields, KitchenFlagFields, kitchenFlagsOf, kitchenPartsOf, limitLinesOf, planDishLines, type ComboPartPlan, type KitchenFlags } from '../dish-lines';
+import { assertCanCustomAmount, customAudit, customFlagsOf, CustomLineExtras, loadCustomStations } from '../custom-dishes';
 import { applyPriceMode, PriceModeFields } from '../dish-price-mode';
 import { lockAddonLines, voidAddonLines, WithAddonsField } from '../dish-addon-void';
 import { assertAfterVisits, backfillDetail, BackfillInput, recordBackfill, resolveBackfill, type Backfill } from './backfill';
@@ -90,9 +92,11 @@ export const PostInput = z
             .positive('出品档口不正确')
             .nullish()
             .transform((v) => v ?? undefined),
+          /** 点单页临时项目（F6）带的份数、口味备注、等叫加急打包；带了份数时金额是单价 */
+          ...CustomLineExtras,
         }),
       )
-      .max(10)
+      .max(MAX_CUSTOM_DISHES)
       .default([]),
     /** 店员确认时看到的本次合计；与服务端按当前价格计算的不一致时拒绝，避免改价后挂错金额 */
     expectedTotal: positiveCents('本次合计'),
@@ -199,9 +203,6 @@ export interface PostResult {
 
 export async function postCharges(deps: Deps, visitId: number, raw: PostInputData, ctx: OpContext, options: PostOptions = {}) {
   const input = parse(PostInput, raw);
-  if (input.customLines.length > 0 && !can(ctx.actor, 'consume.customAmount')) {
-    throw forbidden('当前岗位不能手动输入金额，请从项目中选择');
-  }
   const { clientKey: key, ...payload } = input;
   // 派钟选的房间（v0.7.16）、按哪张预约派（8.0.8）也算进摘要：同一个操作编号换了房间、预约重发会被拒绝；都没有时摘要与升级前完全相同
   const spaceId = options.session?.dispatch?.spaceId;
@@ -218,6 +219,8 @@ export async function postCharges(deps: Deps, visitId: number, raw: PostInputDat
   // 补录纸质单：明细按纸质单上的实际时间登记（营业日按实际时间归属）；带出单员的是补单（8.2.3），只有挂账能补单
   const backfill = resolveBackfill(input.backfill, ctx.actor, undefined, 'charges');
   await runIdempotent(deps, { key, opType: 'bill_post', requestHash }, async (tx) => {
+    // 查过编号以后才核对：入过账的原样重提拿回第一次的结果，不因为权限后来被收走而被拒
+    if (input.customLines.length > 0) assertCanCustomAmount(ctx.actor);
     await options.before?.(tx);
     return (await postChargesTx(tx, deps, visitId, input, { key, requestHash, backfill }, ctx, options)).visitId;
   });
@@ -402,26 +405,29 @@ export async function postChargesTx(tx: Tx, deps: Deps, visitId: number, input: 
     });
   }
   // 8.2.4：选了档口的临时项目照常出厨房单（记在「餐饮」、建出品单；没有菜品，不扣沽清、不扣料）。只读档口，不加锁
-  const customStations = await customLineStations(
+  const customStations = await loadCustomStations(
     tx,
     input.customLines.flatMap((l) => (l.stationId === undefined ? [] : [l.stationId])),
   );
   if (options.outlets) {
-    await assertStationOutlets(
-      tx,
+    assertStationOutlets(
       ctx.actor,
-      input.customLines.flatMap((l) => (l.stationId === undefined ? [] : [{ name: l.name, stationName: customStations.get(l.stationId)!.name }])),
+      input.customLines.flatMap((l) => (l.stationId === undefined ? [] : [{ name: l.name, outlet: customStations.get(l.stationId)!.outlet }])),
     );
   }
+  const customFlags = new Map<Line, KitchenFlags>();
   for (const l of input.customLines) {
     const stationId = l.stationId ?? null;
-    lines.push({
+    if (l.note && stationId === null) throw unprocessable('DISH_NOTE_NOT_ALLOWED', `「${l.name}」不进厨房，不用写口味备注`);
+    if ((l.hold || l.urgent || l.takeaway) && stationId === null) throw unprocessable('DISH_FLAG_NOT_ALLOWED', `「${l.name}」不进厨房，不用标等叫、加急、打包`);
+    const quantity = l.quantity ?? 1;
+    const line: Line = {
       itemId: null,
       name: l.name,
       tier: null,
       unitPrice: l.amount,
-      quantity: 1,
-      amount: l.amount,
+      quantity,
+      amount: l.amount * quantity,
       source: stationId === null ? (options.customSource ?? 'bath') : 'dining',
       technicianId: null,
       callType: null,
@@ -429,12 +435,14 @@ export async function postChargesTx(tx: Tx, deps: Deps, visitId: number, input: 
       techStar: null,
       noDispatch: false,
       stationId,
-      note: '',
+      note: l.note ?? '',
       addonOf: null,
       parts: null,
       clockExtendMode: null,
       plannedMinutes: null,
-    });
+    };
+    lines.push(line);
+    customFlags.set(line, customFlagsOf(l));
   }
   // 8.1.17（docs/DISHES_V8117.md）：做法（分组、加价、必选）与加料（挂在主菜那一行上），点单页、桌台、平板与这里同一个核对；
   // 加价按份加进单价（明细上的单价、金额就是收的钱），做法与「配 主菜」写进出品单的备注。点单页、平板查必选，前台加项目、小程序扫码点餐不查
@@ -516,12 +524,12 @@ export async function postChargesTx(tx: Tx, deps: Deps, visitId: number, input: 
       RETURNING id`;
     lineIds.set(l, row!.id);
   }
-  // 8.3.46：下单时标的等叫、加急、打包（前几行是 input.lines 的那几行，临时项目在后面、都不标）；加料跟着主菜
+  // 8.3.46：下单时标的等叫、加急、打包（前几行是 input.lines 的那几行，临时项目在后面、标在自己那一行）；加料跟着主菜
   const flags = kitchenFlagsOf(
     input.lines,
     lines.slice(0, input.lines.length).map((l) => l.addonOf),
   );
-  const flagOf = new Map(flags.map((f, i) => [lines[i]!, f]));
+  const flagOf = new Map([...flags.map((f, i) => [lines[i]!, f] as const), ...customFlags]);
   const orderNo = await createKitchenItems(tx, {
     visitId: visit.id,
     tableSessionId: null,
@@ -565,12 +573,13 @@ export async function postChargesTx(tx: Tx, deps: Deps, visitId: number, input: 
       const { applyFruitFree, applyWaterGift } = await import('../dining-meals');
       await applyWaterGift(tx, { visitId: visit.id, billId: visit.billId, date, at, opKey: key, staffId: ctx.actor.id, lines: drinks });
       await applyFruitFree(tx, { billId: visit.billId, date, at, opKey: key, staffId: ctx.actor.id, lines: drinks });
-      // 水吧取餐号（8.2.19）：这一单有水吧饮品的发一个当天的号。收银台补单、补录纸质单的已经做过、上过，不发号
-      // （2026-12-04 收银需求 13：收银台下单等于补单，接待台、后厨档口不出单；原来厨房不出单，水吧照样叫号）
-      if (!served) {
-        const { issuePickup } = await import('../dining-pickup');
-        await issuePickup(tx, { orderNo, visitId: visit.id, date, at, itemIds: drinks.map((d) => d.itemId) });
-      }
+    }
+    // 水吧取餐号（8.2.19）：这一单有水吧饮品的发一个当天的号（送到水吧档口的临时项目也算）。收银台补单、补录纸质单的已经做过、上过，不发号
+    // （2026-12-04 收银需求 13：收银台下单等于补单，接待台、后厨档口不出单；原来厨房不出单，水吧照样叫号）
+    const customWater = input.customLines.some((l) => l.stationId !== undefined && customStations.get(l.stationId)!.outlet === 'water');
+    if (!served && (drinks.length || customWater)) {
+      const { issuePickup } = await import('../dining-pickup');
+      await issuePickup(tx, { orderNo, visitId: visit.id, date, at, itemIds: drinks.map((d) => d.itemId), customWater });
     }
   }
   // 畅玩券（店主 2026-12-10，WQ6）：新生乐园门票随门票结（记原价、折成 0；录了的那张票结账时一定收一张畅玩券）。只认后台设的那一项。
@@ -603,9 +612,7 @@ export async function postChargesTx(tx: Tx, deps: Deps, visitId: number, input: 
       total,
       lines: lines.map((l) => `${l.name}×${l.quantity}${l.techText ? `（${l.techText}）` : ''}${l.note ? `（${l.note}）` : ''}`),
       // 8.1.37：手动金额逐行记金额（以前只有名称×数量和合计）
-      ...(input.customLines.length
-        ? { manualLines: input.customLines.map((l) => ({ name: l.name, amount: l.amount, ...(l.stationId ? { station: customStations.get(l.stationId)!.name } : {}) })) }
-        : {}),
+      ...(input.customLines.length ? { manualLines: customAudit(input.customLines, customStations) } : {}),
       // 8.1.39：现场定价、称重的那几行（填的价、斤数、价目的价）
       ...(priceModeDetails.length ? { pricedOnSite: priceModeDetails } : {}),
       ...backfillDetail(backfill),
@@ -619,20 +626,6 @@ export async function postChargesTx(tx: Tx, deps: Deps, visitId: number, input: 
     total,
     lines: lines.map((l) => ({ lineId: lineIds.get(l)!, itemId: l.itemId, name: l.name, unitPrice: l.unitPrice, quantity: l.quantity, amount: l.amount, note: l.note })),
   };
-}
-
-/**
- * 临时项目选的档口（8.2.4）：餐饮功能开着、档口存在而且在用；不行的整笔拒绝。只读、不加锁（与下单选档口一样）
- */
-async function customLineStations(tx: Tx, stationIds: number[]): Promise<Map<number, { id: number; name: string }>> {
-  const ids = [...new Set(stationIds)];
-  if (ids.length === 0) return new Map();
-  if (!(await loadDiningRules(tx)).enabled) throw unprocessable('DINING_DISABLED', '餐饮功能已关闭，临时项目不能选出品档口；请刷新页面');
-  const rows = await tx<{ id: number; name: string; active: boolean }[]>`SELECT id, name, active FROM kitchen_stations WHERE id IN ${tx(ids)}`;
-  if (rows.length !== ids.length) throw notFound('出品档口不存在，请刷新后重新选');
-  const off = rows.find((r) => !r.active);
-  if (off) throw unprocessable('STATION_INACTIVE', `档口「${off.name}」已停用，临时项目请换一个档口`);
-  return new Map(rows.map((r) => [r.id, r]));
 }
 
 export const VoidInput = z.object({

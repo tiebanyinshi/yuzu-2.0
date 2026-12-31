@@ -3,9 +3,9 @@
 //   ① 原地址能打开，四块（菜单、这一单、整页唯一的输入框与一排 F 键、右下「就地问一句」的位置）都在；在餐饮页签行下面画；
 //      入口：侧栏「餐饮」点一下落到点单（侧栏「新版」一栏不再列），页头能跳去另外两页新版；页头没有「旧版下单」，-old 与 /crm/new/order 跳回原地址、查询参数照带；
 //      没有点单权限的账号（只有厨房出品）打开点单：落到厨房出品；
-//   ② 只读的操作：敲手牌号回车选中在店客人，对不上的号有提示；F8 点菜单就地问一句、Esc 退回；F6 临时项目还没有接口，提示「暂未开放」；
+//   ② 只读的操作：敲手牌号回车选中在店客人，对不上的号有提示；F8 点菜单就地问一句、Esc 退回；F6 临时项目问「名称 价格」、几个档口时问送到哪个，加进这一单，没权限的说清楚；
 //      敲菜名首字母搜菜、回车加进这一单、加减份数、F5 口味备注，Esc 按两次才清空（菜单用合成的菜，全程不下单）；
-//   ③ 完整流程（会点单，只在宽度 ≥ 1280 的项目里跑）：自己发一张牌、自己建一道专用菜 → 敲牌号 → 敲首字母加菜 → 回车下单 → F8 在点菜单里看到；
+//   ③ 完整流程（会点单，只在宽度 ≥ 1280 的项目里跑）：自己发一张牌、自己建一道专用菜 → 敲牌号 → 敲首字母加菜 → 回车下单 → F8 在点菜单里看到；临时项目自己开一桌，F6 加两份下单，记到桌上、点菜单里看得到；
 //   ④ 刷卡（需求方 2026-12-01，只在宽度 ≥ 1280 的项目里跑）：自己给三张空牌绑芯片号（E2EC4 开头）、发两张，键盘式读卡器快 / 慢两种滴卡，
 //      合成的菜、不下单，结束时撤销来访、解绑；
 //   ⑤ 三台目标设备的四个尺寸（docs/DEVICES.md）下不横向溢出（在门店电脑这一组里另开窗口，合成的菜，只读）；
@@ -94,10 +94,10 @@ async function freeTag(page: Page) {
 }
 
 /** 菜单取真的（规则、营业日照旧），只把菜换成一道合成的：只读，不碰库里的菜 */
-async function mockMenu(target: Page | BrowserContext, dishes: MenuDish[] = [SYN_DISH]) {
+async function mockMenu(target: Page | BrowserContext, dishes: MenuDish[] = [SYN_DISH], stations?: DiningMenu['stations']) {
   await target.route('**/api/dining/menu', async (route) => {
     const res = await route.fetch();
-    await route.fulfill({ response: res, json: { ...((await res.json()) as DiningMenu), dishes } });
+    await route.fulfill({ response: res, json: { ...((await res.json()) as DiningMenu), dishes, ...(stations ? { stations } : {}) } });
   });
 }
 
@@ -260,7 +260,7 @@ test.describe('前端线 · 点单（新版）', () => {
     expect(writes).toEqual([]);
   });
 
-  test('F 键：F8 点菜单在右下就地问一句、Esc 退回；F6 临时项目提示「暂未开放」', async ({ page }) => {
+  test('F 键：F8 点菜单在右下就地问一句、Esc 退回', async ({ page }) => {
     await login(page, 'linlan');
     await openDesk(page);
 
@@ -275,11 +275,75 @@ test.describe('前端线 · 点单（新版）', () => {
     await expect(ask).toHaveCount(0);
     await expect(page.getByTestId('order-sheet')).toHaveCount(0);
     await expect(page.getByTestId('order-input-label')).toHaveText('手牌');
+  });
 
-    // F6 临时项目：还没有接口，只提示一句
+  test('F6 临时项目：敲「名称 价格」、几个档口时问送到哪个，加进这一单，改份数、写备注和菜一样；敲错了说怎么写、不加；没有「手动输入消费金额」权限的说清楚（合成的菜，不下单）', async ({ page }) => {
+    await login(page, 'linlan');
+    const tag = await inStoreTag(page);
+    test.skip(!tag, '库里此刻没有在店的手牌（只读的用例不自己发牌）');
+    await mockMenu(
+      page,
+      [SYN_DISH, { ...SYN_DISH, id: 990_803, name: '合成凉菜', stationId: 990_802, stationName: '合成明档' }],
+      [
+        { id: 990_801, name: '合成档口', outlet: 'restaurant' },
+        { id: 990_802, name: '合成明档', outlet: 'restaurant' },
+        { id: 990_803, name: '合成空档口', outlet: 'restaurant' },
+      ],
+    );
+    const writes = watchWrites(page);
+    await openDesk(page);
+    await page.getByTestId('order-outlets').getByRole('tab', { name: '餐厅' }).click();
+    await chooseGuest(page, tag!.code);
+    const ask = page.getByTestId('order-ask').getByTestId('ask-panel');
+    const input = page.getByTestId('order-input');
+
+    // 只敲了名称：说怎么写，没有加上
     await page.keyboard.press('F6');
-    await expect(page.getByText('「临时项目」暂未开放')).toBeVisible();
+    await expect(ask).toContainText('临时项目');
+    await input.fill('加一份米饭');
+    await input.press('Enter');
+    await expect(page.getByText('没看懂，没有加上')).toBeVisible();
+    await expect(page.getByTestId('cart-0')).toHaveCount(0);
+
+    // 点按钮和按 F6 一样；两个挂着菜的档口问送到哪个（没挂菜的不列），选第二个
+    await page
+      .getByTestId('order-fkeys')
+      .getByRole('button', { name: /临时项目/ })
+      .click();
+    await input.fill('加一份米饭 3 x2');
+    await input.press('Enter');
+    await expect(ask).toContainText('「加一份米饭」哪个档口做？');
+    await expect(ask).not.toContainText('合成空档口');
+    await ask.getByRole('button', { name: /合成明档/ }).click();
+    const line = page.getByTestId('cart-0');
+    await expect(line).toContainText('加一份米饭');
+    await expect(line).toContainText('× 2');
+    await expect(line).toContainText('临时项目 · 合成明档');
+    await expect(page.getByTestId('order-go')).toContainText(`下单 1 道 · ${formatYuan(600)} · 挂手牌 ${tag!.code}`);
+
+    // 加一份、写口味备注、标等叫都和菜一样
+    await page.keyboard.press('=');
+    await expect(line).toContainText('× 3');
+    await page.keyboard.press('F2');
+    await expect(line).toContainText('等叫');
+    await page.keyboard.press('F5');
+    await expect(ask).toContainText('口味备注');
+    await input.fill('多一点');
+    await input.press('Enter');
+    await expect(line).toContainText('多一点');
+    await expect(page.locator('[role="dialog"]')).toHaveCount(0);
+
+    // 没有权限的：不问，说要什么权限、找谁开
+    await page.route('**/api/auth/me', async (route) => {
+      const response = await route.fetch();
+      const me = (await response.json()) as { permissions: string[] };
+      await route.fulfill({ response, json: { ...me, permissions: me.permissions.filter((x) => x !== 'consume.customAmount') } });
+    });
+    await openDesk(page);
+    await page.keyboard.press('F6');
+    await expect(page.getByText('你的岗位不能点临时项目')).toBeVisible();
     await expect(ask).toHaveCount(0);
+    expect(writes).toEqual([]);
   });
 
   test('敲菜名首字母搜菜、回车加进这一单、+ − 改份数、F5 就地写口味备注；Esc 按两次才清空（合成的菜，全程不下单）', async ({ page }) => {
@@ -480,6 +544,69 @@ test.describe('前端线 · 点单（新版）· 下单', () => {
       if (itemId !== null) await offDish(owner, itemId).catch(() => undefined);
       const admin = await owner.get('/api/admin/dining');
       const station = admin.ok() ? ((await admin.json()) as DiningAdmin).stations.find((s) => s.name === DISH.station) : undefined;
+      if (station?.active) await owner.put(`/api/admin/dining/stations/${station.id}`, { data: { name: station.name, sortOrder: station.sortOrder, active: false } });
+      await owner.dispose();
+    }
+  });
+});
+
+test.describe('前端线 · 点单（新版）· 临时项目下单', () => {
+  test.skip(({ viewport }) => (viewport?.width ?? 0) < 1280, '会开台、点单的流程只在门店电脑尺寸执行一次');
+
+  test('前台开着的桌上按 F6 加两份临时项目 → 回车下单 → 记到这桌、金额对得上，F8 点菜单里看得到', async ({ page }) => {
+    const owner = await ownerApi();
+    const TABLE = 'E2E前端线临时项目桌';
+    const NAME = 'E2E 加一份米饭';
+    /** 专用的餐厅档口：没有就建、停用的启用，结束时停用（演示库里默认一个档口都没有） */
+    const STATION = 'E2E 临时项目档口';
+    let opened = false;
+    try {
+      let admin = await send<DiningAdmin>(owner, 'get', '/api/admin/dining');
+      const old = admin.stations.find((s) => s.name === STATION);
+      if (!old) admin = await send<DiningAdmin>(owner, 'post', '/api/admin/dining/stations', { name: STATION });
+      else if (!old.active) admin = await send<DiningAdmin>(owner, 'put', `/api/admin/dining/stations/${old.id}`, { name: STATION, sortOrder: old.sortOrder, active: true });
+      const station = admin.stations.find((s) => s.name === STATION)!;
+      // 只列这一个档口：并着跑的别的用例也在建档口，不受它们影响
+      await page.route('**/api/dining/menu', async (route) => {
+        const response = await route.fetch();
+        await route.fulfill({ response, json: { ...((await response.json()) as DiningMenu), stations: [{ id: station.id, name: STATION, outlet: 'restaurant' }] } });
+      });
+      const table = await ensureOrderTable(owner, TABLE, { guestLabel: 'E2E 前端线临时项目' });
+      opened = true;
+      await login(page, 'xiaozhou');
+      await openDesk(page);
+      await page.getByTestId('order-outlets').getByRole('tab', { name: '餐厅' }).click();
+      const input = page.getByTestId('order-input');
+      await input.fill(TABLE);
+      await input.press('Enter');
+      await expect(page.getByTestId('order-target')).toContainText(`桌 ${TABLE}`);
+
+      await page.keyboard.press('F6');
+      const ask = page.getByTestId('ask-panel');
+      await expect(ask).toContainText('临时项目');
+      await input.fill(`${NAME} 3 x2`);
+      await input.press('Enter');
+      // 只有一个档口：不问送到哪个，直接加上
+      await expect(page.getByTestId('cart-0')).toContainText(NAME);
+      await expect(page.getByTestId('cart-0')).toContainText(`临时项目 · ${STATION}`);
+      await expect(page.getByTestId('order-go')).toContainText(`下单 1 道 · ${formatYuan(600)} · 记到桌 ${TABLE}`);
+      await page.getByTestId('order-go').click();
+      await expect(page.getByText(`已下单 1 道，记到桌 ${TABLE}`)).toBeVisible({ timeout: 30_000 });
+
+      const { lines } = await getJson<{ lines: { name: string; status: string; source: string; quantity: number; amount: number }[] }>(page, `/api/dining/tables/sessions/${table.sessionId}`);
+      expect(lines.map((l) => [l.name, l.status, l.source, l.quantity, l.amount])).toEqual([[NAME, 'active', 'dining', 2, 600]]);
+
+      await page.keyboard.press('F8');
+      await expect(ask).toContainText('看谁的点菜单');
+      await input.fill(TABLE);
+      await input.press('Enter');
+      const sheet = page.getByTestId('order-sheet');
+      await expect(sheet.getByTestId('sheet-0')).toContainText(NAME);
+      await expect(sheet).toContainText('一共 2 份 · 没上 2 份');
+    } finally {
+      if (opened) await closeOrderTable(owner, TABLE);
+      const admin = await owner.get('/api/admin/dining');
+      const station = admin.ok() ? ((await admin.json()) as DiningAdmin).stations.find((s) => s.name === STATION) : undefined;
       if (station?.active) await owner.put(`/api/admin/dining/stations/${station.id}`, { data: { name: station.name, sortOrder: station.sortOrder, active: false } });
       await owner.dispose();
     }

@@ -155,13 +155,15 @@ export async function diningLedger(db: Db, q: DiningLedgerQuery): Promise<Dining
     SELECT l.id, l.business_date::text AS business_date, l.posted_at, coalesce(h.code, '') AS tag_code, coalesce(dt.name, '') AS table_name,
            l.name, coalesce(nullif(si.category, ''), '未分类') AS category, l.quantity, l.unit_price, l.amount, l.status, l.void_reason,
            ki.status AS kitchen_status, st.display_name AS posted_by_name,
-           si.dining_outlet, si.dining_group, ks.name AS station_name, pk.perk, va.detail AS void_detail
+           CASE WHEN l.item_id IS NULL THEN kst.outlet ELSE si.dining_outlet END AS dining_outlet, si.dining_group, CASE WHEN l.item_id IS NULL THEN kst.name ELSE ks.name END AS station_name, pk.perk, va.detail AS void_detail
     FROM bill_lines l JOIN staff st ON st.id = l.posted_by
     JOIN bills bb ON bb.id = l.bill_id AND bb.store_id = ${currentStoreId()}
     LEFT JOIN service_items si ON si.id = l.item_id LEFT JOIN kitchen_stations ks ON ks.id = si.station_id
     LEFT JOIN visits v ON v.bill_id = l.bill_id LEFT JOIN hand_tags h ON h.id = v.tag_id
     LEFT JOIN table_sessions ts ON ts.bill_id = l.bill_id LEFT JOIN dining_tables dt ON dt.id = ts.table_id
     LEFT JOIN kitchen_items ki ON ki.bill_line_id = l.id
+    -- 临时项目（没有菜品）看它进的档口属于哪一处
+    LEFT JOIN kitchen_stations kst ON kst.id = ki.station_id
     -- 赠送 / 折扣（8.1.15）：没反结账的结账单上，签赠券抵掉的行是赠送，别的券、会员折扣抵到的行是折扣
     LEFT JOIN LATERAL (
       SELECT CASE WHEN bool_or(p.method = 'store_coupon' AND coalesce(ct.gift, false)) THEN 'gift' ELSE 'discount' END AS perk
@@ -299,10 +301,11 @@ export async function dishVoids(db: Db, deps: Deps, q: { from: string; to: strin
     SELECT l.id, l.name, l.quantity, l.amount, l.void_reason, l.voided_at, vs.display_name AS voided_by_name, ps.display_name AS posted_by_name,
            coalesce(h.code, '') AS tag_code, coalesce(dt.name, '') AS table_name,
            a.detail->>'approval' AS approval, a.detail->>'approverName' AS approver_name,
-           si.category, si.dining_outlet, si.dining_group, ks.name AS station_name
+           si.category, CASE WHEN l.item_id IS NULL THEN kst.outlet ELSE si.dining_outlet END AS dining_outlet, si.dining_group, CASE WHEN l.item_id IS NULL THEN kst.name ELSE ks.name END AS station_name
     FROM bill_lines l JOIN staff vs ON vs.id = l.voided_by JOIN staff ps ON ps.id = l.posted_by
     JOIN bills bb ON bb.id = l.bill_id AND bb.store_id = ${currentStoreId()}
     LEFT JOIN service_items si ON si.id = l.item_id LEFT JOIN kitchen_stations ks ON ks.id = si.station_id
+    LEFT JOIN kitchen_items ki ON ki.bill_line_id = l.id LEFT JOIN kitchen_stations kst ON kst.id = ki.station_id
     LEFT JOIN visits v ON v.bill_id = l.bill_id LEFT JOIN hand_tags h ON h.id = v.tag_id
     LEFT JOIN table_sessions ts ON ts.bill_id = l.bill_id LEFT JOIN dining_tables dt ON dt.id = ts.table_id
     LEFT JOIN LATERAL (

@@ -224,6 +224,17 @@ export function stationOutletByName(name: string): DiningOutlet {
   return 'restaurant';
 }
 
+/** 档口属于哪一处：后台设的，没设的（启动换算之前）照名字 */
+export const stationOutletOf = (s: { outlet: string | null; name: string }): DiningOutlet => (isDiningOutlet(s.outlet) ? s.outlet : stationOutletByName(s.name));
+
+/**
+ * 出品单上的临时项目（没有菜品）算哪一处：看它进的档口。水吧、果吧的档口在吧台屏上做、客人来取；餐厅的档口为空——在厨房屏上做，与原来一样
+ */
+export const customItemOutlet = (s: { stationOutlet: string | null; stationName: string }): DiningOutlet | null => {
+  const outlet = stationOutletOf({ outlet: s.stationOutlet, name: s.stationName });
+  return outlet === 'restaurant' ? null : outlet;
+};
+
 export const outletDef = (key: DiningOutlet, outlets: readonly DiningOutletDef[] = DINING_OUTLETS): DiningOutletDef => outlets.find((o) => o.key === key)!;
 
 /** 入口与小分类配得上：果吧的小分类为空，餐厅、水吧必须是自己的小分类之一 */
@@ -553,6 +564,8 @@ export interface DiningMenu {
   zones?: { id: number; name: string; active: boolean }[];
   /** 厨房屏停用时收不到纸单的档口（没绑打印机、本机打印）：点单页、桌台页提醒口头告诉厨房；没有为空（试营业前排查，2026-12-31） */
   noPaper?: import('./kitchen-print').KitchenNoPaper | null;
+  /** 在用的出品档口与它属于哪一处：点单页 F6 临时项目选送到哪个档口（docs/FRONTLINE_ORDER_API.md 第 4 项） */
+  stations?: { id: number; name: string; outlet: DiningOutlet }[];
 }
 
 /** 点单页按手牌找在店客人（服务员不一定有前台权限，只给点单需要的信息） */

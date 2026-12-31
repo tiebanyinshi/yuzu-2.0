@@ -4,7 +4,8 @@
  */
 import type { DiningGuest, DiningReceipt, MenuDish, PendingDish, TableSessionDetail, TablesBoard } from '@shared/dining';
 import { ORDER_SWITCH_LABELS, ORDER_SWITCHES, type OrderSwitch } from '@shared/room-orders';
-import { formatYuan } from '@shared/money';
+import { MAX_OPEN_PRICE, parseWeight, weighedAmount, weightText } from '@shared/dish-price-mode';
+import { formatYuan, parseYuan } from '@shared/money';
 import { api, ApiError, errorMessage } from '../../lib/api';
 import type { useToast } from '../../components/Toast';
 import { openTableHint } from '../dining/diningTabs';
@@ -172,3 +173,30 @@ export const orderNosBefore = (t: Target) =>
   receiptOf(t)
     .then(orderNosOf)
     .catch(() => null);
+
+/** 称重、时价（就地问，不弹窗）：时价问今天的价；称重先问几斤，再问每斤单价（空着回车 = 价目上的价） */
+export async function askPrice(d: MenuDish, kit: ReturnType<typeof useAsk>, toast: Toast): Promise<{ customPrice?: number; weight?: number } | null> {
+  if (d.priceMode === 'open') {
+    const v = await kit.askFor({ title: '时价', prompt: `「${d.name}」今天每份多少钱？`, placeholder: '例如 128' });
+    if (v === null) return null;
+    const cents = parseYuan(v);
+    if (!cents || cents <= 0 || cents > MAX_OPEN_PRICE) return (toast({ tone: 'error', title: '没看懂这个价', body: '敲一个大于 0 的金额，例如 128 或 128.5' }), null);
+    return { customPrice: cents };
+  }
+  const w = await kit.askFor({ title: '称重', prompt: `「${d.name}」几斤？（最多两位小数）`, placeholder: '例如 1.35' });
+  if (w === null) return null;
+  const weight = parseWeight(w);
+  if (weight === null) return (toast({ tone: 'error', title: '没看懂几斤', body: '敲斤数，最多两位小数，例如 1.35' }), null);
+  const base = d.price;
+  const p = await kit.askFor({
+    title: '称重',
+    prompt: `「${d.name}」${weightText(weight)}：每斤 ${formatYuan(base)}，合 ${formatYuan(weighedAmount(base, weight))}。空着回车 = 就按这个价；今天的价不一样就敲每斤单价`,
+    placeholder: '每斤单价（可以空着）',
+    fallback: '',
+  });
+  if (p === null) return null;
+  if (!p.trim()) return { weight };
+  const cents = parseYuan(p);
+  if (!cents || cents <= 0 || cents > MAX_OPEN_PRICE) return (toast({ tone: 'error', title: '没看懂每斤单价', body: '这道菜没有加上，重新点一次' }), null);
+  return { weight, ...(cents !== base ? { customPrice: cents } : {}) };
+}

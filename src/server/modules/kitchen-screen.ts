@@ -6,7 +6,7 @@
 //   · 不另取锁：出品单是这个事务里刚插入的，或者调用方已经锁住（起菜：出品单 FOR UPDATE；单道起菜：出品单 KEY SHARE → 子项单 FOR UPDATE）。
 // 不读 dining.ts（它引用这里）：规则直接读设置那一行，与 loadDiningRules 同一个合并法。
 
-import { DEFAULT_DINING_RULES, diningOutletsOf, diningSlotOf, type DiningOutlet, type DiningOutletDef, type DiningRules } from '@shared/dining';
+import { customItemOutlet, DEFAULT_DINING_RULES, diningOutletsOf, diningSlotOf, type DiningOutlet, type DiningOutletDef, type DiningRules } from '@shared/dining';
 import { settingRow, type SettingSource } from '../lib/store-settings';
 import type { Db, Tx } from '../db';
 import { recordPartUsage, recordRecipeUsage } from './stock-usage';
@@ -28,9 +28,14 @@ export interface DishRaw {
   diningGroup: string | null;
   category: string | null;
   itemStation: string | null;
+  /** 出品单进的档口（临时项目没有菜品，看它；子项单都有菜品，不带） */
+  stationName?: string;
+  stationOutlet?: string | null;
 }
 const outletOf = (r: DishRaw, outlets: readonly DiningOutletDef[]): DiningOutlet | null =>
-  r.itemId === null ? null : diningSlotOf({ outlet: r.diningOutlet, group: r.diningGroup, category: r.category, stationName: r.itemStation }, outlets).outlet;
+  r.itemId === null
+    ? customItemOutlet({ stationName: r.stationName ?? '', stationOutlet: r.stationOutlet ?? null })
+    : diningSlotOf({ outlet: r.diningOutlet, group: r.diningGroup, category: r.category, stationName: r.itemStation }, outlets).outlet;
 
 /** 这道菜（查出来的菜品信息）算不算「厨房屏停用、出单就算已出餐」 */
 export function onPaper(raw: DishRaw, k: { paper: boolean; outlets: readonly DiningOutletDef[] }): boolean {
@@ -43,10 +48,10 @@ export async function markPaper<T extends { id: number }>(db: Db, rows: readonly
   if (!k.paper || rows.length === 0) return [...rows];
   // no_ticket：这一单没有哪张厨房单写着这道菜（档口没绑打印机、本机打印）——厨房不知道有它（试营业前排查，2026-12-31）
   const raw = await db<(DishRaw & { id: number; noTicket: boolean })[]>`
-    SELECT k.id, k.item_id, si.dining_outlet, si.dining_group, si.category, iss.name AS item_station,
+    SELECT k.id, k.item_id, si.dining_outlet, si.dining_group, si.category, iss.name AS item_station, ks.name AS station_name, ks.outlet AS station_outlet,
            NOT EXISTS (SELECT 1 FROM kitchen_tickets t WHERE t.order_no = k.order_no AND t.store_id = k.store_id
                         AND (t.kind = 'order' OR (t.kind = 'master' AND k.station_id = ANY (t.station_ids)) OR (t.kind IN ('station', 'dish') AND t.station_id = k.station_id))) AS no_ticket
-    FROM kitchen_items k LEFT JOIN service_items si ON si.id = k.item_id LEFT JOIN kitchen_stations iss ON iss.id = si.station_id
+    FROM kitchen_items k JOIN kitchen_stations ks ON ks.id = k.station_id LEFT JOIN service_items si ON si.id = k.item_id LEFT JOIN kitchen_stations iss ON iss.id = si.station_id
     WHERE k.id IN ${db(rows.map((r) => Number(r.id)))}`;
   const byId = new Map(raw.filter((r) => onPaper(r, k)).map((r) => [Number(r.id), r]));
   return rows.map((r) => {
@@ -71,8 +76,8 @@ export async function paperKitchenDone(tx: Tx, a: { itemIds?: readonly number[];
   const parts: number[] = [];
   if (itemIds.length) {
     const rows = await tx<(DishRaw & { id: number })[]>`
-      SELECT k.id, k.item_id, si.dining_outlet, si.dining_group, si.category, iss.name AS item_station
-      FROM kitchen_items k LEFT JOIN service_items si ON si.id = k.item_id LEFT JOIN kitchen_stations iss ON iss.id = si.station_id
+      SELECT k.id, k.item_id, si.dining_outlet, si.dining_group, si.category, iss.name AS item_station, ks.name AS station_name, ks.outlet AS station_outlet
+      FROM kitchen_items k JOIN kitchen_stations ks ON ks.id = k.station_id LEFT JOIN service_items si ON si.id = k.item_id LEFT JOIN kitchen_stations iss ON iss.id = si.station_id
       WHERE k.id IN ${tx(itemIds)} AND k.status = 'queued' AND NOT k.hold ORDER BY k.id`;
     items.push(...rows.filter((r) => onPaper(r, k)).map((r) => Number(r.id)));
     if (items.length) {

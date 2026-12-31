@@ -24,6 +24,8 @@ import {
   isDiningOutlet,
   servedTrackedFor,
   stationOutletByName,
+  stationOutletOf,
+  customItemOutlet,
   type DiningAdmin,
   type DiningGuest,
   type DiningMenu,
@@ -68,6 +70,7 @@ import { currentStoreId } from '../lib/store-context';
 import { lockOpKey } from '../lib/fences';
 import { sharedRead } from '../lib/shared-read';
 import { closedOutletsOfRoom, DeliverRoomField, findGuestByRoom, findGuestByTag, prepareDiningOrder } from './dining-order-v8115';
+import { CustomDishesField } from './custom-dishes';
 import { comboPartsOf, withDishOptions } from './dish-options';
 import { storeZones } from './dish-zones';
 import { loadDishLocations, menuZoneIds, zonesWithKind } from './dish-locations';
@@ -426,7 +429,7 @@ async function stationsWithCount(db: Db): Promise<KitchenStation[]> {
     LEFT JOIN devices d ON d.id = sp.device_id
     ORDER BY s.sort_order, s.id`;
   // 属于哪一处（SM1）：升级时已按挂着的菜写好；还空着的（启动换算之前）照名字显示
-  return rows.map((r) => ({ ...r, outlet: isDiningOutlet(r.outlet) ? r.outlet : stationOutletByName(r.name) }));
+  return rows.map((r) => ({ ...r, outlet: stationOutletOf(r) }));
 }
 
 /**
@@ -517,7 +520,7 @@ const ITEM_COLUMNS = (db: Db) => db`
   p.display_name AS posted_by_name, coalesce(v.status, ts.status) <> 'open' AS visit_closed, k.order_note, k.deliver_room,
   k.hold, k.urgent, k.takeaway, k.served_qty, k.cancelled_at, pt.pickup_no,
   (SELECT count(*)::int FROM pickup_calls pc WHERE pc.pickup_ticket_id = pt.id) AS pickup_calls,
-  si.dining_outlet AS item_outlet, si.dining_group AS item_group, si.category AS item_category, iss.name AS item_station`;
+  si.dining_outlet AS item_outlet, si.dining_group AS item_group, si.category AS item_category, iss.name AS item_station, s.outlet AS station_outlet`;
 const ITEM_FROM = (db: Db) => db`
   kitchen_items k JOIN kitchen_stations s ON s.id = k.station_id
   LEFT JOIN service_items si ON si.id = k.item_id LEFT JOIN kitchen_stations iss ON iss.id = si.station_id
@@ -535,19 +538,24 @@ interface ItemOutletRaw {
   itemGroup: string | null;
   itemCategory: string | null;
   itemStation: string | null;
+  /** 出品单进的档口设的是哪一处（临时项目没有菜品，看它；customItemOutlet） */
+  stationOutlet: string | null;
 }
 
 /**
  * 出品单的点单分类（8.2.30 杯贴；Codex 审查 e383bf9）：与点单页、取餐号同一个算法——设了点单分类的照设的，没设的按「调酒」分类、
- * 「水吧」档口等推断（diningSlotOf）；手工的临时项目（没有菜品）为空
+ * 「水吧」档口等推断（diningSlotOf）；手工的临时项目（没有菜品）看它进的档口：水吧、果吧的在吧台屏上做，餐厅的为空（与原来一样）
  */
-export function resolveItemOutlet(r: ItemOutletRaw & { itemId: number | null }, outlets: readonly DiningOutletDef[]): DiningOutlet | null {
-  if (r.itemId === null) return null;
+export function resolveItemOutlet(r: ItemOutletRaw & { itemId: number | null; stationName: string }, outlets: readonly DiningOutletDef[]): DiningOutlet | null {
+  if (r.itemId === null) return customItemOutlet(r);
   return diningSlotOf({ outlet: r.itemOutlet, group: r.itemGroup, category: r.itemCategory, stationName: r.itemStation }, outlets).outlet;
 }
 
 const withOutlet = (rows: (KitchenItem & ItemOutletRaw)[], outlets: readonly DiningOutletDef[]): KitchenItem[] =>
-  rows.map(({ itemOutlet, itemGroup, itemCategory, itemStation, ...k }) => ({ ...k, outlet: resolveItemOutlet({ itemId: k.itemId, itemOutlet, itemGroup, itemCategory, itemStation }, outlets) }));
+  rows.map(({ itemOutlet, itemGroup, itemCategory, itemStation, stationOutlet, ...k }) => ({
+    ...k,
+    outlet: resolveItemOutlet({ itemId: k.itemId, itemOutlet, itemGroup, itemCategory, itemStation, stationOutlet, stationName: k.stationName }, outlets),
+  }));
 
 export async function kitchenBoard(db: Db, deps: Deps): Promise<KitchenBoard> {
   const now = new Date();
@@ -621,6 +629,7 @@ export async function diningMenu(db: Db, deps: Deps): Promise<DiningMenu> {
   const dishes = await withDishOptions(db, await kitchenDishes(db, today, { at: now, timeZone: deps.config.timezone }), today);
   // 餐饮菜单与包房套餐第 1 批（RS1、RS2，docs/DINING_ROOM_SETS.md 第 3.2 节）：分区就是楼层；限了分区的菜带上分区编号，点单页按楼层只列这一层的
   const zones = await storeZones(db);
+  const stations = await db<{ id: number; name: string; outlet: string | null }[]>`SELECT id, name, outlet FROM kitchen_stations WHERE active ORDER BY sort_order, id`;
   // 菜品 SKU 表第 2 批（SM28）：照菜勾的出餐位置算（写了的照写的、没写的照默认），与下单时的核对是同一份规则
   const limits = menuZoneIds(dishes, await zonesWithKind(db), await loadDishLocations(db));
   // 第 2 批：包房套餐带人数范围（套餐才查）
@@ -636,6 +645,7 @@ export async function diningMenu(db: Db, deps: Deps): Promise<DiningMenu> {
     selfVoidMinutes,
     noPaper: await kitchenNoPaper(db),
     zones: zones.map((z) => ({ id: z.id, name: z.name, active: z.active })),
+    stations: stations.map((s) => ({ id: Number(s.id), name: s.name, outlet: stationOutletOf(s) })),
   };
 }
 
@@ -733,10 +743,13 @@ export async function kitchenAction(
 ) {
   await withTx(deps.sql, async (tx) => {
     const at = ctx.at ?? new Date();
-    const [k] = await tx<({ status: KitchenStatus; startedAt: string | null; orderNo: string; hold: boolean; quantity: number; servedQty: number; itemId: number | null } & ItemOutletRaw)[]>`
+    const [k] = await tx<
+      ({ status: KitchenStatus; startedAt: string | null; orderNo: string; hold: boolean; quantity: number; servedQty: number; itemId: number | null; stationName: string } & ItemOutletRaw)[]
+    >`
       SELECT k.status, k.started_at, k.order_no, k.hold, k.quantity, k.served_qty, k.item_id,
-             si.dining_outlet AS item_outlet, si.dining_group AS item_group, si.category AS item_category, iss.name AS item_station
-      FROM kitchen_items k LEFT JOIN service_items si ON si.id = k.item_id LEFT JOIN kitchen_stations iss ON iss.id = si.station_id
+             si.dining_outlet AS item_outlet, si.dining_group AS item_group, si.category AS item_category, iss.name AS item_station,
+             ks.name AS station_name, ks.outlet AS station_outlet
+      FROM kitchen_items k JOIN kitchen_stations ks ON ks.id = k.station_id LEFT JOIN service_items si ON si.id = k.item_id LEFT JOIN kitchen_stations iss ON iss.id = si.station_id
       WHERE k.id = ${id} AND k.store_id = ${currentStoreId()} FOR UPDATE OF k`;
     if (!k) throw notFound('出品单不存在');
     if (k.status === 'cancelled') throw conflict('DISH_CANCELLED', '这道菜已经退了，请刷新');
@@ -873,8 +886,8 @@ export async function rushDish(deps: Deps, id: number, raw: unknown, ctx: OpCont
     }
     // 与开始做、出餐、标记同一把锁（出品单一行）；催单小单在锁里登记（原单 FOR SHARE，见 registerKitchenChanges）
     const [k] = await tx<({ status: KitchenStatus; hold: boolean } & DishRaw)[]>`
-      SELECT k.status, k.hold, k.item_id, si.dining_outlet, si.dining_group, si.category, iss.name AS item_station
-      FROM kitchen_items k LEFT JOIN service_items si ON si.id = k.item_id LEFT JOIN kitchen_stations iss ON iss.id = si.station_id
+      SELECT k.status, k.hold, k.item_id, si.dining_outlet, si.dining_group, si.category, iss.name AS item_station, ks.name AS station_name, ks.outlet AS station_outlet
+      FROM kitchen_items k JOIN kitchen_stations ks ON ks.id = k.station_id LEFT JOIN service_items si ON si.id = k.item_id LEFT JOIN kitchen_stations iss ON iss.id = si.station_id
       WHERE k.id = ${id} AND k.store_id = ${currentStoreId()} FOR UPDATE OF k`;
     if (!k) throw notFound('出品单不存在');
     // 厨房屏关着（菜品 SKU 表第 2 批 2c，SM22）：餐厅的菜出单就算已出餐，催单在档口打一张「催单」小单——还没上的都能催
@@ -1207,7 +1220,9 @@ export function registerDiningRoutes(app: FastifyInstance, deps: Deps) {
   app.post('/api/dining/orders', { preHandler: guard('dining.order') }, async (req) => {
     const body = parse(z.object({ visitId: z.number('请先选客人').int().positive('请先选客人'), toRoom: z.boolean().optional() }).passthrough(), req.body);
     const { postCharges } = await import('./frontdesk/bills');
-    const order = await prepareDiningOrder(sql, req.actor, req.body);
+    // 临时项目（F6）：带了的要选档口、单价有上限；手动金额的权限在挂账里核对
+    const { customLines } = parse(z.object({ customLines: CustomDishesField }), req.body);
+    const order = await prepareDiningOrder(sql, req.actor, req.body, customLines);
     // 客房点餐（8.0.20）：送到客房的，出品单上写房号。住哪间在挂账的事务里、核对完操作编号之后才查（见 PostOptions.toRoom）
     const visitId = body.visitId;
     const toRoom = body.toRoom
@@ -1218,8 +1233,8 @@ export function registerDiningRoutes(app: FastifyInstance, deps: Deps) {
         }
       : order.toRoom;
     const { toRoom: _toRoom, tagTable: _tagTable, ...rest } = req.body as Record<string, unknown>;
-    // 点单页只能点进厨房的菜（其他项目、手动金额请到前台登记）
-    await postCharges(deps, visitId, { ...rest, customLines: [] } as never, ctxOf(req), {
+    // 点单页只能点进厨房的菜与临时项目（其他项目、不进厨房的手动金额请到前台登记）
+    await postCharges(deps, visitId, { ...rest, customLines: customLines ?? [] } as never, ctxOf(req), {
       dining: { onlyKitchen: true },
       ...(toRoom ? { toRoom } : {}),
       ...(order.toTable ? { toTable: order.toTable } : {}),

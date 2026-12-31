@@ -22,14 +22,19 @@ import { resolveItemOutlet } from './dining';
 import { loadDiningOutlets } from './dining-v8139';
 import { businessDate } from './frontdesk/index';
 
-/** 这一单有水吧饮品的发一个取餐号；没有的不发。挂账的事务里、建完出品单以后调用 */
-export async function issuePickup(tx: Tx, a: { orderNo: string | null; visitId: number; date: string; at: Date; itemIds: number[] }) {
-  if (!a.orderNo || a.itemIds.length === 0) return;
+/** 这几道里有没有水吧的饮品（按点单分类） */
+async function hasWaterDrink(tx: Tx, itemIds: number[]): Promise<boolean> {
+  if (itemIds.length === 0) return false;
   const slots = await loadDiningOutlets(tx);
   const items = await tx<{ category: string; diningOutlet: string | null; diningGroup: string; stationName: string | null }[]>`
     SELECT i.category, i.dining_outlet, i.dining_group, s.name AS station_name
-    FROM service_items i LEFT JOIN kitchen_stations s ON s.id = i.station_id WHERE i.id IN ${tx([...new Set(a.itemIds)])}`;
-  if (!items.some((i) => diningSlotOf({ outlet: i.diningOutlet, group: i.diningGroup, category: i.category, stationName: i.stationName }, slots).outlet === 'water')) return;
+    FROM service_items i LEFT JOIN kitchen_stations s ON s.id = i.station_id WHERE i.id IN ${tx([...new Set(itemIds)])}`;
+  return items.some((i) => diningSlotOf({ outlet: i.diningOutlet, group: i.diningGroup, category: i.category, stationName: i.stationName }, slots).outlet === 'water');
+}
+
+/** 这一单有水吧饮品的发一个取餐号；没有的不发。customWater：有送到水吧档口的临时项目，也算。挂账的事务里、建完出品单以后调用 */
+export async function issuePickup(tx: Tx, a: { orderNo: string | null; visitId: number; date: string; at: Date; itemIds: number[]; customWater?: boolean }) {
+  if (!a.orderNo || (!a.customWater && !(await hasWaterDrink(tx, a.itemIds)))) return;
   await tx`SELECT pg_advisory_xact_lock(hashtext(${`pickup:${currentStoreId()}:${a.date}`}))`;
   const [n] = await tx<{ next: number }[]>`
     SELECT coalesce(max(pickup_no), 0)::int + 1 AS next FROM pickup_tickets WHERE store_id = ${currentStoreId()} AND business_date = ${a.date}`;
@@ -63,10 +68,10 @@ interface TicketRow {
 async function pickupItemsOf(db: Db, orderNos: readonly string[]): Promise<Map<string, PickupItem[]>> {
   if (orderNos.length === 0) return new Map();
   const outlets = await loadDiningOutlets(db);
-  const rows = await db<(PickupItem & { orderNo: string; itemId: number | null; itemOutlet: string | null; itemGroup: string | null; itemCategory: string | null; itemStation: string | null })[]>`
-    SELECT k.order_no, l.name, k.quantity, k.status, k.item_id,
+  const rows = await db<(PickupItem & { orderNo: string } & Parameters<typeof resolveItemOutlet>[0])[]>`
+    SELECT k.order_no, l.name, k.quantity, k.status, k.item_id, ks.name AS station_name, ks.outlet AS station_outlet,
            si.dining_outlet AS item_outlet, si.dining_group AS item_group, si.category AS item_category, iss.name AS item_station
-    FROM kitchen_items k JOIN bill_lines l ON l.id = k.bill_line_id
+    FROM kitchen_items k JOIN bill_lines l ON l.id = k.bill_line_id JOIN kitchen_stations ks ON ks.id = k.station_id
     LEFT JOIN service_items si ON si.id = k.item_id LEFT JOIN kitchen_stations iss ON iss.id = si.station_id
     WHERE k.order_no IN ${db([...orderNos])} ORDER BY k.id`;
   const all = new Map<string, { water: PickupItem[]; whole: PickupItem[] }>(orderNos.map((o) => [o, { water: [], whole: [] }]));

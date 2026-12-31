@@ -59,7 +59,8 @@ import { currentStoreId } from '../lib/store-context';
 import { sharedRead } from '../lib/shared-read';
 import { writeThen } from '../lib/write-then';
 import { assertMergeGroupsComplete, assertNotMerged, assertSessionsStayed, assertTableUsable, lockTablesOfSessions, markTablesDirty, mergeInfoOf, withMergeGroups } from './tables-v8115';
-import { assertOrderOutlets, OrderNoteField, VoidBlameField } from './dining-order-v8115';
+import { assertOrderOutlets, assertStationOutlets, OrderNoteField, VoidBlameField } from './dining-order-v8115';
+import { assertCanCustomAmount, customAudit, CustomDishesField, customFlagsOf, loadCustomStations, type CustomDishInput } from './custom-dishes';
 import { DishLineFields, KitchenFlagFields, kitchenFlagsOf, kitchenPartsOf, limitLinesOf, planDishLines } from './dish-lines';
 import { applyPriceMode, PriceModeFields } from './dish-price-mode';
 import { applyTableCharges, tableChargesOf } from './table-charges';
@@ -536,37 +537,40 @@ export async function cancelTable(deps: Deps, id: number, raw: unknown, ctx: OpC
 
 // ───────────────────────── 点单、退菜 ─────────────────────────
 
-export const TablePostInput = z.object({
-  clientKey: z.uuid('缺少有效的操作编号，请刷新页面后重试'),
-  lines: z
-    .array(
-      z.object({
-        itemId: z.number().int().positive(),
-        quantity: z.number().int().min(1, '数量至少为 1').max(MAX_BILL_LINE_QUANTITY, `单项数量最多 ${MAX_BILL_LINE_QUANTITY}`),
-        note: z
-          .string()
-          .trim()
-          .max(MAX_DISH_NOTE, `口味备注最多 ${MAX_DISH_NOTE} 字`)
-          .nullish()
-          .transform((v) => v || undefined),
-        /** 8.1.17（docs/DISHES_V8117.md）：规格（档）、做法、加料挂在哪一行主菜上；都不带时与升级前的请求完全相同（幂等摘要不变） */
-        tier: z.enum(PRICE_TIERS, '规格不正确').optional(),
-        ...DishLineFields,
-        /** 8.1.39：时价 / 杂项填的价、称重的斤数与每斤单价；不带时与升级前的请求完全相同 */
-        ...PriceModeFields,
-        /** 8.3.46：下单时一起标等叫、加急、打包；没标的不带，与升级前的请求完全相同 */
-        ...KitchenFlagFields,
-      }),
-    )
-    .min(1, '请至少点一道菜')
-    .max(30, '一次最多点 30 项'),
-  /** 员工确认时看到的本次合计；与服务端按当前价格计算的不一致时拒绝 */
-  expectedTotal: positiveCents('本次合计'),
-  /** 整单备注（8.1.15 块 B3）：写进这一单每道菜的出品单；不带时摘要与升级前一样 */
-  orderNote: OrderNoteField,
-});
+export const TablePostInput = z
+  .object({
+    clientKey: z.uuid('缺少有效的操作编号，请刷新页面后重试'),
+    lines: z
+      .array(
+        z.object({
+          itemId: z.number().int().positive(),
+          quantity: z.number().int().min(1, '数量至少为 1').max(MAX_BILL_LINE_QUANTITY, `单项数量最多 ${MAX_BILL_LINE_QUANTITY}`),
+          note: z
+            .string()
+            .trim()
+            .max(MAX_DISH_NOTE, `口味备注最多 ${MAX_DISH_NOTE} 字`)
+            .nullish()
+            .transform((v) => v || undefined),
+          /** 8.1.17（docs/DISHES_V8117.md）：规格（档）、做法、加料挂在哪一行主菜上；都不带时与升级前的请求完全相同（幂等摘要不变） */
+          tier: z.enum(PRICE_TIERS, '规格不正确').optional(),
+          ...DishLineFields,
+          /** 8.1.39：时价 / 杂项填的价、称重的斤数与每斤单价；不带时与升级前的请求完全相同 */
+          ...PriceModeFields,
+          /** 8.3.46：下单时一起标等叫、加急、打包；没标的不带，与升级前的请求完全相同 */
+          ...KitchenFlagFields,
+        }),
+      )
+      .max(30, '一次最多点 30 项'),
+    /** 员工确认时看到的本次合计；与服务端按当前价格计算的不一致时拒绝 */
+    expectedTotal: positiveCents('本次合计'),
+    /** 整单备注（8.1.15 块 B3）：写进这一单每道菜的出品单；不带时摘要与升级前一样 */
+    orderNote: OrderNoteField,
+    /** 临时项目（点单页 F6）：菜单上没有的，名称、单价、送到哪个档口；不带时与升级前的请求完全相同（幂等摘要不变） */
+    customLines: CustomDishesField,
+  })
+  .refine((v) => v.lines.length + (v.customLines?.length ?? 0) > 0, { message: '请至少点一道菜', path: ['lines'] });
 
-/** 给一桌点菜（挂到这桌的账单上）：只能点进厨房的菜；同一个事务里扣沽清、建出品单 */
+/** 给一桌点菜（挂到这桌的账单上）：只能点进厨房的菜与临时项目；同一个事务里扣沽清、建出品单 */
 export async function postTableCharges(deps: Deps, id: number, raw: unknown, ctx: OpContext): Promise<TableSessionDetail> {
   const input = parse(TablePostInput, raw);
   const { clientKey: key, ...payload } = input;
@@ -583,7 +587,7 @@ export async function postTableCharges(deps: Deps, id: number, raw: unknown, ctx
       tx,
       deps,
       s,
-      { key, lines: input.lines, expectedTotal: input.expectedTotal, orderNote: input.orderNote },
+      { key, lines: input.lines, customLines: input.customLines, expectedTotal: input.expectedTotal, orderNote: input.orderNote },
       { ...ctx, at },
       // 8.1.15（块 B3）：按出品口逐行核对下单权限（重提时这里不再走：编号已有结果，照原样返回）
       { checkOutlets: true },
@@ -598,6 +602,8 @@ export async function postTableCharges(deps: Deps, id: number, raw: unknown, ctx
         total: posted.total,
         lines: posted.lines.map((l) => `${l.name}×${l.quantity}${l.note ? `（${l.note}）` : ''}`),
         ...(posted.pricedOnSite.length ? { pricedOnSite: posted.pricedOnSite } : {}),
+        // 临时项目逐行记金额与档口（与挂手牌的一样）
+        ...(posted.manualLines.length ? { manualLines: posted.manualLines } : {}),
         ...(s.kind === 'buffet' ? { buffet: true } : {}),
       },
       businessDate: posted.date,
@@ -613,16 +619,24 @@ export type TableOrderLine = z.infer<typeof TablePostInput>['lines'][number];
  * 给一次开台点菜的核心（调用方已锁好开台、核对过开着没转挂账）：账单 → 核对价格 → 明细 → 沽清 → 出品单。
  * 点单页（postTableCharges）与平板只填桌号的单（emenu/core.ts，餐厅第 3 批）都走这里；不写操作编号、不写审计。
  * 自助桌（ZB22、ZB23）：写完明细同一笔里折成 0「自助」。
+ * 临时项目（点单页 F6）：要「手动输入消费金额」权限；自助桌不经收银、收不到钱，不能点。
  * 菜单配置第 3a 批（MC11）：按这张桌所在分区核对能点哪些分类（menu-rules.ts；自助桌没设过的和以前一样只点餐厅的菜）
  */
 export async function postSessionLinesTx(
   tx: Tx,
   deps: Deps,
   s: Pick<LockedSession, 'id' | 'billId' | 'kind' | 'tableId'>,
-  input: { key: string; lines: TableOrderLine[]; expectedTotal: number; orderNote?: string },
+  input: { key: string; lines: TableOrderLine[]; customLines?: CustomDishInput[]; expectedTotal: number; orderNote?: string },
   ctx: Pick<OpContext, 'actor' | 'login' | 'repeatSeen' | 'settlingSeen'> & { at: Date },
   opts: { checkOutlets: boolean },
-): Promise<{ total: number; lines: { name: string; quantity: number; note: string }[]; orderNo: string | null; pricedOnSite: Record<string, unknown>[]; date: string }> {
+): Promise<{
+  total: number;
+  lines: { name: string; quantity: number; note: string }[];
+  orderNo: string | null;
+  pricedOnSite: Record<string, unknown>[];
+  manualLines: ReturnType<typeof customAudit>;
+  date: string;
+}> {
   const key = input.key;
   const at = ctx.at;
   // 手牌开台（电子菜单第 E3 批，MU6）：桌台账单不记菜，菜记在那张手牌上（点单页给手牌点、平板接着点）
@@ -655,6 +669,21 @@ export async function postSessionLinesTx(
     input.lines.map((l) => l.itemId),
     clock,
   );
+  const customs = input.customLines ?? [];
+  if (customs.length) {
+    assertCanCustomAmount(ctx.actor);
+    if (s.kind === 'buffet') throw unprocessable('BUFFET_CUSTOM', '自助桌的菜不收钱，临时项目记在这桌收不到：请到收银台「下单」记到客人的手牌上');
+  }
+  const customStations = await loadCustomStations(
+    tx,
+    customs.map((l) => l.stationId),
+  );
+  if (opts.checkOutlets) {
+    assertStationOutlets(
+      ctx.actor,
+      customs.map((l) => ({ name: l.name, outlet: customStations.get(l.stationId)!.outlet })),
+    );
+  }
   const pricedOnSite: Record<string, unknown>[] = [];
   const priced = input.lines.map((l) => {
     const item = items.get(l.itemId);
@@ -669,7 +698,7 @@ export async function postSessionLinesTx(
   });
   // 8.1.17：做法（分组、加价、必选）与加料，与手牌点单同一个核对（dish-lines.ts）；加价按份加进单价
   const plans = await planDishLines(tx, input.lines, { strict: true, isDish: () => true, nameOf: (id) => items.get(id)?.name ?? '这道菜' });
-  const lines = priced.map((l, i) => {
+  const dishes = priced.map((l, i) => {
     const unitPrice = l.unitPrice + plans[i]!.extra;
     return {
       ...l,
@@ -681,6 +710,14 @@ export async function postSessionLinesTx(
       parts: plans[i]!.parts,
     };
   });
+  // 临时项目排在菜的后面：没有菜品，不扣沽清、不折免费水果
+  const lines = [
+    ...dishes,
+    ...customs.map((l) => {
+      const quantity = l.quantity ?? 1;
+      return { itemId: null, tier: null, name: l.name, unitPrice: l.amount, quantity, amount: l.amount * quantity, stationId: l.stationId, note: l.note ?? '', addonOf: null, parts: null };
+    }),
+  ];
   const total = lines.reduce((sum, l) => sum + l.amount, 0);
   if (total !== input.expectedTotal) {
     throw conflict('PRICE_CHANGED', '菜价刚刚有调整，本次合计与确认时不同，请核对后重新确认', { total });
@@ -691,12 +728,15 @@ export async function postSessionLinesTx(
   await assertNoRepeat(tx, { billId: s.billId, where: '桌', lines: lines.map((l) => ({ ...l, source: 'dining' })), at, ctx });
   const date = await businessDate(tx, deps, at);
   // 沽清（明细之前）：今天还剩的份数不够整笔拒绝；套餐的子项各扣各的（8.1.17 BW7）
-  const limited = await takeDishLimits(tx, limitLinesOf(lines), date, clock);
+  const limited = dishes.length ? await takeDishLimits(tx, limitLinesOf(dishes), date, clock) : new Set<number>();
   // 8.3.46：下单时标的等叫、加急、打包（加料跟着主菜）
-  const flags = kitchenFlagsOf(
-    input.lines,
-    lines.map((l) => l.addonOf),
-  );
+  const flags = [
+    ...kitchenFlagsOf(
+      input.lines,
+      dishes.map((l) => l.addonOf),
+    ),
+    ...customs.map(customFlagsOf),
+  ];
   const kitchen: KitchenLine[] = [];
   const written: { lineId: number; itemId: number; amount: number }[] = [];
   for (const [i, l] of lines.entries()) {
@@ -705,14 +745,14 @@ export async function postSessionLinesTx(
       VALUES (${s.billId}, 'dining', ${l.itemId}, ${l.tier}, ${l.name}, ${l.unitPrice}, ${l.quantity}, ${l.amount}, ${key}, ${date},
               ${ctx.actor.id}, ${at}, ${l.addonOf === null ? null : kitchen[l.addonOf]!.billLineId}, ${ctx.login ?? null})
       RETURNING id`;
-    written.push({ lineId: row!.id, itemId: l.itemId, amount: l.amount });
+    if (l.itemId !== null) written.push({ lineId: row!.id, itemId: l.itemId, amount: l.amount });
     kitchen.push({
       billLineId: row!.id,
       itemId: l.itemId,
       stationId: l.stationId,
       quantity: l.quantity,
       note: l.note,
-      limitTaken: limited.has(l.itemId),
+      limitTaken: l.itemId !== null && limited.has(l.itemId),
       ...kitchenPartsOf(l.parts, limited),
       flags: flags[i]!,
     });
@@ -724,7 +764,7 @@ export async function postSessionLinesTx(
   } else {
     await applyFruitFree(tx, { billId: s.billId, date, at, opKey: key, staffId: ctx.actor.id, lines: written });
   }
-  return { total, lines, orderNo, pricedOnSite, date };
+  return { total, lines, orderNo, pricedOnSite, manualLines: customAudit(customs, customStations), date };
 }
 
 const VoidInput = z.object({

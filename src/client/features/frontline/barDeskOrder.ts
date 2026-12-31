@@ -410,7 +410,7 @@ export function useBarOrder(o: { kit: ReturnType<typeof useAsk>; outlet: BarOutl
       unit: '杯',
       check: '请在制作屏上核对',
     });
-    const outlets = BAR_OUTLETS.filter((x) => submission.sent.some((l) => dishOf(l.dishId)?.outlet === x));
+    const outlets = BAR_OUTLETS.filter((x) => submission.sent.some((l) => l.dishId !== null && dishOf(l.dishId)?.outlet === x));
     const cups = cupsOf(submission.sent);
     o.onPlaced({ who: whoOf(t), outlets, orderNo: order?.orderNo ?? null, pickupNo: order?.pickup?.no ?? null, cups, amount: op.pending?.amount ?? due, marks });
     setCart([]);
