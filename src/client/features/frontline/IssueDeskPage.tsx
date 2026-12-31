@@ -269,7 +269,7 @@ export function IssueDeskPage() {
   manualRef.current = manual;
   const [view, setView] = useState<View>('areas');
   const [areaTab, setAreaTab] = useState<string | null>(null);
-  const [groupCur, setGroupCur] = useState(2);
+  const [groupCur, setGroupCur] = useState(0);
   // 客人类型（柚子叫「类别」，清单在后台）：整单一个默认的，个别的牌单独改；会员：每张牌可以各记一位；加人：发出后并进选中的那一组
   const guestRules = useGuestRules();
   const cats = guestRules.categories;

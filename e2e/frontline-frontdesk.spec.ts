@@ -544,6 +544,33 @@ test.describe('前端线 · 发卡台（新版）· 发牌', () => {
     }
   });
 
+  // 冷打开时选中的一直是从上往下第 3 组：F3 空着回车、F8、+ 加人、Delete 取消都落在它身上，发过一单才回到第 1 组（试营业前排查，2026-12-31）
+  test('刚打开（还没发过牌）：右边选中的是最新发的那一组，F3 空着回车、F8 都是它', async ({ page }) => {
+    await login(page, 'linlan');
+    const visits: number[] = [];
+    let last = '';
+    try {
+      for (let i = 0; i < 3; i++) {
+        last = freeTag((await boardOf(page)).tags)!;
+        const res = await page.request.post('/api/frontdesk/checkins', { data: { clientKey: randomUUID(), guests: [{ tagCode: last, zone: 'male' }] } });
+        expect(res.status(), await res.text()).toBe(201);
+        visits.push(((await res.json()) as { visits: { id: number }[] }).visits[0]!.id);
+      }
+      await openDesk(page);
+      const rows = page.getByTestId('issue-groups').locator('button[aria-pressed]');
+      await expect(rows.first()).toHaveAttribute('data-testid', `group-${last}`);
+      await expect(rows.first()).toHaveAttribute('aria-pressed', 'true');
+      await expect(page.getByTestId('issue-groups').locator('button[aria-pressed="true"]')).toHaveCount(1);
+      await page.keyboard.press('F3');
+      await expect(page.getByTestId('ask-panel')).toContainText(`空着回车 = ${last}`);
+      await page.keyboard.press('Escape');
+      await page.keyboard.press('F8');
+      await expect(page.getByTestId('guest-card')).toContainText(last);
+    } finally {
+      for (const id of visits) await page.request.post(`/api/frontdesk/visits/${id}/cancel`, { data: { reason: 'E2E：前端线发卡台收尾' } });
+    }
+  });
+
   // 店主 2026-12-16「发卡台一次只能发 12 张手牌的限制要取消」（docs/PENDING_DECISIONS.md FQ1；前端线 FD-5 的验收例子：男宾 14 位一次发出，右边是一组 14 人）
   test('一单 14 位：点「发牌」只提交一次（原来超过 12 位分两次），14 张同一组；走完撤销', async ({ page }) => {
     await login(page, 'xiaozhou');
