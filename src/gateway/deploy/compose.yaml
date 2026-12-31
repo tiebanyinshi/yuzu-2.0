@@ -31,6 +31,8 @@ x-gateway: &gateway
     # 前面是正式服那台的 Caddy：按它带的 X-Forwarded-For 认顾客的 IP 限流（Caddy 不信顾客自己带的）；
     # 端口只开在 Tailscale 地址上、Tailscale 只放行那台连进来，别人带不了这个头
     GATEWAY_TRUST_PROXY: "true"
+    # 通用服务器出站 DNS 解析优先级（默认 ipv4first，避免 Alpine 容器及纯 IPv4 服务器调用微信接口等待 AAAA 回退）
+    YUZU_DNS_ORDER: ${YUZU_DNS_ORDER:-ipv4first}
     TZ: Asia/Shanghai
   logging: *logging
 

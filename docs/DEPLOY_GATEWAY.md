@@ -30,7 +30,7 @@
 | `compose.mp.yaml`                                        | 叠加在 yuzu 的 `compose.yaml` 上：开小程序端口（只给接小程序的实例）                                                                                                                                                                                    |
 | `src/gateway/deploy/compose.yaml`                        | 网关服务器上的两个网关进程（只开在 `GATEWAY_BIND`：测试 8300、正式 8301）；Caddy 在 profile `own-domain` 里，平时不起                                                                                                                                   |
 | `src/gateway/deploy/Dockerfile`、`build.mjs`             | 网关的小镜像：只有打包好的网关一个文件，不带 yuzu 的后端、管理后台、数据库工具和 node_modules                                                                                                                                                           |
-| `src/gateway/deploy/caddy/Caddyfile`                     | 只在网关自己有域名时用（`own-domain`）：两个域名各转给自己的网关；网关没起来时回「门店系统连接中」。`caddy/` 整个目录只读挂进 Caddy 的容器（单挂文件的话，切换版本后容器里还是旧文件），旁边的 `.env`、`gateway-*.env` 不进去，这个目录里不要放别的文件 |
+| `src/gateway/deploy/caddy/Caddyfile`                     | 只在网关自己有域名时用（`own-domain`）：两个域名各转给自己的网关、开启 `encode zstd gzip` 压缩；网关没起来时回「门店系统连接中」。`caddy/` 整个目录只读挂进 Caddy 的容器（单挂文件的话，切换版本后容器里还是旧文件），旁边的 `.env`、`gateway-*.env` 不进去，这个目录里不要放别的文件 |
 | `src/gateway/deploy/.env.example`、`gateway.env.example` | 配置样例（真的 `.env`、`gateway-test.env`、`gateway-prod.env` 不进 Git）                                                                                                                                                                                |
 | `src/gateway/deploy/update.sh`                           | 更新到 `main` 上的某个版本（回退就是用上一版的 SHA 再执行一次）。按 `COMPOSE_PROFILES` 算出应该开着的服务逐个核对：网关起来了、经这台的 Tailscale 地址连得通（`own-domain` 时改为 Caddy 加载了这一版的配置、经 Caddy 连得通），有一项不通过就返回失败   |
 | `src/gateway/deploy/upload-miniprogram.sh`               | 上传小程序体验版（第 7 节）                                                                                                                                                                                                                             |
@@ -61,6 +61,7 @@
 }
 
 sys.yuzusystem.xyz {
+	encode zstd gzip
 	# 顾客小程序 · 体验版：去掉 /trial 转给测试网关（连演示库）
 	handle /trial/v1/* {
 		uri strip_prefix /trial

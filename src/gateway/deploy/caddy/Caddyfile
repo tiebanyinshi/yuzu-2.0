@@ -15,6 +15,7 @@
 			disable_http_challenge
 		}
 	}
+	encode zstd gzip
 	# 网关的请求都很小（登录、绑定几百字节）；大的直接拒绝
 	request_body {
 		max_size 64KB
