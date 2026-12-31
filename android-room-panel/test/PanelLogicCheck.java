@@ -246,6 +246,20 @@ public final class PanelLogicCheck {
                 "yuzu_panel_device=; Path=/api/room-terminal; Max-Age=0",
                 PanelLogic.buildCookieSetHeader("yuzu_panel_device", "", "/api/room-terminal", false, 0L));
 
+        assertTrue("same origin check matches https",
+                PanelLogic.isSameOriginUrl("https://sys.yuzusystem.xyz", "https://sys.yuzusystem.xyz/room-panel/index.html"));
+        assertTrue("same origin check blocks cross-origin and javascript",
+                !PanelLogic.isSameOriginUrl("https://sys.yuzusystem.xyz", "https://evil.example/room-panel/index.html")
+                        && !PanelLogic.isSameOriginUrl("https://sys.yuzusystem.xyz", "javascript:alert(1)"));
+        assertTrue("uuid validation",
+                PanelLogic.isValidUuid("11111111-1111-4111-8111-111111111111")
+                        && !PanelLogic.isValidUuid("not-a-uuid"));
+        assertTrue("pending op path whitelist",
+                PanelLogic.isAllowedPendingOpPath("extend", "/api/room-terminal/sessions/42/extend")
+                        && PanelLogic.isAllowedPendingOpPath("call", "/api/room-terminal/calls")
+                        && !PanelLogic.isAllowedPendingOpPath("extend", "/api/admin/hack")
+                        && !PanelLogic.isAllowedPendingOpPath("call", "/api/room-terminal/sessions/42/extend"));
+
         System.out.println("PanelLogicCheck PASSED (" + passed + " assertions)");
     }
 }

@@ -31,6 +31,8 @@ public final class PanelLogic {
             "^(\\d{4})-(\\d{2})-(\\d{2})T(\\d{2}):(\\d{2}):(\\d{2})(?:\\.(\\d{1,9}))?(Z|[+-]\\d{2}:?\\d{2})$");
 
     private static final Pattern DEVICE_KEY_PAT = Pattern.compile("^[A-Za-z0-9_-]{43}$");
+    private static final Pattern UUID_PAT = Pattern.compile("^[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}$");
+    private static final Pattern PENDING_EXTEND_PATH_PAT = Pattern.compile("^/api/room-terminal/sessions/[0-9]+/extend$");
     private static final Pattern PAIR_CODE_PAT = Pattern.compile("^[2-9A-HJKMNP-Z]{6}$");
     private static final Pattern CARD_UID_HEX_PAT = Pattern.compile("^[0-9A-Fa-f]{8,64}$");
     private static final Pattern SAFE_APK_FILE_PAT = Pattern.compile("^[A-Za-z0-9][A-Za-z0-9._-]{0,119}\\.apk$");
@@ -165,6 +167,30 @@ public final class PanelLogic {
     public static boolean isHttpsOrigin(String origin) {
         String clean = extractOrigin(origin);
         return clean.startsWith("https://");
+    }
+
+    /** 校验目标 URL 是否与门店服务器严格同源（用于 WebView 防跨站导航，保护 JavascriptInterface） */
+    public static boolean isSameOriginUrl(String expectedOrigin, String targetUrl) {
+        String base = extractOrigin(expectedOrigin);
+        String target = extractOrigin(targetUrl);
+        return !base.isEmpty() && !target.isEmpty() && base.equalsIgnoreCase(target);
+    }
+
+    /** 校验操作编号是否为标准 UUID 字符串 */
+    public static boolean isValidUuid(String raw) {
+        return raw != null && UUID_PAT.matcher(raw.trim()).matches();
+    }
+
+    /** R15：校验「结果待确认」路径白名单（仅允许加钟或一键呼叫接口，严防伪造路径） */
+    public static boolean isAllowedPendingOpPath(String kind, String path) {
+        if (kind == null || path == null) return false;
+        if ("extend".equals(kind)) {
+            return PENDING_EXTEND_PATH_PAT.matcher(path).matches();
+        }
+        if ("call".equals(kind)) {
+            return "/api/room-terminal/calls".equals(path);
+        }
+        return false;
     }
 
     /** 生成符合服务端 DEVICE_KEY_PATTERN（32 字节 base64url，43 位）的随机设备钥匙 */

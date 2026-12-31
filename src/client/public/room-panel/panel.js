@@ -77,13 +77,22 @@
     return !!(win.TangqiNative && typeof win.TangqiNative === 'object');
   }
 
-  function callNative(methodName, a, b, c, d) {
-    if (!hasNative()) return null;
+  function hasNativeMethod(methodName) {
+    return hasNative() && typeof win.TangqiNative[methodName] === 'function';
+  }
+
+  /** 按实际传入参数个数精准调用 Android @JavascriptInterface 方法，避免尾随 undefined 导致 Chromium Java Bridge 参数个数不匹配静默失败 */
+  function callNative(methodName) {
+    if (!hasNativeMethod(methodName)) return null;
     try {
-      var fn = win.TangqiNative[methodName];
-      if (typeof fn === 'function') {
-        return fn.call(win.TangqiNative, a, b, c, d);
-      }
+      var bridge = win.TangqiNative;
+      var argc = arguments.length - 1;
+      if (argc === 0) return bridge[methodName]();
+      if (argc === 1) return bridge[methodName](arguments[1]);
+      if (argc === 2) return bridge[methodName](arguments[1], arguments[2]);
+      if (argc === 3) return bridge[methodName](arguments[1], arguments[2], arguments[3]);
+      if (argc === 4) return bridge[methodName](arguments[1], arguments[2], arguments[3], arguments[4]);
+      return bridge[methodName](arguments[1], arguments[2], arguments[3], arguments[4], arguments[5]);
     } catch (e) {
       // 忽略桥接异常，保持网页功能可用
     }
@@ -284,10 +293,9 @@
     return typeof str === 'string' && /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(str);
   }
 
-  function loadPendingOp(kind) {
+  function parseValidatedPendingOp(kind, raw) {
+    if (!raw || typeof raw !== 'string') return null;
     try {
-      var raw = win.localStorage.getItem(storageKeyForPending(kind));
-      if (!raw) return null;
       var obj = JSON.parse(raw);
       if (!obj || obj.kind !== kind || !isValidUuid(obj.key) || !isAllowedPendingPath(kind, obj.path) || !obj.bodyJson) {
         return null;
@@ -303,8 +311,40 @@
     }
   }
 
+  /** 在 Android 外壳内统一读写原生 PendingOpStore，实现云端热页与原生兜底引擎单一持久源共享，杜绝切换引擎重复挂账 */
+  function usesSharedNativePendingStore() {
+    return hasNativeMethod('loadPendingOpJson')
+      && hasNativeMethod('savePendingOpJson')
+      && hasNativeMethod('clearPendingOpIfMatch');
+  }
+
+  function loadPendingOp(kind) {
+    if (usesSharedNativePendingStore()) {
+      var nativeRaw = callNative('loadPendingOpJson', kind);
+      return parseValidatedPendingOp(kind, nativeRaw);
+    }
+    try {
+      return parseValidatedPendingOp(kind, win.localStorage.getItem(storageKeyForPending(kind)));
+    } catch (e) {
+      return null;
+    }
+  }
+
   function saveAndVerifyPendingOp(kind, key, path, bodyObj, summary) {
     var bodyJson = JSON.stringify(bodyObj);
+    if (usesSharedNativePendingStore()) {
+      var savedRaw = callNative('savePendingOpJson', kind, key, path, bodyJson, summary || '');
+      var saved = parseValidatedPendingOp(kind, savedRaw);
+      if (!saved || saved.key !== key || saved.path !== path || saved.bodyJson !== bodyJson) {
+        return null;
+      }
+      var readBackNative = loadPendingOp(kind);
+      if (!readBackNative || readBackNative.key !== key || readBackNative.path !== path || readBackNative.bodyJson !== bodyJson) {
+        return null;
+      }
+      syncNativeBusyFlag();
+      return readBackNative;
+    }
     var rec = {
       kind: kind,
       key: key,
@@ -318,9 +358,7 @@
     try {
       var encoded = JSON.stringify(rec);
       win.localStorage.setItem(storeKey, encoded);
-      var readBackRaw = win.localStorage.getItem(storeKey);
-      if (!readBackRaw) return null;
-      var readBack = JSON.parse(readBackRaw);
+      var readBack = parseValidatedPendingOp(kind, win.localStorage.getItem(storeKey));
       if (!readBack || readBack.key !== key || readBack.path !== path || readBack.bodyJson !== bodyJson) {
         return null;
       }
@@ -332,8 +370,11 @@
   }
 
   function clearPendingOpIfMatch(kind, key) {
+    if (usesSharedNativePendingStore()) {
+      callNative('clearPendingOpIfMatch', kind, key);
+    }
     try {
-      var cur = loadPendingOp(kind);
+      var cur = parseValidatedPendingOp(kind, win.localStorage.getItem(storageKeyForPending(kind)));
       if (cur && cur.key === key) {
         win.localStorage.removeItem(storageKeyForPending(kind));
       }
@@ -348,9 +389,13 @@
   }
 
   function getOrCreateAdoptClientKey() {
+    if (hasNativeMethod('getOrCreateAdoptClientKey')) {
+      var nativeKey = callNative('getOrCreateAdoptClientKey');
+      return isValidUuid(nativeKey) ? nativeKey : '';
+    }
     try {
       var existing = win.localStorage.getItem(STORAGE_ADOPT_KEY);
-      if (existing && existing.length === 36) return existing;
+      if (isValidUuid(existing)) return existing;
       var created = generateUuidV4();
       win.localStorage.setItem(STORAGE_ADOPT_KEY, created);
       var readBack = win.localStorage.getItem(STORAGE_ADOPT_KEY);
@@ -361,6 +406,9 @@
   }
 
   function clearAdoptClientKey() {
+    if (hasNativeMethod('clearAdoptClientKey')) {
+      callNative('clearAdoptClientKey');
+    }
     try {
       win.localStorage.removeItem(STORAGE_ADOPT_KEY);
     } catch (e) {

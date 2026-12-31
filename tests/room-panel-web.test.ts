@@ -67,9 +67,11 @@ describe('包房钟控轻量化云端热页（src/client/public/room-panel）', 
     expect(js).not.toContain('toLocaleTimeString');
   });
 
-  it('在最小 DOM 沙箱中可正常初始化并按预期返回空闲/忙碌状态', () => {
+  it('在最小 DOM 沙箱中精准按形参数量调用原生桥接，并优先共享原生 PendingOpStore', () => {
     const js = readFileSync(jsPath, 'utf8');
     const storage = new Map<string, string>();
+    const nativeStore = new Map<string, string>();
+    const bridgeArities: Array<{ name: string; argc: number }> = [];
     const makeEl = () => ({
       textContent: '',
       className: '',
@@ -129,9 +131,31 @@ describe('包房钟控轻量化云端热页（src/client/public/room-panel）', 
       setInterval: () => 1,
       clearInterval: () => {},
       TangqiNative: {
-        getPanelConfigJson: () => JSON.stringify({ callButtonLabel: '呼叫康美', remindMinutes: 5, cloudVersion: '8.5.295', configVersion: '2026-12-31.1' }),
-        setWebUndoOrPending: () => {},
-        syncDeviceCookie: () => {},
+        getPanelConfigJson: function () {
+          bridgeArities.push({ name: 'getPanelConfigJson', argc: arguments.length });
+          return JSON.stringify({ callButtonLabel: '呼叫康美', remindMinutes: 5, cloudVersion: '8.5.295', configVersion: '2026-12-31.1' });
+        },
+        setWebUndoOrPending: function (_busy: boolean) {
+          bridgeArities.push({ name: 'setWebUndoOrPending', argc: arguments.length });
+        },
+        syncDeviceCookie: function () {
+          bridgeArities.push({ name: 'syncDeviceCookie', argc: arguments.length });
+        },
+        loadPendingOpJson: function (kind: string) {
+          bridgeArities.push({ name: 'loadPendingOpJson', argc: arguments.length });
+          return nativeStore.get(kind) ?? '';
+        },
+        savePendingOpJson: function (kind: string, key: string, path: string, bodyJson: string, summary: string) {
+          bridgeArities.push({ name: 'savePendingOpJson', argc: arguments.length });
+          const rec = JSON.stringify({ kind, key, origin: 'https://sys.yuzusystem.xyz', path, bodyJson, summary, createdAtMs: Date.now() });
+          nativeStore.set(kind, rec);
+          return rec;
+        },
+        clearPendingOpIfMatch: function (kind: string) {
+          bridgeArities.push({ name: 'clearPendingOpIfMatch', argc: arguments.length });
+          nativeStore.delete(kind);
+          return true;
+        },
       },
     };
     class FakeXHR {
@@ -161,6 +185,11 @@ describe('包房钟控轻量化云端热页（src/client/public/room-panel）', 
     vm.runInContext(js, ctx);
 
     expect(fakeWin.__TANGQI_ROOM_PANEL_WEB__).toBe('1');
+    // 核对原生桥接调用参数个数严格匹配 Java 方法形参（严禁尾随 undefined 填满 4 个参数）
+    expect(bridgeArities.find((c) => c.name === 'getPanelConfigJson')?.argc).toBe(0);
+    expect(bridgeArities.find((c) => c.name === 'setWebUndoOrPending')?.argc).toBe(1);
+    expect(bridgeArities.find((c) => c.name === 'loadPendingOpJson')?.argc).toBe(1);
+
     const isBusy = fakeWin.__tangqiPanelBusy as () => boolean;
     expect(typeof isBusy).toBe('function');
     // 初始空闲（无弹窗、无待确认、无聚焦输入）
@@ -170,9 +199,9 @@ describe('包房钟控轻量化云端热页（src/client/public/room-panel）', 
     expect(isBusy()).toBe(true);
     fakeDoc.activeElement = null;
     expect(isBusy()).toBe(false);
-    // R15：伪造路径或 clientKey 不匹配的待确认记录不得被接受
-    storage.set(
-      'tangqi_panel_pending_extend_v1',
+    // R15：原生共享 PendingOpStore 中伪造路径不得被接受
+    nativeStore.set(
+      'extend',
       JSON.stringify({
         kind: 'extend',
         key: '11111111-1111-4111-8111-111111111111',
@@ -182,9 +211,9 @@ describe('包房钟控轻量化云端热页（src/client/public/room-panel）', 
       }),
     );
     expect(isBusy()).toBe(false);
-    // 合法的未确认加钟操作应判定忙碌，阻止 60 秒静默热刷打断
-    storage.set(
-      'tangqi_panel_pending_extend_v1',
+    // 原生共享 PendingOpStore 中存在合法未确认加钟（例如从原生兜底切回或升级带入）时必须被网页识别并判定忙碌
+    nativeStore.set(
+      'extend',
       JSON.stringify({
         kind: 'extend',
         key: '11111111-1111-4111-8111-111111111111',

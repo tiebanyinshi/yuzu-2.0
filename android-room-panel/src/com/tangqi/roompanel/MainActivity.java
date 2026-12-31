@@ -1982,11 +1982,14 @@ public final class MainActivity extends Activity implements ClockMonitorService.
             s.setDomStorageEnabled(true);
             s.setDatabaseEnabled(true);
             s.setAllowFileAccess(false);
+            s.setAllowContentAccess(false);
             s.setUseWideViewPort(true);
             s.setLoadWithOverviewMode(true);
             s.setMediaPlaybackRequiresUserGesture(false);
             if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.LOLLIPOP) {
-                s.setMixedContentMode(WebSettings.MIXED_CONTENT_COMPATIBILITY_MODE);
+                s.setMixedContentMode(PanelLogic.isHttpsOrigin(config.getServerOrigin())
+                        ? WebSettings.MIXED_CONTENT_NEVER_ALLOW
+                        : WebSettings.MIXED_CONTENT_COMPATIBILITY_MODE);
             }
             // 将原生持久化 Cookie 同步注入给云端热页 WebView，确保升级或切模式不掉房号绑定
             syncCookiesToWebView();
@@ -2002,6 +2005,18 @@ public final class MainActivity extends Activity implements ClockMonitorService.
                 }
             });
             webView.setWebViewClient(new WebViewClient() {
+                @SuppressWarnings("deprecation")
+                @Override
+                public boolean shouldOverrideUrlLoading(WebView view, String targetUrl) {
+                    return !PanelLogic.isSameOriginUrl(config.getServerOrigin(), targetUrl);
+                }
+
+                @Override
+                public boolean shouldOverrideUrlLoading(WebView view, WebResourceRequest request) {
+                    String targetUrl = (request != null && request.getUrl() != null) ? request.getUrl().toString() : "";
+                    return !PanelLogic.isSameOriginUrl(config.getServerOrigin(), targetUrl);
+                }
+
                 @Override
                 public void onPageStarted(WebView view, String u, Bitmap favicon) {
                     webLoadFailed = false;
@@ -2494,6 +2509,94 @@ public final class MainActivity extends Activity implements ClockMonitorService.
         @JavascriptInterface
         public String getPanelConfigJson() {
             return config.buildWebConfigSnapshot().toString();
+        }
+
+        /** 与原生引擎共享同一个 PendingOpStore 同步落盘存储，防止切换引擎或升级后丢失待确认记录导致重复挂账 */
+        @JavascriptInterface
+        public String loadPendingOpJson(String kind) {
+            if (!PendingOpStore.KIND_EXTEND.equals(kind) && !PendingOpStore.KIND_CALL.equals(kind)) {
+                return "";
+            }
+            PendingOpStore.PendingOp op = pendingStore.load(kind, config.getServerOrigin());
+            if (op == null) return "";
+            JSONObject obj = new JSONObject();
+            try {
+                obj.put("kind", op.kind);
+                obj.put("key", op.key);
+                obj.put("origin", op.origin);
+                obj.put("path", op.path);
+                obj.put("bodyJson", op.bodyJson);
+                obj.put("summary", op.summary);
+                obj.put("createdAtMs", op.createdAtMs);
+            } catch (Throwable ignored) {
+                return "";
+            }
+            return obj.toString();
+        }
+
+        @JavascriptInterface
+        public String savePendingOpJson(String kind, String key, String path, String bodyJson, String summary) {
+            if (!PendingOpStore.KIND_EXTEND.equals(kind) && !PendingOpStore.KIND_CALL.equals(kind)) {
+                return "";
+            }
+            if (!PanelLogic.isValidUuid(key) || !PanelLogic.isAllowedPendingOpPath(kind, path) || bodyJson == null) {
+                return "";
+            }
+            String origin = config.getServerOrigin();
+            if (PendingOpStore.KIND_EXTEND.equals(kind)) {
+                PendingOpStore.PendingOp existing = pendingStore.load(PendingOpStore.KIND_EXTEND, origin);
+                if (existing != null) {
+                    return "";
+                }
+            }
+            try {
+                JSONObject parsedBody = new JSONObject(bodyJson);
+                if (!key.equals(parsedBody.optString("clientKey", ""))) {
+                    return "";
+                }
+                PendingOpStore.PendingOp saved = pendingStore.saveAndVerify(
+                        kind,
+                        key,
+                        origin,
+                        path,
+                        parsedBody,
+                        summary == null ? "" : summary
+                );
+                if (saved == null) return "";
+                JSONObject out = new JSONObject();
+                out.put("kind", saved.kind);
+                out.put("key", saved.key);
+                out.put("origin", saved.origin);
+                out.put("path", saved.path);
+                out.put("bodyJson", saved.bodyJson);
+                out.put("summary", saved.summary);
+                out.put("createdAtMs", saved.createdAtMs);
+                return out.toString();
+            } catch (Throwable ignored) {
+                return "";
+            }
+        }
+
+        @JavascriptInterface
+        public boolean clearPendingOpIfMatch(String kind, String key) {
+            if (!PendingOpStore.KIND_EXTEND.equals(kind) && !PendingOpStore.KIND_CALL.equals(kind)) {
+                return false;
+            }
+            if (!PanelLogic.isValidUuid(key)) {
+                return false;
+            }
+            pendingStore.clearIfMatches(kind, key);
+            return true;
+        }
+
+        @JavascriptInterface
+        public String getOrCreateAdoptClientKey() {
+            return config.getOrCreateAdoptClientKey();
+        }
+
+        @JavascriptInterface
+        public void clearAdoptClientKey() {
+            config.clearAdoptClientKey();
         }
 
         @JavascriptInterface
