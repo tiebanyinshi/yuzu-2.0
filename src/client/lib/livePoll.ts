@@ -1,9 +1,9 @@
 // 定时取数（8.1.3 整理，docs/RESILIENCE_V813.md 第 3.1 节第 5 条）：原来客户部、管家部各几处自己写一遍
 // 「每几秒取一次、在后台不取、断网不取、回到页面与重新联网时马上取、同时只跑一个」，判断断网只看网卡。
-// 收成一个：断网按连接状态判断（问服务器，lib/connection），网络恢复时马上取一次。
+// 收成一个：断网按连接状态判断（问服务器，lib/connection），轮到本页恢复时马上取一次。
 
 import { useEffect, useRef, type DependencyList } from 'react';
-import { connectionSnapshot, onReconnect } from './connection';
+import { connectionSnapshot, isRecovering, onReconnect } from './connection';
 
 export interface LivePollOptions {
   /** 页面在前台、连得上时每隔多久取一次；不填只在醒来时取 */
@@ -38,6 +38,7 @@ export function useLivePoll(task: (isLive: () => boolean) => Promise<void>, deps
         optsRef.current.onOffline?.();
         return;
       }
+      if (isRecovering()) return;
       inFlight = true;
       try {
         await taskRef.current(isLive);

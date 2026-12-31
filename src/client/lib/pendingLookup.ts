@@ -1,6 +1,6 @@
 import { useCallback, useEffect, useRef } from 'react';
 import { api, queryRetryDelay, UncertainError } from './api';
-import { connectionSnapshot, readyToReload, subscribeConnection } from './connection';
+import { connectionSnapshot, prioritizePending, readyToReload, subscribeConnection } from './connection';
 
 // 一次心跳失败只会进入 checking，恢复时没有 onReconnect。等已有的检查和错峰结束，
 // 再错开一次只读查回。真正断网或升级就交还原来的恢复流程，不主动探测、不广播重连。
@@ -46,6 +46,8 @@ export async function pendingLookup<T>(url: string, stillPending?: () => boolean
 // 等锁或等联网期间，原单可能已由面板接管、被其他页面处理，或页面已经退出。
 export function useBannerOwner<T extends { key: string; type: string }>(ops: T[]) {
   const current = useRef<T[]>([]);
+  const active = ops.length > 0;
+  useEffect(() => (active ? prioritizePending() : undefined), [active]);
   useEffect(() => {
     current.current = ops;
     return () => {
