@@ -3,7 +3,7 @@
 
 import { useEffect, useLayoutEffect, useMemo, useRef, useState, type ReactNode } from 'react';
 import { dishBlock, EMENU_MAX_CUSTOM_NOTE, EMENU_MAX_DISH_NOTE, type EmenuDishView, type EmenuGuest, type EmenuSpecView } from '@shared/emenu';
-import { blockLabel, dishAttrs, dishDescription, dishNames, dishTagline, dishUnit, EnName, namePair, optionLabel, specLabel, useLang, useM, type NamePair } from './i18n';
+import { blockLabel, dishAttrs, dishDescription, dishNames, dishTagline, dishUnit, EnName, marketPriceText, namePair, optionLabel, specLabel, useLang, useM, type NamePair } from './i18n';
 import { ArrowDot, CloseDot, MinusDot, PlusDot, SearchIcon } from './icons';
 import { Backdrop } from './modals';
 import { FadeImg, ScrollArea, useExitGhost } from './motion';
@@ -227,7 +227,12 @@ export function DishDetail({
                 </span>
               )}
             </div>
-            {spec && (
+            {spec && dish.marketPrice && (
+              <div style={{ position: 'absolute', right: 32.5, top: 27.1, fontSize: 16, lineHeight: '24px', whiteSpace: 'nowrap' }} data-testid="emenu-detail-price">
+                {marketPriceText(lang)}
+              </div>
+            )}
+            {spec && !dish.marketPrice && (
               <div className="em-en" style={{ position: 'absolute', right: 32.5, top: 27.1, display: 'flex', alignItems: 'baseline', whiteSpace: 'nowrap' }} data-testid="emenu-detail-price">
                 <span style={{ fontSize: 12, width: 7.3, marginRight: 1.6 }}>¥</span>
                 <span style={{ fontSize: 24, lineHeight: '24px' }}>{yuan(spec.price)}</span>

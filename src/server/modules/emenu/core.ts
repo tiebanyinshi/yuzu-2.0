@@ -298,8 +298,13 @@ export async function dishViews(
   );
   const out = new Map<number, EmenuDishView>();
   for (const { imageId, detailImageId, active, ...dish } of dishes) {
+    // 卡上每个规格都按斤卖、都是时价的：价后面写「/斤」、写「时价」（原来称重菜写成「¥288/份」，那是一斤的价；试营业前排查，2026-12-31）
+    const modes = new Set(specs.filter((s) => Number(s.dishId) === dish.id).map((s) => s.priceMode));
+    const only = modes.size === 1 ? [...modes][0] : null;
     out.set(dish.id, {
       ...dish,
+      ...(only === 'weight' ? { unit: '斤', unitEn: '500 g' } : {}),
+      ...(only === 'open' ? { marketPrice: true as const } : {}),
       imageUrl: emenuImageUrl(imageId),
       detailUrl: emenuImageUrl(detailImageId),
       specs: specs

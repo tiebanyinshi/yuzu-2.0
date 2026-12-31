@@ -559,6 +559,9 @@ export function dishAttrs(d: Pick<DishText, 'attrs' | 'attrsEn'>, lang: Lang): {
   if (d.attrsEn.length > 0) return { list: d.attrsEn, en: true };
   return { list: d.attrs.filter((a) => !emenuHasZh(a)), en: true };
 }
+/** 时价的菜，价格的位置写这两个字 */
+export const marketPriceText = (lang: Lang): string => (lang === 'en' ? 'Market price' : '时价');
+
 /** 价格后面的单位：英文是后台填的 → 内置的（份 portion）；都没有、中文里有汉字的不显示（EE3） */
 export function dishUnit(d: Pick<DishText, 'unit' | 'unitEn'>, lang: Lang): { text: string; en: boolean } {
   if (lang !== 'en') return { text: d.unit, en: false };

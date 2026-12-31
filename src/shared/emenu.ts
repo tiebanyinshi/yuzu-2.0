@@ -457,6 +457,8 @@ export interface EmenuDishView extends EmenuDishText {
   imageUrl: string | null;
   detailUrl: string | null;
   specs: EmenuSpecView[];
+  /** 时价的菜（点的时候才定价）：价格的位置写「时价」，不写价目表上那个数；称重的单位由服务端换成「斤」（试营业前排查，2026-12-31） */
+  marketPrice?: true;
 }
 
 export interface EmenuPageView {

@@ -5,7 +5,7 @@
 
 import { createContext, useContext, useLayoutEffect, useRef, useState, type CSSProperties, type ReactNode, type RefObject } from 'react';
 import { dishBlock, emenuHasZh, stdBaseLayout, type EmenuBlock, type EmenuDishView, type EmenuPageView, type EmenuSpecView, type EmenuStdLayout } from '@shared/emenu';
-import { blockLabel, dishAttrs, dishDescription, dishNames, dishTagline, dishUnit, EnName, namePair, useLang, useM } from './i18n';
+import { blockLabel, dishAttrs, dishDescription, dishNames, dishTagline, dishUnit, EnName, marketPriceText, namePair, useLang, useM } from './i18n';
 import { COVER_RING_PATH, COVER_RING_VIEWBOX } from './coverRing';
 import { PlusDot } from './icons';
 import { designPoint, FadeImg } from './motion';
@@ -66,13 +66,22 @@ export function Price({
   parts = NO_PARTS,
 }: {
   cents: number;
-  dish: Pick<EmenuDishView, 'unit' | 'unitEn'>;
+  dish: Pick<EmenuDishView, 'unit' | 'unitEn' | 'marketPrice'>;
   scale?: number;
   style?: CSSProperties;
   /** 卡片模板里的一道菜（8.4.x）：货币符号、价格、单位各自的改动 */
   parts?: PartsOf;
 }) {
-  const unit = dishUnit(dish, useLang());
+  const lang = useLang();
+  const unit = dishUnit(dish, lang);
+  if (dish.marketPrice)
+    return (
+      <span className={lang === 'en' ? 'em-en' : undefined} style={{ whiteSpace: 'nowrap', ...style }}>
+        <Part id={parts.id('price')} ov={parts.ov('price')} style={{ fontFamily: lang === 'en' ? undefined : 'var(--em-zh)', fontSize: 10 * scale, lineHeight: `${14 * scale}px` }}>
+          {marketPriceText(lang)}
+        </Part>
+      </span>
+    );
   // 单位改了字号：前面的斜杠按比例跟着（斜杠 10.05、单位 7.54 / 8）
   const u = parts.ov('unit');
   const unitBase = unit.en ? 8 : 7.54;
