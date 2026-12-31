@@ -4,13 +4,15 @@
 //   · orderExtras：下单时多带的送达房号、只填房号的核对、整单备注。
 // 旧版点单页的整单备注输入框、出品口核对 8.3.24 随旧版点单删了（QM9、QM10）；吧台、前台加项目还用这里的几个。
 
+import { useMemo } from 'react';
 import type { DiningGuest, DiningOutlet } from '@shared/dining';
 import { orderOutletsOf } from '@shared/dining-v8115';
 import { useCan } from '../../lib/session';
 
 /** 这个岗位能下单的出品口 */
 export function useOrderOutlets(): DiningOutlet[] {
-  return orderOutletsOf(useCan());
+  const can = useCan();
+  return useMemo(() => orderOutletsOf(can), [can]);
 }
 
 /** 找客人的查询参数：手牌号、房号至少一样 */

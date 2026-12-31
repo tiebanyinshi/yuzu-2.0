@@ -215,7 +215,7 @@ export function AddItemsDialog({
       if (!l.technicianId) return order ? '没选技师 · 交给钟房派钟' : '没选技师 · 只记账，不记钟';
       return order ? '进钟房 · 等上钟' : '记成已做完 · 不进钟房';
     }
-    const outlet = outletOf.get(l.item.id);
+    const outlet = slotOf.get(l.item.id)?.outlet;
     if (!outlet) return null;
     return order ? `出单 · ${DINING_OUTLET_LABELS[outlet]}现做` : '记成已上 · 不出单';
   };
