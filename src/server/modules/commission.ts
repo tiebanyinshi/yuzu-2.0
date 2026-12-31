@@ -394,8 +394,16 @@ export function registerCommissionRoutes(app: FastifyInstance, deps: Deps) {
             }
           }
           for (const [name, bk] of Object.entries(perMinute.categories)) {
-            if (byName.has(name)) continue;
-            if (allGroups.length === 0 || liveUngrouped.has(name)) cats[name] = bk;
+            const gid = byName.get(name);
+            if (gid !== undefined) {
+              // 兼容 categoryIds 不完整但 categories 带有有效正式分类名映射的旧规则/调用方，回填 ID 避免静默掉板块
+              if (catIds[String(gid)] === undefined) {
+                catIds[String(gid)] = bk;
+                cats[name] = bk;
+              }
+            } else if (allGroups.length === 0 || liveUngrouped.has(name)) {
+              cats[name] = bk;
+            }
           }
         } else {
           for (const [name, bk] of Object.entries(perMinute.categories)) {

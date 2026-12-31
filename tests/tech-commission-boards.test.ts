@@ -212,7 +212,31 @@ test('提成板块按分钟与按钟固定混配 + 删空分类防卡死 + 历�
       ).status,
     ).toBe(400);
 
-    // 删除曾被上一版 categoryIds 引用的空分类「测试待删空类」
+    // 兼容 categoryIds 为空或不完整但 categories 带有有效正式分类名映射的旧规则：后端回填其 ID 不静默丢板块，同时清洗脏旧停用分类名
+    const partialSaved = await tryPut({
+      boards: [
+        { key: 'spa', name: 'SPA·采耳', unit: 'minute', professional: 190, premium: 210 },
+        { key: 'scrub_fixed', name: '搓澡固定', unit: 'clock', professional: 15_000, premium: 18_000 },
+      ],
+      categoryIds: {},
+      categories: { 测试SPA板块: 'spa', 测试混合工种: 'scrub_fixed', 脏旧停用分类: 'spa' },
+      items: {},
+    });
+    expect(partialSaved.status, JSON.stringify(partialSaved.body)).toBe(200);
+    expect(partialSaved.body.current.rules.perMinute?.categoryIds).toEqual({ [String(spaGroupId)]: 'spa', [String(mixedGroupId)]: 'scrub_fixed' });
+    expect(partialSaved.body.current.rules.perMinute?.categories).toEqual({ 测试SPA板块: 'spa', 测试混合工种: 'scrub_fixed' });
+
+    // 删除曾被上一版 categoryIds 引用的空分类「测试待删空类」（先补写含 emptyGroupId 的版本，再删空分类并保存验证静默清洗）
+    const withEmpty = await tryPut({
+      boards: [
+        { key: 'spa', name: 'SPA·采耳', unit: 'minute', professional: 190, premium: 210 },
+        { key: 'scrub_fixed', name: '搓澡固定', unit: 'clock', professional: 15_000, premium: 18_000 },
+      ],
+      categoryIds: { [String(spaGroupId)]: 'spa', [String(emptyGroupId)]: 'spa' },
+      categories: {},
+      items: {},
+    });
+    expect(withEmpty.status, JSON.stringify(withEmpty.body)).toBe(200);
     const del = await api(ctx.app, ctx.owner, 'POST', `/api/admin/item-room-groups/${emptyGroupId}/delete`);
     expect(del.status, JSON.stringify(del.body)).toBe(200);
 

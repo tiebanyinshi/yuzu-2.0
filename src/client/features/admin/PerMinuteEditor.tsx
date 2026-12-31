@@ -47,12 +47,11 @@ export function toMinuteDraft(r: PerMinuteRules, itemRoomGroups: readonly ItemRo
   for (const [idStr, bk] of Object.entries(r.categoryIds ?? {})) {
     if (itemRoomGroups.length === 0 || validGroupIds.has(idStr)) categoryIds[idStr] = bk;
   }
-  // 历史版本未写 categoryIds 时按当前分类名回填，确保界面与实际计算一致
-  if (!r.categoryIds) {
-    for (const g of itemRoomGroups) {
-      const bk = r.categories[g.name];
-      if (bk && !categoryIds[String(g.id)]) categoryIds[String(g.id)] = bk;
-    }
+  // 无论 r.categoryIds 是否缺失或不完整，只要某正式分类尚未在 categoryIds 里映射而 r.categories 里带有有效分类名映射，
+  // 均回填到 categoryIds（与 minuteBoardOf 匹配口径完全一致，避免保存其他改动时静默丢板块）
+  for (const g of itemRoomGroups) {
+    const bk = r.categories[g.name];
+    if (bk && !categoryIds[String(g.id)]) categoryIds[String(g.id)] = bk;
   }
   const categories: Record<string, string> = {};
   if (itemRoomGroups.length > 0) {
@@ -101,7 +100,7 @@ export function fromMinuteDraft(d: PerMinuteDraft, itemRoomGroups: readonly Item
   if (new Set(boards.map((b) => b.name)).size !== boards.length) return '板块名称重复';
   const keys = new Set(boards.map((b) => b.key));
   const groupNameById = new Map(itemRoomGroups.map((g) => [String(g.id), g.name]));
-  const groupNames = new Set(itemRoomGroups.map((g) => g.name));
+  const groupIdByName = new Map(itemRoomGroups.map((g) => [g.name, String(g.id)]));
   const validGroupIdSet = new Set(itemRoomGroups.map((g) => g.id));
   const liveUngroupedCats = new Set(activeTechItems.filter((i) => i.roomGroupId == null || !validGroupIdSet.has(i.roomGroupId)).map((i) => i.category));
 
@@ -117,8 +116,16 @@ export function fromMinuteDraft(d: PerMinuteDraft, itemRoomGroups: readonly Item
       if (gname) categories[gname] = k;
     }
     for (const [name, k] of Object.entries(d.categories)) {
-      if (!keys.has(k) || groupNames.has(name)) continue;
-      if (activeTechItems.length === 0 || liveUngroupedCats.has(name)) categories[name] = k;
+      if (!keys.has(k)) continue;
+      const gidStr = groupIdByName.get(name);
+      if (gidStr !== undefined) {
+        if (!categoryIds[gidStr]) {
+          categoryIds[gidStr] = k;
+          categories[name] = k;
+        }
+      } else if (activeTechItems.length === 0 || liveUngroupedCats.has(name)) {
+        categories[name] = k;
+      }
     }
   } else {
     for (const [name, k] of Object.entries(d.categories)) {
@@ -546,7 +553,7 @@ export function PerMinuteEditor({
                     <div className="ml-auto shrink-0">
                       <Select
                         fullWidth={false}
-                        className="h-9 w-auto min-w-[196px] text-[13px]"
+                        className="h-9 w-auto max-w-full min-w-[196px] text-[13px]"
                         value={section.groupBoardKey}
                         disabled={disabled}
                         aria-label={`${section.name}归哪个板块`}
@@ -583,7 +590,7 @@ export function PerMinuteEditor({
                                   <span className="text-ink-3">将选中 {selectedIds.length} 项归到</span>
                                   <Select
                                     fullWidth={false}
-                                    className="h-8 w-auto min-w-[176px] text-[12.5px]"
+                                    className="h-8 w-auto max-w-full min-w-[176px] text-[12.5px]"
                                     value={batchTarget}
                                     aria-label={`${section.name}批量归属板块`}
                                     data-testid={section.groupId !== null ? `minute-group-batch-target-${section.groupId}` : undefined}
@@ -647,7 +654,7 @@ export function PerMinuteEditor({
                                   )}
                                   <Select
                                     fullWidth={false}
-                                    className="h-8 w-auto min-w-[172px] text-[12.5px]"
+                                    className="h-8 w-auto max-w-full min-w-[172px] text-[12.5px]"
                                     value={overrideKey}
                                     disabled={disabled}
                                     aria-label={`${item.name}归哪个板块`}

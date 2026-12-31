@@ -277,6 +277,40 @@ describe('TK21：停用旧分类隔离、按项目分别归待配提醒与草稿
       }
     });
 
+    await step('categoryIds 为空或不完整但 categories 带有效正式分类名映射时，toMinuteDraft / fromMinuteDraft 均回填不静默丢失', () => {
+      const partialRaw: PerMinuteRules = {
+        boards: [
+          { key: 'spa', name: 'SPA', professional: 190, premium: 210 },
+          { key: 'bath', name: '助浴固定', unit: 'clock', professional: 6000, premium: 6000 },
+        ],
+        categoryIds: { '10': 'spa' },
+        categories: { SPA: 'spa', 足疗采耳: 'spa', 泡池助浴: 'bath', 脏旧分类: 'spa' },
+        items: {},
+      };
+      const draft = toMinuteDraft(partialRaw, GROUPS);
+      expect(draft.categoryIds).toEqual({ '10': 'spa', '11': 'spa', '12': 'bath' });
+      const built = fromMinuteDraft(draft, GROUPS, activeItems);
+      expect(typeof built).not.toBe('string');
+      if (typeof built !== 'string') {
+        expect(built.categoryIds).toEqual({ '10': 'spa', '11': 'spa', '12': 'bath' });
+        expect(built.categories).toEqual({ SPA: 'spa', 足疗采耳: 'spa', 泡池助浴: 'bath' });
+      }
+
+      // 空 categoryIds 直接经 fromMinuteDraft 也能回填正式分类 ID
+      const emptyIdsDraft = {
+        boards: [{ key: 'spa', name: 'SPA', unit: 'minute' as const, professional: '1.90', premium: '2.10' }],
+        categoryIds: {},
+        categories: { SPA: 'spa', 脏旧分类: 'spa' },
+        items: [],
+      };
+      const builtFromEmpty = fromMinuteDraft(emptyIdsDraft, GROUPS, activeItems);
+      expect(typeof builtFromEmpty).not.toBe('string');
+      if (typeof builtFromEmpty !== 'string') {
+        expect(builtFromEmpty.categoryIds).toEqual({ '10': 'spa' });
+        expect(builtFromEmpty.categories).toEqual({ SPA: 'spa' });
+      }
+    });
+
     await step('fromMinuteDraft 按计费方式分别校验上限（按分钟 ≤ MAX_MINUTE_RATE，按钟 ≤ MAX_CLOCK_BOARD_RATE）', () => {
       const overMin = fromMinuteDraft(
         {
