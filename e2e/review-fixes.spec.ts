@@ -161,9 +161,11 @@ test.describe('待确认操作在关闭、刷新、重新登录后仍可处理',
 
   test('重提充值时本机读取失败：核对页仍锁定，原请求迟到后按原号查回一次', async ({ page }) => {
     await login(page, 'xiaozhou');
-    await openMember(page, '唐果');
-    const before = await balance(page, '唐果');
-    const countBefore = await rechargeCount(page, '唐果');
+    // 各次登录用不同的合成会员，避免上一页退出时尚未释放的充值占用挡住本次核对。
+    const member = '何溪';
+    await openMember(page, member);
+    const before = await balance(page, member);
+    const countBefore = await rechargeCount(page, member);
     const late = await lateRequest(page, '**/api/recharges');
     await prepareRecharge(page, /轻享 300/, '现金');
     const submit = page.getByRole('button', { name: /确认入账/ });
@@ -202,8 +204,8 @@ test.describe('待确认操作在关闭、刷新、重新登录后仍可处理',
     await expect(page.getByRole('heading', { name: '充值已入账' })).toBeVisible();
     expect(retries).toBe(0);
     expect(await saved()).toBeNull();
-    expect(await balance(page, '唐果')).toEqual({ principal: before.principal + 30000, bonus: before.bonus });
-    expect(await rechargeCount(page, '唐果')).toBe(countBefore + 1);
+    expect(await balance(page, member)).toEqual({ principal: before.principal + 30000, bonus: before.bonus });
+    expect(await rechargeCount(page, member)).toBe(countBefore + 1);
   });
 
   test('查不到时确认作废：原请求随后才到达也不入账，重新填写只入账一次', async ({ page }) => {
@@ -315,7 +317,7 @@ test.describe('待确认操作在关闭、刷新、重新登录后仍可处理',
 test('核实收款后同一充值套餐改价，必须重新核实新金额', async ({ page }) => {
   await page.clock.install();
   await login(page, 'xiaozhou');
-  await openMember(page, '秦朗');
+  await openMember(page, '孟夏');
   await prepareRecharge(page, /轻享 300/, '现金');
   const submit = page.getByRole('button', { name: /确认入账/ });
   await expect(submit).toContainText('300.00');
