@@ -1,4 +1,4 @@
-// 重点观察：保障包房钟控轻量化云端热页（src/client/public/room-panel/）严格满足 PAGE_CSP、Android 5+ ES5 语法兼容性与原生桥接契约；到期 2027-02-28；来源 PR #1227
+// 重点观察：保障包房钟控轻量化云端热页（src/client/public/room-panel/）严格满足 PAGE_CSP、Android 5+ ES5 语法兼容性与原生桥接契约；到期 2027-02-28；来源 PR #1229
 import { existsSync, readFileSync } from 'node:fs';
 import { resolve } from 'node:path';
 import vm from 'node:vm';
