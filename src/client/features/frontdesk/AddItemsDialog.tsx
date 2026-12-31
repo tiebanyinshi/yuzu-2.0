@@ -279,8 +279,8 @@ export function AddItemsDialog({
       />
       <BackfillNotice action="挂账" />
       {orderBackfill && <Notice tone="warning" title="补录纸质单开着：纸上的都已经做过，请用「补单」挂（下单会让后厨、钟房再做一遍）" className="mt-4" data-testid="order-backfill-blocked" />}
-      <div className={cn('grid gap-5 md:grid-cols-[300px_minmax(0,1fr)]', backfill.state.active && 'mt-4')}>
-        <div className="min-w-0">
+      <div className={cn('grid gap-5 @min-[400px]:grid-cols-[200px_minmax(0,1fr)] @min-[400px]:gap-3 @2xl:grid-cols-[300px_minmax(0,1fr)] @2xl:gap-5', backfill.state.active && 'mt-4')}>
+        <div className="@container min-w-0">
           {picking ? (
             <TechnicianPicker
               mode={mode}
@@ -311,7 +311,7 @@ export function AddItemsDialog({
               ) : shown.length === 0 ? (
                 <p className="rounded-lg border border-dashed border-line-strong px-4 py-8 text-center text-[13px] text-ink-3">还没有可挂账的项目，请店主在「管理 → 套餐与项目」中添加</p>
               ) : (
-                <div className="grid grid-cols-2 gap-2 sm:grid-cols-3">
+                <div className="grid grid-cols-2 gap-2 @md:grid-cols-3">
                   {shown.map((i) => (
                     <ItemCard
                       key={i.id}
@@ -343,10 +343,10 @@ export function AddItemsDialog({
           {can('consume.customAmount') && !picking && (
             <div className="mt-4">
               {custom.map((c, i) => (
-                <div key={i} className="mb-2 flex items-center gap-2">
+                <div key={i} className="mb-2 flex flex-wrap items-center gap-2 @md:flex-nowrap">
                   <Input
                     fullWidth={false}
-                    className="h-10 min-w-0 flex-1"
+                    className="h-10 min-w-0 flex-1 basis-full @md:basis-0"
                     placeholder="项目名称"
                     value={c.name}
                     maxLength={32}
@@ -357,7 +357,7 @@ export function AddItemsDialog({
                     }}
                     aria-label="手动项目名称"
                   />
-                  <div className="w-32">
+                  <div className="w-24 @md:w-32">
                     <MoneyInput
                       value={c.amount}
                       disabled={locked}
@@ -407,15 +407,15 @@ export function AddItemsDialog({
           )}
         </div>
 
-        <aside className="rounded-lg border border-line bg-paper/70 p-3 md:order-first md:self-start" aria-label="本次挂账">
+        <aside className="rounded-lg border border-line bg-paper/70 p-3 @min-[400px]:order-first @min-[400px]:self-start" aria-label="本次挂账">
           <p className="text-[12.5px] font-bold text-ink-2">本次{label.title}</p>
           {lines.length === 0 && custom.length === 0 ? (
-            <p className="py-6 text-center text-[13px] text-ink-3">点左侧项目添加</p>
+            <p className="py-6 text-center text-[13px] text-ink-3">点项目就加到这里</p>
           ) : (
             <ul className="mt-2 space-y-1.5">
               {lines.map((l) => (
-                <li key={l.key} className="flex items-center gap-2">
-                  <span className="min-w-0 flex-1">
+                <li key={l.key} className="flex flex-wrap items-center gap-x-2 gap-y-1 @2xl:flex-nowrap">
+                  <span className="min-w-0 flex-1 basis-full @2xl:basis-0">
                     <CartLineName line={l} className="block text-[13px]" />
                     {l.techLabel && (
                       <span className={cn('flex items-center gap-1 text-[12px] font-semibold', l.technicianId && techById.has(l.technicianId) ? 'text-pine' : 'text-clay')}>
@@ -452,7 +452,7 @@ export function AddItemsDialog({
                       <Plus className="size-3.5" />
                     </button>
                   </span>
-                  <Money cents={l.amount} className="w-[72px] justify-end text-right text-[13px] font-semibold" />
+                  <Money cents={l.amount} className="ml-auto w-[72px] justify-end text-right text-[13px] font-semibold" />
                 </li>
               ))}
               {customParsed.map((c, i) => (
@@ -527,7 +527,10 @@ export function AddItemsDialog({
         </h2>
         <p className="text-[12.5px] text-ink-2">点项目累加数量，确认后挂到这张手牌。{label.desc}</p>
       </header>
-      <div className="scroll-thin min-h-0 flex-1 overflow-y-auto px-5 py-4">{body}</div>
+      {/* 分几栏看这一块自己有多宽（容器查询），不看整个窗口：嵌在收银台中栏里，1280 宽的电脑、小米平板、iPad 上只有四五百像素，按窗口分栏时项目格子只剩 50 像素、看不见名字（试营业前排查，2026-12-31） */}
+      <div className="scroll-thin min-h-0 flex-1 overflow-y-auto px-5 py-4">
+        <div className="@container">{body}</div>
+      </div>
       <footer className="flex shrink-0 items-center gap-2 border-t border-line bg-card px-5 py-3">{footer}</footer>
     </section>
   );

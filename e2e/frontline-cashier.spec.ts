@@ -423,6 +423,40 @@ test.describe('前端线 · 收银台（新版）', () => {
     await page.getByTestId('cmd-more').click();
   });
 
+  // 试营业前排查（2026-12-31）：原来按整个窗口有多宽分栏，嵌在中栏里时项目格子只剩 50 像素宽，看不见名字、价钱叠在一起。只打开看，不挂账
+  test('下单台按自己这一块的宽度分栏：D3 系统缩放、小米平板、iPad 上项目格子两列、看得见名字，1920 照旧三列', async ({ page }, info) => {
+    test.skip(info.project.name !== '门店电脑', '自己换窗口大小看，只跑一次');
+    await login(page, 'linlan');
+    const tag = await inStoreTag(page);
+    test.skip(!tag, '库里此刻没有在店的手牌（只读的用例不自己发牌）');
+    await openDesk(page);
+    await openTag(page, tag!.code);
+    await page.keyboard.press('/');
+    await page.keyboard.type('xd', { delay: HAND_DELAY });
+    await page.keyboard.press('Enter');
+    const desk = page.getByTestId('cashier-order-desk');
+    // 项目格子（名字带 title 的那一块往上的整张卡片）
+    const cards = desk.locator('[data-testid^="item-"]:has([title])');
+    await expect(cards.first()).toBeVisible();
+    for (const [width, height, columns] of [
+      [1280, 720, 2],
+      [1355, 903, 2],
+      [1194, 834, 2],
+      [1920, 1080, 3],
+    ] as const) {
+      await page.setViewportSize({ width, height });
+      await expect
+        .poll(() => cards.evaluateAll((els) => els.filter((e) => Math.abs(e.getBoundingClientRect().top - els[0]!.getBoundingClientRect().top) < 2).length), { message: `${width}×${height} 一排几张` })
+        .toBe(columns);
+      const box = (await cards.first().boundingBox())!;
+      expect(box.width, `${width}×${height} 项目格子的宽度`).toBeGreaterThanOrEqual(110);
+      const cart = (await desk.getByRole('complementary', { name: '本次挂账' }).boundingBox())!;
+      expect(cart.x + cart.width, `${width}×${height} 本次下单在左、不盖住项目`).toBeLessThanOrEqual(box.x);
+    }
+    await page.keyboard.press('Escape');
+    await expect(desk).toHaveCount(0);
+  });
+
   test('「/」敲命令：/bd 对上补单、加入本单（旧叫法并单也认），Esc 收起；「更多」里是其余命令', async ({ page }) => {
     await login(page, 'linlan');
     await openDesk(page);
