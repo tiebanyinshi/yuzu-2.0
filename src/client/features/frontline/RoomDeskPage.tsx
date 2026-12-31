@@ -1182,11 +1182,11 @@ export function RoomDeskPage({ dept = 'kangmei' }: { dept?: RoomDepartment }) {
       {dept !== 'leisure' && canViewGuestMassageOrders(can) && <GuestMassageAlerts surface="desk" onOrderArrived={() => void boardQ.refetch()} />}
       <header className="flex shrink-0 flex-wrap items-center gap-x-2 gap-y-1 border-b border-line bg-paper-2 px-4 py-2 lg:gap-x-6 lg:px-6 lg:py-2.5">
         {/* 第二份文档需求 3：房态中心改名「康美养生」；休闲娱乐的房间另是一页（侧栏「休闲娱乐」，页头可换到台位） */}
-        <h1 className="text-[16px] font-bold" data-testid="room-desk-title">
+        <h1 className="shrink-0 text-[16px] font-bold" data-testid="room-desk-title">
           {DEPARTMENT_LABELS[dept]}
         </h1>
         {dept === 'leisure' && <LeisureSwitch at="rooms" />}
-        <span className="text-[12.5px] text-ink-3">
+        <span className="min-w-0 flex-1 basis-20 truncate text-[12.5px] text-ink-3 lg:flex-none lg:basis-auto">
           {session.storeName} · {session.staff.displayName}
         </span>
         <DeskSideToggle
@@ -1196,7 +1196,7 @@ export function RoomDeskPage({ dept = 'kangmei' }: { dept?: RoomDepartment }) {
           testId="room-side-toggle"
         />
         {/* 店主 2026-12-13：记录查询的入口常驻在页头，不用先选房间（排房、下单、提醒、清扫，全店查、能导出） */}
-        <Button size="sm" className="ml-auto" icon={<Search className="size-4" aria-hidden />} onClick={() => setRecords('all')} data-testid="room-records-open">
+        <Button size="sm" className="lg:ml-auto" icon={<Search className="size-4" aria-hidden />} onClick={() => setRecords('all')} data-testid="room-records-open">
           记录查询
         </Button>
         {dept === 'kangmei' && <WaitsEntryButton waits={board?.waits ?? []} onOpen={() => navigate(ROOM_WAITS_PATH)} />}

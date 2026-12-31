@@ -58,7 +58,7 @@ export function DeskSideDrawer({
 /** 窄屏（< 1024px）页头的侧栏开关按钮：收起抽屉后可随时一键打开查看详情、技师牌或进行中的登记 */
 export function DeskSideToggle({ label, active, onClick, testId }: { label: string; active?: boolean; onClick: () => void; testId: string }) {
   return (
-    <Button size="sm" variant={active ? 'primary' : 'secondary'} icon={<PanelRightOpen className="size-4" aria-hidden />} onClick={onClick} className="lg:hidden" data-testid={testId}>
+    <Button size="sm" variant={active ? 'primary' : 'secondary'} icon={<PanelRightOpen className="size-4" aria-hidden />} onClick={onClick} className="shrink-0 lg:hidden" data-testid={testId}>
       {label}
     </Button>
   );
