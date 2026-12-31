@@ -6,6 +6,7 @@
 import { useEffect } from 'react';
 import { useQueryClient } from '@tanstack/react-query';
 import type { MemberSummary } from '@shared/types';
+import { ErpPendingPanel } from '../../components/ErpPendingPanel';
 import { Sheet } from '../../components/Overlay';
 import { useToast } from '../../components/Toast';
 import { Button } from '../../components/ui';
@@ -13,6 +14,7 @@ import { RechargeFlow } from '../flows/RechargeFlow';
 import { MemberFormDialog } from '../workbench/MemberFormDialog';
 import { api, errorMessage, UncertainError } from '../../lib/api';
 import { useMember } from '../../lib/queries';
+import { useCan } from '../../lib/session';
 import { shiftKeys } from '../shift/ShiftGate';
 import type { OpState } from '../frontdesk/pending';
 import type { useCashierTopUp } from './cashierDeskTopUp';
@@ -94,6 +96,28 @@ export function CashierDeskNewCard({
       onSaved={(m: MemberSummary) => void bind(m)}
       // 手机号已经有档：不另建，直接记这一位（与会员工作台「打开已有」同一个意思）
       onOpenExisting={(id) => void api.get<MemberSummary>(`/api/members/${id}`).then(bind, (e: unknown) => toast({ tone: 'error', title: '已有的会员没打开', body: errorMessage(e) }))}
+    />
+  );
+}
+
+const MEMBER_CREATE_OPS = ['member_create'] as const;
+
+/**
+ * 现场办卡没收到结果的（relay3-3，试营业前排查 2026-12-31）：就在收银台页面顶上查回，和会员工作台同一个面板——出来就自动查一次，
+ * 查到了写清接着怎么充值，查不到的按原内容重新提交或确认作废。原来只提示「在会员列表上方查回」，收银台上没有会员列表，也没有入口
+ */
+export function NewCardPending() {
+  const can = useCan();
+  const qc = useQueryClient();
+  const toast = useToast();
+  if (!can('member.write')) return null;
+  return (
+    <ErpPendingPanel
+      types={MEMBER_CREATE_OPS}
+      onFound={() => {
+        void qc.invalidateQueries({ queryKey: ['members'] });
+        toast({ tone: 'info', title: '会员建好了，接着充值点右上角「充值」', body: '敲刚才那位的手机号、姓名或卡号，回车查到他' });
+      }}
     />
   );
 }

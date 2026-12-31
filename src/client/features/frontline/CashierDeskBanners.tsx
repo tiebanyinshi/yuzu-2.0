@@ -4,6 +4,7 @@
  * 以及收银台改版 CX23 的「团队预授权」（登记着还没做单的，快到期的标出来）。
  * 8.3.39 加的「团队待结」（有人先离场、还没一起结账的团）12-13 按店主去掉了（CX93）：一天十几个团在店时一长串，太占地方；
  * 团里谁走了看左栏那一组（「牌已收回，可再发」），主手牌结账时已走的自动带上。
+ * 现场办卡没收到结果的也在这里查回（relay3-3，cashierDeskWallet.tsx 的 NewCardPending）。
  * 都没有要说的时候整格不占高度（外层 empty:hidden，几个部件没事时都不画东西）。
  */
 import { BackfillBar, type useBackfill } from '../frontdesk/backfill';
@@ -12,6 +13,7 @@ import { UnusedVerificationsBanner } from '../pay/VoucherVerify';
 import { CrossDayShiftNotice } from '../shift/ShiftGate';
 import type { TeamPreauth } from '@shared/team-preauth';
 import { TeamPreauthBanner } from './cashierDeskTeamPreauth';
+import { NewCardPending } from './cashierDeskWallet';
 
 export function CashierDeskBanners({
   backfill,
@@ -34,6 +36,7 @@ export function CashierDeskBanners({
           )}
         </div>
       )}
+      <NewCardPending />
       <UnsettledPayBanner />
       {/* 柚子原有：「N 张券验过没结账」的提醒，可以撤销核销 */}
       <UnusedVerificationsBanner />
