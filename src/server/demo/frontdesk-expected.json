@@ -132,7 +132,7 @@
     "deskHold": true,
     "unplacedReminder": true,
     "invoiceQrBaseUrl": "",
-    "cabinetParity": "none",
+    "cabinetParity": "odd_upper",
     "serviceFeeBp": 0,
     "roundOff": "none",
     "massageGift": {

@@ -18,6 +18,13 @@ test('柜子三类型（上柜 / 下柜 / 通柜）与空闲时长（纯函数�
     expect(cabinetTierOf({ code: 'A101', cabinetTier: null }, 'none')).toBeNull();
     expect(cabinetTierOf({ code: 'A101', kind: 'normal', cabinetTier: null }, 'odd_upper')).toBe('upper');
     expect(cabinetTierOf({ code: 'A102', kind: 'normal', cabinetTier: null }, 'odd_upper')).toBe('lower');
+    // 男女宾 A / B / C / D 四区普通柜按单号上柜、双号下柜（店主 2026-12-30 调整）
+    for (const code of ['A8061', 'B8187', 'C8301', 'D8401', 'A6001', 'B6215', 'C6291', 'D6751']) {
+      expect(cabinetTierOf({ code, kind: 'normal', cabinetTier: null }, 'odd_upper'), code).toBe('upper');
+    }
+    for (const code of ['A8060', 'B8186', 'C8300', 'D8400', 'A6010', 'B6216', 'C6290', 'D6750']) {
+      expect(cabinetTierOf({ code, kind: 'normal', cabinetTier: null }, 'odd_upper'), code).toBe('lower');
+    }
     expect(cabinetTierOf({ code: 'A8061', kind: 'normal', cabinetTier: null }, 'even_upper')).toBe('lower');
     expect(cabinetTierOf({ code: 'A8060', kind: 'normal', cabinetTier: null }, 'even_upper')).toBe('upper');
     // VIP 柜：开启单双号规则时无论单双号均为通柜；不提示时为 null；单张覆盖照设的
@@ -169,13 +176,16 @@ test('手牌的三类型（上柜 / 下柜 / 通柜）与手牌板', async ({ st
     expect((await tagOf('9911')).cabinetTier).toBe('full');
     expect((await tagOf('9912')).cabinetTier).toBe('full');
   });
-  await step('前台规则：柜子类型提示默认不提示，只收三种', async () => {
-    expect((await board()).rules.cabinetParity).toBe('none');
-    expect((await api(ctx.app, ctx.owner, 'PUT', '/api/frontdesk/rules', { cabinetParity: 'all_upper' })).status).toBe(400);
-    const ok = await api(ctx.app, ctx.owner, 'PUT', '/api/frontdesk/rules', { cabinetParity: 'odd_upper' });
-    expect(ok.status, JSON.stringify(ok.body)).toBe(200);
+  await step('前台规则：柜子类型提示默认单号上柜双号下柜，只收三种', async () => {
     expect((await board()).rules.cabinetParity).toBe('odd_upper');
+    expect((await api(ctx.app, ctx.owner, 'PUT', '/api/frontdesk/rules', { cabinetParity: 'all_upper' })).status).toBe(400);
+    const even = await api(ctx.app, ctx.owner, 'PUT', '/api/frontdesk/rules', { cabinetParity: 'even_upper' });
+    expect(even.status, JSON.stringify(even.body)).toBe(200);
+    expect((await board()).rules.cabinetParity).toBe('even_upper');
     expect((await api(ctx.app, ctx.owner, 'PUT', '/api/frontdesk/rules', { cabinetParity: 'none' })).status).toBe(200);
+    expect((await board()).rules.cabinetParity).toBe('none');
+    expect((await api(ctx.app, ctx.owner, 'PUT', '/api/frontdesk/rules', { cabinetParity: 'odd_upper' })).status).toBe(200);
+    expect((await board()).rules.cabinetParity).toBe('odd_upper');
   });
   await step('空出来的时刻：从没发过为空；在用的为空；离场（撤销来访）、换走以后是最晚那一次', async () => {
     expect((await tagOf('K002')).lastReleasedAt).toBeNull();
