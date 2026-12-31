@@ -136,4 +136,7 @@ export interface ReturnableSession {
   checkedOutAt: string;
   /** 结账时补的低消（分） */
   topUp: number;
+  /** 反结账要退给客人的现金（分）；有的话 drawers 是可以选的钱箱（与反结账一样） */
+  cash: number;
+  drawers: import('./checkout').RefundShiftOptions | null;
 }

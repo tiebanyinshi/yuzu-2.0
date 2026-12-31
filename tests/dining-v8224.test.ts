@@ -325,6 +325,28 @@ test('返台补低消', async ({ step }) => {
     const [c] = await ctx.sql<{ status: string }[]>`SELECT status FROM checkouts WHERE id = ${paid.body.id}`;
     expect(c!.status).toBe('completed');
   });
+  await step('返台退现金选钱箱（试营业前排查，2026-12-31）：经理没开班也办得了，现金记到收银员收钱的那个班；原来一律要经理自己开班', async () => {
+    expect((await api(ctx.app, ctx.owner, 'PUT', '/api/settings', { requireOpenShift: true })).status).toBe(200);
+    const shift = (await api(ctx.app, ctx.clerk, 'POST', '/api/shifts', { openingCash: 0 })).body as { id: number };
+    const inDrawer = async () => (await api(ctx.app, ctx.clerk, 'GET', '/api/shifts/current')).body.shift.summary.cash.expected as number;
+    const s = await open(table['包A']!, 3);
+    expect((await order(s, [{ itemId: item['小炒肉'], quantity: 1 }], 5800)).status).toBe(200);
+    const p = await preview([s]);
+    const total = p.totalAmount + p.minSpendShortfall;
+    const paid = await pay([s], total, { minSpendTopUp: true });
+    expect(paid.status, JSON.stringify(paid.body)).toBe(200);
+    expect(await inDrawer()).toBe(total);
+    // 页面返台以前先看：要退多少现金、能从哪个钱箱退
+    const look = await api(ctx.app, boss, 'GET', `/api/dining/tables/${table['包A']}/returnable`);
+    expect(look.body.session).toMatchObject({ sessionId: s, cash: total, drawers: { suggested: shift.id, shifts: [{ id: shift.id, original: true, mine: false }] } });
+    const key = randomUUID();
+    expect((await back(s, { clientKey: key, reason: '客人还要点' })).body.error.code).toBe('SHIFT_REQUIRED');
+    const r = await back(s, { clientKey: key, reason: '客人还要点', refundShiftId: shift.id });
+    expect(r.status, JSON.stringify(r.body)).toBe(200);
+    expect(r.body.status).toBe('open');
+    expect(await inDrawer()).toBe(0);
+    expect((await api(ctx.app, ctx.owner, 'PUT', '/api/settings', { requireOpenShift: false })).status).toBe(200);
+  });
 });
 
 describe('公司承担', () => {

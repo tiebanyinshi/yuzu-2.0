@@ -346,11 +346,11 @@ export function TableDeskPage() {
     refresh();
     return d;
   };
-  const submitReturn = async (sessionId: number, tableName: string, reason: string) => {
+  const submitReturn = async (sessionId: number, tableName: string, reason: string, refundShiftId?: number) => {
     await focusOn(null, sessionId);
     const d = await live.current.returnOp.submit((key) => ({
       url: `/api/dining/tables/sessions/${sessionId}/return`,
-      body: { clientKey: key, reason },
+      body: { clientKey: key, reason, ...(refundShiftId ? { refundShiftId } : {}) },
       tagCodes: [`桌 ${tableName}`],
       summary: `返台：${reason}`,
       amount: null,
