@@ -10,7 +10,7 @@ import { memo, useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { Navigate, useNavigate, useSearchParams } from 'react-router';
 import { FrontdeskTabs } from './FrontdeskTabs';
 import { FRONTLINE_PATHS } from './frontlinePaths';
-import { areaLabel, areaStatuses } from '@shared/desk-areas';
+import { areaLabel, areaStatuses, issueAreaOrder } from '@shared/desk-areas';
 import type { CashierMemberHit } from '@shared/cashier-member';
 import { isFreeTicket } from '@shared/checkout';
 import {
@@ -21,8 +21,6 @@ import {
   MAX_KIDS_PER_VISIT,
   NO_KIDS,
   normalizeTagCode,
-  tagArea,
-  tagAutoIssuable,
   tagBlockedText,
   tagIssuable,
   uniqueTagMatch,
@@ -663,13 +661,14 @@ export function IssueDeskPage() {
       const t = tags.find((x) => x.code === code);
       if (!t || (t.zone !== 'male' && t.zone !== 'female')) continue;
       const s: Sex = t.zone;
-      const order = areas.filter((a) => a.zone === s && a.state !== 'full').map((a) => a.area);
-      const to = order.flatMap((a) =>
-        tags
-          .filter((x) => x.zone === s && x.kind === 'normal' && tagArea(x.code) === a && tagAutoIssuable(x) && !used.has(x.code) && !held.by.has(x.code))
-          .map((x) => x.code)
-          .sort(byCode),
-      )[0];
+      // 和自动分牌同一个先后（打扫过、锁在线的先；整店报离线时照样换得出）
+      const to = planTags(
+        tags.filter((x) => !used.has(x.code) && !held.by.has(x.code)),
+        areas,
+        (z) => (z === s ? 1 : 0),
+        { male: null, female: null },
+        { male: [], female: [] },
+      )[s].codes[0];
       if (!to) {
         toast({ tone: 'error', title: `${ZONE_LABELS[s].title}区没有普通空牌了`, body: `${code} 还是 VIP 柜，要授权才能发` });
         continue;
@@ -705,11 +704,12 @@ export function IssueDeskPage() {
     }
     const short = SEXES.find((s) => plan[s].short > 0);
     if (short) {
-      const skippedFaults = tags.filter((t) => t.zone === short && t.kind === 'normal' && tagIssuable(t) && Boolean(t.lockerFault)).length;
+      // 报离线的好柜不够时已经分进来了，还跳过的只有锁具异常的
+      const skippedFaults = tags.filter((t) => t.zone === short && t.kind === 'normal' && tagIssuable(t) && t.lockerFault === 'lock_fault').length;
       return toast({
         tone: 'error',
-        title: `${ZONE_LABELS[short].title}区健康空牌不够`,
-        body: skippedFaults > 0 ? `还差 ${plan[short].short} 张（已自动跳过 ${skippedFaults} 个锁离线/异常柜；如需应急发放可手动点选）` : `还差 ${plan[short].short} 张；改少人数，或等有人离场`,
+        title: `${ZONE_LABELS[short].title}区空牌不够`,
+        body: skippedFaults > 0 ? `还差 ${plan[short].short} 张（已自动跳过 ${skippedFaults} 个锁具异常的柜；如需应急发放可手动点选）` : `还差 ${plan[short].short} 张；改少人数，或等有人离场`,
       });
     }
     // 别处是不是也在发这几张：等第一次回话，牌换了、要先问的这一下不发
@@ -955,14 +955,15 @@ export function IssueDeskPage() {
   const rotate = (delta: number) => {
     const s = focus;
     if (!countFor(s) && !manual[s].length) return toast({ tone: 'info', title: `先输${ZONE_LABELS[s].title}人数，再换区` });
-    const order = areas.filter((a) => a.zone === s && a.state !== 'full').map((a) => a.area);
+    const order = issueAreaOrder(areas, s);
     if (order.length < 2) return toast({ tone: 'info', title: `${ZONE_LABELS[s].title}只有一个区能发` });
     const cur = pref[s] ?? plan[s].areas[0] ?? order[0]!;
     const next = order[(order.indexOf(cur) + delta + order.length) % order.length]!;
     setPref({ ...pref, [s]: next });
     const a = areas.find((x) => x.zone === s && x.area === next);
     const need = Math.max(countFor(s), manual[s].length);
-    if (a && a.free < need) toast({ tone: 'info', title: `${areaLabel(next)}只剩 ${a.free} 张`, body: '其余接着分到推荐的下一个区' });
+    const left = a ? a.free || a.offlineFree : need;
+    if (left < need) toast({ tone: 'info', title: `${areaLabel(next)}只剩 ${left} 张`, body: '其余接着分到推荐的下一个区' });
   };
   const type = (ch: string) => {
     op.clearError();

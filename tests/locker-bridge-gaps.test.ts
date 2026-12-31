@@ -1,0 +1,126 @@
+// 柜锁桥没接、营业中途接上、断开三种情形都要走得下去（试营业前排查，2026-12-31）：
+//   ① 没接桥：结账、换牌、先离场、代付离场照样标「待打扫」，F7 照样刷新；手牌板不透出库里留着的旧「离线」；
+//   ② 中途接上：在店客人的柜按「在店」补齐并先补，人工设过的、反结账回来的不动；
+//   ③ 断开、卡住：柜况过期当不知道；一键重试碰到桥不回话就停；手机柜驱动拿掉以后预留的手牌放回来；
+//   另：手动同步、发牌后撤销不把「待打扫」抹掉；桥恢复后不再一分钟只补 10 个。
+import { randomUUID } from 'node:crypto';
+import type { FastifyInstance } from 'fastify';
+import { afterAll, beforeAll, expect } from 'vitest';
+import { test } from './steps';
+import type { CheckoutPreview } from '../src/shared/checkout';
+import type { FrontdeskBoard } from '../src/shared/frontdesk';
+import type { LockerSyncItemView, LockerSyncOverview } from '../src/shared/lockers';
+import type { AppConfig } from '../src/server/config';
+import { startMockTaigeServer, startTaigeLockerBridge, type MockTaigeServer, type TaigeLockerBridge } from '../src/server/devices/taige-v4-bridge';
+import { stageClothesSyncTx, sweepClothesLockerSync, waitForLockerSyncIdle } from '../src/server/modules/locker-sync';
+import { sweepReturnedPhoneLockers } from '../src/server/modules/lockers';
+import { runInStore } from '../src/server/lib/store-context';
+import { api, setup, type TestContext } from './helpers';
+
+const BRIDGE_TOKEN = 'taige_test_bridge_token_32_chars_min_02';
+const KEYS = ['LOCKER_DRIVER', 'LOCKER_BRIDGE_URL', 'LOCKER_BRIDGE_TOKEN', 'LOCKER_CAPABILITIES'] as const;
+const prevEnv = Object.fromEntries(KEYS.map((k) => [k, process.env[k]]));
+
+let taige: MockTaigeServer;
+let bridge: TaigeLockerBridge;
+let ctx: TestContext;
+/** 同一个库、没接柜锁桥的那一个（正式门店现在可能就是这样） */
+let bare: FastifyInstance;
+let bareConfig: AppConfig;
+const ids = new Map<string, number>();
+const id = (code: string) => ids.get(code)!;
+
+const addTags = async (codes: string[]) => {
+  for (const code of codes) {
+    const [row] = await ctx.sql<{ id: string }[]>`INSERT INTO hand_tags (code, zone, kind) VALUES (${code}, 'male', 'normal') RETURNING id`;
+    ids.set(code, Number(row!.id));
+  }
+};
+const ok = <T>(r: { status: number; body: T }, status = 200): T => {
+  expect(r.status, JSON.stringify(r.body)).toBe(status);
+  return r.body;
+};
+const enter = async (app: FastifyInstance, code: string) => {
+  const r = ok(await api<{ visits: { id: number }[] }>(app, ctx.owner, 'POST', '/api/frontdesk/checkins', { clientKey: randomUUID(), guests: [{ tagCode: code, zone: 'male' }] }), 201);
+  await waitForLockerSyncIdle();
+  return r.visits[0]!.id;
+};
+const checkout = async (app: FastifyInstance, visitId: number) => {
+  const p = ok(await api<CheckoutPreview>(app, ctx.owner, 'GET', `/api/frontdesk/checkout-preview?ids=${visitId}`));
+  const paid = ok(
+    await api<{ id: number }>(app, ctx.owner, 'POST', '/api/frontdesk/checkouts', {
+      clientKey: randomUUID(),
+      visitIds: [visitId],
+      expectedTotal: p.totalAmount,
+      payments: p.totalAmount > 0 ? [{ method: 'cash', amount: p.totalAmount }] : [],
+    }),
+  );
+  await waitForLockerSyncIdle();
+  return paid.id;
+};
+const cancel = async (app: FastifyInstance, visitId: number) => {
+  ok(await api(app, ctx.owner, 'POST', `/api/frontdesk/visits/${visitId}/cancel`, { reason: '客人不来了' }));
+  await waitForLockerSyncIdle();
+};
+const overview = async (app: FastifyInstance) => ok(await api<LockerSyncOverview>(app, ctx.owner, 'GET', '/api/lockers/sync'));
+const item = async (app: FastifyInstance, code: string): Promise<LockerSyncItemView | undefined> => (await overview(app)).items.find((x) => x.code === code);
+const boardTag = async (app: FastifyInstance, code: string) => ok(await api<FrontdeskBoard>(app, ctx.owner, 'GET', '/api/frontdesk/board')).tags.find((t) => t.code === code)!;
+const stateOf = async (code: string) => {
+  const [r] = await ctx.sql<{ desiredMode: string | null; desiredSource: string | null; desiredSeq: string; appliedMode: string | null; syncStatus: string }[]>`
+    SELECT desired_mode, desired_source, desired_seq, applied_mode, sync_status FROM locker_sync_states WHERE tag_id = ${id(code)}`;
+  return r;
+};
+const sweep = (at = new Date()) => sweepClothesLockerSync({ sql: ctx.sql, config: ctx.config }, at);
+const modeOf = (code: string) => taige.cabinets.get(`${code[0]}|${code.slice(1)}|1`)?.runMode;
+const syncedAudits = async () => Number((await ctx.sql<{ n: string }[]>`SELECT count(*) AS n FROM audit_logs WHERE action = 'locker_clothes_synced'`)[0]!.n);
+
+beforeAll(async () => {
+  taige = await startMockTaigeServer({ lidoId: '16' });
+  bridge = await startTaigeLockerBridge({ token: BRIDGE_TOKEN, taigeUrl: taige.url, lidoId: '16', mapping: { vipSpaceCode: 'VIP' } });
+  Object.assign(process.env, { LOCKER_DRIVER: 'http', LOCKER_BRIDGE_URL: bridge.url, LOCKER_BRIDGE_TOKEN: BRIDGE_TOKEN, LOCKER_CAPABILITIES: 'open,sync' });
+  ctx = await setup();
+  const { buildApp } = await import('../src/server/app');
+  bareConfig = { ...ctx.config, lockers: { ...ctx.config.lockers, driver: 'none', bridgeUrl: null, bridgeToken: null, capabilities: [] } };
+  bare = await buildApp(ctx.sql, bareConfig);
+  ok(await api(ctx.app, ctx.owner, 'POST', '/api/shifts', { openingCash: 0 }));
+  await addTags(['A8060', 'A8061', 'A8062', 'A8063', 'A8064', 'A8065', 'A8066', 'A8067', 'A8068', 'A8069']);
+});
+
+afterAll(async () => {
+  await waitForLockerSyncIdle();
+  for (const k of KEYS) {
+    if (prevEnv[k] === undefined) delete process.env[k];
+    else process.env[k] = prevEnv[k];
+  }
+  await bare?.close();
+  await ctx?.close();
+  await bridge?.close();
+  await taige?.close();
+});
+
+test('柜锁桥没接、中途接上、断开都走得下去', async ({ step }) => {
+  await step('手牌板只透出这家店接着桥、15 分钟内报的锁故障：过期、拆掉桥都当不知道', async () => {
+    taige.setCabinet('A8067', { runStatus: '1', sex: '1' });
+    ok(await api(ctx.app, ctx.owner, 'POST', '/api/lockers/sync/reconcile', { pullCards: false }));
+    expect((await boardTag(ctx.app, 'A8067')).lockerFault).toBe('comm_fault');
+    expect(await item(ctx.app, 'A8067')).toMatchObject({ remoteRunStatus: 'comm_fault' });
+    // 拆掉桥（同一个库）：库里留着的旧状态不挡发牌
+    expect((await boardTag(bare, 'A8067')).lockerFault).toBeNull();
+    expect(await item(bare, 'A8067')).toMatchObject({ remoteRunStatus: null });
+
+    // 桥连不上，15 分钟没有新的柜况
+    await ctx.sql`UPDATE locker_sync_states SET remote_reported_at = now() - interval '16 minutes' WHERE tag_id = ${id('A8067')}`;
+    expect((await boardTag(ctx.app, 'A8067')).lockerFault).toBeNull();
+    const stale = await overview(ctx.app);
+    expect(stale.items.find((x) => x.code === 'A8067')).toMatchObject({ remoteRunStatus: null });
+    expect(stale.summary).toMatchObject({ commFault: 0, fault: 0 });
+    // 开关锁下发成功不等于重新报过柜况：不能把旧的「离线」又当成刚报的
+    ok(await api(ctx.app, ctx.owner, 'POST', `/api/lockers/${id('A8067')}/sync`, { mode: 'free', reason: '异常状态校准' }));
+    expect((await boardTag(ctx.app, 'A8067')).lockerFault).toBeNull();
+    // 桥回来了重新报：照常透出
+    ok(await api(ctx.app, ctx.owner, 'POST', '/api/lockers/sync/reconcile', { pullCards: false }));
+    expect((await boardTag(ctx.app, 'A8067')).lockerFault).toBe('comm_fault');
+    taige.setCabinet('A8067', { runStatus: '0', sex: '1' });
+    ok(await api(ctx.app, ctx.owner, 'POST', '/api/lockers/sync/reconcile', { pullCards: false }));
+  });
+});

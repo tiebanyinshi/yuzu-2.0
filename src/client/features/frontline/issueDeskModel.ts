@@ -3,7 +3,7 @@
  * 都不碰组件状态，要用的东西从参数传进来。
  */
 import { AREA_BUSY_WINDOW_MINUTES, AREA_STATE_LABELS, type AreaStatus } from '@shared/desk-areas';
-import { MAX_CHECKIN_GUESTS, NO_KIDS, tagArea, tagAutoIssuable, tagIssuable, TAG_ZONES, type BoardTag, type BoardVisit, type TagZone, type VisitKids } from '@shared/frontdesk';
+import { MAX_CHECKIN_GUESTS, NO_KIDS, tagArea, tagAutoIssuable, tagIssuable, tagOfflineIssuable, TAG_ZONES, type BoardTag, type BoardVisit, type TagZone, type VisitKids } from '@shared/frontdesk';
 import { overstayOf } from '@shared/frontdesk-risk';
 import type { GuestRules } from '@shared/frontdesk-v8223';
 import { pendingReasons, type PendingInput } from '@shared/guest-pending';
@@ -130,19 +130,26 @@ export function planTags(
   for (const s of SEXES) {
     const taken = manual[s].filter((c) => tags.some((t) => t.code === c && t.zone === s && tagIssuable(t)));
     const need = Math.max(typedCount(s), taken.length) - taken.length;
-    const order = areas.filter((a) => a.zone === s && a.state !== 'full').map((a) => a.area);
+    const order = areas.filter((a) => a.zone === s && (a.state !== 'full' || a.offlineFree > 0)).map((a) => a.area);
     const wanted = pref[s] !== null && order.includes(pref[s]!) ? [pref[s]!, ...order.filter((a) => a !== pref[s])] : order;
-    const freeOf = (area: string) =>
-      tags
-        .filter((t) => t.zone === s && t.kind === 'normal' && tagArea(t.code) === area && tagAutoIssuable(t) && !taken.includes(t.code))
-        .map((t) => t.code)
-        .sort(byCode);
-    const open = (area: string) => freeOf(area).filter((c) => !avoid.has(c));
-    const fit = pref[s] === null ? wanted.find((a) => open(a).length >= need) : undefined;
+    // 先取哪张（试营业前排查，2026-12-31）：分越小越先。别处正在发的最后；锁报离线的在它前面，好柜不够才用（锁具异常的不用）；
+    // 再是别处放回来的、不在你选的那一区的；同一区里打扫过的先，还没打扫的后
+    const cost = (t: BoardTag) => {
+      const held = avoid.get(t.code);
+      return (held === 2 ? 16 : 0) + (t.lockerFault ? 8 : 0) + (held === 1 ? 4 : 0) + (pref[s] !== null && tagArea(t.code) !== pref[s] ? 2 : 0) + (t.needsCleaning ? 1 : 0);
+    };
+    const free = tags
+      .filter((t) => t.zone === s && t.kind === 'normal' && (tagAutoIssuable(t) || tagOfflineIssuable(t)) && !taken.includes(t.code))
+      .map((t) => ({ code: t.code, area: tagArea(t.code), cost: cost(t) }));
+    // 没选区时，最好的那一档里有一个区放得下就都放那个区
+    const best = Math.min(...free.map((t) => t.cost));
+    const fit = pref[s] === null ? wanted.find((a) => free.filter((t) => t.area === a && t.cost === best).length >= need) : undefined;
     const seq = fit !== undefined ? [fit, ...wanted.filter((a) => a !== fit)] : wanted;
-    const auto = seq.flatMap(open).slice(0, need);
-    // 别的都用完了：先用别处放回来的，再用别处正在发的
-    for (const level of [1, 2]) if (auto.length < need) auto.push(...seq.flatMap((a) => freeOf(a).filter((c) => avoid.get(c) === level)).slice(0, need - auto.length));
+    const auto = free
+      .filter((t) => seq.includes(t.area))
+      .sort((a, b) => a.cost - b.cost || seq.indexOf(a.area) - seq.indexOf(b.area) || byCode(a.code, b.code))
+      .slice(0, need)
+      .map((t) => t.code);
     const codes = [...taken, ...auto];
     out[s] = { codes, short: need - auto.length, areas: [...new Set(codes.map((c) => tagArea(c)))] };
   }
@@ -218,7 +225,9 @@ const minutesSince = (iso: string | null, now: number) => (iso ? Math.max(0, Mat
 export const areaText = (a: AreaStatus, now: number) => {
   const m = minutesSince(a.lastIssuedAt, now);
   return a.state === 'full'
-    ? '已满'
+    ? a.offlineFree > 0
+      ? `锁离线，应急可发 ${a.offlineFree} 张`
+      : '已满'
     : a.state === 'busy'
       ? `繁忙 · ${AREA_BUSY_WINDOW_MINUTES} 分钟发了 ${a.recent} 张`
       : a.state === 'idle'

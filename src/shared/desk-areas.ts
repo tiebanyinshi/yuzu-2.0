@@ -4,7 +4,7 @@
 //   · 推荐顺序：空闲 > 正常 > 繁忙 > 已满，同一档先看在店占比低的，再看停得久的（上一次发牌早的）；每个分区排第一的标「推荐」。
 // VIP 柜不参与（按客人指定发）。
 
-import { tagArea, tagAutoIssuable, tagIssuable, type BoardTagLockerFault, type HandTag, type TagZone } from './frontdesk';
+import { tagArea, tagAutoIssuable, tagIssuable, tagOfflineIssuable, type BoardTagLockerFault, type HandTag, type TagZone } from './frontdesk';
 
 export const AREA_BUSY_WINDOW_MINUTES = 15;
 export const AREA_BUSY_ISSUES = 3;
@@ -32,8 +32,10 @@ export interface AreaStatus {
   inStore: number;
   /** 可自动发放的健康空牌数（自动跳过泰格离线/锁异常柜） */
   free: number;
-  /** 空闲但泰格回报通讯离线或锁具异常的柜数（自动分牌已跳过） */
+  /** 空闲但泰格回报通讯离线或锁具异常的柜数（自动分牌先跳过） */
   faultFree: number;
+  /** 其中只是报通讯离线的：好柜不够时自动分牌按应急用这些 */
+  offlineFree: number;
   /** 最近 15 分钟发了几张 */
   recent: number;
   /** 最近一次发牌的时刻；没人在店为 null */
@@ -51,7 +53,7 @@ export function areaStatuses(tags: readonly AreaTag[], now: number): AreaStatus[
     if (t.kind !== 'normal' || !t.active) continue;
     const area = tagArea(t.code);
     const key = `${t.zone}|${area}`;
-    const s = map.get(key) ?? { zone: t.zone, area, total: 0, inStore: 0, free: 0, faultFree: 0, recent: 0, lastIssuedAt: null, state: 'normal' as AreaState, recommended: false };
+    const s = map.get(key) ?? { zone: t.zone, area, total: 0, inStore: 0, free: 0, faultFree: 0, offlineFree: 0, recent: 0, lastIssuedAt: null, state: 'normal' as AreaState, recommended: false };
     s.total += 1;
     if (t.visit) {
       s.inStore += 1;
@@ -62,6 +64,7 @@ export function areaStatuses(tags: readonly AreaTag[], now: number): AreaStatus[
       s.free += 1;
     } else if (tagIssuable(t)) {
       s.faultFree += 1;
+      if (tagOfflineIssuable(t)) s.offlineFree += 1;
     }
     map.set(key, s);
   }
@@ -77,6 +80,16 @@ export function areaStatuses(tags: readonly AreaTag[], now: number): AreaStatus[
     }
   }
   return list;
+}
+
+/**
+ * 换区（← →）在哪几个区里换，照推荐顺序：有好柜的区；一个好柜都没有（泰格网关掉线、整店报离线）时才在只剩离线柜的区里换，
+ * 不然整店离线时一个区都换不了（试营业前排查，2026-12-31）
+ */
+export function issueAreaOrder(areas: readonly AreaStatus[], zone: TagZone): string[] {
+  const list = areas.filter((a) => a.zone === zone);
+  const good = list.filter((a) => a.state !== 'full');
+  return (good.length ? good : list.filter((a) => a.offlineFree > 0)).map((a) => a.area);
 }
 
 /** 区的叫法：A 区 / 普通柜 */

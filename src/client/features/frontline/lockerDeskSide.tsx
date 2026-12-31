@@ -8,6 +8,7 @@ import { CABINET_TIER_LABELS, cabinetTierOf, idleMinutesOf, TAG_EXCEPTION_LABELS
 import {
   LOCKER_CLOTHES_MODE_LABELS,
   LOCKER_LOCK_KIND_LABELS,
+  LOCKER_REMOTE_FRESH_MINUTES,
   LOCKER_REMOTE_MODE_LABELS,
   LOCKER_REMOTE_RUN_LABELS,
   LOCKER_STATE_LABELS,
@@ -548,7 +549,9 @@ export function TaigeSyncBox({
 }) {
   const s = overview?.summary;
   const actionable = s ? s.failed + s.pending + s.modeMismatch : 0;
-  const onlineOk = s ? Math.max(0, s.total - s.fault) : 0;
+  // 只数这一刻真的报着正常的：柜况过期（桥连不上）时锁好坏不知道，不能写成全店正常（试营业前排查，2026-12-31）
+  const onlineOk = overview ? overview.items.filter((x) => x.remoteRunStatus === 'ok').length : 0;
+  const stale = !!overview?.enabled && overview.items.some((x) => x.remoteReportedAt) && !overview.items.some((x) => x.remoteRunStatus);
   return (
     <section className={SIDE_BOX} data-testid="locker-taige-sync">
       <div className="flex items-center justify-between gap-2">
@@ -593,6 +596,11 @@ export function TaigeSyncBox({
         </div>
       ) : (
         <p className="mt-1 text-[12.5px] text-ink-3">正在读取泰格衣柜同步状态……</p>
+      )}
+      {stale && (
+        <p className="mt-1.5 text-[12.5px] font-semibold text-yuzu-deep" data-testid="locker-sync-stale">
+          {LOCKER_REMOTE_FRESH_MINUTES} 分钟没收到柜况，柜锁桥可能断了：锁好坏先当不知道，发牌照常
+        </p>
       )}
       <div className="mt-2 flex flex-wrap gap-1.5">
         <button

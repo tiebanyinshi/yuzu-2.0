@@ -11,6 +11,7 @@ import { CARD_UID_PATTERN, normalizeCardUid } from '@shared/frontdesk-risk';
 import {
   computeLockerSyncIssues,
   isLockerNeedsCleaning,
+  LOCKER_REMOTE_FRESH_MINUTES,
   LOCKER_REMOTE_HAND_STATUSES,
   LOCKER_REMOTE_MODES,
   LOCKER_REMOTE_RUN_STATUSES,
@@ -29,7 +30,7 @@ import {
   type LockerSyncSummary,
 } from '@shared/lockers';
 import type { AppConfig } from '../config';
-import { isUniqueViolation, type Sql, type Tx } from '../db';
+import { isUniqueViolation, type Db, type Sql, type Tx } from '../db';
 import { lockerControllerFor, type LockerController } from '../devices/locker-controller';
 import { writeAudit } from '../lib/audit';
 import type { OpContext } from '../lib/context';
@@ -116,6 +117,16 @@ function canSyncForStore(config: AppConfig, storeId: number, controller: LockerC
   return storeId === config.lockers.storeId && controller.info.canSync;
 }
 
+/** 当前这家店接着泰格衣柜同步没有（没接桥、桥不带 sync、接的是别的店都不算）：没接着时库里留着的旧柜况不作数 */
+export const lockerSyncLive = (config: AppConfig): boolean => canSyncForStore(config, currentStoreId(), lockerControllerFor(config.lockers));
+
+/**
+ * 锁好坏还算不算数（SQL 片段，s 是 locker_sync_states 的别名）：接着桥、而且是最近几分钟报的才算，别的一律当不知道。
+ * 手牌板与柜况总览用同一条，不会一处说能发、一处说离线（试营业前排查，2026-12-31）
+ */
+export const liveRunStatusSql = (db: Db, live: boolean) => db`
+  CASE WHEN ${live}::boolean AND s.remote_reported_at > now() - make_interval(mins => ${LOCKER_REMOTE_FRESH_MINUTES}::int) THEN s.remote_run_status END`;
+
 /** 在给定事务内原子推进单柜目标状态与版本号（按调用方事务提交先后严格定序，防并发换客乱序） */
 async function upsertDesiredModeTx(tx: Tx, storeId: number, tagId: number, tagCode: string, mode: LockerClothesMode, source: LockerSyncSource, reason: string): Promise<number> {
   const [row] = await tx<{ desiredSeq: string }[]>`
@@ -200,7 +211,8 @@ async function drainTagSync(deps: SyncDeps, tagId: number, controller: LockerCon
               next_retry_at = NULL,
               remote_mode = ${mode},
               remote_run_status = COALESCE(remote_run_status, 'ok'),
-              remote_reported_at = now(),
+              -- 开关锁成了不等于重新报过柜况：留着旧的「离线」时不改时刻，不然过期的又当成刚报的
+              remote_reported_at = CASE WHEN remote_run_status IS NULL THEN now() ELSE remote_reported_at END,
               updated_at = now()
           WHERE tag_id = ${tagId} AND desired_seq = ${seenSeq}
           RETURNING tag_id`;
@@ -382,7 +394,7 @@ export async function getClothesSyncOverview(deps: SyncDeps, controller: LockerC
            EXISTS (SELECT 1 FROM visits v WHERE v.tag_id = t.id AND v.status = 'open') AS in_store,
            s.desired_mode, s.desired_seq, s.desired_source, s.desired_reason, s.desired_at,
            s.applied_mode, s.sync_status, s.last_attempt_at, s.synced_at, s.last_error, s.retry_count, s.next_retry_at,
-           s.remote_mode, s.remote_run_status, s.remote_sell_status, s.remote_hand_status, s.remote_card_uid, s.remote_reported_at
+           s.remote_mode, ${liveRunStatusSql(deps.sql, enabled)} AS remote_run_status, s.remote_sell_status, s.remote_hand_status, s.remote_card_uid, s.remote_reported_at
     FROM hand_tags t
     LEFT JOIN locker_sync_states s ON s.tag_id = t.id
     WHERE t.store_id = ${storeId} AND t.deleted_at IS NULL AND t.placeholder_of IS NULL
@@ -613,7 +625,9 @@ async function saveRemoteSnapshots(
           remote_sell_status = COALESCE(EXCLUDED.remote_sell_status, locker_sync_states.remote_sell_status),
           remote_hand_status = COALESCE(EXCLUDED.remote_hand_status, locker_sync_states.remote_hand_status),
           remote_card_uid = CASE WHEN ${Boolean(u.hasCardUid)} THEN ${u.cardUid ?? null} ELSE COALESCE(EXCLUDED.remote_card_uid, locker_sync_states.remote_card_uid) END,
-          remote_reported_at = now(),
+          -- 这一次没带锁好坏的（只报了芯片号、模式）：旧的好坏接着按原来的时刻算
+          remote_reported_at = CASE WHEN EXCLUDED.remote_run_status IS NULL AND locker_sync_states.remote_run_status IS NOT NULL
+            THEN locker_sync_states.remote_reported_at ELSE now() END,
           updated_at = now()`;
     }
   });
