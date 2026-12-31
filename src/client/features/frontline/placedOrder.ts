@@ -9,8 +9,8 @@ export type OrderFlag = 'hold' | 'urgent' | 'takeaway';
 export const ORDER_FLAGS: readonly OrderFlag[] = ['hold', 'urgent', 'takeaway'];
 const NAMES: Record<OrderFlag, string> = { hold: '等叫', urgent: '加急', takeaway: '打包' };
 
-/** 发出去的一行（新版点单、吧台的购物车行都有这几样） */
-export type SentLine = { dishId: number; quantity: number; addonOf?: string } & Partial<Record<OrderFlag, boolean>>;
+/** 发出去的一行（新版点单、吧台的购物车行都有这几样）；临时项目没有菜品，dishId 为 null */
+export type SentLine = { dishId: number | null; quantity: number; addonOf?: string } & Partial<Record<OrderFlag, boolean>>;
 
 export type OrderResult = DiningGuest | TableSessionDetail | RoomOrderResult | true;
 export type Submission = { key: string; before: ReadonlySet<string> | null; sent: readonly SentLine[] };
@@ -21,13 +21,15 @@ export const orderFound = (r: Extract<FrontdeskOpLookup, { found: true }>): Orde
 /** 刷新后从原请求恢复实发菜品和标记。加料的 addonOf 是从 0 开始的主菜行号。 */
 export function recoveredOrder(op: Pick<FrontdeskPendingOp, 'key' | 'body' | 'url'>, submitted: Submission | null): Submission {
   if (submitted?.key === op.key) return submitted;
-  const body = op.body as { clientKey?: string; lines?: unknown } | null;
+  const body = op.body as { clientKey?: string; lines?: unknown; customLines?: unknown } | null;
   const sent: SentLine[] = [];
   if (body?.clientKey === op.key && op.url?.endsWith('/orders') && Array.isArray(body.lines)) {
     for (const l of body.lines) {
       if (!Number.isInteger(l?.itemId) || !Number.isInteger(l.quantity)) return { key: op.key, before: null, sent: [] };
       sent.push({ dishId: l.itemId, quantity: l.quantity, ...(l.addonOf != null ? { addonOf: String(l.addonOf) } : {}), ...sentFlags(l) });
     }
+    // 临时项目（F6）排在菜的后面；份数是 1 的没带
+    if (Array.isArray(body.customLines)) for (const l of body.customLines) sent.push({ dishId: null, quantity: l?.quantity ?? 1, ...sentFlags(l ?? {}) });
   }
   return { key: op.key, before: null, sent };
 }

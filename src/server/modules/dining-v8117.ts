@@ -14,11 +14,12 @@ import type { Actor } from '../lib/context';
 import { AppError, forbidden } from '../lib/errors';
 import { loadDiningOutlets } from './dining-v8139';
 
-/** 一条餐饮明细是哪个出品口、哪个小分类的菜（与下单核对同一个判断）；手填的临时项目没有小分类（当餐品算） */
+/** 一条餐饮明细是哪个出品口、哪个小分类的菜（与下单核对同一个判断）；手填的临时项目看它送到哪个档口，没有小分类（当餐品算） */
 async function lineSlotOf(db: Db, lineId: number): Promise<DiningSlot> {
   const [r] = await db<{ itemId: number | null; category: string | null; diningOutlet: string | null; diningGroup: string | null; stationName: string | null }[]>`
-    SELECT l.item_id, si.category, si.dining_outlet, si.dining_group, ks.name AS station_name
-    FROM bill_lines l LEFT JOIN service_items si ON si.id = l.item_id LEFT JOIN kitchen_stations ks ON ks.id = si.station_id
+    SELECT l.item_id, si.category, CASE WHEN l.item_id IS NULL THEN ks.outlet ELSE si.dining_outlet END AS dining_outlet, si.dining_group, ks.name AS station_name
+    FROM bill_lines l LEFT JOIN service_items si ON si.id = l.item_id LEFT JOIN kitchen_items k ON k.bill_line_id = l.id AND l.item_id IS NULL
+    LEFT JOIN kitchen_stations ks ON ks.id = COALESCE(si.station_id, k.station_id)
     WHERE l.id = ${lineId}`;
   const slot = diningSlotOf({ outlet: r?.diningOutlet ?? null, group: r?.diningGroup ?? null, category: r?.category ?? null, stationName: r?.stationName }, await loadDiningOutlets(db));
   return r?.itemId ? slot : { outlet: slot.outlet, group: '' };

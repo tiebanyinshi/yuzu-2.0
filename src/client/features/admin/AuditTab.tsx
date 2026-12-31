@@ -344,7 +344,10 @@ function describe(detail: Record<string, unknown>): string {
   if (typeof detail.note === 'string' && detail.note) parts.push(detail.note);
   if (typeof detail.summary === 'string' && detail.summary) parts.push(detail.summary);
   // 8.1.37：手动金额逐行
-  if (Array.isArray(detail.manualLines)) parts.push(`手动金额 ${(detail.manualLines as { name: string; amount: number }[]).map((l) => `${l.name} ¥${(l.amount / 100).toFixed(2)}`).join('、')}`);
+  if (Array.isArray(detail.manualLines))
+    parts.push(
+      `手动金额 ${(detail.manualLines as { name: string; amount: number; quantity?: number }[]).map((l) => `${l.name} ¥${(l.amount / 100).toFixed(2)}${l.quantity ? ` ×${l.quantity}` : ''}`).join('、')}`,
+    );
   if (detail.via === 'cli') parts.push('命令行');
   return parts.join(' · ');
 }

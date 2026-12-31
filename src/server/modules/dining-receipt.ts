@@ -92,11 +92,11 @@ export async function diningReceipt(db: Db, q: { session?: number; visit?: numbe
            CASE WHEN EXISTS (SELECT 1 FROM bill_line_discounts d WHERE d.line_id = l.id AND d.status = 'active' AND d.rule = 'buffet' AND d.reason = '免费水果')
                 THEN 0::bigint ELSE l.amount END AS amount,
            l.status, l.posted_at, l.post_key, p.display_name AS posted_by_name,
-           si.category, si.dining_outlet, si.dining_group, ks.name AS station_name,
+           si.category, CASE WHEN l.item_id IS NULL THEN kst.outlet ELSE si.dining_outlet END AS dining_outlet, si.dining_group, CASE WHEN l.item_id IS NULL THEN kst.name ELSE ks.name END AS station_name,
            k.status AS kitchen_status, k.note, k.parts, k.order_no, k.order_note, k.deliver_room
     FROM bill_lines l JOIN staff p ON p.id = l.posted_by
     LEFT JOIN service_items si ON si.id = l.item_id LEFT JOIN kitchen_stations ks ON ks.id = si.station_id
-    LEFT JOIN kitchen_items k ON k.bill_line_id = l.id
+    LEFT JOIN kitchen_items k ON k.bill_line_id = l.id LEFT JOIN kitchen_stations kst ON kst.id = k.station_id
     WHERE l.bill_id = ${head.billId} AND l.source = 'dining'
     ORDER BY l.posted_at, l.id`;
 
