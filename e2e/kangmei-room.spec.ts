@@ -381,17 +381,20 @@ test.describe('康美部开房、在房间里点单（店主 2026-12-15）', () 
     const km = await kangmeiPage(owner, browser);
     const page = km.page;
     try {
-      // 「这一单」：康美养生选中空房敲手牌，客人那一块只有手牌、姓名、性别；联系方式写「没有联系方式」，没有金额、备注
+      // 「这一单」：康美养生选中空房敲手牌，客人那一块只有手牌、姓名、性别；联系方式、金额、备注都没有，写明这个账号看不到
       await clickNav(page, '康美养生');
       await page.getByTestId(`room-${ROOM}`).click();
       await typeEnter(page, tag);
       const head = page.getByTestId('room-order-guest');
       await expect(page.getByTestId('room-order-手牌')).toContainText(tag, { timeout: 30_000 });
-      await expect(page.getByTestId('room-order-手牌')).toContainText('没有联系方式');
+      // 不写成「没有联系方式」「备注 无」：会当成客人没留电话、前台没交代（kang4-1，试营业前排查 2026-12-31）
+      await expect(page.getByTestId('room-order-手牌')).not.toContainText('没有联系方式');
+      await expect(page.getByTestId('room-guest-hidden')).toContainText('这个账号看不到');
       await expect(head).not.toContainText('****');
       await expect(head).not.toContainText(REMARK);
       await expect(head).not.toContainText('¥');
-      await expect(page.getByTestId('room-guest-remark')).toHaveText('无');
+      await expect(page.getByTestId('room-guest-remark')).toHaveCount(0);
+      await expect(page.getByTestId('room-guest-spend-按摩项目')).toHaveCount(0);
       await page.keyboard.press('Escape');
       await expect(page.getByTestId('room-order')).toHaveCount(0);
 
