@@ -54,6 +54,7 @@ import { useDeskCardSwipe, type CardMessage } from './deskCard';
 import { useDigitPick } from './deskDigitPick';
 import { useDeskKeys } from './deskKeys';
 import { AskPanel, DeskInput, KeyChip, useAsk, type AskOpt } from './deskKit';
+import { useStepGuard } from './deskStepGuard';
 import { useBusy } from './deskWrite';
 import { cardProblemForOrder, orderCardLookup } from './orderDeskCard';
 import {
@@ -66,6 +67,7 @@ import {
   barParts,
   barStations,
   barTickets,
+  cardMark,
   CUP_STATE_LABELS,
   cupRows,
   finishPlan,
@@ -379,6 +381,25 @@ function BarDesk() {
           : `${where}；进「已取」`;
     say({ tone: 'ok', title: `${label} ${what}${action === 'done' && called ? '，请取餐' : ''}`, sub });
     setSelKey(t.key);
+    return true;
+  };
+
+  const guard = useStepGuard();
+  /**
+   * 键盘按的空格、F5、F4：推完一单选中的自动换成下一单，手快多按的几下不算到下一单头上，「刚刚」里说一声（deskStepGuard.ts）。
+   * 点卡片上、右栏、下面那排键上的按钮不走这里
+   */
+  const stepByKey = async (press: '空格' | 'F5' | 'F4') => {
+    if (blocked()) return;
+    const c = sel;
+    const is = c ? cardMark(c) : '';
+    const over = guard.over({ press, picked: typeof selKey === 'string' ? selKey : null, cur: c?.key ?? null, is }, () =>
+      say({ tone: 'wait', title: `多按的没算：${labelOf(c!)} 没动`, sub: `上一单刚推完，屏自动换到了 ${labelOf(c!)}；要推它再按一次${press === '空格' ? '' : ' '}${press}` }),
+    );
+    if (over) return;
+    if (c) setSelKey(c.key);
+    const ok = await (press === 'F4' ? steps.undo(c) : advance(c, press === 'F5' ? 'done' : undefined));
+    if (c) guard.done({ press, key: c.key, was: ok === true ? is : null });
   };
 
   /** Del 撤单（第 3、4 条 A）：几杯的先问撤哪一杯，对上账单明细再按状态问 */
@@ -817,6 +838,7 @@ function BarDesk() {
     digits,
     fkey: (key) => {
       if (kit.ask || ord.picking) return info('先完成右下这一步，或按 Esc 返回');
+      if ((key === 'F5' || key === 'F4') && mode === 'idle' && !sheet) return void stepByKey(key);
       return fkey(key);
     },
     // Tab 一律拦下，焦点不离开输入框（读卡器的回车才不会落到按钮上）
@@ -896,7 +918,7 @@ function BarDesk() {
         }
         if (e.key === ' ' && empty) {
           e.preventDefault();
-          return void advance(sel);
+          return void stepByKey('空格');
         }
         if (e.key === 'Delete' && empty) {
           e.preventDefault();

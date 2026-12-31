@@ -83,7 +83,7 @@ export function useBarSteps(ctx: StepsCtx) {
     }
   };
 
-  /** 子项单的空格（待做 → 开始做，制作中 → 做好了）、F5（直接做好）：只给「厨房出品」（接口只给厨房）；上菜在套餐那一张上点 */
+  /** 子项单的空格（待做 → 开始做，制作中 → 做好了）、F5（直接做好）：只给「厨房出品」（接口只给厨房）；上菜在套餐那一张上点。推上了返回 true（撤回也是） */
   const partStep = async (x: BarPart, want?: 'done') => {
     const { p } = x;
     const label = labelOf(x);
@@ -100,6 +100,7 @@ export function useBarSteps(ctx: StepsCtx) {
     if (!ok) return;
     say({ tone: 'ok', title: `${label} ${p.name} ${what}`, sub: action === 'done' ? '随套餐上、不叫号；上菜在套餐那一张上点' : '做好了再按空格（或 F5）' });
     landed(x.key, action === 'done' ? 'ready' : 'make');
+    return true;
   };
 
   /** 子项单 F4 撤回一步：制作中 → 待做；做好了 → 制作中（没开始过的回待做） */
@@ -119,6 +120,7 @@ export function useBarSteps(ctx: StepsCtx) {
     if (!ok) return;
     say({ tone: 'ok', title: `${label} ${p.name} 撤回了一步`, sub: `回到${CUP_STATE_LABELS[to]}；再按 F4 再撤一步` });
     landed(x.key, 'make');
+    return true;
   };
 
   /**
@@ -157,6 +159,7 @@ export function useBarSteps(ctx: StepsCtx) {
     const next = stateAfter(c, cups);
     say({ tone: 'ok', title: `${label} 撤回了一步`, sub: `${cups.map((x) => x.k.name).join('、')} 回到${STATE_LABELS[next]}；再按 F4 再撤一步` });
     landed(c.key, TAB_OF[next]);
+    return true;
   };
 
   return { run, partStep, undo };

@@ -352,6 +352,9 @@ export interface BarPart {
 /** 制作屏上的一张卡：一单饮品，或套餐里的一样 */
 export type BarCard = BarTicket | BarPart;
 
+/** 一张卡现在什么样（每一杯到哪一步、取了几份）：推上了、屏还没换过来时认得出还是推之前的样子（deskStepGuard.ts） */
+export const cardMark = (c: BarCard): string => (c.kind === 'part' ? c.p.status : c.items.map((k) => `${k.id}${k.status}${k.servedQty ?? 0}`).join());
+
 /** 这个出品口（选了档口的只要这个档口）的子项单；退了的不列 */
 export function barParts(board: Pick<KitchenBoard, 'dishes' | 'parts'>, outlet: BarOutlet, station: number | 'all'): BarPart[] {
   return (board.parts ?? [])

@@ -42,6 +42,7 @@ import { useDigitPick } from './deskDigitPick';
 import { orderCardLookup } from './orderDeskCard';
 import { useDeskKeys } from './deskKeys';
 import { AskPanel, DeskInput, KeyChip, typeIntoInput, useAsk, type AskOpt } from './deskKit';
+import { useStepGuard } from './deskStepGuard';
 import { reasonOf, useBusy } from './deskWrite';
 import { useFrontlineAltKeys } from './frontlineAltKeys';
 import { FRONTLINE_PATHS } from './frontlinePaths';
@@ -248,6 +249,7 @@ export function KitchenDeskPage() {
             : `${rowWhere(r)}：后台开着「出餐即算上菜」，做好就算已上；点错了按 F7`;
       say({ tone: 'ok', title: `${label} ${name}`, sub });
       setText('');
+      return true;
     } catch (raw) {
       const e = notSentAsRejection(raw);
       if (isRejected(e)) {
@@ -401,6 +403,7 @@ export function KitchenDeskPage() {
       }
       if (b) setBoard(b);
       say({ tone: 'ok', title: `上菜 ${names(ok)}`, sub });
+      return true;
     } catch (raw) {
       const e = notSentAsRejection(raw);
       const left = picked.filter((k) => !ok.includes(k));
@@ -451,6 +454,27 @@ export function KitchenDeskPage() {
     }
     if (!selCell) return no('传菜口现在没有菜');
     return passSoon('送出');
+  };
+  const guard = useStepGuard();
+  /**
+   * 键盘按的 Enter、F5（档口屏）、F6（传菜口上菜）：推完一道（一格）选中的自动换成下一道，手快多按的几下不算到它头上，「刚刚」里说一声
+   * （deskStepGuard.ts）。点按钮、点下面那排键的不走这里
+   */
+  const stepByKey = async (press: 'Enter' | 'F5' | 'F6') => {
+    if (blocked()) return;
+    // 现在选中的：哪一道（哪一格）、叫什么、到哪一步了
+    const c =
+      view === 'pass'
+        ? selCell && { key: selCell.key, name: selCell.label, is: selCell.items.map((k) => `${k.id}${k.status}${k.servedQty ?? 0}`).join() }
+        : selRow && { key: rowKey(selRow), name: rowName(selRow), is: rowStatus(selRow) };
+    const over = guard.over({ press, picked: selKey, cur: c?.key ?? null, is: c?.is ?? '' }, () =>
+      say({ tone: 'wait', title: `多按的没算：${c!.name} 没动`, sub: `上一${view === 'pass' ? '格' : '道'}刚推完，屏自动换到了 ${c!.name}；要推它再按一次 ${press}` }),
+    );
+    if (over) return;
+    if (!c) return void (press === 'Enter' ? enter() : fkey(press));
+    setSelKey(c.key);
+    const ok = await (view === 'pass' ? serve(selCell!) : press === 'F5' ? cook(selRow!, 'done') : enterRow(selRow!));
+    guard.done({ press, key: c.key, was: ok === true ? c.is : null });
   };
   const fkey = (k: string) => {
     if (view === 'rows') {
@@ -547,6 +571,7 @@ export function KitchenDeskPage() {
     digits,
     fkey: (key) => {
       if (kit.ask) return no('先完成右下这一步，或按 Esc 返回');
+      if ((key === 'F5' && view === 'rows') || (key === 'F6' && view === 'pass')) return void stepByKey(key);
       return fkey(key);
     },
     first: (e, plain) => {
@@ -559,7 +584,10 @@ export function KitchenDeskPage() {
     key: (e) => {
       if (e.key === 'Enter') {
         e.preventDefault();
-        enter();
+        // 按住不放的自动重复不算第二次按（同吧台）
+        if (e.repeat) return;
+        if (view === 'rows') void stepByKey('Enter');
+        else enter();
       } else if (e.key === 'Escape') {
         if (text) setText('');
       } else if (e.key === 'ArrowDown' || e.key === 'ArrowUp' || ((e.key === 'ArrowRight' || e.key === 'ArrowLeft') && view === 'pass' && !text)) {

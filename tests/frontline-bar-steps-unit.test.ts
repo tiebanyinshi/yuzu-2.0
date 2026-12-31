@@ -1,0 +1,62 @@
+// 试营业前排查（2026-12-31，第三遍走店 dining3-6、dining3-7、dining3-8、leisure3-1、relay3-1）：
+// 推完一单手快多按的不算到下一单头上；没推上、没收到回话的几句话读得通；出品卡片写人在哪；房里点单写实际收多少；没有手牌的操作怎么称呼。
+import { describe, expect, it } from 'vitest';
+import { barTickets, cardMark } from '../src/client/features/frontline/barDeskModel';
+import { NEXT_GUARD_MS, pressedOver, type StepDone, type StepPress } from '../src/client/features/frontline/deskStepGuard';
+import type { KitchenItem } from '../src/shared/dining';
+import { queuedItem } from './kitchen-fixtures';
+
+let seq = 0;
+const cup = (p: Partial<KitchenItem> & Pick<KitchenItem, 'orderNo'>): KitchenItem =>
+  queuedItem({ id: ++seq, guest: '男宾', itemId: 1, name: '拿铁', stationId: 2, stationName: '水吧', createdAt: '2026-12-31T19:00:00+08:00', postedByName: '吧台员', outlet: 'water', ...p });
+
+describe('推完一单手快多按的几下（dining3-6）', () => {
+  const press = (p: Partial<StepPress>): StepPress => ({ press: '空格', picked: 'A001', cur: 'A002', is: 'done', at: 1_150, ...p });
+  const done: StepDone = { press: '空格', key: 'A001', was: 'done', at: 1_000 };
+
+  it('待取餐连按 4 下、每下隔 150 毫秒：只推第一单，自动换上来的 A002 不动', () => {
+    // 屏上三单都是做好了的；照页面的做法跑一遍：推完一单它就不在这一栏了，选着的还是它，屏自动换到下一单
+    const ready = ['A001', 'A002', 'A003'];
+    const served: string[] = [];
+    let last: StepDone | null = null;
+    let picked: string | null = null;
+    for (const at of [0, 150, 300, 450]) {
+      const cur: string | null = picked && ready.includes(picked) ? picked : (ready[0] ?? null);
+      if (pressedOver(last, { press: '空格', picked, cur, is: 'done', at }) || !cur) continue;
+      picked = cur;
+      served.push(cur);
+      ready.splice(ready.indexOf(cur), 1);
+      last = { press: '空格', key: cur, was: 'done', at };
+    }
+    expect(served).toEqual(['A001']);
+  });
+  it('过了时限、换一个键、自己用 ↑↓ 或点选换了单：马上能按', () => {
+    expect(pressedOver(done, press({}))).toBe(true);
+    expect(pressedOver(done, press({ at: 1_000 + NEXT_GUARD_MS - 1 }))).toBe(true);
+    expect(pressedOver(done, press({ at: 1_000 + NEXT_GUARD_MS }))).toBe(false);
+    expect(pressedOver(done, press({ press: 'F5' }))).toBe(false);
+    expect(pressedOver(done, press({ picked: 'A002' }))).toBe(false);
+    expect(pressedOver(done, press({ picked: 'A003', cur: 'A003' }))).toBe(false);
+    expect(pressedOver(null, press({}))).toBe(false);
+  });
+  it('最后一单推完、这一栏空了：多按的不出提示', () => expect(pressedOver(done, press({ cur: null, is: '' }))).toBe(true));
+  it('同一单的下一步（开始做 → 做好）照样能接着按；推上了、屏还没换过来的那一下不重发；没推上的能马上再按', () => {
+    const started: StepDone = { press: '空格', key: 'A001', was: 'queued', at: 1_000 };
+    expect(pressedOver(started, press({ cur: 'A001', is: 'cooking' }))).toBe(false);
+    expect(pressedOver(started, press({ cur: 'A001', is: 'queued' }))).toBe(true);
+    expect(pressedOver({ ...started, was: null }, press({ cur: 'A001', is: 'queued' }))).toBe(false);
+    // 没收到回话、重取看板发现其实推上了（换到了下一单）：多按的照样不算
+    expect(pressedOver({ ...started, was: null }, press({ cur: 'A002' }))).toBe(true);
+  });
+  it('时限在 0.8 到 1 秒之间', () => {
+    expect(NEXT_GUARD_MS).toBeGreaterThanOrEqual(800);
+    expect(NEXT_GUARD_MS).toBeLessThanOrEqual(1_000);
+  });
+  it('一张卡现在什么样：杯子到了下一步、先取了几份都认得出变了', () => {
+    const k = cup({ orderNo: 'CD-1' });
+    const mark = (x: KitchenItem) => cardMark(barTickets({ items: [x] }, 'water')[0]!);
+    expect(mark(k)).toBe(mark({ ...k }));
+    expect(mark(k)).not.toBe(mark({ ...k, status: 'cooking' }));
+    expect(mark({ ...k, status: 'done' })).not.toBe(mark({ ...k, status: 'done', servedQty: 1 }));
+  });
+});
