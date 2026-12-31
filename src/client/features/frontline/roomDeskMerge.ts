@@ -9,12 +9,14 @@ import type { Permission } from '@shared/permissions';
 import type { BookingDetail } from '@shared/bookings';
 import { cupLines } from '@shared/drink-cups';
 import { shiftDate } from '@shared/labels';
+import { formatYuan } from '@shared/money';
 import { ROOM_START_LABELS, ROOM_STATUSES, type RoomCard, type RoomCategoryView, type RoomOrder, type RoomStartMode, type RoomStatus } from '@shared/room-center';
 import type { RoomOrderHistory, RoomOrderLineView, RoomOrderView } from '@shared/room-orders';
 import { HOUSEKEEPING_LABELS, MAX_ROOM_TIMELINE_DAYS, MAX_STAY_GUESTS, type Housekeeping, type RoomBoardRoom } from '@shared/rooms';
 import { MAX_USAGE_GUESTS } from '@shared/usages';
 import { formatTime } from '../../lib/utils';
 import type { FrontdeskOpType } from '../frontdesk/pending';
+import { dueText } from './orderDeskCart';
 
 /** 购物车的一行（零售 / 杂项、房里点水吧果吧）；note 是这一样的口味备注，只有点单写 */
 export type CartLine = { id: number; name: string; price: number; qty: number; note: string };
@@ -28,6 +30,16 @@ export const orderLinesOf = (lines: readonly CartLine[], outlet: string) =>
     lines.map((l) => ({ itemId: l.id, quantity: l.qty, ...(l.note ? { note: l.note } : {}) })),
     () => outlet === 'water',
   );
+
+/**
+ * 房里下完单「刚刚」写的钱（试营业前排查，2026-12-31：原来写菜单价合计，点两瓶水吧赠了一瓶也写两瓶的钱，和账单对不上）：
+ * 照服务端回来的这一单写实际收多少、几杯是赠的；没拿到这一单的（查回来只知道生效了）写菜单价，说明赠的不收
+ */
+export function roomOrderPaid(order: Pick<RoomOrderView, 'outlet' | 'due' | 'freeQty'> | null, tagCode: string, menuTotal: number): string {
+  if (!order) return menuTotal ? `菜单价 ${formatYuan(menuTotal)}，挂在手牌 ${tagCode}（有免费的不收，实际收多少看账单）` : `${dueText(0)} 挂在手牌 ${tagCode}`;
+  const gift = order.outlet !== 'water' || !order.freeQty ? '' : order.due === 0 ? '，是赠的' : `，其中 ${order.freeQty} 杯是赠的`;
+  return `${dueText(order.due)} 挂在手牌 ${tagCode}${gift}`;
+}
 
 /** 派对房开单的人数：1 到 MAX_USAGE_GUESTS 的整数，认全角数字，后面可以带「人」「位」；没看懂为 null */
 export function parseGuests(raw: string): number | null {

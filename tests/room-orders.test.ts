@@ -121,6 +121,12 @@ describe('房态点单（P07）', () => {
         ['柠檬茶', 2, '少冰', 'posted'],
         ['椰子水', 1, '', 'posted'],
       ]);
+      // 水吧赠最贵的那一杯（椰子水）：下完单告诉客人的是实际收多少，和账单一致（试营业前排查，2026-12-31：原来写菜单价 ¥58.00）
+      const [gift] = await ctx.sql<{ off: number }[]>`
+      SELECT coalesce(sum(d.list_amount - d.final_amount), 0)::int AS off FROM bill_line_discounts d JOIN visits v ON v.bill_id = d.bill_id
+      WHERE v.id = ${g.visitId} AND d.status = 'active' AND d.rule = 'water_gift'`;
+      expect(gift!.off).toBe(price['椰子水']);
+      expect(o).toMatchObject({ due: 5800 - gift!.off, freeQty: 1 });
       const kitchen = await ctx.sql<{ deliverTo: string; orderNote: string | null; note: string }[]>`
       SELECT deliver_to, order_note, note FROM kitchen_items WHERE order_no = ${o.orderNo} ORDER BY id`;
       expect(kitchen.map((k) => k.deliverTo)).toEqual(['房 H601', '房 H601']);

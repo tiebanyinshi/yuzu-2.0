@@ -83,6 +83,9 @@ export interface RoomOrderView {
   /** 下单时的合计；现在的合计（退掉的不算） */
   postedTotal: number;
   total: number;
+  /** 这一单实际收多少（水吧赠的那一杯、免费的水果不收，退掉的不算）、其中几份没收钱：下完单照它告诉客人（试营业前排查，2026-12-31） */
+  due: number;
+  freeQty: number;
   /** 经办人：工号（登录账号）与姓名 */
   staffUsername: string;
   staffName: string;

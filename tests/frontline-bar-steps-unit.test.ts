@@ -4,6 +4,7 @@ import { describe, expect, it } from 'vitest';
 import { barTickets, bringTo, cardMark, stepTexts, STEP_VERBS } from '../src/client/features/frontline/barDeskModel';
 import { NEXT_GUARD_MS, pressedOver, type StepDone, type StepPress } from '../src/client/features/frontline/deskStepGuard';
 import { cellSpot, rowWhere } from '../src/client/features/frontline/kitchenDeskModel';
+import { roomOrderPaid } from '../src/client/features/frontline/roomDeskMerge';
 import type { KitchenItem } from '../src/shared/dining';
 import { queuedItem } from './kitchen-fixtures';
 
@@ -117,5 +118,18 @@ describe('出品卡片写人在哪（dining3-8）', () => {
     expect(rowWhere({ kind: 'item', k: { ...k, guestAt: null } })).toBe('手牌 A8077');
     expect(cellSpot({ items: [{ ...k, guestAt: null }, k] })).toBe('人在 R201');
     expect(cellSpot({ items: [{ ...k, guestAt: undefined }] })).toBe('');
+  });
+});
+
+describe('房里点单写实际收多少（leisure3-1）', () => {
+  it('水吧赠了一瓶：写收的那一瓶的钱、几杯是赠的；没赠的只写金额；果吧免费照旧', () => {
+    expect(roomOrderPaid({ outlet: 'water', due: 1000, freeQty: 1 }, 'A8117', 2000)).toBe('¥10.00 挂在手牌 A8117，其中 1 杯是赠的');
+    expect(roomOrderPaid({ outlet: 'water', due: 0, freeQty: 1 }, 'A8117', 1000)).toBe('免费（¥0.00） 挂在手牌 A8117，是赠的');
+    expect(roomOrderPaid({ outlet: 'water', due: 2000, freeQty: 0 }, 'A8117', 2000)).toBe('¥20.00 挂在手牌 A8117');
+    expect(roomOrderPaid({ outlet: 'fruit', due: 0, freeQty: 1 }, 'A8117', 3800)).toBe('免费（¥0.00） 挂在手牌 A8117');
+  });
+  it('没拿到这一单的（查回来只知道生效了）：写明是菜单价，不当成实收', () => {
+    expect(roomOrderPaid(null, 'A8117', 2000)).toBe('菜单价 ¥20.00，挂在手牌 A8117（有免费的不收，实际收多少看账单）');
+    expect(roomOrderPaid(null, 'A8117', 0)).toBe('免费（¥0.00） 挂在手牌 A8117');
   });
 });

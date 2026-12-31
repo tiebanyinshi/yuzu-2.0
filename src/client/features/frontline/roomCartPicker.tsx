@@ -36,6 +36,8 @@ export type CartPickReq = {
   elsewhere?: { names: readonly string[]; where: string };
   /** 这一单不收钱时写的字（果吧免费）：合计、下单按钮照它写，不写原价 */
   freeText?: string;
+  /** 合计底下的一句（水吧赠饮：窗口里写的是菜单价） */
+  totalNote?: string;
 };
 export type CartPickResult = { lines: CartLine[]; extra: boolean; orderNote: string };
 
@@ -138,6 +140,11 @@ function CartPicker({ req, onDone }: { req: CartPickReq; onDone: (r: CartPickRes
             {lines.length ? (
               <>
                 {lines.reduce((a, l) => a + l.qty, 0)} 份 · 合计 <b className="num text-ink">{due}</b>
+                {req.totalNote && (
+                  <span className="block text-[12px] text-ink-3" data-testid="cart-pick-total-note">
+                    {req.totalNote}
+                  </span>
+                )}
               </>
             ) : (
               '还没点'
