@@ -157,6 +157,7 @@ const ACTION_LABELS: Record<string, { label: string; tone: 'neutral' | 'pine' | 
   ticket_type_saved: { label: '保存票种', tone: 'neutral' },
   shift_started: { label: '开班', tone: 'lake' },
   shift_closed: { label: '交班', tone: 'pine' },
+  shift_blind_counted: { label: '交班报实点', tone: 'lake' },
   shift_joined: { label: '加入钱箱', tone: 'lake' },
   shift_left: { label: '离开钱箱', tone: 'neutral' },
   hand_tags_created: { label: '建手牌', tone: 'neutral' },

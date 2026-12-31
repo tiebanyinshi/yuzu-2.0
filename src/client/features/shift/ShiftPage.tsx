@@ -104,13 +104,18 @@ function OpenShift({ shift }: { shift: ShiftRecord }) {
   const [counted, setCounted] = useState(shift.blindCount ? (shift.blindCount.countedCash / 100).toFixed(2) : '');
   const [countedHkdText, setCountedHkdText] = useState(shift.blindCount?.countedHkd != null ? (shift.blindCount.countedHkd / 100).toFixed(2) : '');
   // 按钱箱交班时别的终端提交了实点（Codex 审查 e383bf9）：轮询带回来的实点覆盖这里填的（输入框随后锁定，交班要与提交的一致）
-  const savedKey = shift.blindCount ? `${shift.blindCount.countedAt}|${shift.blindCount.countedCash}|${shift.blindCount.countedHkd ?? ''}` : null;
+  // 报过以后又有现金进出、那次作废了的（2026-12-31）：把原来的数清掉，不然多半原样再报一次，照样记成假短款
+  const voided = shift.blindCount ? null : (shift.blindVoided?.at(-1) ?? null);
+  const savedKey = shift.blindCount ? `${shift.blindCount.countedAt}|${shift.blindCount.countedCash}|${shift.blindCount.countedHkd ?? ''}` : voided ? `作废 ${voided.id}` : null;
   const [syncedKey, setSyncedKey] = useState(savedKey);
   if (savedKey !== syncedKey) {
     setSyncedKey(savedKey);
     if (shift.blindCount) {
       setCounted((shift.blindCount.countedCash / 100).toFixed(2));
       if (shift.blindCount.countedHkd != null) setCountedHkdText((shift.blindCount.countedHkd / 100).toFixed(2));
+    } else {
+      setCounted('');
+      setCountedHkdText('');
     }
   }
   const [note, setNote] = useState('');
@@ -139,7 +144,7 @@ function OpenShift({ shift }: { shift: ShiftRecord }) {
     setCounting(true);
     setError(null);
     try {
-      await api.post<ShiftRecord>(`/api/shifts/${shift.id}/blind-count`, { countedCash: countedCents, ...(hkd ? { countedHkd } : {}) });
+      await api.post<ShiftRecord>(`/api/shifts/${shift.id}/blind-count`, { countedCash: countedCents, ...(hkd ? { countedHkd } : {}), ...(voided ? { recountOf: voided.id } : {}) });
     } catch (e) {
       setError(errorMessage(e));
     } finally {
@@ -209,9 +214,14 @@ function OpenShift({ shift }: { shift: ShiftRecord }) {
       {shift.drawerName && onShift <= 1 && (
         <p className="mt-1 text-[12px] text-ink-3">你是这个钱箱上最后一个人：离开后钱箱的班次还开着（钱在里面），下一位点「加入」接着收；要点钱交班就在下面确认交班。</p>
       )}
+      {hidden && voided && (
+        <Notice tone="warning" className="mt-4" title={`上次报的实点 ${countText(voided)} 作废了，请把钱箱重新点一遍`} data-testid="shift-recount">
+          {formatTime(voided.countedAt)} {voided.countedByName}报过以后，这个班又收了或退了现金，钱箱里已经不是那个数。重新点完再提交实点；原来报的数会记在交班记录里。
+        </Notice>
+      )}
       {hidden ? (
         <Notice tone="info" className="mt-4" title="交班盲点：先点钱、填实点，提交以后才显示应有现金和差额">
-          <span data-testid="shift-blind">店里开了交班盲点。实点提交以后不能再改，长短款照实记进交班表。</span>
+          <span data-testid="shift-blind">店里开了交班盲点。实点提交以后不能再改，长短款照实记进交班表；提交以后又收了、退了现金的，这次作废、重新点。</span>
         </Notice>
       ) : (
         <SummaryView summary={shift.summary} />
@@ -274,7 +284,7 @@ function OpenShift({ shift }: { shift: ShiftRecord }) {
               open={askCount}
               onClose={() => setAskCount(false)}
               title="提交实点？"
-              description="提交以后不能再改；提交了才显示应有现金与差额。"
+              description="提交以后不能再改；提交了才显示应有现金与差额。点完钱以后又收过、退过现金的，先重新点一遍。"
               width="max-w-sm"
               footer={
                 <>
@@ -561,6 +571,30 @@ function DepositsView({ deposits, card }: { deposits: NonNullable<ShiftSummary['
   );
 }
 
+type VoidedCount = NonNullable<ShiftRecord['blindVoided']>[number];
+
+/** 报的实点：人民币，收过港元的带上港元 */
+const countText = (c: Pick<VoidedCount, 'countedCash' | 'countedHkd'>) => `${formatYuan(c.countedCash)}${c.countedHkd === null ? '' : `、${formatHkd(c.countedHkd)}`}`;
+
+/** 作废的实点（2026-12-31）：报过以后又有现金进出、重新点过的，原来报了多少、当时差多少列出来，交班表上不会只剩最后那次 */
+function VoidedCounts({ list }: { list: VoidedCount[] }) {
+  const diffText = (v: VoidedCount) => {
+    if (v.expectedCash === undefined) return '';
+    const diff = v.countedCash - v.expectedCash;
+    return diff === 0 ? '，当时与应有一致' : `，当时${diff > 0 ? '长款' : '短款'} ${formatYuan(Math.abs(diff))}`;
+  };
+  return (
+    <ul className="mt-3 space-y-0.5 text-[12.5px] text-ink-2" data-testid="shift-voided-counts">
+      {list.map((v) => (
+        <li key={v.id}>
+          作废的实点：{formatDateTime(v.countedAt)} {v.countedByName}报 <span className="num font-semibold">{countText(v)}</span>
+          {diffText(v)}；报过以后又有现金进出，重新点了
+        </li>
+      ))}
+    </ul>
+  );
+}
+
 function ShiftRow({ s }: { s: ShiftRecord }) {
   const [open, setOpen] = useState(false);
   const differences = shiftCashDifferences(s);
@@ -604,6 +638,7 @@ function ShiftRow({ s }: { s: ShiftRecord }) {
               {s.note ? ` · ${s.note}` : ''}
             </p>
           )}
+          {!!s.blindVoided?.length && <VoidedCounts list={s.blindVoided} />}
           <PrintButton path={`/print/shift/${s.id}`} size="sm" testId="shift-print">
             {s.status === 'closed' ? '打印交班表' : '打印预览'}
           </PrintButton>
