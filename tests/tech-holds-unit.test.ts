@@ -66,6 +66,19 @@ describe('在钟上的先问客人等不等', () => {
     expect(await askWait(answer(null), busy, T, 1, NOW)).toBe(true);
     expect(asked).toHaveLength(3);
   });
+
+  it('康美部看不到钟单（看板只给名册与状态）：名册上写不空的照样先问，不当他空着（试营业前排查，2026-12-31）', async () => {
+    const blind = (busy: { sessionId: number; status: 'waiting' | 'serving' } | null) => ({ ...board([]), technicians: [{ id: 8, busy }] });
+    expect(await askWait(answer(null), blind(null), T, 5, NOW)).toBe(true);
+    expect(asked).toEqual([]);
+    expect(await askWait(answer('swap'), blind({ sessionId: 1, status: 'waiting' }), T, 5, NOW)).toBe(false);
+    expect(await askWait(answer('wait'), blind({ sessionId: 1, status: 'serving' }), T, 5, NOW)).toBe(true);
+    expect(asked[0]).toContain('别处刚派了钟给他，还没上');
+    expect(asked[1]).toContain('正在上钟');
+    // 看得到钟单的照钟单说前面几位；是这位客人自己的钟，名册上写着不空也不问
+    expect(await askWait(answer(null), { ...board([session(8, 5, 'serving', 60, 25)]), technicians: [{ id: 8, busy: { sessionId: 1, status: 'serving' } }] }, T, 5, NOW)).toBe(true);
+    expect(asked).toHaveLength(2);
+  });
 });
 
 describe('技师、桌台先占住', () => {

@@ -27,17 +27,29 @@ export const aheadText = (a: ReturnType<typeof aheadOf>) =>
 export const assignWant = (techId: number, auto = false): HoldWant => ({ kind: 'tech', act: 'assign', keys: [String(techId)], party: null, seats: null, auto });
 const manual = (hs: readonly DeskHold[] | undefined) => (hs ?? []).filter((h) => !h.auto);
 
-/** 在钟上的先问等不等（钟房规则能关）；愿意等、不用等返回 true。同一位客人自己的钟不算排在前面 */
-export async function askWait(kit: Pick<Kit, 'askFor'>, clock: Pick<ClockroomBoard, 'sessions' | 'rules'> | undefined, t: Tech, visitId: number | null, nowMs: number): Promise<boolean> {
+/**
+ * 在钟上的先问等不等（钟房规则能关）；愿意等、不用等返回 true。同一位客人自己的钟不算排在前面。
+ * 康美部、泡池的账号看不到（别处的）钟单，看板只给名册与状态：照名册上的「不空」问，说不出前面几位、几点轮到
+ * （原来当他空着，两台机器能给同一位技师各派一单；试营业前排查，2026-12-31）
+ */
+export async function askWait(
+  kit: Pick<Kit, 'askFor'>,
+  clock: (Pick<ClockroomBoard, 'sessions' | 'rules'> & { technicians?: readonly Pick<BoardTechnician, 'id' | 'busy'>[] }) | undefined,
+  t: Tech,
+  visitId: number | null,
+  nowMs: number,
+): Promise<boolean> {
   if (!clock || !clock.rules.askQueued) return true;
   const a = aheadOf(t.id, clock.sessions, nowMs, visitId);
-  if (!a.n) return true;
+  const known = clock.sessions.some((s) => s.technicianId === t.id);
+  const busy = known ? null : (clock.technicians?.find((x) => x.id === t.id)?.busy ?? null);
+  if (!a.n && !busy) return true;
   const v = await kit.askFor({
     title: `${techLabel(t)} 现在不空`,
-    prompt: `${aheadText(a)}。客人愿意等就排上，不愿意等换一位`,
+    prompt: `${busy ? (busy.status === 'serving' ? '正在上钟' : '别处刚派了钟给他，还没上') : aheadText(a)}。客人愿意等就排上，不愿意等换一位`,
     options: [
       { label: '换一位', sub: '重新选技师', value: 'swap' },
-      { label: '客人愿意等，排上', sub: `排在前面 ${a.n} 位后面`, value: 'wait' },
+      { label: '客人愿意等，排上', sub: busy ? '排在他手上这一钟后面' : `排在前面 ${a.n} 位后面`, value: 'wait' },
     ],
   });
   return v === 'wait';

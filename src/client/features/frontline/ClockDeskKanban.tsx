@@ -86,6 +86,7 @@ const LANES: { key: BoardLane; name: string; note: string }[] = [
 export function ClockDeskKanban({
   board,
   list,
+  offFound,
   kinds,
   kindTab,
   onKindTab,
@@ -100,6 +101,8 @@ export function ClockDeskKanban({
   board: ClockroomBoard;
   /** 搜索、工种页签筛过的技师 */
   list: BoardTechnician[];
+  /** 当班的里一位都没搜到时，没当班的里搜到了谁（回车打开他） */
+  offFound: string;
   kinds: string[];
   kindTab: string | null;
   onKindTab: (k: string | null) => void;
@@ -196,6 +199,11 @@ export function ClockDeskKanban({
         </label>
       </div>
       <div className="min-h-0 flex-1 overflow-auto px-4 pb-4" data-testid="board-lanes">
+        {offFound && (
+          <p className="mt-3 text-[13px] font-semibold text-ink-2" data-testid="board-off-found">
+            {offFound}
+          </p>
+        )}
         {lanes.map((l) => (
           <section key={l.key} className="mt-3" aria-label={l.name} data-testid={`board-lane-${l.key}`}>
             <h3 className="flex flex-wrap items-baseline gap-x-2 text-[13px] font-bold text-ink">

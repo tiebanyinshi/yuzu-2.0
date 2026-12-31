@@ -259,6 +259,11 @@ export function ClockDeskPage() {
       .sort((a, b) => laneRank[laneOf(a)] - laneRank[laneOf(b)]);
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [sorted, kindTab, showOff, text]);
+  // 看板上一位都没筛到时：是不是没当班的（未上牌、休假、停牌），是就能直接打开他
+  const offHits =
+    tab === 'board' && !boardList.length && text.trim() && !typedAll
+      ? sorted.filter((t) => t.active && t.listed !== false && (kindTab === null || inKind(t, kindTab)) && tokens.every((q) => matchesQuery(q, fieldsOf(t))))
+      : [];
   const sel = tab === 'board' ? (boardList.find((t) => t.id === selId) ?? boardList[0] ?? null) : (shown.find((t) => t.id === selId) ?? shown[0] ?? null);
   const counts = useMemo(() => {
     const c = Object.fromEntries(TECH_STATUS_ORDER.map((s) => [s, 0])) as Record<State, number>;
@@ -817,6 +822,15 @@ export function ClockDeskPage() {
     if (roll.mode) return roll.enter();
     if (tab !== 'techs' && tab !== 'board') return;
     if (typedAll) return signInAll();
+    if (!sel && tab === 'board' && text.trim() && offHits[0]) {
+      // 看板上只列当班的：敲工号、名字找一位没上牌的（来上班了要给他上牌），原来只回「没有找到」（试营业前排查，2026-12-31）
+      const [t] = offHits;
+      if (offHits.length > 1) return no(`「${text.trim()}」有 ${offHits.length} 位没当班的`, '勾上「显示没当班的」看看是哪一位，或者把工号敲全');
+      setShowOff(true);
+      setSelId(t.id);
+      setText('');
+      return void (await listActs(t));
+    }
     if (!sel) return no(text.trim() ? `没有找到「${text.trim()}」` : '表里没有技师');
     setSelId(sel.id);
     setText('');
@@ -1059,6 +1073,13 @@ export function ClockDeskPage() {
                 kinds={kinds}
                 kindTab={kindTab}
                 onKindTab={setKindTab}
+                offFound={
+                  offHits.length === 1
+                    ? `${label(offHits[0]!)}没当班（${TECH_FILTER_LABELS[stateOf(offHits[0]!)]}），按回车打开`
+                    : offHits.length
+                      ? `没当班的里有 ${offHits.length} 位，勾上「显示没当班的」看`
+                      : ''
+                }
                 showOff={showOff}
                 onShowOff={setShowOff}
                 alert={boardAlert}
