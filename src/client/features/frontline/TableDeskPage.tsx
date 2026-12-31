@@ -79,6 +79,8 @@ import {
 } from './tableDeskBills';
 import { BillChips, ParkedBox, ReceiptBox } from './tableDeskExtra';
 import { askReason, askUntil, voidFlow, type FlowCtx, type ViewLine } from './tableDeskFlows';
+import { panelPaid, scanStateOf, type ScanState } from './tableDeskPay';
+import { usePayTerminalStatus } from '../pay/ScanPay';
 import { idleMoreFlow, moreFlow } from './tableDeskMore';
 import {
   asTagCode,
@@ -418,6 +420,9 @@ export function TableDeskPage() {
   const [recordsId, setRecordsId] = useState<number | null>(null);
   /** 每桌最近一张这一页结的结账单：F8「结账单」直接打开它 */
   const lastPaid = useRef(new Map<number, number>());
+  const terminal = usePayTerminalStatus();
+  const scanNow = useRef<ScanState>('loading');
+  scanNow.current = scanStateOf(terminal);
   const ctx: FlowCtx = {
     kit,
     askStrict: sa.askStrict,
@@ -439,6 +444,7 @@ export function TableDeskPage() {
     submitReturn,
     askPin: pinPrompt.askPin,
     askAuth: (request, authLines) => new Promise((resolve) => setAuth({ request, lines: authLines, resolve })),
+    scan: () => scanNow.current,
     openPanel: (sid) => setPanelFor(sid),
     parked,
     openRecords: (id) => setRecordsId(id),
@@ -1389,15 +1395,9 @@ export function TableDeskPage() {
             refresh();
           }}
           onDone={(d) => {
-            const t = tables.find((x) => x.session?.id === panelFor);
-            if (t) lastPaid.current.set(t.id, d.id);
             setPanelFor(null);
             refresh();
-            say(
-              `${t?.name ?? '这一桌'} 已结账 ${formatYuan(d.totalAmount)}（柚子的结账面板）`,
-              `单号 ${d.checkoutNo}。${rules?.clearAfterCheckout === false ? '桌台空出来了' : '桌子转「待清台」，收拾好按 F9 清台'}`,
-              t?.id ?? null,
-            );
+            panelPaid(ctx, d);
           }}
         />
       )}

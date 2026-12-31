@@ -113,6 +113,27 @@ export function sameTableBills(t: Tile | null): { id: number; label: string; amo
   ];
 }
 
+/**
+ * 结完账这几张桌接下来怎么办（settled 是这次结掉的几次开台）。拼台的桌还有别的单没结：客人还坐着，按 F9 清台会被拒，
+ * 写清还有几拨、哪几拨（试营业前排查，2026-12-31：原来照样写「收拾好按 F9 清台」）；都结完的才叫他收拾。挂账的单不占桌，不写
+ */
+export function afterSettled(tables: readonly Tile[], settled: readonly number[], clearAfterCheckout: boolean | undefined): string {
+  const here = tables.map((t) => ({ name: t.name, bills: sameTableBills(t) })).filter((t) => t.bills.some((b) => settled.includes(b.id)));
+  const rest = here.map((t) => ({ name: t.name, left: t.bills.filter((b) => !settled.includes(b.id)) })).filter((t) => t.left.length > 0);
+  const clean = clearAfterCheckout !== false;
+  const still = rest
+    .map((t) => `${t.name} 拼台还有 ${t.left.length} 拨没结（${t.left.map((b) => `${b.label} ${formatYuan(b.amount)}`).join('、')}）：都结完${clean ? '、收拾好再按 F9 清台' : '，桌台才空出来'}。`)
+    .join('');
+  if (here.length === rest.length) return still;
+  const done = rest.length
+    ? here
+        .filter((t) => !rest.some((r) => r.name === t.name))
+        .map((t) => t.name)
+        .join('、')
+    : '';
+  return `${clean ? `${done ? `${done} ` : '桌子'}转「待清台」，收拾好按 F9 清台。` : `${done ? `${done} ` : '桌台'}空出来了。`}${still}`;
+}
+
 /** 一次开台是哪张桌（看板上的主单、拼台的另一张、挂账的）：「结果待确认」写「桌 A01」 */
 export function sessionTableName(tables: readonly Tile[], parked: readonly ParkedBill[], sid: number): string | null {
   return tables.find((t) => t.session?.id === sid || t.shared?.some((x) => x.id === sid))?.name ?? parked.find((p) => p.id === sid)?.tableName ?? null;

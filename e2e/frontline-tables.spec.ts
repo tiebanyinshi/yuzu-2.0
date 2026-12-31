@@ -347,7 +347,8 @@ test.describe('前端线 · 桌台（新版）', () => {
         .click();
       await expect(ask).toContainText(`结账 · ${C1}`);
       if ((await ask.innerText()).includes('人民币现金')) {
-        await page.keyboard.press('2');
+        // 序号跟着扫码通道变（没开时「扫码支付」排最后、现金是第 1 项），按名字选（试营业前排查，2026-12-31）
+        await ask.getByRole('button', { name: /人民币现金/ }).click();
         await expect(recent).toContainText(`${C1} 已结账`);
         await expect(recent).toContainText('人民币现金');
         await expect(page.getByTestId(`tables-tile-${C1}`)).toHaveAttribute('data-state', /^(dirty|free)$/, { timeout: 15_000 });
