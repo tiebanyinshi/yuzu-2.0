@@ -363,7 +363,7 @@ function BarDesk() {
     const what = ADVANCE_LABELS[action];
     const ok = await steps.run(
       cups.map((k) => ({ url: `/api/kitchen/items/${k.id}/${action}`, body: { from: k.status }, kind: 'item', id: k.id, reached: (n) => advancedStatus[action].includes(n.status) })),
-      { label, what, again: want ? ' F5' : '空格', unit: '杯' },
+      { label, action, again: want ? 'F5' : '空格', unit: '杯' },
     );
     if (!ok) return;
     setPickBump((n) => n + 1);

@@ -253,8 +253,8 @@ export function KitchenDeskPage() {
     } catch (raw) {
       const e = notSentAsRejection(raw);
       if (isRejected(e)) {
-        say({ tone: 'err', title: `${name} 没${label}上`, sub: e.message });
-        toast({ tone: 'error', title: `${name} 没${label}上`, body: e.message });
+        say({ tone: 'err', title: `${name} 没记上「${label}」`, sub: e.message });
+        toast({ tone: 'error', title: `${name} 没记上「${label}」`, body: e.message });
         void qc.invalidateQueries({ queryKey: kitchenKey });
       } else
         await recheck(`${name}：${label}了没有不确定`, e, (b) => {

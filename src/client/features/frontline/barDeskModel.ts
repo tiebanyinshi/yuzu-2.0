@@ -205,7 +205,32 @@ export function ticketMatches(t: BarTicket, query: string, pickupNo: number | nu
 // ───────────── 空格推进一步 ─────────────
 
 export type AdvanceAction = 'start' | 'done' | 'serve';
+/** 按钮、「刚刚」里写的：这一单到哪一步了 */
 export const ADVANCE_LABELS: Record<AdvanceAction, string> = { start: '开始做', done: '做好了', serve: '已取餐' };
+/** 拼在句子里用的动词（撤回一步也走同一套话） */
+export const STEP_VERBS: Record<AdvanceAction | 'undo', string> = { start: '开始做', done: '做好', serve: '取餐', undo: '撤回' };
+
+/**
+ * 一步没推上、或没收到回话时的几句话（空格、F5、F4、套餐的子项单共用）。用动词拼（试营业前排查，2026-12-31：
+ * 原来拿「做好了」「已取餐」去拼，写成「做好了了没有不确定」「没做好了上」「已经已取餐了」）。again 是再按哪个键
+ */
+export const stepTexts = (action: AdvanceAction | 'undo', label: string, unit: string, again: string) => {
+  const verb = STEP_VERBS[action];
+  const press = `再按一次${/^[A-Z]/.test(again) ? ' ' : ''}${again}`;
+  return {
+    /** 被拒绝（原因另写） */
+    refused: `${label} 没记上「${verb}」`,
+    /** 断网、超时、服务器出错 */
+    unsure: `${label}：${verb}了没有不确定`,
+    /** 重新取了一次看板：total 杯里 got 杯推上了 */
+    found: (got: number, total: number) =>
+      got >= total
+        ? `刚重新取了一次，已经${verb}了（不用再按）`
+        : got
+          ? `刚重新取了一次，${got} ${unit}已经${verb}，还有 ${total - got} ${unit}没有：${press}`
+          : `刚重新取了一次，还没${verb}：${press}`,
+  };
+};
 
 /**
  * 空格推进这一单（照原型 bAdvance）：待制作 → 开始做；制作中 → 做好了（还没开始的几杯一起做好，柚子照旧版允许待做直接出餐）；

@@ -1,7 +1,7 @@
 // 试营业前排查（2026-12-31，第三遍走店 dining3-6、dining3-7、dining3-8、leisure3-1、relay3-1）：
 // 推完一单手快多按的不算到下一单头上；没推上、没收到回话的几句话读得通；出品卡片写人在哪；房里点单写实际收多少；没有手牌的操作怎么称呼。
 import { describe, expect, it } from 'vitest';
-import { barTickets, cardMark } from '../src/client/features/frontline/barDeskModel';
+import { barTickets, cardMark, stepTexts, STEP_VERBS } from '../src/client/features/frontline/barDeskModel';
 import { NEXT_GUARD_MS, pressedOver, type StepDone, type StepPress } from '../src/client/features/frontline/deskStepGuard';
 import type { KitchenItem } from '../src/shared/dining';
 import { queuedItem } from './kitchen-fixtures';
@@ -58,5 +58,42 @@ describe('推完一单手快多按的几下（dining3-6）', () => {
     expect(mark(k)).toBe(mark({ ...k }));
     expect(mark(k)).not.toBe(mark({ ...k, status: 'cooking' }));
     expect(mark({ ...k, status: 'done' })).not.toBe(mark({ ...k, status: 'done', servedQty: 1 }));
+  });
+});
+
+describe('没推上、没收到回话的几句话（dining3-7）', () => {
+  const all = (action: keyof typeof STEP_VERBS, again: string) => {
+    const t = stepTexts(action, 'A004', '杯', again);
+    return [t.refused, t.unsure, t.found(2, 2), t.found(1, 2), t.found(0, 2)];
+  };
+  it('开始做、做好、取餐、撤回，每一种都读得通', () => {
+    expect(all('start', '空格')).toEqual([
+      'A004 没记上「开始做」',
+      'A004：开始做了没有不确定',
+      '刚重新取了一次，已经开始做了（不用再按）',
+      '刚重新取了一次，1 杯已经开始做，还有 1 杯没有：再按一次空格',
+      '刚重新取了一次，还没开始做：再按一次空格',
+    ]);
+    expect(all('done', 'F5')).toEqual([
+      'A004 没记上「做好」',
+      'A004：做好了没有不确定',
+      '刚重新取了一次，已经做好了（不用再按）',
+      '刚重新取了一次，1 杯已经做好，还有 1 杯没有：再按一次 F5',
+      '刚重新取了一次，还没做好：再按一次 F5',
+    ]);
+    expect(all('serve', '空格')).toEqual([
+      'A004 没记上「取餐」',
+      'A004：取餐了没有不确定',
+      '刚重新取了一次，已经取餐了（不用再按）',
+      '刚重新取了一次，1 杯已经取餐，还有 1 杯没有：再按一次空格',
+      '刚重新取了一次，还没取餐：再按一次空格',
+    ]);
+    expect(all('undo', 'F4')).toEqual([
+      'A004 没记上「撤回」',
+      'A004：撤回了没有不确定',
+      '刚重新取了一次，已经撤回了（不用再按）',
+      '刚重新取了一次，1 杯已经撤回，还有 1 杯没有：再按一次 F4',
+      '刚重新取了一次，还没撤回：再按一次 F4',
+    ]);
   });
 });
