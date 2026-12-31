@@ -2235,7 +2235,8 @@ test.describe('前端线 · 房态（新版）· CRM 房态流程优化 P01（�
       await expect(page.getByTestId('arrange-seller-1')).toHaveAttribute('placeholder', /不填记 linlan/);
       await page.getByTestId('arrange-seller-2').fill('xiaozhou');
       await page.getByTestId('arrange-del-3').click();
-      await page.getByTestId('arrange-submit').click();
+      // 删完光标不在哪个框里，页脚写着的 Ctrl + Enter 照样管用（试营业前排查 2026-12-31：原来没反应，要改用鼠标）
+      await page.keyboard.press('Control+Enter');
       await expect(page.getByTestId('arrange-review-1')).toContainText(`${TECH.techNo} 号`);
       await expect(page.getByTestId('arrange-review-1')).toContainText('点钟');
       await expect(page.getByTestId('arrange-review-2')).toContainText('轮钟');
