@@ -9,6 +9,7 @@ import { buildKitchenTicket } from '../src/server/devices/kitchen-slip';
 import { decodePrintedText } from '../src/server/devices/escpos';
 import { kitchenTicketDoc } from '../src/server/modules/kitchen-print';
 import type { CheckoutPreview } from '../src/shared/checkout';
+import type { DiningReceipt, KitchenBoard } from '../src/shared/dining';
 import { prebillLineView } from '../src/shared/print';
 import { api, mapItems, setup, type TestContext } from './helpers';
 import { checkinTag, seqTag, addItem } from './desk-kit';
@@ -106,6 +107,22 @@ test('水吧赠饮（店主 2026-12-13，取代首杯免费）', async ({ step }
     expect(slip).toMatch(/原价 [¥￥]76\.00 · 实收 [¥￥]38\.00/);
     expect(slip).not.toContain('【赠】双皮奶');
 
+    // 点菜单照实收写：一行两杯只赠一杯的写另一杯的价；整行都是赠的写 ¥0，制作屏也标出来（撤单时要分得出哪一杯是赠的；试营业前排查，2026-12-31）
+    const receipt = async () => {
+      const r = (await api(ctx.app, ctx.clerk, 'GET', `/api/dining/receipt?visit=${v}`)).body as DiningReceipt;
+      return { rows: r.orders.flatMap((o) => o.lines.map((l) => [l.name, l.unitPrice, l.amount])), total: r.totals.amount };
+    };
+    expect(await receipt()).toEqual({
+      rows: [
+        ['双皮奶', 2800, 5600],
+        ['柠檬茶', 3800, 3800],
+        ['炒饭', 4800, 4800],
+      ],
+      total: 14_200,
+    });
+    const freeCups = async () => ((await api(ctx.app, ctx.owner, 'GET', '/api/kitchen')).body as KitchenBoard).items.filter((k) => k.visitId === v && k.free).map((k) => k.name);
+    expect(await freeCups()).toEqual([]);
+
     // 1 小时 59 分以后再点：照价
     await giftAgo(v, 119);
     expect((await order(v, [{ itemId: item['奶茶'], quantity: 1 }], 3200)).status).toBe(200);
@@ -115,6 +132,8 @@ test('水吧赠饮（店主 2026-12-13，取代首杯免费）', async ({ step }
     expect((await order(v, [{ itemId: item['双皮奶'], quantity: 1 }], 2800)).status).toBe(200);
     ls = await lines(v);
     expect(gift(ls, '双皮奶')).toEqual([null, 'water_gift']);
+    expect((await receipt()).rows.at(-1)).toEqual(['双皮奶', 0, 0]);
+    expect(await freeCups()).toEqual(['双皮奶']);
     // 刚免过：同一时间再点照价
     expect((await order(v, [{ itemId: item['奶茶'], quantity: 1 }], 3200)).status).toBe(200);
     expect(gift(await lines(v), '奶茶')).toEqual([null, null]);
@@ -207,6 +226,67 @@ test('水吧赠饮（店主 2026-12-13，取代首杯免费）', async ({ step }
     } finally {
       await api(ctx.app, ctx.owner, 'PUT', '/api/admin/dining/rules', { firstCupFree: true });
     }
+  });
+});
+
+test('赠的那一杯、免费的水果挂错手牌：能转走，按收的那张手牌重新算该不该免（试营业前排查，2026-12-31）', async ({ step }) => {
+  const rulesOf = (ls: Awaited<ReturnType<typeof lines>>, name: string) => ls.filter((l) => l.name === name).map((l) => l.discount?.rule ?? null);
+  const tagOf = async (id: number) => (await api<VisitDetail>(ctx.app, ctx.clerk, 'GET', `/api/frontdesk/visits/${id}`)).body.tag.code;
+  const move = async (from: number, name: string, to: number) => {
+    const line = (await lines(from)).find((l) => l.name === name)!;
+    return api(ctx.app, ctx.clerk, 'POST', '/api/frontdesk/lines/move', { clientKey: randomUUID(), lineIds: [line.id], toTagCode: await tagOf(to), reason: '挂错手牌' });
+  };
+  const due = async (id: number) => {
+    const p = (await api(ctx.app, ctx.clerk, 'GET', `/api/frontdesk/checkout-preview?ids=${id}`)).body;
+    return p.totalAmount - p.lineDiscountAmount;
+  };
+
+  await step('收的那位还没免过：照样免；原手牌等于没送，下一单照免', async () => {
+    const [a, b] = [await checkin(), await checkin()];
+    const base = await due(b);
+    expect((await order(a, [{ itemId: item['柠檬茶'], quantity: 1 }], 3800)).status).toBe(200);
+    expect(rulesOf(await lines(a), '柠檬茶')).toEqual(['water_gift']);
+    const moved = await move(a, '柠檬茶', b);
+    expect(moved.status, JSON.stringify(moved.body)).toBe(200);
+    expect(rulesOf(await lines(b), '柠檬茶')).toEqual(['water_gift']);
+    expect(await due(b)).toBe(base);
+    expect((await order(a, [{ itemId: item['奶茶'], quantity: 1 }], 3200)).status).toBe(200);
+    expect(rulesOf(await lines(a), '奶茶')).toEqual(['water_gift']);
+    // 收的那位这几小时里的那一杯已经用掉：接着点照价
+    expect((await order(b, [{ itemId: item['奶茶'], quantity: 1 }], 3200)).status).toBe(200);
+    expect(rulesOf(await lines(b), '奶茶')).toEqual([null]);
+  });
+  await step('收的那位刚免过一杯：转过去照价收，不多免', async () => {
+    const [a, b] = [await checkin(), await checkin()];
+    expect((await order(a, [{ itemId: item['柠檬茶'], quantity: 1 }], 3800)).status).toBe(200);
+    expect((await order(b, [{ itemId: item['奶茶'], quantity: 1 }], 3200)).status).toBe(200);
+    const before = await due(b);
+    expect((await move(a, '柠檬茶', b)).status).toBe(200);
+    expect(rulesOf(await lines(b), '柠檬茶')).toEqual([null]);
+    expect(await due(b)).toBe(before + 3800);
+  });
+  await step('果吧免费的照原样免；人工打的折扣照旧要先恢复原价', async () => {
+    const [a, b] = [await checkin(), await checkin()];
+    const fruit = await addItem(ctx, { name: '西瓜盘', category: '水果', price: 5800 });
+    await mapItems(ctx, [{ id: fruit, stationId, slot: 'fruit:水果' }]);
+    expect((await api(ctx.app, ctx.owner, 'PUT', '/api/admin/dining/rules', { fruitFree: true })).status).toBe(200);
+    try {
+      const placed = await order(a, [{ itemId: fruit, quantity: 1 }], 5800);
+      expect(placed.status, JSON.stringify(placed.body)).toBe(200);
+      const base = await due(b);
+      expect((await move(a, '西瓜盘', b)).status).toBe(200);
+      expect((await lines(b)).find((l) => l.name === '西瓜盘')!.discount).toMatchObject({ rule: 'buffet', finalAmount: 0 });
+      expect(await due(b)).toBe(base);
+    } finally {
+      await api(ctx.app, ctx.owner, 'PUT', '/api/admin/dining/rules', { fruitFree: false });
+    }
+    expect((await order(a, [{ itemId: item['炒饭'], quantity: 1 }], 4800)).status).toBe(200);
+    const rice = (await lines(a)).find((l) => l.name === '炒饭')!;
+    const cut = await api(ctx.app, ctx.owner, 'POST', `/api/frontdesk/lines/${rice.id}/discount`, { clientKey: randomUUID(), rate: 90, reason: '老客人' });
+    expect(cut.status, JSON.stringify(cut.body)).toBe(200);
+    const no = await move(a, '炒饭', b);
+    expect(no.status).toBe(422);
+    expect(no.body.error.message).toContain('打过单项折扣');
   });
 });
 

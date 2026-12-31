@@ -229,6 +229,12 @@ describe('消费转手牌（R11）', () => {
     // 厨房屏：这道菜现在是 B 手牌的
     const kitchen = (await api(ctx.app, ctx.clerk, 'GET', '/api/kitchen')).body.items as { billLineId?: number; tagCode: string | null; name: string }[];
     expect(kitchen.filter((x) => x.name === '宫保鸡丁').map((x) => x.tagCode)).toContain(tagB);
+    // 又转错了、再转给第三张：转走的两行都没有出品单了，自检照样过（试营业前排查，2026-12-31：原来自检不过，下一次升级被拦）
+    const c = await checkin();
+    const tagC = (await api(ctx.app, ctx.clerk, 'GET', `/api/frontdesk/visits/${c}`)).body.tag.code;
+    expect((await api(ctx.app, ctx.clerk, 'POST', '/api/frontdesk/lines/move', { clientKey: randomUUID(), lineIds: [newLine.id], toTagCode: tagC, reason: '还是挂错了' })).status).toBe(200);
+    const checks = (await api(ctx.app, ctx.owner, 'GET', '/api/frontdesk/checks')).body as { key: string; ok: boolean; detail: string }[];
+    for (const x of checks) expect(x.ok, `${x.key}：${x.detail}`).toBe(true);
   });
 });
 

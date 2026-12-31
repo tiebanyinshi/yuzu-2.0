@@ -25,6 +25,7 @@ import { guardAny } from '../auth/guard';
 import { currentStoreId } from '../lib/store-context';
 import { loadDiningRules } from './dining';
 import { tagTableLineIds } from './tag-tables';
+import { freeLineDue } from './frontdesk/index';
 
 const ReceiptQuery = z
   .object({
@@ -88,12 +89,11 @@ export async function diningReceipt(db: Db, q: { session?: number; visit?: numbe
 
   // 平板刷手牌开的台：桌台账单是空的，点菜单列这一桌记在手牌上的菜（试营业前排查，2026-12-31）
   const tagLines = q.session !== undefined ? await tagTableLineIds(db, q.session) : [];
+  // 免费的水果、水吧赠的那一杯照实收写（赠饮原来写原价，客人照着点菜单问会报错数；试营业前排查，2026-12-31）
+  const due = freeLineDue(db, db`l.id`);
   const rows = await db<LineRow[]>`
     SELECT l.id AS bill_line_id, l.name, l.quantity,
-           CASE WHEN EXISTS (SELECT 1 FROM bill_line_discounts d WHERE d.line_id = l.id AND d.status = 'active' AND d.rule = 'buffet' AND d.reason = '免费水果')
-                THEN 0::bigint ELSE l.unit_price END AS unit_price,
-           CASE WHEN EXISTS (SELECT 1 FROM bill_line_discounts d WHERE d.line_id = l.id AND d.status = 'active' AND d.rule = 'buffet' AND d.reason = '免费水果')
-                THEN 0::bigint ELSE l.amount END AS amount,
+           CASE WHEN ${due} = 0 THEN 0::bigint ELSE l.unit_price END AS unit_price, coalesce(${due}, l.amount)::bigint AS amount,
            l.status, l.posted_at, l.post_key, p.display_name AS posted_by_name,
            si.category, CASE WHEN l.item_id IS NULL THEN kst.outlet ELSE si.dining_outlet END AS dining_outlet, si.dining_group, CASE WHEN l.item_id IS NULL THEN kst.name ELSE ks.name END AS station_name,
            k.status AS kitchen_status, k.note, k.parts, k.order_no, k.order_note, k.deliver_room

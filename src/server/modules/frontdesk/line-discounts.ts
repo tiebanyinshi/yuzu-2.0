@@ -15,7 +15,7 @@ import { z } from 'zod';
 import { approverTiersLabel, discountedAmount, effectiveDiscountRateText, rateLabel, tierCapLabel, WCP_DISCOUNT_TIER_SHORT_LABELS, wcpDiscountTierOf, withinTierCap } from '@shared/line-discount';
 import { formatYuan } from '@shared/money';
 import { OVERNIGHT_WAIVE_LABEL } from '@shared/room-overnight';
-import type { Db, Tx } from '../../db';
+import type { Db, Fragment, Tx } from '../../db';
 import { writeAudit } from '../../lib/audit';
 import type { Deps, OpContext } from '../../lib/context';
 import { badRequest, conflict, notFound, unprocessable } from '../../lib/errors';
@@ -219,6 +219,13 @@ export async function revokeLineDiscount(deps: Deps, lineId: number, raw: unknow
   return getVisit(deps.sql, visitId, deps.config.timezone);
 }
 
+/** 果吧免费供应（店主 2026-12-30 A3）自动折零时写的原因：与自助折扣同一个规则名，靠它分开 */
+export const FREE_FRUIT_REASON = '免费水果';
+/** 自动免的饮品、水果（折扣行 d）：水吧赠饮、旧的首杯赠、果吧免费供应。没法在收银台恢复原价，挂错手牌时跟着那一行转 */
+export const isFreeCup = (db: Db) => db`(d.rule IN ('water_gift', 'first_cup') OR (d.rule = 'buffet' AND d.reason = ${FREE_FRUIT_REASON}))`;
+/** 这一行这样免了以后实收多少（没免的为空）：点菜单照它写、撤单时写明哪一杯是赠的。一行两杯只赠一杯的，实收是另一杯的价 */
+export const freeLineDue = (db: Db, lineId: Fragment) => db`(SELECT d.final_amount FROM bill_line_discounts d WHERE d.line_id = ${lineId} AND d.status = 'active' AND ${isFreeCup(db)} LIMIT 1)`;
+
 /**
  * 系统按规则打的自动折扣（8.2.8：含餐、自助；8.2.19：首杯赠）：在挂账的同一个事务里、写完这一行明细以后调用，这一行折成 finalAmount（不给为 0）。
  * 档 auto、没有授权人，经办人记下这一笔的人；编号由这一笔的操作编号与明细算出（原样重提时不会走到这里）
@@ -246,7 +253,7 @@ export async function revokeBuffetOfMeal(tx: Tx, a: { mealLineId: number; billId
          nx AS (SELECT min(m.created_at) AS t FROM meal_entries m, e WHERE m.visit_id = e.visit_id AND m.created_at > e.created_at)
     UPDATE bill_line_discounts d SET status = 'revoked', revoked_by = ${a.staffId}, revoked_at = ${a.at}, revoke_reason = '餐费作废，自助折扣一并撤下'
     FROM bill_lines l, e, nx
-    WHERE d.line_id = l.id AND d.status = 'active' AND d.tier = 'auto' AND d.rule = 'buffet' AND d.reason <> '免费水果' AND l.bill_id = ${a.billId}
+    WHERE d.line_id = l.id AND d.status = 'active' AND d.tier = 'auto' AND d.rule = 'buffet' AND d.reason <> ${FREE_FRUIT_REASON} AND l.bill_id = ${a.billId}
       AND l.posted_at >= e.created_at AND (nx.t IS NULL OR l.posted_at < nx.t)
     RETURNING d.id`;
   return rows.length;
