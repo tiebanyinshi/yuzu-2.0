@@ -574,8 +574,9 @@ export async function openUsageTx(
       );
     }
   }
+  // 手牌写现在房费挂的那张（主手牌、付费人）：换过人的，开单那张可能已经结账走了（试营业前排查，2026-12-31：预约到店时仍写走了的那张，找不到人）
   const [busy] = await tx<{ usageNo: string; tagCode: string }[]>`
-    SELECT u.usage_no, h.code AS tag_code FROM space_usages u JOIN visits v ON v.id = u.visit_id JOIN hand_tags h ON h.id = v.tag_id
+    SELECT u.usage_no, h.code AS tag_code FROM space_usages u JOIN visits v ON v.id = coalesce(${payerVisitSql(tx)}, u.visit_id) JOIN hand_tags h ON h.id = v.tag_id
     WHERE u.status = 'open' AND u.store_id=${currentStoreId()} AND (u.space_id = ${space.id} OR u.id IN (
       SELECT r.usage_id FROM netcafe_requests r WHERE r.store_id=${currentStoreId()} AND r.target_space_id=${space.id} AND r.kind='transfer' AND r.status IN ('accepted','done')
     ))`;
