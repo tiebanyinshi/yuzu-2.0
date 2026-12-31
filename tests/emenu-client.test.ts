@@ -31,6 +31,7 @@ import {
   nextStable,
   rubberBand,
   settlePage,
+  shouldAllowVerticalTouchScroll,
   STAGE_H,
   STAGE_W,
   stageLayout,
@@ -226,6 +227,37 @@ test('菜品详情主图自适应：完整落在简介卡片上方且让开左�
       expect(fitDetailPhoto(stage, 0, 100)).toEqual(stage);
       expect(fitDetailPhoto(stage, 100, -1)).toEqual(stage);
     }
+  });
+});
+
+test('平板电子菜单禁止整页上下滑动与露出底部空白，仅放行内部可滚动容器（2026-12-31）', async ({ step }) => {
+  await step('主菜单画布、页边留白与未溢出的局部容器一律拦截竖向触控滚动', () => {
+    expect(shouldAllowVerticalTouchScroll([])).toBe(false);
+    expect(
+      shouldAllowVerticalTouchScroll([
+        { editable: false, scrollableY: false, scrollHeight: 768, clientHeight: 768 },
+        { editable: false, scrollableY: false, scrollHeight: 834, clientHeight: 834 },
+      ]),
+    ).toBe(false);
+    // 抽屉内仅有 1 道菜、没有纵向溢出时同样拦截，避免拖出底层空白
+    expect(shouldAllowVerticalTouchScroll([{ editable: false, scrollableY: true, scrollHeight: 320, clientHeight: 480 }])).toBe(false);
+  });
+  await step('订单抽屉/搜索/选桌列表存在纵向溢出时放行内部滚动，输入框/选择框也放行', () => {
+    expect(
+      shouldAllowVerticalTouchScroll([
+        { editable: false, scrollableY: false, scrollHeight: 40, clientHeight: 40 },
+        { editable: false, scrollableY: true, scrollHeight: 920, clientHeight: 480 },
+      ]),
+    ).toBe(true);
+    expect(shouldAllowVerticalTouchScroll([{ editable: true, scrollableY: false, scrollHeight: 36, clientHeight: 36 }])).toBe(true);
+  });
+  await step('样式表锁定根节点与翻页轨道禁止上下滑动（touch-action: none），仅保留局部 .emenu-scroll 竖向滚动', async () => {
+    const { readFileSync } = await import('node:fs');
+    const css = readFileSync(new URL('../src/client/features/emenu/emenu.css', import.meta.url), 'utf8');
+    expect(css).toContain('html.emenu-page-lock');
+    expect(css).toMatch(/\.emenu-strip\s*\{[^}]*touch-action:\s*none/s);
+    expect(css).not.toMatch(/\.emenu-strip\s*\{[^}]*touch-action:\s*pan-y/s);
+    expect(css).toMatch(/\.emenu-scroll\s*\{[^}]*touch-action:\s*pan-y/s);
   });
 });
 

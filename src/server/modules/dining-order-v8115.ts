@@ -1,18 +1,19 @@
 // 8.1.15《浴族系统需求汇总》块 B3 · 按出品口下单、房号、整单备注（docs/DINING_V8115.md 第 4 节）：
 //   · 下单权限按出品口分三项（在餐厅 / 水吧 / 果吧下单），服务端逐行核对（按菜现在的点单分类，后台没设的按默认归）；
+//     「在餐厅下单（仅酒水）」（店主 2026-12-31，issue #1230，娱乐部）只放行餐厅的酒水类小分类，餐品照拦；
 //   · 点单时手牌号、房号至少填一项：只填房号的按 findGuestByRoom 找这间房现在的客人（在住的客房在前，再找房态中心里这间房的客人，8.1.16），
 //     下单时在挂账的事务里（锁住来访以后）再核对一次这间房还是这位客人；都填时账记在手牌上、房号写在送达位置；
 //   · 整单备注写进这一单每道菜的出品单（厨房出品屏、点菜单）；退菜时选的责任岗位记在审计里。
 // 都不另加锁：权限与菜的分类只读；挂账照旧（来访 → 账单 → 沽清 → 出品单）。
 
 import { z } from 'zod';
-import { DINING_OUTLET_LABELS, diningSlotOf, type DiningOutlet, type DiningRules } from '@shared/dining';
+import { DINING_OUTLET_LABELS, diningSlotOf, isRestaurantDrinkSlot, type DiningRules, type DiningSlot } from '@shared/dining';
 import { loadDiningOutlets } from './dining-v8139';
 import { assertBarLocations } from './dish-locations';
-import { MAX_DELIVER_ROOM, MAX_ORDER_NOTE, OUTLET_ORDER_PERMISSIONS, VOID_BLAMES } from '@shared/dining-v8115';
-import { ORDER_SWITCH_LABELS, type OrderSwitch } from '@shared/room-orders';
+import { canOrderSlot, MAX_DELIVER_ROOM, MAX_ORDER_NOTE, orderDrinksOnly, VOID_BLAMES } from '@shared/dining-v8115';
+import { DEFAULT_ORDER_ROOMS_TEXT, ORDER_SWITCH_LABELS, type OrderSwitch } from '@shared/room-orders';
 import { ROOM_BUSINESS_TYPE } from '@shared/spaces';
-import { can } from '@shared/permissions';
+import { can, type Permission } from '@shared/permissions';
 import type { Db, Tx } from '../db';
 import type { Actor } from '../lib/context';
 import { AppError, badRequest, conflict, unprocessable } from '../lib/errors';
@@ -84,7 +85,7 @@ export async function assertOrderOutlets(db: Db, actor: Actor, itemIds: number[]
   const slots = await loadDiningOutlets(db);
   denyOutlets(
     actor,
-    rows.map((r) => ({ name: r.name, outlet: diningSlotOf({ outlet: r.diningOutlet, group: r.diningGroup, category: r.category, stationName: r.stationName }, slots).outlet })),
+    rows.map((r) => ({ name: r.name, slot: diningSlotOf({ outlet: r.diningOutlet, group: r.diningGroup, category: r.category, stationName: r.stationName }, slots) })),
   );
 }
 
@@ -98,14 +99,22 @@ async function tablesOn(db: Db): Promise<boolean> {
   return row?.value?.tablesEnabled !== false;
 }
 
-async function assertNoRestaurantDishes(db: Db, itemIds: number[]) {
+/**
+ * 只能在餐厅点酒水的岗位（娱乐部），餐厅的酒水不用选桌：给大厅、包房的客人刷手牌点（店主 2026-12-31，issue #1230）。
+ * 别的岗位照旧要选桌
+ */
+async function assertNoRestaurantDishes(db: Db, actor: Actor, itemIds: number[]) {
   const ids = [...new Set(itemIds)];
   if (ids.length === 0) return;
   const rows = await db<{ name: string; category: string; diningOutlet: string | null; diningGroup: string; stationName: string | null }[]>`
     SELECT i.name, i.category, i.dining_outlet, i.dining_group, s.name AS station_name
     FROM service_items i LEFT JOIN kitchen_stations s ON s.id = i.station_id WHERE i.id IN ${db(ids)} ORDER BY i.id`;
   const slots = await loadDiningOutlets(db);
-  const hits = rows.filter((r) => diningSlotOf({ outlet: r.diningOutlet, group: r.diningGroup, category: r.category, stationName: r.stationName }, slots).outlet === 'restaurant');
+  const drinksOnly = orderDrinksOnly((p) => can(actor, p));
+  const hits = rows.filter((r) => {
+    const slot = diningSlotOf({ outlet: r.diningOutlet, group: r.diningGroup, category: r.category, stationName: r.stationName }, slots);
+    return slot.outlet === 'restaurant' && !(drinksOnly && isRestaurantDrinkSlot(slot));
+  });
   if (hits.length === 0) return;
   throw unprocessable('TABLE_REQUIRED', `${hits.map((r) => `「${r.name}」`).join('')}是餐厅的菜，要选桌台再点`, {
     items: hits.map((r) => r.name),
@@ -114,25 +123,29 @@ async function assertNoRestaurantDishes(db: Db, itemIds: number[]) {
 
 /**
  * 临时项目选了档口进厨房（8.2.4）也按出品口核对下单权限（8.2.5，Codex 审查）：没有菜品，按档口名归到出品口
- * （与菜品没设分类时的归法一样：果吧、水吧按档口名，其余归餐厅）
+ * （与菜品没设分类时的归法一样：果吧、水吧按档口名，其余归餐厅）。没有小分类，当餐品算：只能点酒水的岗位不能往餐厅的档口下临时项目
  */
 export async function assertStationOutlets(db: Db, actor: Actor, lines: { name: string; stationName: string }[]) {
   if (lines.length === 0) return;
   const slots = await loadDiningOutlets(db);
   denyOutlets(
     actor,
-    lines.map((l) => ({ name: l.name, outlet: diningSlotOf({ outlet: null, group: null, category: null, stationName: l.stationName }, slots).outlet })),
+    lines.map((l) => ({ name: l.name, slot: { outlet: diningSlotOf({ outlet: null, group: null, category: null, stationName: l.stationName }, slots).outlet, group: '' } })),
   );
 }
 
-function denyOutlets(actor: Actor, lines: { name: string; outlet: DiningOutlet }[]) {
-  const denied = lines.filter((l) => !can(actor, OUTLET_ORDER_PERMISSIONS[l.outlet]));
-  if (denied.length) {
-    const outlets = [...new Set(denied.map((d) => DINING_OUTLET_LABELS[d.outlet]))].join('、');
-    throw new AppError(403, 'OUTLET_FORBIDDEN', `你的岗位不能在${outlets}下单（${denied.map((d) => `「${d.name}」`).join('')}），请删掉或请有权限的同事点`, {
-      items: denied.map((d) => d.name),
-    });
+function denyOutlets(actor: Actor, lines: { name: string; slot: DiningSlot }[]) {
+  const has = (p: Permission) => can(actor, p);
+  const denied = lines.filter((l) => !canOrderSlot(has, l.slot));
+  if (denied.length === 0) return;
+  const names = denied.map((d) => `「${d.name}」`).join('');
+  const items = denied.map((d) => d.name);
+  // 只能点酒水的岗位点到餐品：说清楚能点什么（水吧、果吧也被拦的，照下面那句说）
+  if (orderDrinksOnly(has) && denied.every((d) => d.slot.outlet === 'restaurant')) {
+    throw new AppError(403, 'OUTLET_FORBIDDEN', `你的岗位在餐厅只能点酒水，不能点餐品（${names}），请删掉或请有权限的同事点`, { items });
   }
+  const outlets = [...new Set(denied.map((d) => DINING_OUTLET_LABELS[d.slot.outlet]))].join('、');
+  throw new AppError(403, 'OUTLET_FORBIDDEN', `你的岗位不能在${outlets}下单（${names}），请删掉或请有权限的同事点`, { items });
 }
 
 /** 这个操作编号已经有结果了（原样重提）：照原样返回第一次的结果，不再按此刻的权限核对 */
@@ -182,7 +195,7 @@ async function assertRoomDiningSwitches(db: Db, target: { deliverRoom?: string; 
   }
   if (closed.size > 0) {
     const names = [...closed].map((o) => ORDER_SWITCH_LABELS[o]).join('、');
-    throw conflict('ROOM_ORDER_CLOSED', `${room.code} 没有开放${names}点单（默认仅足浴房、客房、轰趴房开放，可在后台「房型配置」调整），请核对房间`);
+    throw conflict('ROOM_ORDER_CLOSED', `${room.code} 没有开放${names}点单（默认只有${DEFAULT_ORDER_ROOMS_TEXT}开放，可在后台「房型配置」调整），请核对房间`);
   }
 }
 
@@ -203,7 +216,7 @@ export async function prepareDiningOrder(db: Db, actor: Actor, raw: unknown): Pr
     // 菜品 SKU 表第 2 批：餐厅的菜要选桌台再点（SM17）；送到客房、按房号点的不算（客人不在餐厅坐）。
     // 吧台刷手牌点的水吧、果吧按「水吧台」「果吧台」那一列核对（SM18）
     if (!body.toRoom && !body.roomOnly && !body.deliverRoom && (await tablesOn(db))) {
-      await assertNoRestaurantDishes(db, itemIds);
+      await assertNoRestaurantDishes(db, actor, itemIds);
       await assertBarLocations(db, itemIds);
     }
   }

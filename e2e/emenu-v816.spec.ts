@@ -456,8 +456,11 @@ test.describe('8.1.6 平板电子菜单与工作台的二次整改', () => {
       expect(stage.width).toBeCloseTo(1024 * scale11, 0);
       expect(Number(await page.locator('[data-emenu-stage]').getAttribute('data-bleed-x'))).toBeCloseTo(left11 / scale11, 0);
 
-      // 进菜单页：订单抽屉铺到 1194 右沿，自定义备注与搜索框字号均 >= 16px
+      // 进菜单页：全屏锁定禁止上下滑动（仅允许左右翻页），订单抽屉铺到 1194 右沿，自定义备注与搜索框字号均 >= 16px
       await tapWelcome(page);
+      expect(await page.evaluate(() => document.documentElement.classList.contains('emenu-page-lock'))).toBe(true);
+      expect(await page.evaluate(() => document.documentElement.scrollHeight <= window.innerHeight + 1 && window.scrollY === 0)).toBe(true);
+      expect(await page.getByTestId('emenu-strip').evaluate((el) => getComputedStyle(el).touchAction)).toBe('none');
       await page.getByTestId('emenu-search-open').click();
       const emenuSearchFont = await page.getByTestId('emenu-search-input').evaluate((el) => Number.parseFloat(getComputedStyle(el).fontSize));
       expect(emenuSearchFont).toBeGreaterThanOrEqual(16);

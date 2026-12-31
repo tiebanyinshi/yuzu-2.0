@@ -189,10 +189,13 @@ export const PERMISSION_COLUMN: Record<Permission, PermissionColumn> = {
   'dining.orderRestaurant': 'entry',
   'dining.orderWater': 'entry',
   'dining.orderFruit': 'entry',
+  // 在餐厅只点、只退酒水（店主 2026-12-31，迁移 1198，给娱乐部）
+  'dining.orderRestaurantDrinks': 'entry',
   // 退菜按出品口（8.1.17）：能挂账、点单的岗位照旧能退本人经手的菜（大额要当场授权），算业务录入
   'dining.voidRestaurant': 'entry',
   'dining.voidWater': 'entry',
   'dining.voidFruit': 'entry',
+  'dining.voidRestaurantDrinks': 'entry',
   'emenu.view': 'entry',
   'room.operate': 'entry',
   'room.housekeep': 'entry',
@@ -408,6 +411,12 @@ const AREA_OP: Permission[] = [
   'dining.voidFruit',
   'emenu.view',
 ];
+/**
+ * 娱乐部：和男宾部、女宾部一样挂账、点单，但在餐厅只能点、只能退酒水，餐品不能点不能退（店主 2026-12-31，issue #1230，迁移 1198）。
+ * 单独算一份，不改 AREA_OP（男宾部、女宾部照旧点整个餐厅）
+ */
+const ENT_FULL_RESTAURANT: readonly Permission[] = ['dining.orderRestaurant', 'dining.voidRestaurant'];
+const ENT_OP: Permission[] = [...AREA_OP.filter((p) => !ENT_FULL_RESTAURANT.includes(p)), 'dining.orderRestaurantDrinks', 'dining.voidRestaurantDrinks'];
 /** 男宾部、女宾部（店主 2026-12-16）：泡池派钟、下钟，不带钟房的其他页面 */
 const BATH_AREA: Permission[] = [...AREA_OP, 'technician.pool'];
 /** 各部门负责人共有：本部门台账（当日流水）、审批中心、作废本部门员工登记错的明细、本部门员工账号 */
@@ -490,7 +499,7 @@ const BASE_DEFAULTS: Record<Exclude<BuiltinPositionKey, 'president'>, readonly P
   'female.lead': [...BATH_AREA, ...LEAD_COMMON, 'frontdesk.correct', 'auth.vipOverride'],
   'female.staff': BATH_AREA,
   'ent.lead': [
-    ...AREA_OP,
+    ...ENT_OP,
     ...LEAD_COMMON,
     // 店主 2026-12-30：水吧、果吧归娱乐部运营，放开吧台出品与今日沽清（dining.kitchen，迁移 1187）
     'dining.kitchen',
@@ -505,7 +514,7 @@ const BASE_DEFAULTS: Record<Exclude<BuiltinPositionKey, 'president'>, readonly P
     // 店主 2026-12-18（RF135「只给娱乐部」，docs/CRM_ROOM_FLOW.md 第 71 节）：娱乐部自己开轰趴房、棋牌房这些开单即占用的房（迁移 1024）
     'room.operate',
   ],
-  'ent.staff': [...AREA_OP, 'dining.kitchen', 'room.housekeep', 'room.operate', 'technician.dispatch', 'technician.announce', 'technician.board', 'costcard.ent'],
+  'ent.staff': [...ENT_OP, 'dining.kitchen', 'room.housekeep', 'room.operate', 'technician.dispatch', 'technician.announce', 'technician.board', 'costcard.ent'],
   'dining.lead': [
     ...BASE_OWN,
     ...LEAD_COMMON,
@@ -996,7 +1005,10 @@ export function positionsOfDepartment(dept: PositionDepartment): PositionKey[] {
   return [`${dept}.lead`, `${dept}.staff`, ...(EXTRA_POSITIONS[dept as LinedDepartment] ?? [])] as PositionKey[];
 }
 
-/** 总经办按列取默认权限时，排除专用账号权限、需单独授予的董事会看板和小程序客服权限，以及只给财务与店主的退储值审批（CZT7）。 */
+/**
+ * 总经办按列取默认权限时，排除专用账号权限、需单独授予的董事会看板和小程序客服权限，以及只给财务与店主的退储值审批（CZT7）；
+ * 「仅酒水」两项也不带：总经办本来就能点、能退整个餐厅
+ */
 const GMO_EXCLUDE: readonly Permission[] = [
   'mp.support',
   'member.lookup',
@@ -1008,6 +1020,8 @@ const GMO_EXCLUDE: readonly Permission[] = [
   'board.review',
   'memberRefund.review',
   'memberRefund.approve',
+  'dining.orderRestaurantDrinks',
+  'dining.voidRestaurantDrinks',
 ];
 function gmoDefaults(all: readonly Permission[]): Permission[] {
   const cols = positionOf('gmo').columns;

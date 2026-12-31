@@ -21,14 +21,15 @@ import java.util.concurrent.Executors;
 /**
  * 极轻后台钟控守护与语音播报服务（Foreground Service · ~15MB RAM）：
  * 1. 当小为面板退回原厂灯光/空调桌面或进入睡眠屏保时，本服务持续在后台低功耗运行；
- * 2. 免账号登录 6 位设备码后台配对（v2.1.0）：
+ * 2. 免账号登录 6 位设备码后台配对（v2.1.0+）：
  *    - 未绑定时前台每 4 秒轮询 GET /api/room-terminal/panel-device，自动领/续 6 位设备码，后台绑好后几秒内自动进入；
  *    - 覆盖升级自 v2.0.0 且旧终端号登录未过期时，首次自动调用 POST /api/room-terminal/panel-device/adopt 平滑转为 1 年期设备钥匙；
  *    - 绑定后前台每 5 秒、后台每 20 秒静默同步 GET /api/room-terminal，自动顺延 yuzu_panel_device 钥匙与终端在线心跳；
  * 3. 每秒检查所有上钟中的钟单：
  *    - 距离下钟 5 分钟（可由云端热配置调整）：每张钟同一计划下钟时刻严格只提醒一次；
  *    - 到点下钟：倒计时归零时准时播报一次（即使面板停在小为睡眠屏保也能清晰出声）；
- * 4. 每 60 秒静默巡检云端热配置 /apps/room-panel/config.json，按云端周期（默认 15 分钟）巡检 OTA 在线更新。
+ * 4. 每 60 秒静默巡检 /api/ping 云端版本与 /apps/room-panel/config.json 热配置，驱动云端热页在空闲时自动免点击静默热刷新；
+ *    同时按云端周期（默认 15 分钟）巡检外壳 OTA 在线更新。
  */
 public final class ClockMonitorService extends Service {
 
@@ -39,11 +40,14 @@ public final class ClockMonitorService extends Service {
     private static final long POLL_FOREGROUND_MS = 5_000L;
     private static final long POLL_BACKGROUND_MS = 20_000L;
     private static final long REMOTE_CFG_INTERVAL_MS = 60_000L;
+    private static final long CLOUD_PING_INTERVAL_MS = 60_000L;
     private static final long TICK_MS = 1_000L;
 
     public interface StateListener {
         void onStateUpdated(Snapshot snapshot);
         void onRemoteConfigChanged();
+        void onRemoteConfigDataUpdated();
+        void onCloudBuildUpdated(String label, boolean changed, boolean manual);
         void onVoiceAnnounced(String summary);
     }
 
@@ -76,6 +80,7 @@ public final class ClockMonitorService extends Service {
 
     private static volatile ClockMonitorService sInstance;
     private static volatile boolean sUiForeground = false;
+    private static volatile boolean sCloudWebForeground = false;
     private static volatile boolean sUiUndoActive = false;
     private static volatile long sLastUserInteractionElapsedMs = 0L;
     private static volatile StateListener sListener;
@@ -97,6 +102,10 @@ public final class ClockMonitorService extends Service {
     private volatile String lastVoiceLog = "等待播报";
     private volatile long lastPollAtMs = 0L;
     private volatile long lastRemoteCfgAtMs = 0L;
+    private volatile long lastCloudPingAtMs = 0L;
+    private volatile String liveCloudVersion = "";
+    private volatile String pendingCloudSyncLabel = "";
+    private volatile boolean pendingRemoteConfigChanged = false;
     private volatile boolean pollInFlight = false;
 
     private final Runnable secondTicker = new Runnable() {
@@ -131,6 +140,10 @@ public final class ClockMonitorService extends Service {
         }
     }
 
+    public static void setCloudWebForeground(boolean active) {
+        sCloudWebForeground = active;
+    }
+
     public static boolean isUiForeground() {
         return sUiForeground;
     }
@@ -154,7 +167,32 @@ public final class ClockMonitorService extends Service {
         ClockMonitorService inst = sInstance;
         if (inst != null && listener != null) {
             inst.dispatchSnapshot();
+            inst.flushPendingUiNotifications();
         }
+    }
+
+    private void flushPendingUiNotifications() {
+        final boolean cfgChanged = pendingRemoteConfigChanged;
+        final String syncLabel = pendingCloudSyncLabel;
+        pendingRemoteConfigChanged = false;
+        pendingCloudSyncLabel = "";
+        if (!cfgChanged && (syncLabel == null || syncLabel.isEmpty())) return;
+        mainHandler.post(new Runnable() {
+            @Override
+            public void run() {
+                StateListener l = sListener;
+                if (l == null) {
+                    if (cfgChanged) pendingRemoteConfigChanged = true;
+                    if (syncLabel != null && !syncLabel.isEmpty()) pendingCloudSyncLabel = syncLabel;
+                    return;
+                }
+                if (cfgChanged) {
+                    l.onRemoteConfigChanged();
+                } else if (syncLabel != null && !syncLabel.isEmpty()) {
+                    l.onCloudBuildUpdated(syncLabel, true, false);
+                }
+            }
+        });
     }
 
     public static ClockMonitorService getInstance() {
@@ -175,6 +213,7 @@ public final class ClockMonitorService extends Service {
         mainHandler.post(secondTicker);
         triggerImmediateSync();
         checkRemoteConfigAsync();
+        checkCloudBuildAsync(false);
         if (updater != null) {
             updater.checkIfDue(false);
         }
@@ -290,6 +329,21 @@ public final class ClockMonitorService extends Service {
         checkRemoteConfigAsync();
     }
 
+    public void triggerCloudBuildCheckNow(boolean manual) {
+        lastCloudPingAtMs = 0L;
+        checkCloudBuildAsync(manual);
+        if (manual) {
+            triggerRemoteConfigNow();
+        }
+    }
+
+    public String getLiveCloudVersion() {
+        if (liveCloudVersion != null && !liveCloudVersion.isEmpty()) {
+            return liveCloudVersion;
+        }
+        return config != null ? config.getLastCloudVersion() : "";
+    }
+
     private void onSecondTick() {
         long nowWall = System.currentTimeMillis();
         boolean awaitingPair = (latestView == null || !latestView.bound);
@@ -301,6 +355,9 @@ public final class ClockMonitorService extends Service {
         }
         if ((nowWall - lastRemoteCfgAtMs) >= REMOTE_CFG_INTERVAL_MS) {
             checkRemoteConfigAsync();
+        }
+        if ((nowWall - lastCloudPingAtMs) >= CLOUD_PING_INTERVAL_MS) {
+            checkCloudBuildAsync(false);
         }
         evaluateScheduledVoices();
         if (updater != null) {
@@ -373,6 +430,10 @@ public final class ClockMonitorService extends Service {
                 try {
                     boolean hasPanelKey = !config.getPanelDeviceKey().isEmpty();
                     boolean wasBound = latestView != null && latestView.bound;
+                    if (!hasPanelKey && sUiForeground && sCloudWebForeground) {
+                        // 前台云端热页正在自主处理首次 6 位设备码领码，等待其通过 TangqiNative.syncDeviceCookie() 同步钥匙，避免双端并发重复领码
+                        return;
+                    }
                     if (hasPanelKey && (wasBound || latestDeviceState == null || latestDeviceState.isBound())) {
                         RoomApiClient.ApiResponse res = api.fetchTerminalView();
                         if (res.isOk()) {
@@ -508,18 +569,86 @@ public final class ClockMonitorService extends Service {
                 try {
                     RoomApiClient.ApiResponse res = api.fetchRemoteConfig();
                     if (res.isOk() && res.json != null) {
-                        boolean modeChanged = config.applyRemoteConfig(res.json);
-                        if (modeChanged) {
+                        final PanelConfig.RemoteConfigApplyResult applied = config.applyRemoteConfig(res.json);
+                        if (applied.modeOrUrlChanged) {
                             mainHandler.post(new Runnable() {
                                 @Override
                                 public void run() {
                                     StateListener l = sListener;
-                                    if (l != null) l.onRemoteConfigChanged();
+                                    if (l != null) {
+                                        l.onRemoteConfigChanged();
+                                    } else {
+                                        pendingRemoteConfigChanged = true;
+                                    }
+                                }
+                            });
+                        } else if (applied.revisionChanged) {
+                            final String revLabel = "热配置 " + applied.configVersion;
+                            mainHandler.post(new Runnable() {
+                                @Override
+                                public void run() {
+                                    StateListener l = sListener;
+                                    if (l != null) {
+                                        l.onRemoteConfigDataUpdated();
+                                        l.onCloudBuildUpdated(revLabel, true, false);
+                                    } else {
+                                        pendingCloudSyncLabel = revLabel;
+                                    }
                                 }
                             });
                         } else {
+                            mainHandler.post(new Runnable() {
+                                @Override
+                                public void run() {
+                                    StateListener l = sListener;
+                                    if (l != null) l.onRemoteConfigDataUpdated();
+                                }
+                            });
                             dispatchSnapshot();
                         }
+                    }
+                } catch (Throwable ignored) {
+                }
+            }
+        });
+    }
+
+    private void checkCloudBuildAsync(final boolean manual) {
+        lastCloudPingAtMs = System.currentTimeMillis();
+        netExecutor.execute(new Runnable() {
+            @Override
+            public void run() {
+                try {
+                    RoomApiClient.ApiResponse res = api.ping();
+                    if (!res.isOk() || res.json == null) return;
+                    final String ver = res.json.optString("version", "").trim();
+                    final String commit = res.json.optString("commit", "").trim();
+                    final String client = res.json.optString("client", "").trim();
+                    if (ver.isEmpty() && commit.isEmpty() && client.isEmpty()) return;
+
+                    final boolean changed = PanelLogic.hasCloudBuildChanged(
+                            config.getLastCloudVersion(),
+                            config.getLastCloudCommit(),
+                            config.getLastCloudClient(),
+                            ver,
+                            commit,
+                            client
+                    );
+                    liveCloudVersion = ver;
+                    config.saveCloudBuild(ver, commit, client);
+                    if (changed || manual) {
+                        final String label = !ver.isEmpty() ? ("v" + ver) : commit;
+                        mainHandler.post(new Runnable() {
+                            @Override
+                            public void run() {
+                                StateListener l = sListener;
+                                if (l != null) {
+                                    l.onCloudBuildUpdated(label, changed, manual);
+                                } else if (changed) {
+                                    pendingCloudSyncLabel = label;
+                                }
+                            }
+                        });
                     }
                 } catch (Throwable ignored) {
                 }

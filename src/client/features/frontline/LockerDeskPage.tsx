@@ -91,6 +91,9 @@ import {
 } from './lockerDeskModel';
 import { canResend, lockerDeskPending, ofStore, resendable, useLockerDeskPending, type LockerDeskPending } from './lockerDeskPending';
 import { CleanBox, EncoderBox, LockerCard, LockerDetail, PhoneCard, PhoneDetail, RecentBox, RulesBox, STATE_STYLE, TagPendingPanel, TaigeSyncBox, type Act, type Recent } from './lockerDeskSide';
+import { LockerTriagePanel, type TriageTab } from './lockerDeskTriage';
+import { buildOffShelfGroups, buildRecoveredList, classifyTriageScan, type TriageScanEntry } from './lockerDeskTriageModel';
+import { sendTagServiceOp } from './tagServicePending';
 import { autoFocusField } from '../../lib/keysMode';
 
 const exKey = ['frontdesk', 'tag-exceptions'] as const;
@@ -328,6 +331,12 @@ function LockerDesk() {
   const selPhone = phoneList.find((s) => s.no === selNo) ?? phoneList[0] ?? null;
   const holding = useMemo(() => new Map(phones.filter((s) => s.holder).map((s) => [s.holder!.code, s.no])), [phones]);
   const syncByTagId = useMemo(() => new Map((hw.syncOverview?.items ?? []).map((x) => [x.tagId, x])), [hw.syncOverview]);
+  const [triageOpen, setTriageOpen] = useState(false);
+  const [triageTab, setTriageTab] = useState<TriageTab>('off_shelf');
+  const [triageScans, setTriageScans] = useState<TriageScanEntry[]>([]);
+  const offShelfGroups = useMemo(() => buildOffShelfGroups(tags, syncByTagId), [tags, syncByTagId]);
+  const offShelfCount = useMemo(() => offShelfGroups.reduce((s, g) => s + g.items.length, 0), [offShelfGroups]);
+  const recoveredList = useMemo(() => buildRecoveredList(tags, syncByTagId), [tags, syncByTagId]);
   const zoneDirtyTags = useMemo(() => inZone.filter((t) => !t.visit && Boolean(syncByTagId.get(t.id)?.needsCleaning)), [inZone, syncByTagId]);
   const zoneFaultCount = useMemo(() => inZone.filter((t) => Boolean(syncByTagId.get(t.id)?.remoteRunStatus && syncByTagId.get(t.id)?.remoteRunStatus !== 'ok')).length, [inZone, syncByTagId]);
   const zoneConsumptionCount = useMemo(
@@ -498,11 +507,132 @@ function LockerDesk() {
     if (key === 'F5') return void hw.openLocker(sel);
     return void hw.writeCard(sel);
   };
+  const runTriageScan = (raw: string) => {
+    const entry = classifyTriageScan(raw, boardRef.current, syncByTagId);
+    setTriageScans((prev) => [entry, ...prev].slice(0, 100));
+    setMsg({ tone: entry.verdict === 'ok' ? 'ok' : entry.verdict === 'fault_active' || entry.verdict === 'unknown' ? 'error' : 'warn', text: `${entry.headline}（${entry.detail}）` });
+    const matched = entry.tagId ? boardRef.current.find((x) => x.id === entry.tagId) : null;
+    if (matched) goTo(matched);
+    return entry.verdict !== 'unknown';
+  };
+  const batchMarkRepair = async (targets: readonly BoardTag[], sourceLabel: string) => {
+    if (!canTags) return no(`批量标为待修${NEED_TAGS}`);
+    if (blocked() || busy || !targets.length) return;
+    const ok = await kit.askFor({
+      title: `批量标为维修中（${targets.length} 个）`,
+      prompt: `确认将「${sourceLabel}」共 ${targets.length} 个空闲异常手牌批量标为维修中吗？标记后发卡台不再发放，请同步把物理手牌抽入待修盒。`,
+      options: [
+        { label: `确认批量标为维修中（${targets.length} 个）`, sub: '修好后硬件恢复正常会自动进入「已修好待上架」清单', value: 'yes' },
+        { label: '先不标', value: 'no' },
+      ],
+    });
+    if (ok !== 'yes') return;
+    setBusy(true);
+    let done = 0;
+    const failed: string[] = [];
+    let halted: string | null = null;
+    try {
+      for (const t of targets) {
+        const fault = syncByTagId.get(t.id)?.remoteRunStatus ?? t.lockerFault;
+        const note = fault === 'comm_fault' ? '红牌清池：泰格锁离线，已下架待修' : '红牌清池：泰格锁具异常，已下架待修';
+        const res = await sendTagServiceOp({ storeId, staffId, staffName: session.staff.displayName, tagId: t.id, code: t.code, op: 'repair', reason: note });
+        if (res.outcome === 'ok') {
+          done += 1;
+          patchTag(t.id, 'repair', note);
+        } else if (res.outcome === 'rejected') {
+          failed.push(`${t.code}（${res.message}）`);
+        } else {
+          // 存储失败、已有未决记录、或超时/5xx 不确定：立即停止本批后续写入并保留待确认记录
+          if (res.outcome === 'uncertain') setPendHidden(false);
+          halted = `${t.code}：${res.message}`;
+          break;
+        }
+      }
+      refresh();
+      if (halted) {
+        say({
+          title: `已标 ${done} 个待修，批处理暂停（结果待确认）`,
+          body: `${halted}。未决记录已留在右下，手牌板刷新后自动核对，请处理完再继续`,
+          code: null,
+          tone: 'warn',
+        });
+      } else {
+        say({
+          title: failed.length ? `已标 ${done} 个待修，${failed.length} 个被拒绝` : `已将 ${done} 个红牌批量标为维修中`,
+          body: failed.length ? `被拒绝：${failed.slice(0, 6).join('；')}${failed.length > 6 ? ' 等' : ''}` : '请确认对应物理手牌已从发卡架抽入待修盒',
+          code: null,
+          tone: failed.length ? 'warn' : 'ok',
+        });
+      }
+    } finally {
+      setBusy(false);
+    }
+  };
+  const batchRestoreTags = async (targets: readonly BoardTag[]) => {
+    if (!canTags) return no(`恢复上架${NEED_TAGS}`);
+    if (blocked() || busy || !targets.length) return;
+    const ok = await kit.askFor({
+      title: `恢复上架（${targets.length} 个）`,
+      prompt: `确认将 ${targets.length} 个硬件已恢复正常的手牌恢复为「可用」吗？恢复后请同步从待修盒放回发卡架。`,
+      options: [
+        { label: `确认恢复可用（${targets.length} 个）`, sub: '恢复后发卡台即可正常发牌', value: 'yes' },
+        { label: '先不恢复', value: 'no' },
+      ],
+    });
+    if (ok !== 'yes') return;
+    setBusy(true);
+    let done = 0;
+    const failed: string[] = [];
+    let halted: string | null = null;
+    try {
+      for (const t of targets) {
+        const op: 'fixed' | 'resume' = t.serviceStatus === 'repair' ? 'fixed' : 'resume';
+        const note = '泰格柜锁已恢复正常，重新上架';
+        const res = await sendTagServiceOp({ storeId, staffId, staffName: session.staff.displayName, tagId: t.id, code: t.code, op, reason: note });
+        if (res.outcome === 'ok') {
+          done += 1;
+          patchTag(t.id, op, note);
+        } else if (res.outcome === 'rejected') {
+          failed.push(`${t.code}（${res.message}）`);
+        } else {
+          if (res.outcome === 'uncertain') setPendHidden(false);
+          halted = `${t.code}：${res.message}`;
+          break;
+        }
+      }
+      refresh();
+      if (halted) {
+        say({
+          title: `已恢复 ${done} 个，批处理暂停（结果待确认）`,
+          body: `${halted}。未决记录已留在右下，手牌板刷新后自动核对，请处理完再继续`,
+          code: null,
+          tone: 'warn',
+        });
+      } else {
+        say({
+          title: failed.length ? `已恢复 ${done} 个，${failed.length} 个被拒绝` : `已恢复 ${done} 个手牌重新上架`,
+          body: failed.length ? `被拒绝：${failed.slice(0, 6).join('；')}` : '请将对应物理手牌从待修盒放回发卡架',
+          code: null,
+          tone: failed.length ? 'warn' : 'ok',
+        });
+      }
+    } finally {
+      setBusy(false);
+    }
+  };
   const enter = () => {
     const raw = text.trim();
     if (raw) {
       setText('');
+      if (triageOpen && triageTab === 'scan') {
+        runTriageScan(raw);
+        return;
+      }
       return query(raw);
+    }
+    if (triageOpen) {
+      setMsg({ tone: 'warn', text: triageTab === 'scan' ? '直接连续滴回收手牌，或敲牌号回车分拣（按 Esc 返回柜况）' : '请点清单里的柜号或按钮操作（按 Esc 返回柜况）' });
+      return;
     }
     runKey('Enter');
   };
@@ -532,8 +662,8 @@ function LockerDesk() {
   useDeskCardSwipe<{ text: string; askText: string }>({
     active: !!boardQ.data,
     paused: kit.ask ? swipePaused(kit.ask.title) : null,
-    opKey: `${cur}:${selRef.current ?? ''}`,
-    isDuplicate: (c) => swiped.current === c && (selRef.current === c || selRef.current === `P:${holding.get(c)}`),
+    opKey: triageOpen && triageTab === 'scan' ? 'triage:scan' : `${cur}:${selRef.current ?? ''}`,
+    isDuplicate: (c) => (triageOpen && triageTab === 'scan' ? false : swiped.current === c && (selRef.current === c || selRef.current === `P:${holding.get(c)}`)),
     snapshot: () => ({ text, askText: kit.text }),
     restore: (x) => {
       digits.forget();
@@ -541,6 +671,9 @@ function LockerDesk() {
       if (kit.ask && kit.text !== x.askText && !(kit.ask.options?.length && /^[1-9]$/.test(x.askText))) kit.onInput(x.askText);
     },
     onTag: (hit) => {
+      if (triageOpen && triageTab === 'scan') {
+        return runTriageScan(hit.code);
+      }
       const t = boardRef.current.find((x) => x.code === hit.code);
       if (!t) {
         onReader({ tone: 'error', text: `没有柜号 ${hit.code}（不在这家店的柜况里）` });
@@ -661,6 +794,7 @@ function LockerDesk() {
       } else if (e.key === 'Escape') {
         if ((pend.length || masterPend.length) && !pendHidden) setPendHidden(true);
         else if (text) setText('');
+        else if (triageOpen) setTriageOpen(false);
         else if (filter !== 'all' || tierFilter !== 'all' || subFilter !== 'none' || pfilter !== 'all') {
           setFilter('all');
           setTierFilter('all');
@@ -743,7 +877,11 @@ function LockerDesk() {
         { key: 'Tab', name: '换区' },
         { key: 'Escape', label: 'Esc', name: '返回' },
       ];
-  const placeholder = kit.ask ? (kit.ask.placeholder ?? '按数字键选，或 ↑↓ 再回车') : '输柜号或滴手牌找柜，输区名换区';
+  const placeholder = kit.ask
+    ? (kit.ask.placeholder ?? '按数字键选，或 ↑↓ 再回车')
+    : triageOpen && triageTab === 'scan'
+      ? '直接连续滴回收手牌，或敲牌号回车快速分拣（无提示音）'
+      : '输柜号或滴手牌找柜，输区名换区';
   const totalPend = pend.length + masterPend.length;
   const pendShown = !kit.ask && totalPend > 0 && !pendHidden;
 
@@ -755,269 +893,318 @@ function LockerDesk() {
         <span className="text-[12.5px] text-ink-3">
           {session.storeName} · {session.staff.displayName}
         </span>
-        <button
-          type="button"
-          onClick={() => no('通知（报修推给工程部、没打扫的柜子待办）：暂未开放', '报修以后先当面告诉工程部')}
-          className="tap relative h-8 rounded-full border border-line px-3 text-[12.5px] font-semibold text-ink-2 lg:ml-auto"
-          data-testid="locker-bell"
-        >
-          通知
-        </button>
+        <div className="flex flex-wrap items-center gap-1.5 lg:ml-auto">
+          <button
+            type="button"
+            onClick={() => {
+              setTriageOpen((x) => !x);
+              autoFocusField(inputRef.current);
+            }}
+            aria-pressed={triageOpen}
+            className={cn(
+              'tap relative flex h-8 items-center gap-1.5 rounded-full border px-3 text-[12.5px] font-semibold',
+              triageOpen ? 'border-clay bg-clay text-paper' : offShelfCount > 0 ? 'border-clay/60 bg-clay-soft/60 text-clay' : 'border-line bg-card text-ink-2',
+            )}
+            data-testid="locker-triage-toggle"
+          >
+            红牌清池 · 扫牌分拣
+            {offShelfCount > 0 && (
+              <span className={cn('num rounded-full px-1.5 text-[12px] font-bold', triageOpen ? 'bg-card/20 text-paper' : 'bg-clay text-paper')} data-testid="locker-triage-off-count">
+                {offShelfCount}
+              </span>
+            )}
+            {recoveredList.length > 0 && (
+              <span className="num rounded-full bg-pine px-1.5 text-[12px] font-bold text-paper" data-testid="locker-triage-rec-count">
+                +{recoveredList.length}
+              </span>
+            )}
+          </button>
+          <button
+            type="button"
+            onClick={() => no('通知（报修推给工程部、没打扫的柜子待办）：暂未开放', '报修以后先当面告诉工程部')}
+            className="tap relative h-8 rounded-full border border-line px-3 text-[12.5px] font-semibold text-ink-2"
+            data-testid="locker-bell"
+          >
+            通知
+          </button>
+        </div>
       </header>
       <main className="@container flex min-h-0 flex-1 flex-wrap content-start items-stretch gap-4 overflow-y-auto p-4 lg:flex-nowrap lg:overflow-hidden lg:p-6">
-        {/* 左：男宾 / 女宾、分区页签、按状态筛、柜子卡片 */}
-        <section className="flex min-h-[360px] min-w-0 flex-1 basis-[560px] flex-col overflow-hidden rounded-[14px] border border-line bg-card lg:min-h-0" data-testid="locker-main">
-          <div className="shrink-0 space-y-2 border-b border-line px-4 py-2.5">
-            <div className="flex flex-wrap items-baseline gap-x-3 gap-y-0.5">
-              <span className="text-[15px] font-bold" data-testid="locker-zone-title">
-                柜况{cur ? ` · ${zoneTitle(cur)}` : ''}
-              </span>
-              {boardQ.data && (
-                <span className="text-[12.5px] text-ink-2" data-testid="locker-summary">
-                  全店 <b className="num text-ink">{tags.length}</b> 个 · 在用 <b className="num text-ink">{total.in_use}</b> · 空闲 <b className="num text-ink">{total.free}</b>
-                  {totalDirtyCount > 0 ? (
-                    <>
-                      {' '}
-                      · 待打扫 <b className="num text-yuzu-deep">{totalDirtyCount}</b>
-                    </>
-                  ) : null}{' '}
-                  · 锁定 / 维修 / 暂停 / 停用 <b className="num text-ink">{total.locked + total.repair + total.paused + total.inactive}</b>
+        {/* 左：红牌清池/分拣工作视图 或 男宾/女宾分区柜子卡片 */}
+        {triageOpen ? (
+          <LockerTriagePanel
+            storeName={session.storeName}
+            tab={triageTab}
+            setTab={setTriageTab}
+            groups={offShelfGroups}
+            recovered={recoveredList}
+            scans={triageScans}
+            canTags={canTags}
+            busy={busy}
+            onClose={() => setTriageOpen(false)}
+            onPickTag={(t) => {
+              goTo(t);
+              autoFocusField(inputRef.current);
+            }}
+            onBatchMarkRepair={(targets, label) => void batchMarkRepair(targets, label)}
+            onBatchRestore={(targets) => void batchRestoreTags(targets)}
+            onClearScans={() => setTriageScans([])}
+            onNotify={(tone, title, body) => say({ title, body, code: null, tone })}
+          />
+        ) : (
+          <section className="flex min-h-[360px] min-w-0 flex-1 basis-[560px] flex-col overflow-hidden rounded-[14px] border border-line bg-card lg:min-h-0" data-testid="locker-main">
+            <div className="shrink-0 space-y-2 border-b border-line px-4 py-2.5">
+              <div className="flex flex-wrap items-baseline gap-x-3 gap-y-0.5">
+                <span className="text-[15px] font-bold" data-testid="locker-zone-title">
+                  柜况{cur ? ` · ${zoneTitle(cur)}` : ''}
                 </span>
-              )}
-            </div>
-            <div className="flex flex-wrap items-center gap-1.5">
-              <button
-                type="button"
-                onClick={turnSex}
-                className="tap relative flex h-10 items-center gap-1.5 rounded-[10px] border border-line px-2.5 text-[13px] font-bold text-ink-2"
-                data-testid="locker-sex"
-              >
-                {sexText(sex)} <Kbd>F8</Kbd>
-              </button>
-              <div role="tablist" aria-label="分区" className="flex flex-wrap gap-1.5" data-testid="locker-tabs">
-                {zones.map((z) => {
-                  const zt = z === PHONE_ZONE ? [] : zoneTags(tags, z);
-                  const c = z === PHONE_ZONE ? null : countStates(zt);
-                  const zDirty = z === PHONE_ZONE ? 0 : zt.filter((t) => !t.visit && Boolean(syncByTagId.get(t.id)?.needsCleaning)).length;
-                  return (
-                    <button
-                      key={z}
-                      type="button"
-                      role="tab"
-                      aria-selected={z === cur}
-                      onClick={() => {
-                        setZone(z);
-                        setFilter('all');
-                        setTierFilter('all');
-                        setSubFilter('none');
-                        setPfilter('all');
-                        setSelCode(null);
-                        setSelNo(null);
-                        autoFocusField(inputRef.current);
-                      }}
-                      className={cn(
-                        'tap relative flex min-h-10 flex-col justify-center rounded-[10px] border px-3 py-0.5 text-left',
-                        z === cur ? 'border-pine bg-pine text-paper' : 'border-line bg-paper-2 text-ink-2',
-                      )}
-                      data-testid={`locker-tab-${z === PHONE_ZONE ? 'phone' : z.split(':')[1]}`}
-                    >
-                      <span className="text-[13px] leading-tight font-bold">{zoneTitle(z, true)}</span>
-                      <span className="num text-[12px] leading-tight opacity-85">
-                        {c
-                          ? `空 ${c.free}${zDirty > 0 ? ` · 待扫 ${zDirty}` : ''}`
-                          : !ctl?.canSelect
-                            ? '没接'
-                            : hw.phones
-                              ? `占 ${phones.filter((s) => s.uid).length} / ${phones.length}${issues ? ` · 要处理 ${issues}` : ''}`
-                              : '…'}
-                      </span>
-                    </button>
-                  );
-                })}
+                {boardQ.data && (
+                  <span className="text-[12.5px] text-ink-2" data-testid="locker-summary">
+                    全店 <b className="num text-ink">{tags.length}</b> 个 · 在用 <b className="num text-ink">{total.in_use}</b> · 空闲 <b className="num text-ink">{total.free}</b>
+                    {totalDirtyCount > 0 ? (
+                      <>
+                        {' '}
+                        · 待打扫 <b className="num text-yuzu-deep">{totalDirtyCount}</b>
+                      </>
+                    ) : null}{' '}
+                    · 锁定 / 维修 / 暂停 / 停用 <b className="num text-ink">{total.locked + total.repair + total.paused + total.inactive}</b>
+                  </span>
+                )}
               </div>
-              <span className="text-[12px] text-ink-3">
-                <Kbd>Tab</Kbd> 换区
-              </span>
-            </div>
-            <div className="flex flex-wrap items-center gap-1.5" data-testid="locker-filters">
-              {isPhone
-                ? PHONE_FILTERS.map((f) => (
-                    <button
-                      key={f}
-                      type="button"
-                      onClick={() => setPfilter(f)}
-                      className={cn('tap relative h-8 rounded-full px-3 text-[12.5px] font-semibold', f === pfilter ? 'bg-ink text-paper' : 'bg-paper-3 text-ink-2')}
-                    >
-                      {PHONE_FILTER_LABELS[f]} <span className="num">{phones.filter((s) => phoneMatches(s, f)).length}</span>
-                    </button>
-                  ))
-                : LOCKER_FILTERS.map((f) => {
-                    const cnt = f === 'all' ? inZone.length : zoneCounts[f];
-                    if ((f === 'repair' || f === 'paused' || f === 'inactive') && cnt === 0 && filter !== f) return null;
+              <div className="flex flex-wrap items-center gap-1.5">
+                <button
+                  type="button"
+                  onClick={turnSex}
+                  className="tap relative flex h-10 items-center gap-1.5 rounded-[10px] border border-line px-2.5 text-[13px] font-bold text-ink-2"
+                  data-testid="locker-sex"
+                >
+                  {sexText(sex)} <Kbd>F8</Kbd>
+                </button>
+                <div role="tablist" aria-label="分区" className="flex flex-wrap gap-1.5" data-testid="locker-tabs">
+                  {zones.map((z) => {
+                    const zt = z === PHONE_ZONE ? [] : zoneTags(tags, z);
+                    const c = z === PHONE_ZONE ? null : countStates(zt);
+                    const zDirty = z === PHONE_ZONE ? 0 : zt.filter((t) => !t.visit && Boolean(syncByTagId.get(t.id)?.needsCleaning)).length;
                     return (
                       <button
-                        key={f}
+                        key={z}
                         type="button"
+                        role="tab"
+                        aria-selected={z === cur}
                         onClick={() => {
-                          setFilter(f);
+                          setZone(z);
+                          setFilter('all');
+                          setTierFilter('all');
+                          setSubFilter('none');
+                          setPfilter('all');
                           setSelCode(null);
+                          setSelNo(null);
+                          autoFocusField(inputRef.current);
                         }}
-                        className={cn('tap relative h-8 rounded-full px-3 text-[12.5px] font-semibold', f === filter ? 'bg-ink text-paper' : 'bg-paper-3 text-ink-2')}
-                        data-testid={`locker-filter-${f}`}
+                        className={cn(
+                          'tap relative flex min-h-10 flex-col justify-center rounded-[10px] border px-3 py-0.5 text-left',
+                          z === cur ? 'border-pine bg-pine text-paper' : 'border-line bg-paper-2 text-ink-2',
+                        )}
+                        data-testid={`locker-tab-${z === PHONE_ZONE ? 'phone' : z.split(':')[1]}`}
                       >
-                        {f !== 'all' && <span className={cn('mr-1 inline-block size-2.5 rounded-sm border align-middle', STATE_STYLE[f])} />}
-                        {filterLabel(f)} <span className="num">{cnt}</span>
+                        <span className="text-[13px] leading-tight font-bold">{zoneTitle(z, true)}</span>
+                        <span className="num text-[12px] leading-tight opacity-85">
+                          {c
+                            ? `空 ${c.free}${zDirty > 0 ? ` · 待扫 ${zDirty}` : ''}`
+                            : !ctl?.canSelect
+                              ? '没接'
+                              : hw.phones
+                                ? `占 ${phones.filter((s) => s.uid).length} / ${phones.length}${issues ? ` · 要处理 ${issues}` : ''}`
+                                : '…'}
+                        </span>
                       </button>
                     );
                   })}
-              {!isPhone && (zoneDirtyTags.length > 0 || ctl?.canSync || subFilter === 'cleaning') && (
-                <button
-                  type="button"
-                  aria-pressed={subFilter === 'cleaning'}
-                  onClick={() => {
-                    setSubFilter(subFilter === 'cleaning' ? 'none' : 'cleaning');
-                    setSelCode(null);
-                  }}
-                  className={cn(
-                    'tap relative h-8 rounded-full border px-3 text-[12.5px] font-semibold',
-                    subFilter === 'cleaning' ? 'border-yuzu bg-yuzu text-on-bright' : 'border-yuzu/50 bg-yuzu-soft/60 text-yuzu-deep',
-                  )}
-                  data-testid="locker-filter-cleaning"
-                >
-                  待打扫 <span className="num">{zoneDirtyTags.length}</span>
-                </button>
-              )}
-              {!isPhone && (ctl?.canSync || zoneFaultCount > 0 || subFilter === 'fault') && (
-                <button
-                  type="button"
-                  aria-pressed={subFilter === 'fault'}
-                  onClick={() => {
-                    setSubFilter(subFilter === 'fault' ? 'none' : 'fault');
-                    setSelCode(null);
-                  }}
-                  className={cn(
-                    'tap relative h-8 rounded-full border px-3 text-[12.5px] font-semibold',
-                    subFilter === 'fault' ? 'border-clay bg-clay text-paper' : 'border-line bg-paper-2 text-ink-2',
-                  )}
-                  data-testid="locker-filter-fault"
-                >
-                  锁离线/异常 <span className="num">{zoneFaultCount}</span>
-                </button>
-              )}
-              {!isPhone && (zoneConsumptionCount > 0 || subFilter === 'consumption') && (
-                <button
-                  type="button"
-                  aria-pressed={subFilter === 'consumption'}
-                  onClick={() => {
-                    setSubFilter(subFilter === 'consumption' ? 'none' : 'consumption');
-                    setSelCode(null);
-                  }}
-                  className={cn(
-                    'tap relative h-8 rounded-full border px-3 text-[12.5px] font-semibold',
-                    subFilter === 'consumption' ? 'border-clay bg-clay text-paper' : 'border-clay/40 bg-clay-soft text-clay',
-                  )}
-                  data-testid="locker-filter-consumption"
-                >
-                  消费禁开 <span className="num">{zoneConsumptionCount}</span>
-                </button>
-              )}
-              <span className="text-[12px] text-ink-3">
-                <Kbd>F12</Kbd> 按状态筛
-              </span>
-              {!isPhone && (
-                <button
-                  type="button"
-                  aria-pressed={idleSort}
-                  onClick={() => {
-                    setIdleSort(!idleSort);
-                    savePref(IDLE_SORT_PREF, idleSort ? '0' : '1');
-                    setSelCode(null);
-                    autoFocusField(inputRef.current);
-                  }}
-                  className={cn('tap relative h-8 rounded-full border px-3 text-[12.5px] font-semibold lg:ml-auto', idleSort ? 'border-pine bg-pine-soft text-pine' : 'border-line text-ink-2')}
-                  data-testid="locker-sort-idle"
-                >
-                  闲置最久优先
-                </button>
-              )}
-            </div>
-            {!isPhone && hasTierChips && (
-              <div className="flex flex-wrap items-center gap-1.5" data-testid="locker-tier-filters">
-                <span className="text-[12px] font-semibold text-ink-3">柜子类型</span>
-                {LOCKER_TIER_FILTERS.map((tf) => {
-                  const cnt = tf === 'all' ? inZone.length : zoneTierCounts[tf];
-                  if (tf !== 'all' && cnt === 0) return null;
-                  return (
-                    <button
-                      key={tf}
-                      type="button"
-                      onClick={() => {
-                        setTierFilter(tf);
-                        setSelCode(null);
-                      }}
-                      className={cn('tap relative h-7 rounded-full px-2.5 text-[12px] font-semibold', tf === tierFilter ? 'bg-pine text-paper' : 'bg-paper-3 text-ink-2')}
-                      data-testid={`locker-tier-filter-${tf}`}
-                    >
-                      {tf === 'all' ? '全部' : CABINET_TIER_LABELS[tf]} <span className="num">{cnt}</span>
-                    </button>
-                  );
-                })}
-              </div>
-            )}
-          </div>
-          <div className="min-h-0 flex-1 overflow-y-auto p-3">
-            {boardQ.isError && !boardQ.data ? (
-              <LoadFailed title="柜况取不回来，请检查网络" onRetry={() => void boardQ.refetch()} retrying={boardQ.isFetching} testId="locker-error" />
-            ) : !boardQ.data ? (
-              <Skeleton className="h-40" />
-            ) : noLockers ? (
-              <Notice tone="info" title={noLockersText.title} data-testid="locker-none">
-                {noLockersText.body}
-              </Notice>
-            ) : isPhone ? (
-              !ctl?.canSelect ? (
-                <Notice tone="info" title="这家店还没有接手机柜（自选柜）的锁" data-testid="locker-phone-none">
-                  接入自选柜后可查看占用情况、标记待处理的柜子，按 Enter 释放，按 F5 远程开柜。
-                </Notice>
-              ) : hw.phoneFailed && !hw.phones ? (
-                <LoadFailed title={`手机柜取不回来：${hw.phoneFailed}`} onRetry={() => void hw.loadPhones()} testId="locker-phone-error" />
-              ) : !hw.phones ? (
-                <Skeleton className="h-40" />
-              ) : phoneList.length === 0 ? (
-                <p className="py-6 text-center text-[13px] text-ink-3">没有「{PHONE_FILTER_LABELS[pfilter]}」的手机柜</p>
-              ) : (
-                <div ref={gridRef} className="grid grid-cols-[repeat(auto-fill,minmax(104px,1fr))] gap-2" data-testid="locker-grid">
-                  {phoneList.map((s) => (
-                    <PhoneCard key={s.no} slot={s} selected={s.no === selPhone?.no} onPick={() => setSelNo(s.no)} />
-                  ))}
                 </div>
-              )
-            ) : list.length === 0 || !cur ? (
-              <p className="py-6 text-center text-[13px] text-ink-3" data-testid="locker-empty">
-                {cur ? zoneTitle(cur) : ''}没有「{filterLabel(filter)}
-                {tierFilter === 'all' ? '' : ` · ${CABINET_TIER_LABELS[tierFilter]}`}」的柜子；按 F12 或 Esc 看全部
-              </p>
-            ) : (
-              <div ref={gridRef} className="grid grid-cols-[repeat(auto-fill,minmax(112px,1fr))] gap-2" data-testid="locker-grid">
-                {list.map((t) => (
-                  <LockerCard
-                    key={t.id}
-                    tag={t}
-                    now={now}
-                    parity={parity}
-                    sync={syncByTagId.get(t.id)}
-                    selected={t.code === sel?.code}
-                    just={justCodes.has(t.code)}
-                    onPick={() => {
-                      setSelCode(t.code);
+                <span className="text-[12px] text-ink-3">
+                  <Kbd>Tab</Kbd> 换区
+                </span>
+              </div>
+              <div className="flex flex-wrap items-center gap-1.5" data-testid="locker-filters">
+                {isPhone
+                  ? PHONE_FILTERS.map((f) => (
+                      <button
+                        key={f}
+                        type="button"
+                        onClick={() => setPfilter(f)}
+                        className={cn('tap relative h-8 rounded-full px-3 text-[12.5px] font-semibold', f === pfilter ? 'bg-ink text-paper' : 'bg-paper-3 text-ink-2')}
+                      >
+                        {PHONE_FILTER_LABELS[f]} <span className="num">{phones.filter((s) => phoneMatches(s, f)).length}</span>
+                      </button>
+                    ))
+                  : LOCKER_FILTERS.map((f) => {
+                      const cnt = f === 'all' ? inZone.length : zoneCounts[f];
+                      if ((f === 'repair' || f === 'paused' || f === 'inactive') && cnt === 0 && filter !== f) return null;
+                      return (
+                        <button
+                          key={f}
+                          type="button"
+                          onClick={() => {
+                            setFilter(f);
+                            setSelCode(null);
+                          }}
+                          className={cn('tap relative h-8 rounded-full px-3 text-[12.5px] font-semibold', f === filter ? 'bg-ink text-paper' : 'bg-paper-3 text-ink-2')}
+                          data-testid={`locker-filter-${f}`}
+                        >
+                          {f !== 'all' && <span className={cn('mr-1 inline-block size-2.5 rounded-sm border align-middle', STATE_STYLE[f])} />}
+                          {filterLabel(f)} <span className="num">{cnt}</span>
+                        </button>
+                      );
+                    })}
+                {!isPhone && (zoneDirtyTags.length > 0 || ctl?.canSync || subFilter === 'cleaning') && (
+                  <button
+                    type="button"
+                    aria-pressed={subFilter === 'cleaning'}
+                    onClick={() => {
+                      setSubFilter(subFilter === 'cleaning' ? 'none' : 'cleaning');
+                      setSelCode(null);
+                    }}
+                    className={cn(
+                      'tap relative h-8 rounded-full border px-3 text-[12.5px] font-semibold',
+                      subFilter === 'cleaning' ? 'border-yuzu bg-yuzu text-on-bright' : 'border-yuzu/50 bg-yuzu-soft/60 text-yuzu-deep',
+                    )}
+                    data-testid="locker-filter-cleaning"
+                  >
+                    待打扫 <span className="num">{zoneDirtyTags.length}</span>
+                  </button>
+                )}
+                {!isPhone && (ctl?.canSync || zoneFaultCount > 0 || subFilter === 'fault') && (
+                  <button
+                    type="button"
+                    aria-pressed={subFilter === 'fault'}
+                    onClick={() => {
+                      setSubFilter(subFilter === 'fault' ? 'none' : 'fault');
+                      setSelCode(null);
+                    }}
+                    className={cn(
+                      'tap relative h-8 rounded-full border px-3 text-[12.5px] font-semibold',
+                      subFilter === 'fault' ? 'border-clay bg-clay text-paper' : 'border-line bg-paper-2 text-ink-2',
+                    )}
+                    data-testid="locker-filter-fault"
+                  >
+                    锁离线/异常 <span className="num">{zoneFaultCount}</span>
+                  </button>
+                )}
+                {!isPhone && (zoneConsumptionCount > 0 || subFilter === 'consumption') && (
+                  <button
+                    type="button"
+                    aria-pressed={subFilter === 'consumption'}
+                    onClick={() => {
+                      setSubFilter(subFilter === 'consumption' ? 'none' : 'consumption');
+                      setSelCode(null);
+                    }}
+                    className={cn(
+                      'tap relative h-8 rounded-full border px-3 text-[12.5px] font-semibold',
+                      subFilter === 'consumption' ? 'border-clay bg-clay text-paper' : 'border-clay/40 bg-clay-soft text-clay',
+                    )}
+                    data-testid="locker-filter-consumption"
+                  >
+                    消费禁开 <span className="num">{zoneConsumptionCount}</span>
+                  </button>
+                )}
+                <span className="text-[12px] text-ink-3">
+                  <Kbd>F12</Kbd> 按状态筛
+                </span>
+                {!isPhone && (
+                  <button
+                    type="button"
+                    aria-pressed={idleSort}
+                    onClick={() => {
+                      setIdleSort(!idleSort);
+                      savePref(IDLE_SORT_PREF, idleSort ? '0' : '1');
+                      setSelCode(null);
                       autoFocusField(inputRef.current);
                     }}
-                  />
-                ))}
+                    className={cn('tap relative h-8 rounded-full border px-3 text-[12.5px] font-semibold lg:ml-auto', idleSort ? 'border-pine bg-pine-soft text-pine' : 'border-line text-ink-2')}
+                    data-testid="locker-sort-idle"
+                  >
+                    闲置最久优先
+                  </button>
+                )}
               </div>
-            )}
-          </div>
-        </section>
+              {!isPhone && hasTierChips && (
+                <div className="flex flex-wrap items-center gap-1.5" data-testid="locker-tier-filters">
+                  <span className="text-[12px] font-semibold text-ink-3">柜子类型</span>
+                  {LOCKER_TIER_FILTERS.map((tf) => {
+                    const cnt = tf === 'all' ? inZone.length : zoneTierCounts[tf];
+                    if (tf !== 'all' && cnt === 0) return null;
+                    return (
+                      <button
+                        key={tf}
+                        type="button"
+                        onClick={() => {
+                          setTierFilter(tf);
+                          setSelCode(null);
+                        }}
+                        className={cn('tap relative h-7 rounded-full px-2.5 text-[12px] font-semibold', tf === tierFilter ? 'bg-pine text-paper' : 'bg-paper-3 text-ink-2')}
+                        data-testid={`locker-tier-filter-${tf}`}
+                      >
+                        {tf === 'all' ? '全部' : CABINET_TIER_LABELS[tf]} <span className="num">{cnt}</span>
+                      </button>
+                    );
+                  })}
+                </div>
+              )}
+            </div>
+            <div className="min-h-0 flex-1 overflow-y-auto p-3">
+              {boardQ.isError && !boardQ.data ? (
+                <LoadFailed title="柜况取不回来，请检查网络" onRetry={() => void boardQ.refetch()} retrying={boardQ.isFetching} testId="locker-error" />
+              ) : !boardQ.data ? (
+                <Skeleton className="h-40" />
+              ) : noLockers ? (
+                <Notice tone="info" title={noLockersText.title} data-testid="locker-none">
+                  {noLockersText.body}
+                </Notice>
+              ) : isPhone ? (
+                !ctl?.canSelect ? (
+                  <Notice tone="info" title="这家店还没有接手机柜（自选柜）的锁" data-testid="locker-phone-none">
+                    接入自选柜后可查看占用情况、标记待处理的柜子，按 Enter 释放，按 F5 远程开柜。
+                  </Notice>
+                ) : hw.phoneFailed && !hw.phones ? (
+                  <LoadFailed title={`手机柜取不回来：${hw.phoneFailed}`} onRetry={() => void hw.loadPhones()} testId="locker-phone-error" />
+                ) : !hw.phones ? (
+                  <Skeleton className="h-40" />
+                ) : phoneList.length === 0 ? (
+                  <p className="py-6 text-center text-[13px] text-ink-3">没有「{PHONE_FILTER_LABELS[pfilter]}」的手机柜</p>
+                ) : (
+                  <div ref={gridRef} className="grid grid-cols-[repeat(auto-fill,minmax(104px,1fr))] gap-2" data-testid="locker-grid">
+                    {phoneList.map((s) => (
+                      <PhoneCard key={s.no} slot={s} selected={s.no === selPhone?.no} onPick={() => setSelNo(s.no)} />
+                    ))}
+                  </div>
+                )
+              ) : list.length === 0 || !cur ? (
+                <p className="py-6 text-center text-[13px] text-ink-3" data-testid="locker-empty">
+                  {cur ? zoneTitle(cur) : ''}没有「{filterLabel(filter)}
+                  {tierFilter === 'all' ? '' : ` · ${CABINET_TIER_LABELS[tierFilter]}`}」的柜子；按 F12 或 Esc 看全部
+                </p>
+              ) : (
+                <div ref={gridRef} className="grid grid-cols-[repeat(auto-fill,minmax(112px,1fr))] gap-2" data-testid="locker-grid">
+                  {list.map((t) => (
+                    <LockerCard
+                      key={t.id}
+                      tag={t}
+                      now={now}
+                      parity={parity}
+                      sync={syncByTagId.get(t.id)}
+                      selected={t.code === sel?.code}
+                      just={justCodes.has(t.code)}
+                      onPick={() => {
+                        setSelCode(t.code);
+                        autoFocusField(inputRef.current);
+                      }}
+                    />
+                  ))}
+                </div>
+              )}
+            </div>
+          </section>
+        )}
 
         {/* 右：待确认清洁操作、刚刚、选中这个柜、发卡器、打扫、这一页的规矩 */}
         <aside className="flex min-h-0 w-full flex-col gap-3 overflow-y-auto lg:w-[clamp(270px,32cqw,400px)] lg:shrink-0" data-testid="locker-side">

@@ -98,17 +98,19 @@ export function ArrangePickBox({
     e.stopPropagation();
     outside(e);
   };
+  const submitTyped = () => {
+    const v = text.trim();
+    if (!v) return list.length ? pickAt(cur) : setProblem('先刷手牌或输牌号');
+    setText('');
+    if (/^[1-9]$/.test(v)) return pickAt(Number(v) - 1);
+    void choose(v);
+  };
   const onInputKey = (e: ReactKeyboardEvent<HTMLInputElement>) => {
     if (composing(e)) return;
     if (e.key === 'Enter') {
       e.preventDefault();
       e.stopPropagation();
-      const v = text.trim();
-      if (!v) return list.length ? pickAt(cur) : undefined;
-      setText('');
-      // 敲了一个数字回车：就是选那一位
-      if (/^[1-9]$/.test(v)) return pickAt(Number(v) - 1);
-      void choose(v);
+      submitTyped();
     } else if (e.key === 'Escape') {
       e.preventDefault();
       e.stopPropagation();
@@ -172,20 +174,25 @@ export function ArrangePickBox({
       )}
       <label className="mt-2.5 grid gap-1 text-[12.5px] font-semibold text-ink-2">
         不在名单里的客人
-        <input
-          ref={inputRef}
-          value={text}
-          onChange={(e) => setText(e.target.value.slice(0, 20))}
-          onKeyDown={onInputKey}
-          placeholder="刷手牌，或输牌号回车"
-          autoComplete="off"
-          autoCapitalize="off"
-          autoCorrect="off"
-          spellCheck={false}
-          enterKeyHint="go"
-          className="h-10 rounded-md border border-dashed border-line-strong bg-card px-3 text-[15px] font-bold outline-none placeholder:text-[13px] placeholder:font-normal placeholder:text-ink-4 focus:border-pine"
-          data-testid="arrange-pick-tag"
-        />
+        <div className="flex gap-1.5">
+          <input
+            ref={inputRef}
+            value={text}
+            onChange={(e) => setText(e.target.value.slice(0, 20))}
+            onKeyDown={onInputKey}
+            placeholder={keyed('刷手牌，或输牌号回车', '刷手牌，或输牌号点「选他」')}
+            autoComplete="off"
+            autoCapitalize="off"
+            autoCorrect="off"
+            spellCheck={false}
+            enterKeyHint="go"
+            className="h-10 min-w-0 flex-1 rounded-md border border-dashed border-line-strong bg-card px-3 text-[15px] font-bold outline-none placeholder:text-[13px] placeholder:font-normal placeholder:text-ink-4 focus:border-pine"
+            data-testid="arrange-pick-tag"
+          />
+          <Button type="button" variant="secondary" size="sm" disabled={!!looking} onClick={submitTyped} className="h-10 shrink-0 px-3.5" data-testid="arrange-pick-tag-go">
+            选他
+          </Button>
+        </div>
       </label>
       {looking && <p className="mt-1 text-[12.5px] text-ink-3">正在查手牌 {looking}…</p>}
       {problem && (

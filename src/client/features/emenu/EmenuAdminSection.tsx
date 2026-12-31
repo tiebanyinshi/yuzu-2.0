@@ -46,6 +46,7 @@ import {
   type EmenuRules,
 } from '@shared/emenu';
 import { MEAL_PERIOD_LABELS } from '@shared/dining-meals';
+import { pageKeyOf } from '@shared/studio';
 import { emenuDishPool, menuPeriodFilter, placePendingDish, withDishAt, type EmenuPoolEntry, type PendingSlot } from '@shared/emenu-dish-pool';
 import { api, errorMessage, UncertainError } from '../../lib/api';
 import { useSubmit } from '../../lib/useSubmit';
@@ -462,6 +463,15 @@ function PagesTab({ data: all, apply, menuId: picked, onMenu, onOpenMenus }: { d
   const patchPage = (i: number, patch: Partial<EmenuPageAdmin>) => setPages(pages.map((p, k) => (k === i ? { ...p, ...patch } : p)));
   const problems = pages.map(pageProblem);
   const stale = !!draft && !!cat && draft.id === cat.id && draft.version !== cat.version;
+  // 工作台单页微调按「分类-页码」与版式对应（2026-12-31）：增删页、换页序或换版式时给出非阻断提醒
+  const studioOverridePages =
+    cat && data.pages
+      ? Array.from({ length: Math.max(cat.pages.length, pages.length) }, (_, i) => i).filter((i) => {
+          const o = data.pages?.[pageKeyOf(cat.id, i)];
+          return !!o && Object.keys(o.slots).length > 0;
+        })
+      : [];
+  const layoutStructureChanged = dirty && !!cat && (pages.length !== cat.pages.length || pages.some((p, i) => p.layout !== cat.pages[i]?.layout));
 
   // body：要存的页（点图片裁切的「保存」带上刚裁的那一页，与手上别的改动一起存）；成功返回 true
   const save = async (body: EmenuPageAdmin[] = pages): Promise<boolean> => {
@@ -615,6 +625,12 @@ function PagesTab({ data: all, apply, menuId: picked, onMenu, onOpenMenus }: { d
             {stale && dirty && (
               <Notice tone="warning" title="这个分类刚被别人改过">
                 你这边还有没保存的改动：保存会被拒绝。请记下改动，点「放弃改动」载入最新的再排。
+              </Notice>
+            )}
+            {layoutStructureChanged && studioOverridePages.length > 0 && (
+              <Notice tone="info" title="工作台有单页微调，保存后建议去工作台核对" data-testid="emenu-admin-studio-pages-warn">
+                本分类第 {studioOverridePages.map((i) => i + 1).join('、')}{' '}
+                页在工作台做过单页微调（按页码与版式匹配）；增删页、调换页序或更换版式后可能对不上，保存后请到工作台核对预览。如需加号不随换菜错位，可在工作台把加号设为「跟价格」。
               </Notice>
             )}
             {error && <Notice tone="error" title={error} data-testid="emenu-admin-pages-error" />}

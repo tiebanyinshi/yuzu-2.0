@@ -134,8 +134,8 @@ async function requestWithRetries<T>(url: string, init: RequestInit, timeoutMs?:
   const elapsed = () => Math.max(Date.now() - started, performance.now() - startedMono);
   let rejection: ApiError | undefined;
   for (let attempt = 0; ; attempt++) {
-    // 已经判定连不上：当场再问一次，问不到就不发（明确告诉员工没发出去，不等满 15 秒）
-    if (!(await ensureReachable())) throw new OfflineError();
+    // 已经判定连不上：读取等自动恢复，提交才当场再问一次，问不到就不发（明确告诉员工没发出去，不等满 15 秒）
+    if (!(await ensureReachable(init.method === 'GET'))) throw new OfflineError();
     // 后台定时器可能晚醒，联网检查也会耗时。真正重发前再核对一次，超期保留上次明确的拒绝。
     if (rejection && elapsed() > RESEND_BUDGET_MS) throw rejection;
     try {

@@ -1,4 +1,5 @@
 import { afterEach, beforeEach, expect, it, vi } from 'vitest';
+import { onlineManager, QueryClient } from '@tanstack/react-query';
 import { UPGRADE_TTL_MS } from '../src/shared/resilience';
 
 const ping = { ok: true, version: '1.0.0', instance: 'test', commit: '', client: null };
@@ -17,6 +18,7 @@ function setupWindow() {
 beforeEach(async () => {
   vi.resetModules();
   vi.useFakeTimers();
+  vi.stubGlobal('location', { pathname: '/crm' });
   conn = await import('../src/client/lib/connection');
   api = await import('../src/client/lib/api');
   heartbeat = upgrading;
@@ -24,6 +26,7 @@ beforeEach(async () => {
   vi.stubGlobal('fetch', async (url: string) => (url === '/api/ping' ? heartbeat() : send()));
 });
 afterEach(() => {
+  onlineManager.setOnline(true); // 复用进程时，不能把上一页的升级锁带到别的查询用例
   vi.restoreAllMocks();
   vi.useRealTimers();
   vi.unstubAllGlobals();
@@ -95,7 +98,6 @@ it('服务器明确拒绝后的自动重发也受锁屏约束，通知过期仍�
 });
 
 it.each(['offline', 'upgrading'] as const)('%s 恢复时恰好在检查连接也能唤醒查询，重新中断则只按最后一次恢复查回', async (state) => {
-  const { onlineManager, QueryClient } = await import('@tanstack/react-query');
   setupWindow();
   vi.spyOn(Math, 'random').mockReturnValue(0.5); // 错峰 1 秒
   const normal = () => Response.json(ping);
@@ -161,6 +163,56 @@ it.each(['offline', 'upgrading'] as const)('%s 恢复时恰好在检查连接也
   }
 });
 
+it.each<[string, number, boolean?]>([
+  ['/crm/cashier', 1000],
+  ['/crm', 1000],
+  ['/crm/dining/tables', 1000],
+  ['/crm/clockroom', 3550],
+  ['/crm/guide', 5800],
+  ['/crm/clockroom', 1000, true],
+])('%s 等 %i 毫秒，网卡恢复只错开一次首探，升级结束改在恢复读取前分批', async (pathname, delay, pending = false) => {
+  setupWindow();
+  vi.stubGlobal('location', { pathname });
+  const release = pending ? conn.prioritizePending() : undefined;
+  vi.spyOn(Math, 'random').mockReturnValue(0.5);
+  heartbeat = stopped;
+  conn.startConnectionWatch();
+  await conn.probe();
+  await conn.probe();
+  const resumed = vi.fn();
+  conn.onReconnect(resumed);
+  let releaseOld!: (value: Response) => void;
+  heartbeat = () => new Promise<Response>((resolve) => (releaseOld = resolve));
+  const old = conn.probe();
+  conn.noteNetworkFailure(); // 等旧回包的续探也不能抢在批次前面
+  heartbeat = vi.fn(() => Response.json(ping));
+  window.dispatchEvent(new Event('online'));
+  releaseOld(Response.json(ping));
+  await old;
+  await vi.advanceTimersByTimeAsync(delay - 1);
+  document.dispatchEvent(new Event('visibilitychange'));
+  await expect(api.api.get('/api/example')).rejects.toBeInstanceOf(api.OfflineError);
+  expect(heartbeat).not.toHaveBeenCalled();
+  await vi.advanceTimersByTimeAsync(100);
+  expect(heartbeat).toHaveBeenCalledTimes(1);
+  expect(resumed).not.toHaveBeenCalled();
+  await vi.advanceTimersByTimeAsync(1);
+  expect(resumed).toHaveBeenCalledTimes(1);
+
+  heartbeat = upgrading;
+  await conn.probe();
+  heartbeat = () => Response.json(ping);
+  await conn.probe();
+  const read = api.api.get('/api/example');
+  await vi.advanceTimersByTimeAsync(delay - 1);
+  expect(send).not.toHaveBeenCalled();
+  expect(resumed).toHaveBeenCalledTimes(1);
+  await vi.advanceTimersByTimeAsync(1);
+  await expect(read).resolves.toEqual({ ok: true });
+  expect(resumed).toHaveBeenCalledTimes(2);
+  release?.();
+});
+
 it.each(['唤醒', '断网后重试'])('%s时提交仍在等旧心跳，再切回页面要等最新通知，升级期间不发也不补发', async (source) => {
   setupWindow();
   heartbeat = stopped;
@@ -177,7 +229,7 @@ it.each(['唤醒', '断网后重试'])('%s时提交仍在等旧心跳，再切�
   wake();
   heartbeat = upgrading;
   release(Response.json(ping));
-  await vi.advanceTimersByTimeAsync(0);
+  await vi.advanceTimersByTimeAsync(2000); // 包括断网后回到收银页的首探窗口
   expect(conn.connectionSnapshot().state).toBe('upgrading');
   expect(await result).toBeInstanceOf(api.OfflineError);
   heartbeat = () => Response.json(ping);
@@ -186,7 +238,7 @@ it.each(['唤醒', '断网后重试'])('%s时提交仍在等旧心跳，再切�
   expect(send).not.toHaveBeenCalled();
 });
 
-it('切回页面前发出的旧心跳不能短暂解除升级锁或唤醒查回', async () => {
+it.each(['切回页面', '网卡断开'])('%s前发出的旧心跳不能短暂解除升级锁或唤醒查回', async (signal) => {
   setupWindow();
   conn.startConnectionWatch();
   await conn.probe();
@@ -195,7 +247,8 @@ it('切回页面前发出的旧心跳不能短暂解除升级锁或唤醒查回'
   let release!: (value: Response) => void;
   heartbeat = () => new Promise<Response>((resolve) => (release = resolve));
   const before = conn.probe();
-  document.dispatchEvent(new Event('visibilitychange'));
+  if (signal === '网卡断开') window.dispatchEvent(new Event('offline'));
+  else document.dispatchEvent(new Event('visibilitychange'));
   release(Response.json(ping));
   await before;
   await vi.advanceTimersByTimeAsync(2000);

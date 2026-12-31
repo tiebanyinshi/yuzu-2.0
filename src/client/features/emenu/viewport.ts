@@ -188,3 +188,27 @@ export function fitDetailPhoto(stage: DetailRect, naturalW: number, naturalH: nu
     h,
   };
 }
+
+// ───────────────────────── 竖向触控滚动白名单（2026-12-31 禁止整页上下滑动） ─────────────────────────
+
+/** 触控链路上的轻量节点抽象（便于在无 DOM 的纯单测与浏览器中复用） */
+export interface TouchScrollNode {
+  editable: boolean;
+  /** 显式标为可竖向滚动的局部容器（如 .emenu-scroll / data-emenu-scroll="y"）或 overflowY 为 auto / scroll */
+  scrollableY: boolean;
+  scrollHeight: number;
+  clientHeight: number;
+}
+
+/**
+ * 判断一次单指竖向触控是否应放行浏览器默认滚动：
+ * 仅当触控点落在输入框/选择框，或落在确实存在纵向溢出内容的内部滚动容器（订单抽屉、搜索结果、做法抽屉、选桌列表等）内时放行；
+ * 主菜单画布、顶栏、封面与边缘留白区一律拦截，杜绝平板整页上下拖动或露出底部空白。
+ */
+export function shouldAllowVerticalTouchScroll(chain: readonly TouchScrollNode[]): boolean {
+  for (const node of chain) {
+    if (node.editable) return true;
+    if (node.scrollableY && node.scrollHeight > node.clientHeight + 1) return true;
+  }
+  return false;
+}

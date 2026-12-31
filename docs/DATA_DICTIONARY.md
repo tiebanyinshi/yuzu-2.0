@@ -6848,7 +6848,7 @@ ERP 供应链优化需求 11：价目表项目编码登记——门店的一项�
 | updated_by | bigint |  | 是 |  | staff |  |
 | updated_at | timestamp with time zone |  |  | now() |  |  |
 | hotel_room_type_id | bigint |  | 是 |  | room_types | 客房这一类的房型挂的客房房型（room_types）：「新房费计价」打开以前，这个房型下的客房按它收、建房时挂它（692 起，第 2 批 2e） |
-| order_outlets | text[] |  | 是 |  |  | 房态点单开关（迁移 774、1033）：这个房型开放哪几样点单（restaurant 餐饮、water 水吧、fruit 果吧）；空为默认（仅足浴房、客房、轰趴房开餐饮、水吧、果吧，其余房型默认关闭） |
+| order_outlets | text[] |  | 是 |  |  | 房态点单开关（迁移 774、1033、1198）：这个房型开放哪几样点单（restaurant 餐饮、water 水吧、fruit 果吧）；空为默认（足浴房、客房、轰趴房和棋牌、电竞等娱乐房开餐饮、水吧、果吧，其余房型默认关闭） |
 | code_prefix | text |  | 是 |  |  | 房间编号开头字母（1–4 个大写字母）：后台「批量建房间」默认的编码前缀；空 = 按业态的默认（大厅类 BED，其余 R） |
 | fee_ref | text |  |  | ''::text |  | 收费参考（房型台账导入，原文，如「399/2H起开」；只展示，不参与计费） |
 | fee_note | text |  |  | ''::text |  | 费用备注（房型台账导入，保留换行）；价格表的「备注」也写在这里 |

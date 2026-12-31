@@ -993,6 +993,7 @@
 - **餐厅点单/退菜与房间默认点单开关**：
   - 康美部员工与负责人新增 `dining.orderRestaurant`、`dining.voidRestaurant`，补齐房内餐厅点单与退菜，并修复客房卡片进 `goDining` 跳转点单页时漏带在住客房手牌的问题；
   - `defaultOrderSwitches(businessType)` 调整为：**仅足浴房、客房、轰趴房**默认开放 `['restaurant', 'water', 'fruit']`，其余房型（按摩、SPA、头疗、大厅、棋牌、娱乐室、电竞等未显式覆盖 `order_outlets` 的）默认关闭 `[]`；
+    （店主 2026-12-31 改定，迁移 1198：棋牌、娱乐室、电竞等娱乐房型也默认开放，见 [岗位](POSITIONS_V8118.md) 第 9 节；按摩、SPA、头疗、大厅照旧默认关闭）
   - 除 `/api/room-center/rooms/:id/orders` 外，`POST /api/dining/orders` 在带 `deliverRoom` 或 `toRoom` 且匹配到本店实际空间/客房时，亦同步核对该房间的 `effectiveOrderSwitches`，关闭的房型一律返回 `409 ROOM_ORDER_CLOSED`。
 
 ## 75. 店主 2026-12-20：棋牌房、轰趴房只挂一位主手牌，别的客人登记不挂房费，主手牌能换（RF141–RF148）

@@ -7,7 +7,7 @@
 
 import type { PriceTier } from './catalog';
 import { dishTierLabel } from './dishes';
-import { DINING_OUTLET_KEYS, DINING_OUTLET_LABELS, type DiningOutlet } from './dining';
+import { DINING_OUTLET_KEYS, DINING_OUTLET_LABELS, isRestaurantDrinkSlot, type DiningOutlet, type DiningSlot } from './dining';
 import { formatYuan } from './money';
 import { BATH_TICKET_HOURS, bathTicketHoursOf, MAX_SURCHARGE_CENTS } from './frontdesk-risk';
 import type { Permission } from './permissions';
@@ -20,14 +20,29 @@ export const OUTLET_VOID_PERMISSIONS: Record<DiningOutlet, Permission> = {
   water: 'dining.voidWater',
   fruit: 'dining.voidFruit',
 };
-export const VOID_PERMISSIONS: readonly Permission[] = DINING_OUTLET_KEYS.map((o) => OUTLET_VOID_PERMISSIONS[o]);
+/** 有任一项就进得来退菜的接口与页面，进来以后逐行核对（canVoidSlot）；「退菜：餐厅酒水」是店主 2026-12-31 给娱乐部的（issue #1230） */
+export const VOID_PERMISSIONS: readonly Permission[] = [...DINING_OUTLET_KEYS.map((o) => OUTLET_VOID_PERMISSIONS[o]), 'dining.voidRestaurantDrinks'];
 
-/** 这个岗位能退哪几个出品口的菜 */
-export const voidOutletsOf = (can: (p: Permission) => boolean): DiningOutlet[] => DINING_OUTLET_KEYS.filter((o) => can(OUTLET_VOID_PERMISSIONS[o]));
+type Can = (p: Permission) => boolean;
 
-/** 不能退这道菜时的一句话（不知道在哪个出品口的当作能退：页面上不拦，服务端核对） */
-export function voidBlockedText(outlet: DiningOutlet | null | undefined, allowed: readonly DiningOutlet[]): string | null {
-  return outlet && !allowed.includes(outlet) ? `不能退${DINING_OUTLET_LABELS[outlet]}的菜` : null;
+/** 在餐厅只能退酒水：有「退菜：餐厅酒水」、没有「退菜：餐厅的菜」 */
+export const voidDrinksOnly = (can: Can): boolean => can('dining.voidRestaurantDrinks') && !can('dining.voidRestaurant');
+
+/** 能不能退这道菜：有这个出品口的退菜权限；餐厅的酒水，有「退菜：餐厅酒水」也行。页面与服务端（assertLineVoidPermission）用同一个 */
+export const canVoidSlot = (can: Can, slot: DiningSlot): boolean => can(OUTLET_VOID_PERMISSIONS[slot.outlet]) || (voidDrinksOnly(can) && isRestaurantDrinkSlot(slot));
+
+/** 这个岗位能退哪几个出品口的菜（只能退酒水的也算餐厅，是不是酒水再看 voidBlockedText） */
+export const voidOutletsOf = (can: Can): DiningOutlet[] => DINING_OUTLET_KEYS.filter((o) => can(OUTLET_VOID_PERMISSIONS[o]) || (o === 'restaurant' && voidDrinksOnly(can)));
+
+/**
+ * 不能退这道菜时的一句话。不知道在哪个出品口的当作能退：页面上不拦，服务端核对；
+ * 只能退酒水的岗位遇到餐厅的菜、手上又没有小分类（出品单上只有出品口）的也一样，留给服务端
+ */
+export function voidBlockedText(slot: { outlet: DiningOutlet | null | undefined; group?: string | null }, can: Can): string | null {
+  const { outlet, group } = slot;
+  if (!outlet || can(OUTLET_VOID_PERMISSIONS[outlet])) return null;
+  if (outlet !== 'restaurant' || !voidDrinksOnly(can)) return `不能退${DINING_OUTLET_LABELS[outlet]}的菜`;
+  return group == null || canVoidSlot(can, { outlet, group }) ? null : '在餐厅只能退酒水，不能退餐品';
 }
 
 // ───────────── BW-1 超时加收与提醒 ─────────────

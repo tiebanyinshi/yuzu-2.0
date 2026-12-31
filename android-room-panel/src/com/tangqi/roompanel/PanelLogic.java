@@ -31,6 +31,8 @@ public final class PanelLogic {
             "^(\\d{4})-(\\d{2})-(\\d{2})T(\\d{2}):(\\d{2}):(\\d{2})(?:\\.(\\d{1,9}))?(Z|[+-]\\d{2}:?\\d{2})$");
 
     private static final Pattern DEVICE_KEY_PAT = Pattern.compile("^[A-Za-z0-9_-]{43}$");
+    private static final Pattern UUID_PAT = Pattern.compile("^[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}$");
+    private static final Pattern PENDING_EXTEND_PATH_PAT = Pattern.compile("^/api/room-terminal/sessions/[0-9]+/extend$");
     private static final Pattern PAIR_CODE_PAT = Pattern.compile("^[2-9A-HJKMNP-Z]{6}$");
     private static final Pattern CARD_UID_HEX_PAT = Pattern.compile("^[0-9A-Fa-f]{8,64}$");
     private static final Pattern SAFE_APK_FILE_PAT = Pattern.compile("^[A-Za-z0-9][A-Za-z0-9._-]{0,119}\\.apk$");
@@ -165,6 +167,30 @@ public final class PanelLogic {
     public static boolean isHttpsOrigin(String origin) {
         String clean = extractOrigin(origin);
         return clean.startsWith("https://");
+    }
+
+    /** 校验目标 URL 是否与门店服务器严格同源（用于 WebView 防跨站导航，保护 JavascriptInterface） */
+    public static boolean isSameOriginUrl(String expectedOrigin, String targetUrl) {
+        String base = extractOrigin(expectedOrigin);
+        String target = extractOrigin(targetUrl);
+        return !base.isEmpty() && !target.isEmpty() && base.equalsIgnoreCase(target);
+    }
+
+    /** 校验操作编号是否为标准 UUID 字符串 */
+    public static boolean isValidUuid(String raw) {
+        return raw != null && UUID_PAT.matcher(raw.trim()).matches();
+    }
+
+    /** R15：校验「结果待确认」路径白名单（仅允许加钟或一键呼叫接口，严防伪造路径） */
+    public static boolean isAllowedPendingOpPath(String kind, String path) {
+        if (kind == null || path == null) return false;
+        if ("extend".equals(kind)) {
+            return PENDING_EXTEND_PATH_PAT.matcher(path).matches();
+        }
+        if ("call".equals(kind)) {
+            return "/api/room-terminal/calls".equals(path);
+        }
+        return false;
     }
 
     /** 生成符合服务端 DEVICE_KEY_PATTERN（32 字节 base64url，43 位）的随机设备钥匙 */
@@ -384,6 +410,100 @@ public final class PanelLogic {
             return base + "?" + query + "&panel=1" + hash;
         }
         return base + "?panel=1" + hash;
+    }
+
+    /** 判定当前加载的是否为包房钟控专用轻量化云端热页（用于白屏/旧版回退校验） */
+    public static boolean isDedicatedRoomPanelWebUrl(String rawUrl) {
+        if (rawUrl == null || rawUrl.trim().isEmpty()) return false;
+        String url = rawUrl.trim();
+        int hashIdx = url.indexOf('#');
+        if (hashIdx >= 0) url = url.substring(0, hashIdx);
+        int qIdx = url.indexOf('?');
+        if (qIdx >= 0) url = url.substring(0, qIdx);
+        String lower = url.toLowerCase(Locale.US);
+        return lower.contains("/room-panel/")
+                || lower.endsWith("/room-panel")
+                || lower.contains("/apps/room-panel/web/");
+    }
+
+    /** 为云端热页地址追加或替换 _sync=<tag> 防缓存参数（保留原有 query 与 hash） */
+    public static String appendCacheBustParam(String rawUrl, String tag) {
+        if (rawUrl == null || rawUrl.trim().isEmpty()) return "";
+        String cleanTag = tag == null ? "" : tag.trim();
+        if (cleanTag.isEmpty()) return rawUrl.trim();
+        String url = rawUrl.trim();
+        int hashIdx = url.indexOf('#');
+        String hash = hashIdx >= 0 ? url.substring(hashIdx) : "";
+        String beforeHash = hashIdx >= 0 ? url.substring(0, hashIdx) : url;
+        int qIdx = beforeHash.indexOf('?');
+        String base = qIdx >= 0 ? beforeHash.substring(0, qIdx) : beforeHash;
+        String query = qIdx >= 0 ? beforeHash.substring(qIdx + 1) : "";
+
+        StringBuilder sb = new StringBuilder();
+        if (!query.isEmpty()) {
+            for (String part : query.split("&")) {
+                if (part.isEmpty() || part.startsWith("_sync=")) continue;
+                if (sb.length() > 0) sb.append('&');
+                sb.append(part);
+            }
+        }
+        if (sb.length() > 0) sb.append('&');
+        sb.append("_sync=").append(cleanTag);
+        return base + "?" + sb.toString() + hash;
+    }
+
+    /** 判定 /api/ping 返回的服务端版本/提交/前端入口是否发生变化（首次记录不误判为变更） */
+    public static boolean hasCloudBuildChanged(
+            String prevVersion,
+            String prevCommit,
+            String prevClient,
+            String newVersion,
+            String newCommit,
+            String newClient) {
+        if (isNonEmptyDifferent(prevCommit, newCommit)) return true;
+        if (isNonEmptyDifferent(prevVersion, newVersion)) return true;
+        return isNonEmptyDifferent(prevClient, newClient);
+    }
+
+    /** 判定 /apps/room-panel/config.json 的 configVersion 是否发生热更新 */
+    public static boolean hasRemoteConfigRevisionChanged(String prevConfigVer, String newConfigVer) {
+        return isNonEmptyDifferent(prevConfigVer, newConfigVer);
+    }
+
+    private static boolean isNonEmptyDifferent(String prev, String next) {
+        String a = prev == null ? "" : prev.trim();
+        String b = next == null ? "" : next.trim();
+        return !a.isEmpty() && !b.isEmpty() && !a.equals(b);
+    }
+
+    /** 从 CookieManager.getCookie(url) 返回的 "k1=v1; k2=v2" 字符串中提取指定 Cookie 值 */
+    public static String extractCookieFromHeader(String cookieHeader, String cookieName) {
+        if (cookieHeader == null || cookieHeader.trim().isEmpty() || cookieName == null || cookieName.isEmpty()) {
+            return "";
+        }
+        String prefix = cookieName + "=";
+        String found = "";
+        for (String seg : cookieHeader.split(";")) {
+            String trimmed = seg.trim();
+            if (trimmed.startsWith(prefix)) {
+                found = trimmed.substring(prefix.length()).trim();
+            }
+        }
+        return found;
+    }
+
+    /** 构造写入 Android CookieManager 的 Set-Cookie 字符串（自动按 HTTPS 补 Secure） */
+    public static String buildCookieSetHeader(String name, String value, String path, boolean secure, long maxAgeSeconds) {
+        StringBuilder sb = new StringBuilder();
+        sb.append(name).append('=').append(value == null ? "" : value.trim());
+        sb.append("; Path=").append((path == null || path.isEmpty()) ? "/" : path);
+        if (maxAgeSeconds >= 0L) {
+            sb.append("; Max-Age=").append(maxAgeSeconds);
+        }
+        if (secure) {
+            sb.append("; Secure");
+        }
+        return sb.toString();
     }
 
     // ───────────────────────── OTA 自更新校验策略 ─────────────────────────

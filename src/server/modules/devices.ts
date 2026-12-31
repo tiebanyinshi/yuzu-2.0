@@ -24,13 +24,10 @@ import {
   DEVICE_STATUSES,
   isDeviceErrorCode,
   isDocJobKind,
-  isWebUsbPrinter,
   macOf,
   NETWORK_CONNECTIONS,
   OFFLINE_AFTER_MS,
   plannedQuoteDevices,
-  WEBUSB_OFFLINE_AFTER_MS,
-  WEBUSB_SENDING_STALE_MS,
   type Device,
   type DeviceErrorCode,
   type DeviceEvent,
@@ -229,8 +226,7 @@ async function normalizeFields(db: Db, f: Fields, before: Device | null) {
   if (before && f.registry && f.registry.only !== !!previous?.only) throw badRequest('登记后不能切换接入类型');
   const registry = f.registry ? { ...previous, ...f.registry } : previous;
   if (registry?.only && f.kind !== 'terminal') throw badRequest('仅登记实物不能配置接入能力');
-  const existingWebUsb = isWebUsbPrinter(before);
-  if (!(existingWebUsb && f.connection === 'none') && !DEVICE_KIND_CONNECTIONS[f.kind].includes(f.connection)) {
+  if (!DEVICE_KIND_CONNECTIONS[f.kind].includes(f.connection)) {
     throw badRequest(`这种设备不能选「${f.connection}」接法`, { field: 'connection' });
   }
   const network = NETWORK_CONNECTIONS.includes(f.connection);
@@ -252,18 +248,7 @@ async function normalizeFields(db: Db, f: Fields, before: Device | null) {
   const mac = f.options.mac === undefined ? before?.options.mac : f.options.mac === '' ? undefined : macOf(f.options.mac)!;
   const options: DeviceOptions =
     f.kind === 'printer'
-      ? {
-          ...(f.options.touchill ? { touchill: true } : {}),
-          paperWidth: f.options.paperWidth ?? 80,
-          ...(mac ? { mac } : {}),
-          ...(existingWebUsb
-            ? {
-                webusb: true,
-                ...(before?.options.webusbClientId ? { webusbClientId: before.options.webusbClientId } : {}),
-                ...(before?.options.webusbHardware ? { webusbHardware: before.options.webusbHardware } : {}),
-              }
-            : {}),
-        }
+      ? { ...(f.options.touchill ? { touchill: true } : {}), paperWidth: f.options.paperWidth ?? 80, ...(mac ? { mac } : {}) }
       : f.kind === 'label_printer'
         ? {
             ...(f.options.touchill ? { touchill: true } : {}),
@@ -583,7 +568,7 @@ export async function checkDevicesOnce(deps: Pick<Deps, 'sql'>, now = new Date()
       host: string | null;
       port: number | null;
       hostDeviceId: number | null;
-      options: { labelLanguage?: string; webusb?: boolean };
+      options: { labelLanguage?: string };
       status: DeviceStatus;
       statusCode: string | null;
       lastSeenAt: string | null;
@@ -599,18 +584,6 @@ export async function checkDevicesOnce(deps: Pick<Deps, 'sql'>, now = new Date()
   const localPrint = isNetworkPrinterDisabled() || (await loadSettings(sql)).printMode === 'local';
   await Promise.all(
     rows.map(async (d) => {
-      if (isWebUsbPrinter(d)) {
-        const staleSendingBefore = new Date(nowMs - WEBUSB_SENDING_STALE_MS);
-        await sql`
-          UPDATE device_jobs SET status = 'failed', error_code = 'DEVICE_INTERRUPTED',
-                 error_message = '浏览器长时间未回报打印结果，已记发送中断', finished_at = ${now}
-          WHERE device_id = ${d.id} AND status = 'sending' AND started_at < ${staleSendingBefore}`;
-        const webusbStale = !d.lastSeenAt || nowMs - Date.parse(d.lastSeenAt) > WEBUSB_OFFLINE_AFTER_MS;
-        if (d.lastSeenAt && webusbStale && d.status !== 'offline') {
-          await recordStatus(sql, d.id, 'offline', 'BRIDGE_OFFLINE', { seen: false, now, expectVersion: d.version });
-        }
-        return;
-      }
       if (NETWORK_CONNECTIONS.includes(d.connection as never)) {
         if (localPrint) return;
         if (!d.host || !d.port) {
@@ -786,7 +759,7 @@ export async function waitForDeviceJobs(): Promise<void> {
 const NOT_STARTED_CODES: readonly DeviceErrorCode[] = ['DEVICE_TIMEOUT', 'DEVICE_REFUSED', 'DEVICE_UNREACHABLE'];
 
 /** 业务单据进「等打印机恢复」（只改还在排队的那一张；第一次开始等的时间不改） */
-export async function toWaiting(db: Db, jobId: number, code: DeviceErrorCode, attempts = 0) {
+async function toWaiting(db: Db, jobId: number, code: DeviceErrorCode, attempts = 0) {
   await db`
     UPDATE device_jobs SET status = 'waiting', wait_code = ${code}, attempts = attempts + ${attempts}, started_at = NULL,
            first_waited_at = COALESCE(first_waited_at, now())
@@ -808,8 +781,6 @@ async function runJob(deps: Deps, jobId: number) {
         WHERE id = ${jobId} AND status IN ('queued', 'waiting')`;
       return null;
     }
-    // 浏览器 WebUSB 直连小票机：由开着页面的浏览器轮询领取，服务端不建 TCP 连接
-    if (isWebUsbPrinter(device)) return null;
     const [cur] = await tx<{ kind: DeviceJobKind }[]>`SELECT kind FROM device_jobs WHERE id = ${jobId} AND status = 'queued' FOR UPDATE`;
     if (!cur) return null;
     // 打印方式是「本机打印」（8.0.7）或显式禁用网口打印（PRINTER_NETWORK_DISABLED=true）：按任务所在门店的 print_mode 核对
@@ -848,8 +819,8 @@ async function runJob(deps: Deps, jobId: number) {
   }
 }
 
-/** 拼出一张打印任务最终发给打印机的 ESC/POS（或 TSPL）字节流：网口直连与浏览器 WebUSB 直连共用同一套版式与切刀收尾 */
-export async function buildDeviceJobBytes(
+/** 拼出一张打印任务最终发给打印机的 ESC/POS（或 TSPL）字节流 */
+async function buildDeviceJobBytes(
   deps: Pick<Deps, 'sql' | 'config'>,
   jobId: number,
   job: { kind: DeviceJobKind; payload: Buffer | null; firstWaitedAt: Date | null },
@@ -940,15 +911,12 @@ async function sendJob(deps: Deps, jobId: number, job: { kind: DeviceJobKind; pa
   }
 }
 
-/** 应用启动时：重启前还在发送的记失败（不自动重发，可能已打出一半），还在排队的网口任务接着打；WebUSB 排队任务留给浏览器拉取 */
+/** 应用启动时：重启前还在发送的记失败（不自动重发，可能已打出一半），还在排队的接着打；等打印机恢复的接着等 */
 export async function recoverJobs(deps: Deps, log?: (msg: string, err: unknown) => void) {
   await deps.sql`
     UPDATE device_jobs SET status = 'failed', error_code = 'DEVICE_INTERRUPTED', error_message = '应用重启时这张还在发送，没有自动重发', finished_at = now()
     WHERE status = 'sending'`;
-  const queued = await deps.sql<{ id: number; deviceId: number }[]>`
-    SELECT j.id, j.device_id FROM device_jobs j JOIN devices d ON d.id = j.device_id
-    WHERE j.status = 'queued' AND NOT (d.kind = 'printer' AND d.connection = 'none' AND coalesce((d.options->>'webusb')::boolean, false))
-    ORDER BY j.id`;
+  const queued = await deps.sql<{ id: number; deviceId: number }[]>`SELECT id, device_id FROM device_jobs WHERE status = 'queued' ORDER BY id`;
   for (const j of queued) enqueueJob(deps, j.id, j.deviceId, log);
 }
 
@@ -968,12 +936,11 @@ export async function resumeWaitingJobs(deps: Deps, opts: { now?: Date; log?: (m
   const { sql } = deps;
   const now = opts.now ?? new Date();
   const { printWaitMinutes } = await loadSettings(sql);
-  // 「本机打印」（8.0.7）：按设备所在门店自己的 print_mode 判断，网口机上等恢复的单子不再等（浏览器 WebUSB 直连机不受本机打印限制，照常等恢复）
+  // 「本机打印」（8.0.7）：按设备所在门店自己的 print_mode 判断，等打印机恢复的单子不再等（Codex 审查 9ad0f56）
   const dropped = await sql`
     UPDATE device_jobs j SET status = 'failed', error_code = 'PRINT_MODE_LOCAL', error_message = ${DEVICE_ERROR_LABELS.PRINT_MODE_LOCAL}, finished_at = now()
     FROM devices d
     WHERE j.device_id = d.id AND j.status = 'waiting'
-      AND NOT (d.kind = 'printer' AND d.connection = 'none' AND coalesce((d.options->>'webusb')::boolean, false))
       AND ${storePrintModeSql(sql, sql`d.store_id`)} = 'local'
     RETURNING j.id`;
   const droppedCount = dropped.length;
@@ -983,21 +950,19 @@ export async function resumeWaitingJobs(deps: Deps, opts: { now?: Date; log?: (m
     WHERE status = 'waiting' AND first_waited_at < ${new Date(now.getTime() - printWaitMinutes * 60_000)}
       AND kind <> 'kitchen_ticket'
     RETURNING id`;
-  const ready = await sql<{ deviceId: number; webusb: boolean }[]>`
-    SELECT DISTINCT j.device_id, (d.kind = 'printer' AND d.connection = 'none' AND coalesce((d.options->>'webusb')::boolean, false)) AS webusb
+  const ready = await sql<{ deviceId: number }[]>`
+    SELECT DISTINCT j.device_id
     FROM device_jobs j JOIN devices d ON d.id = j.device_id
     WHERE j.status = 'waiting' AND d.enabled AND d.status = 'online'`;
   let resumed = 0;
-  for (const { deviceId, webusb } of ready) {
+  for (const { deviceId } of ready) {
     const ids = await sql.begin(async (tx) => {
       const [d] = await tx<{ enabled: boolean; status: DeviceStatus }[]>`SELECT enabled, status FROM devices WHERE id = ${deviceId} FOR SHARE`;
       if (!d?.enabled || d.status !== 'online') return [];
       const rows = await tx<{ id: number }[]>`UPDATE device_jobs SET status = 'queued' WHERE device_id = ${deviceId} AND status = 'waiting' RETURNING id`;
       return rows.map((r) => Number(r.id)).sort((a, b) => a - b);
     });
-    if (!webusb) {
-      for (const id of ids) enqueueJob(deps, id, deviceId, opts.log);
-    }
+    for (const id of ids) enqueueJob(deps, id, deviceId, opts.log);
     resumed += ids.length;
   }
   return { resumed, expired: droppedCount + expired.length };
@@ -1040,21 +1005,21 @@ async function assertNetworkPrint(db: Db) {
   }
 }
 
-type CreatedJob = { id: number; queued: boolean; webusb?: boolean };
+type CreatedJob = { id: number; queued: boolean };
 
 /**
  * 登记一个打印任务：同一编号办过的返回原来那个（不看打印方式、不再入队）；没办过的先核对打印方式，在事务里取编号锁、
- * 核对没有被作废，再由 create 写任务；登记好读回并交给发送队列（WebUSB 直连机留在队列由浏览器拉取）
+ * 核对没有被作废，再由 create 写任务；登记好读回并交给发送队列
  */
 async function submitJob(
   deps: Deps,
-  op: { key: string; type: 'doc_print' | 'device_job'; deviceId: number; find: (db: Db) => Promise<number | null>; allowLocal?: boolean },
+  op: { key: string; type: 'doc_print' | 'device_job'; deviceId: number; find: (db: Db) => Promise<number | null> },
   create: (tx: Tx) => Promise<CreatedJob>,
   log?: (msg: string, err: unknown) => void,
 ): Promise<DeviceJob> {
   const prior = await op.find(deps.sql);
   if (prior !== null) return getJob(deps.sql, prior);
-  if (!op.allowLocal) await assertNetworkPrint(deps.sql);
+  await assertNetworkPrint(deps.sql);
   const again = async (db: Db): Promise<CreatedJob | null> => {
     const id = await op.find(db);
     return id === null ? null : { id, queued: false };
@@ -1118,15 +1083,12 @@ async function readThenEnqueue(deps: Deps, created: CreatedJob, deviceId: number
   try {
     return await getJob(deps.sql, created.id);
   } finally {
-    if (created.queued && !created.webusb) enqueueJob(deps, created.id, deviceId, log);
+    if (created.queued) enqueueJob(deps, created.id, deviceId, log);
   }
 }
 
 export async function createJob(deps: Deps, deviceId: number, raw: unknown, ctx: OpContext, log?: (msg: string, err: unknown) => void): Promise<DeviceJob> {
   const input = parse(JobInput, raw);
-  const [targetMeta] = await deps.sql<{ kind: DeviceKind; connection: string; options: DeviceOptions }[]>`
-    SELECT kind, connection, options FROM devices WHERE id = ${deviceId} AND store_id = ${currentStoreId()}`;
-  const allowLocal = isWebUsbPrinter(targetMeta);
   const find = async (db: Db) => {
     const [p] = await db<{ id: number; deviceId: number; kind: string }[]>`SELECT id, device_id, kind FROM device_jobs WHERE client_key = ${input.clientKey}`;
     if (!p) return null;
@@ -1138,12 +1100,8 @@ export async function createJob(deps: Deps, deviceId: number, raw: unknown, ctx:
     const d = await lockDevice(tx, deviceId);
     if (!d.enabled) throw unprocessable('DEVICE_DISABLED', DEVICE_ERROR_LABELS.DEVICE_DISABLED);
     if (JOB_FOR_KIND[d.kind] !== input.kind) throw unprocessable('DEVICE_UNSUPPORTED', DEVICE_ERROR_LABELS.DEVICE_UNSUPPORTED);
-    const [cur] = await tx<{ status: DeviceStatus; options: DeviceOptions }[]>`SELECT status, options FROM devices WHERE id = ${deviceId}`;
-    const webusb = isWebUsbPrinter({ kind: d.kind, connection: d.connection, options: cur?.options });
-    if (!webusb) {
-      await assertNetworkPrint(tx);
-      if (!NETWORK_CONNECTIONS.includes(d.connection as never) || !d.host || !d.port) throw unprocessable('DEVICE_NOT_CONFIGURED', DEVICE_ERROR_LABELS.DEVICE_NOT_CONFIGURED);
-    }
+    if (!NETWORK_CONNECTIONS.includes(d.connection as never) || !d.host || !d.port) throw unprocessable('DEVICE_NOT_CONFIGURED', DEVICE_ERROR_LABELS.DEVICE_NOT_CONFIGURED);
+    const [cur] = await tx<{ status: DeviceStatus }[]>`SELECT status FROM devices WHERE id = ${deviceId}`;
     // 离线时不攒着等它恢复（断网打印队列在 v0.2）：直接记失败
     const offline = cur!.status === 'offline';
     const [row] = await tx<{ id: number }[]>`
@@ -1159,9 +1117,9 @@ export async function createJob(deps: Deps, deviceId: number, raw: unknown, ctx:
       detail: { code: d.code, kind: input.kind, jobId: row!.id, offline },
       ip: ctx.ip,
     });
-    return { id: Number(row!.id), queued: !offline, webusb };
+    return { id: Number(row!.id), queued: !offline };
   };
-  return submitJob(deps, { key: input.clientKey, type: 'device_job', deviceId, find, allowLocal }, create, log);
+  return submitJob(deps, { key: input.clientKey, type: 'device_job', deviceId, find }, create, log);
 }
 
 // ───────────────────────── 接口 ─────────────────────────

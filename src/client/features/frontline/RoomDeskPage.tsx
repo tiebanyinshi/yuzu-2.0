@@ -37,7 +37,7 @@ import { api, errorMessage } from '../../lib/api';
 import { useCatalog } from '../../lib/queries';
 import { useLivePoll } from '../../lib/livePoll';
 import { useServerNow } from '../../lib/serverClock';
-import { autoFocusField, autoFocusOn, keyed, noKeys } from '../../lib/keysMode';
+import { autoFocusField, keyed, noKeys } from '../../lib/keysMode';
 import { useCan, useSession } from '../../lib/session';
 import { cn, isTypingTarget } from '../../lib/utils';
 import { LoadFailed } from '../../components/LoadFailed';
@@ -46,7 +46,7 @@ import { Button, Kbd, Notice, Skeleton } from '../../components/ui';
 import { PendingPanel, useFrontdeskOp } from '../frontdesk/pending';
 import { clockroomKey, foundPosted, lookupRoomCard, useRefreshRoomCenter, useRoomAction, useRoomCenter } from './roomQueries';
 import { TodayBookings } from './TodayBookings';
-import { AskPanel, typeIntoInput, useAsk } from './deskKit';
+import { AskPanel, DeskInput, typeIntoInput, useAsk } from './deskKit';
 import { defaultSwipeTarget, useDeskCardSwipe, type CardMessage, type DeskCardHit } from './deskCard';
 import { useAskHold } from './deskDigitPick';
 import { swipePaused } from './deskTagText';
@@ -135,7 +135,8 @@ import {
   techLabel,
   type RoomCommand,
 } from './roomDeskModel';
-import { roomOrderHref } from './orderDeskRoom';
+import { roomDiningHref, roomOrderHref } from './orderDeskRoom';
+import { DeskSideDrawer, DeskSideToggle } from './DeskSideDrawer';
 import { leisureDesk, type LaterPreset, type LeisureLater } from './roomDeskLeisure';
 import { clockToggle } from './roomDeskClock';
 
@@ -197,6 +198,8 @@ export function RoomDeskPage({ dept = 'kangmei' }: { dept?: RoomDepartment }) {
   });
 
   const [selKey, setSelKey] = useState<string | null>(null);
+  /** 平板竖屏 / 窄屏（< 1024px）右侧抽屉是否打开（方案 A：点房间或触发流程立即滑出，不把详情压到最底） */
+  const [drawerOpen, setDrawerOpen] = useState(false);
   const [text, setText] = useState('');
   const [recent, setRecent] = useState<{ text: string; roomKey: string | null; at: number } | null>(null);
   const [alertBusy, setAlertBusy] = useState<number | null>(null);
@@ -222,6 +225,7 @@ export function RoomDeskPage({ dept = 'kangmei' }: { dept?: RoomDepartment }) {
    */
   const pickCard = useCallback((key: string, open: boolean) => {
     setSelKey(key);
+    setDrawerOpen(true);
     if (open && !noKeys()) inputRef.current?.focus();
   }, []);
 
@@ -247,6 +251,7 @@ export function RoomDeskPage({ dept = 'kangmei' }: { dept?: RoomDepartment }) {
     toast({ tone: 'success', title, body });
     if (roomKey) {
       setSelKey(roomKey);
+      setDrawerOpen(true);
       // 派到的房间被页签、状态筛选挡住时放开，让它看得见（照 demo）
       f.reveal(
         rooms.find((x) => x.key === roomKey),
@@ -435,6 +440,7 @@ export function RoomDeskPage({ dept = 'kangmei' }: { dept?: RoomDepartment }) {
         run: () => {
           if (order) void arrange.selectRoom(r);
           setSelKey(r.key);
+          setDrawerOpen(true);
           f.reveal(r, false);
         },
       });
@@ -449,6 +455,7 @@ export function RoomDeskPage({ dept = 'kangmei' }: { dept?: RoomDepartment }) {
           sub: r.guestText ?? ROOM_STATUS_LABELS[r.status],
           run: () => {
             setSelKey(r.key);
+            setDrawerOpen(true);
             f.reveal(r, false);
           },
         });
@@ -642,6 +649,7 @@ export function RoomDeskPage({ dept = 'kangmei' }: { dept?: RoomDepartment }) {
   const openRoom = (r: Room | null | undefined) => {
     if (!r) return no('这间房现在不在房态上', '可能刚改过房号或停用了；刷新一下再看');
     setSelKey(r.key);
+    setDrawerOpen(true);
     f.reveal(r, false);
   };
   // 房态优化 2026-12-11：提醒、消费明细、打消费单、指派查房（roomDesk1211.tsx；2026-12-14 改成派给查房员；提成人 / 扩钟人已于 2026-12-19 下线）
@@ -735,7 +743,10 @@ export function RoomDeskPage({ dept = 'kangmei' }: { dept?: RoomDepartment }) {
   /** 图上点开一间：右栏跟着选中那间（客房按挂接的空间认） */
   const mapPick = (spaceId: number | null) => {
     const r = spaceId === null ? null : (rooms.find((x) => x.spaceId === spaceId && x.kind === 'hotel') ?? rooms.find((x) => x.spaceId === spaceId));
-    if (r) setSelKey(r.key);
+    if (r) {
+      setSelKey(r.key);
+      setDrawerOpen(true);
+    }
   };
   /** 客房详情「换日子」（R-21）：右下敲起止日期 */
   const askRange = async (today: string) => {
@@ -803,8 +814,9 @@ export function RoomDeskPage({ dept = 'kangmei' }: { dept?: RoomDepartment }) {
           });
     const g = who.find((x) => String(x.visitId) === picked);
     if (!g) return;
-    if (asRoom) return navigate(roomOrderHref(FRONTLINE_PATHS.order, g.tagCode, r, dept === 'leisure' ? LEISURE_ROOMS_PATH : FRONTLINE_PATHS.rooms));
-    navigate(`${FRONTLINE_PATHS.order}?tag=${encodeURIComponent(g.tagCode)}&room=${encodeURIComponent(r.code)}`);
+    const back = dept === 'leisure' ? LEISURE_ROOMS_PATH : FRONTLINE_PATHS.rooms;
+    if (asRoom) return navigate(roomOrderHref(FRONTLINE_PATHS.order, g.tagCode, r, back));
+    navigate(roomDiningHref(FRONTLINE_PATHS.order, g.tagCode, r, back));
   };
   /** 两个字母的命令 */
   const runCommand = async (cmd: RoomCommand) => {
@@ -1042,6 +1054,7 @@ export function RoomDeskPage({ dept = 'kangmei' }: { dept?: RoomDepartment }) {
           setForBooking(null);
           no('不按预约开房了');
         } else if (f.any) f.clear();
+        else if (drawerOpen) setDrawerOpen(false);
       } else if (e.key === 'Tab') {
         e.preventDefault();
         f.turnTab(e.shiftKey ? -1 : 1);
@@ -1056,6 +1069,10 @@ export function RoomDeskPage({ dept = 'kangmei' }: { dept?: RoomDepartment }) {
   useEffect(() => {
     gridRef.current?.querySelector(`[data-room="${sel?.key ?? ''}"]`)?.scrollIntoView({ block: 'nearest' });
   }, [sel?.key]);
+  // 刷卡开一单、进入开房登记 / 选人、顶部「去处理」或预约入住进入时自动展开窄屏抽屉
+  useEffect(() => {
+    if (order || side.on || resume || forBooking) setDrawerOpen(true);
+  }, [order, side.on, resume, forBooking]);
 
   // 8.3.23 起在原地址，门店外壳照侧栏「房态中心」的入口拦；这里再拦一次（规矩同那个入口）
   if (!canSeeRooms(session)) return <Navigate to="/crm" replace />;
@@ -1161,17 +1178,23 @@ export function RoomDeskPage({ dept = 'kangmei' }: { dept?: RoomDepartment }) {
       {dept !== 'leisure' && canViewRoomCalls(can) && <RoomCallAlerts />}
       {/* 12.19 方式 C：对客按摩双 APK 实时新单（0.5 秒推送 + 提示音 + 立即刷新房态） */}
       {dept !== 'leisure' && canViewGuestMassageOrders(can) && <GuestMassageAlerts surface="desk" onOrderArrived={() => void boardQ.refetch()} />}
-      <header className="flex shrink-0 flex-wrap items-center gap-x-6 gap-y-1 border-b border-line bg-paper-2 px-6 py-2.5">
+      <header className="flex shrink-0 flex-wrap items-center gap-x-2 gap-y-1 border-b border-line bg-paper-2 px-4 py-2 lg:gap-x-6 lg:px-6 lg:py-2.5">
         {/* 第二份文档需求 3：房态中心改名「康美养生」；休闲娱乐的房间另是一页（侧栏「休闲娱乐」，页头可换到台位） */}
-        <h1 className="text-[16px] font-bold" data-testid="room-desk-title">
+        <h1 className="shrink-0 text-[16px] font-bold" data-testid="room-desk-title">
           {DEPARTMENT_LABELS[dept]}
         </h1>
         {dept === 'leisure' && <LeisureSwitch at="rooms" />}
-        <span className="text-[12.5px] text-ink-3">
+        <span className="min-w-0 flex-1 basis-20 truncate text-[12.5px] text-ink-3 lg:flex-none lg:basis-auto">
           {session.storeName} · {session.staff.displayName}
         </span>
+        <DeskSideToggle
+          label={order ? '回到这一单' : side.on && sel ? `回到登记 · ${sel.code}` : sel ? `查看 ${sel.code}` : '详情'}
+          active={!!order || side.on || !!resume}
+          onClick={() => setDrawerOpen((x) => !x)}
+          testId="room-side-toggle"
+        />
         {/* 店主 2026-12-13：记录查询的入口常驻在页头，不用先选房间（排房、下单、提醒、清扫，全店查、能导出） */}
-        <Button size="sm" className="ml-auto" icon={<Search className="size-4" aria-hidden />} onClick={() => setRecords('all')} data-testid="room-records-open">
+        <Button size="sm" className="lg:ml-auto" icon={<Search className="size-4" aria-hidden />} onClick={() => setRecords('all')} data-testid="room-records-open">
           记录查询
         </Button>
         {dept === 'kangmei' && <WaitsEntryButton waits={board?.waits ?? []} onOpen={() => navigate(ROOM_WAITS_PATH)} />}
@@ -1179,12 +1202,12 @@ export function RoomDeskPage({ dept = 'kangmei' }: { dept?: RoomDepartment }) {
             还没派的房、各人工作量、一键分配在点开的窗口里，状态小块选「待清」「待查」时下面一行也有，不在页面上常驻一行 */}
         {d12.heads}
       </header>
-      <main className="@container flex min-h-0 flex-1 flex-wrap content-start items-stretch gap-4 overflow-y-auto p-4 lg:flex-nowrap lg:overflow-hidden lg:p-6">
+      <main className="@container relative flex min-h-0 flex-1 gap-4 overflow-hidden p-3 lg:p-6">
         {/* 左：房型页签、状态小块、房间卡片 */}
-        <section className="flex min-h-0 min-w-0 flex-1 basis-[560px] flex-col overflow-hidden rounded-[14px] border border-line bg-card" data-testid="room-main">
+        <section className="relative flex min-h-0 min-w-0 flex-1 flex-col overflow-y-auto rounded-[14px] border border-line bg-card lg:overflow-hidden" data-testid="room-main">
           <RoomFilterBars f={f} board={board} showMoney={showMoney} below={d12.assignBar(f.status)} />
           {f.view === 'map' ? (
-            <div className="min-h-0 flex-1 overflow-y-auto p-3" data-testid="room-map">
+            <div className="p-3 lg:min-h-0 lg:flex-1 lg:overflow-y-auto" data-testid="room-map">
               <FloorMapView board={hotelBoard} onAction={mapAction} onSelect={mapPick} simpleStay />
             </div>
           ) : (
@@ -1220,7 +1243,7 @@ export function RoomDeskPage({ dept = 'kangmei' }: { dept?: RoomDepartment }) {
               {board && canWaitOps && <WaitPendings exceptVisitId={order?.guest.visitId ?? null} staffName={session.staff.displayName} onResolved={() => refresh()} />}
               {/* 等房态到了再画（Issue #975）：钟房先到就画的话，上面的提醒一出来「选房间」就往下移，正好点空；房间里的钟也会先误列进来 */}
               {board && dept === 'kangmei' && <LooseClocksBar loose={loose} now={now} />}
-              <div className="min-h-0 flex-1 overflow-y-auto p-3" ref={gridRef} data-testid="room-grid">
+              <div className="p-3 lg:min-h-0 lg:flex-1 lg:overflow-y-auto" ref={gridRef} data-testid="room-grid">
                 {boardQ.isPending ? (
                   <Skeleton className="h-40" />
                 ) : (
@@ -1249,8 +1272,14 @@ export function RoomDeskPage({ dept = 'kangmei' }: { dept?: RoomDepartment }) {
           )}
         </section>
 
-        {/* 右：刚刚、这一单 / 选中这间房的详情、技师牌、今天的预约单 */}
-        <aside className="flex min-h-0 w-full flex-col gap-3 overflow-y-auto lg:w-[clamp(290px,34cqw,420px)] lg:shrink-0" data-testid="room-side">
+        {/* 右：刚刚、这一单 / 选中这间房的详情、技师牌、今天的预约单（< 1024px 为右侧滑出抽屉） */}
+        <DeskSideDrawer
+          open={drawerOpen}
+          onClose={() => setDrawerOpen(false)}
+          title={order ? `这一单 · 手牌 ${order.guest.tagCode}` : sel ? `房间信息 · ${roomName(sel)}` : '房间信息'}
+          testId="room-side"
+          returnFocusTo={inputRef}
+        >
           {fresh && <RecentBox text={fresh.text} onClick={() => fresh.roomKey && setSelKey(fresh.roomKey)} />}
           <RoomFeeConfirmBox rooms={rooms} dept={dept} now={now} onOpen={openRoom} onAct={(r, act) => laterNow.current(r.key, act)} />
           {resume && <ResumeBox key={resume.sig} at={resume} staffName={session.staff.displayName} hidden={(k) => detailKeys.includes(k)} onDone={resumeDone} />}
@@ -1396,7 +1425,7 @@ export function RoomDeskPage({ dept = 'kangmei' }: { dept?: RoomDepartment }) {
           )}
           {dispatcher && session.technicians && !side.hideTechs && <TechBox techs={techs} now={gridNow} plannedEnd={plannedEndOf} vipSessions={vipSessions} />}
           {!!board?.todayBookings.length && <TodayBookings bookings={board.todayBookings} />}
-        </aside>
+        </DeskSideDrawer>
       </main>
 
       {/* 撤点单超过小额退菜上限：柚子的当场授权（这一页唯一自己弹的对话框） */}
@@ -1411,30 +1440,19 @@ export function RoomDeskPage({ dept = 'kangmei' }: { dept?: RoomDepartment }) {
       {/* 底部：左输入框 + F 键，右「就地问一句」 */}
       <footer className="flex shrink-0 flex-wrap items-end gap-x-6 gap-y-3 border-t border-line bg-paper-2 px-4 pt-3 pb-4 lg:px-6" data-testid="room-bar">
         <div className="min-w-0 flex-1 basis-full lg:basis-[420px]">
-          <div className={cn('flex h-14 items-center gap-3 rounded-[14px] border bg-card px-4', kit.ask || order ? 'border-pine' : 'border-line-strong focus-within:border-pine')}>
-            <span className="shrink-0 rounded-md bg-paper-3 px-2 py-1 text-[12.5px] font-bold text-ink-2" data-testid="room-input-label">
-              {label}
-            </span>
-            <input
-              ref={inputRef}
-              autoFocus={autoFocusOn()}
-              value={kit.ask ? kit.text : text}
-              onChange={(e) => {
-                if (kit.ask) return askHold.onInput(e.target.value);
-                setText(e.target.value.slice(0, 40));
-              }}
-              onKeyDown={askHold.onInputKey}
-              placeholder={placeholder}
-              aria-label={kit.ask ? kit.ask.title : '手牌号、房号、技师工号或项目'}
-              autoComplete="off"
-              autoCapitalize="off"
-              autoCorrect="off"
-              spellCheck={false}
-              enterKeyHint="go"
-              className="h-full min-w-0 flex-1 bg-transparent text-[20px] font-bold outline-none placeholder:text-[14px] placeholder:font-normal placeholder:text-ink-4"
-              data-testid="room-input"
-            />
-          </div>
+          <DeskInput
+            id="room"
+            kit={kit}
+            keys={askHold}
+            inputRef={inputRef}
+            label={label}
+            text={text}
+            onText={(v) => setText(v.slice(0, 40))}
+            placeholder={placeholder}
+            name="手牌号、房号、技师工号或项目"
+            active={!!order}
+            onSubmit={() => void enter()}
+          />
           {reader && Date.now() - reader.at < 120_000 && (
             <p
               role="status"

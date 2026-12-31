@@ -21,7 +21,6 @@ import { useEffect, useMemo, useRef, useState } from 'react';
 import { useQuery, useQueryClient } from '@tanstack/react-query';
 import { Navigate, useNavigate, useSearchParams } from 'react-router';
 import {
-  DINING_OUTLET_LABELS,
   diningOutletsOf,
   MAX_DISH_NOTE,
   type DiningOutlet,
@@ -34,11 +33,11 @@ import {
 } from '@shared/dining';
 import { pickupLabel } from '@shared/dining-meals';
 import { roomSetGuestsHint } from '@shared/room-sets';
-import { MAX_ORDER_NOTE, outletBlockedText, VOID_BLAME_LABELS, VOID_BLAMES, type VoidBlame } from '@shared/dining-v8115';
+import { canOrderSlot, MAX_ORDER_NOTE, orderOutletLabel, outletBlockedText, VOID_BLAME_LABELS, VOID_BLAMES, type VoidBlame } from '@shared/dining-v8115';
 import { MAX_OPEN_PRICE, parseWeight, weighedAmount, weightText } from '@shared/dish-price-mode';
 import { comboChoice, composeLineNote, methodChoiceProblem, methodsExtra, pickedMethods, type DishSwapChoice } from '@shared/dishes';
 import { windowsText } from '@shared/dining-v8139';
-import { voidBlockedText, voidOutletsOf } from '@shared/frontdesk-v8117';
+import { voidBlockedText } from '@shared/frontdesk-v8117';
 import { isEntBarStaff } from '@shared/store-sections';
 import type { LineVoidGrantRequest } from '@shared/grants';
 import { formatYuan, parseYuan } from '@shared/money';
@@ -74,7 +73,7 @@ import { TeamCard } from './TeamCard';
 import { FloorPicker, MealTabs, roomSetParts, roomSetSmall, useMenuTiers, type MenuTier } from './orderDeskTiers';
 import { cartHold, holdPartsText, sheetHold } from './orderDeskRoomSet';
 import { autoFocusField } from '../../lib/keysMode';
-import { roomDishFilter, roomRoute, roomSpotOf, ROOM_SPOT_PARAMS } from './orderDeskRoom';
+import { defaultOrderOutlet, orderBackOf, orderOutletOf, roomDishFilter, roomRoute, roomSpotOf, ROOM_SPOT_PARAMS } from './orderDeskRoom';
 
 /** 一次退菜：退哪一行、留几份（只退其中几份时）、责任岗位、原因 */
 type Voiding = { t: Target; line: DiningReceiptLine; p: PendingDish | null; keep: number; blame: VoidBlame; reason: string };
@@ -106,14 +105,23 @@ export function OrderDeskPage() {
   const kit = useAsk(inputRef);
   const menu = useDiningMenu(session.dining);
   const can = useCan();
-  const entBarOnly = isEntBarStaff(session.staff) && !can('dish.restaurant');
+  // 娱乐部日常从「水吧果吧」进入无房单时默认停在水吧；餐厅那一处只点酒水（店主 2026-12-31），页签叫「酒水」、餐品不列也搜不到
+  const preferWater = isEntBarStaff(session.staff) && !can('dish.restaurant');
   const allowed = useOrderOutlets();
-  const allOutlets = useMemo(() => diningOutletsOf(menu.data?.rules).filter((o) => allowed.includes(o.key) && (!entBarOnly || o.key !== 'restaurant')), [menu.data?.rules, allowed, entBarOnly]);
+  const allOutlets = useMemo(
+    () =>
+      diningOutletsOf(menu.data?.rules)
+        .filter((o) => allowed.includes(o.key))
+        .map((o) => ({ ...o, label: orderOutletLabel(o.key, can) })),
+    [menu.data?.rules, allowed, can],
+  );
   const tablesOn = !!menu.data?.rules.tablesEnabled;
   const board = useTablesBoard(session.dining && tablesOn);
 
   const [text, setText] = useState('');
   const [target, setTarget] = useState<Target | null>(null);
+  /** 从轰趴房 / 康美房选「餐饮」跳来时的安全回跳地址（仅白名单内的房态页，下完单自动回到那间房） */
+  const [backTo, setBackTo] = useState<string | null>(null);
   /**
    * 从康美养生的房间点进来的（店主 2026-12-15，orderDeskRoom.ts）：「桌号」就是这间房；页签只列这间房开着的出品口，
    * 水吧、果吧只列房态点单能点的菜（服务端按权限与菜品表「其他包房」筛过），下单照房态点单交
@@ -146,10 +154,14 @@ export function OrderDeskPage() {
   const navigate = useNavigate();
   /** 马上生效的单键动作（就地问里按数字选、点菜单里 C / S）先等一下，看是不是读卡器的头一个字（orderDeskCard.ts） */
   const lone = useLoneKey();
-  const atOutlet = outlet ?? outlets[0]?.key ?? null;
+  const hasRoomDelivery = !!spot || (target?.kind === 'guest' && !!target.g.deliverRoom);
+  const atOutlet = (outlet && outlets.some((o) => o.key === outlet) ? outlet : null) ?? defaultOrderOutlet(outlets, { preferWater, hasRoomDelivery });
   const dishes = useMemo(() => menu.data?.dishes ?? [], [menu.data]);
-  /** 列出来能点的菜（房间点单只列这间房能点的；菜篮里认菜照全部的 dishes） */
-  const listed = useMemo(() => (spot ? dishes.filter(roomDishFilter(spot, roomIds)) : dishes), [dishes, spot, roomIds]);
+  /** 列出来能点的菜：这个岗位点得了的（只点酒水的不列餐品，搜菜也从这里搜），房间点单再只列这间房能点的；菜篮里认菜照全部的 dishes */
+  const listed = useMemo(() => {
+    const mine = dishes.filter((d) => canOrderSlot(can, d));
+    return spot ? mine.filter(roomDishFilter(spot, roomIds)) : mine;
+  }, [dishes, spot, roomIds, can]);
   const dishOf = (id: number) => dishes.find((d) => d.id === id) ?? null;
   const unsellable = (d: MenuDish) => {
     if (d.offSale) return `现在不卖${d.saleWindows?.length ? `（${windowsText(d.saleWindows)}供应）` : ''}`;
@@ -187,9 +199,9 @@ export function OrderDeskPage() {
     if (!searching) return [];
     const head = (d: MenuDish) => pinyinInitials(d.name).startsWith(word) || normalizeQuery(d.name).startsWith(word);
     // 搜菜不分出品口（这个岗位能下单的都搜）；能卖的排前面，开头对上的排前面
-    return visible.filter((d) => allowed.includes(d.outlet) && matchesQuery(word, [d.name])).sort((a, b) => Number(!!unsellable(a)) - Number(!!unsellable(b)) || Number(!head(a)) - Number(!head(b)));
+    return visible.filter((d) => matchesQuery(word, [d.name])).sort((a, b) => Number(!!unsellable(a)) - Number(!!unsellable(b)) || Number(!head(a)) - Number(!head(b)));
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [visible, searching, word, allowed]);
+  }, [visible, searching, word]);
   const passes = (d: MenuDish) => atGroup === ALL || d.group === atGroup;
   const shown = searching ? hits : inTab.filter((d) => passes(d) && (browsing || !unsellable(d)));
   const hidden = searching || browsing ? [] : inTab.filter((d) => passes(d) && unsellable(d));
@@ -410,7 +422,7 @@ export function OrderDeskPage() {
         ],
       });
     }
-    steps.push(...addonSteps(d, '加料', (id) => outletBlockedText(dishOf(id)?.outlet, allowed)));
+    steps.push(...addonSteps(d, '加料', (id) => outletBlockedText(dishOf(id), can)));
     const chosen = steps.map((st) => (st.kind === 'swap' ? [(st.opts.find((o) => !o.off) ?? st.opts[0]!).value] : st.kind === 'group' && st.required ? [st.opts[0]!.value] : []));
     return { dish: d, qty, steps, at: 0, chosen };
   };
@@ -600,7 +612,7 @@ export function OrderDeskPage() {
     if (!row) return;
     const { line } = row;
     if (line.state === 'voided') return toast({ tone: 'info', title: `「${line.name}」已经退过了` });
-    const blocked = voidBlockedText(line.outlet, voidOutletsOf(can));
+    const blocked = voidBlockedText(line, can);
     if (blocked) return toast({ tone: 'error', title: `「${line.name}」你的岗位退不了`, body: blocked });
     const p = sheet.pending.find((x) => x.billLineId === line.billLineId) ?? null;
     let keep = 0;
@@ -683,14 +695,14 @@ export function OrderDeskPage() {
     if (v !== null) setOrderNote(v.trim().slice(0, MAX_ORDER_NOTE));
   };
 
-  const badLine = lines.find((l) => !l.dish || unsellable(l.dish) || !allowed.includes(l.dish.outlet));
+  const badLine = lines.find((l) => !l.dish || unsellable(l.dish) || !canOrderSlot(can, l.dish));
   const lineProblem = !badLine
     ? null
     : !badLine.dish
       ? '单里有一道菜已经下架，请去掉'
       : unsellable(badLine.dish)
         ? `「${badLine.dish.name}」${unsellable(badLine.dish)}，请去掉`
-        : `「${badLine.dish.name}」在${DINING_OUTLET_LABELS[badLine.dish.outlet]}，你的岗位不能在这里下单，请去掉`;
+        : `「${badLine.dish.name}」你的岗位${outletBlockedText(badLine.dish, can)}，请去掉`;
   const problem = picking
     ? `先选完${picking.dish.name}的做法`
     : !target
@@ -767,8 +779,9 @@ export function OrderDeskPage() {
     });
     if (!done || !submitted.current) return void qc.invalidateQueries({ queryKey: ['dining', 'menu'] });
     await after(t, submitted.current, done);
-    // 从康美养生的房间点进来的：下完回那一页（康美部的侧栏没有餐饮，房间点单是房态里的一步）
-    if (t.kind === 'guest' && t.room) navigate(t.room.back);
+    // 从房态页（康美养生 / 休闲娱乐轰趴房）跳进来的：下完自动回到那一页
+    const backHref = t.kind === 'guest' && t.room ? `${t.room.back}?rk=${encodeURIComponent(t.room.key)}` : backTo;
+    if (backHref) navigate(backHref);
   };
 
   /** 下单、按原内容重提和查回共用同一套核对。 */
@@ -983,20 +996,24 @@ export function OrderDeskPage() {
     const tag = params.get('tag');
     const room = params.get('room');
     const fromRoom = roomSpotOf(params);
-    if (!tableId && !tag && !room) return;
+    const wantedOutlet = orderOutletOf(params);
+    const wantedBack = orderBackOf(params);
+    if (!tableId && !tag && !room && !wantedOutlet && !wantedBack) return;
+    if (wantedOutlet) setOutlet(wantedOutlet);
+    if (wantedBack) setBackTo(wantedBack);
     if (tableId) {
       if (!menu.data || (tablesOn && !board.data)) return; // 桌台数据还没到，等下一轮
       const open = tablesOn ? openSession(tableId) : null;
       if (open) void arrive.current({ kind: 'table', ...open }, true);
       else if (tablePending(tableId)) recoverTable(tableId);
       else toast({ tone: 'error', title: tablesOn ? '这一桌已经不在用餐中了' : '桌台点单没有开启' });
-    } else {
+    } else if (tag || room) {
       guestAt(tag, room)
         .then((g) => void arrive.current({ kind: 'guest', g, ...(fromRoom && g.deliverRoom === fromRoom.code ? { room: fromRoom } : {}) }, true))
         .catch((e: unknown) => toast({ tone: 'error', title: '没找到这位客人', body: errorMessage(e) }));
     }
     const next = new URLSearchParams(params);
-    for (const k of ['table', 'tag', 'room', ...ROOM_SPOT_PARAMS]) next.delete(k);
+    for (const k of ['table', 'tag', 'room', 'outlet', 'backRoom', ...ROOM_SPOT_PARAMS]) next.delete(k);
     setParams(next, { replace: true });
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [params, board.data, menu.data]);
@@ -1019,9 +1036,16 @@ export function OrderDeskPage() {
     problem ??
     `下单 ${cart.length} 道 · ${formatYuan(total)} · ${target!.kind === 'table' ? `记到桌 ${target!.name}` : roomOrder && spot ? `记到房 ${spot.code}（手牌 ${target!.g.tagCode}）` : `挂手牌 ${target!.g.tagCode}`}`;
 
+  const returnHref = spot ? `${spot.back}?rk=${encodeURIComponent(spot.key)}` : backTo;
+
   return (
     <div className="flex h-full min-h-0 flex-col" data-testid="order-desk">
-      <header className="flex shrink-0 flex-wrap items-center gap-x-6 gap-y-1 border-b border-line bg-paper-2 px-6 py-2.5">
+      <header className="flex shrink-0 flex-wrap items-center gap-x-4 gap-y-1 border-b border-line bg-paper-2 px-6 py-2.5">
+        {returnHref && (
+          <Button size="sm" variant="secondary" onClick={() => navigate(returnHref)} data-testid="order-back-room">
+            返回房间
+          </Button>
+        )}
         <h1 className="text-[16px] font-bold">下单</h1>
         <span className="text-[12.5px] text-ink-3">
           {session.storeName} · {session.staff.displayName}
@@ -1132,7 +1156,7 @@ export function OrderDeskPage() {
                               : needsOptions(d)
                                 ? [...(d.methodGroups ?? []).map((g) => g.name), d.addons?.length ? '加料' : ''].filter(Boolean).join(' · ') || '可选做法'
                                 : searching
-                                  ? DINING_OUTLET_LABELS[d.outlet]
+                                  ? orderOutletLabel(d.outlet, can)
                                   : d.group);
                     return (
                       <button
@@ -1167,7 +1191,16 @@ export function OrderDeskPage() {
                   })}
                 </div>
                 {searching && <OffSaleHint dish={hits[Math.min(hitCur, hits.length - 1)]} from="点单" />}
-                {!shown.length && <p className="px-1 py-6 text-center text-[13px] text-ink-3">{searching ? `没有找到「${parts?.[1]?.trim()}」` : '这一类没有能卖的'}</p>}
+                {!shown.length && (
+                  <div className="px-1 py-6 text-center text-[13px] text-ink-3">
+                    <p>{searching ? `没有找到「${parts?.[1]?.trim()}」` : '这一类没有能卖的'}</p>
+                    {!searching && tiers.deviceZone && (
+                      <Button size="sm" variant="secondary" className="mt-2" onClick={() => tiers.setDeviceFloor(null)} data-testid="order-floor-reset">
+                        当前按「{tiers.deviceZone.name}」筛着，点此查看全部楼层
+                      </Button>
+                    )}
+                  </div>
+                )}
                 {hidden.length > 0 && (
                   <p className="mt-3 px-1 text-[12px] text-ink-3" data-testid="order-hidden">
                     另有 {hidden.length} 道不在售卖时段或已售罄（
@@ -1363,6 +1396,7 @@ export function OrderDeskPage() {
             onText={(v) => setText(v.slice(0, 30))}
             placeholder={placeholder}
             name="手牌号、桌号、房号，或菜名首字母"
+            onSubmit={() => void enter()}
           >
             {asCode && !kit.ask && <span className="shrink-0 text-[12.5px] text-ink-3">回车：找手牌 / 桌号 / 房号</span>}
           </DeskInput>

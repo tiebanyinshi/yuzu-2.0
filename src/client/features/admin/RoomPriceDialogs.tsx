@@ -5,7 +5,7 @@ import { useState, type ReactNode } from 'react';
 import { useQuery } from '@tanstack/react-query';
 import { Plus, Trash2, X } from 'lucide-react';
 import { DEPARTMENT_NAMES, type RoomDepartment } from '@shared/room-center-rules';
-import { ORDER_SWITCH_LABELS, ORDER_SWITCHES, type OrderSwitch } from '@shared/room-orders';
+import { DEFAULT_ORDER_ROOMS_TEXT, ORDER_SWITCH_LABELS, ORDER_SWITCHES, type OrderSwitch } from '@shared/room-orders';
 import { planQuoteText, roomPriceQuote, ROOM_PRICE_MODE_LABELS, ROOM_PRICE_MODES, type RoomPriceMode } from '@shared/room-price-plan';
 import { formatYuan } from '@shared/money';
 import {
@@ -270,7 +270,7 @@ function MoreFields({ more, onChange }: { more: RoomPriceMore; onChange: (m: Roo
       <ConfirmCheck checked={more.corkage} onChange={(v) => set({ corkage: v })}>
         能挂开瓶费（仅技师服务房，价格总览也须勾选）
       </ConfirmCheck>
-      <Field label="点单开关" hint={more.orderOutlets === null ? '现在照默认：足浴房、客房、轰趴房开餐饮、水吧、果吧，其他房型默认关闭' : undefined}>
+      <Field label="点单开关" hint={more.orderOutlets === null ? `现在照默认：${DEFAULT_ORDER_ROOMS_TEXT}开餐饮、水吧、果吧，其他房型默认关闭` : undefined}>
         <div className="flex flex-wrap items-center gap-2">
           {ORDER_SWITCHES.map((o) => (
             <ConfirmCheck key={o} checked={(more.orderOutlets ?? []).includes(o)} onChange={() => toggleOutlet(o)}>

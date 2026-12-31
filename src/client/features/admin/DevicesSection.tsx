@@ -15,7 +15,6 @@ import {
   DEVICE_KIND_LABELS,
   DEVICE_KINDS,
   DEVICE_MODEL_PRESETS,
-  isWebUsbPrinter,
   NETWORK_CONNECTIONS,
   type Device,
   type DeviceConnection,
@@ -426,13 +425,9 @@ function DeviceDialog({ target, devices, onClose, onSaved }: { target: { mode: '
         ))}
         {!registry.only && (
           <Field label="接法">
-            {editing && isWebUsbPrinter(editing) ? (
-              <Input value="浏览器 USB 直连（在水吧 / 果吧页连接）" disabled data-testid="device-connection" />
-            ) : (
-              <Select value={draft.connection} onChange={(e) => set({ connection: e.target.value as DeviceConnection })} data-testid="device-connection">
-                {optionList(DEVICE_KIND_CONNECTIONS[draft.kind], (c) => [c, DEVICE_CONNECTION_LABELS[c]])}
-              </Select>
-            )}
+            <Select value={draft.connection} onChange={(e) => set({ connection: e.target.value as DeviceConnection })} data-testid="device-connection">
+              {optionList(DEVICE_KIND_CONNECTIONS[draft.kind], (c) => [c, DEVICE_CONNECTION_LABELS[c]])}
+            </Select>
           </Field>
         )}
         {(draft.connection === 'bridge' || draft.connection === 'keyboard' || draft.connection === 'print_server') && (

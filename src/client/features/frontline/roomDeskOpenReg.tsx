@@ -98,11 +98,19 @@ export function OpenRegBox({
   const ready = missing.length === 0;
   const busy = op.state.phase === 'busy';
 
-  // 刷了手牌再选的这间：查一下那一张（能查的账户）
+  // 刷了手牌再选的这间：查一下那一张（能查的账户）；iPad 默认第一张为主手牌
   useEffect(() => {
     autoFocusField(tagRef.current);
+    if (noKeys() && first.length > 0) setPrimary((p) => p ?? first[0]!);
     if (canLookup)
-      for (const code of first) void lookup(code).then((info) => setRows((rs) => (info === 'bad' ? rs.filter((r) => r.code !== code) : rs.map((r) => (r.code === code ? { ...r, info } : r)))));
+      for (const code of first)
+        void lookup(code).then((info) =>
+          setRows((rs) => {
+            const next = info === 'bad' ? rs.filter((r) => r.code !== code) : rs.map((r) => (r.code === code ? { ...r, info } : r));
+            if (info === 'bad' && noKeys()) setPrimary((p) => (p === code ? (next[0]?.code ?? null) : p));
+            return next;
+          }),
+        );
     // 只在打开时
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, []);
@@ -138,11 +146,20 @@ export function OpenRegBox({
       info = got;
     }
     setRows((rs) => (rs.some((r) => r.code === code) ? rs : [...rs, { code, info }]));
+    // iPad 无回车键：登记第一张手牌时默认选为主手牌（可点选切换其他手牌）；桌面键盘照旧回车往下走
+    if (noKeys()) setPrimary((p) => p ?? code);
     return { ok: true, text: `登记了手牌 ${code}` };
   };
+  const addTyped = () => {
+    const v = text;
+    if (!v.trim()) return setProblem('先刷手牌或输牌号');
+    setText('');
+    void add(v);
+  };
   const remove = (code: string) => {
-    setRows((rs) => rs.filter((r) => r.code !== code));
-    if (primary === code) setPrimary(null);
+    const next = rows.filter((r) => r.code !== code);
+    setRows(next);
+    if (primary === code) setPrimary(noKeys() ? (next[0]?.code ?? null) : null);
   };
 
   /** 回车：往下一步走；都填齐了就开房 */
@@ -281,21 +298,26 @@ export function OpenRegBox({
             {label('1', '客人手牌', rows.length > 0)}
             <span className="text-[12px] text-ink-3">已登记 {rows.length} 张</span>
           </div>
-          <input
-            ref={tagRef}
-            value={text}
-            onChange={(e) => setText(e.target.value.slice(0, 20))}
-            onKeyDown={onTagKey}
-            placeholder={keyed('刷手牌，或输牌号回车加入；能连着刷', '刷手牌，或输牌号加入')}
-            aria-label="客人手牌"
-            autoComplete="off"
-            autoCapitalize="off"
-            autoCorrect="off"
-            spellCheck={false}
-            enterKeyHint="next"
-            className="h-11 rounded-md border border-line-strong bg-card px-3 text-[16px] font-bold outline-none placeholder:text-[13px] placeholder:font-normal placeholder:text-ink-4 focus:border-pine"
-            data-testid="open-reg-tag"
-          />
+          <div className="flex gap-1.5">
+            <input
+              ref={tagRef}
+              value={text}
+              onChange={(e) => setText(e.target.value.slice(0, 20))}
+              onKeyDown={onTagKey}
+              placeholder={keyed('刷手牌，或输牌号回车加入；能连着刷', '刷手牌，或输牌号点「加入」')}
+              aria-label="客人手牌"
+              autoComplete="off"
+              autoCapitalize="off"
+              autoCorrect="off"
+              spellCheck={false}
+              enterKeyHint="done"
+              className="h-11 min-w-0 flex-1 rounded-md border border-line-strong bg-card px-3 text-[16px] font-bold outline-none placeholder:text-[13px] placeholder:font-normal placeholder:text-ink-4 focus:border-pine"
+              data-testid="open-reg-tag"
+            />
+            <Button type="button" variant="secondary" size="md" disabled={!!looking} onClick={addTyped} className="h-11 shrink-0 px-4" data-testid="open-reg-tag-add">
+              加入
+            </Button>
+          </div>
           {looking && <p className="text-[12.5px] text-ink-3">正在查手牌 {looking}…</p>}
           {problem && (
             <p role="alert" className="text-[12.5px] font-semibold text-clay" data-testid="open-reg-problem">
@@ -326,7 +348,7 @@ export function OpenRegBox({
         </section>
 
         <section className="grid grid-cols-[minmax(0,1fr)] gap-1.5">
-          <div className="flex items-center gap-3">
+          <div className="flex flex-wrap items-center gap-2">
             {label('2', '人数', guests !== null && guests >= Math.max(1, rows.length))}
             <input
               ref={guestsRef}
@@ -345,6 +367,25 @@ export function OpenRegBox({
               className="num h-10 w-20 rounded-md border border-line-strong bg-card px-3 text-center text-[16px] font-bold outline-none placeholder:text-[13px] placeholder:font-normal placeholder:text-ink-4 focus:border-pine"
               data-testid="open-reg-guests"
             />
+            <div className="flex flex-wrap gap-1" role="group" aria-label="快捷人数">
+              {[2, 4, 6, 8].map((n) => (
+                <button
+                  key={n}
+                  type="button"
+                  onClick={() => {
+                    setGuestsText(String(n));
+                    setProblem(null);
+                  }}
+                  className={cn(
+                    'tap relative h-9 touch-manipulation rounded-md border px-2.5 text-[13px] font-semibold transition-colors',
+                    guests === n ? 'border-pine bg-pine text-paper' : 'border-line-strong bg-paper-2 text-ink-2 hover:border-ink-3',
+                  )}
+                  data-testid={`open-reg-guests-quick-${n}`}
+                >
+                  {n}人
+                </button>
+              ))}
+            </div>
             {guestNote && (
               <span className={cn('text-[12px]', guestNote.tone === 'bad' ? 'text-ember-deep' : 'text-yuzu-deep')} data-testid="open-reg-guests-note">
                 {guestNote.text}
@@ -379,7 +420,7 @@ export function OpenRegBox({
                   </button>
                 ))}
               </div>
-              <p className="text-[12px] text-ink-3">{keyed(`回车 = 第一位登记的 ${rows[0]!.code}`, `点一张；第一位登记的是 ${rows[0]!.code}`)} · 房费只挂主手牌，别的客人登记了不挂</p>
+              <p className="text-[12px] text-ink-3">{keyed(`回车 = 第一位登记的 ${rows[0]!.code}`, `已默认首位 ${rows[0]!.code}，点别的牌可切换`)} · 房费只挂主手牌，别的客人登记了不挂</p>
             </>
           )}
         </section>

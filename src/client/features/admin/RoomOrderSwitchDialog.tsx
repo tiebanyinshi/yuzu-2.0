@@ -3,7 +3,7 @@
 // （升级前的样子：水吧、果吧开，餐饮只足浴房开）。只管新下的单，已挂未结的照常结账。
 
 import type { RoomCategoriesAdmin, RoomCategory } from '@shared/room-center';
-import { defaultOrderSwitches, effectiveOrderSwitches, ORDER_SWITCH_LABELS, ORDER_SWITCHES, type OrderSwitch } from '@shared/room-orders';
+import { DEFAULT_ORDER_ROOMS_TEXT, defaultOrderSwitches, effectiveOrderSwitches, ORDER_SWITCH_LABELS, ORDER_SWITCHES, type OrderSwitch } from '@shared/room-orders';
 import { api } from '../../lib/api';
 import { cn } from '../../lib/utils';
 import { DishManageLink } from '../../components/DishManageLink';
@@ -99,7 +99,7 @@ export function OrderSwitchDialog({ admin, category, onClose, onSaved }: { admin
             )}
           </div>
           <SwitchBoxes value={catValue} disabled={busy} onChange={(v) => void saveCategory(v)} testId="order-switch-category" />
-          {category.orderOutlets === null && <p className="text-[12.5px] text-ink-3">默认：足浴房、客房、轰趴房开放餐饮、水吧、果吧，其他房型默认关闭。</p>}
+          {category.orderOutlets === null && <p className="text-[12.5px] text-ink-3">默认：{DEFAULT_ORDER_ROOMS_TEXT}开放餐饮、水吧、果吧，其他房型默认关闭。</p>}
           {/* 原来「房态点单能点的分类」删了，这里只管开不开（docs/DISH_SKU_MATRIX.md 第 3.1 节） */}
           <p className="text-[12.5px] text-ink-3" data-testid="order-switch-dishes">
             这里只管开不开。水吧、果吧在房间里能点哪些菜，看菜品表勾没勾「其他包房」。

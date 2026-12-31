@@ -1,5 +1,7 @@
 # 柚子 yuzu 推进路线（ROADMAP）
 
+**2026-12-31 · 门店自动回连（WL3、WL4）**　断网恢复或升级结束后，收银、充值、交班和待确认查回优先，其他工作台和客屏分批自动恢复。无需现场分组。见[断网与升级保护](RESILIENCE_V813.md)。
+
 **2026-12-26 · 物料与供应商（ES55）**　物品档案、商城报价、默认供应商与采购共用有效报价口径，历史单据保留，零库存照样可申购。见 [供应链 $28](ERP_SUPPLY_1209.md)。
 
 本文件是店主与所有 AI 会话共用的**需求、里程碑、门禁与分工依据**。经营规则的细节与店主原话在[待确认经营事项](PENDING_DECISIONS.md)，协作红线在 [AGENTS.md](../AGENTS.md)，分工、合并与收尾在[协作约定](COLLAB.md)。
@@ -185,6 +187,7 @@ R1 是首个正式版本的范围（前台收银、会员储值、交班日结�
 - [#384 登记](https://github.com/tiebanyinshi/yuzu-2.0/issues/384#issuecomment-8246109197) · 收银台大团能力对齐发卡台 500 人（店主 2026-12-31，DT1–DT6），`1192_large_group_visit_ids_cap.sql` 将 `visit_bill_adjustments` 与 `pay_transactions`（`pay_transactions_scope_check`）上 `visit_ids` 数组长度 CHECK 上限由 30 放宽至 500（先 `NOT VALID`），`1193_large_group_visit_ids_cap_validate.sql` 不开事务 `VALIDATE`。不改已有数据。回滚见 [1193](rollback/1193_large_group_visit_ids_cap_validate.down.sql)、[1192](rollback/1192_large_group_visit_ids_cap.down.sql)（已有超过 30 张手牌的整单调整或收款记录时拒绝收紧约束）。
 - [#384 登记](https://github.com/tiebanyinshi/yuzu-2.0/issues/384#issuecomment-8249261782) · 按摩及助浴项目分类统一收口（店主 2026-12-31，[设计](MASSAGE_CATEGORY_UNIFICATION.md)，MC1–MC5），`1194_massage_category_unification.sql` 为 `item_room_groups` 增量扩列（`venue_scope`、`guest_display_name`、`gift_eligible`、`hotkey`、`product_category_code`），为 `technicians` 加 `all_items`、`price_catalog_entries` 与 `service_item_spec_history` 加 `room_group_id`、`coupon_templates` 加 `scope_category_ids`，按严格顺序无损迁移技师技能（展开 `skills` 并回填 `all_items`）、补齐项目归类并改名 `足浴包房`→`包房足浴`、先记 `service_item_spec_history` 快照再刷齐只读镜像列并迁移各店矩阵/提成（只追加新版本）/对客屏/券至 `category_id`（外键与 CHECK 先 `NOT VALID`）；`1195_massage_category_unification_validate.sql` 无事务 `VALIDATE` 并建部分索引与快捷键唯一索引。不改已结账单据、已入账流水与历史提成。回滚见 [1195](rollback/1195_massage_category_unification_validate.down.sql)、[1194](rollback/1194_massage_category_unification.down.sql)。
 - [#384 登记](https://github.com/tiebanyinshi/yuzu-2.0/issues/384#issuecomment-8250362867) · 泰格衣柜锁消费禁开模式（`consumption`）与免清洁卡清洁刷新幂等/作废（`locker_clean`）（店主 2026-12-31，[设计](LOCKERS_V8149.md)第 9 节），`1196_taige_locker_consumption_and_clean_op.sql` 动态放宽 `locker_sync_states_{desired,applied}_mode_check` 允许 `consumption` 并放宽 `idempotency_keys_op_type_check`、`op_fences_op_type_check` 允许 `locker_clean`（先 `NOT VALID`），同步更新列注释，`1197_taige_locker_consumption_and_clean_op_validate.sql` 无事务 `VALIDATE`。不改已有数据。回滚见 [1197](rollback/1197_taige_locker_consumption_and_clean_op_validate.down.sql)、[1196](rollback/1196_taige_locker_consumption_and_clean_op.down.sql)。
+- [#384 登记](https://github.com/tiebanyinshi/yuzu-2.0/issues/384#issuecomment-8254029563) · 娱乐部在餐厅只点、只退酒水（店主 2026-12-31，[设计](POSITIONS_V8118.md) 第 9 节），`1198_ent_restaurant_drinks.sql`：娱乐部两个岗位（`ent.lead`、`ent.staff`）的建议权限去掉 `dining.orderRestaurant`、`dining.voidRestaurant`，换成 `dining.orderRestaurantDrinks`、`dining.voidRestaurantDrinks`，先记 `position_config_log` 再写 `position_suggestions`；更新 `room_categories.order_outlets` 列注释（娱乐房型默认开点单）。不改表结构与业务账本。回滚见 [1198](rollback/1198_ent_restaurant_drinks.down.sql)。
 
 ## 8. 店主决策（2026-10-29 已签认）
 

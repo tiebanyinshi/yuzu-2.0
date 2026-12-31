@@ -1,10 +1,12 @@
 // 小程序网关的启动入口（小程序线）：node dist/gateway/index.js；配置见 src/gateway/config.ts 与 docs/MINIPROGRAM.md 第 6 节。
 
+import { applyGatewayNetTuning } from './net-tuning';
 import { buildGateway } from './app';
 import { loadGatewayConfig } from './config';
 import { createUpstream } from './upstream';
 import { createMockWechat, createWechat } from './wechat';
 
+applyGatewayNetTuning();
 const config = loadGatewayConfig();
 const wechat = config.mockWechat ? createMockWechat() : createWechat(config.wechat!.appId, config.wechat!.appSecret);
 const app = await buildGateway({ config, wechat, upstream: createUpstream(config.upstreamUrl, config.gatewayKey) });
