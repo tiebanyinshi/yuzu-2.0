@@ -876,7 +876,8 @@ test.describe('前端线 · 桌台（新版）· 照旧版补的（8.3.25）', (
       const c = await one;
       expect(c.totalAmount).toBe(dish.price);
       expect(c.bills.map((b) => b.tableSessionId)).toEqual([shared.id]);
-      // 主单照旧在用餐
+      // 主单照旧在用餐：写清还有一拨没结，不叫他按 F9 清台（试营业前排查，2026-12-31）
+      await expect(recent).toContainText(`${C1} 拼台还有 1 拨没结`);
       expect((await sessionOf(page, C1))?.id).toBe(host.id);
     } finally {
       await tearDown(page, ctx);
