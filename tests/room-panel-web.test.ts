@@ -19,14 +19,18 @@ describe('包房钟控轻量化云端热页（src/client/public/room-panel）', 
     const html = readFileSync(htmlPath, 'utf8');
     expect(html).toContain('href="./panel.css"');
     expect(html).toContain('src="./panel.js"');
-    // 不允许内联 <script> 代码块
-    const scriptTags = html.match(/<script\b[^>]*>[\s\S]*?<\/script>/gi) ?? [];
-    expect(scriptTags.length).toBe(1);
-    expect(scriptTags[0]).toMatch(/<script\s+src="\.\/panel\.js"\s+defer><\/script>/i);
+    // 严格只允许 1 个外链 defer 脚本标签且不含任何内联脚本文本
+    const lowerHtml = html.toLowerCase();
+    const firstScriptIdx = lowerHtml.indexOf('<script');
+    expect(firstScriptIdx).toBeGreaterThan(-1);
+    expect(lowerHtml.indexOf('<script', firstScriptIdx + 1)).toBe(-1);
+    const closeTagIdx = lowerHtml.indexOf('</script', firstScriptIdx);
+    expect(closeTagIdx).toBeGreaterThan(firstScriptIdx);
+    expect(html.slice(firstScriptIdx, closeTagIdx)).toBe('<script src="./panel.js" defer>');
     // 不允许内联 on*= 事件处理器
     expect(html).not.toMatch(/\son[a-z]+\s*=/i);
     // 不允许内联 <style>
-    expect(html).not.toMatch(/<style\b/i);
+    expect(lowerHtml).not.toContain('<style');
   });
 
   it('CSS 避开老 Android WebView 白屏特性（无 oklch / @layer / dvh / var(--)）', () => {
