@@ -165,9 +165,19 @@ test.describe('前端线 · 休闲娱乐（新版）', () => {
     const desk = page.getByTestId('leisure-desk');
     await expect(desk).toBeVisible();
     await expect(page.getByTestId('leisure-main')).toBeVisible();
-    await expect(page.getByTestId('leisure-side')).toBeVisible();
-    await expect(page.getByTestId('leisure-recent')).toContainText('还没有操作');
-    await expect(page.getByTestId('leisure-today')).toBeVisible();
+    if ((page.viewportSize()?.width ?? 1440) >= 1024) {
+      await expect(page.getByTestId('leisure-side')).toBeVisible();
+      await expect(page.getByTestId('leisure-recent')).toContainText('还没有操作');
+      await expect(page.getByTestId('leisure-today')).toBeVisible();
+    } else {
+      await expect(page.getByTestId('leisure-side')).toBeHidden();
+      await page.getByTestId('leisure-side-toggle').click();
+      await expect(page.getByTestId('leisure-side')).toBeVisible();
+      await expect(page.getByTestId('leisure-recent')).toContainText('还没有操作');
+      await expect(page.getByTestId('leisure-today')).toBeVisible();
+      await page.getByTestId('leisure-side-close').click();
+      await expect(page.getByTestId('leisure-side')).toBeHidden();
+    }
     await expect(desk.locator('input')).toHaveCount(1);
     await expect(page.getByTestId('leisure-input')).toBeFocused();
     // 读卡器连没连上常显在输入框下面（CI 上没有本机设备服务；店主有「看设备状态」）

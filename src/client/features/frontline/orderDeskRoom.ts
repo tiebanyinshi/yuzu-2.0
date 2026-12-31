@@ -44,6 +44,33 @@ export function roomOrderHref(base: string, tag: string, room: { key: string; co
   return `${base}?${q.toString()}`;
 }
 
+/** 房态页选「餐饮」去点单页的地址（轰趴房、足浴房等）：直达餐厅页签，并带白名单回跳地址与返回时选中的房卡 key */
+export function roomDiningHref(base: string, tag: string, room: { key: string; code: string }, back: string): string {
+  const q = new URLSearchParams({ tag, room: room.code, outlet: 'restaurant', back, backRoom: room.key });
+  return `${base}?${q.toString()}`;
+}
+
+/** 点单页地址上的安全回跳路径（仅认房态两页；带合法 backRoom / rk 时回去自动选中那间房） */
+export function orderBackOf(params: URLSearchParams): string | null {
+  const back = params.get('back') ?? '';
+  if (!(BACKS as readonly string[]).includes(back)) return null;
+  const rk = params.get('backRoom') ?? params.get('rk') ?? '';
+  return parseRoomKey(rk) !== null ? `${back}?rk=${encodeURIComponent(rk)}` : back;
+}
+
+/** 点单页地址上预设的出品口（只认 restaurant / water / fruit） */
+export function orderOutletOf(params: URLSearchParams): DiningOutlet | null {
+  const o = params.get('outlet');
+  return o && (ORDER_SWITCHES as readonly string[]).includes(o) ? (o as DiningOutlet) : null;
+}
+
+/** 点单页选好默认出品口：地址或房间送餐优先餐厅；娱乐部从水吧果吧侧栏进无房单时优先停在水吧，但不隐藏餐厅 */
+export function defaultOrderOutlet(outlets: readonly { key: DiningOutlet }[], opts: { preferWater: boolean; hasRoomDelivery: boolean }): DiningOutlet | null {
+  if (!outlets.length) return null;
+  if (opts.preferWater && !opts.hasRoomDelivery && outlets.some((o) => o.key === 'water')) return 'water';
+  return outlets[0]!.key;
+}
+
 /** 地址上带来的这间房；没带、带得不对为 null（照普通的手牌 + 送到房号点） */
 export function roomSpotOf(params: URLSearchParams): RoomSpot | null {
   const spot = {

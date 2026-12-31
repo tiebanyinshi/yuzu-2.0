@@ -97,8 +97,9 @@ test.describe('前端线 · 房态 · 记录查询的入口（店主 2026-12-13�
     await expectFits(page);
     await closed(page);
 
-    // ② 没选中房间输 cx：全店查询的窗口
-    await expect(page.getByTestId('room-idle')).toBeVisible();
+    // ② 没选中房间输 cx：全店查询的窗口（< 1024px 右栏为收起抽屉，只核对未选中房间）
+    if ((page.viewportSize()?.width ?? 1440) >= 1024) await expect(page.getByTestId('room-idle')).toBeVisible();
+    else await expect(page.getByTestId('room-detail')).toHaveCount(0);
     await command(page, 'cx');
     await expect(title).toHaveText('记录查询');
     await expect(dialog.getByTestId('room-records')).toBeVisible();

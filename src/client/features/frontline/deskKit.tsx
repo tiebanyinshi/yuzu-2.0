@@ -179,45 +179,52 @@ export function AskOption({ n, o, on, onPick, className, children }: { n: number
 export function AskPanel({ kit, className }: { kit: ReturnType<typeof useAsk>; className?: string }) {
   const { ask, cur, text, done } = kit;
   if (!ask) return null;
+  const hasOpts = !!ask.options?.length;
+  const canType = !hasOpts || !!ask.placeholder;
+  const showConfirm = !hasOpts || (canType && text.trim().length > 0);
+  const confirmLabel = !text.trim() && !hasOpts && ask.fallback !== undefined ? (ask.fallback === '' ? '不写，继续' : `用默认（${ask.fallback}）`) : '确定';
+  const showTouch = noKeys() || (canType && text.trim().length > 0);
   return (
     <div className={cn('rounded-[14px] border border-pine bg-card px-3.5 py-3 shadow-lift', className)} role="group" aria-label={ask.title} data-testid="ask-panel">
       <div className="flex flex-wrap items-baseline gap-x-3 gap-y-1">
         <span className="text-[14px] font-bold">{ask.title}</span>
         <span className="whitespace-pre-line text-[13px] text-ink-2">{ask.prompt}</span>
         <span className="ml-auto text-[12px] text-ink-3 nokeys:hidden">
-          {ask.options?.length ? (
+          {hasOpts ? (
             <>
               <Kbd>↑</Kbd> <Kbd>↓</Kbd> 或数字键选 ·{' '}
             </>
           ) : null}
           <Kbd>Enter</Kbd> 确定 · <Kbd>Esc</Kbd> 返回
         </span>
-        {/* iPad 没有回车、Esc 键：给两个按钮（有选项的直接点选项，不另给「确定」）；要敲字的另给「键盘输入」，点了才弹软键盘（店主 2026-12-15） */}
-        {noKeys() && (
-          <span className="ml-auto flex gap-1.5" data-testid="ask-touch">
-            {(!ask.options?.length || !!ask.placeholder) && (
+        {/* 平板 / 触屏免回车按钮：iPad 常显；有输入内容时全端都给出「确定」按钮，手输选项（工号/小时数等）不再必须按回车 */}
+        {showTouch && (
+          <span className="ml-auto flex flex-wrap gap-1.5" data-testid="ask-touch">
+            {noKeys() && canType && (
               <button
                 type="button"
                 onClick={kit.typeIn}
-                className="tap relative h-10 touch-manipulation rounded-[10px] border border-line bg-paper-2 px-4 text-[14px] font-semibold text-ink-2"
+                className="tap relative h-10 touch-manipulation rounded-[10px] border border-line bg-paper-2 px-3.5 text-[13.5px] font-semibold text-ink-2"
                 data-testid="ask-type"
               >
                 键盘输入
               </button>
             )}
-            {!ask.options?.length && (
-              <button type="button" onClick={kit.enter} className="tap relative h-10 touch-manipulation rounded-[10px] bg-pine px-4 text-[14px] font-semibold text-paper">
-                确定
+            {showConfirm && (
+              <button type="button" onClick={kit.enter} className="tap relative h-10 touch-manipulation rounded-[10px] bg-pine px-4 text-[13.5px] font-semibold text-paper" data-testid="ask-confirm">
+                {confirmLabel}
               </button>
             )}
-            <button
-              type="button"
-              onClick={() => done(null)}
-              className="tap relative h-10 touch-manipulation rounded-[10px] border border-line bg-paper-2 px-4 text-[14px] font-semibold text-ink-2"
-              data-testid="ask-back"
-            >
-              返回
-            </button>
+            {noKeys() && (
+              <button
+                type="button"
+                onClick={() => done(null)}
+                className="tap relative h-10 touch-manipulation rounded-[10px] border border-line bg-paper-2 px-3.5 text-[13.5px] font-semibold text-ink-2"
+                data-testid="ask-back"
+              >
+                返回
+              </button>
+            )}
           </span>
         )}
       </div>
@@ -248,6 +255,8 @@ export function DeskInput({
   onText,
   placeholder,
   name,
+  active,
+  onSubmit,
   children,
 }: {
   id: string;
@@ -262,27 +271,48 @@ export function DeskInput({
   placeholder: string;
   /** 没在问的时候这个框念作什么（aria-label） */
   name: string | undefined;
+  /** 框外额外的激活高亮（例如房态正在安排这一单） */
+  active?: boolean;
+  /** 触屏免回车提交：有输入文字或 iPad 模式下在输入框右侧显示「确定」按钮 */
+  onSubmit?: () => void;
   /** 框右边的一小句（正在提交、改完是多少……） */
   children?: ReactNode;
 }) {
+  const val = kit.ask ? kit.text : text;
+  const canGo = !!kit.ask || val.trim().length > 0;
   return (
-    <div className={cn('flex items-center gap-3 rounded-[14px] border bg-card px-4', boxClass, kit.ask ? 'border-pine' : 'border-line-strong focus-within:border-pine')}>
+    <div className={cn('flex items-center gap-3 rounded-[14px] border bg-card px-4', boxClass, kit.ask || active ? 'border-pine' : 'border-line-strong focus-within:border-pine')}>
       <span className={cn('rounded-md bg-paper-3 px-2 py-1 text-[12.5px] font-bold text-ink-2', labelClass)} data-testid={`${id}-input-label`}>
         {label}
       </span>
       <input
         ref={inputRef}
         autoFocus={autoFocusOn()}
-        value={kit.ask ? kit.text : text}
+        value={val}
         onChange={(e) => (kit.ask ? keys.onInput(e.target.value) : onText(e.target.value))}
         onKeyDown={(e) => void keys.onInputKey(e)}
         placeholder={placeholder}
         aria-label={kit.ask ? kit.ask.title : name}
         autoComplete="off"
+        autoCapitalize="off"
+        autoCorrect="off"
+        spellCheck={false}
+        enterKeyHint="go"
         className="h-full min-w-0 flex-1 bg-transparent text-[20px] font-bold outline-none placeholder:text-[14px] placeholder:font-normal placeholder:text-ink-4"
         data-testid={`${id}-input`}
       />
       {children}
+      {onSubmit && (noKeys() || val.trim().length > 0) && (
+        <button
+          type="button"
+          disabled={!canGo}
+          onClick={onSubmit}
+          className="tap relative h-9 shrink-0 touch-manipulation rounded-lg bg-pine px-3.5 text-[13.5px] font-semibold text-paper disabled:cursor-not-allowed disabled:bg-paper-3 disabled:text-ink-4"
+          data-testid={`${id}-input-go`}
+        >
+          确定
+        </button>
+      )}
     </div>
   );
 }
