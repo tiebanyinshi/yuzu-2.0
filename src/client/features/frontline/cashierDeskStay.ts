@@ -5,14 +5,14 @@
  * 结账带 stays（服务端再算一遍，对不上拒绝 STAY_AMOUNT_CHANGED）；要收的 = 离场的应收 + 留下的全额。
  * 已经先付够了的（全额是 0）不带。发票（CX14）：谁付款谁开、离场时开，替别人先付的也算付款人的。
  */
-import { useQueries, useQueryClient } from '@tanstack/react-query';
+import { useQuery, useQueryClient } from '@tanstack/react-query';
 import { formatYuan } from '@shared/money';
 import { checkoutReceivedOf, isPosRef, type CheckoutDetail } from '@shared/checkout';
 import { normalizeTagCode } from '@shared/frontdesk';
 import { DEPOSIT_REFUND_REF_REQUIRED, refundsByOrigin, TAG_DEPOSIT_METHOD_LABELS, type PrepayQuote, type TagDeposit } from '@shared/tag-deposit';
-import { api } from '../../lib/api';
 import { useLivePoll } from '../../lib/livePoll';
 import type { useToast } from '../../components/Toast';
+import { fetchPrepayQuotes } from '../frontdesk/queries';
 import type { Ask } from './cashierDeskModel';
 
 export interface StayLine {
@@ -22,32 +22,31 @@ export interface StayLine {
   amount: number | null;
 }
 
-export const stayQuoteKey = (id: number) => ['frontdesk', 'prepay-quote', id] as const;
+export const STAY_QUOTES_KEY = ['frontdesk', 'prepay-quote'] as const;
 
-/** 留下的几张此刻的全额；ready = 都取到了 */
+/** 留下的几张此刻的全额；ready = 都取到了（1 张走原单张 GET 保持兼容，多张走单个批量 POST 避免大团并发风暴） */
 export function useStays(stayIds: readonly number[], codeOf: (id: number) => string, enabled: boolean) {
-  const qs = useQueries({
-    queries: stayIds.map((id) => ({
-      queryKey: stayQuoteKey(id),
-      queryFn: () => api.get<PrepayQuote>(`/api/frontdesk/visits/${id}/prepay-quote`),
-      enabled,
-      staleTime: 0,
-    })),
+  const q = useQuery<PrepayQuote[]>({
+    queryKey: stayIds.length === 1 ? ['frontdesk', 'prepay-quote', stayIds[0]!] : ['frontdesk', 'prepay-quote', 'batch', stayIds.join(',')],
+    queryFn: () => fetchPrepayQuotes(stayIds),
+    enabled: enabled && stayIds.length > 0,
+    staleTime: 0,
   });
   // 和结账核对一样 30 秒重取一次：收款中别处给留下的这几张加了单、退了单，要收的跟着变（防并发 BK18）
   const qc = useQueryClient();
   const poll = async () => {
-    if (enabled) await Promise.all(stayIds.map((id) => qc.invalidateQueries({ queryKey: stayQuoteKey(id) })));
+    if (enabled && stayIds.length > 0) await qc.invalidateQueries({ queryKey: ['frontdesk', 'prepay-quote'] });
   };
   useLivePoll(poll, [qc, enabled, stayIds.join()], { intervalMs: 30_000 });
-  const lines: StayLine[] = stayIds.map((id, i) => ({ visitId: id, tagCode: codeOf(id), amount: qs[i]?.data?.currentDueCents ?? null }));
+  const amountById = new Map((q.data ?? []).map((item) => [item.visitId, item.currentDueCents]));
+  const lines: StayLine[] = stayIds.map((id) => ({ visitId: id, tagCode: codeOf(id), amount: amountById.get(id) ?? null }));
   const total = lines.reduce((n, l) => n + (l.amount ?? 0), 0);
   return {
     lines,
     total,
     ready: lines.every((l) => l.amount !== null),
-    fetching: qs.some((q) => q.isFetching),
-    failed: qs.some((q) => q.isError),
+    fetching: q.isFetching,
+    failed: q.isError,
     /** 结账请求里的 stays：全额是 0 的（已经先付够了）不带 */
     body: lines.flatMap((l) => (l.amount && l.amount > 0 ? [{ visitId: l.visitId, amount: l.amount }] : [])),
   };

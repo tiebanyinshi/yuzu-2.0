@@ -2,7 +2,7 @@
 //   · 每张点餐单的合计、行数、份数 = 这次挂账（同一个操作编号）记在这张手牌账单上的餐饮明细之和（之后退掉的也算：明细只作废、不删除），
 //     经办人是确认的那位服务员；
 //   · 这次挂账的操作编号在、业务类型是挂账、指向这次来访；
-//   · 这几条明细都有出品单，出品单上送到的桌号、口味备注与点餐单一致。
+//   · 这几条明细都有出品单，出品单上送到的桌号、整单备注与点餐单一致（兼容历史上整单备注曾写在单品备注列的老单）。
 
 import type { FrontdeskCheck } from '@shared/frontdesk';
 import { formatYuan } from '@shared/money';
@@ -20,7 +20,8 @@ export async function emenuCheck(db: Db): Promise<FrontdeskCheck> {
     WHERE s.amount <> o.total OR s.n <> o.line_count OR s.quantity <> o.quantity
        OR NOT EXISTS (SELECT 1 FROM idempotency_keys k WHERE k.key = o.client_key AND k.op_type = 'bill_post' AND k.ref_id = o.visit_id)
        OR EXISTS (SELECT 1 FROM bill_lines l LEFT JOIN kitchen_items ki ON ki.bill_line_id = l.id
-                  WHERE l.post_key = o.client_key AND (ki.id IS NULL OR ki.deliver_to <> o.table_name OR ki.note <> o.note))
+                  WHERE l.post_key = o.client_key
+                    AND (ki.id IS NULL OR ki.deliver_to <> o.table_name OR (ki.order_note <> o.note AND NOT (ki.order_note = '' AND ki.note = o.note))))
     ORDER BY o.id LIMIT 5`;
   const [t] = await db<{ n: number; amount: number }[]>`SELECT count(*)::int AS n, coalesce(sum(total), 0) AS amount FROM emenu_orders`;
   return {

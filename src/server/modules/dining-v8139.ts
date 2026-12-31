@@ -11,11 +11,12 @@ import type { FastifyInstance } from 'fastify';
 import { z } from 'zod';
 import { diningOutletsOf, type DiningOutletDef, type DiningRules } from '@shared/dining';
 import { MAX_SALE_WINDOWS, MAX_STATION_WINDOWS, windowsProblem, windowsText, type DiningSubtotals, type DishStationWindow, type DishWindow } from '@shared/dining-v8139';
+import { MAX_GROUP_CHECKOUT_VISITS } from '@shared/frontdesk';
 import type { Db, Tx } from '../db';
 import { guardAny, sessionReady } from '../auth/guard';
 import type { Deps } from '../lib/context';
 import { badRequest, notFound, unprocessable } from '../lib/errors';
-import { parse } from '../lib/validate';
+import { LARGE_GROUP_BODY_LIMIT, parse } from '../lib/validate';
 import { settingRow } from '../lib/store-settings';
 import { currentStoreId } from '../lib/store-context';
 
@@ -134,12 +135,19 @@ export function registerDiningV8139Routes(app: FastifyInstance, deps: Deps) {
 
   // 前台结账核对时「只看餐饮」：几张手牌各自的餐饮小计（只读）
   app.get('/api/frontdesk/dining-subtotals', { preHandler: guardAny('frontdesk.checkout', 'frontdesk.read') }, async (req) => {
-    const { visitIds } = parse(z.object({ visitIds: z.string().max(400) }), req.query ?? {});
+    const { visitIds } = parse(z.object({ visitIds: z.string().max(MAX_GROUP_CHECKOUT_VISITS * 14) }), req.query ?? {});
     const ids = visitIds
       .split(',')
       .filter(Boolean)
       .map((x) => Number(x));
-    if (ids.length === 0 || ids.length > 30 || ids.some((x) => !Number.isInteger(x) || x <= 0)) throw badRequest('手牌不对，请刷新后重试');
+    if (ids.length === 0 || ids.length > MAX_GROUP_CHECKOUT_VISITS || ids.some((x) => !Number.isInteger(x) || x <= 0)) throw badRequest('手牌不对，请刷新后重试');
     return diningSubtotals(sql, ids);
+  });
+  app.post('/api/frontdesk/dining-subtotals', { preHandler: guardAny('frontdesk.checkout', 'frontdesk.read'), bodyLimit: LARGE_GROUP_BODY_LIMIT }, async (req) => {
+    const { visitIds } = parse(
+      z.object({ visitIds: z.array(z.number().int().positive('手牌编号不正确')).min(1, '请选择手牌').max(MAX_GROUP_CHECKOUT_VISITS, `一次最多 ${MAX_GROUP_CHECKOUT_VISITS} 张手牌`) }),
+      req.body ?? {},
+    );
+    return diningSubtotals(sql, visitIds);
   });
 }

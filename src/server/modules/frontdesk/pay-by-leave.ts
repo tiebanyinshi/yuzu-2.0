@@ -15,7 +15,7 @@
 
 import { z } from 'zod';
 import type { FastifyInstance } from 'fastify';
-import type { PayByLeaveItem, PayByLeavePlan, VisitDetail } from '@shared/frontdesk';
+import { MAX_GROUP_CHECKOUT_VISITS, type PayByLeaveItem, type PayByLeavePlan, type VisitDetail } from '@shared/frontdesk';
 import { guard } from '../../auth/guard';
 import type { Tx } from '../../db';
 import { writeAudit } from '../../lib/audit';
@@ -23,7 +23,7 @@ import { ctxOf, type Deps, type OpContext } from '../../lib/context';
 import { conflict, notFound } from '../../lib/errors';
 import { currentStoreId } from '../../lib/store-context';
 import { dispatchClothesSync, stageClothesSyncTx } from '../locker-sync';
-import { idParam, parse } from '../../lib/validate';
+import { idParam, LARGE_GROUP_BODY_LIMIT, parse } from '../../lib/validate';
 import { assertOpen, businessDate, hashRequest, lockGroups, lockVisits, runIdempotent, saveKey } from './common';
 import { prepayQuote } from './prepay';
 import { leaveChoresOf, markLeft, type HeldTag } from './team-leave';
@@ -32,7 +32,11 @@ import { getVisit } from './visits';
 export const PayByLeaveInput = z.object({
   clientKey: z.uuid('缺少有效的操作编号，请刷新页面后重试'),
   /** 一起代付离场的另外几张（这张算第一张）；不带就只走这一张 */
-  with: z.array(z.number().int().positive('手牌编号不正确')).min(1, '至少一张').max(29, '一次最多 30 张一起离场').optional(),
+  with: z
+    .array(z.number().int().positive('手牌编号不正确'))
+    .min(1, '至少一张')
+    .max(MAX_GROUP_CHECKOUT_VISITS - 1, `一次最多 ${MAX_GROUP_CHECKOUT_VISITS} 张一起离场`)
+    .optional(),
 });
 
 /** 离场时写在账单锁上的原因、换牌记录的原因 */
@@ -188,11 +192,20 @@ export function registerPayByLeaveRoutes(app: FastifyInstance, deps: Deps) {
     ids: z
       .string('请选择手牌')
       .transform((v) => v.split(',').map(Number))
-      .pipe(z.array(z.number().int().positive('手牌编号不正确')).min(1).max(30, '一次最多 30 张')),
+      .pipe(z.array(z.number().int().positive('手牌编号不正确')).min(1).max(MAX_GROUP_CHECKOUT_VISITS, `一次最多 ${MAX_GROUP_CHECKOUT_VISITS} 张`)),
+  });
+  const PlanBody = z.object({
+    visitIds: z.array(z.number().int().positive('手牌编号不正确')).min(1, '请选择手牌').max(MAX_GROUP_CHECKOUT_VISITS, `一次最多 ${MAX_GROUP_CHECKOUT_VISITS} 张`),
   });
   app.get('/api/frontdesk/pay-by-leave-plan', { preHandler: guard('frontdesk.read') }, async (req) => {
     const { ids } = parse(PlanIds, req.query);
     return { plan: await deps.sql.begin('isolation level repeatable read read only', (tx) => payByLeavePlanOf(tx, deps, [...new Set(ids)], new Date())) };
   });
-  app.post('/api/frontdesk/visits/:id/pay-by-leave', { preHandler: guard('frontdesk.checkout') }, async (req) => payByLeave(deps, parse(idParam, req.params).id, req.body, ctxOf(req)));
+  app.post('/api/frontdesk/pay-by-leave-plan', { preHandler: guard('frontdesk.read'), bodyLimit: LARGE_GROUP_BODY_LIMIT }, async (req) => {
+    const { visitIds } = parse(PlanBody, req.body);
+    return { plan: await deps.sql.begin('isolation level repeatable read read only', (tx) => payByLeavePlanOf(tx, deps, [...new Set(visitIds)], new Date())) };
+  });
+  app.post('/api/frontdesk/visits/:id/pay-by-leave', { preHandler: guard('frontdesk.checkout'), bodyLimit: LARGE_GROUP_BODY_LIMIT }, async (req) =>
+    payByLeave(deps, parse(idParam, req.params).id, req.body, ctxOf(req)),
+  );
 }

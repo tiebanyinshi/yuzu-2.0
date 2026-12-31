@@ -25,6 +25,9 @@ test('depositBlock：收、退押金之前先说为什么办不了', async ({ st
     const no = depositBlock(true, { required: true, loading: false, ready: false });
     expect(no?.title).toBe('还没开班');
     expect(no?.body).toContain('开班');
+    const failed = depositBlock(true, { required: true, loading: false, ready: false, checkMessage: '当前班次加载失败' });
+    expect(failed?.title).toBe('当前班次加载失败');
+    expect(failed?.body).toContain('重试');
     expect(depositBlock(true, { required: true, loading: true, ready: false })?.title).toContain('正在查班次');
   });
 });

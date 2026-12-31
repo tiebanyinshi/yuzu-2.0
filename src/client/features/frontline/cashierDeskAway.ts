@@ -318,7 +318,7 @@ export function useAwayPayPlan(o: {
     if (!o.paying) setPlan(null);
   }, [o.paying]);
   // AW19：能刷的卡。跟着手牌详情重取（充了值、被拒了就是新的余额），应收变了最多付多少也跟着变
-  const visits = useVisitsBatch(plan ? plan.items.map((i) => i.visitId) : [], plan !== null);
+  const visits = useVisitsBatch(plan ? plan.items.map((i) => i.visitId) : [], plan !== null, { focusId: plan?.items[0]?.visitId ?? null });
   const members = useMemo(() => awayMembersOf(plan, visits.data), [plan, visits.data]);
   const st = o.awayOp.state;
   useEffect(() => {

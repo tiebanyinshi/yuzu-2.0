@@ -95,10 +95,12 @@ export async function previewCheckout(
 ): Promise<CheckoutPreview> {
   const ids = [...new Set(visitIds)];
   if (ids.length === 0) throw badRequest('请选择要结账的手牌');
-  // 会员到期的赠金先作废，员工核对的余额与入账时一致
+  // 会员到期的赠金先作废，员工核对的余额与入账时一致；只筛选真有到期未作废赠金的会员，避免大团里为无过期赠金的会员空跑循环查询
   if (!inTx) {
-    const memberIds = await deps.sql<{ memberId: number }[]>`SELECT DISTINCT member_id FROM visits WHERE id IN ${deps.sql(ids)} AND member_id IS NOT NULL`;
-    for (const m of memberIds) await expireMemberBonus(deps, m.memberId, at);
+    const memberIds = await deps.sql<{ memberId: number }[]>`
+      SELECT DISTINCT v.member_id FROM visits v JOIN bonus_lots b ON b.member_id = v.member_id
+      WHERE v.id IN ${deps.sql(ids)} AND v.member_id IS NOT NULL AND b.remaining > 0 AND b.expires_at <= ${at}`;
+    for (const m of memberIds) await expireMemberBonus(deps, Number(m.memberId), at);
   }
   const run = async (tx: Tx): Promise<CheckoutPreview> => {
     const rules = await loadFrontdeskRules(tx);
@@ -172,19 +174,45 @@ export async function previewCheckout(
     const deposits = await depositsOf(tx, ids, true);
     // 1206-06 / 07 / 08：门票按实际定票种（与结账同一个算法、同一份数据）
     const pickCtx = await loadTicketPick(tx, ids, deps.config.timezone);
+    const memberById = new Map(members.map((m) => [m.id, m]));
     for (const d of deposits) {
-      const m = members.find((x) => x.id === d.memberId);
+      const m = d.memberId === null ? undefined : memberById.get(d.memberId);
       if (m && d.split && !d.carried) {
         m.principalBalance += d.split.principal;
         m.bonusBalance += d.split.bonus;
       }
     }
+    const linesByBill = new Map<number, (typeof lines)[number][]>();
+    for (const l of lines) {
+      const list = linesByBill.get(l.billId);
+      if (list) list.push(l);
+      else linesByBill.set(l.billId, [l]);
+    }
+    const roomFeesByVisit = new Map<number, typeof roomFees>();
+    for (const f of roomFees) {
+      const list = roomFeesByVisit.get(f.visitId);
+      if (list) list.push(f);
+      else roomFeesByVisit.set(f.visitId, [f]);
+    }
+    const oneStepByVisit = new Map<number, typeof oneStep>();
+    for (const d of oneStep) {
+      const list = oneStepByVisit.get(d.visitId);
+      if (list) list.push(d);
+      else oneStepByVisit.set(d.visitId, [d]);
+    }
+    const usageDuesByVisit = new Map<number, typeof usageDues>();
+    for (const d of usageDues) {
+      const list = usageDuesByVisit.get(d.visitId);
+      if (list) list.push(d);
+      else usageDuesByVisit.set(d.visitId, [d]);
+    }
     const visits = rows.map((r) => {
       const extension = r.memberId ? (extensions.get(Number(r.memberId)) ?? null) : null;
       const graceMinutes = rules.overtimeGraceMinutes + (extension?.minutes ?? 0);
-      const fees = roomFees.filter((f) => f.visitId === Number(r.id));
-      const stayFees = oneStep.filter((d) => d.visitId === Number(r.id)).map((d) => ({ stayId: d.stayId, stayNo: d.stayNo, roomNo: d.roomNo, amount: d.dueAmount }));
-      const usageFees = usageDues.filter((d) => d.visitId === Number(r.id)).map((d) => ({ usageId: d.usageId, usageNo: d.usageNo, spaceCode: d.spaceCode, amount: d.amount }));
+      const vid = Number(r.id);
+      const fees = roomFeesByVisit.get(vid) ?? [];
+      const stayFees = (oneStepByVisit.get(vid) ?? []).map((d) => ({ stayId: d.stayId, stayNo: d.stayNo, roomNo: d.roomNo, amount: d.dueAmount }));
+      const usageFees = (usageDuesByVisit.get(vid) ?? []).map((d) => ({ usageId: d.usageId, usageNo: d.usageNo, spaceCode: d.spaceCode, amount: d.amount }));
       const feeAmount = fees.reduce((n, f) => n + f.quote.amount, 0) + stayFees.reduce((n, f) => n + f.amount, 0) + usageFees.reduce((n, f) => n + f.amount, 0);
       const t = pickVisitTicket(pickCtx, r, ticketEnd(r, at), graceMinutes);
       return {
@@ -199,12 +227,10 @@ export async function previewCheckout(
         checkedInAt: r.checkedInAt,
         groupId: r.groupId,
         linesAmount: r.linesAmount,
-        lines: lines
-          .filter((l) => l.billId === r.billId)
-          .map(({ billId: _b, ...l }) => {
-            const roomFee = feeLineOf.get(Number(l.id));
-            return { ...l, discount: lineDiscounts.byLine.get(Number(l.id)) ?? 0, discountRule: lineDiscounts.ruleByLine.get(Number(l.id)) ?? null, ...(roomFee ? { roomFee } : {}) };
-          }),
+        lines: (linesByBill.get(r.billId) ?? []).map(({ billId: _b, ...l }) => {
+          const roomFee = feeLineOf.get(Number(l.id));
+          return { ...l, discount: lineDiscounts.byLine.get(Number(l.id)) ?? 0, discountRule: lineDiscounts.ruleByLine.get(Number(l.id)) ?? null, ...(roomFee ? { roomFee } : {}) };
+        }),
         ticket: t
           ? {
               typeId: t.typeId,
@@ -317,9 +343,10 @@ export async function previewCheckout(
       })),
       { holdLineIds: new Set(holds.flatMap((h) => h.lineIds ?? [])), off: opts.massageGift === false },
     );
+    const giftByVisit = new Map(gift.plan.visits.map((x) => [x.visitId, x]));
     let giftTotal = 0;
     for (const v of visitsOut) {
-      const g = gift.plan.visits.find((x) => x.visitId === Number(v.visitId));
+      const g = giftByVisit.get(Number(v.visitId));
       if (!v.ticket || !g || g.amount <= 0) continue;
       v.ticket.gift = { amount: g.amount, note: massageGiftNote(g) };
       v.lineDiscount += g.amount;

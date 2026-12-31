@@ -7,7 +7,8 @@ import { api, errorMessage } from '../../lib/api';
 import { useCan, useSession } from '../../lib/session';
 import { cn } from '../../lib/utils';
 import { useToast } from '../../components/Toast';
-import { Button, Field, MoneyInput, Notice, Select } from '../../components/ui';
+import { LoadFailed } from '../../components/LoadFailed';
+import { Button, Card, Field, MoneyInput, Notice, SectionTitle, Select, Skeleton } from '../../components/ui';
 
 // 收款前必须先开班（R1.2，店主 2026-10-29 签认，经营规则可关闭）：充值、结账、反结账的页面上没有开班时就地开班，
 // 不用先跳到「交班」页。服务端同样核对（SHIFT_REQUIRED），页面只是提前提示。
@@ -21,16 +22,14 @@ export const shiftKeys = {
 
 /**
  * 交班方式与各钱箱此刻的班次（v0.7.28 ⑨）：开班表单按它显示「只填备用金」（按人交班）或「选钱箱、开班或加入」（按钱箱交班）。
- * 加载完之前按登录时的规则显示（后台刚切换时以接口为准）。
+ * 后台可能刚切换方式，等钱箱接口确认后再显示开班或加入。
  */
-export function useDrawerBoard(enabled = true) {
-  const session = useSession();
+function useDrawerBoard(enabled: boolean) {
   return useQuery({
     queryKey: shiftKeys.drawers,
     queryFn: () => api.get<DrawerBoard>('/api/shifts/drawers'),
     enabled,
     refetchInterval: 30_000,
-    placeholderData: { mode: session.rules.shiftMode ?? 'person', drawers: [], mine: null },
   });
 }
 
@@ -128,29 +127,70 @@ export function useShiftReady(enabled = true) {
   const session = useSession();
   const required = session.rules.requireOpenShift;
   const current = useCurrentShift(enabled && required);
+  const ready = !required || !!current.data?.shift;
+  const loading = required && current.isPending;
+  const failed = !ready && !loading && (current.isError || current.data?.shift !== null);
   return {
     required,
-    loading: required && current.isPending,
-    ready: !required || !!current.data?.shift,
+    loading,
+    ready,
+    current,
+    checkMessage: loading ? '正在查班次' : failed ? '当前班次加载失败' : null,
     shift: current.data?.shift ?? null,
   };
+}
+
+/** 收银台进入收款后由开班提示提供重试，页头不重复放按钮。 */
+export function ShiftStatus({ state, showRetry }: { state: ReturnType<typeof useShiftReady>; showRetry: boolean }) {
+  if (!state.required) return null;
+  if (state.ready) return '已开班';
+  if (!state.checkMessage) return '还没开班，开班后才能收款';
+  return (
+    <>
+      {state.checkMessage}
+      {showRetry && !state.loading && (
+        <Button size="sm" variant="ghost" loading={state.current.isFetching} onClick={() => void state.current.refetch()}>
+          重试
+        </Button>
+      )}
+    </>
+  );
 }
 
 /**
  * 开班表单（交班页与收款页共用）：按人交班时登记钱箱里的备用金后开班；
  * 按钱箱交班时选钱箱——这个钱箱已经开班就「加入」，还没开班就登记备用金开班。
  */
-export function StartShiftForm({ compact, onStarted }: { compact?: boolean; onStarted?: (s: ShiftRecord) => void }) {
+export function StartShiftForm({ current, action, compact, onStarted }: { current?: ReturnType<typeof useCurrentShift>; action?: string; compact?: boolean; onStarted?: (s: ShiftRecord) => void }) {
+  const session = useSession();
   const qc = useQueryClient();
   const toast = useToast();
-  const board = useDrawerBoard();
+  // 跨钱箱退款由调用方确认没有当班钱箱。其余入口只在本人确实无班时查钱箱。
+  const confirmed = !current || (current.isSuccess && current.data?.shift === null);
+  const board = useDrawerBoard(confirmed);
   const [cash, setCash] = useState('');
   const [pick, setPick] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
+  // 重查时保留已填的备用金和所选钱箱，不把失败降成按人开班。
+  if (current && !confirmed) return <LoadFailed title="当前班次加载失败" onRetry={() => void current.refetch()} retrying={current.isFetching} />;
+  if (board.isPending) return <Skeleton className={compact ? 'h-16' : 'h-48'} />;
+  if (board.isError) return <LoadFailed title="钱箱信息加载失败" onRetry={() => void board.refetch()} retrying={board.isFetching} />;
+  if (current && board.data.mine !== null) {
+    return (
+      <LoadFailed
+        title="班次有变化，请重新核对"
+        onRetry={() => {
+          void current.refetch();
+          void board.refetch();
+        }}
+        retrying={current.isFetching || board.isFetching}
+      />
+    );
+  }
   const cents = parseYuan(cash || '0');
-  const drawerMode = board.data?.mode === 'drawer';
-  const drawers = board.data?.drawers ?? [];
+  const drawerMode = board.data.mode === 'drawer';
+  const drawers = board.data.drawers;
   // 没选过时：先选已经开班的钱箱（来接班的人多半是加入），否则第一个启用的
   const drawer = drawers.find((d) => d.key === pick) ?? drawers.find((d) => d.shift) ?? drawers.find((d) => d.active) ?? null;
   const done = async (s: ShiftRecord, title: string) => {
@@ -185,41 +225,38 @@ export function StartShiftForm({ compact, onStarted }: { compact?: boolean; onSt
       <MoneyInput value={cash} onChange={(e) => setCash(e.target.value)} aria-label="备用金" data-testid="shift-opening-cash" />
     </Field>
   );
-  if (drawerMode) {
-    const names = (d: (typeof drawers)[number]) => d.shift!.members.map((m) => m.staffName).join('、') || '没有人';
-    return (
-      <>
-        <div className={cn('flex flex-wrap items-end gap-3', compact ? 'mt-2' : 'mt-4')} data-testid="shift-drawer-form">
-          <Field label="钱箱" className={compact ? 'w-[240px]' : 'w-[280px]'}>
-            <Select value={drawer?.key ?? ''} onChange={(e) => setPick(e.target.value)} aria-label="钱箱" data-testid="shift-drawer">
-              {drawers.length === 0 && <option value="">没有启用的钱箱</option>}
-              {drawers.map((d) => (
-                <option key={d.key} value={d.key}>
-                  {d.name}
-                  {d.shift ? `（当班：${names(d)}）` : d.active ? '（还没开班）' : '（已停用）'}
-                </option>
-              ))}
-            </Select>
-          </Field>
-          {drawer?.shift ? (
-            <Button variant="primary" size={compact ? 'md' : 'lg'} loading={busy} onClick={() => void join()} data-testid="shift-join-submit">
-              加入{drawer.name}
+  const names = (d: (typeof drawers)[number]) => d.shift!.members.map((m) => m.staffName).join('、') || '没有人';
+  const form = drawerMode ? (
+    <>
+      <div className={cn('flex flex-wrap items-end gap-3', compact ? 'mt-2' : 'mt-4')} data-testid="shift-drawer-form">
+        <Field label="钱箱" className={compact ? 'w-[240px]' : 'w-[280px]'}>
+          <Select value={drawer?.key ?? ''} onChange={(e) => setPick(e.target.value)} aria-label="钱箱" data-testid="shift-drawer">
+            {drawers.length === 0 && <option value="">没有启用的钱箱</option>}
+            {drawers.map((d) => (
+              <option key={d.key} value={d.key}>
+                {d.name}
+                {d.shift ? `（当班：${names(d)}）` : d.active ? '（还没开班）' : '（已停用）'}
+              </option>
+            ))}
+          </Select>
+        </Field>
+        {drawer?.shift ? (
+          <Button variant="primary" size={compact ? 'md' : 'lg'} loading={busy} onClick={() => void join()} data-testid="shift-join-submit">
+            加入{drawer.name}
+          </Button>
+        ) : (
+          <>
+            {cashField}
+            <Button variant="primary" size={compact ? 'md' : 'lg'} disabled={cents === null || !drawer?.active} loading={busy} onClick={() => void start()} data-testid="shift-start-submit">
+              在{drawer?.name ?? '钱箱'}开班
             </Button>
-          ) : (
-            <>
-              {cashField}
-              <Button variant="primary" size={compact ? 'md' : 'lg'} disabled={cents === null || !drawer?.active} loading={busy} onClick={() => void start()} data-testid="shift-start-submit">
-                在{drawer?.name ?? '钱箱'}开班
-              </Button>
-            </>
-          )}
-        </div>
-        <p className="mt-1.5 text-[12px] text-ink-3">按钱箱交班：同一个钱箱的人在同一个班次上，收款都记进来；交班时点这个钱箱的钱。</p>
-        {error && <Notice tone="error" title={error} className="mt-3" />}
-      </>
-    );
-  }
-  return (
+          </>
+        )}
+      </div>
+      <p className="mt-1.5 text-[12px] text-ink-3">按钱箱交班：同一个钱箱的人在同一个班次上，收款都记进来；交班时点这个钱箱的钱。</p>
+      {error && <Notice tone="error" title={error} className="mt-3" />}
+    </>
+  ) : (
     <>
       <div className={cn('flex flex-wrap items-end gap-3', compact ? 'mt-2' : 'mt-4')}>
         {cashField}
@@ -230,6 +267,27 @@ export function StartShiftForm({ compact, onStarted }: { compact?: boolean; onSt
       {error && <Notice tone="error" title={error} className="mt-3" />}
     </>
   );
+  if (!compact) {
+    return (
+      <Card className="p-5" data-testid="shift-start">
+        <SectionTitle>开班</SectionTitle>
+        <p className="mt-1 text-[13px] text-ink-3">
+          {drawerMode ? '选你所在的钱箱，已有班次就点「加入」。' : '登记抽屉里的备用金后开始当班。'}
+          {session.rules.requireOpenShift ? '充值、结账、反结账前都要先开班。' : ''}
+        </p>
+        {form}
+      </Card>
+    );
+  }
+  if (!action) return form;
+  return (
+    <div data-testid="shift-gate">
+      <Notice tone="warning" icon={<ClipboardCheck className="size-4" />} title={`${action}前要先开班`}>
+        {drawerMode ? '选你所在的钱箱，已有班次就点「加入」。' : '登记钱箱里的备用金后继续办理。'}
+        {form}
+      </Notice>
+    </div>
+  );
 }
 
 /**
@@ -237,16 +295,9 @@ export function StartShiftForm({ compact, onStarted }: { compact?: boolean; onSt
  * 服务端以 SHIFT_REQUIRED / SHIFT_CLOSED 拒绝时（班次可能刚在别处交班），调用方刷新当前班次，这里随之出现。
  */
 export function ShiftGate({ action }: { action: string }) {
-  const { required, ready, loading } = useShiftReady();
+  const { required, ready, loading, current } = useShiftReady();
   if (loading || !required || ready) return null;
-  return (
-    <div data-testid="shift-gate">
-      <Notice tone="warning" icon={<ClipboardCheck className="size-4" />} title={`${action}前要先开班`}>
-        收款记到你当班的交班表里：登记钱箱里的备用金后开班（按钱箱交班时选钱箱，已经开班的点「加入」），再继续办理这一笔（交班时按备用金与当班收款核对现金）。
-        <StartShiftForm compact />
-      </Notice>
-    </div>
-  );
+  return <StartShiftForm current={current} compact action={action} />;
 }
 
 /** 收款被拒绝是因为没有开班或班次刚交班：刷新当前班次，让页面上的开班提示出现 */

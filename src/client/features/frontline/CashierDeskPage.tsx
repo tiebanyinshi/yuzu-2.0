@@ -32,7 +32,7 @@ import { Money } from '../../components/Money';
 import { useToast } from '../../components/Toast';
 import { useCashierTopUp } from './cashierDeskTopUp';
 import { loadPending, scopeVisits, usePayTerminalStatus } from '../pay/ScanPay';
-import { useShiftReady } from '../shift/ShiftGate';
+import { ShiftStatus, useShiftReady } from '../shift/ShiftGate';
 import { backfillBody, backfillSummary, useBackfill } from '../frontdesk/backfill';
 import { openPrebill } from '../frontdesk/hotkeys';
 import { cashChange, useCashRules, usePayRows } from '../frontdesk/payments';
@@ -54,7 +54,7 @@ import { CMDS, countCardOf, LOCKED_CMDS, giftMemberOf, itemDirect, lookupInfoOf,
 import { CashierDeskReceipt, CashierDeskTeam } from './CashierDeskSide';
 import { billGate, chooseAll, choiceOf, payRoute, remainingAfter, ticksOf, useAnchoredTeam, useMateChoices, useMateTicks, useNextGate, useScannedTags, type MateChoice } from './cashierDeskTeam';
 import { nowAmountOf } from './cashierDeskGoLabel';
-import { stayQuoteKey, useStays } from './cashierDeskStay';
+import { STAY_QUOTES_KEY, useStays } from './cashierDeskStay';
 import { heldOffsetOf, notifyOverPaid, payByNote, rechargeNeedOf, serviceFeeView, walletLeftOf, walletPick } from './cashierDeskPay';
 import { leaveForPerk, PERK_CMDS, payFixOf, usePerks, useStagedDue } from './cashierDeskPerks';
 import { CashierDeskWalletDialogs, TopUpButton, useStalePayRefresh, type NewCard } from './cashierDeskWallet';
@@ -328,7 +328,7 @@ export function CashierDeskPage() {
     if (leave === 'loading') return teamLeave.wait(payIds); // CX89：分账没取到不先按全额收，再取一次
     resetPay();
     // CX12：留下的几张按开始收款这一刻重新取一次全额
-    for (const id of stayIds) void qc.invalidateQueries({ queryKey: stayQuoteKey(id) });
+    if (stayIds.length > 0) void qc.invalidateQueries({ queryKey: STAY_QUOTES_KEY });
     setPaying(true);
     window.setTimeout(() => autoFocusField(inputRef.current), 30);
   };
@@ -658,6 +658,7 @@ export function CashierDeskPage() {
   const payGo = () => {
     if (!paying || op.locked) return;
     setPayNote(null);
+    if (shiftReady.checkMessage) return toast({ tone: 'error', title: shiftReady.checkMessage, body: '请在收款区核对班次' });
     if (!shiftReady.ready) return toast({ tone: 'error', title: '还没开班', body: '在中间先开班，开完接着收' });
     if (payStep) {
       const code = payText.trim().replace(/\s/g, '');
@@ -1190,7 +1191,9 @@ export function CashierDeskPage() {
             <Money cents={stats.unsettledCents} className="font-semibold text-ink" />
           </span>
         )}
-        <span className="ml-auto text-[12.5px] text-ink-3">{shiftReady.required ? (shiftReady.ready ? '已开班' : '还没开班，开班后才能收款') : ''}</span>
+        <span className="ml-auto text-[12.5px] text-ink-3">
+          <ShiftStatus state={shiftReady} showRetry={!paying} />
+        </span>
         <TopUpButton topUp={topUp} />
       </header>
 

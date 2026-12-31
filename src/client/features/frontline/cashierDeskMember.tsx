@@ -24,9 +24,11 @@ import { useVisitOp } from './visitOps';
  * 两张都在这次的组里才算（与原来页面上的一样）
  */
 export function useServerPayBy(v: VisitDetail | null, open: boolean, mates: readonly Mate[]): Record<number, number> {
+  const pinnedIds = useMemo(() => new Set(mates.filter((m) => m.merged).map((m) => m.visitId)), [mates]);
   const batch = useVisitsBatch(
     mates.map((m) => m.visitId),
     !!v && open,
+    { focusId: v?.id ?? null, lazy: true, pinnedIds },
   );
   return useMemo(() => {
     const ids = new Set(mates.map((m) => m.visitId));

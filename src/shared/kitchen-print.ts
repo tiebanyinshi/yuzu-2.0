@@ -146,6 +146,8 @@ export interface KitchenPrinterOption {
   enabled: boolean;
   status: DeviceStatus;
   statusCode: DeviceErrorCode | null;
+  /** 是否为浏览器 WebUSB 直连出单机（不受「本机打印」模式限制，只要对应浏览器开着页面即可自动接单） */
+  webusb?: boolean;
 }
 
 // ───────────────────────── 注意项 ─────────────────────────

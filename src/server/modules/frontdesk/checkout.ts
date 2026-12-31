@@ -408,12 +408,16 @@ export async function checkout(deps: Deps, raw: CheckoutInputData, ctx: OpContex
     // 先锁这几位所在房间开着的登记单与在计费的计费单（同房的客人分开同时结账时排着队，后结的看得见先结的已经走了，见 lockRoomFeeRoomsTx）
     await lockRoomFeeRoomsTx(tx, ids);
     const roomFees = await cashierRoomFees(tx, ids, at);
-    for (const r of priced) r.amount += roomFees.filter((f) => f.visitId === Number(r.id)).reduce((n, f) => n + f.quote.amount, 0);
+    const roomFeeAmt = new Map<number, number>();
+    for (const f of roomFees) roomFeeAmt.set(f.visitId, (roomFeeAmt.get(f.visitId) ?? 0) + f.quote.amount);
+    for (const r of priced) r.amount += roomFeeAmt.get(Number(r.id)) ?? 0;
     // 5e-4a：退房要补的客房房费与收银台算的房态房费一样算进应收、服务费基数（不打会员折扣、不进券的抵扣，与预览同一个算法）
     // 5e-4a：轰趴房「结束并结账」——结束要收的房费同样算进付费那位的应收与服务费基数（使用单在入账时才锁，锁住以后再算一次）
     const usagePlans = await planUsageCheckoutsTx(tx, { visitIds: ids, requests: input.usageCheckouts ?? [], at });
     const stayFees = [...stayPlans.map((sp) => ({ visitId: sp.visitId, quote: { amount: sp.dueAmount } })), ...usagePlans.map((up) => ({ visitId: up.visitId, quote: { amount: up.amount } }))];
-    for (const r of priced) r.amount += stayFees.filter((f) => f.visitId === Number(r.id)).reduce((n, f) => n + f.quote.amount, 0);
+    const stayFeeAmt = new Map<number, number>();
+    for (const f of stayFees) stayFeeAmt.set(f.visitId, (stayFeeAmt.get(f.visitId) ?? 0) + f.quote.amount);
+    for (const r of priced) r.amount += stayFeeAmt.get(Number(r.id)) ?? 0;
     // 8.3.32 门票打折（改价失效的整笔拒绝）；门店需求 1205-00 服务费：店主 2026-12-07 CX03 一律折后——每位客人的计费基数（门票打折以后），
     // 再扣掉收款里的会员折扣、券、次卡、团购券、优惠（各自的金额在下面按自己的算法核对，对不上整笔拒绝），乘比例、按基数分到各人，
     // 算进各自的应收（checkout-charges.ts，与结账核对、页面同一个算法）
@@ -551,6 +555,8 @@ export async function checkout(deps: Deps, raw: CheckoutInputData, ctx: OpContex
     // 门票作为明细挂到账单（免票不挂），与本次结账共用操作编号
     const ticketLineOf = new Map<number, number>();
     const feeLineOf = new Map<number, number>();
+    const giftByVisit = new Map(gift.plan.visits.map((x) => [x.visitId, x]));
+    const billIdByVisit = new Map(priced.map((r) => [Number(r.id), r.billId]));
     for (const r of priced) {
       if (r.ticket.amount > 0) {
         // 8.3.31 一键降档的在名字上写明降了几档（结账单、日结看得到）；1206-06 / 07 / 08 写定出来的票种（几张票的写「A + B」）与档；
@@ -572,7 +578,7 @@ export async function checkout(deps: Deps, raw: CheckoutInputData, ctx: OpContex
           lineDiscount.lineIds.add(line!.id);
         }
         // 按摩礼遇（AY14）：减掉的记成门票那一行的自动折扣（与门票打折不会同时有：打过折的门票不减）
-        const g = gift.plan.visits.find((x) => x.visitId === Number(r.id));
+        const g = giftByVisit.get(Number(r.id));
         if (g && g.amount > 0) {
           await insertAutoDiscount(tx, {
             lineId: line!.id,
@@ -616,7 +622,7 @@ export async function checkout(deps: Deps, raw: CheckoutInputData, ctx: OpContex
 
     // CX104：团员离场时打过的会员折扣记成那几行的自动折扣（门票已挂上；在最后那一单的会员折扣、券之前，它们按有折扣的行排除）
     const leaveLines = await postLeaveDiscounts(tx, leave, round, {
-      billOf: (visitId) => priced.find((r) => Number(r.id) === visitId)!.billId,
+      billOf: (visitId) => billIdByVisit.get(visitId)!,
       ticketLineOf,
       staffId: ctx.actor.id,
       opKey: key,
@@ -809,7 +815,7 @@ export async function checkout(deps: Deps, raw: CheckoutInputData, ctx: OpContex
     // 房费挂到账单上，记哪张登记单收过、房间事件。挂在会员折扣与记收款以后：房费不打会员折扣、不进券的抵扣（与核对、预览一致）——
     // 先挂再记收款时，券、次卡按挂上以后的明细重算（redeemCoupon 重读 couponLines），限部门的折扣券多算房费那一行，整笔报「券额变了」（与 #803 客房同一个缺陷）
     if (roomFees.length) {
-      await chargeCashierRoomFeesTx(tx, roomFees, { billOf: (visitId) => priced.find((r) => Number(r.id) === visitId)!.billId, key, at, today: date, staffId: ctx.actor.id });
+      await chargeCashierRoomFeesTx(tx, roomFees, { billOf: (visitId) => billIdByVisit.get(visitId)!, key, at, today: date, staffId: ctx.actor.id });
     }
     // 5e-4a（JG45）：退房并结账——要补的客房房费挂上、入住单退房、房间待打扫（与前台退房一样）。挂在记收款以后：券、次卡按核对时的明细
     // 重新核对与计算（redeemCoupon 重读 couponLines），补的这一行不进券的抵扣（与核对、预览一致，Codex #803 P1）；在部门快照之前，快照照样算进它
@@ -817,7 +823,7 @@ export async function checkout(deps: Deps, raw: CheckoutInputData, ctx: OpContex
     // 5e-4a：结束并结账——登记单 → 使用单（与结账收尾同一个顺序），挂房费、结束使用单；同样挂在记收款以后（不进券、次卡的抵扣）、部门快照以前
     await endUsagesAtCheckoutTx(tx, usagePlans, {
       visitIds: ids,
-      billOf: (visitId) => priced.find((r) => Number(r.id) === visitId)!.billId,
+      billOf: (visitId) => billIdByVisit.get(visitId)!,
       at,
       date,
       key,

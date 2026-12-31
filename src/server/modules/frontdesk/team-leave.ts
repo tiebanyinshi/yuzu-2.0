@@ -60,7 +60,7 @@ import {
   type TeamSplitLine,
 } from '@shared/group-reception';
 import type { PriceTier } from '@shared/catalog';
-import { TAG_PLACEHOLDER_MARK } from '@shared/frontdesk';
+import { MAX_GROUP_CHECKOUT_VISITS, TAG_PLACEHOLDER_MARK } from '@shared/frontdesk';
 import type { CheckoutPreview } from '@shared/checkout';
 import { dealLineName } from '@shared/group-deal';
 import type { LeaveMemberDiscount } from '@shared/leave-discount';
@@ -79,7 +79,7 @@ import { ctxOf, type Deps, type OpContext } from '../../lib/context';
 import { conflict, forbidden, notFound, unprocessable } from '../../lib/errors';
 import { currentStoreId, forEachStore } from '../../lib/store-context';
 import { eachIsolated } from '../../lib/throttle';
-import { idParam, parse } from '../../lib/validate';
+import { idParam, LARGE_GROUP_BODY_LIMIT, parse } from '../../lib/validate';
 import { openSessionsOf } from '../clockroom';
 import { notify } from '../oa/index';
 import { claimPrepayScans } from '../pay-terminal';
@@ -141,7 +141,7 @@ const TeamLeaveInput = z.object({
       }),
     )
     .min(1, '至少一张')
-    .max(29, '一次最多 30 张一起离场')
+    .max(MAX_GROUP_CHECKOUT_VISITS - 1, `一次最多 ${MAX_GROUP_CHECKOUT_VISITS} 张一起离场`)
     .optional(),
 });
 type TeamLeaveData = z.infer<typeof TeamLeaveInput>;
@@ -1305,7 +1305,7 @@ export function registerTeamLeaveRoutes(app: FastifyInstance, deps: Deps) {
     const { id } = parse(idParam, req.params);
     return { split: await sql.begin('isolation level repeatable read read only', (tx) => teamSplitOf(tx, deps, id, new Date())) };
   });
-  app.post('/api/frontdesk/visits/:id/team-leave', { preHandler: guard('frontdesk.checkout') }, async (req) => {
+  app.post('/api/frontdesk/visits/:id/team-leave', { preHandler: guard('frontdesk.checkout'), bodyLimit: LARGE_GROUP_BODY_LIMIT }, async (req) => {
     const { id } = parse(idParam, req.params);
     return teamLeave(deps, id, req.body, ctxOf(req));
   });
@@ -1314,11 +1314,18 @@ export function registerTeamLeaveRoutes(app: FastifyInstance, deps: Deps) {
     ids: z
       .string('请选择手牌')
       .transform((v) => v.split(',').map(Number))
-      .pipe(z.array(z.number().int().positive('手牌编号不正确')).min(1).max(30, '一次最多 30 张')),
+      .pipe(z.array(z.number().int().positive('手牌编号不正确')).min(1).max(MAX_GROUP_CHECKOUT_VISITS, `一次最多 ${MAX_GROUP_CHECKOUT_VISITS} 张`)),
+  });
+  const PlanBody = z.object({
+    visitIds: z.array(z.number().int().positive('手牌编号不正确')).min(1, '请选择手牌').max(MAX_GROUP_CHECKOUT_VISITS, `一次最多 ${MAX_GROUP_CHECKOUT_VISITS} 张`),
   });
   app.get('/api/frontdesk/team-leave-plan', { preHandler: guard('frontdesk.read') }, async (req) => {
     const { ids } = parse(PlanIds, req.query);
     return { plan: await sql.begin('isolation level repeatable read read only', (tx) => teamLeavePlanOf(tx, deps, [...new Set(ids)], new Date())) };
+  });
+  app.post('/api/frontdesk/team-leave-plan', { preHandler: guard('frontdesk.read'), bodyLimit: LARGE_GROUP_BODY_LIMIT }, async (req) => {
+    const { visitIds } = parse(PlanBody, req.body);
+    return { plan: await sql.begin('isolation level repeatable read read only', (tx) => teamLeavePlanOf(tx, deps, [...new Set(visitIds)], new Date())) };
   });
   app.get('/api/frontdesk/team-leaves', { preHandler: guard('frontdesk.read') }, async () => ({ teams: await teamLeavesPending(sql) }));
   // 收银台改版 CX23：负责人先离场的预授权（登记、做单、撤销、清单）

@@ -92,19 +92,34 @@ test.describe('待确认操作在关闭、刷新、重新登录后仍可处理',
     const countBefore = await rechargeCount(page, '唐果');
 
     // 请求到达服务器并入账，但浏览器收到 503（模拟成功响应在网络中断时丢失）
+    const posts: string[] = [];
     await page.route('**/api/recharges', async (route) => {
-      await route.fetch();
+      posts.push(route.request().postDataJSON().idempotencyKey);
+      await expect(await route.fetch({ maxRedirects: 0 })).toBeOK();
       await route.fulfill({ status: 503, body: 'Service Unavailable' });
     });
     await prepareRecharge(page, /轻享 300/, '现金');
     await page.getByRole('button', { name: /确认入账/ }).click();
     await expect(page.getByText('结果待确认').first()).toBeVisible();
-    await page.unroute('**/api/recharges');
 
-    // 直接关闭面板：页面顶部按原操作编号查回结果
-    await page.getByRole('button', { name: '关闭' }).first().click();
+    // 关闭面板，顶部首次查回和紧接着的一次心跳都中断。恢复时没到判离线门槛，也要按原号只读查回。
+    const lookups: string[] = [];
+    await page.route('**/api/operations/*?type=recharge', async (route) => {
+      lookups.push(`${route.request().method()} ${new URL(route.request().url()).pathname}`);
+      if (lookups.length > 1) return route.continue();
+      await page.route('**/api/ping', (ping) => ping.abort('connectionreset'), { times: 1 });
+      await route.abort('connectionreset');
+    });
+    await Promise.all([page.waitForEvent('requestfailed', (req) => req.url().endsWith('/api/ping')), page.getByRole('button', { name: '关闭' }).first().click()]);
+    await expect(pendingBanner(page)).toBeVisible();
+    await Promise.all([page.waitForResponse('**/api/ping'), page.evaluate(() => window.dispatchEvent(new Event('online')))]);
+    await expect(page.getByTestId('network-banner')).toHaveCount(0);
     await expect(page.getByText('已查回：唐果 的充值已入账')).toBeVisible();
     await expect(pendingBanner(page)).toHaveCount(0);
+    const original = `GET /api/operations/${posts[0]}`;
+    expect(lookups).toEqual([original, original]);
+    expect(posts).toHaveLength(1);
+    await page.unroute('**/api/recharges');
     expect(await balance(page, '唐果')).toEqual({ principal: before.principal + 30000, bonus: before.bonus });
     expect(await rechargeCount(page, '唐果')).toBe(countBefore + 1);
 
@@ -146,9 +161,11 @@ test.describe('待确认操作在关闭、刷新、重新登录后仍可处理',
 
   test('重提充值时本机读取失败：核对页仍锁定，原请求迟到后按原号查回一次', async ({ page }) => {
     await login(page, 'xiaozhou');
-    await openMember(page, '唐果');
-    const before = await balance(page, '唐果');
-    const countBefore = await rechargeCount(page, '唐果');
+    // 各次登录用不同的合成会员，避免上一页退出时尚未释放的充值占用挡住本次核对。
+    const member = '何溪';
+    await openMember(page, member);
+    const before = await balance(page, member);
+    const countBefore = await rechargeCount(page, member);
     const late = await lateRequest(page, '**/api/recharges');
     await prepareRecharge(page, /轻享 300/, '现金');
     const submit = page.getByRole('button', { name: /确认入账/ });
@@ -187,8 +204,8 @@ test.describe('待确认操作在关闭、刷新、重新登录后仍可处理',
     await expect(page.getByRole('heading', { name: '充值已入账' })).toBeVisible();
     expect(retries).toBe(0);
     expect(await saved()).toBeNull();
-    expect(await balance(page, '唐果')).toEqual({ principal: before.principal + 30000, bonus: before.bonus });
-    expect(await rechargeCount(page, '唐果')).toBe(countBefore + 1);
+    expect(await balance(page, member)).toEqual({ principal: before.principal + 30000, bonus: before.bonus });
+    expect(await rechargeCount(page, member)).toBe(countBefore + 1);
   });
 
   test('查不到时确认作废：原请求随后才到达也不入账，重新填写只入账一次', async ({ page }) => {
@@ -300,7 +317,7 @@ test.describe('待确认操作在关闭、刷新、重新登录后仍可处理',
 test('核实收款后同一充值套餐改价，必须重新核实新金额', async ({ page }) => {
   await page.clock.install();
   await login(page, 'xiaozhou');
-  await openMember(page, '秦朗');
+  await openMember(page, '孟夏');
   await prepareRecharge(page, /轻享 300/, '现金');
   const submit = page.getByRole('button', { name: /确认入账/ });
   await expect(submit).toContainText('300.00');

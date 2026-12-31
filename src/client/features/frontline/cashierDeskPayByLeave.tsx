@@ -10,13 +10,12 @@
  */
 import { useEffect, useMemo, useState } from 'react';
 import { useQuery, useQueryClient } from '@tanstack/react-query';
-import type { PayByLeavePlan, VisitDetail } from '@shared/frontdesk';
+import type { VisitDetail } from '@shared/frontdesk';
 import { formatYuan } from '@shared/money';
 import { useToast } from '../../components/Toast';
-import { api } from '../../lib/api';
 import { useLivePoll } from '../../lib/livePoll';
 import { useSession } from '../../lib/session';
-import { useVisitsBatch } from '../frontdesk/queries';
+import { fetchPayByLeavePlan, useVisitsBatch } from '../frontdesk/queries';
 import type { Mate } from './cashierDeskModel';
 import type { LeaveDone } from './cashierDeskTeamLeave';
 import { useVisitOp } from './visitOps';
@@ -100,9 +99,11 @@ export function usePayByLeave(o: {
   const { v, open, mates, payIds, stayIds, teamKey, setExtra } = o;
   const toast = useToast();
   const session = useSession();
+  const pinnedIds = useMemo(() => new Set(mates.filter((m) => m.merged).map((m) => m.visitId)), [mates]);
   const batch = useVisitsBatch(
     mates.map((m) => m.visitId),
     !!v && open,
+    { focusId: v?.id ?? null, lazy: true, pinnedIds },
   );
   // 焦点那张看它自己的详情（定时取、最新），同组的看批量详情；代付关系不管付钱的那张在不在这次结账里都认
   const details = useMemo(() => {
@@ -115,7 +116,7 @@ export function usePayByLeave(o: {
   const ids = Array.isArray(route) ? route : [];
   const plan = useQuery({
     queryKey: ['frontdesk', 'pay-by-leave-plan', ids.join(',')],
-    queryFn: () => api.get<{ plan: PayByLeavePlan }>(`/api/frontdesk/pay-by-leave-plan?ids=${ids.join(',')}`).then((r) => r.plan),
+    queryFn: () => fetchPayByLeavePlan(ids),
     enabled: open && ids.length > 0,
     staleTime: 5_000,
   });

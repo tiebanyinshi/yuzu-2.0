@@ -12,6 +12,7 @@
 //   → [锁单、外出满一张浴票的：这一张的超时提醒（FOR UPDATE）→ 写处理结果、取消记录]。不碰账单、手牌、会员。
 
 import { z } from 'zod';
+import { MAX_GROUP_CHECKOUT_VISITS } from '@shared/frontdesk';
 import { can } from '@shared/permissions';
 import { consumeBillUnlockGrant } from '../../auth/grants';
 import { writeAudit } from '../../lib/audit';
@@ -22,8 +23,8 @@ import { parse } from '../../lib/validate';
 import { assertOpen, businessDate, hashRequest, loadFrontdeskRules, lockVisits, runIdempotent, saveKey } from './common';
 import { handleAwayOvertimeOnBillLock } from './overtime';
 
-/** 一次最多锁几张（与批量取手牌详情、收银台一组的上限一致） */
-const MAX_LOCK_VISITS = 30;
+/** 一次最多锁几张（与收银台大团上限对齐） */
+const MAX_LOCK_VISITS = MAX_GROUP_CHECKOUT_VISITS;
 const visitIdsField = z
   .array(z.number().int().positive())
   .min(1, '至少选一张手牌')

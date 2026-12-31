@@ -41,7 +41,7 @@ export interface FlowCtx {
   postName: string;
   menu: DiningMenu | undefined;
   deductionRule: DeductionRule;
-  shift: { required: boolean; ready: boolean };
+  shift: { required: boolean; ready: boolean; checkMessage: string | null };
   tables: readonly Tile[];
   say: (title: string, body: string | undefined, tableId: number | null, tone?: 'ok' | 'warn' | 'error') => void;
   no: (title: string, body?: string) => void;

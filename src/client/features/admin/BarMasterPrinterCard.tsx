@@ -95,7 +95,7 @@ export function BarMasterPrinterCard({ data, queryKey, editable }: { data: Dinin
           先在「设备」里添加网口（或商米 D3 打印中继接的）小票打印机，再回来选。
         </Notice>
       )}
-      {cur !== null && data.printMode === 'local' && (
+      {cur !== null && !chosen?.webusb && data.printMode === 'local' && (
         <Notice tone="warning" title="打印方式是「本机打印」，总单不会自动出" className="mt-3">
           要服务器直接打到出单机，请在「门店基本规则」里把打印方式改成服务器直连（网口打印）。
         </Notice>
