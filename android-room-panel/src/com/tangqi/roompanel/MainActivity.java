@@ -94,6 +94,7 @@ public final class MainActivity extends Activity implements ClockMonitorService.
     private static final int SECRET_TAP_TARGET = 5;
     private static final long WEB_LOAD_TIMEOUT_MS = 12000L;
     private static final long WEB_WHITE_CHECK_MS = 2800L;
+    private static final long WEB_DEFERRED_SYNC_MS = 15000L;
 
     private final Handler mainHandler = new Handler(Looper.getMainLooper());
     private final ExecutorService actionExecutor = Executors.newSingleThreadExecutor();
@@ -103,7 +104,11 @@ public final class MainActivity extends Activity implements ClockMonitorService.
     private UsbCardReader usbCardReader;
 
     private float dp = 1.0f;
-    private String activeRenderMode = PanelConfig.MODE_NATIVE;
+    private String activeRenderMode = PanelConfig.MODE_CLOUD_WEB;
+    private boolean webFallbackActive = false;
+    private String currentWebUrl = "";
+    private String pendingHotSyncLabel = "";
+    private AlertDialog activeAdminDialog;
 
     // 根视图
     private FrameLayout rootFrame;
@@ -213,25 +218,31 @@ public final class MainActivity extends Activity implements ClockMonitorService.
         @Override
         public void run() {
             if (webView == null || webLoadFailed || !PanelConfig.MODE_CLOUD_WEB.equals(activeRenderMode)) return;
+            final boolean requireDedicatedMarker = PanelLogic.isDedicatedRoomPanelWebUrl(currentWebUrl);
             try {
                 webView.evaluateJavascript(
-                        "(function(){try{var t=(document.body&&document.body.innerText)?document.body.innerText.trim().length:0;var n=(document.body&&document.body.querySelectorAll)?document.body.querySelectorAll('*').length:0;return t+':'+n;}catch(e){return 'ERR:'+e.message;}})()",
+                        "(function(){try{var m=(window.__TANGQI_ROOM_PANEL_WEB__==='1')?'1':'0';var t=(document.body&&document.body.innerText)?document.body.innerText.trim().length:0;var n=(document.body&&document.body.querySelectorAll)?document.body.querySelectorAll('*').length:0;return m+':'+t+':'+n;}catch(e){return 'ERR:'+e.message;}})()",
                         new ValueCallback<String>() {
                             @Override
                             public void onReceiveValue(String value) {
                                 if (value == null) return;
                                 String clean = value.replace("\"", "").trim();
                                 if (clean.startsWith("ERR:")) {
-                                    fallbackFromWebToNative("云端热页脚本异常，已自动切回纯原生引擎");
+                                    fallbackFromWebToNative("云端热页脚本异常，已暂时切回原生兜底");
                                     return;
                                 }
                                 String[] parts = clean.split(":");
-                                if (parts.length == 2) {
+                                if (parts.length == 3) {
                                     try {
-                                        int tLen = Integer.parseInt(parts[0]);
-                                        int nodes = Integer.parseInt(parts[1]);
+                                        boolean markerOk = "1".equals(parts[0]);
+                                        int tLen = Integer.parseInt(parts[1]);
+                                        int nodes = Integer.parseInt(parts[2]);
+                                        if (requireDedicatedMarker && !markerOk) {
+                                            fallbackFromWebToNative("当前门店系统尚未启用轻量化热页，已自动切回原生兜底");
+                                            return;
+                                        }
                                         if (tLen < 4 && nodes < 8) {
-                                            fallbackFromWebToNative("检测到云端热页白屏，已自动切回纯原生引擎");
+                                            fallbackFromWebToNative("检测到云端热页白屏，已暂时切回原生兜底");
                                         }
                                     } catch (Throwable ignored) {
                                     }
@@ -241,6 +252,18 @@ public final class MainActivity extends Activity implements ClockMonitorService.
                 );
             } catch (Throwable ignored) {
             }
+        }
+    };
+
+    private final Runnable deferredWebSyncTask = new Runnable() {
+        @Override
+        public void run() {
+            if (pendingHotSyncLabel == null || pendingHotSyncLabel.isEmpty()) return;
+            if (!PanelConfig.MODE_CLOUD_WEB.equals(activeRenderMode) || webView == null) {
+                pendingHotSyncLabel = "";
+                return;
+            }
+            requestWebIdleCheckAndHotSync(pendingHotSyncLabel);
         }
     };
 
@@ -299,6 +322,7 @@ public final class MainActivity extends Activity implements ClockMonitorService.
             } catch (Throwable ignored) {
             }
         }
+        ClockMonitorService.setCloudWebForeground(PanelConfig.MODE_CLOUD_WEB.equals(activeRenderMode) && !webFallbackActive);
         if (awaitingInstallPermForUpgrade && updater.canRequestInstall() && updater.hasStagedUpdate()) {
             awaitingInstallPermForUpgrade = false;
             showNotice("在线更新权限已开启，正在启动升级…", C_OK_BG, C_OK);
@@ -322,6 +346,7 @@ public final class MainActivity extends Activity implements ClockMonitorService.
         super.onPause();
         PanelUpdater.get(this).setListener(null);
         ClockMonitorService.setUiForeground(false);
+        ClockMonitorService.setCloudWebForeground(false);
         if (webView != null) {
             try {
                 webView.onPause();
@@ -333,6 +358,7 @@ public final class MainActivity extends Activity implements ClockMonitorService.
     @Override
     protected void onDestroy() {
         ClockMonitorService.setUiUndoActive(false);
+        ClockMonitorService.setCloudWebForeground(false);
         PanelUpdater.get(this).setListener(null);
         ClockMonitorService.setListener(null);
         mainHandler.removeCallbacksAndMessages(null);
@@ -412,8 +438,45 @@ public final class MainActivity extends Activity implements ClockMonitorService.
 
     @Override
     public void onRemoteConfigChanged() {
+        webFallbackActive = false;
         showNotice("已同步云端最新面板配置", C_OK_BG, C_OK);
         applyEffectiveRenderMode(false);
+    }
+
+    @Override
+    public void onRemoteConfigDataUpdated() {
+        if (PanelConfig.MODE_CLOUD_WEB.equals(activeRenderMode) && webView != null) {
+            pushConfigToWebView();
+        }
+    }
+
+    @Override
+    public void onCloudBuildUpdated(final String label, final boolean changed, final boolean manual) {
+        if (isFinishing()) return;
+        String safeLabel = (label == null || label.trim().isEmpty()) ? "最新云端" : label.trim();
+        if (!PanelConfig.MODE_CLOUD_WEB.equals(config.getEffectiveMode())) {
+            if (manual) {
+                Toast.makeText(MainActivity.this, "当前为原生兜底模式；云端版本：" + safeLabel, Toast.LENGTH_SHORT).show();
+            }
+            return;
+        }
+        if (webFallbackActive) {
+            if (changed || manual) {
+                webFallbackActive = false;
+                Toast.makeText(MainActivity.this, "检测到云端更新（" + safeLabel + "），正在恢复云端热页…", Toast.LENGTH_SHORT).show();
+                applyEffectiveRenderMode(false);
+            }
+            return;
+        }
+        if (changed) {
+            if (manual) {
+                performWebHotSync(safeLabel);
+            } else {
+                requestWebIdleCheckAndHotSync(safeLabel);
+            }
+        } else if (manual) {
+            performWebHotSync(safeLabel);
+        }
     }
 
     @Override
@@ -426,21 +489,25 @@ public final class MainActivity extends Activity implements ClockMonitorService.
         updateOtaBanner();
     }
 
-    // ───────────────────────── 模式切换：纯原生 / 云端热页 ─────────────────────────
+    // ───────────────────────── 模式切换：云端热页（默认，60秒静默热刷）/ 纯原生兜底 ─────────────────────────
 
     private void applyEffectiveRenderMode(boolean initial) {
         String desired = config.getEffectiveMode();
-        if (!initial && desired.equals(activeRenderMode) && !PanelConfig.MODE_CLOUD_WEB.equals(desired)) {
+        boolean useWeb = PanelConfig.MODE_CLOUD_WEB.equals(desired) && !webFallbackActive;
+        String targetMode = useWeb ? PanelConfig.MODE_CLOUD_WEB : PanelConfig.MODE_NATIVE;
+        if (!initial && targetMode.equals(activeRenderMode) && !useWeb) {
             forceRenderNativeBody();
             return;
         }
-        activeRenderMode = desired;
-        if (PanelConfig.MODE_NATIVE.equals(desired)) {
+        activeRenderMode = targetMode;
+        if (!useWeb) {
+            ClockMonitorService.setCloudWebForeground(false);
             destroyWebViewQuietly();
             webHost.setVisibility(View.GONE);
             nativeRoot.setVisibility(View.VISIBLE);
             forceRenderNativeBody();
         } else {
+            ClockMonitorService.setCloudWebForeground(true);
             nativeRoot.setVisibility(View.GONE);
             webHost.setVisibility(View.VISIBLE);
             initAndLoadWebView(config.getCloudWebUrl());
@@ -1642,8 +1709,17 @@ public final class MainActivity extends Activity implements ClockMonitorService.
                             config.clearPanelDeviceKey();
                             config.clearLegacyAuth();
                         }
-                        showNotice("已清除本机配对，正在申请新的 6 位设备码…", C_WARN_BG, C_GOLD_HI);
-                        forceRenderNativeBody();
+                        clearWebViewPanelCookie();
+                        if (PanelConfig.MODE_CLOUD_WEB.equals(activeRenderMode) && webView != null) {
+                            webView.clearCache(true);
+                            String freshUrl = PanelLogic.appendCacheBustParam(config.getCloudWebUrl(), String.valueOf(System.currentTimeMillis()));
+                            currentWebUrl = freshUrl;
+                            webView.loadUrl(freshUrl);
+                            Toast.makeText(MainActivity.this, "已清除本机配对，正在重新领取 6 位设备码…", Toast.LENGTH_SHORT).show();
+                        } else {
+                            showNotice("已清除本机配对，正在申请新的 6 位设备码…", C_WARN_BG, C_GOLD_HI);
+                            forceRenderNativeBody();
+                        }
                     }
                 })
                 .setNegativeButton("取消", null)
@@ -1889,13 +1965,14 @@ public final class MainActivity extends Activity implements ClockMonitorService.
         evalJsSafe("(function(){if(window.__onNativeCardScanned){window.__onNativeCardScanned(" + quoted + ");}})();");
     }
 
-    // ───────────────────────── 按需轻量 WebView 容器（云端热页） ─────────────────────────
+    // ───────────────────────── 按需轻量 WebView 容器（云端热页 · 60 秒空闲静默热刷） ─────────────────────────
 
     @SuppressLint({"SetJavaScriptEnabled", "AddJavascriptInterface"})
     private void initAndLoadWebView(final String url) {
         destroyWebViewQuietly();
         webLoadFailed = false;
         webLastError = "";
+        currentWebUrl = url == null ? "" : url;
         try {
             webView = new WebView(this);
             webView.setBackgroundColor(C_BG_PANEL);
@@ -1904,14 +1981,14 @@ public final class MainActivity extends Activity implements ClockMonitorService.
             s.setJavaScriptEnabled(true);
             s.setDomStorageEnabled(true);
             s.setDatabaseEnabled(true);
-            s.setAllowFileAccess(true);
+            s.setAllowFileAccess(false);
             s.setUseWideViewPort(true);
             s.setLoadWithOverviewMode(true);
             s.setMediaPlaybackRequiresUserGesture(false);
             if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.LOLLIPOP) {
                 s.setMixedContentMode(WebSettings.MIXED_CONTENT_COMPATIBILITY_MODE);
             }
-            // 将原生持久化 Cookie 同步注入给云端热页 WebView，避免切云端热页时重复登录与重绑房
+            // 将原生持久化 Cookie 同步注入给云端热页 WebView，确保升级或切模式不掉房号绑定
             syncCookiesToWebView();
 
             webView.addJavascriptInterface(new TangqiNativeBridge(), "TangqiNative");
@@ -1928,6 +2005,7 @@ public final class MainActivity extends Activity implements ClockMonitorService.
                 @Override
                 public void onPageStarted(WebView view, String u, Bitmap favicon) {
                     webLoadFailed = false;
+                    currentWebUrl = u != null ? u : currentWebUrl;
                     mainHandler.removeCallbacks(webTimeoutTask);
                     mainHandler.removeCallbacks(webWhiteScreenTask);
                     if (PanelConfig.MODE_CLOUD_WEB.equals(activeRenderMode)) {
@@ -1938,9 +2016,20 @@ public final class MainActivity extends Activity implements ClockMonitorService.
                 @Override
                 public void onPageFinished(WebView view, String u) {
                     mainHandler.removeCallbacks(webTimeoutTask);
+                    syncCookiesFromWebView();
+                    pushConfigToWebView();
                     if (!webLoadFailed && PanelConfig.MODE_CLOUD_WEB.equals(activeRenderMode)) {
                         mainHandler.removeCallbacks(webWhiteScreenTask);
                         mainHandler.postDelayed(webWhiteScreenTask, WEB_WHITE_CHECK_MS);
+                    }
+                }
+
+                @SuppressWarnings("deprecation")
+                @Override
+                public void onReceivedError(WebView view, int errorCode, String description, String failingUrl) {
+                    if (Build.VERSION.SDK_INT < Build.VERSION_CODES.M && PanelConfig.MODE_CLOUD_WEB.equals(activeRenderMode)) {
+                        webLoadFailed = true;
+                        fallbackFromWebToNative("云端热页加载失败，已暂时切回原生兜底");
                     }
                 }
 
@@ -1948,7 +2037,7 @@ public final class MainActivity extends Activity implements ClockMonitorService.
                 public void onReceivedError(WebView view, WebResourceRequest req, WebResourceError err) {
                     if (req != null && req.isForMainFrame() && PanelConfig.MODE_CLOUD_WEB.equals(activeRenderMode)) {
                         webLoadFailed = true;
-                        fallbackFromWebToNative("云端热页加载失败，已自动切回纯原生引擎");
+                        fallbackFromWebToNative("云端热页加载失败，已暂时切回原生兜底");
                     }
                 }
 
@@ -1957,7 +2046,7 @@ public final class MainActivity extends Activity implements ClockMonitorService.
                     if (req != null && req.isForMainFrame() && resp != null && resp.getStatusCode() >= 400
                             && PanelConfig.MODE_CLOUD_WEB.equals(activeRenderMode)) {
                         webLoadFailed = true;
-                        fallbackFromWebToNative("云端热页返回 HTTP " + resp.getStatusCode() + "，已自动切回纯原生引擎");
+                        fallbackFromWebToNative("云端热页返回 HTTP " + resp.getStatusCode() + "，已暂时切回原生兜底");
                     }
                 }
 
@@ -1966,23 +2055,73 @@ public final class MainActivity extends Activity implements ClockMonitorService.
                     handler.cancel();
                     if (PanelConfig.MODE_CLOUD_WEB.equals(activeRenderMode)) {
                         webLoadFailed = true;
-                        fallbackFromWebToNative("安全证书校验未通过，已切回纯原生引擎");
+                        fallbackFromWebToNative("安全证书校验未通过，已切回原生兜底");
                     }
                 }
 
                 @Override
                 public boolean onRenderProcessGone(WebView view, RenderProcessGoneDetail detail) {
-                    fallbackFromWebToNative("WebView 进程被回收，已自动切回纯原生引擎");
+                    fallbackFromWebToNative("WebView 进程被回收，已暂时切回原生兜底");
                     return true;
                 }
             });
             webHost.removeAllViews();
             webHost.addView(webView, new FrameLayout.LayoutParams(
                     ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT));
-            webView.loadUrl(url);
+            webView.loadUrl(currentWebUrl);
         } catch (Throwable t) {
-            fallbackFromWebToNative("本机 WebView 不可用，已切回纯原生引擎");
+            fallbackFromWebToNative("本机 WebView 不可用，已切回原生兜底");
         }
+    }
+
+    private void requestWebIdleCheckAndHotSync(final String label) {
+        if (isFinishing() || webView == null || !PanelConfig.MODE_CLOUD_WEB.equals(activeRenderMode)) return;
+        pendingHotSyncLabel = label;
+        try {
+            webView.evaluateJavascript(
+                    "(function(){try{return (window.__tangqiPanelBusy&&window.__tangqiPanelBusy())?'BUSY':'IDLE';}catch(e){return 'IDLE';}})()",
+                    new ValueCallback<String>() {
+                        @Override
+                        public void onReceiveValue(String value) {
+                            if (isFinishing() || webView == null || !PanelConfig.MODE_CLOUD_WEB.equals(activeRenderMode)) return;
+                            String clean = value == null ? "IDLE" : value.replace("\"", "").trim();
+                            if ("BUSY".equals(clean)) {
+                                mainHandler.removeCallbacks(deferredWebSyncTask);
+                                mainHandler.postDelayed(deferredWebSyncTask, WEB_DEFERRED_SYNC_MS);
+                            } else {
+                                performWebHotSync(label);
+                            }
+                        }
+                    }
+            );
+        } catch (Throwable ignored) {
+            performWebHotSync(label);
+        }
+    }
+
+    private void performWebHotSync(final String label) {
+        pendingHotSyncLabel = "";
+        mainHandler.removeCallbacks(deferredWebSyncTask);
+        if (isFinishing() || webView == null || !PanelConfig.MODE_CLOUD_WEB.equals(activeRenderMode)) return;
+        syncCookiesFromWebView();
+        syncCookiesToWebView();
+        try {
+            webView.clearCache(true);
+            String bustUrl = PanelLogic.appendCacheBustParam(
+                    config.getCloudWebUrl(),
+                    String.valueOf(System.currentTimeMillis())
+            );
+            currentWebUrl = bustUrl;
+            webView.loadUrl(bustUrl);
+            Toast.makeText(MainActivity.this, "云端已自动静默同步（" + label + "）", Toast.LENGTH_SHORT).show();
+        } catch (Throwable ignored) {
+        }
+    }
+
+    private void pushConfigToWebView() {
+        if (webView == null || !PanelConfig.MODE_CLOUD_WEB.equals(activeRenderMode)) return;
+        String quoted = JSONObject.quote(config.buildWebConfigSnapshot().toString());
+        evalJsSafe("(function(){if(window.__tangqiApplyConfig){window.__tangqiApplyConfig(" + quoted + ");}})();");
     }
 
     private void syncCookiesToWebView() {
@@ -1990,20 +2129,51 @@ public final class MainActivity extends Activity implements ClockMonitorService.
             CookieManager cm = CookieManager.getInstance();
             cm.setAcceptCookie(true);
             String origin = config.getServerOrigin();
+            String apiUrl = origin + "/api/room-terminal";
+            boolean secure = PanelLogic.isHttpsOrigin(origin);
             String panelKey = config.getPanelDeviceKey();
             if (!panelKey.isEmpty()) {
-                cm.setCookie(origin, "yuzu_panel_device=" + panelKey + "; Path=/api/room-terminal");
-            } else {
-                cm.setCookie(origin, "yuzu_panel_device=; Path=/api/room-terminal; Max-Age=0");
+                cm.setCookie(apiUrl, PanelLogic.buildCookieSetHeader("yuzu_panel_device", panelKey, "/api/room-terminal", secure, 365L * 86400L));
             }
             String sid = config.getSessionToken();
             if (!sid.isEmpty()) {
-                cm.setCookie(origin, "yuzu_sid=" + sid + "; Path=/");
+                cm.setCookie(origin, PanelLogic.buildCookieSetHeader("yuzu_sid", sid, "/", secure, 30L * 86400L));
             }
             String dev = config.getDeviceKey();
             if (!dev.isEmpty()) {
-                cm.setCookie(origin, "yuzu_room_terminal=" + dev + "; Path=/api/room-terminal");
+                cm.setCookie(apiUrl, PanelLogic.buildCookieSetHeader("yuzu_room_terminal", dev, "/api/room-terminal", secure, 365L * 86400L));
             }
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.LOLLIPOP) {
+                cm.flush();
+            }
+        } catch (Throwable ignored) {
+        }
+    }
+
+    private void syncCookiesFromWebView() {
+        try {
+            CookieManager cm = CookieManager.getInstance();
+            String apiUrl = config.getServerOrigin() + "/api/room-terminal";
+            String raw = cm.getCookie(apiUrl);
+            String webPanelKey = PanelLogic.extractCookieFromHeader(raw, "yuzu_panel_device");
+            if (!webPanelKey.isEmpty() && PanelLogic.isValidDeviceKey(webPanelKey) && !webPanelKey.equals(config.getPanelDeviceKey())) {
+                config.setPanelDeviceKey(webPanelKey);
+                ClockMonitorService svc = ClockMonitorService.getInstance();
+                if (svc != null) svc.triggerImmediateSync();
+            }
+        } catch (Throwable ignored) {
+        }
+    }
+
+    private void clearWebViewPanelCookie() {
+        try {
+            CookieManager cm = CookieManager.getInstance();
+            String origin = config.getServerOrigin();
+            boolean secure = PanelLogic.isHttpsOrigin(origin);
+            String apiUrl = origin + "/api/room-terminal";
+            cm.setCookie(apiUrl, PanelLogic.buildCookieSetHeader("yuzu_panel_device", "", "/api/room-terminal", secure, 0L));
+            cm.setCookie(apiUrl, PanelLogic.buildCookieSetHeader("yuzu_room_terminal", "", "/api/room-terminal", secure, 0L));
+            cm.setCookie(origin, PanelLogic.buildCookieSetHeader("yuzu_sid", "", "/", secure, 0L));
             if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.LOLLIPOP) {
                 cm.flush();
             }
@@ -2015,8 +2185,9 @@ public final class MainActivity extends Activity implements ClockMonitorService.
         mainHandler.post(new Runnable() {
             @Override
             public void run() {
-                config.setLocalMode(PanelConfig.MODE_NATIVE);
+                webFallbackActive = true;
                 activeRenderMode = PanelConfig.MODE_NATIVE;
+                ClockMonitorService.setCloudWebForeground(false);
                 destroyWebViewQuietly();
                 webHost.setVisibility(View.GONE);
                 nativeRoot.setVisibility(View.VISIBLE);
@@ -2029,6 +2200,8 @@ public final class MainActivity extends Activity implements ClockMonitorService.
     private void destroyWebViewQuietly() {
         mainHandler.removeCallbacks(webTimeoutTask);
         mainHandler.removeCallbacks(webWhiteScreenTask);
+        mainHandler.removeCallbacks(deferredWebSyncTask);
+        pendingHotSyncLabel = "";
         if (webView != null) {
             try {
                 webHost.removeView(webView);
@@ -2063,6 +2236,7 @@ public final class MainActivity extends Activity implements ClockMonitorService.
             @Override
             public void run() {
                 if (isFinishing()) return;
+                if (activeAdminDialog != null && activeAdminDialog.isShowing()) return;
                 if (usbCardReader != null) usbCardReader.refreshUsbStatus();
                 DisplayMetrics dm = getResources().getDisplayMetrics();
                 String abi = (Build.SUPPORTED_ABIS != null && Build.SUPPORTED_ABIS.length > 0) ? Build.SUPPORTED_ABIS[0] : "未知";
@@ -2080,7 +2254,7 @@ public final class MainActivity extends Activity implements ClockMonitorService.
                 TextView info = new TextView(MainActivity.this);
                 info.setTextSize(13f);
                 info.setLineSpacing(dp(3), 1f);
-                String permText = updater.canRequestInstall() ? "已开启 ✓（支持云端直接升级，无需厂商重装）" : "未开启（请点下方「开启更新权限」一次性授权）";
+                String permText = updater.canRequestInstall() ? "已开启 ✓（支持云端直接升级外壳，无需厂商重装）" : "未开启（外壳升级需点下方「开启更新权限」一次性授权）";
                 String pairSummary = "未配对";
                 if (latestSnapshot != null && latestSnapshot.view != null && latestSnapshot.view.bound) {
                     pairSummary = "已免登绑定：" + latestSnapshot.view.roomLabel;
@@ -2089,16 +2263,21 @@ public final class MainActivity extends Activity implements ClockMonitorService.
                 } else if (latestSnapshot != null && latestSnapshot.deviceState != null && latestSnapshot.deviceState.isAccountOff()) {
                     pairSummary = "背后终端号账号已停用";
                 }
+                String cloudVer = svc != null ? svc.getLiveCloudVersion() : config.getLastCloudVersion();
+                String engineLabel = PanelConfig.MODE_CLOUD_WEB.equals(activeRenderMode)
+                        ? "cloud_web（轻量化云端热页 · 60 秒空闲免点击静默更新）"
+                        : (webFallbackActive ? "native（云端热页暂不可用 · 原生自动兜底）" : "native（手动原生模式）");
                 info.setText(
-                        "应用版本：包房钟控 v" + PanelConfig.APP_VERSION_NAME + " (code " + PanelConfig.APP_VERSION_CODE + ") · " + getPackageName() + "\n"
+                        "外壳版本：包房钟控 v" + PanelConfig.APP_VERSION_NAME + " (code " + PanelConfig.APP_VERSION_CODE + ") · " + getPackageName() + "\n"
+                                + "云端热页：" + (cloudVer.isEmpty() ? "等待同步" : ("v" + cloudVer)) + "（热配置：" + (config.getRemoteConfigVersion().isEmpty() ? "默认" : config.getRemoteConfigVersion()) + "）\n"
+                                + "当前引擎：" + engineLabel + "\n"
                                 + "配对状态：" + pairSummary + "（6 位设备码免登机制）\n"
                                 + "设备系统：Android " + Build.VERSION.RELEASE + " (API " + Build.VERSION.SDK_INT + ") · 芯片架构 " + abi + "\n"
                                 + "屏幕参数：" + dm.widthPixels + " × " + dm.heightPixels + " px (density=" + dm.density + ") · 内存约 " + usedMb + " MB\n"
-                                + "当前引擎：" + activeRenderMode + "（云端热配置：" + (config.getRemoteConfigVersion().isEmpty() ? "默认" : config.getRemoteConfigVersion()) + "）\n"
                                 + "后台守护：" + (svc != null ? "运行中（退回小为灯控/睡眠照常播报4节点语音）" : "启动中") + "\n"
                                 + "更新权限：" + permText + "\n"
-                                + "静默更新：" + updater.getSilentUpdateSummary() + "\n"
-                                + "云端更新：" + updater.getStatusText() + "\n"
+                                + "外壳静默：" + updater.getSilentUpdateSummary() + "\n"
+                                + "外壳更新：" + updater.getStatusText() + "\n"
                                 + "外接读卡：" + (usbCardReader != null ? usbCardReader.getUsbSummary() : "无")
                 );
                 box.addView(info);
@@ -2134,16 +2313,17 @@ public final class MainActivity extends Activity implements ClockMonitorService.
                                 config.setServerOrigin(etOrigin.getText().toString());
                                 config.setVoiceEnabled(cbVoice.isChecked());
                                 config.setAutoUpdateEnabled(cbAutoOta.isChecked());
-                                config.setLocalMode(PanelConfig.MODE_NATIVE);
+                                webFallbackActive = false;
                                 ClockMonitorService s = ClockMonitorService.getInstance();
                                 if (s != null) {
                                     s.triggerImmediateSync();
+                                    s.triggerCloudBuildCheckNow(false);
                                     s.triggerRemoteConfigNow();
                                 }
                                 applyEffectiveRenderMode(false);
                             }
                         })
-                        .setNeutralButton(updater.hasStagedUpdate() ? ("立即升级 v" + updater.getStagedVersionName()) : "检查云端更新", new DialogInterface.OnClickListener() {
+                        .setNeutralButton(updater.hasStagedUpdate() ? ("立即升级外壳 v" + updater.getStagedVersionName()) : "立即同步云端热页", new DialogInterface.OnClickListener() {
                             @Override
                             public void onClick(DialogInterface d, int w) {
                                 PanelUpdater u = PanelUpdater.get(MainActivity.this);
@@ -2153,17 +2333,25 @@ public final class MainActivity extends Activity implements ClockMonitorService.
                                         openUnknownAppsPermissionSettings();
                                     }
                                 } else {
+                                    webFallbackActive = false;
                                     u.checkIfDue(true);
                                     ClockMonitorService s = ClockMonitorService.getInstance();
-                                    if (s != null) s.triggerRemoteConfigNow();
-                                    Toast.makeText(MainActivity.this, "已触发云端热配置与外壳版本检查", Toast.LENGTH_SHORT).show();
+                                    if (s != null) s.triggerCloudBuildCheckNow(true);
+                                    Toast.makeText(MainActivity.this, "已触发云端热页静默同步与版本检查", Toast.LENGTH_SHORT).show();
                                 }
                             }
                         })
                         .setNegativeButton("关闭", null)
                         .create();
 
-                // 精简运维快捷行（仅保留正式运维必需项，防误切演示服或离线模式）
+                dlg.setOnDismissListener(new DialogInterface.OnDismissListener() {
+                    @Override
+                    public void onDismiss(DialogInterface dialog) {
+                        if (activeAdminDialog == dlg) activeAdminDialog = null;
+                    }
+                });
+
+                // 精简运维快捷行
                 LinearLayout actionRow = new LinearLayout(MainActivity.this);
                 actionRow.setOrientation(LinearLayout.HORIZONTAL);
                 actionRow.setPadding(0, dp(10), 0, dp(4));
@@ -2173,7 +2361,16 @@ public final class MainActivity extends Activity implements ClockMonitorService.
                         etOrigin.setText(PanelConfig.PROD_ORIGIN);
                     }
                 });
-                addDialogMiniBtn(actionRow, "纯原生云端", new Runnable() {
+                addDialogMiniBtn(actionRow, "云端热页", new Runnable() {
+                    @Override
+                    public void run() {
+                        dlg.dismiss();
+                        webFallbackActive = false;
+                        config.setLocalMode(PanelConfig.MODE_CLOUD_WEB);
+                        applyEffectiveRenderMode(false);
+                    }
+                });
+                addDialogMiniBtn(actionRow, "原生兜底", new Runnable() {
                     @Override
                     public void run() {
                         dlg.dismiss();
@@ -2181,7 +2378,7 @@ public final class MainActivity extends Activity implements ClockMonitorService.
                         applyEffectiveRenderMode(false);
                     }
                 });
-                addDialogMiniBtn(actionRow, "重新领设备码", new Runnable() {
+                addDialogMiniBtn(actionRow, "重新领码", new Runnable() {
                     @Override
                     public void run() {
                         dlg.dismiss();
@@ -2189,7 +2386,7 @@ public final class MainActivity extends Activity implements ClockMonitorService.
                     }
                 });
                 if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O && !updater.canRequestInstall()) {
-                    addDialogMiniBtn(actionRow, "开启更新权限", new Runnable() {
+                    addDialogMiniBtn(actionRow, "更新权限", new Runnable() {
                         @Override
                         public void run() {
                             openUnknownAppsPermissionSettings();
@@ -2198,6 +2395,7 @@ public final class MainActivity extends Activity implements ClockMonitorService.
                 }
                 box.addView(actionRow);
 
+                activeAdminDialog = dlg;
                 dlg.show();
             }
         });
@@ -2247,6 +2445,58 @@ public final class MainActivity extends Activity implements ClockMonitorService.
         }
 
         @JavascriptInterface
+        public void announceStart(String techNo, String itemName, int minutes) {
+            ClockMonitorService s = ClockMonitorService.getInstance();
+            if (s != null) {
+                s.announceStart(techNo == null ? "" : techNo, itemName == null ? "" : itemName, minutes);
+            }
+        }
+
+        @JavascriptInterface
+        public void announceExtend(String extendMode, String techNo, String itemName, int minutes) {
+            ClockMonitorService s = ClockMonitorService.getInstance();
+            if (s != null) {
+                s.announceExtend(extendMode == null ? "single" : extendMode, techNo == null ? "" : techNo, itemName == null ? "" : itemName, minutes);
+            }
+        }
+
+        @JavascriptInterface
+        public void announceFinish(String techNo, String itemName) {
+            ClockMonitorService s = ClockMonitorService.getInstance();
+            if (s != null) {
+                s.announceManualFinish(techNo == null ? "" : techNo, itemName == null ? "" : itemName);
+            }
+        }
+
+        @JavascriptInterface
+        public void syncDeviceCookie() {
+            mainHandler.post(new Runnable() {
+                @Override
+                public void run() {
+                    syncCookiesFromWebView();
+                }
+            });
+        }
+
+        @JavascriptInterface
+        public void onTerminalMutated() {
+            ClockMonitorService s = ClockMonitorService.getInstance();
+            if (s != null) {
+                s.triggerImmediateSync();
+            }
+        }
+
+        @JavascriptInterface
+        public void setWebUndoOrPending(boolean busy) {
+            ClockMonitorService.setUiUndoActive(busy);
+        }
+
+        @JavascriptInterface
+        public String getPanelConfigJson() {
+            return config.buildWebConfigSnapshot().toString();
+        }
+
+        @JavascriptInterface
         public void openAdminPanel() {
             showAdminDialog();
         }
@@ -2276,6 +2526,8 @@ public final class MainActivity extends Activity implements ClockMonitorService.
                 obj.put("density", dm.density);
                 obj.put("mode", activeRenderMode);
                 obj.put("serverOrigin", config.getServerOrigin());
+                obj.put("cloudVersion", config.getLastCloudVersion());
+                obj.put("configVersion", config.getRemoteConfigVersion());
                 PanelUpdater updater = PanelUpdater.get(MainActivity.this);
                 obj.put("isDeviceOwner", updater.isDeviceOwner());
                 obj.put("installSource", updater.getInstallSourcePackage());

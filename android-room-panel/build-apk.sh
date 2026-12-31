@@ -19,8 +19,8 @@ set -euo pipefail
 #   OUT_DIR             输出目录，默认 android-room-panel/dist
 #   COPY_TO_DOWNLOADS   设为 1 时顺带复制一份中文命名 APK 到 ~/Downloads/
 
-VERSION_NAME="2.1.4"
-VERSION_CODE="201400"
+VERSION_NAME="2.2.0"
+VERSION_CODE="202000"
 
 APP_DIR="$(cd "$(dirname "$0")" && pwd)"
 REPO_ROOT="$(cd "${APP_DIR}/.." && pwd)"
@@ -252,9 +252,9 @@ with open(os.path.join(dist_dir, "latest.json"), "w", encoding="utf-8") as f:
     f.write("\n")
 
 cfg = {
-    "configVersion": "2026-12-28.1",
-    "renderMode": "native",
-    "cloudWebUrl": "",
+    "configVersion": "2026-12-31.1",
+    "renderMode": "cloud_web",
+    "cloudWebUrl": "/room-panel/index.html",
     "voiceEnabled": True,
     "remindMinutes": 5,
     "voiceUseTts": False,

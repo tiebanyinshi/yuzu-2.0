@@ -135,3 +135,11 @@
 **迁移与回滚**：`1179_room_panel_device_pair.sql` 增量放宽 `guest_massage_devices_mode_chk`（先 `NOT VALID`）并更新表与 `mode` 列注释；`1180_room_panel_device_pair_validate.sql` 非事务 `VALIDATE`。回滚先执行 `docs/rollback/1180_room_panel_device_pair_validate.down.sql`，再执行 `docs/rollback/1179_room_panel_device_pair.down.sql`（已有 `panel` 记录时中止）。
 
 **锁**：与第 11 节共享同一套锁顺序（见 `docs/LOCKING.md`「对客按摩电视与包房钟控面板的设备绑定」）。
+
+## 13. 包房钟控 v2.2.0 轻量化云端热页与 60 秒空闲静默热刷（店主 2026-12-31 拍板方案 1）
+
+为使「包房钟控」达到与对客按摩双 APK 同等的**免点击、零系统“安装”确认弹窗、随服务端发版自动静默同步**体验，同时保留 1GB 内存小为面板的极低资源占用与后台 4 节点语音守护：
+
+1. **服务端内置轻量化兼容热页（`src/client/public/room-panel/`）**：独立于 React 19 / Tailwind v4 主应用，使用纯标准 Flexbox 与 ES5 脚本，严格满足 `PAGE_CSP`（无内联脚本与事件属性），兼容 Android 5.0–14 系统 WebView，随服务端构建进入 `dist/client/room-panel/`（`no-cache` 响应头，缺失文件按 404 返回、不回落 SPA `index.html`），并严格按 `Asia/Shanghai` 门店时区与「结果待确认」先落盘后发送红线执行。
+2. **60 秒空闲免点击静默热刷（`android-room-panel/` v2.2.0）**：`ClockMonitorService` 每 60 秒静默巡检 `/api/ping` 与 `/apps/room-panel/config.json`；发现服务端版本/提交/前端入口或 `configVersion` 变更后，检查 `window.__tangqiPanelBusy()`（弹窗、5 秒撤销、未确认挂账或输入中时延后 15 秒重试），空闲时清理 WebView HTTP 缓存并带防缓存参数重载最新热页，同时保留 `yuzu_panel_device` 房号绑定与后台 4 节点语音守护（退回小为桌面期间错过的云端更新在回到前台时自动补刷）。
+3. **双向 Cookie 同步与旧服/断网原生自愈兜底**：原生与 WebView 双向同步 `/api/room-terminal` 路径下的 `yuzu_panel_device` 钥匙；若遇旧版服务端尚未部署 `/room-panel/index.html`、白屏或断网，临时回退至内置原生界面兜底，检测到云端恢复或更新后自动切回云端热页。

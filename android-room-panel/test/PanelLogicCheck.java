@@ -203,6 +203,49 @@ public final class PanelLogicCheck {
                 "https://sys.yuzusystem.xyz/guest-massage/room",
                 PanelLogic.appendPanelQueryParam("https://sys.yuzusystem.xyz/guest-massage/room"));
 
+        // 10. v2.2.0 云端热页 60 秒空闲静默热刷、防缓存参数、Cookie 双向同步与专用热页识别
+        assertTrue("dedicated room-panel url detected",
+                PanelLogic.isDedicatedRoomPanelWebUrl("https://sys.yuzusystem.xyz/room-panel/index.html?_sync=123"));
+        assertTrue("dedicated apps/room-panel/web url detected",
+                PanelLogic.isDedicatedRoomPanelWebUrl("https://sys.yuzusystem.xyz/apps/room-panel/web/index.html"));
+        assertTrue("unrelated url not dedicated",
+                !PanelLogic.isDedicatedRoomPanelWebUrl("https://sys.yuzusystem.xyz/room-terminal?panel=1"));
+
+        assertEq("append cache bust fresh",
+                "https://sys.yuzusystem.xyz/room-panel/index.html?_sync=999",
+                PanelLogic.appendCacheBustParam("https://sys.yuzusystem.xyz/room-panel/index.html", "999"));
+        assertEq("replace existing cache bust preserving other params and hash",
+                "https://sys.yuzusystem.xyz/room-panel/index.html?a=1&_sync=200#top",
+                PanelLogic.appendCacheBustParam("https://sys.yuzusystem.xyz/room-panel/index.html?a=1&_sync=100#top", "200"));
+
+        assertTrue("cloud build initial baseline does not trigger change",
+                !PanelLogic.hasCloudBuildChanged("", "", "", "8.5.295", "abc123", "/assets/index-1.js"));
+        assertTrue("cloud build same values no change",
+                !PanelLogic.hasCloudBuildChanged("8.5.295", "abc123", "/assets/index-1.js", "8.5.295", "abc123", "/assets/index-1.js"));
+        assertTrue("cloud build version bump triggers change",
+                PanelLogic.hasCloudBuildChanged("8.5.295", "abc123", "/assets/index-1.js", "8.5.296", "abc123", "/assets/index-1.js"));
+        assertTrue("cloud build commit change triggers change",
+                PanelLogic.hasCloudBuildChanged("8.5.295", "abc123", "/assets/index-1.js", "8.5.295", "def456", "/assets/index-1.js"));
+        assertTrue("cloud build client entry change triggers change",
+                PanelLogic.hasCloudBuildChanged("8.5.295", "abc123", "/assets/index-1.js", "8.5.295", "abc123", "/assets/index-2.js"));
+        assertTrue("remote config revision initial no change",
+                !PanelLogic.hasRemoteConfigRevisionChanged("", "2026-12-31.1"));
+        assertTrue("remote config revision bump triggers change",
+                PanelLogic.hasRemoteConfigRevisionChanged("2026-12-31.1", "2026-12-31.2"));
+
+        assertEq("extract cookie from CookieManager header",
+                dk1,
+                PanelLogic.extractCookieFromHeader("other=1; yuzu_panel_device=" + dk1 + "; foo=bar", "yuzu_panel_device"));
+        assertEq("extract cookie missing returns empty",
+                "",
+                PanelLogic.extractCookieFromHeader("other=1; foo=bar", "yuzu_panel_device"));
+        assertEq("build secure cookie set header",
+                "yuzu_panel_device=" + dk1 + "; Path=/api/room-terminal; Max-Age=31536000; Secure",
+                PanelLogic.buildCookieSetHeader("yuzu_panel_device", dk1, "/api/room-terminal", true, 31536000L));
+        assertEq("build http cookie set header omits Secure",
+                "yuzu_panel_device=; Path=/api/room-terminal; Max-Age=0",
+                PanelLogic.buildCookieSetHeader("yuzu_panel_device", "", "/api/room-terminal", false, 0L));
+
         System.out.println("PanelLogicCheck PASSED (" + passed + " assertions)");
     }
 }
