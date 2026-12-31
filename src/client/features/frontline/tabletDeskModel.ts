@@ -53,6 +53,8 @@ export interface DeskRow {
   tags: string[];
   /** 已结账离店的手牌（出品单 visitClosed） */
   closedTags: string[];
+  /** 桌台开的台已经结了账、还有没上的（桌子还没清） */
+  paid: boolean;
   /** 整单备注（下单时写的） */
   notes: string[];
   tone: 'bad' | 'warn' | 'busy' | 'ok';
@@ -63,8 +65,9 @@ export interface DeskRow {
 /** 送到客房的「送到」（v8.1.15 deliverRoom 会写成「房 301」）：不算桌 */
 const isRoomTarget = (s: string) => /^(房\s|客房)/.test(s);
 
-/** 一道菜送到哪一行 */
+/** 一道菜送到哪一行。平板刷手牌开的台清了台、客人还在店的：桌子不是他的了，归到他的手牌 */
 export function rowKeyOf(k: KitchenItem): { key: string; kind: RowKind; label: string } {
+  if (k.tableCleared && k.tagCode) return { key: `g:${k.tagCode}`, kind: 'tag', label: `手牌 ${k.tagCode}` };
   if (k.tableName) return { key: `t:${k.tableName}`, kind: 'table', label: k.tableName };
   if (k.deliverRoom) return { key: `r:${k.deliverRoom}`, kind: 'room', label: `房 ${k.deliverRoom}` };
   const to = k.deliverTo.trim();
@@ -103,14 +106,33 @@ export function stuckOf(k: KitchenItem, now: number, warnMinutes: number): Stuck
 
 type BoardTable = TablesBoard['tables'][number];
 
+/**
+ * 没上的菜是不是上一拨客人的（试营业前排查，2026-12-31）：同一张桌一天换几拨人，桌名一样，要按开台分——
+ *   · 桌上开着的是更晚的另一次开台（上一拨结了账、转挂账走了，桌子已经给了别人）；没记是哪次开台的，看是不是这次开台以前点的、客人又已经结账离店；
+ *   · 桌上没人了：结了账、桌子也清好了的（clears：「结账后先待清台」开着，回到空闲就是清过；平板刷手牌开的台看 tableCleared）。
+ * 结了账、桌子还没清的不算上一拨：没上的照样列，提醒「已结账离店」，先和前台确认（docs/FRONTLINE_TABLET.md B-7）
+ */
+function leftBehind(k: KitchenItem, t: BoardTable | undefined, clears: boolean): boolean {
+  if (k.tableCleared) return k.visitClosed;
+  if (!t) return false;
+  const opening = k.tableSessionId ?? k.tagSessionId ?? null;
+  if (t.session) {
+    // 只算更早的：桌台看板比出品单刷新得慢，刚开的台可能还没到，不能把它点的菜当成上一拨的
+    if (opening !== null) return opening < t.session.id && !t.shared?.some((s) => s.id === opening);
+    return k.visitClosed && Date.parse(k.createdAt) < Date.parse(t.session.openedAt);
+  }
+  return clears && opening !== null && k.visitClosed && t.state === 'available';
+}
+
 const naturally = (a: string, b: string) => a.localeCompare(b, 'zh-CN', { numeric: true });
 const KIND_ORDER: Record<RowKind, number> = { table: 0, room: 1, tag: 2 };
 
 /**
- * 按桌汇总：厨房的出品单归到各行，桌台看板上开着的桌补进来（没点菜也有一行）；只有退了的菜、没开着的不列。
+ * 按桌汇总：厨房的出品单归到各行，桌台看板上开着的桌补进来（没点菜也有一行）；只有退了的菜、没开着的不列；
+ * 上一拨客人没划掉的不列（leftBehind；clears 是餐饮规则「结账后先待清台」）。
  * 排序固定（桌、房、手牌，各按号码），方向键上下走不跳来跳去
  */
-export function buildRows(items: readonly KitchenItem[], tables: readonly BoardTable[], now: number, warnMinutes: number): DeskRow[] {
+export function buildRows(items: readonly KitchenItem[], tables: readonly BoardTable[], now: number, warnMinutes: number, clears = false): DeskRow[] {
   const byKey = new Map<string, DeskRow>();
   const tableByName = new Map(tables.map((t) => [t.name, t]));
   const ensure = (key: string, kind: RowKind, label: string): DeskRow => {
@@ -132,6 +154,7 @@ export function buildRows(items: readonly KitchenItem[], tables: readonly BoardT
         stuck: [],
         tags: [],
         closedTags: [],
+        paid: false,
         notes: [],
         tone: 'ok',
         search: '',
@@ -145,6 +168,7 @@ export function buildRows(items: readonly KitchenItem[], tables: readonly BoardT
     // 上过的、退了的，客人已经结账走了：是上一拨客人的（同一张牌、同一张桌一天里会换人），不列
     if (!isOpen(k) && k.visitClosed) continue;
     const at = rowKeyOf(k);
+    if (leftBehind(k, at.kind === 'table' ? tableByName.get(at.label) : undefined, clears)) continue;
     const r = ensure(at.key, at.kind, at.label);
     r.items.push(k);
     if (k.tagCode && !r.tags.includes(k.tagCode)) r.tags.push(k.tagCode);
@@ -152,6 +176,7 @@ export function buildRows(items: readonly KitchenItem[], tables: readonly BoardT
     if (!isOpen(k)) continue;
     // 结账离店只看还没上的菜（退了的、上过的那一次来访早结账了不用提醒）
     if (k.tagCode && k.visitClosed && !r.closedTags.includes(k.tagCode)) r.closedTags.push(k.tagCode);
+    if (k.tableSessionId !== null && k.visitClosed) r.paid = true;
     r.open.push(k);
     if (k.hold && k.status === 'queued') r.hold.push(k);
     if (servable(k)) r.ready.push(k);
@@ -161,7 +186,7 @@ export function buildRows(items: readonly KitchenItem[], tables: readonly BoardT
   const rows = [...byKey.values()].filter((r) => r.sessionId !== null || r.items.some((k) => k.status !== 'cancelled'));
   for (const r of rows) {
     r.stuck.sort((a, b) => b.minutes - a.minutes);
-    r.tone = r.stuck.length ? 'bad' : r.hold.length || r.closedTags.length ? 'warn' : r.open.length ? 'busy' : 'ok';
+    r.tone = r.stuck.length ? 'bad' : r.hold.length || r.closedTags.length || r.paid ? 'warn' : r.open.length ? 'busy' : 'ok';
     r.search = [r.label, r.area, ...r.tags].join(' ').toLowerCase();
   }
   return rows.sort((a, b) => KIND_ORDER[a.kind] - KIND_ORDER[b.kind] || naturally(a.label, b.label));

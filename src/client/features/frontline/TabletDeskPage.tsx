@@ -87,7 +87,7 @@ export function TabletDeskPage() {
   const board = boardQ.data ?? null;
   const now = useServerNow(board?.serverTime, 10_000);
   const warn = board?.rules.warnMinutes ?? 15;
-  const rows = useMemo(() => (board ? buildRows(board.items, tablesQ.data?.tables ?? [], now, warn) : []), [board, tablesQ.data, now, warn]);
+  const rows = useMemo(() => (board ? buildRows(board.items, tablesQ.data?.tables ?? [], now, warn, board.rules.clearAfterCheckout) : []), [board, tablesQ.data, now, warn]);
   const tableNames = useMemo(() => (tablesQ.data?.tables ?? []).filter((t) => t.active).map((t) => t.name), [tablesQ.data]);
   const [text, setText] = useState('');
   // 有在问的时候框里是回答，不拿来筛

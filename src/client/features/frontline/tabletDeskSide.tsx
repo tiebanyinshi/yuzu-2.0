@@ -34,6 +34,7 @@ function alertOf(r: DeskRow): ReactNode {
       </span>
     );
   if (r.closedTags.length) return <span className="block truncate font-semibold text-yuzu-deep">手牌 {r.closedTags.join('、')} 已结账离店</span>;
+  if (r.paid) return <span className="block truncate font-semibold text-yuzu-deep">这一桌已结账离店</span>;
   if (r.notes.length) return <span className="block truncate text-ink-3">备注：{r.notes.join('；')}</span>;
   return <span className="text-ink-4">—</span>;
 }
