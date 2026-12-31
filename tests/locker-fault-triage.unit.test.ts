@@ -1,7 +1,10 @@
-import { describe, expect, it } from 'vitest';
+import { describe, expect, it, vi } from 'vitest';
 import type { CheckoutDetail } from '@shared/checkout';
 import type { BoardTag } from '@shared/frontdesk';
 import type { LockerSyncItemView } from '@shared/lockers';
+import { ApiError } from '../src/client/lib/api';
+import type { LockerDeskPending } from '../src/client/features/frontline/lockerDeskPending';
+import { sendTagServiceOp, settleTagServicePending } from '../src/client/features/frontline/tagServicePending';
 import { buildFaultTagAsk, faultRepairNote, faultSwipeAction, lockerFaultLabel, nextBufAfterManualAdd } from '../src/client/features/frontline/issueDeskFault';
 import { returnedFaultTagsOf } from '../src/client/features/frontline/cashierDeskLockerFault';
 import { buildOffShelfGroups, buildRecoveredList, classifyTriageScan, formatOffShelfChecklist, resolveHardwareFault } from '../src/client/features/frontline/lockerDeskTriageModel';
@@ -188,5 +191,111 @@ describe('柜况页红牌清池下架、待上架与扫牌快速分拣（lockerD
     expect(classifyTriageScan('B8206', tags, syncMap).verdict).toBe('isolated');
     expect(classifyTriageScan('A8110', tags, syncMap).verdict).toBe('in_use');
     expect(classifyTriageScan('Z9999', tags, syncMap).verdict).toBe('unknown');
+  });
+});
+
+describe('手牌状态写操作「结果待确认」保护（R14 · tagServicePending）', () => {
+  function memStore(canSave = true) {
+    let items: LockerDeskPending[] = [];
+    return {
+      add(p: LockerDeskPending) {
+        if (!canSave) return false;
+        items = [...items.filter((x) => x.id !== p.id), p];
+        return true;
+      },
+      list() {
+        return items;
+      },
+      remove(id: string) {
+        items = items.filter((x) => x.id !== id);
+      },
+    };
+  }
+
+  it('本机无法持久化时绝不发送请求；成功时落盘后移除', async () => {
+    const post = vi.fn().mockResolvedValue({ ok: true });
+    const bad = await sendTagServiceOp({
+      storeId: 1,
+      staffId: 9,
+      staffName: '测试员',
+      tagId: 10,
+      code: 'A8110',
+      op: 'repair',
+      reason: '锁具异常',
+      post,
+      store: memStore(false),
+    });
+    expect(bad.outcome).toBe('storage_failed');
+    expect(post).not.toHaveBeenCalled();
+
+    const store = memStore(true);
+    const ok = await sendTagServiceOp({
+      storeId: 1,
+      staffId: 9,
+      staffName: '测试员',
+      tagId: 10,
+      code: 'A8110',
+      op: 'repair',
+      reason: '锁具异常',
+      post,
+      store,
+    });
+    expect(ok.outcome).toBe('ok');
+    expect(post).toHaveBeenCalledTimes(1);
+    expect(store.list()).toHaveLength(0);
+  });
+
+  it('明确 4xx 拒绝移除待确认记录；5xx 或断网不确定态必须保留记录并拦截后续冲突写入', async () => {
+    const store = memStore(true);
+    const rej = await sendTagServiceOp({
+      storeId: 1,
+      staffId: 9,
+      staffName: '测试员',
+      tagId: 10,
+      code: 'A8110',
+      op: 'repair',
+      reason: '锁具异常',
+      post: vi.fn().mockRejectedValue(new ApiError(409, 'TAG_IN_USE', '手牌在用')),
+      store,
+    });
+    expect(rej.outcome).toBe('rejected');
+    expect(store.list()).toHaveLength(0);
+
+    const unc = await sendTagServiceOp({
+      storeId: 1,
+      staffId: 9,
+      staffName: '测试员',
+      tagId: 10,
+      code: 'A8110',
+      op: 'repair',
+      reason: '锁具异常',
+      post: vi.fn().mockRejectedValue(new ApiError(503, 'SERVER_ERROR', '服务暂不可用')),
+      store,
+    });
+    expect(unc.outcome).toBe('uncertain');
+    expect(store.list()).toHaveLength(1);
+
+    const post2 = vi.fn().mockResolvedValue({ ok: true });
+    const blk = await sendTagServiceOp({
+      storeId: 1,
+      staffId: 9,
+      staffName: '测试员',
+      tagId: 10,
+      code: 'A8110',
+      op: 'fixed',
+      reason: '恢复',
+      post: post2,
+      store,
+    });
+    expect(blk.outcome).toBe('blocked');
+    expect(post2).not.toHaveBeenCalled();
+
+    const pAt = Date.parse(store.list()[0]!.at);
+    // 发出时间之前的旧看板不清除
+    expect(settleTagServicePending(1, [mkTag({ id: 10, code: 'A8110', serviceStatus: 'repair' })], pAt - 1000, store)).toHaveLength(0);
+    expect(store.list()).toHaveLength(1);
+    // 发出时间之后的新看板已生效则自动核对清除
+    expect(settleTagServicePending(1, [mkTag({ id: 10, code: 'A8110', serviceStatus: 'repair' })], pAt + 1000, store)).toHaveLength(1);
+    expect(store.list()).toHaveLength(0);
   });
 });

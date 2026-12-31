@@ -93,6 +93,7 @@ import { canResend, lockerDeskPending, ofStore, resendable, useLockerDeskPending
 import { CleanBox, EncoderBox, LockerCard, LockerDetail, PhoneCard, PhoneDetail, RecentBox, RulesBox, STATE_STYLE, TagPendingPanel, TaigeSyncBox, type Act, type Recent } from './lockerDeskSide';
 import { LockerTriagePanel, type TriageTab } from './lockerDeskTriage';
 import { buildOffShelfGroups, buildRecoveredList, classifyTriageScan, type TriageScanEntry } from './lockerDeskTriageModel';
+import { sendTagServiceOp } from './tagServicePending';
 import { autoFocusField } from '../../lib/keysMode';
 
 const exKey = ['frontdesk', 'tag-exceptions'] as const;
@@ -529,24 +530,40 @@ function LockerDesk() {
     setBusy(true);
     let done = 0;
     const failed: string[] = [];
+    let halted: string | null = null;
     try {
       for (const t of targets) {
-        try {
-          const fault = syncByTagId.get(t.id)?.remoteRunStatus ?? t.lockerFault;
-          const note = fault === 'comm_fault' ? '红牌清池：泰格锁离线，已下架待修' : '红牌清池：泰格锁具异常，已下架待修';
-          await api.post(`/api/frontdesk/tags/${t.id}/service`, { status: 'repair', note });
+        const fault = syncByTagId.get(t.id)?.remoteRunStatus ?? t.lockerFault;
+        const note = fault === 'comm_fault' ? '红牌清池：泰格锁离线，已下架待修' : '红牌清池：泰格锁具异常，已下架待修';
+        const res = await sendTagServiceOp({ storeId, staffId, staffName: session.staff.displayName, tagId: t.id, code: t.code, op: 'repair', reason: note });
+        if (res.outcome === 'ok') {
           done += 1;
-        } catch {
-          failed.push(t.code);
+          patchTag(t.id, 'repair', note);
+        } else if (res.outcome === 'rejected') {
+          failed.push(`${t.code}（${res.message}）`);
+        } else {
+          // 存储失败、已有未决记录、或超时/5xx 不确定：立即停止本批后续写入并保留待确认记录
+          if (res.outcome === 'uncertain') setPendHidden(false);
+          halted = `${t.code}：${res.message}`;
+          break;
         }
       }
       refresh();
-      say({
-        title: failed.length ? `已标 ${done} 个待修，${failed.length} 个未成功` : `已将 ${done} 个红牌批量标为维修中`,
-        body: failed.length ? `未成功：${failed.slice(0, 8).join('、')}${failed.length > 8 ? ' 等' : ''}` : '请确认对应物理手牌已从发卡架抽入待修盒',
-        code: null,
-        tone: failed.length ? 'warn' : 'ok',
-      });
+      if (halted) {
+        say({
+          title: `已标 ${done} 个待修，批处理暂停（结果待确认）`,
+          body: `${halted}。未决记录已留在右下，手牌板刷新后自动核对，请处理完再继续`,
+          code: null,
+          tone: 'warn',
+        });
+      } else {
+        say({
+          title: failed.length ? `已标 ${done} 个待修，${failed.length} 个被拒绝` : `已将 ${done} 个红牌批量标为维修中`,
+          body: failed.length ? `被拒绝：${failed.slice(0, 6).join('；')}${failed.length > 6 ? ' 等' : ''}` : '请确认对应物理手牌已从发卡架抽入待修盒',
+          code: null,
+          tone: failed.length ? 'warn' : 'ok',
+        });
+      }
     } finally {
       setBusy(false);
     }
@@ -566,22 +583,39 @@ function LockerDesk() {
     setBusy(true);
     let done = 0;
     const failed: string[] = [];
+    let halted: string | null = null;
     try {
       for (const t of targets) {
-        try {
-          await api.post(`/api/frontdesk/tags/${t.id}/service`, { status: 'normal', note: '泰格柜锁已恢复正常，重新上架' });
+        const op: 'fixed' | 'resume' = t.serviceStatus === 'repair' ? 'fixed' : 'resume';
+        const note = '泰格柜锁已恢复正常，重新上架';
+        const res = await sendTagServiceOp({ storeId, staffId, staffName: session.staff.displayName, tagId: t.id, code: t.code, op, reason: note });
+        if (res.outcome === 'ok') {
           done += 1;
-        } catch {
-          failed.push(t.code);
+          patchTag(t.id, op, note);
+        } else if (res.outcome === 'rejected') {
+          failed.push(`${t.code}（${res.message}）`);
+        } else {
+          if (res.outcome === 'uncertain') setPendHidden(false);
+          halted = `${t.code}：${res.message}`;
+          break;
         }
       }
       refresh();
-      say({
-        title: failed.length ? `已恢复 ${done} 个，${failed.length} 个未成功` : `已恢复 ${done} 个手牌重新上架`,
-        body: failed.length ? `未成功：${failed.slice(0, 8).join('、')}` : '请将对应物理手牌从待修盒放回发卡架',
-        code: null,
-        tone: failed.length ? 'warn' : 'ok',
-      });
+      if (halted) {
+        say({
+          title: `已恢复 ${done} 个，批处理暂停（结果待确认）`,
+          body: `${halted}。未决记录已留在右下，手牌板刷新后自动核对，请处理完再继续`,
+          code: null,
+          tone: 'warn',
+        });
+      } else {
+        say({
+          title: failed.length ? `已恢复 ${done} 个，${failed.length} 个被拒绝` : `已恢复 ${done} 个手牌重新上架`,
+          body: failed.length ? `被拒绝：${failed.slice(0, 6).join('；')}` : '请将对应物理手牌从待修盒放回发卡架',
+          code: null,
+          tone: failed.length ? 'warn' : 'ok',
+        });
+      }
     } finally {
       setBusy(false);
     }

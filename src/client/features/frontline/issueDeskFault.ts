@@ -7,6 +7,7 @@
  */
 import type { BoardTag } from '@shared/frontdesk';
 import type { Ask } from './deskKit';
+import { sendTagServiceOp } from './tagServicePending';
 
 export type LockerFaultKind = NonNullable<BoardTag['lockerFault']>;
 
@@ -66,4 +67,54 @@ export function nextBufAfterManualAdd<B extends Record<string, string>>(buf: B, 
   const curCnt = /^\d{1,2}$/.test(raw) ? Number(raw) : 0;
   if (nextManualCount > curCnt) return { ...buf, [sex]: String(nextManualCount) };
   return raw.length >= 3 ? { ...buf, [sex]: '' } : buf;
+}
+
+/** 处理发卡台故障手牌下方问句的异步决议（拒收 / 标为维修中带 R14 结果待确认 / 应急加入本单） */
+export async function resolveFaultTagDecision(opts: {
+  tag: BoardTag;
+  fault: LockerFaultKind;
+  canManageTags: boolean;
+  storeId: number;
+  staffId: number;
+  staffName: string;
+  askFor: (a: Omit<Ask, 'resolve'>) => Promise<string | null>;
+  isCurrent: () => boolean;
+  onCleanup: () => void;
+  onRefresh: () => void;
+  onForceAdd: (code: string) => void;
+  onSwipeMsg: (m: { tone: 'ok' | 'warn' | 'error'; text: string }) => void;
+  onToast: (t: { tone: 'info' | 'error'; title: string; body?: string }) => void;
+}): Promise<void> {
+  const { tag, fault } = opts;
+  const code = tag.code;
+  const faultName = lockerFaultLabel(fault);
+  let decision: string | null = null;
+  try {
+    decision = await opts.askFor(buildFaultTagAsk(tag, opts.canManageTags));
+  } finally {
+    opts.onCleanup();
+  }
+  if (!opts.isCurrent()) return;
+  if (decision === 'repair') {
+    const res = await sendTagServiceOp({ storeId: opts.storeId, staffId: opts.staffId, staffName: opts.staffName, tagId: tag.id, code, op: 'repair', reason: faultRepairNote(fault) });
+    opts.onRefresh();
+    if (res.outcome === 'ok') {
+      opts.onSwipeMsg({ tone: 'warn', text: `已拒收 ${code} 并标为维修中，请抽出放入待修盒后换牌` });
+      opts.onToast({ tone: 'info', title: `已拒收 ${code} 并标为维修中`, body: '请把这张手牌抽出放入待修盒，换一张好牌再刷' });
+    } else if (res.outcome === 'uncertain') {
+      opts.onSwipeMsg({ tone: 'warn', text: `${code} 已拒收；标为维修中结果待确认，请在右侧查回或原样重提` });
+      opts.onToast({ tone: 'info', title: `结果待确认：标为维修中 ${code}`, body: '未收到结果，已保留原请求；手牌板刷新后自动核对，可查回或原样重提' });
+    } else {
+      opts.onSwipeMsg({ tone: 'error', text: `${code} 已拒收，未标为维修中：${res.message}` });
+      opts.onToast({ tone: 'error', title: `${code} 已拒收，未标为维修中`, body: `${res.message}；请先放入待修盒并换一张好牌` });
+    }
+    return;
+  }
+  if (decision !== 'force') {
+    opts.onSwipeMsg({ tone: 'warn', text: `已拒收 ${code}（${faultName}），请抽出放入待修盒并换一张好牌` });
+    return;
+  }
+  opts.onForceAdd(code);
+  opts.onSwipeMsg({ tone: 'ok', text: `${code}（${faultName}）已按应急加入本单` });
+  opts.onToast({ tone: 'info', title: `${code}（${faultName}）已按应急加入本单`, body: '发给客人前请确认柜锁可开或安排工作人员协助' });
 }

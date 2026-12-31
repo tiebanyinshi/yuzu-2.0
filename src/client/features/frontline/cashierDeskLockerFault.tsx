@@ -7,10 +7,11 @@ import { useState } from 'react';
 import { useQueryClient } from '@tanstack/react-query';
 import type { CheckoutDetail } from '@shared/checkout';
 import type { BoardTag } from '@shared/frontdesk';
-import { api, errorMessage } from '../../lib/api';
-import { useCan } from '../../lib/session';
-import { fk } from '../frontdesk/queries';
+import { useCan, useSession } from '../../lib/session';
+import { fk, useBoard } from '../frontdesk/queries';
 import { lockerFaultLabel, type LockerFaultKind } from './issueDeskFault';
+import { useLockerDeskPending } from './lockerDeskPending';
+import { sendTagServiceOp, TagServicePendingBox } from './tagServicePending';
 import type { LeaveDone } from './cashierDeskTeamLeave';
 
 export interface ReturnedFaultTag {
@@ -49,25 +50,43 @@ export function returnedFaultTagsOf(result: CheckoutDetail | null, stayIds: read
   return out;
 }
 
-/** 结账完成卡片内的红牌分拣提醒（零提示音）；具备维护手牌池权限时可一键顺手标为维修中 */
+/** 结账完成卡片内的红牌分拣提醒（零提示音）；具备维护手牌池权限时可一键顺手标为维修中（带结果待确认保护） */
 export function CashierFaultReturnBox({ items }: { items: readonly ReturnedFaultTag[] }) {
+  const session = useSession();
   const canTags = useCan()('frontdesk.tags');
+  const board = useBoard();
   const qc = useQueryClient();
+  const pendingList = useLockerDeskPending(session.store.id);
   const [marked, setMarked] = useState<Record<number, boolean>>({});
   const [busyId, setBusyId] = useState<number | null>(null);
   const [err, setErr] = useState<string | null>(null);
   if (!items.length) return null;
+
+  const itemIds = items.map((x) => x.tagId);
+  const pendingTagIds = new Set(pendingList.map((p) => p.tagId));
 
   const markRepair = async (it: ReturnedFaultTag) => {
     setBusyId(it.tagId);
     setErr(null);
     try {
       const note = it.fault === 'comm_fault' ? '收银台离场收牌检测到泰格锁离线，已放入待修盒' : '收银台离场收牌检测到泰格锁具异常，已放入待修盒';
-      await api.post(`/api/frontdesk/tags/${it.tagId}/service`, { status: 'repair', note });
-      setMarked((m) => ({ ...m, [it.tagId]: true }));
+      const res = await sendTagServiceOp({
+        storeId: session.store.id,
+        staffId: session.staff.id,
+        staffName: session.staff.displayName,
+        tagId: it.tagId,
+        code: it.code,
+        op: 'repair',
+        reason: note,
+      });
       void qc.invalidateQueries({ queryKey: fk.board });
-    } catch (e) {
-      setErr(`${it.code} 标为待修失败：${errorMessage(e)}`);
+      if (res.outcome === 'ok') {
+        setMarked((m) => ({ ...m, [it.tagId]: true }));
+      } else if (res.outcome === 'uncertain') {
+        setErr(`${it.code} 标为待修结果待确认：已保留记录，请在下方查回或原样重提`);
+      } else {
+        setErr(`${it.code} 未标为待修：${res.message}`);
+      }
     } finally {
       setBusyId(null);
     }
@@ -80,6 +99,7 @@ export function CashierFaultReturnBox({ items }: { items: readonly ReturnedFault
       <ul className="mt-1.5 space-y-1">
         {items.map((it) => {
           const isRepair = it.serviceStatus === 'repair' || marked[it.tagId];
+          const isPending = pendingTagIds.has(it.tagId);
           return (
             <li key={it.tagId} className="flex flex-wrap items-center justify-between gap-2">
               <span className="font-semibold text-clay">
@@ -87,6 +107,8 @@ export function CashierFaultReturnBox({ items }: { items: readonly ReturnedFault
               </span>
               {isRepair ? (
                 <span className="text-[12px] font-semibold text-pine">✓ 已标待修</span>
+              ) : isPending ? (
+                <span className="text-[12px] font-semibold text-yuzu-deep">结果待确认</span>
               ) : canTags ? (
                 <button
                   type="button"
@@ -103,6 +125,16 @@ export function CashierFaultReturnBox({ items }: { items: readonly ReturnedFault
         })}
       </ul>
       {err && <p className="mt-1 text-[12px] font-semibold text-clay">{err}</p>}
+      <div className="mt-1.5">
+        <TagServicePendingBox
+          storeId={session.store.id}
+          staffId={session.staff.id}
+          tags={board.data?.tags ?? []}
+          dataUpdatedAt={board.dataUpdatedAt}
+          refetchBoard={() => board.refetch()}
+          filterTagIds={itemIds}
+        />
+      </div>
     </div>
   );
 }

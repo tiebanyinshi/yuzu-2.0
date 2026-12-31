@@ -88,7 +88,8 @@ import { createDigitHold } from './roomDeskModel';
 import { useAskHold } from './deskDigitPick';
 import { assignCats, catRoom, catTally, cycleTagCat, EMPTY_CATS, setAllCat, setCatCount, type CatState } from './issueDeskCats';
 import { handlePendingGuest } from './guestHandle';
-import { buildFaultTagAsk, faultRepairNote, faultSwipeAction, lockerFaultLabel, nextBufAfterManualAdd } from './issueDeskFault';
+import { faultSwipeAction, lockerFaultLabel, nextBufAfterManualAdd, resolveFaultTagDecision } from './issueDeskFault';
+import { TagServicePendingBox } from './tagServicePending';
 import { useVisitOp } from './visitOps';
 import { CASHIER_OPS, PendingPanel, useFrontdeskOp, type FrontdeskOpType } from '../frontdesk/pending';
 import { stayMinutes, useBoard, useGuestRules, useRefreshFrontdesk, useServerNow, useTicketTypes, useVisit } from '../frontdesk/queries';
@@ -904,50 +905,37 @@ export function IssueDeskPage() {
     if (manual[s].includes(code)) return no({ tone: 'info', title: `${code} 已经在这一单里了` });
     if (t.lockerFault) {
       const fault = t.lockerFault;
-      const faultName = lockerFaultLabel(fault);
       const seq = ++faultAskSeq.current;
       faultAskRef.current = code;
       setFaultAskCode(code);
-      senseWhy.current = { tone: 'warn', text: `${code} 当前${faultName}，请按下方提示处理或直接刷下一张好牌` };
-      // 不阻塞 sense / useDeskCardSwipe 串行队列：员工看到下方红框问句后可直接顺手刷下一张好牌自动换牌
-      void (async () => {
-        let decision: string | null = null;
-        try {
-          decision = await kit.askFor(buildFaultTagAsk(t, can('frontdesk.tags')));
-        } finally {
+      senseWhy.current = { tone: 'warn', text: `${code} 当前${lockerFaultLabel(fault)}，请按下方提示处理或直接刷下一张好牌` };
+      void resolveFaultTagDecision({
+        tag: t,
+        fault,
+        canManageTags: can('frontdesk.tags'),
+        storeId: session.store.id,
+        staffId: session.staff.id,
+        staffName: session.staff.displayName,
+        askFor: kit.askFor,
+        isCurrent: () => faultAskSeq.current === seq,
+        onCleanup: () => {
           if (faultAskSeq.current === seq) {
             faultAskRef.current = null;
             setFaultAskCode(null);
           }
-        }
-        if (faultAskSeq.current !== seq) return;
-        if (decision === 'repair') {
-          try {
-            await api.post(`/api/frontdesk/tags/${t.id}/service`, { status: 'repair', note: faultRepairNote(fault) });
-            refresh();
-            setSwipeMsg({ tone: 'warn', text: `已拒收 ${code} 并标为维修中，请抽出放入待修盒后换牌` });
-            toast({ tone: 'info', title: `已拒收 ${code} 并标为维修中`, body: '请把这张手牌抽出放入待修盒，换一张好牌再刷' });
-          } catch (e) {
-            const m = `${errorMessage(e)}；请先放入待修盒并换一张好牌`;
-            setSwipeMsg({ tone: 'error', text: `${code} 已拒收，但标为维修中失败：${m}` });
-            toast({ tone: 'error', title: `${code} 已拒收，但标为维修中失败`, body: m });
+        },
+        onRefresh: () => refresh(),
+        onForceAdd: (c) => {
+          const cur = manualRef.current[s];
+          if (!cur.includes(c)) {
+            setManual((m) => (m[s].includes(c) ? m : { ...m, [s]: [...m[s], c] }));
+            setBuf((b) => nextBufAfterManualAdd(b, s, cur.length + 1));
           }
-          return;
-        }
-        if (decision !== 'force') {
-          setSwipeMsg({ tone: 'warn', text: `已拒收 ${code}（${faultName}），请抽出放入待修盒并换一张好牌` });
-          return;
-        }
-        const cur = manualRef.current[s];
-        if (!cur.includes(code)) {
-          const next = [...cur, code];
-          setManual((m) => (m[s].includes(code) ? m : { ...m, [s]: [...m[s], code] }));
-          setBuf((b) => nextBufAfterManualAdd(b, s, next.length));
-        }
-        setFocus(s);
-        setSwipeMsg({ tone: 'ok', text: `${code}（${faultName}）已按应急加入本单` });
-        toast({ tone: 'info', title: `${code}（${faultName}）已按应急加入本单`, body: '发给客人前请确认柜锁可开或安排工作人员协助' });
-      })();
+          setFocus(s);
+        },
+        onSwipeMsg: setSwipeMsg,
+        onToast: toast,
+      });
       return false;
     }
     const next = [...manual[s], code];
@@ -1348,6 +1336,14 @@ export function IssueDeskPage() {
         />
 
         <div className="w-full min-w-0 lg:w-[520px]" data-testid="issue-order" aria-label="接待单">
+          <TagServicePendingBox
+            storeId={session.store.id}
+            staffId={session.staff.id}
+            tags={tags}
+            dataUpdatedAt={board.dataUpdatedAt}
+            refetchBoard={() => board.refetch()}
+            onNotice={(tone, title, body) => toast({ tone: tone === 'ok' ? 'success' : tone === 'warn' ? 'info' : 'error', title, body })}
+          />
           {/* 发牌有一笔没收到结果（刷新页面以后接待单是空的）：照样显示接待单这一块，处理面板在里面 */}
           {!showOrder && todoOpen ? (
             <div className="max-h-[46vh] overflow-y-auto rounded-[14px] border border-line-strong bg-card px-4 py-3" data-testid="todo-panel">
