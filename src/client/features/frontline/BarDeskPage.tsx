@@ -109,8 +109,8 @@ import { sendPickupCall } from './pickupCallOps';
 const SOON = '暂未开放';
 
 /** 下单以后提示里的杯贴一句：自动出到哪台，或为什么不自动出（右栏「杯贴」同一套判断） */
-function cupPlacedText(s: CupLabelStatus | null, selected: boolean): string {
-  const f7 = selected ? '要重打选中这一单按 F7' : '要重打在制作栏里选中这一单按 F7';
+function cupPlacedText(s: CupLabelStatus | null): string {
+  const f7 = '重打请选中本单按 F7';
   if (!s) return `杯贴见右栏「杯贴」，${f7}`;
   if (s.localMode || !s.printer) return `杯贴不自动出（见右栏「杯贴」），${f7}`;
   if (s.printer.problem || s.printer.status !== 'online') return `杯贴自动出到「${s.printer.name}」，那台现在打不了，恢复后补打（见右栏「杯贴」）`;
@@ -198,14 +198,11 @@ function BarDesk() {
     say({
       tone: p.orderNo ? 'ok' : 'wait',
       title: p.cups ? [`已下单 ${p.who}`, parts.join('，'), `${p.cups} 杯`, formatYuan(p.amount)].filter(Boolean).join(' · ') : `${p.who} 上一笔点单已生效`,
-      sub: [
-        p.marks,
-        p.who.startsWith('桌') ? '记在桌上，在桌台结账' : '挂在手牌上，最后在收银台一起结',
-        p.outlets.includes('water') ? cupPlacedText(cups, !!p.orderNo) : '',
-        p.orderNo ? '选中本单后按空格开始做' : '核对后请手动选单',
-      ]
-        .filter(Boolean)
-        .join('；'),
+      sub: p.orderNo
+        ? [p.marks, p.who.startsWith('桌') ? '记在桌上，在桌台结账' : '挂在手牌上，最后在收银台一起结', p.outlets.includes('water') ? cupPlacedText(cups) : '', '选中本单后按空格开始做']
+            .filter(Boolean)
+            .join('；')
+        : [p.marks, '核对后请手动选单'].filter(Boolean).join('；'),
     });
   };
   const setText = (v: string) => {

@@ -779,7 +779,7 @@ export function OrderDeskPage() {
       receipt: () => receiptOf(t),
       pending: () => pendingOf(t),
       unit: '道',
-      check: '（有的话）请按 F8 看点菜单',
+      check: '请按 F8 核对点菜单',
     });
     const tail = order?.pickup ? `取餐号 ${pickupLabel(order.pickup.no)}` : '';
     const n = cart.length || submission.sent.length;
