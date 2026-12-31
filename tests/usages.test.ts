@@ -9,6 +9,9 @@ import { spaceStatus, type FloorMapData, type FloorMapSpace } from '../src/share
 import type { LocationsCurrent } from '../src/shared/locations';
 import type { SpaceLedger } from '../src/shared/spaces';
 import type { UsageDetail } from '../src/shared/usages';
+import { businessDayStart } from '../src/shared/business-date';
+import { addDays } from '../src/shared/dept-cost';
+import { loadSettings } from '../src/server/modules/settings';
 import { frontdeskChecks } from '../src/server/modules/frontdesk/checks';
 import { buildDailyRecon } from '../src/server/ops/recon';
 import { createStaff } from '../src/server/modules/staff';
@@ -359,5 +362,40 @@ test('自检、对账包、列表', async ({ step }) => {
     expect(f08).toContain('使用人结账');
     expect(f08).toContain('撤销来访');
     expect(recon.files.find((f) => f.name === '00-说明.txt')!.content).toContain('派对房等使用单');
+  });
+});
+
+// 试营业前排查 2026-12-31（leisure-4）：按开单那天取的话，换日以前开、换日以后才结束的台，休闲娱乐页「今天结束的」里没有，收了多少钱当天看不到
+test('按天列使用单：这一天开的，加上这一天结束的', async ({ step }) => {
+  const today = (await api(ctx.app, ctx.clerk, 'GET', '/api/auth/me')).body.today as string;
+  const yesterday = addDays(today, -1);
+  const dayStart = businessDayStart(today, ctx.config.timezone, (await loadSettings(ctx.sql)).businessDayStartHour).getTime();
+  /** 照常开、结束一张，再把时刻挪到要的（合成库里直接改；离今天换日那一刻几分钟） */
+  const made = async (openedAt: number, closedAt: number, day: string) => {
+    const g = await enter();
+    await freeUp('X201');
+    const u = (await open({ spaceId: sid.X201, tagCode: g.tagCode })).body as UsageDetail;
+    expect((await end(u.id)).status).toBe(200);
+    await ctx.sql.begin(async (tx) => {
+      await tx`ALTER TABLE space_usages DISABLE TRIGGER space_usages_guard`;
+      await tx`UPDATE space_usages SET business_date = ${day}, opened_at = ${new Date(dayStart + openedAt * 60_000)}, closed_at = ${new Date(dayStart + closedAt * 60_000)} WHERE id = ${u.id}`;
+      await tx`ALTER TABLE space_usages ENABLE TRIGGER space_usages_guard`;
+    });
+    return Number(u.id);
+  };
+  const listed = async (date: string) => ((await api(ctx.app, ctx.clerk, 'GET', `/api/usages?date=${date}`)).body as UsageDetail[]).map((u) => Number(u.id));
+  const across = await made(-10, 20, yesterday);
+  const lastNight = await made(-60, -10, yesterday);
+  const morning = await made(5, 30, today);
+  await step('换日以前开、换日以后结束的：两天都有它；昨天就结束了的只在昨天', async () => {
+    expect(await listed(today)).toEqual(expect.arrayContaining([across, morning]));
+    expect(await listed(today)).not.toContain(lastNight);
+    expect(await listed(yesterday)).toEqual(expect.arrayContaining([across, lastNight]));
+    expect(await listed(yesterday)).not.toContain(morning);
+  });
+  await step('按房间筛照样算', async () => {
+    const one = (await api(ctx.app, ctx.clerk, 'GET', `/api/usages?date=${today}&spaceId=${sid.X201}`)).body as UsageDetail[];
+    expect(one.map((u) => Number(u.id))).toEqual(expect.arrayContaining([across, morning]));
+    expect(one.every((u) => u.spaceCode === 'X201')).toBe(true);
   });
 });
