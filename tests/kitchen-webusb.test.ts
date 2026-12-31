@@ -1,4 +1,4 @@
-// 重点观察：商米 D3 谷歌浏览器 WebUSB 直连双水吧出单机、送房总单、最小化离线补打与发送中断回补；到期 2027-03-01；来源 PR #1205
+// 重点观察：商米 D3 谷歌浏览器 WebUSB 直连双水吧出单机、送房总单、最小化离线补打与发送中断回补；到期 2027-03-01；来源 PR #1214
 import { randomUUID } from 'node:crypto';
 import { afterAll, beforeAll, describe, expect } from 'vitest';
 import { test } from './steps';
