@@ -177,6 +177,8 @@ export function lineState(l: Line, p: PendingDish | undefined, water: boolean, n
     if (p.status === 'queued' && p.hold) return { text: '等叫', tone: 'hold' };
     if (p.status === 'queued') return { text: `${water ? '排队中' : '待做'} ${m} 分钟`, tone: late ? 'late' : 'wait' };
     if (p.status === 'cooking') return { text: `${water ? '制作中' : '在做'} ${m} 分钟`, tone: late ? 'late' : 'wait' };
+    // 厨房屏停用、这一单又没出纸单（档口没绑打印机）：系统记了「已出餐」，其实厨房不知道有这道
+    if (p.status === 'done' && p.noTicket && !p.servedQty) return { text: '厨房没收到纸单', tone: 'late' };
     if (p.status === 'done') return { text: water ? '待取餐' : (p.servedQty ?? 0) > 0 ? `已上 ${p.servedQty}/${p.quantity}` : '已出餐，待上', tone: 'done' };
   }
   const k = l.kitchen?.status;

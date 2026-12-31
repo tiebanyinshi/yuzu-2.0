@@ -61,6 +61,7 @@ import { GuestNoteStrip } from '../frontdesk/guest';
 import { PendingPanel, useFrontdeskOp, useFrontdeskPending } from '../frontdesk/pending';
 import { methodOptionsOf, needsOptions, swappableOf } from '../dining/DishOptionsDialog';
 import { DishBlockedNotice, OffSaleHint } from '../dining/DishBlockedNotice';
+import { NoPaperCart, noPaperDishes } from '../dining/NoPaperNotice';
 import { orderExtras, useOrderOutlets } from '../dining/OrderExtras';
 import { useDiningMenu, useTablesBoard } from '../dining/queries';
 import { afterPlaced, orderFound, recoveredOrder, sentFlags, type OrderResult, type Submission } from './placedOrder';
@@ -728,6 +729,8 @@ export function OrderDeskPage() {
     if (v !== null) setOrderNote(v.trim().slice(0, MAX_ORDER_NOTE));
   };
 
+  /** 单里厨房收不到纸单的菜（厨房屏停用、档口没绑打印机，NoPaperNotice.tsx）：下单前后都提醒口头告诉厨房 */
+  const unseen = noPaperDishes(menu.data?.noPaper, lines);
   // 换人、放回菜篮以后，单里有餐厅的菜、这张手牌又没开台：下单键变成「先选桌」
   const pickSeat = () => (wantSeat && target ? void seatFirst(wantSeat, 0, target) : undefined);
   const badLine = lines.find((l) => !l.dish || unsellable(l.dish) || !canOrderSlot(can, l.dish));
@@ -838,6 +841,7 @@ export function OrderDeskPage() {
       title: `已下单 ${n} 道，${t.kind === 'table' ? `记到桌 ${t.name}` : t.room && roomOrder ? `记到房 ${t.room.code}（手牌 ${t.g.tagCode}）` : `挂到手牌 ${t.g.tagCode}${seat ? ` · 桌 ${seat.name}` : ''}`}`,
       body: [tail, marks].filter(Boolean).join('；') || undefined,
     });
+    if (unseen) toast({ tone: 'error', title: `厨房没有收到纸单：${unseen}`, body: '请马上口头告诉厨房' });
     resetOrder();
   };
   const resolved = (result: OrderResult) => {
@@ -1414,6 +1418,7 @@ export function OrderDeskPage() {
             </div>
           )}
           <div className="shrink-0 px-3 pb-3">
+            <NoPaperCart dishes={unseen} />
             <Button variant="primary" size="lg" className="h-14 w-full text-[16px]" onClick={() => void submit()} disabled={!!problem || op.busy || latch.busy} data-testid="order-go">
               {op.busy || latch.busy ? '正在下单…' : mainText} {!problem && <Kbd>Enter</Kbd>}
             </Button>

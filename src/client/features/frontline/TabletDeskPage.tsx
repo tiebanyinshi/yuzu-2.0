@@ -33,6 +33,7 @@ import { AuthorizeDialog } from '../../components/AuthorizeDialog';
 import { LoadFailed } from '../../components/LoadFailed';
 import { useToast } from '../../components/Toast';
 import { Kbd, Notice, Skeleton } from '../../components/ui';
+import { NoPaperNotice } from '../dining/NoPaperNotice';
 import { kitchenKey, tablesKey, useKitchenBoard, useServerNow, useTablesBoard } from '../dining/queries';
 import { PendingPanel } from '../frontdesk/pending';
 import { useDeskCardSwipe, type CardMessage } from './deskCard';
@@ -399,6 +400,7 @@ export function TabletDeskPage() {
           {session.storeName} · {session.staff.displayName}
         </span>
       </header>
+      <NoPaperNotice info={board?.print?.noPaper} className="mx-4 mt-3 shrink-0 lg:mx-6" />
       <main className="@container flex min-h-0 flex-1 flex-wrap content-start items-stretch gap-4 overflow-y-auto p-4 lg:flex-nowrap lg:overflow-hidden lg:p-6">
         {/* 左：每桌还差几道 */}
         <section className="@container flex min-h-[320px] min-w-0 flex-1 basis-[560px] flex-col overflow-hidden rounded-[14px] border border-line bg-card lg:min-h-0" data-testid="tablet-main">

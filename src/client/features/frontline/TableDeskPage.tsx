@@ -45,6 +45,7 @@ import { AuthorizeDialog } from '../../components/AuthorizeDialog';
 import { LoadFailed } from '../../components/LoadFailed';
 import { useToast } from '../../components/Toast';
 import { Kbd, Notice, Skeleton } from '../../components/ui';
+import { NoPaperNotice } from '../dining/NoPaperNotice';
 import { TableCheckoutDialog } from '../dining/TableCheckoutDialog';
 import { CheckoutRecordsDialog } from '../frontdesk/CheckoutDialog';
 import { tableSessionKey, useDiningMenu, useServerNow, useTableSession, useTablesBoard } from '../dining/queries';
@@ -1162,6 +1163,7 @@ export function TableDeskPage() {
           </button>
         )}
       </header>
+      {!tablesOff && <NoPaperNotice info={menuQ.data?.noPaper} className="mx-4 mt-3 shrink-0 lg:mx-6" />}
       <main className="@container flex min-h-0 flex-1 flex-wrap content-start items-stretch gap-4 overflow-y-auto p-4 lg:flex-nowrap lg:overflow-hidden lg:p-6">
         {/* 左：桌台看板 */}
         <section className="flex min-h-0 min-w-0 flex-1 basis-[560px] flex-col overflow-hidden rounded-[14px] border border-line bg-card" data-testid="tables-main">

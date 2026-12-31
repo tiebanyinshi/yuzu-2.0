@@ -551,6 +551,8 @@ export interface DiningMenu {
    * 停用的也在（停用以前开的台照旧在那个分区，照它列菜）
    */
   zones?: { id: number; name: string; active: boolean }[];
+  /** 厨房屏停用时收不到纸单的档口（没绑打印机、本机打印）：点单页、桌台页提醒口头告诉厨房；没有为空（试营业前排查，2026-12-31） */
+  noPaper?: import('./kitchen-print').KitchenNoPaper | null;
 }
 
 /** 点单页按手牌找在店客人（服务员不一定有前台权限，只给点单需要的信息） */
@@ -590,6 +592,8 @@ export interface PendingDish extends Pick<KitchenItem, 'id' | 'billLineId' | 'na
   addonOf?: number | null;
   /** 厨房屏停用、餐厅的菜（不在水吧、果吧做的）（菜品 SKU 表第 2 批 2c，SM22）：出单就算已出餐，催菜在档口打一张「催单」 */
   paper?: boolean;
+  /** paper 的菜，这一单没有给它的档口出过纸单（没绑打印机、本机打印）：厨房不知道有这道，要口头说（试营业前排查，2026-12-31） */
+  noTicket?: boolean;
   addons?: { billLineId: number; name: string; quantity: number; amount: number }[];
   /** 单独出的子项单（包房套餐的每一道、普通套餐在别的档口出的那几样；没退的），2026-12-12 起点菜单里一道道等叫 / 起菜；没有为 null */
   parts?: PendingPart[] | null;

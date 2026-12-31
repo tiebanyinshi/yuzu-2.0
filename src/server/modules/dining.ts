@@ -76,6 +76,7 @@ import type { ComboPartPlan, KitchenFlags } from './dish-lines';
 import { pendingAddonsColumn } from './dish-addon-void';
 import { pendingPartsColumn, releaseHeldParts, servedWithHeldParts } from './part-hold';
 import { madeInKitchen, markPaper, onPaper, paperKitchen, paperKitchenDone, type DishRaw } from './kitchen-screen';
+import { kitchenNoPaper } from './kitchen-no-paper';
 import { openTagTableOf, tagTableJoin } from './tag-tables';
 import { dishLimitChanges } from './dining-limit-log';
 import { loadSettings } from './settings';
@@ -608,7 +609,7 @@ export async function kitchenBoard(db: Db, deps: Deps): Promise<KitchenBoard> {
     today: t!,
     parts: parts.filter((p) => p.status === 'queued' || p.status === 'cooking' || (p.status === 'done' && openMain.has(p.kitchenItemId))),
     // 餐厅第 1 批：没打出来的厨房单、档口打印机的问题（厨房屏顶上的横幅）
-    print: await kitchenPrintAlerts(db, now),
+    print: { ...(await kitchenPrintAlerts(db, now)), noPaper: await kitchenNoPaper(db) },
   };
 }
 
@@ -633,6 +634,7 @@ export async function diningMenu(db: Db, deps: Deps): Promise<DiningMenu> {
     businessDate: today,
     dishes: limits.size || sets.size ? dishes.map((d) => ({ ...d, ...extra(d) })) : dishes,
     selfVoidMinutes,
+    noPaper: await kitchenNoPaper(db),
     zones: zones.map((z) => ({ id: z.id, name: z.name, active: z.active })),
   };
 }
