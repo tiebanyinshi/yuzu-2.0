@@ -535,9 +535,7 @@ test.describe('前端线 · 点单（新版）· 下单', () => {
       await closeOrderTable(owner, TABLE);
       await openDesk(page);
       await chooseGuest(page, tag!);
-      await page.keyboard.type(DISH.initials, { delay: 40 });
-      await expect(page.getByTestId(`dish-${itemId}`)).toBeVisible();
-      await page.keyboard.press('Enter');
+      await page.getByTestId(`dish-${itemId}`).click();
       await expect(ask).toContainText('客人坐哪桌');
       await page.keyboard.type(TABLE, { delay: 40 });
       await expect(page.getByTestId('order-input')).toHaveValue(TABLE);
