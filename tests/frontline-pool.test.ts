@@ -5,7 +5,7 @@
 
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 import { test } from './steps';
-import type { BoardTechnician, ClockroomRules } from '../src/shared/clockroom';
+import type { BoardSession, BoardTechnician, ClockroomRules } from '../src/shared/clockroom';
 import { DEFAULT_CLOCKROOM_RULES } from '../src/shared/clockroom';
 import type { TagCardFound } from '../src/shared/frontdesk-risk';
 import type { PoolTechnician } from '../src/shared/pool';
@@ -17,8 +17,25 @@ vi.mock('../src/client/lib/api', async (orig) => ({ ...(await orig<typeof import
 const { ApiError } = await import('../src/client/lib/api');
 const { SWIPE_TEXT } = await import('../src/client/features/frontline/deskCard');
 const { badgeCode, bindCardLookup, bindUidOf, isBadgeCode, POOL_SWIPE_TEXT, poolCardLookup, poolCardProblem, swipeMessageFor } = await import('../src/client/features/frontline/poolDeskCard');
-const { afterDispatchText, afterFinishText, menuGroupOf, menuGroups, needsTier, nextStop, poolItems, poolMenu, poolPrice, poolQueues, poolStops, queueTechs, rotationPick, sideOfKind, techNoOf } =
-  await import('../src/client/features/frontline/poolDeskModel');
+const {
+  afterDispatchText,
+  afterFinishText,
+  bathItemIds,
+  looseTechs,
+  menuGroupOf,
+  menuGroups,
+  needsTier,
+  nextStop,
+  poolItems,
+  poolMenu,
+  poolPrice,
+  poolQueues,
+  poolStops,
+  queueTechs,
+  rotationPick,
+  sideOfKind,
+  techNoOf,
+} = await import('../src/client/features/frontline/poolDeskModel');
 
 type T = Pick<BoardTechnician, 'id' | 'techNo' | 'kind' | 'active' | 'position' | 'state' | 'busy' | 'suspendedAt' | 'booking' | 'allItems' | 'skills' | 'skillItems' | 'grade'>;
 const tech = (over: Partial<T>): T => ({
@@ -80,6 +97,48 @@ test('泡池 · 按技师类型分队（需求方 1 A）', async ({ step }) => {
       '搓背·男汤',
     );
     expect(list.map((t) => t.techNo)).toEqual(['C2', 'C3', 'C4', 'C10']);
+  });
+});
+
+// 试营业前排查（2026-12-31，kclock-1）：助浴技师的类型是「其他」这样不带「男汤」「女汤」的，一上钟就从页面上消失，准备中的到不了岗、在做的下不了钟
+test('泡池 · 没分汤的助浴技师（类型名不带男汤 / 女汤）也列得出来', async ({ step }) => {
+  type L = T & Pick<BoardTechnician, 'gender'>;
+  const loose = (over: Partial<L>): L => ({ ...tech({ kind: '其他', allItems: false, ...over }), gender: over.gender ?? 'male' }) as L;
+  const bath = { id: 1, name: '非遗搓澡', category: '助浴' };
+  const foot = { id: 9, name: '足疗', category: '足部疗愈' };
+  const clock = (id: number, over: Partial<BoardSession> = {}): BoardSession => ({ id, itemId: 1, zone: 'male', space: null, status: 'serving', ...over }) as BoardSession;
+  const ids = bathItemIds([item({ id: 1, category: '助浴' }), item({ id: 2, category: '助浴', active: false }), item({ id: 9, category: '足部疗愈' })]);
+  await step('哪些项目算泡池做的：助浴的都算，停用的也算（停用以前派出去的钟照样要下）', () => expect([...ids]).toEqual([1, 2]));
+  await step('会做助浴的没在做时按技师自己的性别分到两边；不会做助浴的、有男汤 / 女汤类型的、停用的不列', () => {
+    const list = [
+      loose({ id: 1, techNo: '823', skillItems: [bath] }),
+      loose({ id: 2, techNo: '822', gender: 'female', skillItems: [bath] }),
+      loose({ id: 3, techNo: '817', kind: '足浴', skillItems: [foot] }),
+      loose({ id: 4, techNo: 'C1', kind: '搓背·男汤', skillItems: [bath] }),
+      loose({ id: 5, techNo: '825', active: false, skillItems: [bath] }),
+    ];
+    expect(looseTechs(list, [], ids, 'male').map((t) => t.techNo)).toEqual(['823']);
+    expect(looseTechs(list, [], ids, 'female').map((t) => t.techNo)).toEqual(['822']);
+  });
+  await step('正在泡池做的一定列，跟着客人那一边（不看技师性别、不看勾没勾助浴）；在房间里做的不算泡池的钟', () => {
+    const list = [
+      loose({ id: 1, techNo: '823', skillItems: [bath] }),
+      loose({ id: 2, techNo: '822', gender: 'female', skillItems: [bath], busy: { sessionId: 7, status: 'serving' } }),
+      loose({ id: 3, techNo: '817', kind: '足浴', gender: 'female', skillItems: [foot], busy: { sessionId: 8, status: 'waiting' } }),
+      loose({ id: 4, techNo: '818', kind: '足浴', skillItems: [foot], busy: { sessionId: 9, status: 'serving' } }),
+    ];
+    const sessions = [clock(7), clock(8, { status: 'waiting' }), clock(9, { itemId: 9, space: { id: 3, code: 'F301', displayName: '' } })];
+    // 在做的排前面，再是空闲的
+    expect(looseTechs(list, sessions, ids, 'male').map((t) => t.techNo)).toEqual(['817', '822', '823']);
+    expect(looseTechs(list, sessions, ids, 'female')).toEqual([]);
+  });
+  await step('全能的技师只有在泡池做着、或类型名写着助浴 / 搓澡这样的才列（不然全店技师都挤进来）', () => {
+    const list = [
+      loose({ id: 1, techNo: '801', kind: 'SPA', allItems: true }),
+      loose({ id: 2, techNo: '826', kind: '助浴', allItems: true }),
+      loose({ id: 3, techNo: '802', kind: 'SPA', allItems: true, busy: { sessionId: 7, status: 'serving' } }),
+    ];
+    expect(looseTechs(list, [clock(7)], ids, 'male').map((t) => t.techNo)).toEqual(['802', '826']);
   });
 });
 

@@ -17,9 +17,9 @@ import { pressKey } from './deskKit';
 import { RecentEmpty, recentTone, SIDE_BOX, SideRow } from './deskSideParts';
 import { minutesLeft } from './poolDeskModel';
 
-/** 一行技师现在是什么样子 */
+/** 一行技师现在是什么样子（loose：没分汤的助浴技师，不排轮钟、只能点钟） */
 export type RowLook = { label: string; tone: string; text: string; sub: string; over: boolean };
-export function rowLook(t: BoardTechnician, s: BoardSession | null, isNext: boolean, now: number): RowLook {
+export function rowLook(t: BoardTechnician, s: BoardSession | null, isNext: boolean, now: number, loose = false): RowLook {
   const st = techFilterOf(t);
   if (t.busy && s) {
     const left = minutesLeft(s, now);
@@ -35,20 +35,21 @@ export function rowLook(t: BoardTechnician, s: BoardSession | null, isNext: bool
     if (left !== null && left < 0) return { label: '超时', tone: 'bg-clay-soft text-clay', text: what, sub: `下钟超时 ${-left} 分钟 · ${CALL_TYPE_LABELS[s.callType]}${start}`, over: true };
     return { label: '在做', tone: 'bg-lake-soft text-lake', text: what, sub: `${left === null ? '' : `还要 ${left} 分钟 · `}${CALL_TYPE_LABELS[s.callType]}${start}`, over: false };
   }
-  if (t.busy) return { label: '在做', tone: 'bg-lake-soft text-lake', text: '钟单刷新中', sub: '', over: false };
+  // 只有「泡池」权限的看不到房间里的钟（服务端不给，poolClockBoard）：手上有钟、看板里没有这一张的，是在别处做
+  if (t.busy) return { label: '在做', tone: 'bg-lake-soft text-lake', text: '在别处做（不是泡池的钟）', sub: '在钟房、康美养生下钟', over: false };
   if (st === 'suspended') return { label: '停牌', tone: 'bg-paper-3 text-ink-3', text: '', sub: t.suspendedReason ?? '', over: false };
   if (st === 'idle') {
     if (t.booking?.locked) return { label: '有约', tone: 'bg-paper-3 text-ink-2', text: '', sub: `${formatTime(t.booking.startsAt)} 有预约，不派轮钟`, over: false };
     return isNext
       ? { label: '轮到', tone: 'bg-yuzu text-on-bright', text: '', sub: '不刷工牌直接回车就派给他', over: false }
-      : { label: '空闲', tone: 'bg-pine-tint text-pine', text: '', sub: '等轮到', over: false };
+      : { label: '空闲', tone: 'bg-pine-tint text-pine', text: '', sub: loose ? '输工号或刷工牌点钟' : '等轮到', over: false };
   }
   if (st === 'rest') return { label: '暂离', tone: 'bg-paper-3 text-ink-2', text: '', sub: '回来以后再派', over: false };
   if (st === 'leave') return { label: '休假', tone: 'bg-paper-3 text-ink-3', text: '', sub: '', over: false };
   return { label: '没上牌', tone: 'bg-paper-3 text-ink-3', text: '', sub: '到钟房上牌', over: false };
 }
 
-/** 排位表：排位、技师、状态、今天做了几个 */
+/** 排位表：排位、技师、状态、今天做了几个。loose：没分汤的助浴技师那一张（不排轮钟，排位一栏写「点」，名字下面写他的类型） */
 export function QueueTable({
   rows,
   selId,
@@ -57,6 +58,7 @@ export function QueueTable({
   sessionOf,
   now,
   onPick,
+  loose = false,
 }: {
   rows: BoardTechnician[];
   selId: number | null;
@@ -65,9 +67,10 @@ export function QueueTable({
   sessionOf: (t: BoardTechnician) => BoardSession | null;
   now: number;
   onPick: (t: BoardTechnician) => void;
+  loose?: boolean;
 }) {
   return (
-    <div role="listbox" aria-label="泡池技师排位" className="min-w-0" data-testid="pool-rows">
+    <div role="listbox" aria-label={loose ? '没分汤的助浴技师' : '泡池技师排位'} className="min-w-0" data-testid={loose ? 'pool-loose-rows' : 'pool-rows'}>
       <div className="grid grid-cols-[28px_minmax(0,1fr)_40px] gap-x-2 border-b border-line px-2 py-1.5 text-[12px] font-semibold text-ink-3 sm:grid-cols-[52px_minmax(0,1.1fr)_minmax(0,1.6fr)_64px] sm:gap-x-3 sm:px-3">
         <span>排位</span>
         <span>技师</span>
@@ -75,7 +78,7 @@ export function QueueTable({
         <span className="text-right">今天</span>
       </div>
       {rows.map((t) => {
-        const look = rowLook(t, sessionOf(t), t.id === nextId, now);
+        const look = rowLook(t, sessionOf(t), t.id === nextId, now, loose);
         const sel = t.id === selId;
         return (
           <button
@@ -92,7 +95,7 @@ export function QueueTable({
               look.over && !sel && 'bg-clay-soft/40',
             )}
           >
-            <span className="num text-[17px] font-bold text-ink-2">{t.position ?? '—'}</span>
+            {loose ? <span className="text-[14px] font-bold text-ink-3">点</span> : <span className="num text-[17px] font-bold text-ink-2">{t.position ?? '—'}</span>}
             <span className="min-w-0">
               <span className="flex flex-wrap items-center gap-1.5">
                 <b className="text-[15px]">
@@ -102,6 +105,7 @@ export function QueueTable({
               </span>
               <span className="block text-[12px] text-ink-3">
                 {t.gender === 'female' ? '女' : '男'} · {gradeName(t.grade)}
+                {loose && ` · 类型「${t.kind.trim() || '没设'}」`}
               </span>
               {/* 窄屏没有状态一栏：写在名字下面 */}
               <span className="mt-0.5 flex flex-wrap items-center gap-1.5 sm:hidden">
@@ -161,9 +165,9 @@ function Acts({ acts }: { acts: DeskAct[] }) {
   );
 }
 
-/** 选中的师傅：排第几、在做什么、还要几分钟、今天做了几个；带 Enter / F5 / F9 */
-export function TechBox({ t, s, queue, isNext, now, acts }: { t: BoardTechnician; s: BoardSession | null; queue: string; isNext: boolean; now: number; acts: DeskAct[] }) {
-  const look = rowLook(t, s, isNext, now);
+/** 选中的师傅：排第几、在做什么、还要几分钟、今天做了几个；带 Enter / F5 / F9。loose：没分汤的，不写排位（他在自己类型里的排位和泡池无关） */
+export function TechBox({ t, s, queue, isNext, now, acts, loose }: { t: BoardTechnician; s: BoardSession | null; queue: string; isNext: boolean; now: number; acts: DeskAct[]; loose: boolean }) {
+  const look = rowLook(t, s, isNext, now, loose);
   const left = minutesLeft(s, now);
   return (
     <div className={SIDE_BOX} data-testid="pool-tech">
@@ -175,7 +179,7 @@ export function TechBox({ t, s, queue, isNext, now, acts }: { t: BoardTechnician
         <span className={cn('rounded-full px-2 py-0.5 text-[12px] font-bold', look.tone)}>{look.label}</span>
       </div>
       <p className="text-[12.5px] text-ink-3">
-        {queue} · {t.position ? `排第 ${t.position} 位` : '不在排位里'}
+        {queue} · {loose ? '没分汤，只能点钟' : t.position ? `排第 ${t.position} 位` : '不在排位里'}
       </p>
       <dl className="mt-1.5 grid grid-cols-[auto_1fr] gap-x-4 gap-y-0.5 text-[12.5px]">
         {s && (
