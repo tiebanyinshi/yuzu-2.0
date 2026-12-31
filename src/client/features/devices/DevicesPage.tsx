@@ -12,6 +12,7 @@ import {
   DEVICE_ERROR_LABELS,
   DEVICE_KIND_LABELS,
   DEVICE_STATUS_LABELS,
+  isWebUsbPrinter,
   NETWORK_CONNECTIONS,
   type Device,
   type DeviceJob,
@@ -58,9 +59,18 @@ const KIND_GROUPS: Record<Exclude<KindFilter, 'all'>, DeviceKind[]> = {
   terminal: ['terminal'],
 };
 
-const canPrint = (d: Device) => d.enabled && (d.kind === 'printer' || d.kind === 'label_printer') && NETWORK_CONNECTIONS.includes(d.connection) && !!d.host && !!d.port;
+const canPrint = (d: Device) =>
+  d.enabled && ((isWebUsbPrinter(d) && d.status === 'online') || ((d.kind === 'printer' || d.kind === 'label_printer') && NETWORK_CONNECTIONS.includes(d.connection) && !!d.host && !!d.port));
 const address = (d: Device) =>
-  NETWORK_CONNECTIONS.includes(d.connection) ? (d.host ? `${d.host}:${d.port ?? ''}` : '没填 IP') : d.connection === 'bridge' || d.connection === 'keyboard' ? (d.hostDeviceCode ?? '没指定终端') : '';
+  isWebUsbPrinter(d)
+    ? '浏览器 USB 直连'
+    : NETWORK_CONNECTIONS.includes(d.connection)
+      ? d.host
+        ? `${d.host}:${d.port ?? ''}`
+        : '没填 IP'
+      : d.connection === 'bridge' || d.connection === 'keyboard'
+        ? (d.hostDeviceCode ?? '没指定终端')
+        : '';
 
 export function DevicesPage() {
   const can = useCan();
