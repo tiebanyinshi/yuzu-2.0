@@ -336,16 +336,19 @@ export const AREAS = [
       // 损耗快记、备菜到期（8.4.5）
       'src/server/modules/kitchen-waste.ts',
       'src/shared/kitchen-waste.ts',
-      // 厨房单出纸与防漏单、总档口与传菜单（餐厅第 1、2 批，docs/DINING_BUFFET_ROOM.md 第 4、5 节）
+      // 厨房单出纸与防漏单、总档口与传菜单、吧台浏览器 WebUSB 直连出单（餐厅第 1、2 批，docs/DINING_BUFFET_ROOM.md 第 4、5 节）
       'src/server/modules/kitchen-print.ts',
+      'src/server/modules/kitchen-webusb.ts',
       'src/server/modules/kitchen-pass.ts',
       'src/server/devices/kitchen-slip.ts',
       'src/shared/kitchen-print.ts',
+      'src/shared/kitchen-webusb.ts',
       'src/client/features/admin/KitchenPassCard.tsx',
     ],
     tests: [
       'tests/kitchen-overview*.test.ts',
       'tests/kitchen-print.test.ts',
+      'tests/kitchen-webusb*.test.ts',
       'tests/kitchen-pass.test.ts',
       'tests/kitchen-slip.test.ts',
       'tests/kitchen-waste*.test.ts',

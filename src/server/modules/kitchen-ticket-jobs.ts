@@ -2,7 +2,7 @@
 // 登记表、排版与补打的规则各在自己的模块。锁的顺序见 docs/LOCKING.md 第 1、5 节。
 
 import { randomUUID } from 'node:crypto';
-import { DEVICE_ERROR_LABELS, NETWORK_CONNECTIONS, type DeviceErrorCode, type DeviceOptions, type DeviceStatus } from '@shared/devices';
+import { DEVICE_ERROR_LABELS, isWebUsbPrinter, NETWORK_CONNECTIONS, type DeviceErrorCode, type DeviceOptions, type DeviceStatus } from '@shared/devices';
 import type { KitchenPrinterOption } from '@shared/kitchen-print';
 import type { Db, Tx } from '../db';
 import type { Deps } from '../lib/context';
@@ -32,8 +32,8 @@ export const CUP_LABEL = {
 type Slip = typeof KITCHEN_SLIP | typeof CUP_LABEL;
 
 export type PrintLog = (msg: string, err: unknown) => void;
-/** 建好的一次打印：queued 的要交给发送队列；等打印机恢复的由心跳补打，不用交 */
-export type SlipJob = { jobId: number; deviceId: number; queued: boolean };
+/** 建好的一次打印：queued 的要交给发送队列（WebUSB 直连机留在队列由浏览器拉取）；等打印机恢复的由心跳补打，不用交 */
+export type SlipJob = { jobId: number; deviceId: number; queued: boolean; webusb?: boolean };
 
 export interface SlipPrinter {
   id: number;
@@ -49,20 +49,26 @@ export interface SlipPrinter {
   name: string;
 }
 
-/** 后台可以选的出单打印机：当前门店的、这一种的（网口、打印服务器接的） */
+const allowsWebUsb = (slip: Slip) => slip.printer === 'printer';
+
+/** 后台可以选的出单打印机：当前门店的、这一种的（网口、打印服务器接的，小票机还支持吧台页绑定的浏览器 WebUSB 直连机） */
 export async function slipPrinterOptions(db: Db, slip: Slip): Promise<KitchenPrinterOption[]> {
-  return db<KitchenPrinterOption[]>`
-    SELECT id, code, name, area, enabled, status, status_code FROM devices
-    WHERE store_id = ${currentStoreId()} AND kind = ${slip.printer} AND connection IN ${db([...NETWORK_CONNECTIONS])}
+  const rows = await db<(Omit<KitchenPrinterOption, 'webusb'> & { connection: string; options: DeviceOptions })[]>`
+    SELECT id, code, name, area, enabled, status, status_code, connection, options FROM devices
+    WHERE store_id = ${currentStoreId()} AND kind = ${slip.printer}
+      AND (connection IN ${db([...NETWORK_CONNECTIONS])}
+           OR (${allowsWebUsb(slip)} AND connection = 'none' AND coalesce((options->>'webusb')::boolean, false)))
       AND NOT (options ? 'archived') AND options #>> '{registry,pending}' IS NULL ORDER BY area, code`;
+  return rows.map(({ connection, options, ...r }) => (connection === 'none' && options.webusb ? { ...r, webusb: true } : r));
 }
 
-/** 后台选打印机时核对：当前门店的、启用的（停用的不让选）、网口或打印服务器接的这一种打印机 */
+/** 后台选打印机时核对：当前门店的、启用的（停用的不让选）、网口/打印服务器或浏览器 WebUSB 直连的这一种打印机 */
 export async function assertSlipPrinter(tx: Tx, slip: Slip, deviceId: number) {
-  const [d] = await tx<{ kind: string; enabled: boolean; connection: string }[]>`
-    SELECT kind, enabled, connection FROM devices WHERE id = ${deviceId} AND store_id = ${currentStoreId()} FOR SHARE`;
+  const [d] = await tx<{ kind: string; enabled: boolean; connection: string; options: DeviceOptions }[]>`
+    SELECT kind, enabled, connection, options FROM devices WHERE id = ${deviceId} AND store_id = ${currentStoreId()} FOR SHARE`;
   if (!d) throw notFound(`${slip.printerName}不存在，请刷新后重试`);
-  if (d.kind !== slip.printer || !NETWORK_CONNECTIONS.includes(d.connection as never)) throw unprocessable('DEVICE_UNSUPPORTED', slip.unsupported);
+  const validConn = NETWORK_CONNECTIONS.includes(d.connection as never) || (allowsWebUsb(slip) && isWebUsbPrinter(d));
+  if (d.kind !== slip.printer || !validConn) throw unprocessable('DEVICE_UNSUPPORTED', slip.unsupported);
   if (!d.enabled) throw unprocessable('DEVICE_DISABLED', `这台${slip.printerName}已停用，请先在「设备」里启用`);
 }
 
@@ -76,10 +82,11 @@ export async function shareSlipPrinters(tx: Tx, ids: number[]): Promise<Map<numb
 }
 
 /** 这台现在能不能收这种单：不能的说为什么（派发跳过、横幅与吧台页里写；人点补打时报错）。离线、缺纸照样收（进「等打印机恢复」） */
-export function slipPrinterProblem(slip: Slip, d: Omit<SlipPrinter, 'options'> | undefined, storeId: number): string | null {
+export function slipPrinterProblem(slip: Slip, d: (Omit<SlipPrinter, 'options'> & { options?: DeviceOptions }) | undefined, storeId: number): string | null {
   if (!d || Number(d.storeId) !== storeId) return `${slip.printerName}不存在`;
   if (!d.enabled) return DEVICE_ERROR_LABELS.DEVICE_DISABLED;
   if (d.kind !== slip.printer) return slip.wrongKind;
+  if (allowsWebUsb(slip) && isWebUsbPrinter(d)) return null;
   if (!NETWORK_CONNECTIONS.includes(d.connection as never) || !d.host || !d.port) return DEVICE_ERROR_LABELS.DEVICE_NOT_CONFIGURED;
   return null;
 }
@@ -101,7 +108,7 @@ export async function insertSlipPrint(
             ${doc.ref}, ${doc.label.slice(0, 60)}, ${doc.payload}, ${waiting ? tx`now()` : null}, ${waitCode})
     RETURNING id`;
   await tx`INSERT INTO ${tx(slip.prints)} (ticket_id, job_id, reason, created_by) VALUES (${t.id}, ${job!.id}, ${doc.reason}, ${by.staffId})`;
-  return { jobId: Number(job!.id), deviceId: Number(d.id), queued: !waiting };
+  return { jobId: Number(job!.id), deviceId: Number(d.id), queued: !waiting, webusb: isWebUsbPrinter(d) };
 }
 
 /** 最近一次打印与它的打印任务 */
@@ -152,7 +159,7 @@ export async function dispatchSlips<C extends { ticketId: number; storeId: numbe
         const r = await runInStore(c.storeId, () => dispatch(c, now));
         if (r) {
           made += 1;
-          if (r.queued) enqueueJob(deps, r.jobId, r.deviceId, opts.log);
+          if (r.queued && !r.webusb) enqueueJob(deps, r.jobId, r.deviceId, opts.log);
         }
       } catch (error) {
         opts.log?.(`${slip.name} ${c.ticketId} 派发失败，2 秒后再试`, error);
