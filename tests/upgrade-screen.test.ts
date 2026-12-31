@@ -2,12 +2,17 @@ import { afterEach, beforeEach, expect, it, vi } from 'vitest';
 import { UPGRADE_TTL_MS } from '../src/shared/resilience';
 
 const ping = { ok: true, version: '1.0.0', instance: 'test', commit: '', client: null };
-let heartbeat: () => Response;
+let heartbeat: () => Response | Promise<Response>;
 let send: () => Promise<Response>;
 let conn: typeof import('../src/client/lib/connection');
 let api: typeof import('../src/client/lib/api');
 const upgrading = () => Response.json({ ...ping, upgradeRemainingMs: 30_000 });
 const stopped = () => Response.json({ error: { code: 'OVERLOADED' } }, { status: 503 });
+
+function setupWindow() {
+  vi.stubGlobal('window', new EventTarget());
+  vi.stubGlobal('document', Object.assign(new EventTarget(), { visibilityState: 'visible' }));
+}
 
 beforeEach(async () => {
   vi.resetModules();
@@ -91,8 +96,7 @@ it('服务器明确拒绝后的自动重发也受锁屏约束，通知过期仍�
 
 it.each(['offline', 'upgrading'] as const)('%s 恢复时恰好在检查连接也能唤醒查询，重新中断则只按最后一次恢复查回', async (state) => {
   const { onlineManager, QueryClient } = await import('@tanstack/react-query');
-  vi.stubGlobal('window', new EventTarget());
-  vi.stubGlobal('document', new EventTarget());
+  setupWindow();
   vi.spyOn(Math, 'random').mockReturnValue(0.5); // 错峰 1 秒
   const normal = () => Response.json(ping);
   const beat = async (reply = normal) => {
@@ -155,4 +159,70 @@ it.each(['offline', 'upgrading'] as const)('%s 恢复时恰好在检查连接也
   } finally {
     client.unmount();
   }
+});
+
+it.each(['唤醒', '断网后重试'])('%s时提交仍在等旧心跳，再切回页面要等最新通知，升级期间不发也不补发', async (source) => {
+  setupWindow();
+  heartbeat = stopped;
+  conn.startConnectionWatch();
+  await conn.probe();
+  if (source === '断网后重试') await conn.probe();
+
+  let release!: (value: Response) => void;
+  heartbeat = () => new Promise<Response>((resolve) => (release = resolve));
+  const wake = () => document.dispatchEvent(new Event('visibilitychange'));
+  if (source === '唤醒') wake();
+  const result = api.api.post('/api/example', {}).catch((e: unknown) => e);
+  await vi.advanceTimersByTimeAsync(0);
+  wake();
+  heartbeat = upgrading;
+  release(Response.json(ping));
+  await vi.advanceTimersByTimeAsync(0);
+  expect(conn.connectionSnapshot().state).toBe('upgrading');
+  expect(await result).toBeInstanceOf(api.OfflineError);
+  heartbeat = () => Response.json(ping);
+  await vi.advanceTimersByTimeAsync(5000);
+  expect(conn.connectionSnapshot().state).toBe('online');
+  expect(send).not.toHaveBeenCalled();
+});
+
+it('切回页面前发出的旧心跳不能短暂解除升级锁或唤醒查回', async () => {
+  setupWindow();
+  conn.startConnectionWatch();
+  await conn.probe();
+  const recheck = vi.fn();
+  conn.onReconnect(recheck);
+  let release!: (value: Response) => void;
+  heartbeat = () => new Promise<Response>((resolve) => (release = resolve));
+  const before = conn.probe();
+  document.dispatchEvent(new Event('visibilitychange'));
+  release(Response.json(ping));
+  await before;
+  await vi.advanceTimersByTimeAsync(2000);
+  expect(conn.connectionSnapshot().state).toBe('upgrading');
+  expect(recheck).not.toHaveBeenCalled();
+  release(upgrading());
+  await vi.advanceTimersByTimeAsync(0);
+  expect(conn.connectionSnapshot().state).toBe('upgrading');
+});
+
+it('页面代码重试失败时还有业务在提交，保留在途结果，不整页刷新', async () => {
+  const { loadWithRetry } = await import('../src/client/lib/lazyPage');
+  const reload = vi.fn();
+  vi.stubGlobal('window', { location: { reload } });
+  vi.stubGlobal('location', { pathname: '/crm/clockroom' });
+  vi.stubGlobal('sessionStorage', { getItem: () => null, setItem: vi.fn() });
+  heartbeat = () => Response.json(ping);
+  let finish!: (r: Response) => void;
+  send = () => new Promise((resolve) => (finish = resolve));
+  const pending = api.api.post('/api/example', {});
+  const failure = new Error('Failed to fetch dynamically imported module');
+  const load = vi.fn().mockRejectedValue(failure);
+  const result = loadWithRetry(load).catch((e: unknown) => e);
+  await vi.advanceTimersByTimeAsync(1000);
+  expect(load).toHaveBeenCalledTimes(2);
+  expect(reload).not.toHaveBeenCalled();
+  expect(await result).toBe(failure);
+  finish(Response.json({ saved: true }));
+  await expect(pending).resolves.toEqual({ saved: true });
 });

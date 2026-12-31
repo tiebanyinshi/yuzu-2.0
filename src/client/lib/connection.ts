@@ -60,21 +60,30 @@ let started = false;
 // 服务端给的是剩余时长，不依赖终端的墙钟。短暂停服期间仍然锁住，过期还连不上才转断网。
 let upgradeUntil = 0;
 let waking: Promise<boolean> | null = null;
+let wakeSeq = 0;
 
 /** 首次打开、切回页面先获取新心跳，避免后台错过通知后直接提交或刷新。 */
 function checkOnWake() {
+  wakeSeq += 1;
   const current = probe({ fresh: true });
   waking = current;
   void current.finally(() => {
-    if (waking === current) waking = null;
+    if (waking !== current) return;
+    waking = null;
+    if (readyToReload()) notify();
   });
 }
 
-export const checkingOnWake = () => waking !== null;
+/** 自动重新加载还要等切回页面的最新心跳、断网或升级后的错峰。 */
+export const readyToReload = () => snap.state === 'online' && !waking && !pendingReconnect;
+
+function notify() {
+  listeners.forEach((fn) => fn());
+}
 
 function set(patch: Partial<ConnectionSnapshot>) {
   snap = { ...snap, ...patch };
-  listeners.forEach((fn) => fn());
+  notify();
 }
 
 const jitter = (ms: number) => Math.round(ms * (0.7 + Math.random() * 0.6));
@@ -100,10 +109,11 @@ function scheduleReconnect() {
   pending.timer = setTimeout(() => {
     pending.timer = null;
     // 到点时仍在检查，等下次连通再安排。重新断网或升级则由新的一轮接管。
-    if (pendingReconnect !== pending || snap.state !== 'online') return;
+    if (pendingReconnect !== pending || snap.state !== 'online' || waking) return;
     pendingReconnect = null;
     rqSetOnline?.(true);
     reconnectListeners.forEach((fn) => fn());
+    notify();
   }, Math.random() * RECONNECT_SPREAD_MS);
 }
 
@@ -177,6 +187,7 @@ function markUnreachable() {
 export function probe(opts: { fresh?: boolean } = {}): Promise<boolean> {
   if (probing) return opts.fresh ? probing.then(() => probe()) : probing;
   probing = (async () => {
+    const wakeAtStart = wakeSeq;
     const controller = new AbortController();
     const timer = setTimeout(() => controller.abort(), PROBE_TIMEOUT_MS);
     const started = performance.now();
@@ -195,6 +206,8 @@ export function probe(opts: { fresh?: boolean } = {}): Promise<boolean> {
         markUpgrading(left);
         return false;
       }
+      // 切回页面时已排了新心跳。旧的正常回包不能先解锁，升级通知则仍要及时处理。
+      if (wakeAtStart !== wakeSeq) return false;
       markReachable(reply, rtt);
       return true;
     } catch {
@@ -241,10 +254,13 @@ export function noteNetworkFailure(): void {
  * 在线或正在确认时照常发，交给请求自己的超时与「结果待确认」。
  */
 export async function ensureReachable(): Promise<boolean> {
-  if (waking) await waking;
-  if (snap.state === 'upgrading') return false;
-  if (snap.state !== 'offline') return true;
-  return probe();
+  // 等待期间可能再次切回页面。每次等待结束都要重新看最新心跳和升级锁。
+  while (snap.state !== 'upgrading') {
+    if (waking) await waking;
+    else if (snap.state !== 'offline') return true;
+    else if (!(await probe()) && !waking) return false;
+  }
+  return false;
 }
 
 export const connectionSnapshot = (): ConnectionSnapshot => snap;

@@ -220,9 +220,16 @@ test('页面代码第一次没下载下来：再导入一次；浏览器记住�
   await expect(page.getByTestId('page-error')).toHaveCount(0);
 });
 
-test('页面代码一直下载不下来：只自动重新加载一次，之后给「重新加载」按钮（不一直刷）', async ({ page }) => {
+test('页面代码一直下载不下来，心跳短暂失败后只自动重新加载一次，之后给「重新加载」按钮', async ({ page }) => {
   await login(page);
   let tries = 0;
+  // 代码下载失败后，第一次探测也失败。下一次连通就要恢复，不等第二次失败才算断网。
+  let missed = false;
+  await page.route('**/api/ping', (route) => {
+    if (!tries || missed) return route.continue();
+    missed = true;
+    return route.fulfill({ status: 502 });
+  });
   let loads = 0; // 钟房这一页的整页加载：打开那一次 + 自动重新加载
   page.on('request', (r) => {
     if (r.isNavigationRequest() && r.frame() === page.mainFrame() && new URL(r.url()).pathname === '/crm/clockroom') loads += 1;
@@ -233,6 +240,7 @@ test('页面代码一直下载不下来：只自动重新加载一次，之后�
   });
   await page.goto('/crm/clockroom');
   await expect(page.getByTestId('page-load-failed')).toBeVisible({ timeout: 20_000 });
+  expect(missed).toBe(true);
   const seen = { tries, loads };
   await page.waitForTimeout(2_500);
   expect(loads).toBe(2); // 打开 + 只自动重新加载一次
