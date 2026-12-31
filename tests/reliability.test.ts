@@ -20,6 +20,7 @@ interface Item {
   paths?: string[];
   except?: string[];
   added?: RegExp[];
+  changed?: Record<string, RegExp>;
   newFile?: boolean;
   comments?: boolean;
   check: string;
@@ -161,6 +162,28 @@ describe('清单里的触发条件（该命中的命中，不该命中的不命�
     // 页面的写请求
     ['R14', 'src/client/features/dining/DiningPage.tsx', "    await api.post('/api/dining/orders', body);", true],
     ['R14', 'src/client/features/dining/DiningPage.tsx', "    const rows = await api.get('/api/dining/orders');", false],
+    // #1186 请求层等待期间也占用写入，重试前复核时限。普通读取与页面里的同名计数不算。
+    ['R14', 'src/client/lib/api.ts', 'if (write) writesInFlight += 1;', true],
+    ['R14', 'src/client/lib/api.ts', 'if (rejection && elapsed() > RESEND_BUDGET_MS) throw rejection;', true],
+    ['R14', 'src/client/lib/api.ts', 'const rtt = Math.round(performance.now() - started);', false],
+    ['R14', 'src/client/lib/autoRefresh.ts', 'writesInFlight: pendingWrites(),', false],
+    // #1058 查回期间本机原单可能已变。只改引导文案的 #1191 不算。
+    ['R15', 'src/client/features/frontdesk/pending.tsx', 'const retry = current && current.createdAt === op.createdAt && checkinRetry(current);', true],
+    ['R15', 'src/client/lib/pendingStorage.ts', 'if (!writable) return false;', true],
+    ['R15', 'src/client/lib/pendingStorage.ts', 'const saved = match(op);', true],
+    ['R15', 'src/client/lib/pendingStorage.ts', "export const PENDING_STORAGE_HELP = '本机无法保存记录。';", false],
+    ['R15', 'src/client/features/dining/DiningPage.tsx', 'const saved = match(op);', false],
+    // #1195 的旧恢复路径与修复，另外覆盖旧回应、在途检查。校时、一般订阅和注释不算。
+    ['R45', 'src/client/lib/connection.ts', 'rqSetOnline?.(true);', true],
+    ['R45', 'src/client/lib/connection.ts', 'pending.timer = null;', true],
+    ['R45', 'src/client/lib/connection.ts', "if (pendingReconnect !== pending || snap.state !== 'online') return;", true],
+    ['R45', 'src/client/lib/connection.ts', 'if (sentSeq !== undefined && sentSeq !== signalSeq) return;', true],
+    ['R45', 'src/client/lib/connection.ts', 'if (probing) return opts.fresh ? probing.then(() => probe()) : probing;', true],
+    ['R45', 'src/client/lib/connection.ts', "if (snap.state === 'online') void probe({ fresh: true });", false],
+    ['R45', 'src/client/lib/connection.ts', 'markReachable(reply, rtt);', false],
+    ['R45', 'src/client/lib/connection.ts', 'return useSyncExternalStore(subscribeConnection, () => snap);', false],
+    ['R45', 'src/client/lib/connection.ts', '// scheduleReconnect();', false],
+    ['R45', 'src/client/lib/livePoll.ts', 'scheduleReconnect();', false],
     // 部件：打印页是纸，不算屏幕
     ['R16', 'src/client/features/dining/DiningPage.tsx', '      <input type="number" value={qty} />', true],
     ['R16', 'src/client/features/print/CheckoutPrintPage.tsx', '      <p className="text-[11px]">', false],
@@ -267,6 +290,21 @@ describe('清单里的触发条件（该命中的命中，不该命中的不命�
     });
   }
 
+  it('只删保护也提醒，替换时优先定位新行，忽略上下文与整行注释', () => {
+    const path = 'src/client/lib/connection.ts';
+    const api = 'src/client/lib/api.ts';
+    const files = [
+      { path, patch: '@@ -95 +116 @@ function markUpgrading(remaining: number) {\n-    rqSetOnline?.(false);\n+    pauseQueries();' },
+      { path: api, patch: '@@ -140 +139,0 @@\n-  if (rejection && elapsed() > RESEND_BUDGET_MS) throw rejection;' },
+    ];
+    expect(r.matchItems(files).map((m) => [m.item.id, m.hits])).toEqual([
+      ['R14', [{ path: api }]],
+      ['R45', [{ path, line: 116 }]],
+    ]);
+    expect(ids([{ path, patch: '@@ -146 +145,0 @@\n-  scheduleReconnect();' }])).toEqual(['R45']);
+    expect(ids([{ path, patch: '@@ -4,2 +4 @@\n-// pauseQueries();\n   scheduleReconnect();' }])).toEqual([]);
+  });
+
   it('新文件类的条目', () => {
     const added = (path: string): Change => ({ path, status: 'added', patch: '@@ -0,0 +1 @@\n+x' });
     expect(ids([added('src/server/migrations/901_x.sql')])).toContain('R10');
@@ -310,14 +348,16 @@ describe('清单本身不烂', () => {
         expect(item.check.length, item.id).toBeGreaterThan(20);
         // 没有来源的不收：规则、事故或 PR
         expect(item.source, item.id).toMatch(/AGENTS\.md|docs\/|#\d+|店主/);
-        expect(Boolean(item.paths || item.added), item.id).toBe(true);
-        for (const re of item.added ?? []) expect(re, item.id).toBeInstanceOf(RegExp);
+        expect(Boolean(item.paths || item.added || item.changed), item.id).toBe(true);
+        const patterns = [...(item.added ?? []), ...Object.values(item.changed ?? {})];
+        for (const re of patterns) expect(re, item.id).toBeInstanceOf(RegExp);
         // 带 g / y 的正则 test 有状态，同一行测两次结果不一样
-        for (const re of item.added ?? []) expect(re.flags, item.id).not.toMatch(/[gy]/);
+        for (const re of patterns) expect(re.flags, item.id).not.toMatch(/[gy]/);
       }
     });
     await step('触发条件指的路径在仓库里还在（文件搬走、改名以后这里会红）', () => {
       for (const item of items) {
+        for (const path of Object.keys(item.changed ?? {})) expect(repoFiles, item.id).toContain(path);
         for (const glob of item.paths ?? []) {
           // 新文件类的条目指的是目录
           const hit = repoFiles.some((f) => matchGlob(f, glob));
