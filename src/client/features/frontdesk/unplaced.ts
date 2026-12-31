@@ -48,11 +48,11 @@ const OTHER_URLS: readonly string[] = ['/api/dining/orders', '/api/clockroom/dis
  */
 export function wantsOf(url: string, body: unknown): Wants | null {
   if (!VISIT_URL.test(url) && !TABLE_URL.test(url) && !ROOM_URL.test(url) && !OTHER_URLS.includes(url)) return null;
-  const b = (body ?? {}) as { itemId?: number; quantity?: number; sessionId?: number; lines?: { itemId: number; quantity?: number }[]; customLines?: { name: string }[] };
+  const b = (body ?? {}) as { itemId?: number; quantity?: number; sessionId?: number; lines?: { itemId: number; quantity?: number }[]; customLines?: { name: string; quantity?: number }[] };
   const wants: Wants = {};
   const put = (k: string, n = 1) => (wants[k] = (wants[k] ?? 0) + n);
   for (const l of b.lines ?? []) put(`i${l.itemId}`, l.quantity);
-  for (const l of b.customLines ?? []) put(`c:${l.name}`);
+  for (const l of b.customLines ?? []) put(`c:${l.name}`, l.quantity);
   if (b.itemId) put(`i${b.itemId}`, b.quantity);
   else if (b.sessionId) put(`s${b.sessionId}`, b.quantity);
   if (url === '/api/leisure/park-tickets') put('park');
