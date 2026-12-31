@@ -13,7 +13,7 @@ export type OperationState =
   | { status: 'submitting' }
   | { status: 'success'; result: OperationResult; recovered: boolean }
   | { status: 'error'; error: ApiError }
-  | { status: 'uncertain'; reason: 'timeout' | 'network' | 'server' }
+  | { status: 'uncertain'; reason: 'timeout' | 'network' | 'server' | 'storage' }
   | { status: 'checking' }
   | { status: 'not_found' }
   | { status: 'abandoning' };
@@ -148,6 +148,8 @@ export function useOperation(spec: OperationSpec) {
       } catch (error) {
         // 记录存不进本机：一旦响应丢失就无法查回原编号，所以这笔不提交
         if (!(error instanceof PendingStoreError)) throw error;
+        // 只能确定这次没发出。原请求仍可能迟到，保留原编号和查回入口。
+        if (unsettledRef.current.has(op.key)) return setState({ status: 'uncertain', reason: 'storage' });
         setState({ status: 'error', error: new ApiError(0, error.code, error.message) });
         return;
       }

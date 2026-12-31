@@ -83,7 +83,7 @@ function RechargeSteps({ member, onClose, onSwitchToConsume, due, onPhase }: Rec
   /** 扫码收款（8.0.21）：到账的那笔交易；方式、金额变了就不再用它 */
   const [payTx, setPayTx] = useState<PayTxView | null>(null);
   const [note, setNote] = useState('');
-  const [confirmed, setConfirmed] = useState(false);
+  const [confirmedFor, setConfirmedFor] = useState<string | null>(null);
   const [formError, setFormError] = useState<string | null>(null);
   /** 超过单笔上限时店主或店总的当场授权 */
   const [grant, setGrant] = useState<OverLimitGrant | null>(null);
@@ -137,26 +137,32 @@ function RechargeSteps({ member, onClose, onSwitchToConsume, due, onPhase }: Rec
     if (payTx && (payTx.provider !== method || payTx.amountCents !== paid)) setPayTx(null);
   }, [payTx, method, paid]);
 
+  // 目录和会员档阶会在核对页刷新。勾选只认当时的收款内容，变回原价也要重新核实。
+  const receipt = {
+    memberId: member.id,
+    planId: plan?.id ?? null,
+    paidAmount: paid,
+    bonusAmount: bonus,
+    bonusValidDays: bonus ? bonusValidDays : undefined,
+    bonusMode: useCustom ? 'custom' : 'auto',
+    paymentMethod: method,
+    paymentRef: payTx ? (payTx.providerTradeNo ?? '') : paymentRef,
+    payTxId: payTx?.id,
+    note,
+  };
+  const reviewKey = JSON.stringify([receipt, plan?.name, afterLabel, bonusRate, planGifts.map(planGiftText)]);
+  const confirmed = confirmedFor === reviewKey;
+  useEffect(() => setConfirmedFor(null), [reviewKey]);
+
   const op = useOperation({
     type: 'recharge',
     url: '/api/recharges',
     build: (idempotencyKey) => ({
       body: {
         idempotencyKey,
-        memberId: member.id,
-        planId: plan?.id ?? null,
-        paidAmount: paid,
-        bonusAmount: bonus,
-        paymentMethod: method,
-        paymentRef: payTx ? (payTx.providerTradeNo ?? '') : paymentRef,
-        ...(payTx ? { payTxId: payTx.id } : {}),
-        note,
+        ...receipt,
         paymentConfirmed: confirmed,
         overLimitGrantId: overLimit ? grant?.grantId : undefined,
-        // 员工确认时看到的赠金有效期；期间店主调整了有效期时服务端拒绝，按新的重新确认
-        bonusValidDays: bonus ? bonusValidDays : undefined,
-        // 赠金按档自动算（与预览不一致时服务端拒绝）或手动填写（要权限）
-        bonusMode: useCustom ? 'custom' : 'auto',
       },
       meta: {
         memberId: member.id,
@@ -207,7 +213,7 @@ function RechargeSteps({ member, onClose, onSwitchToConsume, due, onPhase }: Rec
     if (bonus === null) return setFormError('赠金格式不正确');
     if (!method) return setFormError('请选择收款方式');
     setFormError(null);
-    setConfirmed(false);
+    setConfirmedFor(null);
     op.reset();
     setStep('confirm');
   };
@@ -219,10 +225,12 @@ function RechargeSteps({ member, onClose, onSwitchToConsume, due, onPhase }: Rec
   const phase: Phase = op.state.status === 'success' ? 'done' : busy || locked || op.adopted || payTx || scanning ? 'locked' : 'open';
   useEffect(() => onPhase(phase), [phase, onPhase]);
 
-  if (op.adopted && op.state.status !== 'success') {
+  // 已经提交后才变价，按本机保留的原单展示和查回，不拿新价格解释旧请求。
+  const recovery = op.adopted ?? ((busy || locked) && !confirmed ? op.pending.current : null);
+  if (recovery && op.state.status !== 'success') {
     return (
       <FlowFrame title="会员充值" tone="pine" member={member} step="confirm" onClose={onClose} closeDisabled={op.state.status === 'submitting'}>
-        <PendingRecovery op={op.adopted} state={op.state} onCheck={op.check} onRetry={op.retry} onDiscard={op.discard} />
+        <PendingRecovery op={recovery} state={op.state} onCheck={op.check} onRetry={op.retry} onDiscard={op.discard} />
       </FlowFrame>
     );
   }
@@ -360,7 +368,7 @@ function RechargeSteps({ member, onClose, onSwitchToConsume, due, onPhase }: Rec
         <BalanceChange before={before} after={after} />
 
         <div className="mt-5">
-          <ConfirmCheck checked={confirmed} onChange={setConfirmed}>
+          <ConfirmCheck checked={confirmed} onChange={(checked) => setConfirmedFor(checked ? reviewKey : null)}>
             我已核实 <span className="num font-bold text-lake">{formatYuan(paid ?? 0)}</span> 已通过
             {method ? PAYMENT_METHOD_LABELS[method] : ''}到账
           </ConfirmCheck>
@@ -529,16 +537,7 @@ function RechargeSteps({ member, onClose, onSwitchToConsume, due, onPhase }: Rec
               </Button>
             </>
           ) : (
-            <ScanPayButton
-              provider={method}
-              amountCents={paid ?? null}
-              purpose="recharge"
-              onOpen={setScanning}
-              onPaid={(tx) => {
-                setPayTx(tx);
-                setConfirmed(true);
-              }}
-            />
+            <ScanPayButton provider={method} amountCents={paid ?? null} purpose="recharge" onOpen={setScanning} onPaid={setPayTx} />
           )}
         </div>
       )}
