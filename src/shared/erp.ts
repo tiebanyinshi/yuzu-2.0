@@ -485,6 +485,8 @@ export const ERP_OP_TYPES = [
   'device_job',
   // 出单机配置表导入（店主 2026-12-19，#874）：常常只更新、一台都不新建，编号没有设备可挂，另立一类
   'device_config',
+  // 免清洁卡衣柜清洁状态刷新（店主 2026-12-31，迁移 1196）：单柜与本区批量刷新待打扫/已打扫
+  'locker_clean',
   // 供应商付款、期初未付登记（v0.7.22）：原来只放在页面内存里，刷新就丢、服务端也不能作废
   'payment',
   'opening_payable',
@@ -701,6 +703,7 @@ export const ERP_OP_LABELS: Record<ErpOpType, string> = {
   device_create: '登记设备',
   device_job: '测试打印',
   device_config: '出单机配置表导入',
+  locker_clean: '衣柜清洁刷新',
   payment: '供应商付款',
   opening_payable: '期初未付登记',
   grade_adjust: '手动调整会员档阶',

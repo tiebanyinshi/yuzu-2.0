@@ -83,9 +83,9 @@ test('泰格 V4.0 衣柜联动、权限边界、异常补偿与双向对账', as
       expect((await api(ctx.app, denied, 'POST', `/api/lockers/${tagA}/open`, { reason: '客人忘带手牌' })).status).toBe(403);
       expect((await api(ctx.app, denied, 'POST', `/api/lockers/${tagA}/sync`, { mode: 'in', reason: '异常校准' })).status).toBe(403);
       expect((await api(ctx.app, denied, 'POST', '/api/lockers/sync/reconcile', { pullCards: false })).status).toBe(403);
-      expect((await api(ctx.app, denied, 'POST', `/api/lockers/${tagA}/clean`, {})).status).toBe(403);
-      expect((await api(ctx.app, denied, 'POST', `/api/lockers/${tagA}/dirty`, {})).status).toBe(403);
-      expect((await api(ctx.app, denied, 'POST', '/api/lockers/clean-batch', { tagIds: [tagA] })).status).toBe(403);
+      expect((await api(ctx.app, denied, 'POST', `/api/lockers/${tagA}/clean`, { clientKey: randomUUID() })).status).toBe(403);
+      expect((await api(ctx.app, denied, 'POST', `/api/lockers/${tagA}/dirty`, { clientKey: randomUUID() })).status).toBe(403);
+      expect((await api(ctx.app, denied, 'POST', '/api/lockers/clean-batch', { clientKey: randomUUID(), tagIds: [tagA] })).status).toBe(403);
     }
 
     // 前厅部普通员工可以查看控制器、远程开衣柜、查看同步总览
@@ -109,9 +109,26 @@ test('泰格 V4.0 衣柜联动、权限边界、异常补偿与双向对账', as
     await waitForLockerSyncIdle();
     expect(taige.cabinets.get('A|8060|1')?.runMode).toBe('1');
     // 在店使用中的衣柜禁止单柜标清洁/待清洁（409），批量刷新自动跳过在用柜
-    expect((await api(ctx.app, frontStaff, 'POST', `/api/lockers/${tagA}/clean`, {})).status).toBe(409);
-    expect((await api(ctx.app, frontStaff, 'POST', `/api/lockers/${tagA}/dirty`, {})).status).toBe(409);
-    expect((await api<{ updated: number }>(ctx.app, frontStaff, 'POST', '/api/lockers/clean-batch', { tagIds: [tagA] })).body.updated).toBe(0);
+    expect((await api(ctx.app, frontStaff, 'POST', `/api/lockers/${tagA}/clean`, { clientKey: randomUUID() })).status).toBe(409);
+    expect((await api(ctx.app, frontStaff, 'POST', `/api/lockers/${tagA}/dirty`, { clientKey: randomUUID() })).status).toBe(409);
+    expect((await api<{ updated: number }>(ctx.app, frontStaff, 'POST', '/api/lockers/clean-batch', { clientKey: randomUUID(), tagIds: [tagA] })).body.updated).toBe(0);
+
+    // 1b. 消费临时锁柜（/clothes/setCabinetConsumption）：空柜拒设（409），在店柜可设消费禁开并解除恢复进场解锁，不触发 mode_mismatch
+    expect((await api(ctx.app, frontStaff, 'POST', `/api/lockers/${tagB}/sync`, { mode: 'consumption', reason: '风控暂禁' })).status).toBe(409);
+    const consLock = await api(ctx.app, frontStaff, 'POST', `/api/lockers/${tagA}/sync`, { mode: 'consumption', reason: '催结账暂锁' });
+    expect(consLock.status, JSON.stringify(consLock.body)).toBe(200);
+    expect(consLock.body).toMatchObject({ ok: true, mode: 'consumption' });
+    expect(taige.cabinets.get('A|8060|1')?.runMode).toBe('2');
+    const consOverview = (await api<LockerSyncOverview>(ctx.app, frontStaff, 'POST', '/api/lockers/sync/reconcile', { pullCards: false })).body;
+    expect(consOverview.summary.consumptionLocked).toBeGreaterThanOrEqual(1);
+    expect(consOverview.items.find((x) => x.tagId === tagA)).toMatchObject({
+      desiredMode: 'consumption',
+      remoteMode: 'consumption',
+      issues: [],
+    });
+    const consUnlock = await api(ctx.app, frontStaff, 'POST', `/api/lockers/${tagA}/sync`, { mode: 'in', reason: '解除消费禁开' });
+    expect(consUnlock.status).toBe(200);
+    expect(taige.cabinets.get('A|8060|1')?.runMode).toBe('1');
 
     // 2. 锁牌外出：按店主决定不转泰格消费模式，保持进场模式 '1'
     const away = await api(ctx.app, frontStaff, 'POST', `/api/frontdesk/visits/${visitId}/away-lock`, {
@@ -278,19 +295,55 @@ test('泰格 V4.0 衣柜联动、权限边界、异常补偿与双向对账', as
     expect(reconciled.body.summary.commFault).toBeGreaterThanOrEqual(1);
     expect(reconciled.body.summary.fault).toBe(reconciled.body.summary.lockFault + reconciled.body.summary.commFault);
 
-    // 3. 免清洁卡前台自主清洁状态刷新：换牌/离场后 A8060 标 needsCleaning=true，前台可单柜刷新、手动标脏及按区批量刷新，在用柜拒绝标清洁
-    expect(itemA?.needsCleaning).toBe(true);
-    const cleanedOne = await api<{ ok: boolean; updated: number; codes: string[] }>(ctx.app, frontStaff, 'POST', `/api/lockers/${tagA}/clean`, {});
+    // 2b. 发卡台手牌板同步透出泰格硬件故障（lockerFault），供发卡台智能避障自动跳过离线/异常柜
+    const board = await api<{ tags: Array<{ id: number; code: string; lockerFault?: string | null }> }>(ctx.app, frontStaff, 'GET', '/api/frontdesk/board');
+    expect(board.status).toBe(200);
+    expect(board.body.tags.find((t) => t.id === tagA)?.lockerFault).toBe('lock_fault');
+    expect(board.body.tags.find((t) => t.id === tagB)?.lockerFault).toBe('comm_fault');
+
+    // 3. 免清洁卡前台自主清洁状态刷新（带操作编号幂等、内容冲突拒收与确认作废保护）：
+    // 先把 A8060 标为待打扫，验证单柜标脏/标净、原样重提回放原结果、同编号不同内容 409、确认作废拦截迟到请求、以及按区批量刷新
+    const dirtyKeyA = randomUUID();
+    const markedDirtyA = await api<{ ok: boolean; opId: number; updated: number; codes: string[] }>(ctx.app, frontStaff, 'POST', `/api/lockers/${tagA}/dirty`, { clientKey: dirtyKeyA });
+    expect(markedDirtyA.status, JSON.stringify(markedDirtyA.body)).toBe(200);
+    expect(markedDirtyA.body).toMatchObject({ ok: true, updated: 1, codes: ['A8060'] });
+    expect((await api<LockerSyncOverview>(ctx.app, frontStaff, 'GET', '/api/lockers/sync')).body.items.find((x) => x.tagId === tagA)?.needsCleaning).toBe(true);
+
+    // 同一 clientKey 换目标柜（不同请求摘要）必须拒绝 409 IDEMPOTENCY_CONFLICT
+    expect((await api(ctx.app, frontStaff, 'POST', `/api/lockers/${tagB}/dirty`, { clientKey: dirtyKeyA })).status).toBe(409);
+
+    const cleanKeyA = randomUUID();
+    const cleanedOne = await api<{ ok: boolean; opId: number; updated: number; codes: string[] }>(ctx.app, frontStaff, 'POST', `/api/lockers/${tagA}/clean`, { clientKey: cleanKeyA });
     expect(cleanedOne.status).toBe(200);
-    expect(cleanedOne.body).toEqual({ ok: true, updated: 1, codes: ['A8060'] });
+    expect(cleanedOne.body).toMatchObject({ ok: true, updated: 1, codes: ['A8060'] });
     expect((await api<LockerSyncOverview>(ctx.app, frontStaff, 'GET', '/api/lockers/sync')).body.items.find((x) => x.tagId === tagA)?.needsCleaning).toBe(false);
 
-    const markedDirty = await api<{ ok: boolean; updated: number; codes: string[] }>(ctx.app, frontStaff, 'POST', `/api/lockers/${tagB}/dirty`, {});
-    expect(markedDirty.status).toBe(200);
-    expect(markedDirty.body).toEqual({ ok: true, updated: 1, codes: ['A8061'] });
+    // 原样重提旧的 dirtyKeyA：返回首次结果，绝不覆盖后续已经完成的「已打扫」状态
+    const replayDirtyA = await api<{ ok: boolean; opId: number; updated: number; codes: string[] }>(ctx.app, frontStaff, 'POST', `/api/lockers/${tagA}/dirty`, { clientKey: dirtyKeyA });
+    expect(replayDirtyA.status).toBe(200);
+    expect(replayDirtyA.body.opId).toBe(markedDirtyA.body.opId);
+    expect((await api<LockerSyncOverview>(ctx.app, frontStaff, 'GET', '/api/lockers/sync')).body.items.find((x) => x.tagId === tagA)?.needsCleaning).toBe(false);
+
+    // 查回与确认作废（/api/erp/ops/:key?type=locker_clean & /abandon）
+    const lookedUp = await api<{ found: boolean; abandoned: boolean; refId?: number }>(ctx.app, frontStaff, 'GET', `/api/erp/ops/${cleanKeyA}?type=locker_clean`);
+    expect(lookedUp.status).toBe(200);
+    expect(lookedUp.body).toMatchObject({ found: true, abandoned: false, refId: cleanedOne.body.opId });
+
+    const abandonedKey = randomUUID();
+    const abandoned = await api<{ found: boolean; abandoned: boolean }>(ctx.app, frontStaff, 'POST', `/api/erp/ops/${abandonedKey}/abandon`, { type: 'locker_clean', summary: '作废未确认的标脏' });
+    expect(abandoned.status, JSON.stringify(abandoned.body)).toBe(200);
+    expect(abandoned.body).toMatchObject({ found: false, abandoned: true });
+    expect((await api(ctx.app, frontStaff, 'POST', `/api/lockers/${tagA}/dirty`, { clientKey: abandonedKey })).status).toBe(409);
+
+    const markedDirtyB = await api<{ ok: boolean; opId: number; updated: number; codes: string[] }>(ctx.app, frontStaff, 'POST', `/api/lockers/${tagB}/dirty`, { clientKey: randomUUID() });
+    expect(markedDirtyB.status).toBe(200);
+    expect(markedDirtyB.body).toMatchObject({ ok: true, updated: 1, codes: ['A8061'] });
     expect((await api<LockerSyncOverview>(ctx.app, frontStaff, 'GET', '/api/lockers/sync')).body.summary.needsCleaning).toBeGreaterThanOrEqual(1);
 
-    const batchCleaned = await api<{ ok: boolean; updated: number; codes: string[] }>(ctx.app, frontStaff, 'POST', '/api/lockers/clean-batch', { tagIds: [tagA, tagB] });
+    const batchCleaned = await api<{ ok: boolean; opId: number; updated: number; codes: string[] }>(ctx.app, frontStaff, 'POST', '/api/lockers/clean-batch', {
+      clientKey: randomUUID(),
+      tagIds: [tagA, tagB],
+    });
     expect(batchCleaned.status).toBe(200);
     expect(batchCleaned.body.updated).toBe(2);
     expect((await api<LockerSyncOverview>(ctx.app, frontStaff, 'GET', '/api/lockers/sync')).body.items.find((x) => x.tagId === tagB)?.needsCleaning).toBe(false);

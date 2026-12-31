@@ -29,12 +29,14 @@ import {
   type LockerSyncSummary,
 } from '@shared/lockers';
 import type { AppConfig } from '../config';
-import type { Sql, Tx } from '../db';
+import { isUniqueViolation, type Sql, type Tx } from '../db';
 import { lockerControllerFor, type LockerController } from '../devices/locker-controller';
 import { writeAudit } from '../lib/audit';
 import type { OpContext } from '../lib/context';
 import { AppError, conflict, notFound } from '../lib/errors';
+import { hashRequest } from '../lib/idempotency';
 import { auditOp } from '../lib/op-audit';
+import { claimOp, findOp, saveErpOp } from '../lib/op-keys';
 import { currentStoreId, runInStore } from '../lib/store-context';
 import { eachIsolated, every } from '../lib/throttle';
 import { withTx } from '../lib/tx';
@@ -139,11 +141,6 @@ async function upsertDesiredModeTx(tx: Tx, storeId: number, tagId: number, tagCo
       updated_at = now()
     RETURNING desired_seq`;
   return Number(row!.desiredSeq);
-}
-
-/** 在短事务内原子推进目标状态与版本号（仅用于柜况页手动同步） */
-async function upsertDesiredMode(sql: Sql, storeId: number, tagId: number, tagCode: string, mode: LockerClothesMode, source: LockerSyncSource, reason: string): Promise<number> {
-  return withTx(sql, (tx) => upsertDesiredModeTx(tx, storeId, tagId, tagCode, mode, source, reason));
 }
 
 interface SyncRow {
@@ -299,7 +296,7 @@ export function dispatchClothesSync(deps: SyncDeps, tagIds: readonly number[], c
   }
 }
 
-/** 柜况页手动同步单柜（反结账恢复解锁、异常校准、失败立即重发） */
+/** 柜况页手动同步单柜（反结账恢复解锁、消费禁开临时锁柜、异常校准、失败立即重发） */
 export async function syncClothesManual(
   deps: SyncDeps,
   tagId: number,
@@ -312,15 +309,24 @@ export async function syncClothesManual(
   if (!canSyncForStore(deps.config, storeId, controller)) {
     throw new AppError(503, 'LOCKER_SYNC_NOT_CONFIGURED', '还没有接泰格衣柜同步能力（LOCKER_CAPABILITIES 需含 sync），不能同步衣柜锁');
   }
-  const [tag] = await deps.sql<{ id: string; code: string }[]>`
-    SELECT id, code FROM hand_tags WHERE id = ${tagId} AND store_id = ${storeId} AND deleted_at IS NULL`;
-  if (!tag || isPlaceholderTag(tag.code)) throw notFound('没有这个衣柜');
-  await upsertDesiredMode(deps.sql, storeId, tagId, tag.code, mode, 'manual', reason);
+  const code = await withTx(deps.sql, async (tx) => {
+    const [tag] = await tx<{ id: string; code: string }[]>`
+      SELECT id, code FROM hand_tags WHERE id = ${tagId} AND store_id = ${storeId} AND deleted_at IS NULL FOR UPDATE`;
+    if (!tag || isPlaceholderTag(tag.code)) throw notFound('没有这个衣柜');
+    if (mode === 'consumption') {
+      // 锁住 hand_tags 后另查一次 visits，确认当前仍在店使用中（与结账/离场锁手牌串行，防把刚离场空柜锁成消费禁开）
+      const [occ] = await tx<{ inStore: boolean }[]>`
+        SELECT EXISTS (SELECT 1 FROM visits WHERE tag_id = ${tagId} AND status = 'open') AS in_store`;
+      if (!occ?.inStore) throw conflict('LOCKER_NOT_IN_USE', `柜 ${tag.code} 当前未在店使用，空柜直接设空闲关锁即可`);
+    }
+    await upsertDesiredModeTx(tx, storeId, tagId, tag.code, mode, 'manual', reason);
+    return tag.code;
+  });
   let result: LockerModeResult | null = null;
   await enqueueSerial(tagId, async () => {
     result = await drainTagSync(deps, tagId, controller, ctx);
   });
-  return result ?? { code: tag.code, mode, ok: false, uncertain: true, message: '同步结果待确认，请刷新柜况核对' };
+  return result ?? { code, mode, ok: false, uncertain: true, message: '同步结果待确认，请刷新柜况核对' };
 }
 
 const emptySyncSummary = (): LockerSyncSummary => ({
@@ -333,6 +339,7 @@ const emptySyncSummary = (): LockerSyncSummary => ({
   lockFault: 0,
   modeMismatch: 0,
   needsCleaning: 0,
+  consumptionLocked: 0,
 });
 
 /** 读取本店衣柜同步与清洁总览（供柜况页 10 秒轮询、清洁刷新与对账后返回） */
@@ -386,12 +393,13 @@ export async function getClothesSyncOverview(deps: SyncDeps, controller: LockerC
   for (const r of rows) {
     if (isPlaceholderTag(r.code)) continue;
     const syncStatus: LockerSyncStatus = r.syncStatus ?? 'idle';
-    const expectedMode: LockerClothesMode = r.inStore ? 'in' : 'free';
+    const expectedMode: LockerClothesMode = r.inStore ? (r.desiredMode === 'consumption' ? 'consumption' : 'in') : 'free';
     const needsCleaning = isLockerNeedsCleaning({ inStore: r.inStore, desiredSource: r.desiredSource });
     const issues = enabled
       ? computeLockerSyncIssues({
           inStore: r.inStore,
           syncStatus,
+          desiredMode: r.desiredMode,
           remoteMode: r.remoteMode,
           remoteRunStatus: r.remoteRunStatus,
         })
@@ -405,6 +413,7 @@ export async function getClothesSyncOverview(deps: SyncDeps, controller: LockerC
       else if (r.remoteRunStatus === 'lock_fault') summary.lockFault += 1;
       summary.fault = summary.commFault + summary.lockFault;
       if (issues.includes('mode_mismatch')) summary.modeMismatch += 1;
+      if (r.inStore && (r.desiredMode === 'consumption' || r.remoteMode === 'consumption')) summary.consumptionLocked += 1;
     }
     if (needsCleaning) summary.needsCleaning += 1;
     items.push({
@@ -439,78 +448,109 @@ export async function getClothesSyncOverview(deps: SyncDeps, controller: LockerC
 }
 
 /**
- * 前台自主刷新衣柜清洁状态（无需泰格实体清洁卡）：
- *   · dirty = false（默认）：将单柜或本区待打扫空柜刷新为「已打扫」（若已接泰格且目标模式非 free 则同步推进 free 关锁）；
+ * 前台自主刷新衣柜清洁状态（无需泰格实体清洁卡，带操作编号幂等与确认作废保护）：
+ *   · dirty = false（默认）：将单柜或本区待打扫空柜刷新为「已打扫」（若已接泰格且目标模式为 in 则同步推进 free 关锁）；
  *   · dirty = true：巡场发现空柜未收拾时手动标为「待打扫」。
- * 在用衣柜单柜操作返回 409，批量操作自动跳过在用衣柜；按 tag_id 升序更新防死锁并记审计 locker_clothes_cleaned。
+ * 锁序：lockOpKey → hand_tags（按 id 升序 FOR UPDATE）→ 独立二次查询 visits 与 locker_sync_states → locker_sync_states（按 id 升序）→ audit_logs → idempotency_keys。
+ * 同一 clientKey 原样重提直接回放原结果（不被后续客人入场或清洁状态变化挡住），内容不同明确拒绝，已确认作废拒绝。
  */
 export async function updateClothesCleaningState(
   deps: SyncDeps,
   tagIds: readonly number[],
   ctx: OpContext,
-  opts: { dirty?: boolean; batch?: boolean } = {},
+  opts: { clientKey: string; dirty?: boolean; batch?: boolean },
   controller: LockerController = lockerControllerFor(deps.config.lockers),
-): Promise<{ ok: true; updated: number; codes: string[] }> {
+): Promise<{ ok: true; opId: number; updated: number; codes: string[] }> {
   const storeId = currentStoreId();
   const dirty = Boolean(opts.dirty);
   const batch = Boolean(opts.batch);
   const uniqueIds = [...new Set(tagIds)].filter((n) => Number.isInteger(n) && n > 0).sort((a, b) => a - b);
-  if (!uniqueIds.length) return { ok: true, updated: 0, codes: [] };
+  const requestHash = hashRequest({ storeId, dirty, batch, tagIds: uniqueIds });
+  const op = { key: opts.clientKey, type: 'locker_clean' as const, requestHash, staffId: ctx.actor.id };
+
+  const loadReplay = async (db: Sql | Tx, auditId: number): Promise<{ opId: number; updated: number; codes: string[] }> => {
+    const [row] = await db<{ detail: { updated?: unknown; codes?: unknown } | null }[]>`SELECT detail FROM audit_logs WHERE id = ${auditId}`;
+    const codes = Array.isArray(row?.detail?.codes) ? row.detail.codes.filter((c): c is string => typeof c === 'string') : [];
+    const updated = typeof row?.detail?.updated === 'number' ? row.detail.updated : codes.length;
+    return { opId: auditId, updated, codes };
+  };
 
   const syncEnabled = canSyncForStore(deps.config, storeId, controller);
   const source: LockerSyncSource = dirty ? 'dirty' : 'cleaned';
   const reason = dirty ? '前台标待清洁' : '前台刷新已清洁';
 
-  const { codes, toDispatch } = await withTx(deps.sql, async (tx) => {
-    const tags = await tx<{ id: string; code: string; inStore: boolean; desiredMode: LockerClothesMode | null }[]>`
-      SELECT t.id, t.code,
-             EXISTS (SELECT 1 FROM visits v WHERE v.tag_id = t.id AND v.status = 'open') AS in_store,
-             s.desired_mode
-      FROM hand_tags t
-      LEFT JOIN locker_sync_states s ON s.tag_id = t.id
-      WHERE t.store_id = ${storeId} AND t.deleted_at IS NULL AND t.placeholder_of IS NULL AND t.id IN ${tx(uniqueIds)}
-      ORDER BY t.id
-      FOR UPDATE OF t`;
-    if (!batch && tags.length === 0) throw notFound('没有这个衣柜');
+  const run = async () =>
+    withTx(deps.sql, async (tx) => {
+      const priorAuditId = await claimOp(tx, op);
+      if (priorAuditId !== null) {
+        const replayed = await loadReplay(tx, priorAuditId);
+        return { ...replayed, toDispatch: [] as number[] };
+      }
 
-    const affectedCodes: string[] = [];
-    const dispatchIds: number[] = [];
-    for (const t of tags) {
-      if (isPlaceholderTag(t.code)) continue;
-      if (t.inStore) {
-        if (!batch) throw conflict('LOCKER_IN_USE', `柜 ${t.code} 有客人正在使用，退牌后再刷新清洁状态`);
-        continue;
+      const affectedCodes: string[] = [];
+      const dispatchIds: number[] = [];
+
+      if (uniqueIds.length > 0) {
+        // 先锁住 hand_tags（按 id 升序 FOR UPDATE），再在独立语句里复查 visits 与 desired_mode，防 READ COMMITTED 快照漏看刚提交的开牌
+        const lockedTags = await tx<{ id: string; code: string }[]>`
+          SELECT id, code
+          FROM hand_tags
+          WHERE store_id = ${storeId} AND deleted_at IS NULL AND placeholder_of IS NULL AND id IN ${tx(uniqueIds)}
+          ORDER BY id
+          FOR UPDATE`;
+        if (!batch && lockedTags.length === 0) throw notFound('没有这个衣柜');
+
+        const lockedIds = lockedTags.map((t) => Number(t.id));
+        if (lockedIds.length > 0) {
+          const states = await tx<{ id: string; inStore: boolean; desiredMode: LockerClothesMode | null }[]>`
+            SELECT t.id,
+                   EXISTS (SELECT 1 FROM visits v WHERE v.tag_id = t.id AND v.status = 'open') AS in_store,
+                   s.desired_mode
+            FROM hand_tags t
+            LEFT JOIN locker_sync_states s ON s.tag_id = t.id
+            WHERE t.id IN ${tx(lockedIds)}
+            ORDER BY t.id`;
+          const stateById = new Map(states.map((s) => [Number(s.id), s]));
+
+          for (const t of lockedTags) {
+            if (isPlaceholderTag(t.code)) continue;
+            const tagId = Number(t.id);
+            const cur = stateById.get(tagId);
+            if (cur?.inStore) {
+              if (!batch) throw conflict('LOCKER_IN_USE', `柜 ${t.code} 有客人正在使用，退牌后再刷新清洁状态`);
+              continue;
+            }
+            const needHwLock = !dirty && syncEnabled && (cur?.desiredMode === 'in' || cur?.desiredMode === 'consumption');
+            if (needHwLock) {
+              await upsertDesiredModeTx(tx, storeId, tagId, t.code, 'free', source, reason);
+              dispatchIds.push(tagId);
+            } else {
+              await tx`
+                INSERT INTO locker_sync_states (
+                  tag_id, store_id, tag_code, desired_mode, desired_seq, desired_source, desired_reason, desired_at,
+                  sync_status, retry_count, updated_at
+                ) VALUES (
+                  ${tagId}, ${storeId}, ${t.code}, 'free', 0, ${source}, ${reason}, now(),
+                  'idle', 0, now()
+                )
+                ON CONFLICT (tag_id) DO UPDATE SET
+                  store_id = EXCLUDED.store_id,
+                  tag_code = EXCLUDED.tag_code,
+                  desired_mode = CASE WHEN ${syncEnabled} THEN locker_sync_states.desired_mode ELSE 'free' END,
+                  desired_source = ${source},
+                  desired_reason = ${reason},
+                  desired_at = now(),
+                  updated_at = now()`;
+            }
+            affectedCodes.push(t.code);
+          }
+        }
       }
-      const tagId = Number(t.id);
-      const needHwLock = !dirty && syncEnabled && t.desiredMode === 'in';
-      if (needHwLock) {
-        await upsertDesiredModeTx(tx, storeId, tagId, t.code, 'free', source, reason);
-        dispatchIds.push(tagId);
-      } else {
-        await tx`
-          INSERT INTO locker_sync_states (
-            tag_id, store_id, tag_code, desired_mode, desired_seq, desired_source, desired_reason, desired_at,
-            sync_status, retry_count, updated_at
-          ) VALUES (
-            ${tagId}, ${storeId}, ${t.code}, 'free', 0, ${source}, ${reason}, now(),
-            'idle', 0, now()
-          )
-          ON CONFLICT (tag_id) DO UPDATE SET
-            store_id = EXCLUDED.store_id,
-            tag_code = EXCLUDED.tag_code,
-            desired_mode = CASE WHEN ${syncEnabled} THEN locker_sync_states.desired_mode ELSE 'free' END,
-            desired_source = ${source},
-            desired_reason = ${reason},
-            desired_at = now(),
-            updated_at = now()`;
-      }
-      affectedCodes.push(t.code);
-    }
-    if (affectedCodes.length) {
-      await auditOp(tx, ctx, {
+
+      const auditId = await auditOp(tx, ctx, {
         action: 'locker_clothes_cleaned',
         targetType: batch ? 'store' : 'hand_tag',
-        targetId: batch ? storeId : uniqueIds[0],
+        targetId: batch ? storeId : (uniqueIds[0] ?? storeId),
         detail: {
           dirty,
           batch,
@@ -518,12 +558,23 @@ export async function updateClothesCleaningState(
           codes: affectedCodes.slice(0, 50),
         },
       });
-    }
-    return { codes: affectedCodes, toDispatch: dispatchIds };
-  });
+      await saveErpOp(tx, op, auditId);
+      return { opId: auditId, updated: affectedCodes.length, codes: affectedCodes, toDispatch: dispatchIds };
+    });
 
-  if (toDispatch.length) dispatchClothesSync(deps, toDispatch, controller);
-  return { ok: true, updated: codes.length, codes };
+  let outcome: { opId: number; updated: number; codes: string[]; toDispatch: number[] };
+  try {
+    outcome = await run();
+  } catch (error) {
+    if (!isUniqueViolation(error, 'idempotency_keys_pkey')) throw error;
+    const priorAuditId = await findOp(deps.sql, op, { mismatch: '这个操作编号已用于另一笔内容不同的操作，请刷新页面后重新填写', sameStaff: true });
+    if (priorAuditId === null) throw error;
+    const replayed = await loadReplay(deps.sql, priorAuditId);
+    return { ok: true, ...replayed };
+  }
+
+  if (outcome.toDispatch.length) dispatchClothesSync(deps, outcome.toDispatch, controller);
+  return { ok: true, opId: outcome.opId, updated: outcome.updated, codes: outcome.codes };
 }
 
 /** 批量写入泰格远端状态（主动拉取对账与 /sendCabinetStatus 实时推送共用；绝不覆盖 desired_*） */

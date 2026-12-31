@@ -9,6 +9,7 @@ import { useRef, useState } from 'react';
 import type { BoardTag } from '@shared/frontdesk';
 import {
   LOCKER_CLOTHES_MODE_LABELS,
+  LOCKER_CONSUMPTION_REASONS,
   LOCKER_MANUAL_SYNC_REASONS,
   releaseTargetFor,
   settleLockerCardPending,
@@ -27,6 +28,7 @@ import {
   type LockerSyncOverview,
 } from '@shared/lockers';
 import { api, errorMessage, UncertainError } from '../../lib/api';
+import { sendErpOp, useErpPending } from '../../lib/erpPending';
 import { PENDING_STORAGE_HELP } from '../../lib/pendingStorage';
 import { useLivePoll } from '../../lib/livePoll';
 import { uuid } from '../../lib/utils';
@@ -49,6 +51,7 @@ export function useLockerHardware(o: {
   say: (r: Omit<Recent, 'at'>) => void;
   no: (title: string, body?: string) => void;
   storeId: number;
+  staffName: string;
   canTags: boolean;
   canLockers: boolean;
   controller: ControllerView | null;
@@ -66,6 +69,7 @@ export function useLockerHardware(o: {
   const allPending = useLockerPending(o.storeId);
   const cardPending = allPending.filter(isCard);
   const selectPending = allPending.filter(isSelect);
+  const cleanPending = useErpPending(['locker_clean']);
   const [card, setCard] = useState<LockerCardReadView | null>(null);
   const [busy, setBusy] = useState(false);
   const [phones, setPhones] = useState<LockerSelectView[] | null>(null);
@@ -370,8 +374,13 @@ export function useLockerHardware(o: {
     const label = LOCKER_CLOTHES_MODE_LABELS[mode];
     const reason = await o.askReason({
       title: `手动同步 ${t.code} → ${label}`,
-      pre: mode === 'in' ? '下发泰格「进场模式」后，客人手牌随时可刷开这个衣柜。' : '下发泰格「空闲模式」后，客人手牌将不能再开这个衣柜。',
-      options: ctl.syncReasons?.length ? ctl.syncReasons : [...LOCKER_MANUAL_SYNC_REASONS],
+      pre:
+        mode === 'in'
+          ? '下发泰格「进场模式」后，客人手牌随时可刷开这个衣柜。'
+          : mode === 'consumption'
+            ? '下发泰格「消费禁开模式」后，在店期间手牌暂不可开衣柜（用于风控或催结账），解除禁开后恢复正常使用。'
+            : '下发泰格「空闲模式」后，客人手牌将不能再开这个衣柜。',
+      options: mode === 'consumption' ? [...LOCKER_CONSUMPTION_REASONS] : ctl.syncReasons?.length ? ctl.syncReasons : [...LOCKER_MANUAL_SYNC_REASONS],
     });
     if (reason === null) return;
     await run(async () => {
@@ -404,7 +413,7 @@ export function useLockerHardware(o: {
         const actionable = s.modeMismatch + s.failed + s.pending;
         o.say({
           title: '已拉取泰格全店衣柜实时状态',
-          body: `共 ${s.total} 个 · 已同步 ${s.synced} · 在线正常 ${Math.max(0, s.total - s.fault)} · 锁离线 ${s.commFault} · 锁异常 ${s.lockFault}${s.needsCleaning ? ` · 待打扫 ${s.needsCleaning}` : ''}`,
+          body: `共 ${s.total} 个 · 已同步 ${s.synced} · 在线正常 ${Math.max(0, s.total - s.fault)} · 锁离线 ${s.commFault} · 锁异常 ${s.lockFault}${s.consumptionLocked ? ` · 消费禁开 ${s.consumptionLocked}` : ''}${s.needsCleaning ? ` · 待打扫 ${s.needsCleaning}` : ''}`,
           code: null,
           tone: actionable > 0 ? 'warn' : 'ok',
         });
@@ -414,14 +423,24 @@ export function useLockerHardware(o: {
     });
   };
 
-  /** 前台自主刷新单柜清洁状态（无需泰格实体清洁卡） */
+  /** 前台自主刷新单柜清洁状态（无需泰格实体清洁卡，带操作编号与待确认恢复链路） */
   const setLockerCleaning = async (t: BoardTag, dirty: boolean) => {
     if (!o.canLockers) return o.no(`刷新衣柜清洁状态${NEED_LOCKERS}`);
     if (o.blocked() || busy) return;
     if (t.visit) return o.no(`${t.code} 有客人在用，退牌后再刷新清洁状态`);
+    const key = uuid();
+    const label = dirty ? `标 ${t.code} 为待打扫` : `标 ${t.code} 为已打扫`;
     await run(async () => {
       try {
-        await api.post(`/api/lockers/${t.id}/${dirty ? 'dirty' : 'clean'}`, {});
+        await sendErpOp<{ ok: true; opId: number; updated: number; codes: string[] }>({
+          key,
+          type: 'locker_clean',
+          method: 'POST',
+          url: `/api/lockers/${t.id}/${dirty ? 'dirty' : 'clean'}`,
+          body: { clientKey: key },
+          summary: label,
+          staffName: o.staffName,
+        });
         o.say({
           title: dirty ? `${t.code} 已标为待打扫` : `${t.code} 已刷新为已打扫`,
           body: dirty ? '打扫完成后可点「标为已打扫」或按 F7 本区一键刷新' : '无需实体清洁卡，当前可正常发牌',
@@ -430,12 +449,16 @@ export function useLockerHardware(o: {
         });
         await loadSync();
       } catch (e) {
-        o.say({ title: `${t.code} 刷新清洁状态失败`, body: errorMessage(e), code: t.code, tone: 'error' });
+        if (e instanceof UncertainError) {
+          o.say({ title: `结果待确认：${label}`, body: '没收到门店系统的回答，已记入待确认栏，可查结果、按原内容重提或确认作废', code: t.code, tone: 'warn' });
+        } else {
+          o.say({ title: `${t.code} 刷新清洁状态失败`, body: errorMessage(e), code: t.code, tone: 'error' });
+        }
       }
     });
   };
 
-  /** F7 本区一键刷新全部待打扫空柜为「已打扫」（无需泰格实体清洁卡） */
+  /** F7 本区一键刷新全部待打扫空柜为「已打扫」（无需泰格实体清洁卡，带操作编号与待确认恢复） */
   const cleanZoneLockers = async (zoneLabel: string, dirtyTags: readonly BoardTag[]) => {
     if (!o.canLockers) return o.no(`刷新衣柜清洁状态${NEED_LOCKERS}`);
     if (o.blocked() || busy) return;
@@ -454,9 +477,19 @@ export function useLockerHardware(o: {
       '记审计',
     );
     if (!yes) return o.say({ title: `没有刷新 ${zoneLabel} 清洁状态`, code: null, tone: 'warn' });
+    const key = uuid();
+    const label = `${zoneLabel}批量已打扫（${targets.length} 个）`;
     await run(async () => {
       try {
-        const r = await api.post<{ ok: boolean; updated: number; codes: string[] }>('/api/lockers/clean-batch', { tagIds: targets.map((t) => t.id) });
+        const r = await sendErpOp<{ ok: true; opId: number; updated: number; codes: string[] }>({
+          key,
+          type: 'locker_clean',
+          method: 'POST',
+          url: '/api/lockers/clean-batch',
+          body: { clientKey: key, tagIds: targets.map((t) => t.id) },
+          summary: label,
+          staffName: o.staffName,
+        });
         o.say({
           title: `${zoneLabel} 已刷新 ${r.updated} 个衣柜为已打扫`,
           body: r.codes.length ? `${r.codes.slice(0, 6).join('、')}${r.codes.length > 6 ? ' 等' : ''}` : undefined,
@@ -465,7 +498,11 @@ export function useLockerHardware(o: {
         });
         await loadSync();
       } catch (e) {
-        o.say({ title: '本区刷新清洁状态失败', body: errorMessage(e), code: null, tone: 'error' });
+        if (e instanceof UncertainError) {
+          o.say({ title: `结果待确认：${label}`, body: '没收到门店系统的回答，已记入待确认栏，可查结果、按原内容重提或确认作废', code: null, tone: 'warn' });
+        } else {
+          o.say({ title: '本区刷新清洁状态失败', body: errorMessage(e), code: null, tone: 'error' });
+        }
       }
     });
   };
@@ -497,6 +534,7 @@ export function useLockerHardware(o: {
     phoneFailed,
     cardPending,
     selectPending,
+    cleanPending,
     syncOverview,
     syncFailed,
     readCard,

@@ -68,17 +68,20 @@ export function LockerCard({
   const tier = cabinetTierOf(t, parity);
   const idle = s === 'free' ? idleMinutesOf(t, now) : null;
   const dirty = s === 'free' && Boolean(sync?.needsCleaning);
+  const consumptionLocked = Boolean(v && (sync?.desiredMode === 'consumption' || sync?.remoteMode === 'consumption'));
   const badge: { label: string; cls: string; testId?: string } | null = sync?.issues.includes('sync_error')
     ? { label: LOCKER_SYNC_ISSUE_LABELS.sync_error, cls: 'bg-clay text-paper font-bold', testId: `locker-sync-issue-${t.code}` }
     : sync?.issues.includes('mode_mismatch')
       ? { label: LOCKER_SYNC_ISSUE_LABELS.mode_mismatch, cls: 'bg-clay text-paper font-bold', testId: `locker-sync-issue-${t.code}` }
-      : dirty
-        ? { label: '待打扫', cls: 'border border-yuzu/60 bg-yuzu-soft text-yuzu-deep font-bold', testId: `locker-cleaning-${t.code}` }
-        : sync?.remoteRunStatus === 'lock_fault'
-          ? { label: '锁异常', cls: 'bg-clay-soft text-clay font-semibold', testId: `locker-sync-issue-${t.code}` }
-          : sync?.remoteRunStatus === 'comm_fault'
-            ? { label: '锁离线', cls: 'bg-paper-3 text-ink-3 font-medium', testId: `locker-sync-issue-${t.code}` }
-            : null;
+      : consumptionLocked
+        ? { label: '消费禁开', cls: 'bg-clay text-paper font-bold', testId: `locker-consumption-${t.code}` }
+        : dirty
+          ? { label: '待打扫', cls: 'border border-yuzu/60 bg-yuzu-soft text-yuzu-deep font-bold', testId: `locker-cleaning-${t.code}` }
+          : sync?.remoteRunStatus === 'lock_fault'
+            ? { label: '锁异常', cls: 'bg-clay-soft text-clay font-semibold', testId: `locker-sync-issue-${t.code}` }
+            : sync?.remoteRunStatus === 'comm_fault'
+              ? { label: '锁离线', cls: 'bg-paper-3 text-ink-3 font-medium', testId: `locker-sync-issue-${t.code}` }
+              : null;
   const line = v
     ? v.awaySince
       ? `外出 ${formatTime(v.awaySince)} 出去`
@@ -247,6 +250,7 @@ export function LockerDetail({
   const v = t.visit;
   const tier = cabinetTierOf(t, parity);
   const dirty = !v && Boolean(sync?.needsCleaning);
+  const consumptionLocked = Boolean(v && (sync?.desiredMode === 'consumption' || sync?.remoteMode === 'consumption'));
   const hasSyncError = Boolean(sync?.issues.includes('sync_error') || sync?.issues.includes('mode_mismatch'));
   return (
     <section className={SIDE_BOX} data-testid="locker-detail">
@@ -263,6 +267,11 @@ export function LockerDetail({
           {LOCKER_STATE_LABELS[s]}
         </span>
         {dirty && <span className="inline-block rounded-full border border-yuzu/60 bg-yuzu-soft px-2 py-0.5 text-[12px] font-bold text-yuzu-deep">待打扫</span>}
+        {consumptionLocked && (
+          <span className="inline-block rounded-full bg-clay px-2 py-0.5 text-[12px] font-bold text-paper" data-testid="locker-detail-consumption">
+            消费禁开中
+          </span>
+        )}
       </div>
       <dl className="mt-2 space-y-1">
         {tier && (
@@ -362,15 +371,38 @@ export function LockerDetail({
           </dl>
           {canLockers && onSyncClothes && (
             <div className="mt-2 flex flex-wrap gap-1.5">
-              <button
-                type="button"
-                disabled={busy}
-                onClick={() => onSyncClothes('in')}
-                className="tap relative h-8 rounded-full border border-pine/50 bg-pine-soft px-3 text-[12px] font-semibold text-pine disabled:opacity-60"
-                data-testid="locker-sync-in"
-              >
-                同步解锁（进场）
-              </button>
+              {v && consumptionLocked ? (
+                <button
+                  type="button"
+                  disabled={busy}
+                  onClick={() => onSyncClothes('in')}
+                  className="tap relative h-8 rounded-full border border-pine bg-pine px-3 text-[12px] font-semibold text-paper disabled:opacity-60"
+                  data-testid="locker-sync-in"
+                >
+                  解除禁开（恢复解锁）
+                </button>
+              ) : (
+                <button
+                  type="button"
+                  disabled={busy}
+                  onClick={() => onSyncClothes('in')}
+                  className="tap relative h-8 rounded-full border border-pine/50 bg-pine-soft px-3 text-[12px] font-semibold text-pine disabled:opacity-60"
+                  data-testid="locker-sync-in"
+                >
+                  同步解锁（进场）
+                </button>
+              )}
+              {v && !consumptionLocked && (
+                <button
+                  type="button"
+                  disabled={busy}
+                  onClick={() => onSyncClothes('consumption')}
+                  className="tap relative h-8 rounded-full border border-clay/50 bg-clay-soft px-3 text-[12px] font-semibold text-clay disabled:opacity-60"
+                  data-testid="locker-sync-consumption"
+                >
+                  消费禁开（暂锁）
+                </button>
+              )}
               <button
                 type="button"
                 disabled={busy}
@@ -552,6 +584,11 @@ export function TaigeSyncBox({
               {s.pending + s.failed} / {s.modeMismatch}
             </b>
           </div>
+          {s.consumptionLocked > 0 && (
+            <div className="col-span-2 rounded-[10px] border border-clay/30 bg-clay-soft/60 px-2.5 py-1.5 text-[12px] font-semibold text-clay">
+              消费禁开暂锁中：<span className="num">{s.consumptionLocked}</span> 个（风控/催结账）
+            </div>
+          )}
         </div>
       ) : (
         <p className="mt-1 text-[12.5px] text-ink-3">正在读取泰格衣柜同步状态……</p>

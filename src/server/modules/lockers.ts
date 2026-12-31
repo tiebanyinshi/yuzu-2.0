@@ -58,11 +58,15 @@ import { businessDate, wakeMasterTagLogWatchers, withMasterCardSyncLock } from '
 import { getClothesSyncOverview, reconcileClothesLockers, recordBridgeCabinetStatus, retryFailedClothesSync, syncClothesManual, updateClothesCleaningState } from './locker-sync';
 
 const idParam = z.object({ id: z.coerce.number().int().positive() });
-const CleanBatchInput = z.object({ tagIds: z.array(z.coerce.number().int().positive()).min(1, '请至少选择一个衣柜').max(1000, '一次最多刷新 1000 个衣柜') });
+const CleanInput = z.object({ clientKey: z.uuid('缺少操作编号') });
+const CleanBatchInput = z.object({
+  clientKey: z.uuid('缺少操作编号'),
+  tagIds: z.array(z.coerce.number().int().positive()).min(1, '请至少选择一个衣柜').max(1000, '一次最多刷新 1000 个衣柜'),
+});
 const DoorsInput = z.object({ codes: z.array(z.string().trim().min(1).max(16)).max(1000, '一次最多问 1000 个柜门') });
 const OpenInput = z.object({ reason: z.string('请写开柜原因').trim().min(2, '请写开柜原因').max(100, '原因最多 100 个字') });
 const SyncInput = z.object({
-  mode: z.enum(LOCKER_CLOTHES_MODES, '请选同步目标（进场解锁或空闲关锁）'),
+  mode: z.enum(LOCKER_CLOTHES_MODES, '请选同步目标（进场解锁、空闲关锁或消费禁开）'),
   reason: z.string('请写同步原因').trim().min(2, '请写同步原因').max(100, '原因最多 100 个字'),
 });
 const ReconcileInput = z.object({ pullCards: z.boolean().default(false) });
@@ -199,20 +203,22 @@ export function registerLockerRoutes(app: FastifyInstance, deps: Deps, controlle
     return reconcileClothesLockers(deps, { pullCards, ctx: ctxOf(req) }, controller);
   });
 
-  // 前台自主刷新清洁状态（无需泰格实体清洁卡）：单柜标已打扫、单柜标待打扫、本区一键已打扫（F7）
+  // 前台自主刷新清洁状态（无需泰格实体清洁卡，带操作编号幂等与确认作废）：单柜标已打扫、单柜标待打扫、本区一键已打扫（F7）
   app.post('/api/lockers/:id/clean', { preHandler: guard('frontdesk.lockers') }, async (req) => {
     const { id } = parse(idParam, req.params);
-    return updateClothesCleaningState(deps, [id], ctxOf(req), { dirty: false, batch: false }, controller);
+    const { clientKey } = parse(CleanInput, req.body ?? {});
+    return updateClothesCleaningState(deps, [id], ctxOf(req), { clientKey, dirty: false, batch: false }, controller);
   });
 
   app.post('/api/lockers/:id/dirty', { preHandler: guard('frontdesk.lockers') }, async (req) => {
     const { id } = parse(idParam, req.params);
-    return updateClothesCleaningState(deps, [id], ctxOf(req), { dirty: true, batch: false }, controller);
+    const { clientKey } = parse(CleanInput, req.body ?? {});
+    return updateClothesCleaningState(deps, [id], ctxOf(req), { clientKey, dirty: true, batch: false }, controller);
   });
 
   app.post('/api/lockers/clean-batch', { preHandler: guard('frontdesk.lockers') }, async (req) => {
-    const { tagIds } = parse(CleanBatchInput, req.body ?? {});
-    return updateClothesCleaningState(deps, tagIds, ctxOf(req), { dirty: false, batch: true }, controller);
+    const { clientKey, tagIds } = parse(CleanBatchInput, req.body ?? {});
+    return updateClothesCleaningState(deps, tagIds, ctxOf(req), { clientKey, dirty: false, batch: true }, controller);
   });
 
   app.post('/api/lockers/bridge/cabinet-status', async (req) => recordBridgeCabinetStatus(deps, req.body));

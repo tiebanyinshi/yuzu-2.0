@@ -122,6 +122,24 @@ test('泰格 V4.0 柜号映射、回包解析与异常判定（不要数据库�
     ).toEqual(['hardware_fault', 'sync_error', 'mode_mismatch']);
     expect(
       computeLockerSyncIssues({
+        inStore: true,
+        syncStatus: 'synced',
+        desiredMode: 'consumption',
+        remoteMode: 'consumption',
+        remoteRunStatus: 'ok',
+      }),
+    ).toEqual([]);
+    expect(
+      computeLockerSyncIssues({
+        inStore: true,
+        syncStatus: 'synced',
+        desiredMode: 'in',
+        remoteMode: 'consumption',
+        remoteRunStatus: 'ok',
+      }),
+    ).toEqual(['mode_mismatch']);
+    expect(
+      computeLockerSyncIssues({
         inStore: false,
         syncStatus: 'uncertain',
         remoteMode: 'consumption',
@@ -185,9 +203,16 @@ test('泰格 V4.0 柜锁桥端到端 HTTP 联调（不要数据库）', async ({
       const blocked = await ctl.setClothesMode({ code: 'B9999', zone: 'male', kind: 'normal' }, 'in');
       expect(blocked).toMatchObject({ ok: false, uncertain: false, message: expect.stringContaining('白名单') });
 
-      // 字符串格式：进场解锁 + 远程开柜 + 空闲关锁
+      // 字符串格式：进场解锁 + 消费禁开临时锁柜 + 远程开柜 + 空闲关锁
       expect(await ctl.setClothesMode({ code: 'A8060', zone: 'male', kind: 'normal' }, 'in')).toMatchObject({ ok: true, uncertain: false });
       expect(taige.cabinets.get('A|8060|1')?.runMode).toBe('1');
+      expect(await ctl.setClothesMode({ code: 'A8060', zone: 'male', kind: 'normal' }, 'consumption')).toMatchObject({
+        ok: true,
+        mode: 'consumption',
+        uncertain: false,
+        message: expect.stringContaining('消费禁开'),
+      });
+      expect(taige.cabinets.get('A|8060|1')?.runMode).toBe('2');
       expect(await ctl.open('A8060', { zone: 'male', kind: 'normal' })).toMatchObject({ opened: true, uncertain: false });
       expect(taige.cabinets.get('A|8060|1')?.openCount).toBe(1);
 

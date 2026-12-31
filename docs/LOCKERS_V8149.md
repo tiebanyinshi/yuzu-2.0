@@ -291,7 +291,7 @@
 ### 9.1 经营规则边界（店主 2026-12-27 拍板）
 
 1. **只对接衣柜（含 VIP 柜）**：不调用泰格鞋柜接口（`/shoes/*`），泰格回调推送 `cabinetSort=0`（鞋柜）自动忽略。
-2. **锁牌外出不转消费模式**：客人办理 `away-lock` 时，衣柜在泰格侧保持当前进场状态，不调用 `/clothes/setCabinetConsumption`。
+2. **锁牌外出默认不自动转消费模式；支持按需手动「消费禁开（暂锁）」**：客人办理 `away-lock` 时，衣柜默认保持进场解锁不自动锁死；如遇风控或催结账需临时禁开衣柜，有权限人员可在柜况页手动下发 `consumption`（调用泰格 `/clothes/setCabinetConsumption`，仅限在店衣柜），事后点「解除禁开」恢复 `in`，结账/离场时自动切回 `free`。
 3. **反结账不自动解锁**：办理 `voidCheckout` 时不自动下发解锁（避免误放已收回或准备复用的衣柜）；柜况页自动标出「模式不一致」，需要时由有权限人员手动点击「同步解锁（进场）」。
 4. **柜况页入口保留原位**：继续作为发卡台的「柜况」页签（`/crm/frontdesk?tab=tags`），不迁入 CRM 设置。
 5. **柜况与远程开柜权限收敛（`frontdesk.lockers`）**：迁移 `1167` 新增 `frontdesk.lockers` 权限，默认仅授**前厅部负责人、前厅部员工、总经办**以及固定全权限的**总裁、技术支持部**；其余部门默认不可见、不可调柜况与远程开柜接口。前厅部普通员工可直接远程开衣柜与手动同步衣柜，均必填原因并落审计，在用衣柜二次确认与重新拉取手牌板保护照旧保留。
@@ -314,7 +314,7 @@ node dist/server/cli.js taige-locker-bridge \
 
 - **柜锁桥协议扩展（能力 `sync`）**：
   - `GET /ping`（免鉴权只读存活探针）→ 返回 `{ "ok": true }`，不访问泰格硬件、不携带业务信息，供通用服务器的 Docker `HEALTHCHECK` 或进程守护零 401 噪音探活；验证泰格在线与 `lidoId` 仍走带 Bearer 鉴权的 `POST /health`。
-  - `POST /clothes/mode` → 调用泰格 `/clothes/setCabinetIn`（进场解锁）或 `/clothes/setCabinetFree`（空闲关锁）；超时或 5xx 时柚子侧自动回查 `/clothes/status`，远端已达目标模式按成功算，否则记 `uncertain`（结果待确认）。
+  - `POST /clothes/mode` → 调用泰格 `/clothes/setCabinetIn`（进场解锁）、`/clothes/setCabinetFree`（空闲关锁）或 `/clothes/setCabinetConsumption`（消费禁开暂锁）；超时或 5xx 时柚子侧自动回查 `/clothes/status`，远端已达目标模式按成功算，否则记 `uncertain`（结果待确认）。
   - `POST /open` → 调用泰格 `/clothes/setCabinetOpen` 远程开锁。
   - `POST /clothes/status` → 分批（每批最多 50 柜，适配实机 SQLite 单批耗时、避免撞 5 秒超时）调用泰格 `/clothes/getCabinetStatus`，兼容两字节运行状态/手牌状态编码及泰格 V6.2.4 实机锁故障码（如 `runStatus="21"`）；实机查无此柜返回全空字段时准确判 `known=false`。
   - `POST /clothes/cards` → 分批（每批最多 50 柜）调用泰格 `/clothes/getCardNumber` 拉取衣柜绑定芯片号用于对账（自动过滤全零占位卡号）。
@@ -330,17 +330,17 @@ node dist/server/cli.js taige-locker-bridge \
   - 团员先离场（`teamLeave` / `teamLeaveTogether`）与代付先离场（`payByLeave`）收走实物手牌时 → 下发 `free`
   - 撤销来访（`cancelVisit`）→ 下发 `free`
 - **防乱序、并发限流与退避补偿（`locker_sync_states`，迁移 `1167`–`1168`）**：每张衣柜手牌最多一行，发牌/换牌/结账/离场/撤销在**同一业务事务内**按 `tag_id` 升序原子落盘目标模式与递增版本号 `desired_seq`（严格按业务提交顺序定序，杜绝并发结账后立即重发被迟到回调锁柜），**事务提交后**再在事务外按单柜串行 + 全局 4 并发限流下发硬件（防大团批量发牌冲垮泰格单机 SQLite）；万能卡应急开衣柜同步透传真实分区/性别/VIP 元数据；每分钟后台任务 `sweepClothesLockerSync` 带 10 柜 / 5 秒预算及桥不可达快速熔断（避免断网拖慢共享定时任务），桥可达时按指数退避（15s–300s）自动补偿并每 5 分钟轻量对账；泰格与柚子读卡器 M1 字节序不同且衣柜控制按四位柜号映射，不报芯片号不符错误；柜况页分层区分「锁在线 / 锁离线 / 锁异常 / 待重试」并支持按「待打扫」「锁离线/异常」一键筛选。
-- **免清洁卡前台自主清洁状态刷新（店主 2026-12-31）**：客人结账离场（`checkout`）、团员/代付先离场收牌（`team_leave` / `pay_by_leave`）或换牌退旧柜（`swap_out`）时，系统自动将该空柜标记为「待打扫」（开错撤销来访 `cancel` 不标脏）；门店无实体泰格清洁卡时，服务员/前台可按 `F5` 远程开柜打扫，打扫完在柜况页点单柜「标为已打扫」或按 `F7`「本区全部已打扫」一键刷新为空闲，亦支持巡场手动标「待打扫」，全程记审计 `locker_clothes_cleaned`。
+- **免清洁卡前台自主清洁状态刷新与发卡台智能避障（店主 2026-12-31，迁移 `1196`–`1197`）**：客人结账离场（`checkout`）、团员/代付先离场收牌（`team_leave` / `pay_by_leave`）或换牌退旧柜（`swap_out`）时，系统自动将该空柜标记为「待打扫」（开错撤销来访 `cancel` 不标脏）；门店无实体泰格清洁卡时，服务员/前台可按 `F5` 远程开柜打扫，打扫完在柜况页点单柜「标为已打扫」或按 `F7`「本区全部已打扫」一键刷新为空闲，亦支持巡场手动标「待打扫」；三个清洁接口均带 `clientKey` 幂等与 `locker_clean` 确认作废保护，记审计 `locker_clothes_cleaned`。同时 `/api/frontdesk/board` 透出泰格实时硬件异常（`lockerFault: 'comm_fault' | 'lock_fault'`），发卡台自动分牌（`areaStatuses` / `pickAreaTags` / `planTags`）与 VIP 转普通柜自动跳过离线/异常柜，手工点选仍允许应急覆写并弹出警告。
 
 ### 9.4 门店接口一览
 
 | 接口                                      | 权限 / 鉴权                                   | 说明                                                                                         |
 | ----------------------------------------- | --------------------------------------------- | -------------------------------------------------------------------------------------------- |
-| `GET /api/lockers/sync`                   | `frontdesk.lockers`                           | 读取本店衣柜同步总览、分层硬件汇总（在线 / 离线 / 锁异常 / 锁态不符 / 待打扫）与逐柜实时状态 |
-| `POST /api/lockers/:id/sync`              | `frontdesk.lockers`                           | 单柜手动同步 `in` 或 `free`（必填原因，记审计 `locker_clothes_synced`）                      |
+| `GET /api/lockers/sync`                   | `frontdesk.lockers`                           | 读取本店衣柜同步总览、分层硬件汇总（在线 / 离线 / 锁异常 / 消费禁开 / 待打扫）与逐柜实时状态 |
+| `POST /api/lockers/:id/sync`              | `frontdesk.lockers`                           | 单柜手动同步 `in`、`free` 或 `consumption`（消费禁开仅限在店柜，必填原因，记审计）           |
 | `POST /api/lockers/sync/retry`            | `frontdesk.lockers`                           | 立即批量重试待同步 / 失败 / 待确认衣柜                                                       |
 | `POST /api/lockers/sync/reconcile`        | `frontdesk.lockers`                           | 主动拉取泰格全店衣柜实时状态对账，记审计 `locker_clothes_reconciled`                         |
-| `POST /api/lockers/:id/clean`             | `frontdesk.lockers`                           | 单柜刷新为「已打扫」（免实体清洁卡；在用衣柜回 409），记审计 `locker_clothes_cleaned`        |
-| `POST /api/lockers/:id/dirty`             | `frontdesk.lockers`                           | 巡场将空闲衣柜手动标为「待打扫」（在用衣柜回 409），记审计 `locker_clothes_cleaned`          |
-| `POST /api/lockers/clean-batch`           | `frontdesk.lockers`                           | 按区（`F7`）批量将待打扫空柜一键刷新为「已打扫」（自动跳过在用衣柜），记审计                 |
+| `POST /api/lockers/:id/clean`             | `frontdesk.lockers`                           | 单柜刷新为「已打扫」（免实体清洁卡，带 `clientKey` 幂等与 `locker_clean` 作废；在用柜 409）  |
+| `POST /api/lockers/:id/dirty`             | `frontdesk.lockers`                           | 巡场将空闲衣柜手动标为「待打扫」（带 `clientKey` 幂等与 `locker_clean` 作废；在用柜 409）    |
+| `POST /api/lockers/clean-batch`           | `frontdesk.lockers`                           | 按区（`F7`）批量将待打扫空柜一键刷新为「已打扫」（带 `clientKey` 幂等，自动跳过在用柜）      |
 | `POST /api/lockers/bridge/cabinet-status` | `Authorization: Bearer <LOCKER_BRIDGE_TOKEN>` | 接收柜锁桥转发的泰格 `sendCabinetStatus` 实时衣柜状态推送                                    |

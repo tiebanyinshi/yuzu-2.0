@@ -176,6 +176,8 @@ const REF_NUMBER: Partial<Record<ErpOpType, string>> = {
   device_job: 'id',
   // 出单机配置表导入（迁移 1094）：返回这次导入的审计记录编号
   device_config: 'id',
+  // 免清洁卡衣柜清洁状态刷新（迁移 1196）：返回本次清洁刷新的审计记录编号
+  locker_clean: 'opId',
   doc_print: 'id',
   coupon_issue: 'issueId',
   // 签赠发放（8.1.9）：返回那条发券记录

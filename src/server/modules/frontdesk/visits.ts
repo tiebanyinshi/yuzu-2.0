@@ -866,6 +866,7 @@ export async function getBoard(db: Db): Promise<FrontdeskBoard> {
       remarkTags: string[] | null;
       guestCategory: string | null;
       lastReleasedAt: Date | null;
+      lockerRunStatus: string | null;
       kidBoys: number | null;
       kidGirls: number | null;
     })[]
@@ -895,8 +896,11 @@ export async function getBoard(db: Db): Promise<FrontdeskBoard> {
            CASE WHEN v.id IS NULL THEN NULL ELSE ${remarkTagsSql(db)} END AS remark_tags,
            v.guest_category,
            -- 1 米以下儿童（店主 2026-12-17）：记在这张牌上的男童、女童现在几位（visit_kids 的增减相加，索引 visit_kids_visit_id_idx）
-           kids.boys AS kid_boys, kids.girls AS kid_girls
+           kids.boys AS kid_boys, kids.girls AS kid_girls,
+           -- 泰格衣柜锁实时硬件状态（店主 2026-12-31）：发卡台自动分牌智能跳过离线（comm_fault）/ 锁异常（lock_fault）柜
+           ls.remote_run_status AS locker_run_status
     FROM hand_tags t
+    LEFT JOIN locker_sync_states ls ON ls.tag_id = t.id AND ls.store_id = t.store_id
     LEFT JOIN visits v ON v.tag_id = t.id AND v.status = 'open'
     LEFT JOIN visit_tag_locks l ON l.visit_id = v.id AND l.released_at IS NULL
     LEFT JOIN LATERAL (
@@ -922,6 +926,7 @@ export async function getBoard(db: Db): Promise<FrontdeskBoard> {
     serviceNote: r.serviceNote,
     cabinetTier: r.cabinetTier,
     lastReleasedAt: r.lastReleasedAt ? new Date(r.lastReleasedAt).toISOString() : null,
+    lockerFault: r.lockerRunStatus === 'comm_fault' || r.lockerRunStatus === 'lock_fault' ? (r.lockerRunStatus as 'comm_fault' | 'lock_fault') : null,
     visit: r.visitId
       ? {
           id: r.visitId,

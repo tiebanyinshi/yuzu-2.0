@@ -322,10 +322,14 @@ export const LOCKER_SELECT_REASONS = ['客人忘带手牌', '客人已退牌', '
 
 // ───────────────────────── 泰格 V4.0 衣柜锁同步与对账（店主 2026-12-27，文档第 9 节） ─────────────────────────
 
-/** 下发给泰格衣柜锁的目标模式：in 进场（手牌随时可开柜）；free 空闲（手牌不可开柜，清扫卡可开） */
-export const LOCKER_CLOTHES_MODES = ['in', 'free'] as const;
+/** 下发给泰格衣柜锁的目标模式：in 进场（手牌随时可开柜）；free 空闲（手牌不可开柜）；consumption 消费禁开（风控/催结账临时锁柜，手牌暂不可开） */
+export const LOCKER_CLOTHES_MODES = ['in', 'free', 'consumption'] as const;
 export type LockerClothesMode = (typeof LOCKER_CLOTHES_MODES)[number];
-export const LOCKER_CLOTHES_MODE_LABELS: Record<LockerClothesMode, string> = { in: '进场（手牌可开）', free: '空闲（手牌关锁）' };
+export const LOCKER_CLOTHES_MODE_LABELS: Record<LockerClothesMode, string> = {
+  in: '进场（手牌可开）',
+  free: '空闲（手牌关锁）',
+  consumption: '消费禁开（暂锁）',
+};
 
 /** 下发同步状态 */
 export const LOCKER_SYNC_STATUSES = ['idle', 'pending', 'synced', 'failed', 'uncertain'] as const;
@@ -466,6 +470,7 @@ export interface LockerSyncSummary {
   lockFault: number;
   modeMismatch: number;
   needsCleaning: number;
+  consumptionLocked: number;
 }
 
 export interface LockerSyncOverview {
@@ -478,6 +483,7 @@ export interface LockerSyncOverview {
 export function computeLockerSyncIssues(input: {
   inStore: boolean;
   syncStatus: LockerSyncStatus;
+  desiredMode?: LockerClothesMode | null;
   remoteMode: LockerRemoteMode | null;
   remoteRunStatus: LockerRemoteRunStatus | null;
   remoteCardUid?: string | null;
@@ -486,10 +492,12 @@ export function computeLockerSyncIssues(input: {
   const issues: LockerSyncIssue[] = [];
   if (input.remoteRunStatus && input.remoteRunStatus !== 'ok') issues.push('hardware_fault');
   if (input.syncStatus === 'failed' || input.syncStatus === 'uncertain') issues.push('sync_error');
-  const expected: LockerClothesMode = input.inStore ? 'in' : 'free';
+  const expected: LockerClothesMode = input.inStore ? (input.desiredMode === 'consumption' ? 'consumption' : 'in') : 'free';
   if (input.remoteMode && input.remoteMode !== expected) issues.push('mode_mismatch');
   return issues;
 }
 
 /** 柜况页手动同步衣柜解锁/关锁的常用原因 */
-export const LOCKER_MANUAL_SYNC_REASONS = ['反结账恢复解锁', '异常状态校准', '锁具断网补同步', '前台应急关锁'] as const;
+export const LOCKER_MANUAL_SYNC_REASONS = ['反结账恢复解锁', '解除消费禁开', '异常状态校准', '锁具断网补同步', '前台应急关锁'] as const;
+/** 柜况页设为消费禁开（临时锁柜）的常用原因 */
+export const LOCKER_CONSUMPTION_REASONS = ['风控暂禁', '催结账暂锁', '异常待核实'] as const;

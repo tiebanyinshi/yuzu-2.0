@@ -185,7 +185,10 @@ export function IssueDeskAreas({
                           <span className="block h-full rounded-full bg-ink-3" style={{ width: `${a.total ? Math.round((a.inStore / a.total) * 100) : 0}%` }} />
                         </span>
                         <span className="mt-1.5 flex items-baseline justify-between gap-2 text-[12px]">
-                          <span className="truncate text-ink-2">{areaText(a, now)}</span>
+                          <span className="truncate text-ink-2">
+                            {areaText(a, now)}
+                            {a.faultFree > 0 ? ` · 避障 ${a.faultFree} 柜` : ''}
+                          </span>
                           <span className="num shrink-0 font-semibold">空 {a.free}</span>
                         </span>
                       </button>
@@ -254,6 +257,7 @@ export function IssueDeskAreas({
               <div className="grid grid-cols-[repeat(auto-fill,minmax(64px,1fr))] gap-1.5" data-testid="tag-grid">
                 {tabTags.map((t) => {
                   const blocked = !t.visit && !tagIssuable(t);
+                  const faultLabel = !t.visit && !blocked && t.lockerFault ? (t.lockerFault === 'comm_fault' ? '离线' : '异常') : null;
                   return (
                     <button
                       key={t.code}
@@ -264,9 +268,11 @@ export function IssueDeskAreas({
                           ? `在用：${t.visit.memberName ?? (t.visit.guestLabel || '散客')}`
                           : blocked
                             ? (tagBlockedText(t) ?? '现在不能发')
-                            : t.kind === 'vip'
-                              ? `VIP 柜（${t.vipLevel ?? ''} 级），自动分牌不分`
-                              : (issuing.get(t.code) ?? '空闲，点一下发这张')
+                            : faultLabel
+                              ? `泰格${faultLabel === '离线' ? '锁离线' : '锁具异常'}（自动分牌已跳过；点此可应急手动选用）`
+                              : t.kind === 'vip'
+                                ? `VIP 柜（${t.vipLevel ?? ''} 级），自动分牌不分`
+                                : (issuing.get(t.code) ?? '空闲，点一下发这张')
                       }
                       data-testid={`tag-${t.code}`}
                       className={cn(
@@ -277,14 +283,17 @@ export function IssueDeskAreas({
                             ? 'border-ink-3 bg-ink-3 text-paper'
                             : blocked
                               ? 'border-line text-ink-4 line-through'
-                              : issuing.has(t.code)
-                                ? 'border-yuzu bg-paper-2 text-ink-3'
-                                : 'border-line-strong bg-paper-2 text-ink-2 hover:border-pine',
+                              : faultLabel
+                                ? 'border-clay/40 bg-clay-soft/40 text-clay'
+                                : issuing.has(t.code)
+                                  ? 'border-yuzu bg-paper-2 text-ink-3'
+                                  : 'border-line-strong bg-paper-2 text-ink-2 hover:border-pine',
                         t.kind === 'vip' && !t.visit && 'border-dashed',
                       )}
                     >
                       {t.code}
-                      {!t.visit && !mine.has(t.code) && issuing.has(t.code) && (
+                      {faultLabel && !mine.has(t.code) && <span className="absolute -top-2 -right-1 rounded-full bg-clay px-1 text-[12px] leading-4 text-paper">{faultLabel}</span>}
+                      {!t.visit && !mine.has(t.code) && !faultLabel && issuing.has(t.code) && (
                         <span className="absolute -top-2 -right-1 rounded-full bg-yuzu-soft px-1 text-[12px] leading-4 text-yuzu-deep">在发</span>
                       )}
                     </button>

@@ -66,4 +66,40 @@ describe('按人数发牌（8.2.27）', () => {
     expect(pickAreaTags(tags, 'male', 9, NOW)).toHaveLength(5);
     expect(pickAreaTags(tags, 'female', 1, NOW)).toEqual(['C01']);
   });
+
+  it('发卡台智能避障分牌：自动跳过泰格离线（comm_fault）与锁异常（lock_fault）柜，仍允许手工点选应急覆写', async () => {
+    const { pickAreaTags } = await import('../src/shared/desk-areas');
+    const { planTags } = await import('../src/client/features/frontline/issueDeskModel');
+    const tags = [
+      // A 区全部空柜均故障 → free=0（full），faultFree=2，不参与自动推荐
+      tag('A01', null, { lockerFault: 'comm_fault' }),
+      tag('A02', null, { lockerFault: 'lock_fault' }),
+      // B 区 1 离线 + 2 正常
+      tag('B01', null, { lockerFault: 'comm_fault' }),
+      tag('B02', null),
+      tag('B03', null),
+    ];
+    const areas = areaStatuses(tags, NOW);
+    expect(areas.find((a) => a.area === 'A')).toMatchObject({ free: 0, faultFree: 2, state: 'full', recommended: false });
+    expect(areas.find((a) => a.area === 'B')).toMatchObject({ free: 2, faultFree: 1, state: 'idle', recommended: true });
+    expect(pickAreaTags(tags, 'male', 3, NOW)).toEqual(['B02', 'B03']);
+
+    // planTags 自动分牌跳过故障柜并报缺口；手工选入的故障柜仍允许应急保留在单内
+    const boardTags = tags.map((t, idx) => ({
+      ...t,
+      id: idx + 1,
+      vipLevel: null,
+      lockReason: null,
+      isSynthetic: false,
+      serviceNote: null,
+      cabinetTier: null,
+      lastReleasedAt: null,
+      visit: null,
+    }));
+    const autoPlan = planTags(boardTags, areas, (s) => (s === 'male' ? 3 : 0), { male: null, female: null }, { male: [], female: [] });
+    expect(autoPlan.male).toEqual({ codes: ['B02', 'B03'], short: 1, areas: ['B'] });
+
+    const manualOverride = planTags(boardTags, areas, (s) => (s === 'male' ? 2 : 0), { male: null, female: null }, { male: ['A01'], female: [] });
+    expect(manualOverride.male).toEqual({ codes: ['A01', 'B02'], short: 0, areas: ['A', 'B'] });
+  });
 });

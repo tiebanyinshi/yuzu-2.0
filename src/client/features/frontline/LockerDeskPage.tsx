@@ -43,7 +43,9 @@ import { useServerNow } from '../../lib/serverClock';
 import { useCan, useSession } from '../../lib/session';
 import { cn, uuid } from '../../lib/utils';
 import { LoadFailed } from '../../components/LoadFailed';
+import { ErpPendingPanel } from '../../components/ErpPendingPanel';
 import { useToast } from '../../components/Toast';
+import { useErpPending } from '../../lib/erpPending';
 import { Kbd, Notice, Skeleton } from '../../components/ui';
 import { lockerPending } from '../frontdesk/lockerPending';
 import { MasterSwipePendingBanner } from '../frontdesk/MasterSwipePendingBanner';
@@ -150,7 +152,7 @@ function LockerDesk() {
   const isPhone = cur === PHONE_ZONE;
   const [filter, setFilter] = useState<LockerFilter>('all');
   const [tierFilter, setTierFilter] = useState<LockerTierFilter>('all');
-  const [subFilter, setSubFilter] = useState<'none' | 'cleaning' | 'fault'>('none');
+  const [subFilter, setSubFilter] = useState<'none' | 'cleaning' | 'fault' | 'consumption'>('none');
   const [pfilter, setPfilter] = useState<PhoneFilter>('all');
   const inZone = useMemo(() => (!cur || isPhone ? [] : zoneTags(tags, cur)), [tags, cur, isPhone]);
   // 8.3.36 I10：闲置最久的排前面（推荐先发空得最久的）；本机记着，下次打开照旧
@@ -171,11 +173,16 @@ function LockerDesk() {
   const staffId = session.staff.id;
   const pend = useLockerDeskPending(storeId);
   const masterPend = useMasterSwipePending(storeId);
+  const cleanPend = useErpPending(['locker_clean']);
   const myPending = () => ofStore(lockerDeskPending.list(), storeId);
   const myMasterPending = () => masterPendingOfStore(masterSwipePending.list(), storeId);
   const [pendHidden, setPendHidden] = useState(false);
   const [busy, setBusy] = useState(false);
   const blocked = () => {
+    if (cleanPend.length) {
+      no('先处理右栏「结果待确认」的衣柜清洁刷新', '可查结果、按原内容重提或确认作废；处理完之前不能继续刷新清洁状态');
+      return true;
+    }
     if (!myPending().length && !myMasterPending().length) return false;
     setPendHidden(false);
     no('先处理右下「结果待确认」那一笔', '查回、按原内容重提，或核对过了点「已核对」；处理完之前柜子上不能做别的写操作');
@@ -302,6 +309,7 @@ function LockerDesk() {
     say,
     no,
     storeId,
+    staffName: session.staff.displayName,
     canTags,
     canLockers,
     controller: ctl,
@@ -322,18 +330,24 @@ function LockerDesk() {
   const syncByTagId = useMemo(() => new Map((hw.syncOverview?.items ?? []).map((x) => [x.tagId, x])), [hw.syncOverview]);
   const zoneDirtyTags = useMemo(() => inZone.filter((t) => !t.visit && Boolean(syncByTagId.get(t.id)?.needsCleaning)), [inZone, syncByTagId]);
   const zoneFaultCount = useMemo(() => inZone.filter((t) => Boolean(syncByTagId.get(t.id)?.remoteRunStatus && syncByTagId.get(t.id)?.remoteRunStatus !== 'ok')).length, [inZone, syncByTagId]);
+  const zoneConsumptionCount = useMemo(
+    () => inZone.filter((t) => Boolean(t.visit && (syncByTagId.get(t.id)?.desiredMode === 'consumption' || syncByTagId.get(t.id)?.remoteMode === 'consumption'))).length,
+    [inZone, syncByTagId],
+  );
   const list = useMemo(() => {
     const byState = filter === 'all' ? inZone : inZone.filter((t) => lockerState(t) === filter);
     const byTier = tierFilter === 'all' ? byState : byState.filter((t) => cabinetTierOf(t, parity) === tierFilter);
     const bySub =
       subFilter === 'cleaning'
         ? byTier.filter((t) => !t.visit && Boolean(syncByTagId.get(t.id)?.needsCleaning))
-        : subFilter === 'fault'
-          ? byTier.filter((t) => {
-              const st = syncByTagId.get(t.id);
-              return Boolean((st?.remoteRunStatus && st.remoteRunStatus !== 'ok') || st?.issues.length);
-            })
-          : byTier;
+        : subFilter === 'consumption'
+          ? byTier.filter((t) => Boolean(t.visit && (syncByTagId.get(t.id)?.desiredMode === 'consumption' || syncByTagId.get(t.id)?.remoteMode === 'consumption')))
+          : subFilter === 'fault'
+            ? byTier.filter((t) => {
+                const st = syncByTagId.get(t.id);
+                return Boolean((st?.remoteRunStatus && st.remoteRunStatus !== 'ok') || st?.issues.length);
+              })
+            : byTier;
     return idleSort ? idleFirst(bySub, now) : bySub;
   }, [inZone, filter, tierFilter, subFilter, syncByTagId, parity, idleSort, now]);
   const [selCode, setSelCode] = useState<string | null>(null);
@@ -890,6 +904,23 @@ function LockerDesk() {
                   锁离线/异常 <span className="num">{zoneFaultCount}</span>
                 </button>
               )}
+              {!isPhone && (zoneConsumptionCount > 0 || subFilter === 'consumption') && (
+                <button
+                  type="button"
+                  aria-pressed={subFilter === 'consumption'}
+                  onClick={() => {
+                    setSubFilter(subFilter === 'consumption' ? 'none' : 'consumption');
+                    setSelCode(null);
+                  }}
+                  className={cn(
+                    'tap relative h-8 rounded-full border px-3 text-[12.5px] font-semibold',
+                    subFilter === 'consumption' ? 'border-clay bg-clay text-paper' : 'border-clay/40 bg-clay-soft text-clay',
+                  )}
+                  data-testid="locker-filter-consumption"
+                >
+                  消费禁开 <span className="num">{zoneConsumptionCount}</span>
+                </button>
+              )}
               <span className="text-[12px] text-ink-3">
                 <Kbd>F12</Kbd> 按状态筛
               </span>
@@ -988,8 +1019,9 @@ function LockerDesk() {
           </div>
         </section>
 
-        {/* 右：刚刚、选中这个柜、发卡器、打扫、这一页的规矩 */}
+        {/* 右：待确认清洁操作、刚刚、选中这个柜、发卡器、打扫、这一页的规矩 */}
         <aside className="flex min-h-0 w-full flex-col gap-3 overflow-y-auto lg:w-[clamp(270px,32cqw,400px)] lg:shrink-0" data-testid="locker-side">
+          <ErpPendingPanel types={['locker_clean']} className="space-y-2" onFound={() => void hw.loadSync()} />
           <RecentBox
             list={recent}
             onGo={() => {
