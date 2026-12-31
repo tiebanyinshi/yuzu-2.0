@@ -25,6 +25,7 @@ import {
 import { describeDate, PAYMENT_METHOD_LABELS, PAYMENT_METHODS } from '@shared/labels';
 import { formatYuan } from '@shared/money';
 import { formatHkd } from '@shared/cashier-v8230';
+import { shiftCashConclusion } from '@shared/shift-cash';
 import type { CheckoutPrint } from '@shared/print';
 import type { SettlementSummary } from '@shared/types';
 import { touchillMark } from '@shared/touchill-print';
@@ -427,7 +428,7 @@ export function buildShiftSlip(r: ShiftRecord, meta: SlipMeta): Buffer {
   const sum = r.summary as Summary;
   if (meta.layout && meta.paperWidth !== 58) {
     const expectedCash = r.expectedCash ?? sum.cash.expected;
-    const diff = closed && r.countedCash !== null ? r.countedCash - expectedCash : null;
+    const conclusion = shiftCashConclusion(r);
     const fields: PaperData = {
       brand: meta.storeName,
       notice: !meta.production ? `【${meta.instanceLabel} · 不是正式服】` : !closed ? '当班中，尚未交班（预览）' : undefined,
@@ -443,7 +444,7 @@ export function buildShiftSlip(r: ShiftRecord, meta: SlipMeta): Buffer {
         wallet_summary: [`储值消费 ${sum.walletConsumes.count} 笔\t${yuan(sum.walletConsumes.total)}`],
         cash_expected: yuan(expectedCash),
         cash_counted: closed && r.countedCash !== null ? yuan(r.countedCash) : '',
-        cash_diff: diff !== null ? (diff === 0 ? '账实相符' : diff > 0 ? `长款 +${yuan(diff)}` : `短款 -${yuan(-diff)}`) : '',
+        cash_diff: conclusion,
         shift_note: r.note ?? '',
       },
       meta: [
@@ -464,7 +465,8 @@ export function buildShiftSlip(r: ShiftRecord, meta: SlipMeta): Buffer {
       ],
       summary: [
         `应有现金\t${yuan(expectedCash)}`,
-        ...(closed && r.countedCash !== null ? [`实点现金\t${yuan(r.countedCash)}`, `${diff === 0 ? '长短款' : diff! > 0 ? '长款' : '短款'}\t${diff === 0 ? '无' : yuan(Math.abs(diff!))}`] : []),
+        ...(closed && r.countedCash !== null ? [`实点现金\t${yuan(r.countedCash)}`] : []),
+        ...conclusion.map((text) => `核对结论\t${text}`),
         ...(r.note ? [`备注：${r.note}`] : []),
       ],
     };

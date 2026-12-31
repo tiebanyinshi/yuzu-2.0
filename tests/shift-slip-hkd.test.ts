@@ -1,11 +1,14 @@
 // 8.2.30 港元现金的交班表打到小票机（Codex 审查 e7132c4）：应有现金扣掉港元折的人民币，要在单据上列出来，
 // 交班后再列应有港元、实点港元与港元长短款——与浏览器打印的交班表同一份，打出来的数加得起来。不要数据库。
 
-import { expect } from 'vitest';
+import { expect, vi } from 'vitest';
 import { test } from './steps';
 import type { ShiftRecord, ShiftSummary } from '../src/shared/checkout';
 import { decodePrintedText } from '../src/server/devices/escpos';
 import { buildShiftSlip } from '../src/server/devices/slips';
+import { originalLayout } from '../src/shared/print-design';
+import { shiftDesignFields } from '../src/client/features/print/printDesignFields';
+import * as raster from '../src/server/devices/print-raster';
 
 const meta = { storeName: '测试门店', instanceLabel: '演示', production: false, timeZone: 'Asia/Shanghai', issuedAt: new Date('2026-11-28T12:00:00Z'), issuedBy: '测试店员' };
 
@@ -57,6 +60,25 @@ test('交班表（小票机）的港元', async ({ step }) => {
     expect(text).toContain('港元应有（1 笔） HK$600.00');
     expect(text).toContain('港元实点 HK$590.00');
     expect(text).toContain('港元短款 HK$10.00');
+  });
+  await step('自定义交班表的核对结论和旧版合计都列出港元差额，两币种不能相抵', () => {
+    const render = vi.spyOn(raster, 'renderReceipt').mockReturnValue(null);
+    try {
+      for (const extra of [0, 1000]) {
+        const shift = { ...base, countedCash: base.expectedCash! + extra };
+        const browser = shiftDesignFields(shift, { storeName: meta.storeName, tz: meta.timeZone });
+        buildShiftSlip(shift, { ...meta, layout: originalLayout('shift') });
+        const printer = render.mock.lastCall![1];
+        for (const data of [browser, printer]) {
+          const expected = extra ? ['长款 ¥10.00', '港元短款 HK$10.00'] : ['港元短款 HK$10.00'];
+          expect(data.fields?.cash_diff).toEqual(expected);
+          for (const text of expected) expect(String(data.summary)).toContain(text);
+          expect(String(data.summary)).not.toContain('账实相符');
+        }
+      }
+    } finally {
+      render.mockRestore();
+    }
   });
   await step('港元点得对不列长短款；没收过港元的班次不列港元', () => {
     expect(flat(decodePrintedText(buildShiftSlip({ ...base, countedHkd: 60_000 }, meta)))).not.toMatch(/港元(长|短)款/);

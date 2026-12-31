@@ -590,15 +590,16 @@ export async function submitBlindCount(deps: Deps, id: number, raw: unknown, ctx
     const summary = await shiftSummary(tx, s, ctx.at ?? new Date());
     if (summary.hkd && input.countedHkd === undefined) throw badRequest('这个班次收过港元，请填实点港元');
     const countedHkd = summary.hkd ? input.countedHkd! : null;
-    const [done] = await tx<{ countedCash: number; countedHkd: number | null }[]>`SELECT counted_cash, counted_hkd FROM shift_blind_counts WHERE shift_id = ${s.id}`;
-    if (done) {
-      if (Number(done.countedCash) === input.countedCash && (done.countedHkd === null ? null : Number(done.countedHkd)) === countedHkd) return;
-      throw conflict('BLIND_COUNTED', '实点已经提交过了，提交以后不能再改');
-    }
-    await tx`
+    const [inserted] = await tx`
       INSERT INTO shift_blind_counts (shift_id, counted_cash, counted_hkd, counted_by, counted_at)
       VALUES (${s.id}, ${input.countedCash}, ${countedHkd}, ${ctx.actor.id}, ${ctx.at ?? new Date()})
-      ON CONFLICT (shift_id) DO NOTHING`;
+      ON CONFLICT (shift_id) DO NOTHING RETURNING shift_id`;
+    if (inserted) return;
+    // 两端可同时持有班次共享锁。等唯一键冲突落定后，另起一条查询核对先提交的两种实点。
+    const [same] = await tx`
+      SELECT 1 FROM shift_blind_counts
+      WHERE shift_id = ${s.id} AND counted_cash = ${input.countedCash} AND counted_hkd IS NOT DISTINCT FROM ${countedHkd}`;
+    if (!same) throw conflict('BLIND_COUNTED', '实点已经提交过了，提交以后不能再改');
   });
   return getShift(deps.sql, id);
 }

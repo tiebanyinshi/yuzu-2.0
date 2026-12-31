@@ -9,6 +9,7 @@ import { PRICE_TIER_LABELS } from '@shared/catalog';
 import { CHECKOUT_METHOD_LABELS, type CheckoutMethod, type CheckoutPreview, type RefundDetail, type ShiftRecord, type ShiftSummary } from '@shared/checkout';
 import { PAYMENT_METHOD_LABELS } from '@shared/labels';
 import { formatYuan } from '@shared/money';
+import { shiftCashConclusion } from '@shared/shift-cash';
 import { prebillLineView, prebillTicketView } from '@shared/print';
 import type { PaperData, PrintLayout, PrintType } from '@shared/print-design';
 import { rectangles } from '@shared/print-painter';
@@ -159,7 +160,7 @@ export function shiftDesignFields(s: ShiftRecord, opts: { storeName: string; tz:
   const sum = s.summary as ShiftSummary;
   const closed = s.status === 'closed';
   const expectedCash = s.expectedCash ?? sum.cash.expected;
-  const diff = closed && s.countedCash !== null && s.expectedCash !== null ? s.countedCash - s.expectedCash : null;
+  const conclusion = shiftCashConclusion(s);
 
   const checkoutLines = [
     `前台结账 ${sum.checkouts.count} 张\t${formatYuan(sum.checkouts.total)}`,
@@ -176,7 +177,7 @@ export function shiftDesignFields(s: ShiftRecord, opts: { storeName: string; tz:
   const summary: string[] = [`应有现金\t${formatYuan(expectedCash)}`];
   if (closed && s.countedCash !== null) {
     summary.push(`实点现金\t${formatYuan(s.countedCash)}`);
-    summary.push(`核对结论\t${diff === 0 ? '账实相符' : diff! > 0 ? `长款 +${formatYuan(diff!)}` : `短款 -${formatYuan(-diff!)}`}`);
+    summary.push(...conclusion.map((text) => `核对结论\t${text}`));
   }
   if (s.note) summary.push(`备注：${s.note}`);
 
@@ -195,7 +196,7 @@ export function shiftDesignFields(s: ShiftRecord, opts: { storeName: string; tz:
       wallet_summary: walletLines,
       cash_expected: formatYuan(expectedCash),
       cash_counted: closed && s.countedCash !== null ? formatYuan(s.countedCash) : '',
-      cash_diff: diff !== null ? (diff === 0 ? '账实相符' : diff > 0 ? `长款 +${formatYuan(diff)}` : `短款 -${formatYuan(-diff)}`) : '',
+      cash_diff: conclusion,
       shift_note: s.note ?? '',
     },
     meta: [
