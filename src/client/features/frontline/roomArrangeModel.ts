@@ -306,14 +306,20 @@ export function overrideRoomPicks(
 }
 
 /** 特殊情况安排到不支持房型时的提醒正文（MC2：直接读本店房间矩阵该分类的允许房型，不再读价目表支持房型） */
-export function overrideRoomFitText(item: ServiceItem, room: Pick<RoomCard, 'code' | 'name' | 'businessType'>, rooms?: readonly RoomCard[]): string {
+export function overrideRoomFitText(
+  item: ServiceItem,
+  room: Pick<RoomCard, 'code' | 'name' | 'businessType'>,
+  rooms?: readonly RoomCard[],
+  categories?: readonly { key: string; name: string }[],
+): string {
   const groupLabel = item.roomGroup || item.category || '该项目分类';
+  const catNameByKey = categories ? new Map(categories.map((c) => [c.key, c.name])) : null;
   const allowed = rooms
     ? [
         ...new Set(
           rooms
             .filter((r) => isServiceRoom(r) && fitsItem(item, r))
-            .map((r) => r.businessType)
+            .map((r) => catNameByKey?.get(r.categoryKey) ?? r.businessType)
             .filter(Boolean),
         ),
       ]

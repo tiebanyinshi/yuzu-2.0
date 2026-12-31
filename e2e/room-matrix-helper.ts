@@ -9,7 +9,7 @@ export async function allowCategoryInRoomMatrix(req: APIRequestContext, category
   const types: { categoryId: number; categories: string[]; preferred: string[] }[] = [];
   for (const c of admin.categories) {
     if (!c.active) continue;
-    if (c.source !== 'service' && c.source !== 'hall' && c.source !== 'party') continue;
+    if (c.source !== 'service' && c.source !== 'hall' && c.source !== 'party' && !c.groupDispatch) continue;
     if (businessTypes && businessTypes.length > 0 && !c.businessTypes.some((bt) => businessTypes.includes(bt))) continue;
     const cur = admin.itemCategories[String(c.id)] ?? [];
     if (cur.includes(categoryName)) continue;

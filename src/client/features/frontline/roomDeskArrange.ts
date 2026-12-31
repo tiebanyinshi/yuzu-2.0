@@ -527,7 +527,7 @@ export function useArrange(c: ArrangeCtx) {
   const askOverrideFit = async (it: ServiceItem, target: Room, cur: Order) =>
     (await kit.askFor({
       title: `特殊情况跨房型安排 · ${roomName(target)}`,
-      prompt: `${overrideRoomFitText(it, target, rooms)} 回车确认把手牌 ${cur.guest.tagCode} 硬性安排到 ${roomName(target)}；Esc 返回换房`,
+      prompt: `${overrideRoomFitText(it, target, rooms, c.board?.categories)} 回车确认把手牌 ${cur.guest.tagCode} 硬性安排到 ${roomName(target)}；Esc 返回换房`,
       confirmDigit: true,
       options: [{ label: '确认硬性安排', sub: `${target.businessType} · 非支持房型（已提醒，客房除外）`, value: 'override' }],
     })) === 'override';
@@ -1114,7 +1114,7 @@ export function useArrange(c: ArrangeCtx) {
           close: endPick,
           rooms: () => roomChoices(order),
           overrideRooms: () => overrideChoices(order),
-          overrideMessage: (p: RoomPick) => (item ? overrideRoomFitText(item, p.room, rooms) : `${roomName(p.room)} 不在支持房型内，请再次确认。`),
+          overrideMessage: (p: RoomPick) => (item ? overrideRoomFitText(item, p.room, rooms, c.board?.categories) : `${roomName(p.room)} 不在支持房型内，请再次确认。`),
           categories: c.board?.categories ?? [],
           roomKey: order.roomKey,
           notes: c.holds.texts,
