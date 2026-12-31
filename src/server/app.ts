@@ -897,8 +897,8 @@ export async function buildApp(sql: Sql, config: AppConfig): Promise<FastifyInst
     // 构建产物里的脚本、模型这类文件缺了就是缺了：回 404，不拿页面顶替。
     // （管家部本机 OCR 的识别库把收到的内容直接当模型用、还会存在浏览器里；回页面的话坏的那份会一直留着，8.0.12 整改）
     const path = req.url.split('?')[0]!;
-    // 外壳查更新、下载安装包（/apps/）同样：缺了回 404，拿页面顶替会被当成坏的更新清单
-    if (path.startsWith('/assets/') || path.startsWith('/concierge/ocr/') || path.startsWith('/apps/')) {
+    // 外壳查更新、下载安装包（/apps/）与包房钟控轻量化云端热页（/room-panel/）同样：缺了回 404，拿 SPA 页面顶替会被当成坏的更新清单或破坏旧 WebView 兜底检测
+    if (path.startsWith('/assets/') || path.startsWith('/concierge/ocr/') || path.startsWith('/apps/') || path.startsWith('/room-panel/')) {
       reply.status(404).header('cache-control', 'no-store').type('text/plain; charset=utf-8').send('Not Found');
       return;
     }

@@ -38,7 +38,7 @@ import { pickupLabel } from '@shared/dining-meals';
 import type { LineVoidGrantRequest } from '@shared/grants';
 import { formatYuan } from '@shared/money';
 import { VOID_BLAME_LABELS } from '@shared/dining-v8115';
-import { voidBlockedText, voidOutletsOf } from '@shared/frontdesk-v8117';
+import { voidBlockedText } from '@shared/frontdesk-v8117';
 import { api, errorMessage, UncertainError } from '../../lib/api';
 import { useCan, useSession } from '../../lib/session';
 import { cn } from '../../lib/utils';
@@ -386,7 +386,7 @@ function BarDesk() {
     if (t.kind === 'part') return info('套餐里的一样不单独撤', 'F8 在点菜单里撤套餐那一行');
     if (t.state === 'gone') return info(`${labelOf(t)} 已经撤了`);
     // 没有这个出品口退菜权限的先说撤不了，不问撤哪一杯（R-3）
-    const cannot = voidBlockedText(t.outlet, voidOutletsOf(can));
+    const cannot = voidBlockedText(t, can);
     if (cannot) return deny(`${labelOf(t)} 你的岗位撤不了`, `${cannot}：请有这个出品口退菜权限的同事或店长来撤`);
     if (blocked()) return;
     let k: KitchenItem | undefined = t.live[0];
@@ -923,7 +923,7 @@ function BarDesk() {
     const plan = advancePlan(t);
     const acts: BarAct[] = [];
     if (t.state === 'done' && t.outlet === 'water') acts.push({ key: 'F2', name: callsOf(t) ? `再叫号（叫过 ${callsOf(t)} 次）` : '叫号', run: () => void callNo(t) });
-    if (t.state !== 'gone') acts.push({ key: 'Del', name: '撤单', run: () => void voidTicket(t), off: voidBlockedText(t.outlet, voidOutletsOf(can)) ?? false });
+    if (t.state !== 'gone') acts.push({ key: 'Del', name: '撤单', run: () => void voidTicket(t), off: voidBlockedText(t, can) ?? false });
     // F4 撤回一步：在做、做好了的要「厨房出品」；已取的（后台要划菜时，水吧果吧一直算）谁都能撤回
     if (t.state === 'cooking' || t.state === 'done' || (t.state === 'served' && servedTrackedFor(t.outlet, trackServed)))
       acts.push(undoAct(t, t.state !== 'served' && !canCook ? '撤回开始做、做好了要「厨房出品」权限' : false));

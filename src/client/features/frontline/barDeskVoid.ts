@@ -25,7 +25,7 @@ import {
   type TableSessionDetail,
 } from '@shared/dining';
 import { VOID_BLAME_LABELS, VOID_BLAMES, type VoidBlame } from '@shared/dining-v8115';
-import { voidBlockedText, voidOutletsOf } from '@shared/frontdesk-v8117';
+import { voidBlockedText } from '@shared/frontdesk-v8117';
 import { formatYuan } from '@shared/money';
 import { api, ApiError, errorMessage, isRejected, notSentAsRejection } from '../../lib/api';
 import { useCan, useReasons } from '../../lib/session';
@@ -109,7 +109,7 @@ export function useBarVoid(o: { kit: ReturnType<typeof useAsk>; say: VoidSay; bu
   /** 撤一杯：按状态问（第 4 条 A），问完提交 */
   const start = async (v: VoidReq) => {
     if (o.busy()) return toast({ tone: 'info', title: '上一笔正在提交', body: '等它回来再按' });
-    const blocked = voidBlockedText(v.outlet, voidOutletsOf(can));
+    const blocked = voidBlockedText(v, can);
     if (blocked) return toast({ tone: 'error', title: `「${v.name}」你的岗位撤不了`, body: `${blocked}：请有这个出品口退菜权限的同事或店长来撤` });
     const kind = voidKind(v.status);
     if (!kind) return toast({ tone: 'info', title: `「${v.name}」已经撤了` });

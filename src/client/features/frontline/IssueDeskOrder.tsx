@@ -332,6 +332,7 @@ export function IssueDeskInput({
   onAskInput,
   onAskKey,
   swipeMsg,
+  askAlert = false,
 }: {
   kit: ReturnType<typeof useAsk>;
   inputRef: RefObject<HTMLInputElement | null>;
@@ -359,6 +360,8 @@ export function IssueDeskInput({
   onAskKey: (e: ReactKeyboardEvent<HTMLInputElement>) => void;
   /** 最近一次刷卡的结果（读卡器状态那一行） */
   swipeMsg: CardMessage | null;
+  /** 故障手牌拦截确认问句：下方问句卡片标红醒目提示（无提示音） */
+  askAlert?: boolean;
 }) {
   const hint = codeMode
     ? `回车找这张手牌：${normalizeTagCode(buf[focus])}（敲末几位也行）`
@@ -375,7 +378,7 @@ export function IssueDeskInput({
             : '输入人数、刷卡，或直接点一张空牌 · ↑ ↓ 选右边的组，Delete 取消，+ 加人';
   return (
     <div className="min-w-0 flex-1 basis-full lg:basis-[420px]">
-      <AskPanel kit={kit} className="mb-2" />
+      <AskPanel kit={kit} className={cn('mb-2', askAlert && '!border-clay !bg-clay-soft/60')} />
       {kit.ask ? (
         <input
           ref={inputRef}
@@ -385,7 +388,10 @@ export function IssueDeskInput({
           placeholder={kit.ask.placeholder ?? '按数字键选，或 ↑ ↓ 再回车'}
           aria-label={kit.ask.title}
           autoComplete="off"
-          className="h-14 w-full rounded-[14px] border border-pine bg-card px-4 text-[20px] font-bold outline-none placeholder:text-[14px] placeholder:font-normal placeholder:text-ink-4"
+          className={cn(
+            'h-14 w-full rounded-[14px] border bg-card px-4 text-[20px] font-bold outline-none placeholder:text-[14px] placeholder:font-normal placeholder:text-ink-4',
+            askAlert ? 'border-clay' : 'border-pine',
+          )}
         />
       ) : (
         <div className="flex flex-wrap items-center gap-3">
@@ -637,6 +643,7 @@ export function IssueDeskOrder({
                       catFor(c) !== (cats[0] ?? '') ? catFor(c) : '',
                       memberOf[c] ? `会员 ${memberOf[c]!.name}${memberOf[c]!.owing ? '（上次未结，要授权）' : ''}` : '',
                       t?.kind === 'vip' ? `VIP ${t.vipLevel ?? ''} 级柜${vipMemberOnly && (memberOf[c]?.level ?? 0) < (t.vipLevel ?? 0) ? '（要授权）' : ''}` : '',
+                      t?.lockerFault ? `${t.lockerFault === 'comm_fault' ? '锁离线' : '锁具异常'}（应急）` : '',
                     ].filter(Boolean);
                     return parts.length ? <span className="ml-1.5 text-[12px] font-semibold">{parts.join(' · ')}</span> : null;
                   })()}

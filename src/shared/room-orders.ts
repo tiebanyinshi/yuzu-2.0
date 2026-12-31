@@ -5,7 +5,7 @@
 
 import type { DiningOutlet } from './dining';
 import type { Permission } from './permissions';
-import { isPartyHostType } from './room-center';
+import { isEntertainmentRoomType } from './room-center';
 import { ROOM_BUSINESS_TYPE } from './spaces';
 import type { VoidTrail } from './doc-trail';
 
@@ -18,13 +18,16 @@ export const ROOM_ORDER_PERMISSIONS: Record<RoomOrderOutlet, Permission> = { wat
 
 /**
  * 房间点单能力开关（8.2.37，店主 2026-11-30《房态中心改造》第六项）：餐饮、水吧、果吧三样，房型批量设、单间可覆盖。
- * 店主 2026-12-19（迁移 1033）：未另设时默认仅足浴房、客房、轰趴房（业态带「足浴」「客房」或 isPartyHostType）开放餐饮、水吧、果吧，
- * 其余房型（按摩/SPA/头疗/大厅等）默认全部关闭；房型、单间上显式设过的照设的。只管新下的单。
+ * 店主 2026-12-19（迁移 1033）：未另设时默认仅足浴房、客房、轰趴房开放餐饮、水吧、果吧；2026-12-31（issue #1230，迁移 1198）起
+ * 棋牌房、电竞房、娱乐包厢这些娱乐房型也默认开（isEntertainmentRoomType）。其余房型（按摩/SPA/头疗/大厅等）默认全部关闭；
+ * 房型、单间上显式设过的照设的。只管新下的单。「餐饮」不细分酒水与餐品：只能点酒水的岗位由下单权限管（canOrderSlot）
  */
 export const ORDER_SWITCHES = ['restaurant', 'water', 'fruit'] as const;
 export type OrderSwitch = (typeof ORDER_SWITCHES)[number];
 export const ORDER_SWITCH_LABELS: Record<OrderSwitch, string> = { restaurant: '餐饮', water: '水吧', fruit: '果吧' };
-export const isDefaultOrderBusinessType = (businessType: string): boolean => businessType.includes('足浴') || businessType === ROOM_BUSINESS_TYPE || isPartyHostType(businessType);
+/** 默认开放点单的房型怎么跟人说（后台说明、下单被拦时的提示） */
+export const DEFAULT_ORDER_ROOMS_TEXT = '足浴房、客房、轰趴房和棋牌、电竞等娱乐房';
+export const isDefaultOrderBusinessType = (businessType: string): boolean => businessType.includes('足浴') || businessType === ROOM_BUSINESS_TYPE || isEntertainmentRoomType(businessType);
 export const defaultOrderSwitches = (businessType: string): OrderSwitch[] => (isDefaultOrderBusinessType(businessType) ? ['restaurant', 'water', 'fruit'] : []);
 /** 一间房实际开放的：单间设了按单间，否则按房型，都没设按默认 */
 export const effectiveOrderSwitches = (category: readonly OrderSwitch[] | null, room: readonly OrderSwitch[] | null, businessType: string): OrderSwitch[] => {

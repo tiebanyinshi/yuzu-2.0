@@ -839,8 +839,9 @@ export function elapsedText(sinceIso: string, nowMs: number): string {
 export const isRoomStatusOnly = (a: { role: string; position?: string | null; duties: readonly string[] }): boolean =>
   a.role !== 'owner' && a.role !== 'store_manager' && (!!a.position?.startsWith('kangmei.') || a.duties.includes('kangmei'));
 
+const ENTERTAINMENT_WORDS = '电竞|网吧|网咖|游戏|机位|台球|桌球|斯诺克|乒乓|KTV|棋牌|麻将|娱乐';
 /** 带这些字眼的不是休息床位（店主 2026-12-15 需求 3 起含虫洞：虫洞位是按次收费的胶囊位，不安排技师） */
-const NOT_LOBBY = /电竞|网吧|网咖|游戏|机位|台球|桌球|斯诺克|乒乓|KTV|棋牌|麻将|虫洞|娱乐/i;
+const NOT_LOBBY = new RegExp(`${ENTERTAINMENT_WORDS}|虫洞`, 'i');
 /**
  * 休息大厅一类（重做第五批，PC24）：不能同房加人、不能并房。按业态认：带「大厅」「大堂」「休息区」「休息厅」的；
  * 名字里带电竞、游戏、台球这类娱乐字眼的不算（店主 2026-12-11：「大厅电竞」是放在大厅里的电竞机位、按台计时，不是休息床位）
@@ -862,6 +863,13 @@ export const hostsTechnicians = (kind: RoomSource, businessType: string, wormhol
  * 业态带「轰趴」「派对」的（默认的派对房、宠物轰趴房，门店的轰趴房），RF105 店主 12-16 定
  */
 export const isPartyHostType = (businessType: string): boolean => /轰趴|派对/.test(businessType);
+const ENTERTAINMENT_ROOM = new RegExp(`${ENTERTAINMENT_WORDS}|影音|影院|观影|桌游|PS\\d?`, 'i');
+/**
+ * 娱乐部的房型（店主 2026-12-31，issue #1230：轰趴房、棋牌房、电竞房、娱乐包厢等默认能点单）：按业态名认，不看板块——
+ * 娱乐室（棋牌房）默认归康美养生（roomDepartmentOf）。名字里又写着按摩、SPA、休息这类的不算，那些默认不开点单（店主 2026-12-19）
+ */
+export const isEntertainmentRoomType = (businessType: string): boolean =>
+  isPartyHostType(businessType) || (ENTERTAINMENT_ROOM.test(businessType) && !/按摩|推拿|SPA|头疗|采耳|休息/i.test(businessType));
 /**
  * 钟单能记在哪种空间（派钟、换房间时核对，空间台账停用与改业态时拦，每日自检照这一条核对，#680）：技师服务类业态、
  * 休息大厅的床位（福田店 FT-16：大厅开单选床位）、开着使用单的轰趴房（第 59 节）。partyOpen 是这间有没有开着的使用单。

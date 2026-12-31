@@ -45,6 +45,7 @@ import { cashierDeskCommands, deskBlockOf, deskLeavePay, oneStepCheckouts, seedP
 import { usePayFollow } from './cashierDeskDue';
 import { CashierDeskBill, checkoutCompletion, type CheckoutSnapshot } from './CashierDeskBill';
 import { CashierDeskCheckout, CashierDeskCommandBar } from './CashierDeskFooter';
+import { returnedFaultTagsOf } from './cashierDeskLockerFault';
 import { askTakesText, type DeskField } from './cashierDeskPayField';
 import { useOnAccountPay } from './cashierDeskOnAccount';
 import { reviewChecksOf, useDepositAnswer } from './cashierDeskPreSettle';
@@ -1467,6 +1468,7 @@ export function CashierDeskPage() {
           status={deskStatus({ dueChange, merged: mates.filter((m) => m.merged).length, billLock: !!v?.billLock, backfill: backfill.state.active, locked: op.locked })}
           held={held.held}
           onDropHeld={() => void held.askDrop(askFor)}
+          faultReturnTags={returnedFaultTagsOf(result, completed?.stayIds, teamLeave.done ?? pbl.done, tags)}
         />
       </footer>
 

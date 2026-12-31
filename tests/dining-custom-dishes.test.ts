@@ -168,6 +168,16 @@ test('挂到手牌', async ({ step }) => {
     const names = (await api(ctx.app, ctx.clerk, 'GET', `/api/frontdesk/visits/${v}`)).body.lines.map((l: { name: string }) => l.name);
     expect(names.sort()).toEqual(['临时并发', '临时重提']);
   });
+  await step('退临时项目按它送到的档口核对退菜权限：送到水吧的要「退菜：水吧的菜」，有它、没有餐厅的也能退', async () => {
+    const v = await checkin();
+    expect((await tagOrder(v, [{ name: '临时退单', amount: 600, stationId: station['水吧'] }], 600)).status).toBe(200);
+    const lines = async () => (await api(ctx.app, ctx.clerk, 'GET', `/api/frontdesk/visits/${v}`)).body.lines as { id: number; status: string }[];
+    const id = (await lines())[0]!.id;
+    const undo = () => api(ctx.app, ctx.clerk, 'POST', `/api/frontdesk/lines/${id}/void`, { reason: '客人不要了', blame: 'guest' });
+    await without(['dining.voidWater'], async () => expect(errCode(await undo())).toBe('OUTLET_VOID_FORBIDDEN'));
+    await without(['dining.voidRestaurant'], async () => expect((await undo()).status).toBe(200));
+    expect((await lines())[0]!.status).toBe('voided');
+  });
   await step('前台「加项目」：没选档口的不能写备注、标加急', async () => {
     const v = await checkin();
     const post = (line: Custom) => api(ctx.app, ctx.clerk, 'POST', `/api/frontdesk/visits/${v}/charges`, { clientKey: randomUUID(), lines: [], customLines: [line], expectedTotal: 1000 });

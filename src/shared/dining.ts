@@ -244,6 +244,18 @@ export const isValidSlot = (s: { outlet: string; group: string }, outlets: reado
   return def.groups.length === 0 ? s.group === '' : def.groups.includes(s.group);
 };
 
+/**
+ * 餐厅的酒水类小分类（店主 2026-12-31，issue #1230）：小分类名里有「酒」「饮料」「饮品」的算酒水；
+ * 名字里又写着是吃的（下酒菜、佐酒小食、酒水套餐）不算。只看小分类，不看菜名：「啤酒鸭」在「热菜」里，是餐品。
+ * 比商品库的 DRINK_WORDS 少「茶」「咖啡」：「茶点」「早茶」是餐品，店里的茶、咖啡要给娱乐部点的，放进名字带「饮品」的小分类
+ */
+const DRINK_GROUP_WORDS = /酒|饮料|饮品/;
+const FOOD_GROUP_WORDS = /菜|肴|套餐|小吃|小食|零食|点心|主食|烧烤/;
+const isDrinkGroup = (group: string): boolean => DRINK_GROUP_WORDS.test(group) && !FOOD_GROUP_WORDS.test(group);
+
+/** 餐厅的酒水（「在餐厅下单（仅酒水）」「退菜：餐厅酒水」管的就是这些）；水吧、果吧的不算 */
+export const isRestaurantDrinkSlot = (s: DiningSlot): boolean => s.outlet === 'restaurant' && isDrinkGroup(s.group);
+
 /** 显示用：「餐厅 · 酒水」「果吧」 */
 export const slotLabel = (s: DiningSlot): string => (s.group ? `${DINING_OUTLET_LABELS[s.outlet]} · ${s.group}` : DINING_OUTLET_LABELS[s.outlet]);
 
@@ -280,20 +292,26 @@ export const slotOrder = (s: DiningSlot, outlets: readonly DiningOutletDef[] = D
  *   ③ 出品档口名带「果吧」→ 果吧；带「水吧」→ 水吧 · 手作饮料；
  *   ④ 价目分类带「饮品」「饮料」（不在水吧做的多是瓶装的）→ 餐厅 · 酒水；
  *   ⑤ 其余 → 餐厅 · 餐饮
- * 8.1.39：小分类可以在后台改（outlets）；默认要归的小分类名单里没有了（改过名单），归到那一处的第一个小分类
+ * 8.1.39：小分类可以在后台改（outlets）；默认要归的小分类名单里没有了（改过名单），归到那一处的第一个小分类。
+ * 餐厅归的是第一个不是酒水的小分类：不知道是什么的菜当餐品，免得「仅酒水」的岗位点到、退到它（店主 2026-12-31）；名单里只剩酒水类时
+ * 小分类留空（餐品都停售，它们的分类会从名单里去掉，已挂账的还在账上），也当餐品。要归酒水的归第一个酒水类
  */
 export function diningSlotOf(
   i: { outlet: string | null; group: string | null; category: string | null; stationName?: string | null },
   outlets: readonly DiningOutletDef[] = DINING_OUTLETS,
 ): DiningSlot & { assigned: boolean } {
-  const first = (outlet: DiningOutlet) => outletDef(outlet, outlets).groups[0] ?? '';
+  const first = (outlet: DiningOutlet, drink = false) => {
+    const { groups } = outletDef(outlet, outlets);
+    if (outlet === 'restaurant' && !drink) return groups.find((g) => !isDrinkGroup(g)) ?? '';
+    return (outlet === 'restaurant' ? groups.find(isDrinkGroup) : undefined) ?? groups[0] ?? '';
+  };
   if (i.outlet && isDiningOutlet(i.outlet)) {
     const s = { outlet: i.outlet, group: i.group ?? '' };
     if (isValidSlot(s, outlets)) return { ...s, assigned: true };
     // 存的小分类配不上（以后改了小分类的名单）：归到这一处的第一个小分类
-    return { outlet: i.outlet, group: first(i.outlet), assigned: true };
+    return { outlet: i.outlet, group: first(i.outlet, isDrinkGroup(i.group ?? '')), assigned: true };
   }
-  const at = (outlet: DiningOutlet, group: string) => ({ outlet, group: outletDef(outlet, outlets).groups.includes(group) ? group : first(outlet), assigned: false });
+  const at = (outlet: DiningOutlet, group: string) => ({ outlet, group: outletDef(outlet, outlets).groups.includes(group) ? group : first(outlet, isDrinkGroup(group)), assigned: false });
   const cat = (i.category ?? '').trim();
   if (cat !== '餐饮') for (const o of outlets) if (o.groups.includes(cat)) return at(o.key, cat);
   if (cat.includes('果吧')) return at('fruit', '');

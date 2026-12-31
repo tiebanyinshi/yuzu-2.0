@@ -3,7 +3,7 @@
 //   · B2 台账合并退菜：台账按类型筛（全部 / 正常 / 退菜 / 赠送 / 折扣），退菜的行带原因、审批与责任岗位，汇总有退菜率；
 //   · B3 出品口下单权限与房号：在餐厅 / 水吧 / 果吧下单各一项权限，点单时手牌号、房号至少填一项，整单备注写进这一单每道菜的出品单。
 
-import { DINING_OUTLET_LABELS, type DiningOutlet } from './dining';
+import { DINING_OUTLET_KEYS, DINING_OUTLET_LABELS, isRestaurantDrinkSlot, type DiningOutlet, type DiningSlot } from './dining';
 import type { Permission } from './permissions';
 
 // ───────────── B1 桌台状态与动作 ─────────────
@@ -104,12 +104,27 @@ export const OUTLET_ORDER_PERMISSIONS: Record<DiningOutlet, Permission> = {
   fruit: 'dining.orderFruit',
 };
 
+type Can = (p: Permission) => boolean;
+
+/** 在餐厅只能点酒水（店主 2026-12-31，issue #1230，娱乐部）：有「在餐厅下单（仅酒水）」、没有整个餐厅的下单权限 */
+export const orderDrinksOnly = (can: Can): boolean => can('dining.orderRestaurantDrinks') && !can('dining.orderRestaurant');
+
+/** 能不能点这道菜：有这个出品口的下单权限；餐厅的酒水，有「仅酒水」那一项也行。页面与服务端（assertOrderOutlets）用同一个 */
+export const canOrderSlot = (can: Can, slot: DiningSlot): boolean => can(OUTLET_ORDER_PERMISSIONS[slot.outlet]) || (orderDrinksOnly(can) && isRestaurantDrinkSlot(slot));
+
+/** 点单页列哪几个出品口：只能点酒水的也有「餐厅」，里面只列酒水（canOrderSlot） */
+export const orderOutletsOf = (can: Can): DiningOutlet[] => DINING_OUTLET_KEYS.filter((o) => can(OUTLET_ORDER_PERMISSIONS[o]) || (o === 'restaurant' && orderDrinksOnly(can)));
+
+/** 出品口在下单页上叫什么：只能点酒水的，餐厅那一处叫「酒水」 */
+export const orderOutletLabel = (outlet: DiningOutlet, can: Can): string => (outlet === 'restaurant' && orderDrinksOnly(can) ? '酒水' : DINING_OUTLET_LABELS[outlet]);
+
 /**
- * 一道菜（点单页做法 / 加料弹窗里的加料）在不能下单的出品口：写明「不能在水吧下单」，能下单（或不知道在哪个出品口）为 null。
+ * 一道菜（点单页做法 / 加料弹窗里的加料）在不能下单的出品口：写明「不能在水吧下单」，能下单（或菜单里没有这道菜，不知道在哪）为 null。
  * 加料是另外的菜、单独一行下单，服务端逐行核对（ZT26）：弹窗里先标出来、不能选，别等点了下单才被拒
  */
-export function outletBlockedText(outlet: DiningOutlet | null | undefined, allowed: readonly DiningOutlet[]): string | null {
-  return outlet && !allowed.includes(outlet) ? `不能在${DINING_OUTLET_LABELS[outlet]}下单` : null;
+export function outletBlockedText(slot: DiningSlot | null | undefined, can: Can): string | null {
+  if (!slot || canOrderSlot(can, slot)) return null;
+  return slot.outlet === 'restaurant' && orderDrinksOnly(can) ? '在餐厅只能点酒水' : `不能在${DINING_OUTLET_LABELS[slot.outlet]}下单`;
 }
 
 /** 整单备注最多几个字（写进这一单每道菜的出品单） */

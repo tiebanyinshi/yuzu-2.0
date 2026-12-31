@@ -11,7 +11,7 @@
  */
 import type { DiningGuest, DiningReceipt, KitchenBoard, KitchenItem, PendingDish, TableSessionDetail } from '@shared/dining';
 import { VOID_BLAME_LABELS, VOID_BLAMES, type VoidBlame } from '@shared/dining-v8115';
-import { voidBlockedText, voidOutletsOf } from '@shared/frontdesk-v8117';
+import { voidBlockedText } from '@shared/frontdesk-v8117';
 import type { LineVoidGrantRequest } from '@shared/grants';
 import { formatYuan } from '@shared/money';
 import type { Permission } from '@shared/permissions';
@@ -249,7 +249,7 @@ export async function voidFlow(c: DishCtx, r: DeskRow, grant: GrantAsk) {
   if (v === null) return;
   const k = list.find((x) => `#${x.id}` === v);
   if (!k) return c.no(`没看懂「${v}」`, '按数字键选，或 ↑↓ 再回车');
-  const blocked = voidBlockedText(k.outlet ?? null, voidOutletsOf(c.can));
+  const blocked = voidBlockedText({ outlet: k.outlet }, c.can);
   if (blocked) return c.no(`「${k.name}」你的岗位退不了`, blocked);
   const served = k.status === 'served';
   let pd: VoidLine;

@@ -1,4 +1,4 @@
-import { createContext, useContext, useLayoutEffect, type ReactNode } from 'react';
+import { createContext, useCallback, useContext, useLayoutEffect, type ReactNode } from 'react';
 import { bindRetryScope } from './retryPost';
 import { DEFAULT_DICTIONARIES, type DictionaryKey } from '@shared/custom-fields';
 import type { Permission } from '@shared/permissions';
@@ -27,8 +27,9 @@ export function useSession(): SessionInfo {
 
 /** 权限以服务端计算的结果为准（岗位 + 职责） */
 export function useCan() {
-  const s = useSession();
-  return (p: Permission) => s.permissions.includes(p);
+  const { permissions } = useSession();
+  // 权限没变就是同一个函数：页面里能放进 useMemo 的依赖
+  return useCallback((p: Permission) => permissions.includes(p), [permissions]);
 }
 
 /** 快捷原因（8.0.21 数据字典，后台「数据字典与字段」维护）；原因照旧存文字，页面上仍然可以手填 */

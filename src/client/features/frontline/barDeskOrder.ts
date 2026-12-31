@@ -16,7 +16,7 @@ import { windowsText } from '@shared/dining-v8139';
 import { methodChoiceProblem, methodsExtra, pickedMethods } from '@shared/dishes';
 import { matchesQuery, normalizeQuery, pinyinInitials } from '@shared/pinyin-initials';
 import { deskTargetOf, useDeskAction } from '../../lib/deskPresence';
-import { useSession } from '../../lib/session';
+import { useCan, useSession } from '../../lib/session';
 import { uuid } from '../../lib/utils';
 import { useToast } from '../../components/Toast';
 import { useFrontdeskOp } from '../frontdesk/pending';
@@ -51,6 +51,7 @@ export function useBarOrder(o: { kit: ReturnType<typeof useAsk>; outlet: BarOutl
   const toast = useToast();
   const qc = useQueryClient();
   const menu = useDiningMenu(session.dining);
+  const can = useCan();
   const allowedAll = useOrderOutlets();
   /** 这个岗位能在这一页下单的出品口（水吧、果吧里有「点单」权限的） */
   const allowed = useMemo(() => allowedAll.filter(isBarOutlet), [allowedAll]);
@@ -172,7 +173,7 @@ export function useBarOrder(o: { kit: ReturnType<typeof useAsk>; outlet: BarOutl
   const add = async (d: MenuDish, n = 1, given?: BarTarget) => {
     const why = unsellable(d);
     if (why) return bad(`「${d.name}」现在不卖：${why}`);
-    if (!allowed.includes(d.outlet as BarOutlet)) return bad(`「${d.name}」你的岗位不能下单`, outletBlockedText(d.outlet, allowed) ?? undefined);
+    if (!allowed.includes(d.outlet as BarOutlet)) return bad(`「${d.name}」你的岗位不能下单`, outletBlockedText(d, can) ?? undefined);
     if (d.priceMode || swappableOf(d).length) return info(`「${d.name}」要填价、称重或换套餐里的菜`, '这一页只点水吧、果吧的饮品；请到点单页下这一道');
     let t = given ?? target;
     if (!t) {
@@ -212,7 +213,7 @@ export function useBarOrder(o: { kit: ReturnType<typeof useAsk>; outlet: BarOutl
   };
   /** 选规格的几步（同点单页）：必选的组默认带上排第一的那个；可不选的组默认不选 */
   const startPick = (d: MenuDish, n: number): Picking => {
-    const steps = [...methodSteps(d), ...addonSteps(d, '小料', (id) => outletBlockedText(dishOf(id)?.outlet, allowedAll))];
+    const steps = [...methodSteps(d), ...addonSteps(d, '小料', (id) => outletBlockedText(dishOf(id), can))];
     const chosen = steps.map((st) => (st.kind === 'group' && st.required ? [st.opts[0]!.value] : []));
     return { dish: d, qty: n, steps, at: 0, chosen };
   };
