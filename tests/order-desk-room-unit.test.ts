@@ -7,7 +7,18 @@
 //   · 康美部在康美养生开这一单（店主 2026-12-16，第 58 节）：照项目安排一位出，钟房才有的几样不带。
 import { describe, expect, it } from 'vitest';
 import { test } from './steps';
-import { roomDishFilter, roomOrderHref, roomRoute, roomSpotOf, ROOM_SPOT_PARAMS, type RoomSpot } from '../src/client/features/frontline/orderDeskRoom';
+import {
+  defaultOrderOutlet,
+  orderBackOf,
+  orderOutletOf,
+  roomDiningHref,
+  roomDishFilter,
+  roomOrderHref,
+  roomRoute,
+  roomSpotOf,
+  ROOM_SPOT_PARAMS,
+  type RoomSpot,
+} from '../src/client/features/frontline/orderDeskRoom';
 import { parseSaved, savedTargetOf, urlMatches, type SavedCart } from '../src/client/features/frontline/orderDeskCart';
 import { arrangeHref, arrangePreset, ARRANGE_PATH, soloArrangeBody, type SoloArrange } from '../src/client/features/frontline/roomArrangeModel';
 import type { DiningGuest } from '../src/shared/dining';
@@ -46,6 +57,33 @@ test('康美养生「点单」去点单页的地址', async ({ step }) => {
     expect(roomSpotOf(new URLSearchParams({ tag: 'A1', room: 'H605' }))).toBeNull();
     // 选好人以后这几个也从地址上拿掉
     expect([...ROOM_SPOT_PARAMS]).toEqual(['rk', 'ro', 'back']);
+  });
+});
+
+test('轰趴房 / 房态选「餐饮」去点单页与默认出品口', async ({ step }) => {
+  await step('roomDiningHref 带手牌、房号、restaurant 出品口、白名单回跳页与 backRoom；不误触 roomSpotOf', () => {
+    const href = roomDiningHref(ORDER, 'H108', { key: 's411', code: 'P201' }, '/crm/leisure/rooms');
+    const q = paramsOf(href);
+    expect(q.get('tag')).toBe('H108');
+    expect(q.get('room')).toBe('P201');
+    expect(orderOutletOf(q)).toBe('restaurant');
+    expect(orderBackOf(q)).toBe('/crm/leisure/rooms?rk=s411');
+    expect(roomSpotOf(q)).toBeNull();
+  });
+  await step('orderBackOf 与 orderOutletOf 拦截非法地址与非法出品口', () => {
+    expect(orderBackOf(new URLSearchParams({ back: 'https://evil.example', backRoom: 's1' }))).toBeNull();
+    expect(orderBackOf(new URLSearchParams({ back: '/crm/settings', backRoom: 's1' }))).toBeNull();
+    expect(orderBackOf(new URLSearchParams({ back: '/crm/leisure/rooms', backRoom: 'bad' }))).toBe('/crm/leisure/rooms');
+    expect(orderOutletOf(new URLSearchParams({ outlet: 'water' }))).toBe('water');
+    expect(orderOutletOf(new URLSearchParams({ outlet: 'unknown' }))).toBeNull();
+  });
+  await step('娱乐部员工无房单进点单页优先停在水吧、不隐藏餐厅；有房号送达时优先停在餐厅', () => {
+    const all = [{ key: 'restaurant' as const }, { key: 'water' as const }, { key: 'fruit' as const }];
+    expect(defaultOrderOutlet(all, { preferWater: true, hasRoomDelivery: false })).toBe('water');
+    expect(defaultOrderOutlet(all, { preferWater: true, hasRoomDelivery: true })).toBe('restaurant');
+    expect(defaultOrderOutlet(all, { preferWater: false, hasRoomDelivery: false })).toBe('restaurant');
+    expect(defaultOrderOutlet([{ key: 'restaurant' as const }], { preferWater: true, hasRoomDelivery: false })).toBe('restaurant');
+    expect(defaultOrderOutlet([], { preferWater: true, hasRoomDelivery: false })).toBeNull();
   });
 });
 
