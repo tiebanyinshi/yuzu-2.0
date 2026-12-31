@@ -1,6 +1,7 @@
 // 会员卡押金的收款 / 退款方式（8.1.15，docs/MEMBERS_V8115.md 第 3 节）：建档选实体卡、发卡、退卡三处共用。
 // 金额不让改：收多少是后台设的，退多少是押着的全部；页面只选方式、写备注，服务端按自己算的金额核对。
 
+import { useRef, type FocusEvent, type KeyboardEvent } from 'react';
 import { PAYMENT_METHOD_LABELS, PAYMENT_METHODS, type PaymentMethod } from '@shared/labels';
 import { Money } from '../../components/Money';
 import { Field, Input, Select } from '../../components/ui';
@@ -8,6 +9,17 @@ import { Field, Input, Select } from '../../components/ui';
 export interface DepositPayDraft {
   method: PaymentMethod;
   ref: string;
+}
+
+/**
+ * 卡号格里回车（刷卡器打完卡号也带回车）：要收押金的先到收款方式，看过再点确认——原来一刷卡就提交，扫码付的押金也记成了现金，
+ * 钱箱、交班跟着对不上（试营业前排查，2026-12-31）。返回 false：不收押金，照旧直接提交
+ */
+export function toDepositPay(amount: number): boolean {
+  const el = amount > 0 ? document.getElementById('card-deposit-method') : null;
+  el?.focus();
+  el?.scrollIntoView({ block: 'nearest' });
+  return !!el;
 }
 
 export const EMPTY_DEPOSIT_PAY: DepositPayDraft = { method: 'cash', ref: '' };
@@ -27,6 +39,7 @@ export function CardDepositFields({
   onChange,
   disabled,
   error,
+  onEnter,
 }: {
   kind: 'receive' | 'refund';
   amount: number;
@@ -34,7 +47,18 @@ export function CardDepositFields({
   onChange: (d: DepositPayDraft) => void;
   disabled?: boolean;
   error?: string | null;
+  /** 收款方式、备注里回车就提交（键盘接着办）；刚停到这里的半秒不算，刷卡器多带的一个回车不会把它提交掉 */
+  onEnter?: () => void;
 }) {
+  const since = useRef(0);
+  const keys = onEnter && {
+    onFocus: (e: FocusEvent) => void (since.current = e.timeStamp),
+    onKeyDown: (e: KeyboardEvent) => {
+      if (e.key !== 'Enter' || e.repeat) return;
+      e.preventDefault();
+      if (e.timeStamp - since.current > 500) onEnter();
+    },
+  };
   const receive = kind === 'receive';
   const refNeeded = receive ? value.method === 'other' : value.method !== 'cash';
   return (
@@ -48,7 +72,14 @@ export function CardDepositFields({
       <p className="mt-0.5 text-[12.5px] text-ink-3">{receive ? '押金不进储值、不算营业额；退卡时全额退。现金记进你当班的钱箱。' : '押着的押金全额退。现金从你当班的钱箱退。'}</p>
       <div className="mt-3 grid gap-3 sm:grid-cols-[150px_minmax(0,1fr)]">
         <Field label={receive ? '收款方式' : '退款方式'} htmlFor="card-deposit-method">
-          <Select id="card-deposit-method" value={value.method} onChange={(e) => onChange({ ...value, method: e.target.value as PaymentMethod })} disabled={disabled} data-testid="card-deposit-method">
+          <Select
+            {...keys}
+            id="card-deposit-method"
+            value={value.method}
+            onChange={(e) => onChange({ ...value, method: e.target.value as PaymentMethod })}
+            disabled={disabled}
+            data-testid="card-deposit-method"
+          >
             {PAYMENT_METHODS.map((m) => (
               <option key={m} value={m}>
                 {PAYMENT_METHOD_LABELS[m]}
@@ -58,6 +89,7 @@ export function CardDepositFields({
         </Field>
         <Field label={receive ? '收款备注' : '退款单号 / 备注'} htmlFor="card-deposit-ref" error={error}>
           <Input
+            {...keys}
             id="card-deposit-ref"
             value={value.ref}
             onChange={(e) => onChange({ ...value, ref: e.target.value })}

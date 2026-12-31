@@ -231,7 +231,8 @@ function LockerDesk() {
         : b,
     );
   const okText = (op: TagOp, t: BoardTag, reason: string): { title: string; body: string } => {
-    const after = boardRef.current.find((x) => x.id === t.id) ?? t;
+    // 从刚改过的手牌板（patchTag）里取：boardRef 要等下一次画才更新，照它写的话解开了还说「还锁定了，发卡台照旧不发」（试营业前排查，2026-12-31）
+    const after = qc.getQueryData<FrontdeskBoard>(fk.board)?.tags.find((x) => x.id === t.id) ?? t;
     if (op === 'lock') return { title: `${t.code} 锁定了（${reason}）`, body: '发卡台不会发它；解锁再按 Enter' };
     if (op === 'repair') return { title: `${t.code} 报修了（${reason}）`, body: '修好前发卡台不发；修好了按 F3。推给工程部：暂未开放' };
     if (op === 'pause') return { title: `${t.code} 暂停使用（${reason}）`, body: '发卡台不发；恢复再按 F4' };
@@ -1269,6 +1270,7 @@ function LockerDesk() {
               zoneDirtyCount={zoneDirtyTags.length}
               totalDirtyCount={totalDirtyCount}
               canLockers={canLockers}
+              remote={!!ctl?.canOpen}
               busy={hw.busy}
               onCleanZone={() => cur && void hw.cleanZoneLockers(zoneTitle(cur), zoneDirtyTags)}
             />

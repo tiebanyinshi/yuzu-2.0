@@ -4,7 +4,7 @@ import { clockTextOf, stampTextOf } from '@shared/business-date';
 import { CHECKOUT_METHOD_LABELS, COUPON_PLATFORM_LABELS, type CheckoutMethod, type ShiftRecord, type ShiftSummary } from '@shared/checkout';
 import { PAYMENT_METHOD_LABELS } from '@shared/labels';
 import { formatHkd } from '@shared/cashier-v8230';
-import { shiftCashConclusion } from '@shared/shift-cash';
+import { shiftCashConclusion, shiftHandBy, shiftVoidedCounts } from '@shared/shift-cash';
 import type { PrintLayout } from '@shared/print-design';
 import { api, errorMessage } from '../../lib/api';
 import { useSession } from '../../lib/session';
@@ -85,6 +85,11 @@ function ShiftSlipBody({ s, tz, storeName, instance, layout }: { s: ShiftRecord;
               ))}
             </div>
           </div>
+          {shiftVoidedCounts(s, tz).map((text) => (
+            <p key={text} className="mt-1 text-[10.5px]" data-testid="print-shift-voided">
+              {text}
+            </p>
+          ))}
         </div>
       )}
 
@@ -99,7 +104,7 @@ function ShiftSlipBody({ s, tz, storeName, instance, layout }: { s: ShiftRecord;
                 left: pair('钱箱', s.drawerName),
               }
             : {
-                left: pair('交班人', s.staffName),
+                left: pair('交班人', shiftHandBy(s)),
               },
           {
             left: pair('开班', stampTextOf(s.startedAt, tz), 'num'),

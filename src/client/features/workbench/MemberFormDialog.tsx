@@ -35,7 +35,7 @@ import { AuthorizeDialog } from '../../components/AuthorizeDialog';
 import { Dialog, DialogActions } from '../../components/Overlay';
 import { useToast } from '../../components/Toast';
 import { Button, ConfirmCheck, Field, Input, Notice, OnOff, Options, Segmented, Select, Textarea } from '../../components/ui';
-import { CardDepositFields, depositPayProblem, EMPTY_DEPOSIT_PAY, type DepositPayDraft } from '../membership/CardDepositFields';
+import { CardDepositFields, depositPayProblem, EMPTY_DEPOSIT_PAY, toDepositPay, type DepositPayDraft } from '../membership/CardDepositFields';
 import { CardNoInput } from '../membership/MemberCardsCard';
 import { useMembershipRules } from '../membership/queries';
 import { ReferrerPicker, type ReferrerChoice } from '../membership/ReferrerPicker';
@@ -440,12 +440,12 @@ export function MemberFormDialog({
                 error={errors.cardNo}
                 hint={normalizedCard && MEMBER_CARD_RE.test(normalizedCard) ? `识别为 ${normalizedCard}` : '把卡放到读卡器上，或手输卡号（4–32 位数字或字母）'}
               >
-                <CardNoInput value={cardNo} onChange={setCardNo} onEnter={() => void save()} autoFocus={false} invalid={!!errors.cardNo} />
+                <CardNoInput value={cardNo} onChange={setCardNo} onEnter={() => toDepositPay(deposit) || void save()} autoFocus={false} invalid={!!errors.cardNo} />
               </Field>
               {deposit > 0 ? (
                 <>
                   <ShiftGate action="收押金" />
-                  <CardDepositFields kind="receive" amount={deposit} value={pay} onChange={setPay} disabled={saving} error={errors.depositRef} />
+                  <CardDepositFields kind="receive" amount={deposit} value={pay} onChange={setPay} disabled={saving} error={errors.depositRef} onEnter={() => void save()} />
                 </>
               ) : (
                 <p className="text-[12.5px] text-ink-3">后台设的是不收押金。</p>

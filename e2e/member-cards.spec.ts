@@ -25,11 +25,18 @@ test('发卡 → 刷卡找会员 → 挂失后刷卡提醒 → 补卡', async ({
   await box.getByTestId('member-card-issue-open').click();
   await page.getByTestId('member-card-no').pressSequentially(first.toLowerCase());
   await page.getByTestId('member-card-no').press('Enter');
+  // 要收押金：刷完卡先停在收款方式上（原来直接提交，扫码付的押金也记成现金；试营业前排查，2026-12-31），选好再确认
+  const rules = (await (await page.request.get('/api/auth/me')).json()) as { rules: { memberForm: { cardDeposit: number } } };
+  const deposit = rules.rules.memberForm.cardDeposit;
+  if (deposit > 0) {
+    await expect(page.getByTestId('card-deposit-method')).toBeFocused();
+    await expect(box.getByTestId(`member-card-${first}`)).toHaveCount(0);
+    await page.getByTestId('card-deposit-method').selectOption('wechat');
+    await page.getByTestId('member-card-issue-submit').click();
+  }
   await expect(page.getByText('已发卡')).toBeVisible();
   await expect(box.getByTestId(`member-card-${first}`)).toHaveAttribute('data-status', 'active');
   // 押金押着（负债，不在储值余额里）；挂失不退、补卡沿用
-  const rules = (await (await page.request.get('/api/auth/me')).json()) as { rules: { memberForm: { cardDeposit: number } } };
-  const deposit = rules.rules.memberForm.cardDeposit;
   if (deposit > 0) await expect(box.getByTestId('member-card-deposit-held')).toContainText((deposit / 100).toFixed(2));
 
   // ② 查找框刷卡：找到这位会员

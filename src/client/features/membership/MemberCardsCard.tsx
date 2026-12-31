@@ -27,7 +27,7 @@ import { useToast } from '../../components/Toast';
 import { Badge, Button, Card, Field, Input, Notice, PendingBadge, SectionTitle, Skeleton } from '../../components/ui';
 import { useTerminalState } from '../devices/terminal';
 import { SHIFT_ERRORS, shiftKeys, ShiftGate, useShiftReady } from '../shift/ShiftGate';
-import { CardDepositFields, depositPayProblem, EMPTY_DEPOSIT_PAY, type DepositPayDraft } from './CardDepositFields';
+import { CardDepositFields, depositPayProblem, EMPTY_DEPOSIT_PAY, toDepositPay, type DepositPayDraft } from './CardDepositFields';
 
 const cardsKey = (memberId: number) => ['member', memberId, 'cards'] as const;
 const depositsKey = (memberId: number) => ['member', memberId, 'card-deposits'] as const;
@@ -288,7 +288,7 @@ function IssueDialog({
     >
       <div className="space-y-3">
         <Field label="卡号" hint={normalized && !MEMBER_CARD_RE.test(normalized) ? '卡号是 4–32 位数字或字母' : normalized ? `识别为 ${normalized}` : undefined}>
-          <CardNoInput value={cardNo} onChange={setCardNo} onEnter={() => void submit()} />
+          <CardNoInput value={cardNo} onChange={setCardNo} onEnter={() => toDepositPay(deposit) || void submit()} />
         </Field>
         {replacingActive && (
           <Field label="换卡原因">
@@ -298,7 +298,15 @@ function IssueDialog({
         {deposit > 0 && (
           <>
             <ShiftGate action="收押金" />
-            <CardDepositFields kind="receive" amount={deposit} value={pay} onChange={setPay} disabled={busy} error={pay.ref || pay.method === 'other' ? payProblem : null} />
+            <CardDepositFields
+              kind="receive"
+              amount={deposit}
+              value={pay}
+              onChange={setPay}
+              disabled={busy}
+              error={pay.ref || pay.method === 'other' ? payProblem : null}
+              onEnter={() => void submit()}
+            />
           </>
         )}
         {error && <Notice tone="error" title={error} />}
