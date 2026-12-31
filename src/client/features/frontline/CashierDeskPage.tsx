@@ -54,7 +54,7 @@ import { CMDS, countCardOf, LOCKED_CMDS, giftMemberOf, itemDirect, lookupInfoOf,
 import { CashierDeskReceipt, CashierDeskTeam } from './CashierDeskSide';
 import { billGate, chooseAll, choiceOf, payRoute, remainingAfter, ticksOf, useAnchoredTeam, useMateChoices, useMateTicks, useNextGate, useScannedTags, type MateChoice } from './cashierDeskTeam';
 import { nowAmountOf } from './cashierDeskGoLabel';
-import { checkoutInvoice, doneSplitOf, stayQuoteKey, useStays, type DoneSplit } from './cashierDeskStay';
+import { checkoutInvoice, doneSplitOf, STAY_QUOTES_KEY, useStays, type DoneSplit } from './cashierDeskStay';
 import { heldOffsetOf, notifyOverPaid, payByNote, rechargeNeedOf, serviceFeeView, walletLeftOf, walletPick } from './cashierDeskPay';
 import { leaveForPerk, PERK_CMDS, payFixOf, usePerks, useStagedDue } from './cashierDeskPerks';
 import { CashierDeskWalletDialogs, TopUpButton, useStalePayRefresh, type NewCard } from './cashierDeskWallet';
@@ -331,7 +331,7 @@ export function CashierDeskPage() {
     if (leave === 'loading') return teamLeave.wait(payIds); // CX89：分账没取到不先按全额收，再取一次
     resetPay();
     // CX12：留下的几张按开始收款这一刻重新取一次全额
-    for (const id of stayIds) void qc.invalidateQueries({ queryKey: stayQuoteKey(id) });
+    if (stayIds.length > 0) void qc.invalidateQueries({ queryKey: STAY_QUOTES_KEY });
     setPaying(true);
     window.setTimeout(() => autoFocusField(inputRef.current), 30);
   };

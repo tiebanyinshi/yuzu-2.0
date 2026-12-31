@@ -13,6 +13,11 @@ export function parse<T extends z.ZodType>(schema: T, input: unknown): z.infer<T
   return result.data;
 }
 
+/** 收银台大团接口（最多 500 张手牌的核对、锁单、整单调整、外出、预付、授权等）的请求体上限（512 KB，避免被全局 64 KB 截断） */
+export const LARGE_GROUP_BODY_LIMIT = 512 * 1024;
+/** 合并结账接口（最多 500 张手牌 + 1500+ 笔押金抵扣 + 钟单确认 + 客房/使用单）的请求体上限（1 MB） */
+export const CHECKOUT_BODY_LIMIT = 1024 * 1024;
+
 export const idParam = z.object({ id: z.coerce.number().int().positive('编号不正确') });
 /** 日期参数（YYYY-MM-DD）：缺了或格式不对都给中文提示（v0.7.10，测试服回归报告：原来缺日期时是校验库默认的英文） */
 /** 是不是日历上真有的一天（2026-02-30、2026-13-45 这种格式对、日子不存在的拒收，8.3.12 FR-01：原来会到数据库才报错） */

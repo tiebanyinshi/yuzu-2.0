@@ -7,6 +7,7 @@
 // 带操作编号（line_discount），结果待确认照前台的做法：原样重提、按编号查回。
 
 import { z } from 'zod';
+import { MAX_GROUP_CHECKOUT_VISITS } from '@shared/frontdesk';
 import { formatYuan } from '@shared/money';
 import { OVERNIGHT_WAIVE_LABEL, overnightRefusal } from '@shared/room-overnight';
 import type { Tx } from '../../db';
@@ -22,7 +23,7 @@ import { getVisit } from './visits';
 export const RoomFeeWaiveInput = z.object({
   clientKey: z.uuid('缺少有效的操作编号，请刷新页面后重试'),
   /** 收银台这次一起结账的几张手牌（来访编号）：还没记上的房费按它们一起算（与结账核对同一个算法） */
-  visitIds: z.array(z.number().int().positive()).min(1, '请先选要结账的手牌').max(50),
+  visitIds: z.array(z.number().int().positive()).min(1, '请先选要结账的手牌').max(MAX_GROUP_CHECKOUT_VISITS, `一次最多 ${MAX_GROUP_CHECKOUT_VISITS} 张手牌`),
   /** 哪一张登记单的房费（核对里每笔房费、账单上房费那一行都带着） */
   registrationId: z.number('请选要免的房费').int().positive('请选要免的房费'),
   /** 页面看到的房费（分）：对不上说明又变了（时间又过了一档、有人退了房），重新看一遍 */

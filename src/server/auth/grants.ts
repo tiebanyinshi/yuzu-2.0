@@ -21,7 +21,7 @@
 import type { FastifyInstance } from 'fastify';
 import { z } from 'zod';
 import { MANUAL_CONSUME_SELF_LIMIT_CENTS } from '@shared/deduction';
-import { DEFAULT_FRONTDESK_RULES, normalizeTagCode, TAG_CODE_PATTERN, type FrontdeskRules } from '@shared/frontdesk';
+import { DEFAULT_FRONTDESK_RULES, MAX_GROUP_CHECKOUT_VISITS, normalizeTagCode, TAG_CODE_PATTERN, type FrontdeskRules } from '@shared/frontdesk';
 import {
   GRANT_APPROVER_PERMISSION,
   GRANT_APPROVER_PERMISSIONS,
@@ -65,7 +65,7 @@ import type { Db, Tx } from '../db';
 import { writeAudit } from '../lib/audit';
 import { ctxOf, type Actor, type Deps } from '../lib/context';
 import { AppError, badRequest, conflict, forbidden, notFound, unprocessable } from '../lib/errors';
-import { parse, positiveCents } from '../lib/validate';
+import { LARGE_GROUP_BODY_LIMIT, parse, positiveCents } from '../lib/validate';
 import { loadVipLockerRules } from '../modules/vip-lockers';
 import { businessDateOf } from '@shared/business-date';
 import { loadSettings } from '../modules/settings';
@@ -117,7 +117,7 @@ const OverLimitScopeInput = z.object({
 
 const DiscountScopeInput = z
   .object({
-    visitIds: z.array(z.number().int().positive(), '请说明授权哪次结账').max(30, '一次最多合并 30 张手牌').default([]),
+    visitIds: z.array(z.number().int().positive(), '请说明授权哪次结账').max(MAX_GROUP_CHECKOUT_VISITS, `一次最多合并 ${MAX_GROUP_CHECKOUT_VISITS} 张手牌`).default([]),
     /** 桌台结账（餐饮第二步）：一起结账的开台；手牌结账时不带 */
     tableSessionIds: z.array(z.number().int().positive()).max(10, '一次最多合并 10 桌').default([]),
     amount: positiveCents('优惠金额'),
@@ -142,7 +142,7 @@ const MemberPhoneScopeInput = z.object({
 /** 公司承担（8.2.4）：与优惠 / 免单一样绑定这次结账的手牌或桌台与金额，另带原因与说明 */
 const CompanyScopeInput = z
   .object({
-    visitIds: z.array(z.number().int().positive(), '请说明授权哪次结账').max(30, '一次最多合并 30 张手牌').default([]),
+    visitIds: z.array(z.number().int().positive(), '请说明授权哪次结账').max(MAX_GROUP_CHECKOUT_VISITS, `一次最多合并 ${MAX_GROUP_CHECKOUT_VISITS} 张手牌`).default([]),
     tableSessionIds: z.array(z.number().int().positive()).max(10, '一次最多合并 10 桌').default([]),
     amount: positiveCents('公司承担的金额'),
     reason: z.enum(COMPANY_REASONS, '请选公司承担的原因'),
@@ -196,7 +196,7 @@ const CheckinRiskScopeInput = z.discriminatedUnion(
 
 /** 解开结账锁单（8.3.31 D2）：这几张手牌与原因 */
 const BillUnlockScopeInput = z.object({
-  visitIds: z.array(z.number().int().positive(), '请说明解开哪几张手牌').min(1, '请说明解开哪几张手牌').max(30, '一次最多 30 张手牌'),
+  visitIds: z.array(z.number().int().positive(), '请说明解开哪几张手牌').min(1, '请说明解开哪几张手牌').max(MAX_GROUP_CHECKOUT_VISITS, `一次最多 ${MAX_GROUP_CHECKOUT_VISITS} 张手牌`),
   reason: z.string('请填写解锁的原因').trim().min(2, '请填写解锁的原因（至少 2 个字）').max(60, '原因最多 60 个字'),
 });
 
@@ -212,7 +212,7 @@ const TicketDowngradeScopeInput = z.object({
 const PayTxReuseScopeInput = z
   .object({
     txId: z.number().int().positive('请说明是哪一笔扫码收款'),
-    visitIds: z.array(z.number().int().positive()).max(30, '一次最多合并 30 张手牌').default([]),
+    visitIds: z.array(z.number().int().positive()).max(MAX_GROUP_CHECKOUT_VISITS, `一次最多合并 ${MAX_GROUP_CHECKOUT_VISITS} 张手牌`).default([]),
     tableSessionIds: z.array(z.number().int().positive()).max(10, '一次最多合并 10 桌').default([]),
     reason: z.string('请填写挪用的原因').trim().min(2, '请填写挪用的原因（至少 2 个字）').max(60, '原因最多 60 个字'),
   })
@@ -221,7 +221,7 @@ const PayTxReuseScopeInput = z
 /** 付款冲突放行（防并发 BK5）：结哪几张手牌或哪几桌、放过哪几笔、原因 */
 const PayConflictScopeInput = z
   .object({
-    visitIds: z.array(z.number().int().positive()).max(30, '一次最多合并 30 张手牌').default([]),
+    visitIds: z.array(z.number().int().positive()).max(MAX_GROUP_CHECKOUT_VISITS, `一次最多合并 ${MAX_GROUP_CHECKOUT_VISITS} 张手牌`).default([]),
     tableSessionIds: z.array(z.number().int().positive()).max(10, '一次最多合并 10 桌').default([]),
     txIds: z.array(z.number().int().positive()).min(1, '请说明放过哪几笔').max(50, '没处理的太多，请先处理'),
     reason: z.string('请填写原因').trim().min(2, '请填写原因（至少 2 个字）').max(60, '原因最多 60 个字'),
@@ -333,7 +333,7 @@ const KIND_LABEL: Record<OverLimitScope['kind'], string> = { recharge: '充值',
 export function registerGrantRoutes(app: FastifyInstance, deps: Deps) {
   const { sql } = deps;
 
-  app.post('/api/auth/authorize', { preHandler: guard() }, async (req): Promise<IssuedGrant> => {
+  app.post('/api/auth/authorize', { preHandler: guard(), bodyLimit: LARGE_GROUP_BODY_LIMIT }, async (req): Promise<IssuedGrant> => {
     const input = parse(Purpose, req.body);
     // 授权人怎么证明是自己（8.3.29：刷权限卡 / 点选 + 授权密码 / 手机号 + 登录密码）；先核对格式，密码等核对完申请人再核对
     const credentials = parse(ApproverCredentials, req.body);

@@ -1,20 +1,34 @@
-import { useRef } from 'react';
-import { keepPreviousData, useQuery, useQueryClient, type QueryClient } from '@tanstack/react-query';
+import { useMemo, useRef } from 'react';
+import { keepPreviousData, useQueries, useQuery, useQueryClient, type QueryClient } from '@tanstack/react-query';
 import { REVENUE_REFRESH_MS } from '../../lib/revenue';
 import type { CheckoutDaySummary } from '@shared/types';
 import type { CheckoutDetail, CheckoutPreview, CheckoutSummary, TicketType } from '@shared/checkout';
-import type { FrontdeskBoard, FrontdeskCheck, VisitBatchItem, VisitDetail } from '@shared/frontdesk';
+import { MAX_BATCH_VISITS, type FrontdeskBoard, type FrontdeskCheck, type PayByLeavePlan, type VisitBatchItem, type VisitDetail } from '@shared/frontdesk';
 import { DEFAULT_GUEST_RULES, type GuestRules } from '@shared/frontdesk-v8223';
 import type { TeamLeavePlan } from '@shared/group-reception';
+import type { PrepayQuote } from '@shared/tag-deposit';
 import type { FrontdeskTechnicians } from '@shared/technicians';
-import { api } from '../../lib/api';
+import { api, errorMessage } from '../../lib/api';
 import { useStaleRefetch } from '../../lib/queries';
 import { useServerNow as useServerNowAt } from '../../lib/serverClock';
+import {
+  activeVisitBatchIndices,
+  createConcurrencyGate,
+  dedupeVisitIds,
+  findFocusChunkIndex,
+  MAX_CONCURRENT_VISIT_BATCHES,
+  resolveChunkStatus,
+  shouldUsePostForIds,
+  splitVisitBatches,
+  type VisitChunkStatus,
+} from './visitBatchPlan';
+
+const visitBatchGate = createConcurrencyGate(MAX_CONCURRENT_VISIT_BATCHES);
 
 export const fk = {
   board: ['frontdesk', 'board'] as const,
   visit: (id: number) => ['frontdesk', 'visit', id] as const,
-  visitsBatch: (ids: number[]) => ['frontdesk', 'visit', 'batch', ids.join(',')] as const,
+  visitsBatch: (ids: readonly number[]) => ['frontdesk', 'visit', 'batch', ids.join(',')] as const,
   tags: ['frontdesk', 'tags'] as const,
   checks: ['frontdesk', 'checks'] as const,
   ticketTypes: (all: boolean) => ['frontdesk', 'ticket-types', all] as const,
@@ -25,6 +39,51 @@ export const fk = {
   checkout: (id: number) => ['frontdesk', 'checkout', id] as const,
   technicians: ['frontdesk', 'technicians'] as const,
 };
+
+/** 结账核对请求：≤ 30 张走原 GET 保持兼容，大团（> 30 张）走 POST 规避浏览器与反代 GET URL 长度限制 */
+export function fetchCheckoutPreview(ids: readonly number[], at?: string, giftOff = false): Promise<CheckoutPreview> {
+  if (shouldUsePostForIds(ids)) {
+    return api.post<CheckoutPreview>('/api/frontdesk/checkout-preview', {
+      visitIds: [...ids],
+      ...(at ? { at } : {}),
+      ...(giftOff ? { massageGift: false } : {}),
+    });
+  }
+  return api.get<CheckoutPreview>(`/api/frontdesk/checkout-preview?ids=${ids.join(',')}${at ? `&at=${encodeURIComponent(at)}` : ''}${giftOff ? '&massageGift=off' : ''}`);
+}
+
+/** 团员离场核对：≤ 30 张走 GET，大团走 POST */
+export async function fetchTeamLeavePlan(ids: readonly number[]): Promise<TeamLeavePlan | null> {
+  if (shouldUsePostForIds(ids)) {
+    return (await api.post<{ plan: TeamLeavePlan | null }>('/api/frontdesk/team-leave-plan', { visitIds: [...ids] })).plan;
+  }
+  return (await api.get<{ plan: TeamLeavePlan | null }>(`/api/frontdesk/team-leave-plan?ids=${ids.join(',')}`)).plan;
+}
+
+/** 代付离场核对：≤ 30 张走 GET，大团走 POST */
+export async function fetchPayByLeavePlan(ids: readonly number[]): Promise<PayByLeavePlan> {
+  if (shouldUsePostForIds(ids)) {
+    return (await api.post<{ plan: PayByLeavePlan }>('/api/frontdesk/pay-by-leave-plan', { visitIds: [...ids] })).plan;
+  }
+  return (await api.get<{ plan: PayByLeavePlan }>(`/api/frontdesk/pay-by-leave-plan?ids=${ids.join(',')}`)).plan;
+}
+
+/** 汇总预付建议金额（带同结的 also 手牌）：also 超过 29 张时走 POST 规避 GET URL 超长 */
+export function fetchPrepayQuote(visitId: number, also: readonly number[] = []): Promise<PrepayQuote> {
+  if (also.length > MAX_BATCH_VISITS - 1) {
+    return api.post<PrepayQuote>(`/api/frontdesk/visits/${visitId}/prepay-quote`, { also: [...also] });
+  }
+  return api.get<PrepayQuote>(`/api/frontdesk/visits/${visitId}/prepay-quote${also.length ? `?also=${also.join(',')}` : ''}`);
+}
+
+/** 多张手牌各自的预付建议金额：1 张沿用单张 GET，≥ 2 张走单个批量 POST 避免并发风暴触发 429/503 */
+export async function fetchPrepayQuotes(visitIds: readonly number[]): Promise<PrepayQuote[]> {
+  const unique = dedupeVisitIds(visitIds);
+  if (unique.length === 0) return [];
+  if (unique.length === 1) return [await api.get<PrepayQuote>(`/api/frontdesk/visits/${unique[0]}/prepay-quote`)];
+  const r = await api.post<{ quotes: PrepayQuote[] }>('/api/frontdesk/prepay-quotes', { visitIds: unique });
+  return r.quotes;
+}
 
 /** 技师规则与在职技师（加项目时选技师；含今日已上的钟数） */
 export const useFrontdeskTechnicians = (enabled = true) =>
@@ -56,7 +115,7 @@ export const samePreviewPlaceholder =
 /** 结账前核对；at 为补录纸质单时的实际离店时间（按这个时间计价，不随时间刷新）；giftOff：收银员点了「不用按摩礼遇」（AY7） */
 export const checkoutPreviewOptions = (ids: number[], enabled: boolean, at?: string, giftOff = false) => ({
   queryKey: fk.checkoutPreview(ids, at, giftOff),
-  queryFn: () => api.get<CheckoutPreview>(`/api/frontdesk/checkout-preview?ids=${ids.join(',')}${at ? `&at=${encodeURIComponent(at)}` : ''}${giftOff ? '&massageGift=off' : ''}`),
+  queryFn: () => fetchCheckoutPreview(ids, at, giftOff),
   enabled: enabled && ids.length > 0,
   placeholderData: samePreviewPlaceholder(ids),
   refetchInterval: at ? (false as const) : 30_000,
@@ -83,7 +142,7 @@ export const freshPreviewOf = async (q: ReturnType<typeof useCheckoutPreview>): 
 export const useTeamLeavePlan = (ids: readonly number[], enabled: boolean) =>
   useQuery({
     queryKey: fk.teamLeavePlan(ids),
-    queryFn: async () => (await api.get<{ plan: TeamLeavePlan | null }>(`/api/frontdesk/team-leave-plan?ids=${ids.join(',')}`)).plan,
+    queryFn: () => fetchTeamLeavePlan(ids),
     enabled: enabled && ids.length > 0,
   });
 
@@ -141,19 +200,123 @@ export const useVisit = (id: number | null, opts: { fromBatch?: boolean } = {}) 
   });
 };
 
+export interface UseVisitsBatchOptions {
+  /** 当前焦点手牌 ID：含它的批次排在最高优先级第一时间取回 */
+  focusId?: number | null;
+  /** 超大团（> 90 张）是否仅自动加载焦点邻域窗口，其余批次按需解锁 */
+  lazy?: boolean;
+  /** 用户滚动或点击解锁的批次下标集合 */
+  unlockedChunks?: ReadonlySet<number>;
+  /** 无论是否在焦点窗口内都需要加载的来访 ID（如「加入本单」的外部手牌） */
+  pinnedIds?: ReadonlySet<number>;
+}
+
+export interface VisitBatchChunkState {
+  index: number;
+  ids: number[];
+  status: VisitChunkStatus;
+  errorMessage: string | null;
+  retry: () => void;
+}
+
 /**
  * 一次取同组几张手牌的详情（8.3.26 I22 收银台中栏连续账单，I14 / I15 会员条）：不带操作记录；不另开定时取（这台写了以后跟着重取）。
- * 键在 ['frontdesk', 'visit'] 下面：写操作刷新手牌账单时跟着重取
+ * 大团支持（店主 2026-12-31）：自动按 MAX_BATCH_VISITS（30）分片，全局并发 ≤ 2，焦点批次优先，超大团支持窗口按需加载，并暴露每批错误态与重试。
+ * 键在 ['frontdesk', 'visit', 'batch'] 下面：写操作刷新手牌账单时跟着重取，多处调用（中栏、锁单、代付、外出）自动共享同一份分片缓存。
  */
-export const useVisitsBatch = (ids: number[], enabled = true) =>
-  useQuery({
-    queryKey: fk.visitsBatch(ids),
-    queryFn: () => api.get<VisitBatchItem[]>(`/api/frontdesk/visits/batch?ids=${ids.join(',')}&includeHistory=0`),
-    enabled: enabled && ids.length > 0,
-    placeholderData: keepPreviousData,
-    // 不另开定时取：这台写了以后 useRefreshFrontdesk 让它重取；焦点手牌自己的详情照旧定时取
-    staleTime: 5_000,
+export function useVisitsBatch(ids: readonly number[], enabled = true, opts: UseVisitsBatchOptions = {}) {
+  const idsKey = ids.join(',');
+  const chunks = useMemo(() => splitVisitBatches(ids), [idsKey]);
+  const focusChunk = useMemo(() => findFocusChunkIndex(chunks, opts.focusId), [chunks, opts.focusId]);
+  const activeSet = useMemo(
+    () =>
+      activeVisitBatchIndices(chunks, {
+        focusId: opts.focusId,
+        lazy: opts.lazy,
+        unlockedChunks: opts.unlockedChunks,
+        pinnedIds: opts.pinnedIds,
+      }),
+    [chunks, opts.focusId, opts.lazy, opts.unlockedChunks, opts.pinnedIds],
+  );
+  const singleChunk = chunks.length === 1;
+
+  const qs = useQueries({
+    queries: chunks.map((chunk, index) => {
+      const chunkEnabled = enabled && activeSet.has(index);
+      const priority = index === focusChunk;
+      return {
+        queryKey: fk.visitsBatch(chunk),
+        queryFn: ({ signal }) => visitBatchGate.run(() => api.get<VisitBatchItem[]>(`/api/frontdesk/visits/batch?ids=${chunk.join(',')}&includeHistory=0`), priority, signal),
+        enabled: chunkEnabled,
+        // 仅单批（≤ 30 张）沿用 keepPreviousData；多批大团不做跨批占位，确保每批状态与报错精确对应
+        ...(singleChunk ? { placeholderData: keepPreviousData } : {}),
+        // 不另开定时取：这台写了以后 useRefreshFrontdesk 让它重取；焦点手牌自己的详情照旧定时取
+        staleTime: 5_000,
+      };
+    }),
   });
+
+  const data = useMemo<VisitBatchItem[] | undefined>(() => {
+    const out: VisitBatchItem[] = [];
+    let any = false;
+    for (const q of qs) {
+      if (q.data) {
+        any = true;
+        out.push(...q.data);
+      }
+    }
+    return any ? out : undefined;
+  }, [qs]);
+
+  const byId = useMemo(() => new Map((data ?? []).map((d) => [d.id, d])), [data]);
+  const chunkOfId = useMemo(() => {
+    const m = new Map<number, number>();
+    chunks.forEach((c, idx) => {
+      for (const id of c) m.set(id, idx);
+    });
+    return m;
+  }, [chunks]);
+
+  const chunkStates: VisitBatchChunkState[] = chunks.map((chunk, index) => {
+    const q = qs[index]!;
+    const chunkEnabled = enabled && activeSet.has(index);
+    const status = resolveChunkStatus({
+      enabled: chunkEnabled,
+      hasData: !!q.data,
+      isError: q.isError,
+      isPending: q.isPending,
+      isFetching: q.isFetching,
+    });
+    return {
+      index,
+      ids: chunk,
+      status,
+      errorMessage: status === 'error' ? errorMessage(q.error) : null,
+      retry: () => {
+        void q.refetch();
+      },
+    };
+  });
+
+  const retryFailed = () => {
+    for (const cs of chunkStates) {
+      if (cs.status === 'error') cs.retry();
+    }
+  };
+
+  return {
+    data,
+    byId,
+    chunks,
+    chunkOfId,
+    chunkStates,
+    isPending: enabled && qs.some((q, i) => activeSet.has(i) && q.isPending),
+    isFetching: qs.some((q) => q.isFetching),
+    isError: chunkStates.some((c) => c.status === 'error'),
+    retryFailed,
+    refetch: () => Promise.all(qs.filter((_, i) => activeSet.has(i)).map((q) => q.refetch())),
+  };
+}
 
 export const useFrontdeskChecks = (enabled: boolean) => useQuery({ queryKey: fk.checks, queryFn: () => api.get<FrontdeskCheck[]>('/api/frontdesk/checks'), enabled });
 

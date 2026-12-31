@@ -9,6 +9,7 @@ import { serviceFeeText } from '@shared/table-charges';
 import { ticketExtraLines, ticketPassSuffix } from '@shared/ticket-pick';
 import { api, errorMessage } from '../../lib/api';
 import { useCan, useSession } from '../../lib/session';
+import { fetchCheckoutPreview } from '../frontdesk/queries';
 import { PaperCanvas } from '../print-design/PaperCanvas';
 import { PrintedAt, PrintFrame, Row, yuan } from './PrintFrame';
 import { canRenderCustomLayout, prebillDesignFields, usePublishedPrintDesign } from './printDesignFields';
@@ -28,7 +29,7 @@ export function PrebillPrintPage() {
   const useRoomScoped = !can('frontdesk.read') && !!room && ids.length === 1;
   const q = useQuery({
     queryKey: ['print', 'prebill', ids.join(','), useRoomScoped ? room : ''],
-    queryFn: () => api.get<CheckoutPreview>(useRoomScoped ? `/api/room-center/rooms/${encodeURIComponent(room)}/guests/${ids[0]}/prebill` : `/api/frontdesk/checkout-preview?ids=${ids.join(',')}`),
+    queryFn: () => (useRoomScoped ? api.get<CheckoutPreview>(`/api/room-center/rooms/${encodeURIComponent(room)}/guests/${ids[0]}/prebill`) : fetchCheckoutPreview(ids)),
     enabled: ids.length > 0,
     refetchOnWindowFocus: false,
   });

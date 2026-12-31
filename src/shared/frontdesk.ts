@@ -215,6 +215,20 @@ export const MAX_MOVE_LINES = 20;
 export const MAX_CHECKIN_GUESTS = 500;
 
 /**
+ * 收银台大团上限（店主 2026-12-31 对齐发卡台 500 人）：合并结账、结账核对、整单调整、结账锁单、批量外出、
+ * 拆单预付、团员/代付离场、房费免除、当场授权（优惠/公司承担/解锁/挪用扫码/付款冲突）与 POS/扫码收款统一使用此上限。
+ */
+export const MAX_GROUP_CHECKOUT_VISITS = MAX_CHECKIN_GUESTS;
+
+/**
+ * 结账单收款与押金 / 预付抵扣总笔数上限（新收仍最多 10 笔；500 人大团每人可能有多笔押金 / 预付抵扣或团员离场转记）。
+ */
+export const MAX_CHECKOUT_PAYMENTS = MAX_GROUP_CHECKOUT_VISITS * 3 + 30;
+
+/** 结账时确认未上钟钟单号上限（500 人大团每人挂多个钟单也能装下） */
+export const MAX_CHECKOUT_UNSTARTED_SESSIONS = MAX_GROUP_CHECKOUT_VISITS * 10;
+
+/**
  * 1 米以下儿童（店主 2026-12-17，docs/KIDS_REGISTRATION.md）：免票、不发手牌，只登记人数、分男童女童，
  * 记在带孩子的那位大人的牌上、跟着这张牌结账离店。一张牌上男童、女童各最多几位（只挡敲错，平时碰不到）
  */
@@ -614,7 +628,11 @@ export interface MemberAvailable {
 }
 /** 批量取手牌详情（GET /api/frontdesk/visits/batch，8.3.26 I22）：每张带会员此刻能用的储值；includeHistory=0 时 history 为空 */
 export type VisitBatchItem = VisitDetail & { memberAvailable: MemberAvailable | null };
-/** 批量取手牌详情一次最多几张（与结账、核对一样） */
+/**
+ * 单次批量取手牌详情接口（GET /api/frontdesk/visits/batch）每批最多几张：
+ * 收银台大团业务上限已放开至 MAX_GROUP_CHECKOUT_VISITS（500），但单次详情读取仍按 30 张分片，
+ * 由前端自动按每批 ≤ 30 分片按需请求，既避免 GET URL 超长也不压垮单次读取。
+ */
 export const MAX_BATCH_VISITS = 30;
 
 /** 结账锁单（8.3.27 I04）的状态 */

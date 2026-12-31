@@ -10,7 +10,7 @@ import { discountAmountOf } from '@shared/bill-adjust';
 import { z } from 'zod';
 import { can, type Duty, type Role } from '@shared/permissions';
 import { sortedVisitIds } from '@shared/grants';
-import { MAX_BATCH_VISITS, type BillAdjustmentView } from '@shared/frontdesk';
+import { MAX_GROUP_CHECKOUT_VISITS, type BillAdjustmentView } from '@shared/frontdesk';
 import { formatYuan } from '@shared/money';
 import { assertCashierDiscountApprover, consumeDiscountGrant } from '../../auth/grants';
 import { subjectOf } from '../../auth/role-permissions';
@@ -26,7 +26,7 @@ const cents = (what: string) => z.number(`${what}应为整数（分）`).int(`${
 
 export const CreateAdjustmentInput = z.object({
   clientKey: z.uuid('缺少有效的操作编号，请刷新页面后重试'),
-  visitIds: z.array(z.number().int().positive(), '请选择手牌').min(1, '请选择手牌').max(MAX_BATCH_VISITS, `一次最多 ${MAX_BATCH_VISITS} 张手牌`),
+  visitIds: z.array(z.number().int().positive(), '请选择手牌').min(1, '请选择手牌').max(MAX_GROUP_CHECKOUT_VISITS, `一次最多 ${MAX_GROUP_CHECKOUT_VISITS} 张手牌`),
   kind: z.enum(['bill_discount', 'bill_waiver'], '调整的方式应为整单打折或整单减免'),
   /** 整单打折：收原价的万分之几（9000 = 九折）；减免不填 */
   rateBp: z.number().int().min(1, '折扣不对').max(9999, '折扣不对').nullable().default(null),

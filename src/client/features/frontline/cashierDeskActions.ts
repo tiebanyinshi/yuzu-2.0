@@ -17,7 +17,6 @@ import {
   TAG_DEPOSIT_METHODS,
   TAG_DEPOSIT_REASONS,
   TAG_DEPOSIT_SAFE_MAX_CENTS,
-  type PrepayQuote,
   type TagDeposit,
   type TagDepositMethod,
 } from '@shared/tag-deposit';
@@ -64,7 +63,7 @@ import { attachedTxIdsOf, type PayRow, type usePayRows } from '../frontdesk/paym
 import { WAIVE_REASON_MAX } from './cashierDeskPay';
 import { dueSplitText, reduceAuthLines, reduceLiveText, reducePreviewOf, type DueSplit } from './cashierDeskReduce';
 import { frontdeskPendingNow, type useFrontdeskOp } from '../frontdesk/pending';
-import { freshPreviewOf, previewCovers, type useBoard, type useCheckoutPreview, type useRefreshFrontdesk, type useTicketTypes } from '../frontdesk/queries';
+import { fetchPrepayQuotes, freshPreviewOf, previewCovers, type useBoard, type useCheckoutPreview, type useRefreshFrontdesk, type useTicketTypes } from '../frontdesk/queries';
 
 type VisitOp = ReturnType<typeof useFrontdeskOp<VisitDetail>>;
 
@@ -232,8 +231,9 @@ export function cashierDeskCommands({
     if (targets.length > AWAY_BATCH_MAX) return toast({ tone: 'error', title: `一次最多 ${AWAY_BATCH_MAX} 张`, body: '先锁一部分，剩下的再按 F2' });
     let items: AwayPlan['items'];
     try {
-      const qs = await Promise.all(targets.map((t) => api.get<PrepayQuote>(`/api/frontdesk/visits/${t.visitId}/prepay-quote`)));
-      items = targets.map((t, i) => ({ ...t, amount: qs[i]!.currentDueCents }));
+      const qs = await fetchPrepayQuotes(targets.map((t) => t.visitId));
+      const dueById = new Map(qs.map((q) => [q.visitId, q.currentDueCents]));
+      items = targets.map((t) => ({ ...t, amount: dueById.get(t.visitId) ?? 0 }));
     } catch (e) {
       if (current()) fail(e, '各张此刻的应收没取回来');
       return;

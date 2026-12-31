@@ -16,6 +16,7 @@
 
 import type { FastifyInstance } from 'fastify';
 import { z } from 'zod';
+import { MAX_GROUP_CHECKOUT_VISITS } from '@shared/frontdesk';
 import { POS_VOID_AFTER_MS, type PayPosStatus, type PayTxView } from '@shared/integrations';
 import { can } from '@shared/permissions';
 import { businessDateOf } from '@shared/business-date';
@@ -31,7 +32,7 @@ import { assertNotFenced, fenceKey } from '../lib/fences';
 import { hashRequest } from '../lib/idempotency';
 import { eachIsolated } from '../lib/throttle';
 import { setTxTimeouts } from '../lib/tx';
-import { idParam, parse } from '../lib/validate';
+import { idParam, LARGE_GROUP_BODY_LIMIT, parse } from '../lib/validate';
 import { assertNoPayConflict, lockPayTarget } from './pay-conflict';
 import { lockPaymentShift, openShiftOf } from './shifts';
 import { loadSettings } from './settings';
@@ -162,7 +163,7 @@ const StartInput = z.object({
   purpose: z.enum(['checkout', 'recharge'], '用途不对'),
   amountCents: z.number('请填写金额').int('金额要是整数分').positive('金额要大于 0').max(10_000_000, '单笔最多 ¥100,000'),
   /** 结账推的是为哪几张手牌（来访）或哪几桌（开台）收的（同扫码收款 CX54）；不带时不进请求摘要 */
-  visitIds: z.array(z.number().int().positive()).min(1).max(30, '一次最多合并 30 张手牌').optional(),
+  visitIds: z.array(z.number().int().positive()).min(1).max(MAX_GROUP_CHECKOUT_VISITS, `一次最多合并 ${MAX_GROUP_CHECKOUT_VISITS} 张手牌`).optional(),
   tableSessionIds: z.array(z.number().int().positive()).min(1).max(10, '一次最多合并 10 桌').optional(),
   /** 防并发 BK3：页面上已经记进这次收款的几笔（分几笔收）；别的到账没入账的都拦。只用来核对，不进请求摘要 */
   attachedTxIds: z.array(z.number().int().positive()).max(20).optional(),
@@ -343,7 +344,7 @@ export function registerPayPosRoutes(app: FastifyInstance, deps: Deps) {
   const { sql } = deps;
   const payers = guardAny('frontdesk.checkout', 'recharge.create');
   app.get('/api/pay/pos', { preHandler: payers }, async () => posStatus(deps));
-  app.post('/api/pay/pos', { preHandler: payers }, async (req, reply) => {
+  app.post('/api/pay/pos', { preHandler: payers, bodyLimit: LARGE_GROUP_BODY_LIMIT }, async (req, reply) => {
     const r = await startPosPay(deps, req.body, req.actor, req.ip);
     reply.code(r.replayed ? 200 : 201);
     return r.tx;

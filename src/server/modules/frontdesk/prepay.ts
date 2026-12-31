@@ -46,6 +46,17 @@ export async function prepayQuote(deps: Deps, visitId: number, at = new Date(), 
   };
 }
 
+/** 批量取多张手牌各自的预付建议金额（一次只读快照事务算完，避免大团 F2 外出 / F8 拆单 / 买单不离场向服务端发射几十上百个并发请求） */
+export async function prepayQuotesBatch(deps: Deps, visitIds: readonly number[], at = new Date()): Promise<PrepayQuote[]> {
+  const uniqueIds = [...new Set(visitIds)];
+  if (uniqueIds.length === 0) return [];
+  return deps.sql.begin('isolation level repeatable read read only', async (tx) => {
+    const out: PrepayQuote[] = [];
+    for (const id of uniqueIds) out.push(await prepayQuote(deps, id, at, tx));
+    return out;
+  });
+}
+
 /** 已经代付离场、账记到这几张上的在店来访（付钱的那张在店才算；只读） */
 export async function leftPayeesOf(db: Db, payerIds: readonly number[]): Promise<number[]> {
   if (payerIds.length === 0) return [];
