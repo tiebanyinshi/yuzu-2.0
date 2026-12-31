@@ -82,7 +82,7 @@ import { CashierDeskAwayRecords } from './CashierDeskAwayList';
 import { deskSearchHandlers } from './cashierDeskSearch';
 import { keptCents, payEscOf, useHeldStore, usePayHeld } from './cashierDeskHeld';
 import { autoFocusField } from '../../lib/keysMode';
-import { usePayEntry, usePayMore } from './cashierDeskPayNote';
+import { retryFromBackfill, usePayEntry, usePayMore } from './cashierDeskPayNote';
 import { useOpErrorToast, useVisitOp } from './visitOps';
 
 export function CashierDeskPage() {
@@ -940,7 +940,7 @@ export function CashierDeskPage() {
       }
       if (paying && tab === 'lines') {
         // 收款时：焦点不在输入框也照样管用——回车收这一笔，↑↓ 换方式，敲的字进左边输入框
-        if (typing) return;
+        if (typing && !retryFromBackfill(e, op.state)) return;
         // 鼠标点了收款方式以后焦点停在那个按钮上：回车照样是收这一笔，不是再点一次那个按钮（2026-12-04 收银需求 01：原来点了「建行支付」
         // 「星POS」再按回车没反应）。只管收款方式与「记下交易号」这类确认按钮；别的按钮（「改金额」等）回车照它自己的（Codex 审查）
         const el = e.target as HTMLElement | null;

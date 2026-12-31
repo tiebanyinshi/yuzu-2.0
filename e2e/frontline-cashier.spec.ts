@@ -948,7 +948,13 @@ test.describe('前端线 · 收银台（新版）', () => {
     await page.keyboard.press('4');
     await expect(strip).not.toContainText('先到餐饮点单页退');
     await expect(strip).toContainText('连同加料「E2E 加面」一起退');
+    // 原因只写 1 个字按回车：不提交，写明还差什么；接着写够就能退（cash4-2）
+    await page.getByTestId('line-op-reason').fill('退');
+    await page.getByTestId('line-op-reason').press('Enter');
+    await expect(page.getByTestId('line-op-why')).toContainText('退项原因至少写 2 个字');
+    expect(sent).toEqual([]);
     await page.getByTestId('line-op-reason').fill('客人不要了');
+    await expect(page.getByTestId('line-op-why')).toHaveCount(0);
     await page.getByTestId('line-op-reason').press('Enter');
     const dialog = page.getByRole('dialog').filter({ hasText: '退菜（超过小额上限）' });
     await expect(dialog).toBeVisible();
@@ -1006,6 +1012,45 @@ test.describe('前端线 · 收银台（新版）· 带着地址参数过来与�
     await page.goto(`${NEW_URL}?resume=checkin`);
     await expect(page).toHaveURL(/\/crm\/frontdesk(\?|$)/);
     await expect(page.getByTestId('issue-desk')).toBeVisible();
+  });
+
+  test('反结账申请没收到回话：结账记录里只出现一块待确认，不打开退款那一块（rel4-1）；确认作废以后还能再申请', async ({ page, viewport }) => {
+    test.skip((viewport?.width ?? 0) < 1280, '会登记一个作废编号，只在门店电脑尺寸执行一次');
+    await login(page, 'ajie');
+    const me = await getJson<{ permissions: string[]; today: string }>(page, '/api/auth/me');
+    test.skip(me.permissions.includes('frontdesk.checkoutVoid') || !me.permissions.includes('frontdesk.checkout'), '演示账号 ajie 应该能收银、不能直接反结账');
+    let id: number | null = null;
+    for (const n of [0, 1, 2, 3]) {
+      const date = new Date(Date.parse(`${me.today}T00:00:00Z`) - n * 86_400_000).toISOString().slice(0, 10);
+      const rows = await getJson<{ id: number; status: string }[]>(page, `/api/frontdesk/checkouts?date=${date}`);
+      for (const c of rows.filter((x) => x.status === 'completed')) {
+        const d = await getJson<{ refunds?: unknown[] }>(page, `/api/frontdesk/checkouts/${c.id}`);
+        if (!(d.refunds ?? []).length) id = c.id;
+        if (id) break;
+      }
+      if (id) break;
+    }
+    test.skip(!id, '库里最近几天没有结过的账');
+
+    await page.goto(`${NEW_URL}?resume=checkout_refund&c=${id}`);
+    const dialog = page.getByRole('dialog', { name: '结账记录' });
+    await dialog.getByTestId('checkout-void-request').click();
+    await dialog.getByLabel('反结账原因').fill('E2E：收款方式记错');
+    // 请求发不出去（断网）：服务端没有收到，本机留下一条待确认的记录
+    let cut = true;
+    await page.route('**/api/cashier-requests', (route) => (cut && route.request().method() === 'POST' ? route.abort('connectionfailed') : route.continue()));
+    await dialog.getByTestId('void-request-submit').click();
+    await expect(dialog.getByTestId('void-request-pending')).toBeVisible();
+    await expect(dialog.getByText('上一笔收银申请结果待确认')).toHaveCount(1);
+    await expect(dialog.getByTestId('refund-pending').or(dialog.getByTestId('refund-panel'))).toHaveCount(0);
+    // 关掉再从「去处理」进来，也是这一块
+    await page.goto(`${NEW_URL}?resume=cashier_request&c=${id}`);
+    await expect(dialog.getByTestId('void-request-pending')).toBeVisible();
+    await expect(dialog.getByTestId('refund-pending').or(dialog.getByTestId('refund-panel'))).toHaveCount(0);
+    cut = false;
+    await dialog.getByTestId('pending-abandon').click();
+    await expect(dialog.getByTestId('void-request-pending')).toHaveCount(0);
+    await expect(dialog.getByTestId('checkout-void-request')).toBeVisible();
   });
 
   test('⇧空格 买单不离场（CX11）：标上，F12 问此刻应收的全额，少收不让收、提示改按 F8', async ({ page }) => {
@@ -1943,8 +1988,8 @@ test.describe('前端线 · 收银台（新版）· 押金单号与已退押金�
         .toBe(slip);
       await expect(page.getByTestId('bill-lines')).toContainText(`纸质单 ${slip}`);
 
-      // 结账：换成 1 小时前离店；收款区写明按纸质单补录；会员卡（储值）不能用；人民币现金收刚好
-      await bar.getByTestId('backfill-at').fill(localAt(new Date(base - H)));
+      // 结账：离店时间先填早了（4 小时前，早于接待）；收款区写明按纸质单补录；会员卡（储值）不能用；人民币现金收刚好
+      await bar.getByTestId('backfill-at').fill(localAt(new Date(base - 4 * H)));
       await page.evaluate(() => (document.activeElement as HTMLElement | null)?.blur());
       await page.keyboard.press('F12');
       await expect(page.getByTestId('pay-dock')).toBeVisible();
@@ -1958,6 +2003,10 @@ test.describe('前端线 · 收银台（新版）· 押金单号与已退押金�
       await expect(page.getByTestId('pay-methods').locator('[aria-pressed="true"]')).toContainText('人民币现金');
       await page.keyboard.press('Enter');
       await settleNow(page);
+      // 结不成，写去哪改；换成 1 小时前离店，光标还停在时间框里，照提示按回车就结（cash4-1）
+      await expect(page.getByTestId('pay-dock')).toContainText('改好时间，再按回车');
+      await bar.getByTestId('backfill-at').fill(localAt(new Date(base - H)));
+      await bar.getByTestId('backfill-at').press('Enter');
       await expect(page.getByTestId('checkout-done')).toContainText('已结清', { timeout: 30_000 });
       // 结账单按纸质单 1 小时前离店记营业日：营业日切换后一小时内跑，它记在上一个营业日，所以今天、上一天两天都查
       const slips: (string | null)[] = [];

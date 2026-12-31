@@ -1,7 +1,7 @@
 // 试营业前排查（2026-12-31，第三遍走店 dining3-6、dining3-7、dining3-8、leisure3-1、relay3-1）：
 // 推完一单手快多按的不算到下一单头上；没推上、没收到回话的几句话读得通；出品卡片写人在哪；房里点单写实际收多少；没有手牌的操作怎么称呼。
 import { describe, expect, it } from 'vitest';
-import { pendingName, tagsAnd } from '../src/client/features/frontdesk/pendingName';
+import { isVoidRequest, pendingName, tagsAnd } from '../src/client/features/frontdesk/pendingName';
 import { barTickets, bringTo, cardMark, stepTexts, STEP_VERBS } from '../src/client/features/frontline/barDeskModel';
 import { NEXT_GUARD_MS, pressedOver, type StepDone, type StepPress } from '../src/client/features/frontline/deskStepGuard';
 import { cellSpot, rowWhere } from '../src/client/features/frontline/kitchenDeskModel';
@@ -140,6 +140,13 @@ describe('结果待确认的一笔怎么称呼（relay3-1）', () => {
     expect(`已查回：${pendingName({ tagCodes: ['A8061', 'A8062'], summary: '挂账 足疗' }, '挂账')}已生效`).toBe('已查回：A8061、A8062 的挂账已生效');
     expect(`已查回：${pendingName({ tagCodes: [], summary: '退款申请 · 结账单 CO-1' }, '收银申请')}已生效`).toBe('已查回：「退款申请 · 结账单 CO-1」已生效');
     expect(pendingName({ tagCodes: [], summary: '' }, '收银申请')).toBe('「收银申请」');
+  });
+  it('收银申请分得出是退款还是反结账：各自打开自己那一块（rel4-1）', () => {
+    expect(isVoidRequest({ type: 'cashier_request', body: { kind: 'void', checkoutId: 1, reason: '收款方式记错' } })).toBe(true);
+    expect(isVoidRequest({ type: 'cashier_request', body: { kind: 'refund', checkoutId: 1 } })).toBe(false);
+    expect(isVoidRequest({ type: 'checkout_refund', body: { kind: 'void' } })).toBe(false); // 直接开退款单
+    expect(isVoidRequest({ type: 'cashier_request', body: null })).toBe(false); // 老记录没有原请求
+    expect(isVoidRequest(undefined)).toBe(false);
   });
   it('手牌和摘要连着写：没有手牌的前面不留空的「 · 」', () => {
     expect(tagsAnd(['A8061'], '挂账 足疗')).toBe('A8061 · 挂账 足疗');
