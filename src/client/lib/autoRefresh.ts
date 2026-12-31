@@ -11,7 +11,7 @@
 //   7. 页面上没有 [data-hold-refresh]（个别页面自己要求先别刷）。
 // 「结果待确认」的操作在发出去以前已经存进本机（pendingOps 与各页自己的记录），刷新以后照旧查回，不受影响。
 
-import { checkingOnWake, connectionSnapshot, subscribeConnection } from './connection';
+import { connectionSnapshot, readyToReload, subscribeConnection } from './connection';
 import { pendingWrites } from './api';
 import { PAGE_ENTRY } from './clientLog';
 
@@ -95,7 +95,7 @@ export function startAutoRefresh(): void {
 
   const check = () => {
     const snap = connectionSnapshot();
-    if (snap.state !== 'online' || checkingOnWake() || !snap.updated) return;
+    if (!readyToReload() || !snap.updated) return;
     // 换了页面不整个清掉（发现更新以前换的页面，这一页敲的字也在里面，PR #901 审查 P1）：上一页的输入框已经不在页面上，按 isConnected 去掉
     for (const el of typed) if (!el.isConnected || !hasContent(el)) typed.delete(el);
     const newEntry = snap.server?.client ?? null;

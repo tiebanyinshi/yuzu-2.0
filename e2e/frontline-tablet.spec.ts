@@ -18,6 +18,7 @@ import { diningTest, DEMO_PASSWORD as PASSWORD } from './dining-setup';
 import { prepareOrderTable } from './dining-table';
 import { ensureDish, offDish } from './dish-fixture';
 import type { DiningAdmin, DiningMenu, KitchenBoard, TablesAdmin, TablesBoard } from '../src/shared/dining';
+import type { EmenuAdmin } from '../src/shared/emenu';
 import type { BoardTag, VisitDetail } from '../src/shared/frontdesk';
 import { expectFits } from './fits';
 import { passPortal } from './portal';
@@ -295,6 +296,9 @@ test.describe('前端线 · 平板点餐与上菜（新版）· 刷卡', () => {
     const table = tables.find((t) => t.name === DESK);
     expect(table).toBeDefined();
     const visits: number[] = [];
+    // 同组先跑的 emenu.spec.ts 会关掉平板点餐。乙还没点菜，只敲数字要靠平板点餐按在店手牌补全。
+    const menuState = await getJson<EmenuAdmin>(page, '/api/admin/emenu');
+    const opened = menuState.rules.enabled ? null : await send<EmenuAdmin>(page, 'put', '/api/admin/emenu/rules', { rev: menuState.rulesRev, enabled: true });
     try {
       const [a, b] = await checkin(page, ['E2E 前端线平板刷卡甲', 'E2E 前端线平板刷卡乙']);
       visits.push(a!.visitId, b!.visitId);
@@ -391,8 +395,12 @@ test.describe('前端线 · 平板点餐与上菜（新版）· 刷卡', () => {
       await expect(page.getByText('这张卡没绑手牌')).toHaveCount(0);
       await expect(page.locator('[role="dialog"]')).toHaveCount(0);
     } finally {
-      await unbindAll(page);
-      await tearDown(page, visits);
+      try {
+        await unbindAll(page);
+        await tearDown(page, visits);
+      } finally {
+        if (opened) await send(page, 'put', '/api/admin/emenu/rules', { rev: opened.rulesRev, enabled: false });
+      }
     }
   });
 });

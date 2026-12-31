@@ -10,7 +10,8 @@
 import { Component, lazy, Suspense, useSyncExternalStore, type ComponentType, type ReactNode } from 'react';
 import { Button, Spinner } from '../components/ui';
 import { noteProblem, reportClientError } from './clientLog';
-import { connectionSnapshot, onReconnect, probe } from './connection';
+import { connectionSnapshot, probe, readyToReload, subscribeConnection } from './connection';
+import { pendingWrites } from './api';
 
 /** 页面代码没下载下来的几种浏览器提示（Chrome / Firefox / Safari），以及 Vite 的样式表预加载失败 */
 export const isChunkError = (e: unknown) =>
@@ -59,14 +60,17 @@ function markReload(): boolean {
 
 /** 连得上服务器：现在问一次，问不到就等网络恢复（最多等 waitMs） */
 async function reachableSoon(waitMs: number): Promise<boolean> {
-  if (await probe()) return true;
+  await probe();
+  if (readyToReload()) return true;
   setPhase('wait');
   return new Promise<boolean>((resolve) => {
     const timer = setTimeout(() => {
       off();
       resolve(false);
     }, waitMs);
-    const off = onReconnect(() => {
+    // 一次心跳失败后就恢复时只经过 checking，不会触发断网后的业务查回。
+    const off = subscribeConnection(() => {
+      if (!readyToReload()) return;
       clearTimeout(timer);
       off();
       resolve(true);
@@ -90,7 +94,9 @@ export async function loadWithRetry<T>(load: () => Promise<T>, opts: { retryDela
       } catch (e) {
         if (!isChunkError(e)) throw e;
       }
-      if (reloadAllowed() && (await reachableSoon(opts.waitOnlineMs ?? WAIT_ONLINE_MS)) && location.pathname === path && reloadAllowed() && markReload()) {
+      const reachable = reloadAllowed() && (await reachableSoon(opts.waitOnlineMs ?? WAIT_ONLINE_MS));
+      // 等待期间可能换页或开始提交。保留在途结果，交给员工稍后手动重新加载。
+      if (reachable && location.pathname === path && readyToReload() && pendingWrites() === 0 && reloadAllowed() && markReload()) {
         setPhase('reload');
         noteProblem('retry', '浏览器记住了这次下载失败，重新加载这一页');
         window.location.reload();
