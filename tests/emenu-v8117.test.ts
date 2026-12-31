@@ -44,8 +44,8 @@ const order = (lines: Line[], expectedTotal: number, o: { avoid?: string[]; pin?
     ...(o.pin ? { pin: o.pin } : {}),
   });
 const linesOf = () =>
-  ctx.sql<{ id: number; name: string; unitPrice: number; quantity: number; amount: number; addonOf: number | null; note: string; status: string }[]>`
-    SELECT l.id, l.name, l.unit_price, l.quantity, l.amount, l.addon_of, k.note, l.status
+  ctx.sql<{ id: number; name: string; unitPrice: number; quantity: number; amount: number; addonOf: number | null; note: string; orderNote: string; status: string }[]>`
+    SELECT l.id, l.name, l.unit_price, l.quantity, l.amount, l.addon_of, k.note, k.order_note, l.status
     FROM bill_lines l JOIN visits v ON v.bill_id = l.bill_id JOIN kitchen_items k ON k.bill_line_id = l.id WHERE v.id = ${visitId} ORDER BY l.id`;
 const overrides = (value: Record<string, unknown>) =>
   ctx.sql`INSERT INTO settings (key, value) VALUES ('role_permissions', ${ctx.sql.json(value as never)}) ON CONFLICT (key) DO UPDATE SET value = EXCLUDED.value`;
@@ -134,10 +134,10 @@ describe('BW9 平板上选做法、加料', () => {
     expect(r.status, JSON.stringify(r.body)).toBe(200);
     expect(r.body.total).toBe(8400);
     const lines = await linesOf();
-    expect(lines.map((l) => `${l.name}|${l.unitPrice}|${l.amount}|${l.note}`)).toEqual([
-      '水煮鱼|4000|4000|特辣 +¥2，免葱，不加香菜',
-      '加蛋|300|600|配 水煮鱼，不加香菜',
-      '水煮鱼|3800|3800|微辣，不加香菜',
+    expect(lines.map((l) => `${l.name}|${l.unitPrice}|${l.amount}|${l.note}|${l.orderNote}`)).toEqual([
+      '水煮鱼|4000|4000|特辣 +¥2，免葱|不加香菜',
+      '加蛋|300|600|配 水煮鱼|不加香菜',
+      '水煮鱼|3800|3800|微辣|不加香菜',
     ]);
     expect(lines[1]!.addonOf).toBe(lines[0]!.id);
     // 已下单里照样列出来、合计对得上

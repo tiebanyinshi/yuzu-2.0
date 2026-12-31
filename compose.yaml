@@ -117,6 +117,9 @@ services:
       LOCKER_CAPABILITIES: ${LOCKER_CAPABILITIES:-}
       LOCKER_AUTO_RELEASE: ${LOCKER_AUTO_RELEASE:-on}
       LOCKER_STORE_ID: ${LOCKER_STORE_ID:-1}
+      # 通用服务器网络与同机多实例硬件隔离（PR #1161）：默认 ipv4first、不屏蔽网口打印；在 .env 覆盖时需由此透传进容器
+      YUZU_DNS_ORDER: ${YUZU_DNS_ORDER:-ipv4first}
+      PRINTER_NETWORK_DISABLED: ${PRINTER_NETWORK_DISABLED:-false}
       TZ: ${APP_TIMEZONE:-Asia/Shanghai}
     # APP_PORT 只写端口（8080）时开在所有网卡上，门店局域网这样用；写成「地址:端口」只开在这个地址上：云服务器上写
     # 127.0.0.1:8080（只给本机的 Caddy）或 <Tailscale 地址>:8080——Docker 发布的端口会绕过主机防火墙，不能只靠 ufw 挡。
@@ -151,6 +154,7 @@ services:
       DATABASE_URL: postgres://yuzu:${POSTGRES_PASSWORD}@db:5432/yuzu
       APP_TIMEZONE: ${APP_TIMEZONE:-Asia/Shanghai}
       TZ: ${APP_TIMEZONE:-Asia/Shanghai}
+      YUZU_DNS_ORDER: ${YUZU_DNS_ORDER:-ipv4first}
       BACKUP_PATH: /backups
       BACKUP_INTERVAL_MINUTES: ${BACKUP_INTERVAL_MINUTES:-60}
       BACKUP_HOUR: ${BACKUP_HOUR:-4}

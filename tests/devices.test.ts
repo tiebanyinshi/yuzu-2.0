@@ -223,6 +223,47 @@ describe('心跳与状态', () => {
       resetOfflineProbeBackoff();
     }
   });
+
+  it('平时回状态字节的机型缺纸卡死（只连不回）：连续 2 轮标缺纸故障，装纸后恢复在线；从不回状态的机型照常在线不误报', async () => {
+    resetOfflineProbeBackoff();
+    const epson = await startMockPrinter({ mode: 'normal' });
+    const silentOnly = await startMockPrinter({ mode: 'silent' });
+    let epsonId = 0;
+    let silentId = 0;
+    try {
+      const r1 = await create({ code: 'PRN-STALL-01', name: '爱普生缺纸卡死测试机', kind: 'printer', area: '后厨', connection: 'network', host: epson.host, port: epson.port });
+      const r2 = await create({ code: 'PRN-SILENT-01', name: '不回状态兼容测试机', kind: 'printer', area: '后厨', connection: 'network', host: silentOnly.host, port: silentOnly.port });
+      expect(r1.status, JSON.stringify(r1.body)).toBe(200);
+      expect(r2.status, JSON.stringify(r2.body)).toBe(200);
+      epsonId = r1.body.id;
+      silentId = r2.body.id;
+
+      // 首次心跳：爱普生正常回 DLE EOT 字节（记为支持状态回包），silent 机型只连不回（照常在线）
+      await checkDevicesOnce(ctx);
+      expect(await device('PRN-STALL-01')).toMatchObject({ status: 'online', statusCode: null });
+      expect(await device('PRN-SILENT-01')).toMatchObject({ status: 'online', statusCode: null });
+
+      // 模拟爱普生缺纸停机（TCP 仍能连上但 0 字节回复）：第 1 轮不误报（容忍单次切纸抖动），第 2 轮确认标缺纸故障
+      epson.setMode('silent_stall');
+      await checkDevicesOnce(ctx);
+      expect(await device('PRN-STALL-01')).toMatchObject({ status: 'online', statusCode: null });
+      await checkDevicesOnce(ctx);
+      expect(await device('PRN-STALL-01')).toMatchObject({ status: 'error', statusCode: 'DEVICE_PAPER_OUT' });
+      // 从不回状态的机型连探多轮仍保持在线，不会误报缺纸
+      expect(await device('PRN-SILENT-01')).toMatchObject({ status: 'online', statusCode: null });
+
+      // 装回纸后正常回状态字节：立刻恢复在线
+      epson.setMode('normal');
+      await checkDevicesOnce(ctx);
+      expect(await device('PRN-STALL-01')).toMatchObject({ status: 'online', statusCode: null });
+    } finally {
+      if (epsonId) await api(ctx.app, ctx.owner, 'POST', `/api/devices/${epsonId}/enabled`, { enabled: false, expectedVersion: (await device('PRN-STALL-01')).version });
+      if (silentId) await api(ctx.app, ctx.owner, 'POST', `/api/devices/${silentId}/enabled`, { enabled: false, expectedVersion: (await device('PRN-SILENT-01')).version });
+      await epson.close();
+      await silentOnly.close();
+      resetOfflineProbeBackoff();
+    }
+  });
 });
 
 test('打印任务', async ({ step }) => {

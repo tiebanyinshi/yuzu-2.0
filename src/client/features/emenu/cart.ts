@@ -5,7 +5,7 @@
 //   · 套餐换菜（8.1.17 BW7）：差价按份加在套餐那一行的价上，菜名下面写「可乐换橙汁 +¥3」；换法不同的另起一行。
 
 import { methodsExtra, methodText, pickedMethods, swapText, type DishSwapChoice } from '@shared/dishes';
-import type { EmenuBlock, EmenuDishView, EmenuSpecView } from '@shared/emenu';
+import { EMENU_MAX_DISH_NOTE, type EmenuBlock, type EmenuDishView, type EmenuSpecView } from '@shared/emenu';
 import { blockLabel, dishNames, dishTagline, specLabel, type Lang, type Messages } from './i18n';
 import type { PickedOptions } from './options';
 import type { CartRow } from './overlays';
@@ -64,7 +64,8 @@ export function cartRows(cart: CartLine[], hitOf: (itemId: number) => CartHit | 
                   : null;
     const chosen = spec.options && l.methods?.length ? pickedMethods(spec.options.methods, l.methods) : [];
     const swaps = swapsOf(spec, l.swaps);
-    const texts = [...chosen.map(methodText), ...swaps.texts];
+    const dishNote = l.note?.trim() ?? '';
+    const texts = [...chosen.map(methodText), ...swaps.texts, ...(dishNote ? [dishNote] : [])];
     return {
       ...l,
       key,
@@ -99,6 +100,20 @@ function swapsOf(spec: Pick<EmenuSpecView, 'options'>, chosen: readonly DishSwap
   return { extra, texts, block };
 }
 
+/** 未下单里主菜那一行的标识：规格 + 做法（+ 换菜 + 单品备注）；完全相同的合成一行，备注或做法不同的另起一行 */
+export const lineKeyOf = (itemId: number, opts: { methods?: readonly string[]; swaps?: readonly DishSwapChoice[]; note?: string } = {}): string => {
+  const m = opts.methods?.length ? [...opts.methods].sort().join(',') : '';
+  const s = opts.swaps?.length
+    ? [...opts.swaps]
+        .map((w) => `${w.from}>${w.to}`)
+        .sort()
+        .join(',')
+    : '';
+  const n = opts.note?.trim() ?? '';
+  if (!m && !s && !n) return String(itemId);
+  return `${itemId}:${m}${s ? `~${s}` : ''}${n ? `#${n}` : ''}`;
+};
+
 /** 未下单里主菜那一行的标识：规格 + 做法（+ 换菜）；同样的合成一行 */
 const mainKeyOf = (itemId: number, picked: PickedOptions) =>
   `${itemId}:${[...picked.methods].sort().join(',')}${
@@ -109,6 +124,54 @@ const mainKeyOf = (itemId: number, picked: PickedOptions) =>
           .join(',')}`
       : ''
   }`;
+
+/** 给未下单里的某一道主菜设置单品备注（空串清掉）；改后若与另一行完全相同自动合并份数，挂在它上面的加料跟着改归属 */
+export function withLineNote(cart: CartLine[], key: string, rawNote: string): CartLine[] {
+  const target = cart.find((l) => cartKey(l) === key);
+  if (!target || target.addonOf) return cart;
+  const note = rawNote.trim().slice(0, EMENU_MAX_DISH_NOTE);
+  const nextKey = lineKeyOf(target.itemId, { methods: target.methods, swaps: target.swaps, note });
+  if (nextKey === key) {
+    return cart.map((l) => {
+      if (cartKey(l) !== key) return l;
+      if (note) return { ...l, note };
+      const { note: _removed, ...rest } = l;
+      return rest;
+    });
+  }
+  const hasSame = cart.some((l) => cartKey(l) === nextKey && !l.addonOf);
+  const merged: CartLine[] = [];
+  const movedAddons: CartLine[] = [];
+  for (const l of cart) {
+    const curKey = cartKey(l);
+    if (curKey === key) {
+      if (hasSame) continue;
+      const { key: _oldKey, note: _oldNote, ...rest } = l;
+      merged.push({
+        ...rest,
+        ...(nextKey === String(l.itemId) ? {} : { key: nextKey }),
+        ...(note ? { note } : {}),
+      });
+      continue;
+    }
+    if (hasSame && curKey === nextKey && !l.addonOf) {
+      merged.push({ ...l, quantity: Math.min(99, l.quantity + target.quantity) });
+      continue;
+    }
+    if (l.addonOf === key) {
+      movedAddons.push({ ...l, key: `${l.itemId}@${nextKey}`, addonOf: nextKey });
+      continue;
+    }
+    merged.push(l);
+  }
+  // 加料必须排在主菜后面（服务端 dish-lines.ts 要求 addonOf < 当前行下标）
+  for (const addon of movedAddons) {
+    const existing = merged.find((x) => cartKey(x) === addon.key);
+    if (existing) existing.quantity = Math.min(99, existing.quantity + addon.quantity);
+    else merged.push(addon);
+  }
+  return merged;
+}
 
 /** 选好做法、加料以后的「未下单」：主菜一份（同样的做法合进已有的那一行），加料按选的份数各一行、挂在主菜上 */
 export function withOptionLines(cart: CartLine[], dishId: number, itemId: number, picked: PickedOptions): CartLine[] {

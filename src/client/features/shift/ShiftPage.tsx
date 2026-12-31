@@ -15,6 +15,7 @@ import { formatYuan } from '@shared/money';
 import { cn, formatDateTime, formatTime } from '../../lib/utils';
 import { PageHeader } from '../../components/AppShell';
 import { Dialog } from '../../components/Overlay';
+import { LoadFailed } from '../../components/LoadFailed';
 import { EmptyState } from '../../components/EmptyState';
 import { LocalPendingNotice } from '../../components/LocalPendingNotice';
 import { Money } from '../../components/Money';
@@ -22,7 +23,7 @@ import { useToast } from '../../components/Toast';
 import { Badge, Button, Card, Field, Input, MoneyInput, Notice, SectionTitle, Skeleton } from '../../components/ui';
 import { PrintButton } from '../print/PrintButton';
 import { NetPrintButton } from '../print/NetPrintButton';
-import { CrossDayShiftNotice, shiftKeys, StartShiftForm, useCurrentShift, useDrawerBoard } from './ShiftGate';
+import { CrossDayShiftNotice, shiftKeys, StartShiftForm, useCurrentShift } from './ShiftGate';
 import { formatHkd } from '@shared/cashier-v8230';
 import { shiftCashDifferences } from '@shared/shift-cash';
 import { DEFAULT_FRONTDESK_RULES, type FrontdeskRules } from '@shared/frontdesk';
@@ -57,16 +58,16 @@ export function ShiftPage() {
               这几笔不在任何交班的合计里（日结照常算进营业额），对账时请单独核对。
             </Notice>
           )}
-          {current.isPending ? <Skeleton className="h-48" /> : shift ? <OpenShift key={shift.id} shift={shift} /> : <StartShift />}
+          {shift && current.isError && <LoadFailed title="当前班次刷新失败" onRetry={() => void current.refetch()} retrying={current.isFetching} />}
+          {current.isPending ? <Skeleton className="h-48" /> : shift ? <OpenShift key={shift.id} shift={shift} /> : <StartShiftForm current={current} />}
           <Card className="p-5">
             <SectionTitle>今天的班次</SectionTitle>
-            {list.isPending ? (
-              <Skeleton className="mt-3 h-24" />
-            ) : (list.data ?? []).length === 0 ? (
-              <EmptyState art="calm" title="今天还没有班次" description="开班后，交班表会记在这里。" />
-            ) : (
+            {list.isPending && <Skeleton className="mt-3 h-24" />}
+            {list.isError && <LoadFailed className="mt-3" title="今天的班次加载失败" onRetry={() => void list.refetch()} retrying={list.isFetching} />}
+            {list.isSuccess && list.data.length === 0 && <EmptyState art="calm" title="今天还没有班次" description="开班后，交班表会记在这里。" />}
+            {!!list.data?.length && (
               <ul className="mt-3 divide-y divide-line rounded-lg border border-line" data-testid="shift-list">
-                {list.data!.map((s) => (
+                {list.data.map((s) => (
                   <ShiftRow key={s.id} s={s} />
                 ))}
               </ul>
@@ -75,23 +76,6 @@ export function ShiftPage() {
         </div>
       </div>
     </>
-  );
-}
-
-function StartShift() {
-  const session = useSession();
-  const drawerMode = useDrawerBoard().data?.mode === 'drawer';
-  return (
-    <Card className="p-5" data-testid="shift-start">
-      <SectionTitle>开班</SectionTitle>
-      <p className="mt-1 text-[13px] text-ink-3">
-        {drawerMode
-          ? '按钱箱交班：选你所在的钱箱，已经开班的点「加入」，还没开班的登记抽屉里的备用金后开班；交班时按这个钱箱所有人经办的结账与充值汇总，算出应有现金。'
-          : '登记抽屉里的备用金后开始当班；交班时系统按你经办的结账与充值汇总各收款方式，算出应有现金。'}
-        {session.rules.requireOpenShift ? '充值、结账、反结账前都要先开班。' : ''}
-      </p>
-      <StartShiftForm />
-    </Card>
   );
 }
 

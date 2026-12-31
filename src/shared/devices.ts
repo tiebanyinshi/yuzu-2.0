@@ -124,12 +124,16 @@ export const PROBE_TIMEOUT_MS = 1_500;
 /** 打印任务每次连接与发送的限时、没开始发就连不上时的重试次数 */
 export const JOB_ATTEMPT_TIMEOUT_MS = 5_000;
 export const JOB_RETRIES = 2;
-/** 发完之后等打印机正常关连接（收完）的限时：对方复位、出错或到时没关的记「中断」，不重发 */
-export const JOB_CONFIRM_TIMEOUT_MS = 10_000;
+/** 发完之后等打印机正常关连接（收完）的限时：留足长总单与连续出单耗时，避免误判中断导致重复补打 */
+export const JOB_CONFIRM_TIMEOUT_MS = 15_000;
 /** 开着页面的终端替桥上报的间隔 */
 export const BRIDGE_REPORT_INTERVAL_MS = 2_000;
 /** 终端设备服务（桥）默认的本机端口 */
 export const DEFAULT_BRIDGE_PORT = 17890;
+/** 浏览器 WebUSB 直连出单机的心跳超时（略宽于局域网探测，兼容安卓浏览器短暂切屏抖动） */
+export const WEBUSB_OFFLINE_AFTER_MS = 12_000;
+/** 浏览器领取打印任务后超过这么久未回报结果，记为发送中断（厨房单自动安全补打一次） */
+export const WEBUSB_SENDING_STALE_MS = 45_000;
 
 // ── 设备登记 ──
 
@@ -180,7 +184,17 @@ export interface DeviceOptions {
   /** 标签机：标签尺寸（毫米） */
   labelWidthMm?: number;
   labelHeightMm?: number;
+  /** 浏览器 WebUSB 直连小票机（如商米 D3 Chrome 直连爱普生 USB 出单机）：由开着页面的浏览器拉单并上报心跳 */
+  webusb?: boolean;
+  /** 浏览器本机绑定标识（同一台商米浏览器刷新、重连时认领同一台设备） */
+  webusbClientId?: string;
+  /** 最近连接的 USB 硬件摘要（仅展示核对用） */
+  webusbHardware?: { vid?: string; pid?: string; product?: string; serial?: string };
 }
+
+/** 是否为浏览器 WebUSB 直连小票打印机（connection = 'none' 且 options.webusb = true） */
+export const isWebUsbPrinter = (d: { kind?: string; connection?: string; options?: { webusb?: boolean } | null } | null | undefined): boolean =>
+  Boolean(d && d.kind === 'printer' && d.connection === 'none' && d.options?.webusb);
 
 export interface Device {
   id: number;

@@ -363,18 +363,15 @@ export class TaigeV4Client {
     const blocked = this.assertAllowed(meta.code);
     if (blocked) return { code: meta.code, mode, ok: false, uncertain: false, message: blocked };
     const item = resolveTaigeClothesRef(meta, this.mapping, 'mode');
-    const path = mode === 'in' ? `/clothes/setCabinetIn${this.qs()}` : `/clothes/setCabinetFree${this.qs()}`;
+    const path = mode === 'in' ? `/clothes/setCabinetIn${this.qs()}` : mode === 'consumption' ? `/clothes/setCabinetConsumption${this.qs()}` : `/clothes/setCabinetFree${this.qs()}`;
     const r = await this.postJson(path, { data: [item] });
+    const label = mode === 'in' ? '进场解锁' : mode === 'consumption' ? '消费禁开' : '空闲关锁';
     return {
       code: meta.code,
       mode,
       ok: r.ok,
       uncertain: false,
-      message: r.ok
-        ? mode === 'in'
-          ? `泰格已设进场解锁（${item.cabinetSpaceCode}${item.cabinetSerialNumber}）`
-          : `泰格已设空闲关锁（${item.cabinetSpaceCode}${item.cabinetSerialNumber}）`
-        : r.message,
+      message: r.ok ? `泰格已设${label}（${item.cabinetSpaceCode}${item.cabinetSerialNumber}）` : r.message,
     };
   }
 
@@ -534,7 +531,7 @@ const ClothesMetaBody = z.object({
   vipLevel: z.number().int().nullable().optional(),
   cardUid: z.string().trim().max(64).nullable().optional(),
 });
-const ModeBody = ClothesMetaBody.extend({ mode: z.enum(['in', 'free']) });
+const ModeBody = ClothesMetaBody.extend({ mode: z.enum(['in', 'free', 'consumption']) });
 const BatchItemsBody = z.object({ items: z.array(ClothesMetaBody).max(2000).default([]) });
 
 /** 从 JSON 文件读取泰格柜号映射配置（CLI --mapping <file.json> 用） */
@@ -673,12 +670,13 @@ export async function startTaigeLockerBridge(opts: TaigeLockerBridgeOptions): Pr
     }
     if (yuzuUrl && items.length) {
       try {
-        await callbackFetch(`${yuzuUrl}/api/lockers/bridge/cabinet-status`, {
+        const forwardRes = await callbackFetch(`${yuzuUrl}/api/lockers/bridge/cabinet-status`, {
           method: 'POST',
           headers: { 'content-type': 'application/json', authorization: `Bearer ${opts.token}` },
           body: JSON.stringify({ command, items }),
           signal: AbortSignal.timeout(opts.timeoutMs ?? 5000),
         });
+        if (!forwardRes.ok) req.log.warn({ status: forwardRes.status }, '泰格状态推送转发柚子返回非 2xx');
       } catch (err) {
         req.log.warn({ err }, '泰格状态推送转发柚子失败');
       }
@@ -822,6 +820,11 @@ export async function startMockTaigeServer(opts: { lidoId?: string; host?: strin
         c.sellStatus = '1';
         c.lastQrCode = str(row.qrCode);
         out.push(row);
+      } else if (action === '/clothes/setCabinetConsumption') {
+        c.runMode = '2';
+        c.sellStatus = '2';
+        c.lastQrCode = str(row.qrCode);
+        out.push(row);
       } else if (action === '/clothes/setCabinetOpen') {
         c.openCount += 1;
         c.lastQrCode = str(row.qrCode);
@@ -831,7 +834,7 @@ export async function startMockTaigeServer(opts: { lidoId?: string; host?: strin
     return answer(true, '0', out);
   };
 
-  for (const path of ['/clothes/setCabinetIn', '/clothes/setCabinetFree', '/clothes/setCabinetOpen', '/clothes/getCabinetStatus', '/clothes/getCardNumber']) {
+  for (const path of ['/clothes/setCabinetIn', '/clothes/setCabinetFree', '/clothes/setCabinetConsumption', '/clothes/setCabinetOpen', '/clothes/getCabinetStatus', '/clothes/getCardNumber']) {
     app.post(path, (req, reply) => handleClothes(req, reply, path));
   }
 

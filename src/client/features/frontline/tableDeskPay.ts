@@ -153,7 +153,7 @@ async function settleTables(c: FlowCtx, t: Tile, extra: readonly number[], onSet
   if (c.shift.required && !c.shift.ready) {
     const v = await c.kit.askFor({
       title,
-      prompt: '结账前要先开班：在柚子的结账面板里开班，再收款',
+      prompt: c.shift.checkMessage ? `${c.shift.checkMessage}，请在结账面板核对班次` : '结账前要先开班：在柚子的结账面板里开班，再收款',
       options: [
         { label: '打开柚子的结账面板', value: 'panel' },
         { label: '先不结', value: 'no' },

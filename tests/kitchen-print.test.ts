@@ -240,6 +240,152 @@ test('断网、缺纸不漏单', async ({ step }) => {
     // 换好纸以后：不再回补
     expect(await dispatch()).toBe(0);
   });
+  await step('缺纸卡死（TCP 能连但 0 回复）：下单前状态复核拦截并进等恢复队列，不误判中断也不漏单；装纸后按顺序补打且无重复', async () => {
+    // 先确保中厨打印机被识别为支持状态回包的机型并处于在线
+    hot.setMode('normal');
+    await checkDevicesOnce(ctx);
+    const before = await order([{ itemId: item['宫保鸡丁']!, quantity: 1, note: '缺纸前刚打完' }], 4800);
+    const beforeTicket = await ticketAt(before.orderNo, '中厨');
+    await dispatch();
+    await settle();
+    expect((await prints(beforeTicket.id)).map((p) => [p.reason, p.status])).toEqual([['first', 'done']]);
+
+    // 打印机突然进入缺纸卡死（尚未轮到心跳发现时，新单立即下达）
+    hot.setMode('silent_stall');
+    const during1 = await order([{ itemId: item['宫保鸡丁']!, quantity: 2, note: '缺纸期间单1' }], 4800 * 2);
+    const during2 = await order([{ itemId: item['宫保鸡丁']!, quantity: 3, note: '缺纸期间单2' }], 4800 * 3);
+    const t1 = await ticketAt(during1.orderNo, '中厨');
+    const t2 = await ticketAt(during2.orderNo, '中厨');
+    await dispatch();
+    await settle();
+    // 发前复核识别到缺纸卡死：设备标缺纸故障，两单都安全进入 waiting（不是 failed/DEVICE_INTERRUPTED）
+    expect((await prints(t1.id)).map((p) => [p.reason, p.status])).toEqual([['first', 'waiting']]);
+    expect((await prints(t2.id)).map((p) => [p.reason, p.status])).toEqual([['first', 'waiting']]);
+    const a = await alerts();
+    expect(a.printers.find((p) => p.deviceId === printer['中厨打印机'])).toMatchObject({ status: 'error', code: 'DEVICE_PAPER_OUT' });
+
+    // 再派发一次：触发缺纸前 2 分钟内已打完单据的缺纸回补，同时缺纸期间的两单不重复排队
+    await dispatch();
+    await settle();
+    expect((await prints(beforeTicket.id)).map((p) => [p.reason, p.status])).toEqual([
+      ['first', 'done'],
+      ['paper_out', 'waiting'],
+    ]);
+    expect(await prints(t1.id)).toHaveLength(1);
+    expect(await prints(t2.id)).toHaveLength(1);
+
+    // 换上新纸：心跳识别恢复在线，等恢复队列按顺序逐张补打，每张只出 1 次，无「上一次可能没打完」重复单
+    const h0 = hot.jobs.length;
+    hot.setMode('normal');
+    await checkDevicesOnce(ctx);
+    await resumeWaitingJobs(deps());
+    await settle();
+    expect((await prints(t1.id)).map((p) => [p.reason, p.status])).toEqual([['first', 'done']]);
+    expect((await prints(t2.id)).map((p) => [p.reason, p.status])).toEqual([['first', 'done']]);
+    expect((await prints(beforeTicket.id)).map((p) => [p.reason, p.status])).toEqual([
+      ['first', 'done'],
+      ['paper_out', 'done'],
+    ]);
+    const out = printed(hot, h0);
+    expect(out.filter((x) => x.includes('缺纸期间单1'))).toHaveLength(1);
+    expect(out.filter((x) => x.includes('缺纸期间单2'))).toHaveLength(1);
+    expect(out.filter((x) => x.includes('缺纸前刚打完'))).toHaveLength(1);
+    expect(out.some((x) => x.includes('上一次可能没打完'))).toBe(false);
+    expect(await dispatch()).toBe(0);
+  });
+  await step('打到一半断纸中断：立刻复探标缺纸故障，自动补打安全落入等恢复队列而非白白再次失败，装纸后必打一次', async () => {
+    // 专门建一台模拟「打到一半突然缺纸卡死」的打印机：第 1 次探测与发前探测正常回状态，收到打印字节即复位并进入无回复状态，装纸后恢复
+    let stalled = false;
+    const printedAfter: Buffer[] = [];
+    const midSrv = (await import('node:net')).default.createServer((socket) => {
+      socket.on('error', () => {});
+      const chunks: Buffer[] = [];
+      socket.on('data', (d) => {
+        // 状态查询（9 字节 DLE EOT 1/2/4）
+        if (d.length === 9 && d[0] === 0x10 && d[1] === 0x04) {
+          if (!stalled) socket.write(Buffer.from([0x16, 0x12, 0x12]));
+          return;
+        }
+        if (!stalled) {
+          // 首次收到打印字节时模拟打到一半缺纸断开，随后卡死不再回状态
+          stalled = true;
+          socket.resetAndDestroy();
+          return;
+        }
+        chunks.push(d);
+      });
+      socket.on('end', () => {
+        if (chunks.length) printedAfter.push(Buffer.concat(chunks));
+        socket.end();
+      });
+    });
+    await new Promise<void>((r) => midSrv.listen(0, '127.0.0.1', () => r()));
+    const midPort = (midSrv.address() as import('node:net').AddressInfo).port;
+    const origPrinterId = printer['西厨打印机']!;
+    try {
+      const dev = await api(ctx.app, ctx.owner, 'POST', '/api/devices', {
+        clientKey: randomUUID(),
+        code: 'PRN-MID-01',
+        name: '半途缺纸测试机',
+        kind: 'printer',
+        area: '后厨',
+        connection: 'network',
+        host: '127.0.0.1',
+        port: midPort,
+      });
+      expect(dev.status, JSON.stringify(dev.body)).toBe(200);
+      const midId = dev.body.id as number;
+      await checkDevicesOnce(ctx);
+      expect((await api(ctx.app, ctx.owner, 'PUT', `/api/admin/dining/stations/${station['西厨']}`, { name: '西厨', sortOrder: 1, active: true, printerDeviceId: midId })).status).toBe(200);
+
+      const o = await order([{ itemId: item['黑椒牛排']!, quantity: 1, note: '半途断纸必补' }], 8800);
+      const t = await ticketAt(o.orderNo, '西厨');
+      await dispatch();
+      await settle();
+      // 第一次发送中途断纸记 DEVICE_INTERRUPTED，同时立刻复探已把打印机标为缺纸故障
+      expect((await prints(t.id)).map((p) => [p.reason, p.status, p.errorCode])).toEqual([['first', 'failed', 'DEVICE_INTERRUPTED']]);
+      expect((await alerts()).printers.find((p) => p.deviceId === midId)).toMatchObject({ status: 'error', code: 'DEVICE_PAPER_OUT' });
+
+      // 下一轮派发自动排入 interrupted 补打：因为设备已标缺纸，安全进入 waiting（不会在没纸时直接失败消耗掉唯一自动补打机会）
+      await dispatch();
+      await settle();
+      expect((await prints(t.id)).map((p) => [p.reason, p.status])).toEqual([
+        ['first', 'failed'],
+        ['interrupted', 'waiting'],
+      ]);
+
+      // 装好纸恢复：只补打 1 次并成功出纸
+      stalled = false;
+      // 恢复后打印模式切换为正常收单
+      midSrv.removeAllListeners('connection');
+      midSrv.on('connection', (socket) => {
+        socket.on('error', () => {});
+        const chunks: Buffer[] = [];
+        socket.on('data', (d) => {
+          if (d.length === 9 && d[0] === 0x10 && d[1] === 0x04) {
+            socket.write(Buffer.from([0x16, 0x12, 0x12]));
+            return;
+          }
+          chunks.push(d);
+        });
+        socket.on('end', () => {
+          if (chunks.length) printedAfter.push(Buffer.concat(chunks));
+          socket.end();
+        });
+      });
+      await checkDevicesOnce(ctx);
+      await resumeWaitingJobs(deps());
+      await settle();
+      expect((await prints(t.id)).map((p) => [p.reason, p.status])).toEqual([
+        ['first', 'failed'],
+        ['interrupted', 'done'],
+      ]);
+      expect(printedAfter).toHaveLength(1);
+    } finally {
+      await api(ctx.app, ctx.owner, 'PUT', `/api/admin/dining/stations/${station['西厨']}`, { name: '西厨', sortOrder: 1, active: true, printerDeviceId: origPrinterId });
+      await new Promise<void>((r) => midSrv.close(() => r()));
+    }
+  });
   await step('发了一半（重启时还在发）：自动重打一次，单头写上一次可能没打完；再不行进横幅等人处理', async () => {
     const o = await order([{ itemId: item['黑椒牛排']!, quantity: 2 }], 8800 * 2);
     const t = await ticketAt(o.orderNo, '西厨');

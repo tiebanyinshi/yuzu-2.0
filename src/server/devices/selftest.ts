@@ -59,7 +59,10 @@ export async function runDeviceSelftest(log: (line: string) => void = () => {}):
     }
     printer.setMode('silent');
     p = await probe(ep, 'escpos', 600);
-    check('心跳：不回状态按在线', p.reachable && p.code === null, '连上但不回状态');
+    check('心跳：不回状态按在线', p.reachable && p.code === null && !p.statusReplied, '连上但不回状态');
+    printer.setMode('silent_stall');
+    p = await probe(ep, 'escpos', 600);
+    check('心跳：缺纸卡死无状态回复', p.reachable && p.code === null && !p.statusReplied, '连上但 0 字节状态回复');
     printer.setMode('normal');
 
     await printer.stop();

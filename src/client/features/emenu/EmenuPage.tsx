@@ -38,7 +38,7 @@ import { ExitKey, LeaveSheet, type LeaveAction } from './exit';
 import { TableDesk, type DeskResume } from './desk';
 import type { TabletOpened, TabletTable } from '@shared/emenu-menus';
 import { BiText, ModalButton, QueueBar, SmallDialog, SuccessModal, Toast } from './modals';
-import { DishDetail, OrderDrawer, RemarkDrawer, SearchOverlay, type CartRow } from './overlays';
+import { DishDetail, DishNoteDrawer, OrderDrawer, RemarkDrawer, SearchOverlay, type CartRow } from './overlays';
 import { flyToOrder, overlayNav } from './motion';
 import { PageCanvas, type PageCtx } from './pages';
 import { EmenuTemplatesProvider } from './templates';
@@ -73,7 +73,7 @@ import {
   type TableSession,
 } from './store';
 import { OptionsDrawer, type PickedOptions } from './options';
-import { cartRows, optionLineKeys, withOptionLines } from './cart';
+import { cartRows, optionLineKeys, withLineNote, withOptionLines } from './cart';
 import { dishDetail, indexMenu, type FlatPage } from './catalog';
 import { NoMenu, PageDots, useMenuNavigation } from './navigation';
 import { ConfirmOrder, PendingOrderModal, STAFF_EXTRA } from './orderDialogs';
@@ -117,6 +117,7 @@ type Overlay =
   | { kind: 'search' }
   | { kind: 'drawer'; tab: 'cart' | 'ordered' }
   | { kind: 'remark' }
+  | { kind: 'dishNote'; key: string }
   | { kind: 'confirm'; total: number }
   | { kind: 'notice'; text: Both }
   /** queued：断网时存在了这台平板上（餐厅第 3b 批） */
@@ -951,8 +952,8 @@ export function EmenuPage() {
   };
   const inMenu = phase === 'menu' && !!session;
   const menuNodes = layout.doc.screens.menu?.nodes ?? NO_NODES;
-  // 抽屉里换内容（未下单 ⇄ 备注）：新的那一块不重新滑进来
-  const swap = cameFrom.current === 'drawer' || cameFrom.current === 'remark';
+  // 抽屉里换内容（未下单 ⇄ 备注 / 单品备注）：新的那一块不重新滑进来
+  const swap = cameFrom.current === 'drawer' || cameFrom.current === 'remark' || cameFrom.current === 'dishNote';
   return (
     <Stage testId="emenu" motion={menu.rules.motion} lang={shown} big={previewView?.size ? previewView.size === 'big' : menu.rules.textSize !== 'design'} vars={layout.vars}>
       <LangProvider value={shown}>
@@ -1118,6 +1119,7 @@ export function EmenuPage() {
               problem={cartProblem}
               callStaff={requirePin}
               onQuantity={setQuantity}
+              onDishNote={(key) => setOverlay({ kind: 'dishNote', key })}
               onRemark={() => setOverlay({ kind: 'remark' })}
               onSubmit={() => {
                 // 工作台的预览（预览码打开的草稿）：不能下单
@@ -1152,6 +1154,27 @@ export function EmenuPage() {
               onDone={() => setOverlay({ kind: 'drawer', tab: 'cart' })}
             />
           )}
+          {inMenu &&
+            overlay?.kind === 'dishNote' &&
+            (() => {
+              const row = rows.find((r) => r.key === overlay.key);
+              if (!row) return null;
+              return (
+                <DishNoteDrawer
+                  dishName={row.names.main}
+                  initialNote={row.note ?? ''}
+                  avoidOptions={menu.rules.avoidOptions}
+                  optionsEn={optionsEn}
+                  swap={swap}
+                  tableName={session.tableName}
+                  onSave={(note) => {
+                    setCart((c) => withLineNote(c, overlay.key, note));
+                    setOverlay({ kind: 'drawer', tab: 'cart' });
+                  }}
+                  onClose={() => setOverlay({ kind: 'drawer', tab: 'cart' })}
+                />
+              );
+            })()}
           {inMenu && overlay?.kind === 'confirm' && (
             <ConfirmOrder
               session={session}
@@ -1183,6 +1206,7 @@ export function EmenuPage() {
                     ...(l.methods?.length ? { methods: l.methods } : {}),
                     ...(l.addonOf ? { addonOf: cart.findIndex((x) => cartKey(x) === l.addonOf) } : {}),
                     ...(l.swaps?.length ? { swaps: l.swaps } : {}),
+                    ...(l.note?.trim() ? { note: l.note.trim() } : {}),
                   })),
                   avoid: remark.avoid,
                   serve: remark.serve,

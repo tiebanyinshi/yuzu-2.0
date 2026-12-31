@@ -542,12 +542,12 @@ test.describe('8.0.10 点餐系统 · 平板电子菜单', () => {
       await pad.mouse.click(100, 400);
       await expect(pad.getByTestId('emenu-drawer')).toBeHidden();
 
-      // ⑨ 门店系统这边：账单上有这两道菜（餐饮、带整单备注），厨房屏上写着送到哪张桌、经办人是服务员
+      // ⑨ 门店系统这边：账单上有这两道菜（餐饮、单品备注不混整单备注），厨房屏上写着送到哪张桌、整单备注与经办人
       const lines = (await getJson<{ lines: Line[] }>(page, `/api/frontdesk/visits/${visitId}`)).lines.filter((l) => l.status === 'active');
       expect(lines.map((l) => [l.name, l.quantity, l.source, l.kitchen?.note]).sort()).toEqual(
         [
-          [ITEMS[2].name, 1, 'dining', '不加香菜，少辣，即起，鱼要嫩一点'],
-          [ITEMS[1].name, 2, 'dining', '不加香菜，少辣，即起，鱼要嫩一点'],
+          [ITEMS[2].name, 1, 'dining', ''],
+          [ITEMS[1].name, 2, 'dining', ''],
         ].sort(),
       );
       const kitchen = (await getJson<KitchenBoard>(page, '/api/kitchen')).items.filter((i) => i.visitId === visitId);
@@ -555,6 +555,7 @@ test.describe('8.0.10 点餐系统 · 平板电子菜单', () => {
       const clerk = (await getJson<StaffRecord[]>(page, '/api/staff')).find((s) => s.username === 'xiaozhou')!;
       for (const k of kitchen) {
         expect(k.deliverTo).toBe(table);
+        expect(k.orderNote).toBe('不加香菜，少辣，即起，鱼要嫩一点');
         expect(k.postedByName).toBe(clerk.displayName);
         expect(k.tagCode).toBe(tag);
       }
@@ -919,13 +920,13 @@ test.describe('8.0.10 点餐系统 · 平板电子菜单', () => {
     await expect(page.getByTestId('emenu-remark-不加香菜')).toHaveText('No cilantro');
     await page.getByTestId('emenu-remark-不加香菜').click();
     await page.getByTestId('emenu-remark-done').click();
-    await expect(page.getByTestId('emenu-remark-open')).toHaveText('Notes: No cilantro');
+    await expect(page.getByTestId('emenu-remark-open')).toHaveText('Order notes: No cilantro');
     // 换回中文：同一份备注显示中文
     await page.mouse.click(100 * scale + stage.x, 400 * scale + stage.y);
     await expect(page.getByTestId('emenu-drawer')).toBeHidden();
     await page.getByTestId('emenu-lang').click();
     await page.getByTestId('emenu-order-open').click();
-    await expect(page.getByTestId('emenu-remark-open')).toHaveText('备注：不加香菜');
+    await expect(page.getByTestId('emenu-remark-open')).toHaveText('整单备注：不加香菜');
     await page.mouse.click(100 * scale + stage.x, 400 * scale + stage.y);
 
     // 页面被系统刷新：这一次点餐的语言还在；结束点餐回到中文（下一位客人从中文开始）

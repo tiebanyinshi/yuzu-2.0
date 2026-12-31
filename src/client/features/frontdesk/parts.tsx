@@ -364,7 +364,8 @@ export function TagChip({
   onClick: () => void;
 }) {
   const out = outOf(tag);
-  const state = tag.locked ? `锁定（${tag.lockReason}）` : out ? `${TAG_SERVICE_LABELS[out]} ${tag.serviceNote ?? ''}` : (issuing ?? '空闲');
+  const faultText = !tag.locked && !out && tag.lockerFault ? (tag.lockerFault === 'comm_fault' ? '锁离线（自动分牌已跳过）' : '锁具异常（自动分牌已跳过）') : null;
+  const state = tag.locked ? `锁定（${tag.lockReason}）` : out ? `${TAG_SERVICE_LABELS[out]} ${tag.serviceNote ?? ''}` : (faultText ?? issuing ?? '空闲');
   return (
     <button
       type="button"
@@ -372,14 +373,16 @@ export function TagChip({
       data-testid={`tag-${tag.code}`}
       data-state={tag.locked ? 'locked' : (out ?? 'free')}
       aria-label={`手牌 ${tag.code}，${ZONE_LABELS[tag.zone].title}${tag.kind === 'vip' ? `，VIP ${tag.vipLevel} 级` : ''}，${state}`}
-      title={tag.locked || out || issuing ? state : '空闲，点此发牌'}
+      title={tag.locked || out || faultText || issuing ? state : '空闲，点此发牌'}
       className={cn(
         'tap relative num flex h-[34px] min-w-[74px] items-center justify-center gap-1 rounded-[10px] border px-2 text-[14px] font-bold transition-[box-shadow,border-color,background-color] duration-150 active:scale-[0.98]',
         tag.locked
           ? 'border-clay/30 bg-[repeating-linear-gradient(135deg,var(--color-paper-2)_0_6px,var(--color-paper-3)_6px_7px)] text-clay'
           : out
             ? TAG_SERVICE_STYLE[out]
-            : 'border-dashed border-line-strong bg-paper/60 text-ink-2 hover:border-pine hover:bg-card hover:text-pine',
+            : faultText
+              ? 'border-clay/40 bg-clay-soft/40 text-clay'
+              : 'border-dashed border-line-strong bg-paper/60 text-ink-2 hover:border-pine hover:bg-card hover:text-pine',
         matched && 'ring-2 ring-yuzu ring-offset-1 ring-offset-paper',
         primaryMatch && 'shadow-lift',
       )}
@@ -387,7 +390,8 @@ export function TagChip({
       {tag.locked && <Lock className="size-3" />}
       {out && <TriangleAlert className="size-3" />}
       {tag.code}
-      {issuing && !matched && <span className="text-[12px] font-semibold text-yuzu-deep">在发</span>}
+      {faultText && !matched && <span className="text-[12px] font-semibold text-clay">{tag.lockerFault === 'comm_fault' ? '离线' : '异常'}</span>}
+      {!faultText && issuing && !matched && <span className="text-[12px] font-semibold text-yuzu-deep">在发</span>}
     </button>
   );
 }

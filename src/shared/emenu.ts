@@ -4,6 +4,8 @@
 // 下单走的是点单页同一条挂账路径（frontdesk/bills.ts 的 postChargesTx），这里只管菜单怎么排、怎么显示，以及点餐单这张记录。
 // 没定的规则按默认（PENDING_DECISIONS.md「8.0.10」DC1–DC18，待确认），能调的在后台「电子菜单 → 设置」里改。
 
+import { MAX_DISH_NOTE } from './dining';
+import { MAX_ORDER_NOTE } from './dining-v8115';
 import type { DishMethodGroup, DishMethodOption, DishSwapChoice } from './dishes';
 import { normalizeTagCode, tagDigits } from './frontdesk';
 import { EMENU_GRID_ARRANGE_HINTS, gridSpecLabel, isGridLayout, parseGridLayout, type EmenuGridLayout } from './emenu-grid';
@@ -87,8 +89,10 @@ export const DEFAULT_EMENU_RULES: EmenuRules = {
 export const EMENU_PIN_LENGTH = 6;
 /** 自定义备注最多 30 个字（DC7） */
 export const EMENU_MAX_CUSTOM_NOTE = 30;
-/** 拼好的整单备注最多 100 个字（出品单的口味备注，迁移 121 放宽到 100） */
-export const EMENU_MAX_NOTE = 100;
+/** 拼好的整单备注最多 60 个字（与 kitchen_items.order_note 的 MAX_ORDER_NOTE 一致） */
+export const EMENU_MAX_NOTE = MAX_ORDER_NOTE;
+/** 平板单道菜的备注最多 40 个字（与点单页 MAX_DISH_NOTE 一致） */
+export const EMENU_MAX_DISH_NOTE = MAX_DISH_NOTE;
 /** 一单最多 30 行（与点单页相同，DC18） */
 export const EMENU_MAX_LINES = 30;
 export const EMENU_MAX_AVOID_OPTIONS = 12;
@@ -617,6 +621,8 @@ export interface EmenuOrderLineInput {
   addonOf?: number;
   /** 8.1.17（BW7）：套餐换菜（套餐里的哪一样换成哪一样） */
   swaps?: DishSwapChoice[];
+  /** 单道菜的口味/忌口备注（只印在这道菜下面；整单备注走 avoid/serve/customNote，不复制到每道菜） */
+  note?: string;
 }
 
 /** 下单的内容（不含点单密码）：结果待确认时本机保存的就是这一份，重提时原样再发 */

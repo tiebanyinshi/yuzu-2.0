@@ -8,7 +8,7 @@ import { createServer } from 'node:http';
 import type { AddressInfo } from 'node:net';
 import { expect } from 'vitest';
 import { test } from './steps';
-import { computeLockerSyncIssues } from '../src/shared/lockers';
+import { computeLockerSyncIssues, isLockerNeedsCleaning } from '../src/shared/lockers';
 import { createLockerController } from '../src/server/devices/locker-controller';
 import { applyServerNetTuning, resolveDnsResultOrder } from '../src/server/lib/net-tuning';
 import { isNetworkPrinterDisabled } from '../src/server/modules/devices';
@@ -99,14 +99,14 @@ test('泰格 V4.0 柜号映射、回包解析与异常判定（不要数据库�
     expect(isNetworkPrinterDisabled({ PRINTER_NETWORK_DISABLED: 'false' })).toBe(false);
   });
 
-  await step('同步异常判定：下发失败/待确认、硬件故障、在店与远端模式不一致、芯片号不一致', () => {
+  await step('同步异常与免清洁卡待打扫判定：下发失败/待确认、硬件故障、在店与远端模式不一致；忽略芯片号字节序差异', () => {
     expect(
       computeLockerSyncIssues({
         inStore: true,
         syncStatus: 'synced',
         remoteMode: 'in',
         remoteRunStatus: 'ok',
-        remoteCardUid: '04A1B2C3',
+        remoteCardUid: '0499AA11',
         localCardUid: '04A1B2C3',
       }),
     ).toEqual([]);
@@ -119,7 +119,25 @@ test('泰格 V4.0 柜号映射、回包解析与异常判定（不要数据库�
         remoteCardUid: '0499AA11',
         localCardUid: '04A1B2C3',
       }),
-    ).toEqual(['hardware_fault', 'sync_error', 'mode_mismatch', 'card_mismatch']);
+    ).toEqual(['hardware_fault', 'sync_error', 'mode_mismatch']);
+    expect(
+      computeLockerSyncIssues({
+        inStore: true,
+        syncStatus: 'synced',
+        desiredMode: 'consumption',
+        remoteMode: 'consumption',
+        remoteRunStatus: 'ok',
+      }),
+    ).toEqual([]);
+    expect(
+      computeLockerSyncIssues({
+        inStore: true,
+        syncStatus: 'synced',
+        desiredMode: 'in',
+        remoteMode: 'consumption',
+        remoteRunStatus: 'ok',
+      }),
+    ).toEqual(['mode_mismatch']);
     expect(
       computeLockerSyncIssues({
         inStore: false,
@@ -130,6 +148,13 @@ test('泰格 V4.0 柜号映射、回包解析与异常判定（不要数据库�
         localCardUid: '04A1B2C3',
       }),
     ).toEqual(['hardware_fault', 'sync_error', 'mode_mismatch']);
+
+    expect(isLockerNeedsCleaning({ inStore: false, desiredSource: 'checkout' })).toBe(true);
+    expect(isLockerNeedsCleaning({ inStore: false, desiredSource: 'swap_out' })).toBe(true);
+    expect(isLockerNeedsCleaning({ inStore: false, desiredSource: 'dirty' })).toBe(true);
+    expect(isLockerNeedsCleaning({ inStore: false, desiredSource: 'cleaned' })).toBe(false);
+    expect(isLockerNeedsCleaning({ inStore: false, desiredSource: 'cancel' })).toBe(false);
+    expect(isLockerNeedsCleaning({ inStore: true, desiredSource: 'checkout' })).toBe(false);
   });
 });
 
@@ -178,9 +203,16 @@ test('泰格 V4.0 柜锁桥端到端 HTTP 联调（不要数据库）', async ({
       const blocked = await ctl.setClothesMode({ code: 'B9999', zone: 'male', kind: 'normal' }, 'in');
       expect(blocked).toMatchObject({ ok: false, uncertain: false, message: expect.stringContaining('白名单') });
 
-      // 字符串格式：进场解锁 + 远程开柜 + 空闲关锁
+      // 字符串格式：进场解锁 + 消费禁开临时锁柜 + 远程开柜 + 空闲关锁
       expect(await ctl.setClothesMode({ code: 'A8060', zone: 'male', kind: 'normal' }, 'in')).toMatchObject({ ok: true, uncertain: false });
       expect(taige.cabinets.get('A|8060|1')?.runMode).toBe('1');
+      expect(await ctl.setClothesMode({ code: 'A8060', zone: 'male', kind: 'normal' }, 'consumption')).toMatchObject({
+        ok: true,
+        mode: 'consumption',
+        uncertain: false,
+        message: expect.stringContaining('消费禁开'),
+      });
+      expect(taige.cabinets.get('A|8060|1')?.runMode).toBe('2');
       expect(await ctl.open('A8060', { zone: 'male', kind: 'normal' })).toMatchObject({ opened: true, uncertain: false });
       expect(taige.cabinets.get('A|8060|1')?.openCount).toBe(1);
 

@@ -74,6 +74,8 @@ export interface KitchenSlipV2Model {
   lines: KitchenSlipV2Line[];
   footerLeft: string;
   footerRight: string;
+  /** 店主 2026-12-31：整单备注只显示在最下面一行说明 */
+  orderNote: string | null;
 }
 
 function delayMinutesLabel(from: Date, to: Date): string | null {
@@ -160,9 +162,7 @@ export function buildKitchenSlipV2Model(d: KitchenTicketDoc, meta: KitchenSlipMe
       body: d.change.note.trim() || CHANGE_DEFAULT_LEADS[d.change.kind],
     });
   }
-  if (d.orderNote.trim()) {
-    callouts.push({ kicker: '整单备注', body: d.orderNote.trim() });
-  }
+  const orderNote = d.orderNote.trim() || null;
 
   const showCheckbox = !d.change && d.title !== '分单';
   const lines: KitchenSlipV2Line[] = d.lines.map((l) => {
@@ -208,6 +208,7 @@ export function buildKitchenSlipV2Model(d: KitchenTicketDoc, meta: KitchenSlipMe
     lines,
     footerLeft: d.orderNo,
     footerRight,
+    orderNote,
   };
 }
 
@@ -572,6 +573,17 @@ function layoutAndPaint(p: Painter, m: KitchenSlipV2Model): number {
     for (const l of p.wrap(m.footerRight, CONTENT_W, footFs, false)) {
       p.drawText(l, PAD_X + CONTENT_W, y, footFs, { align: 'right' });
       y += 28;
+    }
+  }
+
+  // 7. 整单备注（店主 2026-12-31：统一显示在最下面一行说明）
+  if (m.orderNote) {
+    y += 8;
+    p.drawDashedLine(PAD_X, y, CONTENT_W, 3, 6, 2);
+    y += 12;
+    for (const line of p.wrap(`整单备注：${m.orderNote}`, CONTENT_W, 28, true)) {
+      p.drawText(line, PAD_X, y, 28, { bold: true });
+      y += 37;
     }
   }
 

@@ -2,12 +2,13 @@
 // 真机没到时代替：浏览器验收、集成测试、device-selftest 与命令行 device-printer-mock 都用它。
 //
 // 模式：normal 正常；paper_out 缺纸；cover_open 开盖；fault 故障；silent 不回状态（有的型号网口不回）；
+// silent_stall 缺纸卡死（模拟爱普生 TM-T83III 缺纸停机：TCP 仍能连上，但既不回状态字节也不关闭打印连接）；
 // drop 收到打印内容就复位连接（模拟发送到一半断开）。stop() 关掉端口（模拟拔线），start() 在同一端口重新开（插回）。
 
 import net from 'node:net';
 import { decodePrintedText } from './escpos';
 
-export const MOCK_PRINTER_MODES = ['normal', 'paper_out', 'cover_open', 'fault', 'silent', 'drop'] as const;
+export const MOCK_PRINTER_MODES = ['normal', 'paper_out', 'cover_open', 'fault', 'silent', 'silent_stall', 'drop'] as const;
 export type MockPrinterMode = (typeof MOCK_PRINTER_MODES)[number];
 
 export interface MockPrinter {
@@ -74,7 +75,7 @@ export async function startMockPrinter(opts: { host?: string; port?: number; mod
         socket.resetAndDestroy();
         return;
       }
-      if (replies.length > 0 && mode !== 'silent') {
+      if (replies.length > 0 && mode !== 'silent' && mode !== 'silent_stall') {
         const send = () => {
           if (!socket.destroyed) socket.write(Buffer.from(replies));
         };
@@ -83,6 +84,7 @@ export async function startMockPrinter(opts: { host?: string; port?: number; mod
       }
     });
     socket.on('end', () => {
+      if (mode === 'silent_stall') return;
       if (content.length > 0 && !reset) {
         const job = Buffer.from(content);
         printer.jobs.push(job);
