@@ -229,11 +229,17 @@ export function endAsk(u: EndUsage, p: Pricing | null, minutes: number): { promp
   };
 }
 
+/** 用了多久：和计费的分钟数不一样的（起步 2 小时、按单位进位）两样都写，原来只写计费的，玩了 5 分钟也写 120 分钟 */
+export function playedText(d: UsageDetail, now: number): string {
+  const used = usageMinutes(d, now);
+  return d.fee && d.fee.chargedMinutes !== used ? `用了 ${used} 分钟，按 ${d.fee.chargedMinutes} 分钟收` : `${used} 分钟`;
+}
+
 /** 结束以后「刚刚」写的：挂了多少；没设计费、没挂钱的提醒场次费到收银台挂（tone warn） */
 export function endedSay(d: UsageDetail, now: number): { title: string; body: string; tone: 'ok' | 'warn' } {
   if (d.fee) {
     return {
-      title: `${d.spaceCode} 结束了：${d.fee.chargedMinutes} 分钟 ${formatYuan(d.fee.amount + d.fee.openFee)}，挂到手牌 ${d.tagCode}`,
+      title: `${d.spaceCode} 结束了：${playedText(d, now)} ${formatYuan(d.fee.amount + d.fee.openFee)}，挂到手牌 ${d.tagCode}`,
       body: `收银台可以接着给手牌 ${d.tagCode} 结账了 · 使用单 ${d.usageNo}`,
       tone: 'ok',
     };

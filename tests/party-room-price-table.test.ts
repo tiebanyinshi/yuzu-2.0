@@ -212,5 +212,37 @@ test('轰趴房按价格表（5e-3a）', async ({ step }) => {
     await endUsage(deps, Number(open1!.id), { clientKey: randomUUID() }, { actor: actor() });
   });
 
+  await step('选的那一档会撞上预订：先提示，确认占用才开；撞不上的那一档照开；开着的房占满这一档，不能再约（试营业前排查，2026-12-31）', async () => {
+    const tomorrow = new Date(Date.now() + 86_400_000).toLocaleDateString('sv-SE', { timeZone: 'Asia/Shanghai' });
+    const slotsOf = async () => {
+      const q = new URLSearchParams({ kind: 'space', date: tomorrow, spaceId: String(partyRoom), durationMinutes: '120' });
+      return (await api(ctx.app, ctx.clerk, 'GET', `/api/bookings/slots?${q}`)).body as { startsAt: string; free: number }[];
+    };
+    const body = { guestName: '电话客人', guestPhone: '13900000002', kind: 'space', spaceId: partyRoom, durationMinutes: 120, guests: 8 };
+    const free = (await slotsOf()).filter((x) => x.free > 0);
+    const b = await api(ctx.app, ctx.clerk, 'POST', '/api/bookings', { ...body, clientKey: randomUUID(), startsAt: free[0]!.startsAt });
+    expect(b.status, JSON.stringify(b.body)).toBe(200);
+    // 5 个小时以后有人约了这一间（用例几点跑都一样：直接改库里的时刻）
+    await ctx.sql`UPDATE bookings SET starts_at = now() + interval '5 hours', ends_at = now() + interval '7 hours' WHERE id = ${Number(b.body.id)}`;
+    const g = await enter();
+    const no = await open(g.tagCode, { tierHours: 12 });
+    expect([no.status, errCode(no)]).toEqual([409, 'SPACE_BOOKED']);
+    expect((no.body as { error: { message: string } }).error.message).toMatch(/P301 \d\d:\d\d 有预订，开 12 小时档会撞上/);
+    const short = await open(g.tagCode, { tierHours: 4 });
+    expect(short.status, JSON.stringify(short.body)).toBe(200);
+    await endUsage(deps, (short.body as UsageDetail).id, { clientKey: randomUUID() }, { actor: actor() });
+    const u = await open(g.tagCode, { tierHours: 12, useReserved: true });
+    expect(u.status, JSON.stringify(u.body)).toBe(200);
+    // 明天头一个能约的时段开始开的 12 小时档：往后 12 小时里的都占着
+    const first = free[0]!.startsAt;
+    const ahead = Math.round((Date.parse(first) - Date.now()) / 60_000);
+    await ageUsage((u.body as UsageDetail).id, -ahead);
+    const now = await slotsOf();
+    expect(now.filter((x) => Date.parse(x.startsAt) >= Date.parse(first) && Date.parse(x.startsAt) < Date.parse(first) + 11 * 3_600_000).every((x) => x.free === 0)).toBe(true);
+    expect(now.filter((x) => Date.parse(x.startsAt) >= Date.parse(first) + 3 * 3_600_000 && Date.parse(x.startsAt) < Date.parse(first) + 11 * 3_600_000).length).toBeGreaterThan(0);
+    await ageUsage((u.body as UsageDetail).id, ahead);
+    await endUsage(deps, (u.body as UsageDetail).id, { clientKey: randomUUID() }, { actor: actor() });
+  });
+
   await step('自检', selfCheck);
 });

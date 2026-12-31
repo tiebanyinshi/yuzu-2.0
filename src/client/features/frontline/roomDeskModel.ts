@@ -4,7 +4,7 @@
  */
 import { categoryIdOfKey, isBathVenueItem, itemFitsRoom, itemNotFitText, roomFitLevel, type ItemFit, type RoomWaitView } from '@shared/room-waits';
 import { tierPrice, type PriceTier } from '@shared/catalog';
-import type { BoardTechnician } from '@shared/clockroom';
+import { DEFAULT_CLOCKROOM_RULES, type BoardTechnician } from '@shared/clockroom';
 import { TAG_CODE_PATTERN, normalizeTagCode } from '@shared/frontdesk';
 import type { TagCardFound } from '@shared/frontdesk-risk';
 import { formatYuan } from '@shared/money';
@@ -26,9 +26,10 @@ import {
 } from '@shared/room-center';
 import { spaceLabel } from '@shared/spaces';
 import { usageOthers, usagePrimary } from '@shared/usages';
-import { canServe, gradeLabel, gradeTier, tierFor, tierLabelsOf, type TechnicianRules } from '@shared/technicians';
+import { bookingInWay, canServe, gradeLabel, gradeTier, tierFor, tierLabelsOf, type TechnicianRules } from '@shared/technicians';
 import type { ServiceItem } from '@shared/types';
-import { formatDateTime } from '../../lib/utils';
+import { serverNowMs } from '../../lib/serverClock';
+import { formatDateTime, formatTime } from '../../lib/utils';
 import { genderText } from './clockDeskModel';
 import { SWIPE_SLOW_GAP_MS } from './deskCard';
 import type { Ask, useAsk } from './deskKit';
@@ -221,12 +222,16 @@ export const opensUsageRoom = (r: Pick<RoomCard, 'spaceId' | 'kind' | 'businessT
  */
 const PARTY_LEAD_KEYS = ['F8', 'dd'] as const;
 const ARRANGE_LEAD_KEY = 'arrange' as const;
-export const needsArrangeInRoom = (r: Pick<RoomCard, 'spaceId' | 'kind' | 'businessType' | 'status' | 'guests'> & { wormhole?: unknown }) =>
-  r.status === 'in_use' &&
-  r.spaceId !== null &&
-  hostsTechnicians(r.kind, r.businessType, !!r.wormhole) &&
-  r.guests.every((g) => g.sessions.every((s) => s.status === 'done')) &&
-  r.guests.some((g) => g.registrationId !== null && !g.pending);
+type ArrangeRoom = Pick<RoomCard, 'spaceId' | 'kind' | 'businessType' | 'status' | 'guests'> & { wormhole?: unknown };
+/**
+ * 房里现在没有进行中项目、能再给安排的几位（登记过、不在候排）。几位客人同房时先做完、退了项目的也算：
+ * 原来要等同房的人全做完才出「安排项目」，这位客人想接着做，右栏一个按钮都没有（试营业前排查，2026-12-31）
+ */
+export const idleGuestsOf = (r: ArrangeRoom) =>
+  r.status === 'in_use' && r.spaceId !== null && hostsTechnicians(r.kind, r.businessType, !!r.wormhole)
+    ? r.guests.filter((g) => g.registrationId !== null && !g.pending && g.sessions.every((s) => s.status === 'done'))
+    : [];
+export const needsArrangeInRoom = (r: ArrangeRoom) => idleGuestsOf(r).length > 0 && r.guests.every((g) => g.sessions.every((s) => s.status === 'done'));
 export function partyLeadActs<A extends { key: string; on: boolean }>(r: Parameters<typeof partyOpen>[0] & Parameters<typeof needsArrangeInRoom>[0], acts: readonly A[]): { lead: A[]; rest: A[] } {
   const keys: readonly string[] = partyOpen(r) ? PARTY_LEAD_KEYS : needsArrangeInRoom(r) ? [ARRANGE_LEAD_KEY] : [];
   if (!keys.length) return { lead: [], rest: [...acts] };
@@ -426,14 +431,36 @@ export function cantServe(t: BoardTechnician, item: ServiceItem | null, rules: T
 /** 选技师的列表只列做得了这个项目的（1206-04「等级不对的不列」）；敲 #工号 点到做不了的照旧说明为什么 */
 export const canDo = (item: ServiceItem | null, rules: TechnicianRules | undefined, dualTier: PriceTier | null) => (t: BoardTechnician) => !cantServe(t, item, rules, dualTier);
 
+/** 现在派他做这个项目，会不会撞上他接下来的预约（服务端派钟同一个算法；项目没写时长的按 60 分钟） */
+const bookedOver = (t: BoardTechnician, item: ServiceItem | null, nowMs: number) => bookingInWay(t.booking, nowMs, item?.durationMinutes ?? DEFAULT_CLOCKROOM_RULES.defaultMinutes);
+
 /**
  * 轮钟的队：在牌上、空闲、能做这个项目的，按排位；第一位就是该派的。
- * 技师板块第 4 批（JF1）：按全店总排位排（兼做的也算）——以前按各工种自己的号排，几个工种的号混在一起比不出先后
+ * 技师板块第 4 批（JF1）：按全店总排位排（兼做的也算）——以前按各工种自己的号排，几个工种的号混在一起比不出先后。
+ * 这一钟会撞上他接下来预约的跳过：服务端派给他会拒绝、算「该派给谁」时也不算他（试营业前排查，2026-12-31）
  */
-export const rotationQueue = (techs: BoardTechnician[], item: ServiceItem | null, rules: TechnicianRules | undefined, dualTier: PriceTier | null) =>
+export const rotationQueue = (techs: BoardTechnician[], item: ServiceItem | null, rules: TechnicianRules | undefined, dualTier: PriceTier | null, nowMs = serverNowMs()) =>
   techs
-    .filter((t) => t.state === 'on' && t.listed && !t.busy && !t.suspendedAt && !cantServe(t, item, rules, dualTier))
+    .filter((t) => t.state === 'on' && t.listed && !t.busy && !t.suspendedAt && !bookedOver(t, item, nowMs) && !cantServe(t, item, rules, dualTier))
     .sort((a, b) => (a.totalPosition ?? a.position!) - (b.totalPosition ?? b.position!));
+
+/** 选技师那一行小字：在钟上、派了还没到房（busyTail 接在后面，例如「，点钟要等钟」）、暂离、空闲；今天接下来有预约的写几点 */
+export function techNowText(t: Pick<BoardTechnician, 'busy' | 'state' | 'booking'>, busyTail = ''): string {
+  if (t.busy) return `${t.busy.status === 'serving' ? '在钟上' : '派了还没到房'}${busyTail}`;
+  const at = t.booking ? formatTime(t.booking.startsAt) : '';
+  if (t.booking?.locked) return `${at} 有预约，已锁给预约的客人`;
+  return `${t.state === 'rest' ? '暂离' : '空闲'}${at ? ` · ${at} 有预约` : ''}`;
+}
+
+/**
+ * 选技师的弹窗一次列得下 max 位（数字键只有 1～9）：都列得下就照工号；列不下的先列现在能派的（空闲、不撞预约），再列暂离的，
+ * 有约、在钟上的排最后，另外写一句还有几位——以前只列工号最小的 8 位，后面空着的看不见，也没说（试营业前排查，2026-12-31）
+ */
+export function techChoices(list: BoardTechnician[], item: ServiceItem | null, max: number, nowMs = serverNowMs()): { shown: BoardTechnician[]; more: string } {
+  if (list.length <= max) return { shown: [...list].sort(byTechNo), more: '' };
+  const rank = (t: BoardTechnician) => (t.busy ? 3 : bookedOver(t, item, nowMs) ? 2 : t.state === 'rest' ? 1 : 0);
+  return { shown: [...list].sort((a, b) => rank(a) - rank(b) || byTechNo(a, b)).slice(0, max), more: `；还有 ${list.length - max} 位没列，敲 #工号 一样能选` };
+}
 
 /** 这一钟按哪一档、单价多少（分）；价格跟技师等级时档次由技师定，提交时不带档次 */
 export function priceFor(item: ServiceItem, tech: BoardTechnician | null, rules: TechnicianRules | undefined, picked: PriceTier | null) {
@@ -685,8 +712,11 @@ export function projectRoomActions(
   const hasServing = open.some((x) => x.s.status === 'serving');
   const hasAddable = open.some((x) => x.g.registrationId !== null && !x.g.pending);
   const permWhy = '要「房内项目操作」或「钟房派钟」权限';
+  const idle = idleGuestsOf(sel).map((g) => g.tagCode);
+  // 同房还有人在做的：写明是给先做完的哪一位
+  const idleName = hasOpen ? `给 ${idle[0]}${idle.length > 1 ? ` 等 ${idle.length} 位` : ''} 安排项目` : '安排项目';
   return [
-    ...(needsArrangeInRoom(sel) ? [{ key: 'arrange', name: '安排项目', on: roomActions, why: permWhy, run: arrange, noKbd: true }] : []),
+    ...(idle.length ? [{ key: 'arrange', name: idleName, on: roomActions, why: permWhy, run: arrange, noKbd: true }] : []),
     {
       key: 'F2',
       name: '加钟',

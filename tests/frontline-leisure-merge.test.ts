@@ -76,7 +76,7 @@ test('休闲娱乐 · 结束那一问', async ({ step }) => {
   });
   await step('结束以后：挂了钱的写金额；没挂钱的提醒场次费（warn）', () => {
     const base = { spaceCode: 'NB03', tagCode: 'A8071', usageNo: 'U1', openedAt: '2026-12-03T10:00:00Z', closedAt: '2026-12-03T10:30:00Z' } as UsageDetail;
-    expect(endedSay({ ...base, fee: { amount: 3900, chargedMinutes: 95, openFee: 500 } }, 0)).toMatchObject({ title: 'NB03 结束了：95 分钟 ¥44.00，挂到手牌 A8071', tone: 'ok' });
+    expect(endedSay({ ...base, fee: { amount: 3900, chargedMinutes: 95, openFee: 500 } }, 0)).toMatchObject({ title: 'NB03 结束了：用了 30 分钟，按 95 分钟收 ¥44.00，挂到手牌 A8071', tone: 'ok' });
     const s = endedSay({ ...base, fee: null }, 0);
     expect(s.tone).toBe('warn');
     expect(s.body).toContain('场次费等请到收银台挂到手牌 A8071');

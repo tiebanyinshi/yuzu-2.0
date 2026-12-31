@@ -22,7 +22,6 @@ import type { RoomHolds } from './roomDeskHolds';
 import {
   askTag,
   askTier,
-  byTechNo,
   canDo,
   canHostByHand,
   cantServe,
@@ -34,7 +33,9 @@ import {
   priceFor,
   rotationQueue,
   roomName,
+  techChoices,
   techLabel,
+  techNowText,
   techPick,
   tierAsked,
   tierLabel,
@@ -198,19 +199,16 @@ async function fillHall(c: HallCtx, preferBed: Room | null, beds: ReturnType<Roo
     const used = new Set(rows.map((r) => r.tech.id));
     const queue = rotationQueue(techs, item, rules, dualTier).filter((t) => !used.has(t.id));
     const booked = booking?.technicianId ? (techs.find((t) => t.id === booking.technicianId && dispatchable(t) && !used.has(t.id) && canDo(item, rules, dualTier)(t)) ?? null) : null;
-    const list = techs.filter((t) => dispatchable(t) && !used.has(t.id) && t.id !== booked?.id && canDo(item, rules, dualTier)(t)).sort(byTechNo);
+    const list = techs.filter((t) => dispatchable(t) && !used.has(t.id) && t.id !== booked?.id && canDo(item, rules, dualTier)(t));
+    const { shown, more } = techChoices(list, item, booked ? 7 : 8);
     const bookedCall = booked && booking ? bookingCallType(booking.bookingType, booking.technicianId, booked.id) : null;
     const v = await kit.askFor({
       title: `${item.name} · 派给谁`,
-      prompt: '回车按轮钟（前面几行派过的跳过）；客人点名敲 #工号',
+      prompt: `回车按轮钟（前面几行派过的跳过）；客人点名敲 #工号${more}`,
       options: [
         ...(booked && bookedCall ? [{ label: `预约的 ${techPick(booked)}`, sub: `记${CALL_TYPE_LABELS[bookedCall]}`, value: 'booked' }] : []),
         { label: '轮钟', sub: queue[0] ? `轮到 ${techPick(queue[0])}` : '现在没有空闲、会做的', value: 'rotation' },
-        ...list.slice(0, booked ? 7 : 8).map((t) => ({
-          label: techPick(t),
-          sub: c.holds.tech.text(t.id) ?? (t.busy ? (t.busy.status === 'serving' ? '在钟上，点钟要等钟' : '派了还没到房，点钟要等钟') : t.state === 'rest' ? '暂离' : '空闲'),
-          value: String(t.id),
-        })),
+        ...shown.map((t) => ({ label: techPick(t), sub: c.holds.tech.text(t.id) ?? techNowText(t, '，点钟要等钟'), value: String(t.id) })),
       ],
       placeholder: '#工号',
     });

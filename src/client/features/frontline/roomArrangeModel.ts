@@ -935,7 +935,7 @@ export function planArrange(rows: readonly ArrangeRow[], env: ArrangeEnv): { pla
   for (const d of drafts) {
     let tech = d.named;
     if (!tech) {
-      tech = rotationQueue([...env.techs], d.item, env.rules, dualTierFor(d.item, null, d.r.tier)).find((t) => !used.has(t.id)) ?? null;
+      tech = rotationQueue([...env.techs], d.item, env.rules, dualTierFor(d.item, null, d.r.tier), env.now).find((t) => !used.has(t.id)) ?? null;
       if (tech) used.add(tech.id);
     }
     const dual = dualTierFor(d.item, d.named ? tech : null, d.r.tier);

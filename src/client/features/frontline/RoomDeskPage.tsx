@@ -44,7 +44,7 @@ import { LoadFailed } from '../../components/LoadFailed';
 import { useToast } from '../../components/Toast';
 import { Button, Kbd, Notice, Skeleton } from '../../components/ui';
 import { PendingPanel, useFrontdeskOp } from '../frontdesk/pending';
-import { clockroomKey, foundPosted, lookupRoomCard, useRefreshRoomCenter, useRoomAction, useRoomCenter } from './roomQueries';
+import { clockroomKey, foundPosted, lookupRoomCard, useClockFollowsRooms, useRefreshRoomCenter, useRoomAction, useRoomCenter } from './roomQueries';
 import { TodayBookings } from './TodayBookings';
 import { AskPanel, DeskInput, typeIntoInput, useAsk } from './deskKit';
 import { defaultSwipeTarget, useDeskCardSwipe, type CardMessage, type DeskCardHit } from './deskCard';
@@ -138,7 +138,7 @@ import {
   type RoomCommand,
 } from './roomDeskModel';
 import { roomDiningHref, roomOrderHref } from './orderDeskRoom';
-import { DeskSideDrawer, DeskSideToggle } from './DeskSideDrawer';
+import { DeskSideDrawer, DeskSideToggle, useStackHeight } from './DeskSideDrawer';
 import { leisureDesk, type LaterPreset, type LeisureLater } from './roomDeskLeisure';
 import { clockToggle } from './roomDeskClock';
 
@@ -225,14 +225,17 @@ export function RoomDeskPage({ dept = 'kangmei' }: { dept?: RoomDepartment }) {
    * 点房间卡片：选中（open 时光标回到输入框）。不随敲字变，房间卡片那一片敲字时不重画（RoomGrid）。
    * iPad（不用快捷键，lib/keysMode.ts）不放回光标：点一下就弹出软键盘、盖住半个屏幕；要敲字时点输入框，刷卡器照样认（全页按键送进输入框）
    */
+  const cardNow = useRef<(key: string) => void>(() => undefined); // 正在安排的，点哪间就是选哪间（下面填上 arrange.clickRoom）
   const pickCard = useCallback((key: string, open: boolean) => {
     setSelKey(key);
     setDrawerOpen(true);
+    if (open) cardNow.current(key);
     if (open && !noKeys()) inputRef.current?.focus();
   }, []);
 
   // ── 技师、项目（这一单的算法在 roomDeskArrange.ts，照柚子的登记框） ──
   const techs = useMemo(() => clock.data?.technicians ?? [], [clock.data]);
+  useClockFollowsRooms(rooms, () => clock.refetch(), clockOn);
   // 房态优化需求 6：技师牌上标出在做 VIP 客人的
   const vipSessions = useMemo(() => new Set(rooms.flatMap((r) => r.guests.filter((g) => g.vip).flatMap((g) => g.sessions.map((x) => x.id)))), [rooms]);
   const sessionInfo = useMemo(() => new Map((clock.data?.sessions ?? []).map((s) => [s.id, s])), [clock.data]);
@@ -304,6 +307,7 @@ export function RoomDeskPage({ dept = 'kangmei' }: { dept?: RoomDepartment }) {
     onBookingUsed: () => invalidateBookingQueries(qc),
   });
   const { order, setOrder, item, op, waitOp } = arrange;
+  cardNow.current = (key) => arrange.clickRoom(rooms.find((r) => r.key === key));
 
   // 按预约入住（客房 R-20）或按技师预约选房派钟（店主 2026-12-16）：认过 ?booking= 就从地址上去掉
   const qc = useQueryClient();
@@ -402,6 +406,7 @@ export function RoomDeskPage({ dept = 'kangmei' }: { dept?: RoomDepartment }) {
   const leisureTagNow = useRef<(tag: string, g: RoomGuestLookup | null) => boolean>(() => false);
   /** 能按手牌查客人（服务端 /api/room-center/guest：钟房派钟或项目安排） */
   const canLookup = dispatcher || can('room.arrange');
+  const [alertsRef, alertsH] = useStackHeight(); // 右上角的提醒占多高，右栏往下让开
   // 店主 2026-12-21（第 76 节）：棋牌房、轰趴房的开房登记、轰趴房安排康美项目先选人，右栏就地做（roomDeskSidePanel.tsx）
   const side = useSidePanel({ kit, bad, sel, now, hotel, canLookup, canOperate: can('room.operate'), no, openGuest: (g, into) => openGuestNow.current(g, into) });
   /** 输入框里的一样东西：手牌、房号、技师、项目都查一遍；只对上一个直接用，对上不止一个就地问（需求方 2026-11-30 定） */
@@ -1182,7 +1187,7 @@ export function RoomDeskPage({ dept = 'kangmei' }: { dept?: RoomDepartment }) {
     <div className="flex h-full min-h-0 flex-col bg-paper" data-testid="room-desk">
       {/* 右上角的实时提醒叠成一列（试营业前排查 2026-12-31）：原来两样各自固定在右上角，按摩新单盖住呼叫的「响应」点不到；在页头下面，不挡页头的按钮 */}
       {dept !== 'leisure' && (
-        <div className="fixed top-20 right-3 z-[56] flex max-h-[calc(100dvh-92px)] w-[min(370px,calc(100vw-24px))] flex-col gap-2 overflow-y-auto print:hidden" data-testid="room-desk-alerts">
+        <div ref={alertsRef} className="fixed top-20 right-3 z-[56] flex max-h-[46dvh] w-[min(370px,calc(100vw-24px))] flex-col gap-2 overflow-y-auto print:hidden" data-testid="room-desk-alerts">
           {/* 12.13 第 2 条 / 12.18 方案 B2：包房一键呼叫服务，仅康美养生页右上角弹窗并响提示音、只能人工关 */}
           {canViewRoomCalls(can) && <RoomCallAlerts />}
           {/* 12.19 方式 C：对客按摩双 APK 实时新单（0.5 秒推送 + 提示音 + 立即刷新房态） */}
@@ -1290,6 +1295,7 @@ export function RoomDeskPage({ dept = 'kangmei' }: { dept?: RoomDepartment }) {
           title={order ? `这一单 · 手牌 ${order.guest.tagCode}` : sel ? `房间信息 · ${roomName(sel)}` : '房间信息'}
           testId="room-side"
           returnFocusTo={inputRef}
+          inset={alertsH}
         >
           {fresh && <RecentBox text={fresh.text} onClick={() => fresh.roomKey && setSelKey(fresh.roomKey)} />}
           <RoomFeeConfirmBox rooms={rooms} dept={dept} now={now} onOpen={openRoom} onAct={(r, act) => laterNow.current(r.key, act)} />

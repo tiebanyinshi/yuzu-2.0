@@ -14,7 +14,7 @@ import { Money } from '../../components/Money';
 import { HeldMark } from '../../components/RecordHold';
 import { recentTone, RecentEmpty, RecentText, RulesBox, SIDE_BOX, SideActs, SideRow } from './deskSideParts';
 import { STATUS_META, StatusChip } from './roomStatus';
-import { bookedSoon, closedFormula, closeKindText, extraSteps, formulaAt, noFeeText, pricePlanSay, stationTypeText, type DeskStatus, type Space } from './leisureDeskModel';
+import { bookedSoon, closedFormula, closeKindText, extraSteps, formulaAt, noFeeText, playedText, pricePlanSay, stationTypeText, type DeskStatus, type Space } from './leisureDeskModel';
 
 /** 矮屏（1280×720 这种）把「选中的这一台」收紧：使用单号、算式、长句藏起来，给「今天结束的」留地方（照 demo） */
 const TALL_ONLY = '[@media(max-height:820px)]:hidden';
@@ -267,9 +267,7 @@ export function TodayBox({ list }: { list: UsageDetail[] }) {
               <span className="block text-ink-3">
                 {cancelled
                   ? `${u.closedAt ? formatTime(u.closedAt) : ''} · ${u.closeReason ?? '没写原因'}`
-                  : [u.fee ? `${u.fee.chargedMinutes} 分钟` : u.closedAt ? `${usageMinutes(u, 0)} 分钟` : '', f, u.closedAt ? formatTime(u.closedAt) : '', u.fee ? closeKindText(u) : '']
-                      .filter(Boolean)
-                      .join(' · ')}
+                  : [u.closedAt ? playedText(u, 0) : '', f, u.closedAt ? formatTime(u.closedAt) : '', u.fee ? closeKindText(u) : ''].filter(Boolean).join(' · ')}
               </span>
             </li>
           );

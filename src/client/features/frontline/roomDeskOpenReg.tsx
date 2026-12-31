@@ -17,7 +17,7 @@ import { api, errorMessage } from '../../lib/api';
 import { composing } from '../../lib/keymap';
 import { autoFocusField, keyed, noKeys } from '../../lib/keysMode';
 import { cn, formatTime, isTypingTarget } from '../../lib/utils';
-import { bookedSoon, type OpenUsageFields, type useHotelOps } from './roomDeskHotel';
+import { bookedSoon, bookedWhen, type OpenUsageFields, type useHotelOps } from './roomDeskHotel';
 import { bookedWho } from './roomDeskCrm';
 import { isPartyHost, roomName, tagLike } from './roomDeskModel';
 import { guestsNote, openRegMissing } from './roomDeskRoster';
@@ -75,8 +75,9 @@ export function OpenRegBox({
   const tiers = [...(room.partyTiers ?? [])].sort((a, b) => a.hours - b.hours);
   const [tier, setTier] = useState<number | null>(null);
   const [note, setNote] = useState('');
-  const booking = bookedSoon(room, now);
   const [useReserved, setUseReserved] = useState(false);
+  // 选的那一档里有预订的也要勾；门店系统说有预订、页面上还看不到的（刚约的、跨营业日的）照样给出这一格
+  const booking = bookedSoon(room, now, tier) || useReserved || (op.state.phase === 'error' && op.state.code === 'SPACE_BOOKED');
   const rootRef = useRef<HTMLDivElement>(null);
   const tagRef = useRef<HTMLInputElement>(null);
   const guestsRef = useRef<HTMLInputElement>(null);
@@ -468,9 +469,10 @@ export function OpenRegBox({
           />
         </label>
 
-        {booking && room.booking && (
+        {booking && (
           <ConfirmCheck checked={useReserved} onChange={setUseReserved} tone="clay">
-            一小时内有预订（{bookedWho(room.booking)} · {formatTime(room.booking.startsAt)}）：仍要现场开房，记进审计
+            {bookedWhen(room, now, tier)}
+            {room.booking && `（${bookedWho(room.booking)} · ${formatTime(room.booking.startsAt)}）`}：仍要现场开房，记进审计
           </ConfirmCheck>
         )}
         {op.state.phase === 'error' && <Notice tone="error" title={`没开上：${op.state.message}`} />}

@@ -76,6 +76,7 @@ import { loadSettings } from './settings';
 import { leisureExclusiveTypesOf, loadPlayPass, zeroForPlayPass } from './play-pass-data';
 import { leaveUsages, locateUsage } from './locations';
 import { ctxOf } from '../lib/context';
+import { clockIn } from '../lib/dates';
 import { saveRuleSetting } from '../lib/rule-settings';
 import { settingRow } from '../lib/store-settings';
 import { currentStoreId } from '../lib/store-context';
@@ -604,16 +605,19 @@ export async function openUsageTx(
     }
   }
   // 8.1.37：现场开单（不是预约到店）让着已有的预订——这间房从现在起一小时内有还占着时段的预订，就提示；
-  // 是预订的客人到了请从「预约」点到店开单，确认要占用的带 useReserved（记进审计）
+  // 是预订的客人到了请从「预约」点到店开单，确认要占用的带 useReserved（记进审计）。
+  // 选了档的轰趴房占到这一档结束：档里有预订的也先提示（试营业前排查，2026-12-31：原来只看一小时，下午开 12 小时档、晚上那间已经有人约，没有任何提醒）
   let reserved: { bookingNo: string; startsAt: Date } | undefined;
   if (options.guardBookings) {
     [reserved] = await tx<{ bookingNo: string; startsAt: Date }[]>`
       SELECT booking_no, starts_at FROM bookings
       WHERE space_id = ${space.id} AND status IN ${tx(ACTIVE_BOOKING_STATUSES)}
-        AND starts_at < ${new Date(at.getTime() + 60 * 60_000)} AND ends_at > ${at}
+        AND starts_at < ${new Date(at.getTime() + Math.max(1, tierHours ?? 0) * 60 * 60_000)} AND ends_at > ${at}
       ORDER BY starts_at LIMIT 1`;
     if (reserved && !input.useReserved) {
-      throw conflict('SPACE_BOOKED', `${space.code} 一小时内有预订（${reserved.bookingNo}）：是预订的客人到了，请在「预约」里点到店开单；确认要现场占用请勾选「占用已预订的房间」`, {
+      const from = new Date(reserved.startsAt);
+      const when = from.getTime() < at.getTime() + 60 * 60_000 ? '一小时内有预订' : `${clockIn(deps.config.timezone, from)} 有预订，开 ${tierHours} 小时档会撞上`;
+      throw conflict('SPACE_BOOKED', `${space.code} ${when}（${reserved.bookingNo}）：是预订的客人到了，请在「预约」里点到店开单；确认要现场占用请勾选「占用已预订的房间」`, {
         bookingNo: reserved.bookingNo,
       });
     }

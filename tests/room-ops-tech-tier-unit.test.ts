@@ -241,6 +241,43 @@ describe('选技师的选项写男女（客人常指定男技师、女技师）'
   });
 });
 
+describe('选技师：接下来有预约的、列不下的', () => {
+  // 用例里的「现在」就是这台机器的钟（没连门店系统时 serverNowMs 就是它），预约的时刻从现在往后推
+  const inMinutes = (n: number) => new Date(Date.now() + n * 60_000).toISOString();
+  const booked = (id: number, minutes: number, hold = 30): BoardTechnician => idleTech(id, { booking: { startsAt: inMinutes(minutes), locked: minutes <= hold, lockFrom: inMinutes(minutes - hold) } });
+
+  it('轮钟跳过这一钟会撞上预约的（服务端派给他会拒绝、算「该派给谁」也不算他）；离预约还早的照轮', async () => {
+    // 项目 60 分钟：82 号 80 分钟后有预约、提前 30 分钟锁定，撞；84 号 3 小时后有预约，不撞
+    const p = ops({ techs: [booked(82, 80), booked(84, 180), idleTech(86)], answers: ['rotation', ''] });
+    await p.api.swapTech(roomWith(session(PLAIN, 90, null)));
+    expect(p.asked[0]!.options![0]!.sub).toContain('轮到 84 号');
+    expect(p.asked[0]!.options!.slice(1).map((x) => x.sub)).toEqual([expect.stringMatching(/^空闲 · \d\d:\d\d 有预约$/), expect.stringMatching(/^空闲 · /), '空闲']);
+    expect(p.sent[0]!.body.technicianId).toBe(84);
+    // 都撞：照实说没有，不拿撞预约的去提交
+    const none = ops({ techs: [booked(82, 10)], answers: ['rotation'] });
+    await none.api.swapTech(roomWith(session(PLAIN, 90, null)));
+    expect(none.asked[0]!.options!.map((x) => x.sub)).toEqual(['现在没有空闲、会做的', expect.stringMatching(/有预约，已锁给预约的客人$/)]);
+    expect(none.sent).toEqual([]);
+  });
+
+  it('列得下照工号；列不下先列空着的，写明还有几位没列、敲 #工号 照样选得到', async () => {
+    const busy = (id: number) => idleTech(id, { busy: { sessionId: id, status: 'serving' } });
+    const eight = ops({ techs: [busy(1), ...[2, 3, 4, 5, 6, 7, 8].map((n) => idleTech(n))], answers: [] });
+    await eight.api.swapTech(roomWith(session(PLAIN, 90, null)));
+    expect(labels(eight.asked[0]).slice(1)).toEqual(['01', '02', '03', '04', '05', '06', '07', '08']);
+    expect(eight.asked[0]!.prompt).not.toContain('没列');
+    const many = [1, 2, 3, 4, 5, 6, 7, 8].map(busy).concat(
+      [9, 10, 11].map((n) => idleTech(n)),
+      idleTech(12, { state: 'rest' }),
+    );
+    const p = ops({ techs: many, answers: ['#08', ''] });
+    await p.api.swapTech(roomWith(session(PLAIN, 90, null)));
+    expect(labels(p.asked[0]).slice(1)).toEqual(['09', '10', '11', '12', '01', '02', '03', '04']);
+    expect(p.asked[0]!.prompt).toContain('还有 4 位没列，敲 #工号 一样能选');
+    expect(p.sent[0]!.body).toMatchObject({ technicianId: 8, callType: 'designated' });
+  });
+});
+
 describe('安排记录里改技师', () => {
   it('只列做得了这张钟单那一档的；敲做不了的工号当场说明，不提交', async () => {
     const record = {

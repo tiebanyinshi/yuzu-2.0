@@ -4,11 +4,25 @@
  *   · 平板竖屏与窄屏（< 1024px）：点选房间 / 台位后在 <main> 内从右侧滑出抽屉，不把详情压到房卡最底下，
  *     也不遮挡页头与底部输入框 / 问答面板（不写 role="dialog"，不阻断快捷键、刷卡器与底部问答）。
  */
-import type { ReactNode, RefObject } from 'react';
+import { useCallback, useState, type ReactNode, type RefObject } from 'react';
 import { PanelRightOpen, X } from 'lucide-react';
 import { Button } from '../../components/ui';
 import { autoFocusField } from '../../lib/keysMode';
 import { cn } from '../../lib/utils';
+
+/** 固定在右上角的那一列提醒此刻占多高（没有为 0）：给右栏的 inset */
+export function useStackHeight() {
+  const [height, setHeight] = useState(0);
+  const ref = useCallback((el: HTMLElement | null) => {
+    if (!el) return;
+    const read = () => setHeight(el.offsetHeight);
+    const watch = new ResizeObserver(read);
+    watch.observe(el);
+    read();
+    return () => (watch.disconnect(), setHeight(0));
+  }, []);
+  return [ref, height] as const;
+}
 
 export function DeskSideDrawer({
   open,
@@ -17,6 +31,7 @@ export function DeskSideDrawer({
   testId,
   widthClass = 'lg:w-[clamp(290px,34cqw,420px)]',
   returnFocusTo,
+  inset = 0,
   children,
 }: {
   open: boolean;
@@ -26,6 +41,8 @@ export function DeskSideDrawer({
   widthClass?: string;
   /** 关掉抽屉后在带键盘的设备上把光标还给底部输入框；iPad（noKeys）上不自动放光标 */
   returnFocusTo?: RefObject<HTMLInputElement | null>;
+  /** 右上角固定着的提醒占多高：右栏往下让这么多，不让它盖住房号和主按钮（试营业前排查，2026-12-31：iPad 上来了新单，点了房按不到「清洁完成」） */
+  inset?: number;
   children: ReactNode;
 }) {
   const close = () => {
@@ -41,6 +58,7 @@ export function DeskSideDrawer({
           widthClass,
           open ? 'animate-sheet-in absolute inset-y-0 right-0 z-30 flex w-[min(440px,100%)] max-w-full border-l border-line-strong bg-paper shadow-pop lg:animate-none' : 'hidden',
         )}
+        style={inset > 0 ? { paddingTop: inset + 8 } : undefined}
         data-testid={testId}
       >
         <div className="flex shrink-0 items-center justify-between gap-2 border-b border-line bg-paper-2 px-4 py-2.5 lg:hidden" data-testid={`${testId}-header`}>

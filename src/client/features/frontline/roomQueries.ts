@@ -2,6 +2,7 @@
 // 回到页面、网络恢复时马上取），房间历史点开时取。
 // 房间动作（换房、退房、并房、拆并、维修、恢复、标待清、清洁完成）8.1.16 起带操作编号，照前台的「结果待确认」（useRoomAction）。
 
+import { useEffect, useMemo, useRef } from 'react';
 import { keepPreviousData, useQuery, useQueryClient } from '@tanstack/react-query';
 import type { ClockroomBoard } from '@shared/clockroom';
 import type { TagByCard } from '@shared/frontdesk-risk';
@@ -38,6 +39,21 @@ export function useRoomCenter() {
     { intervalMs: ROOM_CENTER_REFRESH_MS },
   );
   return q;
+}
+
+/**
+ * 房间里的钟变了（别处派钟、换人、上钟、下钟）：钟房看板当场跟着取（试营业前排查，2026-12-31）。两份看板各取各的，房态先到、钟房看板最多慢 20 秒，
+ * 房卡上写着技师已经派走、右栏还当他空着，按一下又派了一个
+ */
+export function useClockFollowsRooms(rooms: readonly RoomCard[], refetch: () => unknown, on: boolean) {
+  const sig = useMemo(() => (on ? rooms.flatMap((r) => r.guests.flatMap((g) => g.sessions.map((s) => `${s.id}${s.status}${s.technicianId}`))).join() : ''), [rooms, on]);
+  const seen = useRef(sig);
+  useEffect(() => {
+    if (seen.current === sig) return;
+    seen.current = sig;
+    if (on) void refetch();
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [sig, on]);
 }
 
 export const useRoomHistory = (spaceId: number | null) =>

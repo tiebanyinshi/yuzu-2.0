@@ -1,6 +1,8 @@
 import { beforeEach, describe, expect, it } from 'vitest';
 import { aheadOf } from '@shared/clockroom';
 import { holdShort, holdText, type HoldClaim } from '@shared/desk-hold';
+import { DEFAULT_CLOCKROOM_RULES, type BoardSession } from '@shared/clockroom';
+import { askWait } from '../src/client/features/frontline/techHolds';
 import { clearHolds, reportHolds } from '../src/server/modules/frontdesk/desk-holds';
 
 // 防并发第三期第 2 步 BK25：桌台、台位、技师先占住；点钟选了正忙的技师先说前面还有几位
@@ -31,6 +33,38 @@ describe('点钟选了正忙的技师：前面还有几位、几点轮到', () =
     const list = [session(8, 1, 'serving', 60, 25), session(8, 2, 'waiting', 45)];
     expect(aheadOf(8, list, NOW, 1).n).toBe(1);
     expect(aheadOf(8, [list[0]!], NOW, 1).n).toBe(0);
+  });
+});
+
+// 要派之前再核一次用的就是它：看板当场重取，别处刚把钟派给了这位，先问客人等不等（试营业前排查，2026-12-31：原来不问，直接排到后面去）
+describe('在钟上的先问客人等不等', () => {
+  const T = { id: 8, techNo: '008', name: '技师甲' };
+  const board = (sessions: ReturnType<typeof session>[], askQueued = true) => ({ sessions: sessions as unknown as BoardSession[], rules: { ...DEFAULT_CLOCKROOM_RULES, askQueued } });
+  const asked: string[] = [];
+  const answer = (v: string | null) => ({
+    askFor: (q: { prompt: string }) => {
+      asked.push(q.prompt);
+      return Promise.resolve(v);
+    },
+  });
+  beforeEach(() => void (asked.length = 0));
+
+  it('空着、看板没取到、门店关了这一问的不问', async () => {
+    expect(await askWait(answer(null), board([session(9, 1, 'serving', 60, 25)]), T, 5, NOW)).toBe(true);
+    expect(await askWait(answer(null), undefined, T, 5, NOW)).toBe(true);
+    expect(await askWait(answer(null), board([session(8, 1, 'serving', 60, 25)], false), T, 5, NOW)).toBe(true);
+    expect(asked).toEqual([]);
+  });
+
+  it('别处刚派给他的先问：愿意等才派，换一位、按 Esc 都不派；同一位客人自己的钟不算', async () => {
+    const busy = board([session(8, 1, 'waiting', 60)]);
+    expect(await askWait(answer('wait'), busy, T, 5, NOW)).toBe(true);
+    expect(await askWait(answer('swap'), busy, T, 5, NOW)).toBe(false);
+    expect(await askWait(answer(null), busy, T, 5, NOW)).toBe(false);
+    expect(asked).toHaveLength(3);
+    expect(asked[0]).toContain('派了钟还没上，前面还有 1 位');
+    expect(await askWait(answer(null), busy, T, 1, NOW)).toBe(true);
+    expect(asked).toHaveLength(3);
   });
 });
 

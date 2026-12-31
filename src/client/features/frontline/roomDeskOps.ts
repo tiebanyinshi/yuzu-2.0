@@ -78,7 +78,9 @@ import {
   askRepairUntil,
   roomName,
   rotationQueue,
+  techChoices,
   techLabel,
+  techNowText,
   techPick,
   tierAsked,
   tierLabel,
@@ -202,17 +204,14 @@ export function useRoomOps(c: RoomOpsCtx) {
    */
   const askTech = async (title: string, item: ServiceItem, dualTier: PriceTier | null, exclude: number | null, allowBusy: boolean): Promise<TechPick | null> => {
     const queue = rotationQueue(c.techs, item, rules, dualTier).filter((t) => t.id !== exclude);
-    const list = c.techs.filter((t) => dispatchable(t) && t.id !== exclude && canDo(item, rules, dualTier)(t)).sort(byTechNo);
+    const list = c.techs.filter((t) => dispatchable(t) && t.id !== exclude && canDo(item, rules, dualTier)(t));
+    const { shown, more } = techChoices(list, item, 8);
     const v = await kit.askFor({
       title,
-      prompt: '按数字键选，或敲 #工号；「轮钟」是按排位自动定',
+      prompt: `按数字键选，或敲 #工号；「轮钟」是按排位自动定${more}`,
       options: [
         { label: '轮钟', sub: queue[0] ? `轮到 ${techPick(queue[0])}` : '现在没有空闲、会做的', value: 'rotation' },
-        ...list.slice(0, 8).map((t) => ({
-          label: techPick(t),
-          sub: tech.text(t.id) ?? (t.busy ? (t.busy.status === 'serving' ? '在钟上' : '派了还没到房') : t.state === 'rest' ? '暂离' : '空闲'),
-          value: String(t.id),
-        })),
+        ...shown.map((t) => ({ label: techPick(t), sub: tech.text(t.id) ?? techNowText(t), value: String(t.id) })),
       ],
       placeholder: '#工号',
     });
@@ -672,6 +671,9 @@ export function useRoomOps(c: RoomOpsCtx) {
       const tech = c.techs.find((t) => t.id === r.technicianId) ?? null;
       const p = priceFor(it, tech, rules, picked);
       if (p.unit === null) return no(`${it.name}没有${tierLabel(it, p.tier)}这一档价格`);
+      // 现在这位技师做不了选的项目、档位：当场说，不等填完原因才被门店系统拒绝
+      const cant = tech && cantServe(tech, it, rules, p.tier);
+      if (cant) return no(`${tech.techNo} 号${cant}`, '先「改技师」，或者换一档、换一个项目');
       body = { itemId: it.id, tier: tech ? p.tier : p.sendTier };
       total = p.unit * r.clocks;
       what = `${r.itemName} → ${it.name}`;

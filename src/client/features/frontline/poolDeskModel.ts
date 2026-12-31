@@ -17,11 +17,12 @@
  * 店主 2026-12-15（docs/FRONTLINE_POOL.md 第 9 节，PENDING_DECISIONS.md PO7）：「项目里面只留助浴的项目，其余的不需要」——
  * 项目面板只列「助浴」分类（poolMenu）；SPA、足疗、头疗、康养、中医这些照旧在钟房、康美养生下单，服务端派钟不变。
  */
-import { AFTER_DESIGNATED_LABELS, AFTER_ROTATION_LABELS, designatedToEndAt, type BoardSession, type BoardTechnician, type ClockroomRules } from '@shared/clockroom';
+import { AFTER_DESIGNATED_LABELS, AFTER_ROTATION_LABELS, DEFAULT_CLOCKROOM_RULES, designatedToEndAt, type BoardSession, type BoardTechnician, type ClockroomRules } from '@shared/clockroom';
 import { tierPrice, type PriceTier } from '@shared/catalog';
 import { POOL_CATEGORY, type PoolSide } from '@shared/pool';
-import { canServe, servesItem, tierFor, type CallType } from '@shared/technicians';
+import { bookingInWay, canServe, servesItem, tierFor, type CallType } from '@shared/technicians';
 import type { ServiceItem } from '@shared/types';
+import { serverNowMs } from '../../lib/serverClock';
 
 /** 泡池页只列这一类项目（店主 2026-12-15：只留助浴；只有「泡池」权限的服务端也按它核对） */
 export const BATH_CATEGORY = POOL_CATEGORY;
@@ -101,15 +102,20 @@ type FreeTech = Pick<BoardTechnician, 'state' | 'busy' | 'suspendedAt' | 'bookin
 export const isFree = (t: FreeTech) => t.state === 'on' && t.listed !== false && !t.busy && !t.suspendedAt && !t.booking?.locked;
 
 /**
- * 轮到谁（第三步直接回车按轮钟派给他）：这一队排位里第一位空闲、会做这个项目的。
+ * 轮到谁（第三步直接回车按轮钟派给他）：这一队排位里第一位空闲、会做这个项目、这一钟不撞他接下来预约的。
  * 和服务端派轮钟的核对同一个算法（clockroom.ts：同工种、在岗、不在钟上、没停牌、没约、canServe），轮不到的服务端会拦下并说该派谁
  */
 export function rotationPick<T extends Pick<BoardTechnician, 'position' | 'skills' | 'skillItems' | 'grade' | 'active'> & FreeTech>(
   list: readonly T[],
-  item: Pick<ServiceItem, 'id' | 'category' | 'prices'> | null,
+  item: Pick<ServiceItem, 'id' | 'category' | 'prices' | 'durationMinutes'> | null,
   tierByGrade: boolean,
+  nowMs = serverNowMs(),
 ): T | null {
-  return [...list].filter((t) => t.position !== null && isFree(t) && (!item || !canServe(t, item, tierByGrade))).sort((a, b) => a.position! - b.position!)[0] ?? null;
+  const minutes = item ? (item.durationMinutes ?? DEFAULT_CLOCKROOM_RULES.defaultMinutes) : 0;
+  return (
+    [...list].filter((t) => t.position !== null && isFree(t) && !bookingInWay(t.booking, nowMs, minutes) && (!item || !canServe(t, item, tierByGrade))).sort((a, b) => a.position! - b.position!)[0] ??
+    null
+  );
 }
 
 /**

@@ -160,6 +160,24 @@ test('空房、候排中、轰趴房刚开单：房内项目操作全关，不�
   });
 });
 
+test('几位同房、有人先做完：别人还在钟上也能给做完的那位安排项目（留在「操作」里，不提成大按钮）', async ({ step }) => {
+  const done = (tagCode: string, visitId: number) => guest({ tagCode, visitId, registrationId: visitId, sessions: [session('done')] });
+  const busy = guest({ tagCode: 'A8059', visitId: 9, registrationId: 9, sessions: [session('serving')] });
+  await step('一位先做完：按钮写明是给哪张手牌', () => {
+    const r = room({ capacity: 4, guests: [busy, done('A8060', 10)] });
+    expect(needsArrangeInRoom(r)).toBe(false);
+    const { list, byKey } = actMap(r);
+    expect([byKey.get('arrange')?.name, byKey.get('arrange')?.on]).toEqual(['给 A8060 安排项目', true]);
+    expect(partyLeadActs(r, list).lead).toEqual([]);
+    expect(byKey.get('F3')?.on).toBe(true); // 还在做的那位照样能加项目
+  });
+  await step('两位先做完：写几位；都还在做、在候排的不出', () => {
+    expect(actMap(room({ capacity: 4, guests: [busy, done('A8060', 10), done('A8061', 11)] })).byKey.get('arrange')?.name).toBe('给 A8060 等 2 位 安排项目');
+    const waiting = guest({ tagCode: 'A8062', visitId: 12, registrationId: 12, pending: { itemId: 1, itemName: '足浴', tier: 'professional', quantity: 1 } });
+    expect(actMap(room({ capacity: 4, guests: [busy, waiting] })).byKey.has('arrange')).toBe(false);
+  });
+});
+
 test('有待上钟 / 上钟中项目：按阶段精准开放动作', async ({ step }) => {
   await step('待上钟（waiting）：开放 F3 加项目、F4 换技师、hx 换项目、F5 上钟；F2 加钟仍关闭并提示需先上钟', () => {
     const r = room({ guests: [guest({ sessions: [session('waiting')] })] });

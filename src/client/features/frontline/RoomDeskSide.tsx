@@ -858,7 +858,15 @@ export const RoomGrid = memo(function RoomGrid({
           <RoomCard
             room={r}
             now={now}
-            hint={orderRoom === r.key ? '这一单排在这间' : recentRoom === r.key ? '刚派钟' : r.spaceId !== null && heldTags.has(r.spaceId) ? `留给 ${heldTags.get(r.spaceId)}（排队等房）` : null}
+            hint={
+              orderRoom === r.key
+                ? '这一单排在这间'
+                : recentRoom === r.key && r.guests.length > 0
+                  ? '刚派钟'
+                  : r.spaceId !== null && heldTags.has(r.spaceId)
+                    ? `留给 ${heldTags.get(r.spaceId)}（排队等房）`
+                    : null
+            }
             held={busy.get(r.key)}
             area={cats.find((c) => c.key === r.categoryKey)?.name}
             selected={r.key === selKey}

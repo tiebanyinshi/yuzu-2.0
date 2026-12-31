@@ -61,7 +61,7 @@ test('点单写备注（每样、整单）', async ({ step: checkStep }) => {
     expect(cartText([])).toBe('');
   });
   await checkStep('提交的明细：备注空着的不带 note（照旧版点单面板）', () => {
-    expect(orderLinesOf(lines)).toEqual([
+    expect(orderLinesOf(lines, 'fruit')).toEqual([
       { itemId: 1, quantity: 2, note: '少冰' },
       { itemId: 2, quantity: 1 },
     ]);

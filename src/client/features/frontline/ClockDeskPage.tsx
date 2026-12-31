@@ -38,7 +38,7 @@ import { matchesQuery, normalizeQuery } from '@shared/pinyin-initials';
 import { spaceLabel } from '@shared/spaces';
 import { LEAVE_TYPE_LABELS, shiftTimeText, type LeaveType } from '@shared/technician-admin';
 import { CALL_TYPE_LABELS, gradeLabel, skillsText, type CallType } from '@shared/technicians';
-import { api, errorMessage } from '../../lib/api';
+import { api, errorMessage, UncertainError } from '../../lib/api';
 import { useLivePoll } from '../../lib/livePoll';
 import { useServerNow } from '../../lib/serverClock';
 import { useCan, useReasons, useSession } from '../../lib/session';
@@ -321,6 +321,21 @@ export function ClockDeskPage() {
     setEventsTick((x) => x + 1);
   };
   const fail = (title: string, e: unknown) => toast({ tone: 'error', title, body: errorMessage(e) });
+  /**
+   * 上牌、下牌、暂离、回来没做成：网断了没收到结果的不能写「没上牌」——多半已经生效，照原来的键再来一遍就反过来下了牌、
+   * 这位技师整晚派不到（试营业前排查，2026-12-31）。先取回最新的看板，写清他现在是什么状态，要不要再按让人看着办
+   */
+  const failTech = async (t: BoardTechnician, title: string, e: unknown) => {
+    if (!(e instanceof UncertainError)) return fail(title, e);
+    const q = await boardQ.refetch();
+    const now = q.isSuccess ? q.data.technicians.find((x) => x.id === t.id) : undefined;
+    const place = now && placeOf(q.data ?? null, t.id);
+    toast({
+      tone: 'error',
+      title: now ? `没收到回话，查了一下：${label(t)}现在是「${TECH_FILTER_LABELS[stateOf(now)]}」` : `没收到回话，不确定${label(t)}变了没有`,
+      body: now ? `${place ? `排在${place}；` : ''}已经是要的样子就不用再按了` : '网络恢复后看板会自己刷新，看清楚现在的状态再按',
+    });
+  };
   const no = (title: string, body?: string) => toast({ tone: 'info', title, body });
   // 技师先占住（防并发 BK25）
   const holds = useTechHolds({ kit, clock: board, no, bad: (title, body) => toast({ tone: 'error', title, body }), refetch: () => boardQ.refetch() });
@@ -396,7 +411,7 @@ export function ClockDeskPage() {
         say(t, `${label(t)}上牌了`, [placeOf(b, t.id) ? `排在${placeOf(b, t.id)}` : '', t.state === 'leave' ? '今天的休假取消了' : ''].filter(Boolean).join('；') || undefined);
       }
     } catch (e) {
-      fail(plan === 'sign_out' ? '没下牌' : '没上牌', e);
+      await failTech(t, plan === 'sign_out' ? '没下牌' : '没上牌', e);
     }
   };
   /** F3 暂离 / 回来 */
@@ -421,7 +436,7 @@ export function ClockDeskPage() {
       await post(t, 'rest', reason);
       say(t, `${label(t)}暂离（${reason}）`, `轮钟先跳过他；回来按 F3${keepPlace ? '，还在原位' : ''}`);
     } catch (e) {
-      fail(t.state === 'rest' ? '没记上回来' : '没记上暂离', e);
+      await failTech(t, t.state === 'rest' ? '没记上回来' : '没记上暂离', e);
     }
   };
   /** F4 调排位：输「#工号」调到那位前面，或输总队第几位；然后写原因。技师板块第 4 批（JF1）：在总队里调，可以调到别的工种的人前面 */
@@ -481,7 +496,7 @@ export function ClockDeskPage() {
       else await boardQ.refetch();
       say(t, `${label(t)}调到了 ${target!.techNo} 号前面（总第 ${to} 位）`, `原因：${reason.trim()}；调错了按 Ctrl+Z 撤销`);
     } catch (e) {
-      fail('没调成', e);
+      await failTech(t, '没调成', e);
     }
   };
   /** F7 排到队尾 */
@@ -494,7 +509,7 @@ export function ClockDeskPage() {
       const b = await post(t, 'to_end', reason.trim());
       say(t, `${label(t)}排到了${kindOf(t)}队队尾${placeOf(b, t.id) ? `（${placeOf(b, t.id).replace(`${kindOf(t)}队`, '')}）` : ''}`, `原因：${reason.trim()}；调错了按 Ctrl+Z 撤销`);
     } catch (e) {
-      fail('没排成', e);
+      await failTech(t, '没排成', e);
     }
   };
   /**

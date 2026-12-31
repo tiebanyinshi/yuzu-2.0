@@ -237,7 +237,9 @@ export function useRoomExtras(c: ExtrasCtx) {
       return c.fail('菜单没取到', e);
     }
     const simple = (d: MenuDish) => !d.methodGroups?.some((g) => g.required) && !(d.combo ?? []).some((p) => p.swaps?.length) && !d.priceMode && !d.offSale;
-    const pool = menu.dishes.filter((d) => d.outlet === outlet && d.remaining !== 0 && simple(d));
+    const here = menu.dishes.filter((d) => d.outlet === outlet && d.remaining !== 0 && !d.offSale);
+    const pool = here.filter(simple);
+    const freeFruit = Boolean(menu.rules.fruitFree) && outlet === 'fruit';
     if (!pool.length) return no(`${ROOM_ORDER_OUTLET_LABELS[outlet]}现在没有能点的`, '要选规格、做法的到「点单」页点（选水吧 / 果吧那一栏；要点单权限）');
     const again = `${outlet}:${target.visitId}`;
     const cart = await pickCart(again, {
@@ -245,6 +247,8 @@ export function useRoomExtras(c: ExtrasCtx) {
       pool: pool.map((d) => ({ id: d.id, name: d.name, price: d.price, group: d.group, remaining: d.remaining })),
       confirm: '下单',
       notes: true,
+      elsewhere: { names: here.filter((d) => !simple(d)).map((d) => d.name), where: '要选做法、换菜或称重，请到「点单」页点（要点单权限）' },
+      ...(freeFruit ? { freeText: '免费' } : {}),
     });
     if (!cart || !cart.lines.length) return;
     const total = cart.lines.reduce((a, l) => a + l.price * l.qty, 0);
@@ -259,7 +263,6 @@ export function useRoomExtras(c: ExtrasCtx) {
     }));
     if (!done) return keepRefused(again, cart, c.order);
     c.refresh();
-    const freeFruit = Boolean(menu.rules.fruitFree) && outlet === 'fruit';
     c.say(
       `已下单：${roomName(r)} · ${ROOM_ORDER_OUTLET_LABELS[outlet]}`,
       `${names}${orderNote ? `（整单备注：${orderNote}）` : ''}，${freeFruit ? '免费（¥0.00）' : formatYuan(total)} 挂在手牌 ${target.tagCode}；出品单已送到${ROOM_ORDER_OUTLET_LABELS[outlet]}`,
@@ -307,14 +310,13 @@ export function useRoomExtras(c: ExtrasCtx) {
     if (tierAsked(item, rules) && !picked) return;
     const dualTier = dualTierOf(item, picked);
     const techs = (c.clock?.technicians ?? []).filter((t) => t.active).sort(byTechNo);
+    // 数字键就是选那一项：工号前面要带 #（以前只写「敲工号」，敲 12 号第一下就选成了第 1 位，记到别人头上；试营业前排查，2026-12-31）
+    const able = techs.filter(canDo(item, rules, dualTier));
     const tv = await kit.askFor({
       title: `补单 · ${item.name} · 哪位技师做的`,
-      prompt: '按数字键选，或敲工号（补单不动排位）',
-      options: techs
-        .filter(canDo(item, rules, dualTier))
-        .slice(0, 9)
-        .map((t) => ({ label: techPick(t), sub: dispatchable(t) ? '在牌上' : '不在牌上', value: String(t.id) })),
-      placeholder: '工号',
+      prompt: `按数字键选，或敲 #工号（补单不动排位）${able.length > 9 ? `；还有 ${able.length - 9} 位没列，敲 #工号 一样能选` : ''}`,
+      options: able.slice(0, 9).map((t) => ({ label: techPick(t), sub: dispatchable(t) ? '在牌上' : '不在牌上', value: String(t.id) })),
+      placeholder: '#工号',
     });
     if (!tv) return;
     const tech: BoardTechnician | undefined = techs.find((t) => String(t.id) === tv) ?? techs.find((t) => t.techNo.toUpperCase() === tv.replace(/^[#＃jJ]/, '').toUpperCase());

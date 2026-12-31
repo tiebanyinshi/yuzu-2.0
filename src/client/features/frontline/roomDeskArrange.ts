@@ -13,7 +13,7 @@
  * 店主 2026-12-16（第 58 节）：没有钟房派钟、有「项目安排」的账户（康美部，arrangeOnly）也在这里开这一单，步骤一样；出单照「项目安排」一位出
  * （arrange-batch 一行，soloArrangeBody），钟房才有的补记开始时间、轮钟改派、VIP 队列、排队等房不给，留夜确认单照项目安排（看板只给房态的不拍）。
  */
-import { useEffect, useMemo, useState } from 'react';
+import { useEffect, useMemo, useRef, useState } from 'react';
 import type { PriceTier } from '@shared/catalog';
 import type { BoardTechnician, ClockroomBoard } from '@shared/clockroom';
 import { formatYuan } from '@shared/money';
@@ -70,7 +70,6 @@ import {
   askNote,
   askTier,
   bookedTierOf,
-  byTechNo,
   canDo,
   blockedText,
   canHost,
@@ -92,7 +91,9 @@ import {
   roomItemsFor,
   roomName,
   rotationQueue,
+  techChoices,
   techLabel,
+  techNowText,
   techPick,
   tierAsked,
   tierLabel,
@@ -634,7 +635,17 @@ export function useArrange(c: ArrangeCtx) {
     const needsOverride = !!item && !fitsItem(item, target);
     if (needsOverride && !c.canOverrideRoomFit) return no(notFitText(item!, target), '换一间支持的房型');
     if (needsOverride && !(await askOverrideFit(item!, target, order))) return;
-    setOrder((o) => (o ? { ...o, roomKey: target.key, autoRoom: false, overrideRoomFit: needsOverride } : o));
+    setOrder((o) => (o ? { ...o, roomKey: target.key, join: false, back: null, autoRoom: false, overrideRoomFit: needsOverride } : o));
+  };
+  /**
+   * 正在安排时点了左边的房间卡片（「房间」那一行写着「或点左边的房间」）：空着能用的就是选这一间，同敲房号；正问着「选房间」的先收起来。
+   * 有人在用、待清的只是看看，不拦、不改。原来只描了边，照旧派到推荐的那间（试营业前排查，2026-12-31）
+   */
+  const clickRoom = (target: Room | undefined) => {
+    if (!order || !target || target.key === order.roomKey || target.kind === 'hotel' || !canHostByHand(target)) return;
+    if (op.pending || op.state.phase === 'busy') return;
+    if (kit.ask) kit.done(null);
+    void selectRoom(target);
   };
   /** 弹窗里选好了房间：有人在用的（同房加人）在弹窗里已经再确认过；点「自动排房」的记自动排房（排房记录里写） */
   const chooseRoom = (p: RoomPick, byAuto: boolean) => {
@@ -786,11 +797,13 @@ export function useArrange(c: ArrangeCtx) {
   async function pickTech(): Promise<void> {
     if (!order) return;
     if (!item) return no('先定项目，再选技师');
-    const list = techs.filter((t) => dispatchable(t) && canDo(item, rules, dualTier)(t)).sort(byTechNo);
+    const list = techs.filter((t) => dispatchable(t) && canDo(item, rules, dualTier)(t));
     if (!list.length) return no(techs.some(dispatchable) ? `在牌上的技师没有会做「${item.name}」的` : '现在没有在牌上的技师', '上牌在钟房；能做的项目、等级在技师名册里改');
+    // 上面多了「改记扩钟 / 点钟」那一行时少列一位：一次最多 9 项（数字键 1～9）
+    const { shown, more } = techChoices(list, item, !solo && named ? 7 : 8);
     const v = await kit.askFor({
       title: `选技师 · ${item.name}`,
-      prompt: '默认按轮钟排（回车）；指定技师按数字键选，或直接敲 #工号',
+      prompt: `默认按轮钟排（回车）；指定技师按数字键选，或直接敲 #工号${more}`,
       options: [
         ...(!solo && named
           ? [
@@ -800,23 +813,7 @@ export function useArrange(c: ArrangeCtx) {
             ]
           : []),
         { label: '轮钟（默认）', sub: queue[0] ? `轮到 ${techPick(queue[0])}` : '现在没人空：先开房候排，钟房补排技师', value: 'rotation' },
-        ...list.slice(0, 8).map((t) => ({
-          label: `指定 ${techPick(t)}`,
-          sub:
-            c.holds.tech.text(t.id) ??
-            (t.busy
-              ? t.busy.status === 'serving'
-                ? idleOnly
-                  ? '在钟上，不能点'
-                  : '在钟上，点钟要等钟'
-                : idleOnly
-                  ? '派了还没到房，不能点'
-                  : '派了还没到房，点钟要等钟'
-              : t.state === 'rest'
-                ? '暂离'
-                : '空闲'),
-          value: String(t.id),
-        })),
+        ...shown.map((t) => ({ label: `指定 ${techPick(t)}`, sub: c.holds.tech.text(t.id) ?? techNowText(t, idleOnly ? '，不能点' : '，点钟要等钟'), value: String(t.id) })),
       ],
       placeholder: '#工号',
     });
@@ -836,7 +833,17 @@ export function useArrange(c: ArrangeCtx) {
   }
 
   /** 派钟（或先开房候排）：项目挂到手牌、房间占住、通知技师到房；技师到房核对手牌以后才开始计时 */
+  const dispatching = useRef(false);
   const dispatch = async () => {
+    if (dispatching.current) return;
+    dispatching.current = true;
+    try {
+      await dispatchNow();
+    } finally {
+      dispatching.current = false;
+    }
+  };
+  const dispatchNow = async () => {
     if (!order || !item || !room || !price || price.unit === null) return;
     const where = roomName(room);
     if (!waiting && !tech) return;
@@ -846,6 +853,8 @@ export function useArrange(c: ArrangeCtx) {
     // 轮钟轮到的那位别处正点名在排：问一句再派（点名的选上时就问过了）
     const rival = !waiting && !named ? c.holds.tech.named(tech!.id)[0] : undefined;
     if (rival && !(await askHeldBy(kit, techLabel(tech!), rival, TURN_WORDS))) return;
+    // 点名的、这一页看着还空着的：别处可能刚派给他（试营业前排查，2026-12-31：两台机器给同一位技师各派了一个），派之前当场再核一次
+    if (!waiting && named && !named.busy && !(await c.holds.tech.recheck(named, order.guest.visitId))) return void pickTech();
     const summary = `${solo ? '康美养生开单（照项目安排出）' : '房态登记'} ${where}：${item.name}（${waiting ? '暂不指定技师 · 候排' : `${techLabel(tech!)} · ${CALL_TYPE_LABELS[order.call]}`}，开单员 ${order.seller?.no ?? '没填（记登录账号）'}）${askNight && order.overnight ? '（过夜）' : ''}${start === 'later' ? '' : `（${ROOM_START_LABELS[start]}）`}`;
     const done = await op.submit((key) =>
       solo
@@ -1140,6 +1149,7 @@ export function useArrange(c: ArrangeCtx) {
     mainText: order?.back ? `回车保留「${ORDER_STEP_LABELS[order.back]}」，往下走` : mainText,
     pickItem,
     selectRoom,
+    clickRoom,
     chooseTech,
     pickTech,
     applyBooking,

@@ -324,4 +324,13 @@ export interface TechnicianReport {
 export interface TechnicianBookingHint {
   startsAt: string;
   locked: boolean;
+  /** 从这一刻起锁给预约的客人（开始前锁定的提前量算进去了）；看板写的时候都带 */
+  lockFrom?: string;
 }
+
+/**
+ * 现在派一钟（minutes 分钟）会不会撞上他接下来的预约：和服务端派钟同一个算法（booking-guard.ts：钟做到锁定那一刻以后就冲突）。
+ * 只看「现在锁没锁」不够：一小时后有预约的，派他一个 90 分钟的照样被拒（试营业前排查，2026-12-31）
+ */
+export const bookingInWay = (b: TechnicianBookingHint | null | undefined, nowMs: number, minutes: number): boolean =>
+  !!b && (b.locked || new Date(b.lockFrom ?? b.startsAt).getTime() < nowMs + minutes * 60_000);
