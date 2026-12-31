@@ -1,0 +1,48 @@
+<!doctype html>
+<html lang="zh-CN">
+  <head>
+    <meta charset="UTF-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no" />
+    <title>包房钟控 · 汤崎</title>
+    <link rel="stylesheet" href="./panel.css" />
+  </head>
+  <body>
+    <div id="app" class="app-root">
+      <header class="top-bar">
+        <div id="brand-zone" class="top-left">
+          <div class="brand-mark">汤崎</div>
+          <div id="room-title" class="room-title">包房钟控</div>
+          <div id="offline-pill" class="offline-pill hidden">连接中断</div>
+        </div>
+        <div class="top-right">
+          <div id="server-clock" class="server-clock">--:--:--</div>
+          <button id="btn-refresh" type="button" class="top-btn">刷新</button>
+          <button id="btn-back" type="button" class="top-btn">返回小为</button>
+        </div>
+      </header>
+
+      <div id="pending-banner" class="banner banner-warn hidden">
+        <div id="pending-text" class="banner-text"></div>
+        <button id="btn-pending-retry" type="button" class="btn-primary btn-sm">原样重新提交核对</button>
+      </div>
+
+      <div id="notice-bar" class="notice-bar hidden"></div>
+
+      <main id="body-container" class="body-container">
+        <div class="center-screen">
+          <div class="connecting-text">正在连接门店系统并核对设备绑定…</div>
+        </div>
+      </main>
+    </div>
+
+    <div id="modal-backdrop" class="modal-backdrop hidden" role="dialog" aria-modal="true">
+      <div class="modal-card">
+        <div id="modal-title" class="modal-title"></div>
+        <div id="modal-body" class="modal-body"></div>
+        <div id="modal-actions" class="modal-actions"></div>
+      </div>
+    </div>
+
+    <script src="./panel.js" defer></script>
+  </body>
+</html>

@@ -11,25 +11,26 @@ import java.util.List;
 import java.util.UUID;
 
 /**
- * 汤崎「包房钟控」持久化配置与云端热同步配置（v2.1.4）：
+ * 汤崎「包房钟控」持久化配置与云端热同步配置（v2.2.0）：
+ * - 默认启用轻量化云端热页模式（/room-panel/index.html，60 秒空闲自动静默热刷新，无需安装确认弹窗），内置纯原生界面作为断网/旧服兜底；
  * - 免账号登录：持久化 1 年期设备钥匙 yuzu_panel_device（同步 commit 落盘，重启/升级/改终端号密码均不掉绑）；
  * - 兼容从 v2.0.0 覆盖升级：保留旧 yuzu_sid / yuzu_room_terminal 供首次启动自动调用 /panel-device/adopt 平滑转为设备钥匙；
- * - 支持从同源 /apps/room-panel/config.json 热同步语音节点、文案、渲染模式（native / cloud_web）、OTA 巡检频率与云端总开关；
+ * - 支持从同源 /api/ping 与 /apps/room-panel/config.json 双向感知云端版本更新与热配置变更；
  * - 持久化已播报的 4 节点语音去重键（rem5 / end0），确保每张钟同一计划下钟时刻严格只提醒一次。
  */
 public final class PanelConfig {
 
-    public static final String APP_VERSION_NAME = "2.1.4";
-    public static final int APP_VERSION_CODE = 201400;
+    public static final String APP_VERSION_NAME = "2.2.0";
+    public static final int APP_VERSION_CODE = 202000;
 
     public static final String MODE_NATIVE = "native";
     public static final String MODE_CLOUD_WEB = "cloud_web";
 
     public static final String PROD_ORIGIN = "https://sys.yuzusystem.xyz";
-    public static final String DEFAULT_WEB_PATH = "/room-terminal";
+    public static final String DEFAULT_WEB_PATH = "/room-panel/index.html";
 
     private static final String PREF_NAME = "tangqi_room_panel_cfg";
-    private static final int CURRENT_SCHEMA = 2;
+    private static final int CURRENT_SCHEMA = 3;
 
     private static final String KEY_SCHEMA = "cfg_schema";
     private static final String KEY_MODE = "mode";
@@ -40,6 +41,11 @@ public final class PanelConfig {
     private static final String KEY_PANEL_DEVICE_KEY = "yuzu_panel_device";
     private static final String KEY_ADOPT_CLIENT_KEY = "adopt_client_key";
     private static final String KEY_LAST_ROOM_LABEL = "last_room_label";
+
+    // 云端系统版本追踪（来自 /api/ping，用于 60 秒空闲静默热刷新）
+    private static final String KEY_LAST_CLOUD_VERSION = "last_cloud_version";
+    private static final String KEY_LAST_CLOUD_COMMIT = "last_cloud_commit";
+    private static final String KEY_LAST_CLOUD_CLIENT = "last_cloud_client";
 
     // 云端热同步配置（来自 /apps/room-panel/config.json）
     private static final String KEY_REMOTE_ETAG = "remote_cfg_etag";
@@ -62,6 +68,18 @@ public final class PanelConfig {
     private static final String KEY_VOICE_FIRED = "voice_fired_keys";
     private static final int MAX_FIRED_KEYS = 32;
 
+    public static final class RemoteConfigApplyResult {
+        public final boolean modeOrUrlChanged;
+        public final boolean revisionChanged;
+        public final String configVersion;
+
+        public RemoteConfigApplyResult(boolean modeOrUrlChanged, boolean revisionChanged, String configVersion) {
+            this.modeOrUrlChanged = modeOrUrlChanged;
+            this.revisionChanged = revisionChanged;
+            this.configVersion = configVersion == null ? "" : configVersion;
+        }
+    }
+
     private final SharedPreferences prefs;
 
     public PanelConfig(Context ctx) {
@@ -74,26 +92,32 @@ public final class PanelConfig {
         if (schema >= CURRENT_SCHEMA) {
             return;
         }
-        String legacyUrl = prefs.getString(KEY_CLOUD_URL, "");
-        String origin = extractOrigin(legacyUrl);
-        if (origin.isEmpty()) {
-            origin = PROD_ORIGIN;
+        SharedPreferences.Editor ed = prefs.edit().putInt(KEY_SCHEMA, CURRENT_SCHEMA);
+        if (schema < 2) {
+            String legacyUrl = prefs.getString(KEY_CLOUD_URL, "");
+            String origin = extractOrigin(legacyUrl);
+            if (origin.isEmpty()) {
+                origin = PROD_ORIGIN;
+            }
+            ed.putString(KEY_SERVER_ORIGIN, origin);
         }
-        prefs.edit()
-                .putInt(KEY_SCHEMA, CURRENT_SCHEMA)
-                .putString(KEY_SERVER_ORIGIN, origin)
-                .putString(KEY_MODE, MODE_NATIVE)
-                .apply();
+        // v2.2.0（schema 3）：升级默认切入轻量化云端热页架构（保留已配对设备钥匙 yuzu_panel_device 与门店地址）
+        ed.putString(KEY_MODE, MODE_CLOUD_WEB);
+        String oldCustomUrl = prefs.getString(KEY_CLOUD_URL, "");
+        if (oldCustomUrl != null && oldCustomUrl.contains("/room-terminal")) {
+            ed.remove(KEY_CLOUD_URL);
+        }
+        ed.commit();
     }
 
     public SharedPreferences prefs() {
         return prefs;
     }
 
-    /** 有效渲染模式：优先尊重云端热配置下发的 renderMode，旧版残留的 demo 值自动归回纯原生 */
+    /** 有效渲染模式：优先尊重云端热配置下发的 renderMode，否则沿用本机模式（v2.2.0 起默认 cloud_web） */
     public String getEffectiveMode() {
         String remote = prefs.getString(KEY_REMOTE_RENDER_MODE, "");
-        if (MODE_CLOUD_WEB.equals(remote) && !getRemoteWebUrl().isEmpty()) {
+        if (MODE_CLOUD_WEB.equals(remote)) {
             return MODE_CLOUD_WEB;
         }
         if (MODE_NATIVE.equals(remote)) {
@@ -103,15 +127,15 @@ public final class PanelConfig {
     }
 
     public String getLocalMode() {
-        String m = prefs.getString(KEY_MODE, MODE_NATIVE);
-        if (MODE_CLOUD_WEB.equals(m)) {
-            return m;
+        String m = prefs.getString(KEY_MODE, MODE_CLOUD_WEB);
+        if (MODE_NATIVE.equals(m)) {
+            return MODE_NATIVE;
         }
-        return MODE_NATIVE;
+        return MODE_CLOUD_WEB;
     }
 
     public void setLocalMode(String mode) {
-        String clean = MODE_CLOUD_WEB.equals(mode) ? MODE_CLOUD_WEB : MODE_NATIVE;
+        String clean = MODE_NATIVE.equals(mode) ? MODE_NATIVE : MODE_CLOUD_WEB;
         prefs.edit().putString(KEY_MODE, clean).commit();
     }
 
@@ -136,8 +160,12 @@ public final class PanelConfig {
                     .remove(KEY_ADOPT_CLIENT_KEY)
                     .remove(KEY_LAST_ROOM_LABEL)
                     .remove(KEY_REMOTE_ETAG)
+                    .remove(KEY_REMOTE_VERSION)
                     .remove(KEY_REMOTE_RENDER_MODE)
                     .remove(KEY_REMOTE_WEB_URL)
+                    .remove(KEY_LAST_CLOUD_VERSION)
+                    .remove(KEY_LAST_CLOUD_COMMIT)
+                    .remove(KEY_LAST_CLOUD_CLIENT)
                     .remove(KEY_CLOUD_OTA_ENABLED)
                     .remove(KEY_OTA_INTERVAL_MIN);
         }
@@ -311,17 +339,53 @@ public final class PanelConfig {
         return prefs.getString(KEY_REMOTE_VERSION, "");
     }
 
+    public String getLastCloudVersion() {
+        return prefs.getString(KEY_LAST_CLOUD_VERSION, "");
+    }
+
+    public String getLastCloudCommit() {
+        return prefs.getString(KEY_LAST_CLOUD_COMMIT, "");
+    }
+
+    public String getLastCloudClient() {
+        return prefs.getString(KEY_LAST_CLOUD_CLIENT, "");
+    }
+
+    public void saveCloudBuild(String version, String commit, String client) {
+        prefs.edit()
+                .putString(KEY_LAST_CLOUD_VERSION, version == null ? "" : version.trim())
+                .putString(KEY_LAST_CLOUD_COMMIT, commit == null ? "" : commit.trim())
+                .putString(KEY_LAST_CLOUD_CLIENT, client == null ? "" : client.trim())
+                .apply();
+    }
+
+    /** 构造传给云端热页（window.__tangqiApplyConfig / getPanelConfigJson）的同步配置快照 */
+    public JSONObject buildWebConfigSnapshot() {
+        JSONObject o = new JSONObject();
+        try {
+            o.put("callButtonLabel", getCallButtonLabel());
+            o.put("remindMinutes", getVoiceRemindMinutes());
+            o.put("cloudVersion", getLastCloudVersion());
+            o.put("configVersion", getRemoteConfigVersion());
+            o.put("appVersion", APP_VERSION_NAME);
+            o.put("mode", getEffectiveMode());
+        } catch (Throwable ignored) {
+        }
+        return o;
+    }
+
     /**
      * 应用从同源 /apps/room-panel/config.json 拉回的云端热配置。
-     * 返回 true 表示渲染模式或热页地址发生变化，需要刷新界面。
+     * 区分「渲染模式/热页地址变化」与「configVersion 修订号变化」（后者在云端热页模式下触发 60 秒空闲静默热刷新）。
      */
-    public synchronized boolean applyRemoteConfig(JSONObject json) {
-        if (json == null) return false;
+    public synchronized RemoteConfigApplyResult applyRemoteConfig(JSONObject json) {
+        if (json == null) return new RemoteConfigApplyResult(false, false, getRemoteConfigVersion());
         String prevMode = getEffectiveMode();
         String prevWeb = getCloudWebUrl();
+        String prevCfgVer = getRemoteConfigVersion();
 
         SharedPreferences.Editor ed = prefs.edit();
-        String ver = json.optString("configVersion", "");
+        String ver = json.optString("configVersion", "").trim();
         if (!ver.isEmpty()) ed.putString(KEY_REMOTE_VERSION, ver);
 
         if (json.has("renderMode")) {
@@ -369,7 +433,9 @@ public final class PanelConfig {
         }
         ed.commit();
 
-        return !prevMode.equals(getEffectiveMode()) || !prevWeb.equals(getCloudWebUrl());
+        boolean modeOrUrlChanged = !prevMode.equals(getEffectiveMode()) || !prevWeb.equals(getCloudWebUrl());
+        boolean revChanged = PanelLogic.hasRemoteConfigRevisionChanged(prevCfgVer, getRemoteConfigVersion());
+        return new RemoteConfigApplyResult(modeOrUrlChanged, revChanged, getRemoteConfigVersion());
     }
 
     /**
