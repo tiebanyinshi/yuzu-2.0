@@ -10,6 +10,7 @@ import {
   cupRows,
   orderTail,
   parsePickupNo,
+  tableNamed,
   tabList,
   ticketLabel,
   ticketLate,
@@ -132,6 +133,42 @@ test('吧台：撤一杯、号、敲字', async ({ step }) => {
     expect(ticketMatches(t!, 'a8061', 12)).toBe(true);
     expect(ticketMatches(t!, 'bqcz', 12)).toBe(true);
     expect(ticketMatches(t!, 'zzz', 12)).toBe(false);
+  });
+});
+
+// 试营业前排查（2026-12-31，bar-2）：正式桌名就是 A01–A12、V1、W1，取餐号屏上印 A 加三位数（A001）。原来 A01 被当成取餐号 1，
+// 点不了那张桌，还会选中别人那一单，再按空格就把它记成已取
+test('敲的正好是一张桌的桌名认桌，别的照旧认取餐号', async ({ step }) => {
+  const tables = [...Array.from({ length: 12 }, (_, i) => ({ name: `A${String(i + 1).padStart(2, '0')}` })), { name: 'V1' }, { name: '包1' }];
+  await step('A01、a12、全角 Ａ０１ 是桌；A001、001、1、12、A013（没有这张桌）是取餐号', () => {
+    for (const raw of ['A01', 'a12', ' A01 ', 'Ａ０１']) expect(parsePickupNo(raw, tables), raw).toBeNull();
+    expect(parsePickupNo('A001', tables)).toBe(1);
+    expect(parsePickupNo('001', tables)).toBe(1);
+    expect(parsePickupNo('1', tables)).toBe(1);
+    expect(parsePickupNo('12', tables)).toBe(12);
+    expect(parsePickupNo('A13', tables)).toBe(13);
+    expect(parsePickupNo('A012', tables)).toBe(12);
+  });
+  await step('桌名叫「1」的店：1 是桌，取餐号敲 A001', () => {
+    expect(parsePickupNo('1', [{ name: '1' }])).toBeNull();
+    expect(parsePickupNo('A001', [{ name: '1' }])).toBe(1);
+  });
+  await step('桌台还没取到：A 加一两位数先不当取餐号（猜错了会动别人的单），A001、1 照认', () => {
+    expect(parsePickupNo('A01', null)).toBeNull();
+    expect(parsePickupNo('a1', null)).toBeNull();
+    expect(parsePickupNo('A001', null)).toBe(1);
+    expect(parsePickupNo('1', null)).toBe(1);
+    expect(tableNamed('bqcz', null)).toBe(false);
+  });
+  await step('制作屏跟着敲的字筛：敲桌名只剩那一桌的单，不带上取餐号 1、10–19 的', () => {
+    const [mine] = barTickets({ items: [cup({ orderNo: 'CD-0100', visitId: null, tagCode: null, tableSessionId: 5, tableName: 'A01' })] }, 'water');
+    const [other] = barTickets({ items: [cup({ orderNo: 'CD-0101' })] }, 'water');
+    expect(ticketMatches(mine!, 'a01', null, tables)).toBe(true);
+    expect(ticketMatches(other!, 'A01', 1, tables)).toBe(false);
+    expect(ticketMatches(other!, 'A01', 12, tables)).toBe(false);
+    expect(ticketMatches(other!, 'A001', 1, tables)).toBe(true);
+    expect(ticketMatches(other!, 'A012', 12, tables)).toBe(true);
+    expect(ticketMatches(mine!, 'A001', null, tables)).toBe(false);
   });
 });
 

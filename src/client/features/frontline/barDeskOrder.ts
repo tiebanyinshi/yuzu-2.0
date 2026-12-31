@@ -23,7 +23,7 @@ import { useFrontdeskOp } from '../frontdesk/pending';
 import { methodOptionsOf, swappableOf } from '../dining/DishOptionsDialog';
 import { orderExtras, useOrderOutlets } from '../dining/OrderExtras';
 import { useDiningMenu, useTablesBoard } from '../dining/queries';
-import { addonsForCups, BAR_NOTE_WORDS, BAR_OUTLET_LABELS, BAR_OUTLETS, isBarOutlet, withCups, type BarOutlet } from './barDeskModel';
+import { addonsForCups, BAR_NOTE_WORDS, BAR_OUTLET_LABELS, BAR_OUTLETS, isBarOutlet, normTag, tableNamed, withCups, type BarOutlet, type TableNames } from './barDeskModel';
 import { addonSteps, guestAt, guestByTag, methodSteps, orderNosBefore, pendingOf, receiptOf, splitDrinks, toggleOpt, whichTarget, type FoundTarget } from './dishOrderKit';
 import { cartNames, FLAG_LABELS, FLAGS, type Flag } from './orderDeskCart';
 import type { Picking, Step } from './orderDeskPick';
@@ -57,6 +57,8 @@ export function useBarOrder(o: { kit: ReturnType<typeof useAsk>; outlet: BarOutl
   const allowed = useMemo(() => allowedAll.filter(isBarOutlet), [allowedAll]);
   const tablesOn = !!menu.data?.rules.tablesEnabled;
   const board = useTablesBoard(session.dining && tablesOn);
+  /** 门店的桌名：敲的是桌号还是取餐号先看它（tableNamed） */
+  const tables: TableNames = menu.data && !tablesOn ? [] : (board.data?.tables ?? null);
 
   const [target, setTarget] = useState<BarTarget | null>(null);
   const [cart, setCart] = useState<CartLine[]>([]);
@@ -84,8 +86,7 @@ export function useBarOrder(o: { kit: ReturnType<typeof useAsk>; outlet: BarOutl
   const word = normalizeQuery(parts[1] ?? '');
   const qty = Math.max(1, Math.min(99, Number(parts[2] ?? 1) || 1));
   // 桌台看板上有这个桌名（A1、1、包1……桌名随门店起，不一定像牌号）也按找桌（Codex 审查 849d2e8）
-  const typedTable = tablesOn && !!text.trim() && (board.data?.tables ?? []).some((x) => x.name.toUpperCase() === text.trim().toUpperCase());
-  const asCode = codeLike(text) || typedTable;
+  const asCode = codeLike(text) || tableNamed(text, tables);
   const searching = !!word && !asCode;
   const inOutlet = useMemo(() => dishes.filter((d) => d.outlet === outlet), [dishes, outlet]);
   const groups = useMemo(() => [...new Set(inOutlet.map((d) => d.group).filter(Boolean))], [inOutlet]);
@@ -120,9 +121,9 @@ export function useBarOrder(o: { kit: ReturnType<typeof useAsk>; outlet: BarOutl
   const info = (title: string, body?: string) => toast({ tone: 'info', title, body });
   const bad = (title: string, body?: string) => toast({ tone: 'error', title, body });
 
-  /** 找人（同点单页）：手牌（没对上再按房号）、桌号；只对上一个直接用，对上几个就地问；刷卡来的（tagOnly）只按手牌找 */
-  const find = async (raw: string, tagOnly = false): Promise<BarTarget | null> => {
-    const code = raw.trim().toUpperCase();
+  /** 找人（同点单页）：手牌（没对上再按房号）、桌号；只对上一个直接用，对上几个就地问；刷卡来的（tagOnly）只按手牌找；also：没找到时多说的一句 */
+  const find = async (raw: string, tagOnly = false, also?: string): Promise<BarTarget | null> => {
+    const code = normTag(raw);
     if (!code) return null;
     setFinding(true);
     if (tagOnly) return guestByTag(code, toast).finally(() => setFinding(false));
@@ -130,8 +131,8 @@ export function useBarOrder(o: { kit: ReturnType<typeof useAsk>; outlet: BarOutl
     const [byTag] = await Promise.allSettled([guestAt(code, null)]);
     const [byRoom] = byTag.status === 'fulfilled' ? [{ status: 'rejected' as const, reason: null }] : await Promise.allSettled([guestAt(null, code)]);
     setFinding(false);
-    const table = tablesOn ? (board.data?.tables ?? []).find((x) => x.name.toUpperCase() === code) : undefined;
-    return whichTarget({ kit, toast, code, byTag, byRoom, table, again: '点' });
+    const table = tablesOn ? (board.data?.tables ?? []).find((x) => normTag(x.name) === code) : undefined;
+    return whichTarget({ kit, toast, code, byTag, byRoom, table, again: '点', also });
   };
 
   /** 开始给这个人点 / 换人：单里有没下单的先问保留还是清空（照原型「换人」）。keepText：刷卡换的人，框里正在敲的留着 */
@@ -447,6 +448,7 @@ export function useBarOrder(o: { kit: ReturnType<typeof useAsk>; outlet: BarOutl
   const g = latch.guard;
   return {
     menu,
+    tables,
     allowed,
     allowedAll,
     target,

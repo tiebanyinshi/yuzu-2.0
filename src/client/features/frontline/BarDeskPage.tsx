@@ -232,7 +232,7 @@ function BarDesk() {
   // 子项单没有取餐号（套餐是餐厅的单，随套餐上）
   const labelOf = (t: BarCard) => (t.kind === 'part' ? `套餐 · ${t.where}` : ticketLabel(t, noOf(t)));
   const query = mode === 'idle' ? text.trim() : '';
-  const shownOf = (tb: BarTab) => tabCards(tickets, parts, tb).filter((t) => (t.kind === 'part' ? partMatches(t, query) : ticketMatches(t, query, noOf(t))));
+  const shownOf = (tb: BarTab) => tabCards(tickets, parts, tb).filter((t) => (t.kind === 'part' ? partMatches(t, query) : ticketMatches(t, query, noOf(t), ord.tables)));
   const lists: Record<BarTab, BarCard[]> = { make: shownOf('make'), ready: shownOf('ready'), served: shownOf('served'), gone: shownOf('gone') };
   // 制作中、待取餐、已取、已撤各是一页（水吧功能变更需求第 3 条：制作中、待取餐不再并排）
   const cols: BarTab[] = [tab];
@@ -517,11 +517,11 @@ function BarDesk() {
   };
   /**
    * 制作屏上敲牌号（桌号、房号）回车或滴卡：这位客人有做好待取的单，先问交没交给他（叫号核对）；没有就开始给他点饮。
-   * viaCard：滴卡来的，只按手牌找
+   * viaCard：滴卡来的，只按手牌找；also：没找到时多说的一句
    */
-  const guestFlow = async (raw: string, card: boolean) => {
-    if (!canOrder) return localGuestFlow(raw);
-    const t = await ord.find(raw, card);
+  const guestFlow = async (raw: string, card: boolean, also?: string) => {
+    if (!canOrder) return localGuestFlow(raw, also);
+    const t = await ord.find(raw, card, also);
     if (!t) return false;
     setText('');
     const mine = (x: BarTicket) => (t.kind === 'guest' ? x.visitId === t.g.visitId : x.tableSessionId === t.sessionId);
@@ -552,12 +552,12 @@ function BarDesk() {
    * 只有「厨房出品」的岗位（找客人的接口要「餐饮点单」）：按看板里的手牌号、桌号在本地找他的单。有做好待取的照样叫号核对
    * （已取餐只要「厨房出品」），没有就筛出他的单；都提示不能在水吧、果吧下单
    */
-  const localGuestFlow = async (raw: string) => {
+  const localGuestFlow = async (raw: string, also?: string) => {
     const code = normTag(raw);
     const all = board ? BAR_OUTLETS.flatMap((o) => barTickets(board, o)) : [];
     const mine = all.filter((x) => x.state !== 'gone' && [x.tagCode, x.tableName].some((c) => !!c && normTag(c) === code));
     if (!mine.length) {
-      deny(`${code} 在吧台没有单`, '你的岗位不能在水吧、果吧下单：给他点饮请点单的同事来');
+      deny(`${code} 在吧台没有单`, also ?? '你的岗位不能在水吧、果吧下单：给他点饮请点单的同事来');
       return false;
     }
     setText('');
@@ -642,8 +642,8 @@ function BarDesk() {
   const idleEnter = async () => {
     const q = text.trim();
     if (!q) return sel ? info(`选中 ${labelOf(sel)}（${STATE_LABELS[sel.state]}）`, '空格下一步、Del 撤单、F8 点菜单；要点饮先感应手牌') : info('感应手牌开始点饮', '或敲手牌号、桌号回车');
-    const n = parsePickupNo(q);
-    const byNo = n !== null ? BAR_OUTLETS.flatMap((o) => (board ? barTickets(board, o) : [])).find((t) => t.outlet === 'water' && pickupNos.get(t.orderNo) === n) : undefined;
+    const byPickup = (n: number | null) => (n !== null && board ? barTickets(board, 'water').find((t) => pickupNos.get(t.orderNo) === n) : undefined);
+    const byNo = byPickup(parsePickupNo(q, ord.tables));
     if (byNo) {
       setText('');
       showTicket(byNo);
@@ -651,7 +651,9 @@ function BarDesk() {
       setSelKey(byNo.key);
       return info(`${labelOf(byNo)}：${STATE_LABELS[byNo.state]}`, byNo.state === 'done' ? '客人来取了按空格（已取餐）' : byNo.where);
     }
-    if (ord.asCode) return void guestFlow(q, false);
+    // 敲的是桌名（A01）、同一个数也有取餐号（A001）：桌没开台的顺带说一句取餐号怎么敲
+    const alike = byPickup(parsePickupNo(q));
+    if (ord.asCode) return void guestFlow(q, false, alike && `要找取餐号请敲 ${labelOf(alike)}`);
     const d = ord.hits[0];
     if (!d) return info(`没有对得上「${q}」的单或饮品`, '先感应手牌（或敲手牌号、桌号）开始点饮；Esc 清空');
     if (!ord.allowed.length) return deny('你的岗位不能在水吧、果吧下单');
@@ -970,8 +972,8 @@ function BarDesk() {
         : mode === 'order'
           ? '输首字母找饮品（bqcz），要几杯写 bqcz 2；空着回车下单；输别的手牌是换人'
           : canOrder
-            ? '感应手牌开始点饮（A8061）；敲取餐号找单；↑↓ 选单，空格推进'
-            : '感应手牌或敲手牌号找他的单；敲取餐号找单；↑↓ 选单，空格推进';
+            ? '感应手牌开始点饮（A8061）；敲取餐号（A001）找单；↑↓ 选单，空格推进'
+            : '感应手牌或敲手牌号找他的单；敲取餐号（A001）找单；↑↓ 选单，空格推进';
   const inputLabel = kit.ask ? (kit.ask.options?.length ? '选择' : '输入') : ord.picking ? '选规格' : sheet ? '点菜单' : mode === 'order' && ord.target ? whoOf(ord.target) : '吧台';
   const hint = sheet
     ? '↑↓ 选一道，Enter 撤（按这一杯的状态问）；Tab 只看没上的 / 看全部；Esc 关'
