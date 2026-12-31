@@ -3,6 +3,8 @@
 // 「<页签>-old」那一套（oldKey、resumeOnNew、oldDeleted）收掉了：-old 地址由 App.tsx 的一条规则跳回原地址（查询参数照带）。
 // 纯 TS，不画东西、不引新版页面，地址登记（frontlinePaths.ts）、横幅也能引。
 import type { Permission } from '@shared/permissions';
+import { isEntBarStaff } from '@shared/store-sections';
+import type { SessionInfo } from '@shared/types';
 
 export type DiningTabKey = 'order' | 'entry' | 'tables' | 'serve' | 'kitchen' | 'bar' | 'overview' | 'limits' | 'ledger';
 /** 这个页签画的是哪一种：new 是前端线的新版整页（frontline/*DeskPage），old 是餐饮页自己的页签（取餐叫号、后厨总览、台账，不换） */
@@ -87,3 +89,17 @@ export const diningTabPath = (key: DiningTabKey) => `/crm/dining/${key}`;
 
 /** 这位账号能进的页签（照登记表的先后） */
 export const usableDiningTabs = (can: (p: Permission) => boolean, tabs: readonly DiningTab[] = DINING_TABS) => tabs.filter((t) => t.perms.some((p) => can(p)));
+
+/** 娱乐部走「水吧果吧」入口时的聚焦页签顺序：默认直达吧台（水吧/果吧下单、出品、叫号、杯贴），旁列点单与沽清；别的页签（桌台等）这个部门没有 */
+export const ENT_BAR_TAB_ORDER: readonly DiningTabKey[] = ['bar', 'order', 'limits'];
+
+/**
+ * 吧台、点单页敲的那张桌还没开台，叫他怎么办（试营业前排查，2026-12-31）：看得到「桌台」页签、又开得了台（同桌台页的权限）的自己去开；
+ * 娱乐部没有这个页签（店主 RF96、RF97 定的分法）、康美部没有前台开台的权限，原来也叫他们「先到桌台页开台」，照着做不了
+ */
+export function openTableHint(session: Pick<SessionInfo, 'permissions' | 'staff'> | null, again: string): string {
+  const can = (p: Permission) => !!session?.permissions.includes(p);
+  const tabs = isEntBarStaff(session?.staff) ? ENT_BAR_TAB_ORDER : usableDiningTabs(can).map((t) => t.key);
+  const opens = tabs.includes('tables') && can('dining.order') && can('frontdesk.operate');
+  return opens ? `先到桌台页开台，再回来${again}` : `请前厅部或餐饮部开台，再回来${again}；客人有手牌就改敲手牌`;
+}

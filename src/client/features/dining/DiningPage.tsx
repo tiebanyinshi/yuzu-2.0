@@ -22,11 +22,9 @@ import { canOpenDishManage, dishManageHref } from '../../components/DishManageLi
 import { Notice } from '../../components/ui';
 import { LedgerTab } from './LedgerTab';
 import { OverviewTab } from './OverviewTab';
-import { diningTabPath, usableDiningTabs, type DiningTab, type DiningTabKey } from './diningTabs';
+import { diningTabPath, ENT_BAR_TAB_ORDER, usableDiningTabs, type DiningTab, type DiningTabKey } from './diningTabs';
 import { useDiningMenu, useServerNow, useTablesBoard } from './queries';
 
-/** 娱乐部走「水吧果吧」入口时的聚焦页签顺序：默认直达吧台（水吧/果吧下单、出品、叫号、杯贴），旁列点单与沽清 */
-const ENT_BAR_TAB_ORDER: readonly DiningTabKey[] = ['bar', 'order', 'limits'];
 function orderEntBarTabs(tabs: DiningTab[]): DiningTab[] {
   const byKey = new Map(tabs.map((t) => [t.key, t]));
   return ENT_BAR_TAB_ORDER.flatMap((k) => {

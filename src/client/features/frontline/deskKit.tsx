@@ -7,6 +7,7 @@ import { useLayoutEffect, useRef, useState, type ButtonHTMLAttributes, type Disp
 import { cn } from '../../lib/utils';
 import { Kbd } from '../../components/ui';
 import { autoFocusOn, noKeys } from '../../lib/keysMode';
+import { useOptionalSession } from '../../lib/session';
 
 export type AskOpt = { label: string; sub?: string; value: string };
 export type Ask = {
@@ -27,6 +28,8 @@ export type Ask = {
 };
 
 export function useAsk(inputRef: RefObject<HTMLInputElement | null>) {
+  /** 谁在用这一页：几页共用的提示照他的岗位写，不叫他去做做不到的事（dishOrderKit.ts 的 whichTarget） */
+  const session = useOptionalSession();
   const [ask, setAsk] = useState<Ask | null>(null);
   const [cur, setCur] = useState(0);
   const [text, setText] = useState('');
@@ -139,7 +142,7 @@ export function useAsk(inputRef: RefObject<HTMLInputElement | null>) {
   };
   /** 人点了「键盘输入」（iPad）：这时才把光标放进输入框，弹出软键盘 */
   const typeIn = () => inputRef.current?.focus();
-  return { ask, cur, text, askFor, done, enter, onInput, restore, onInputKey, onWindowKey, typeIn };
+  return { session, ask, cur, text, askFor, done, enter, onInput, restore, onInputKey, onWindowKey, typeIn };
 }
 
 /** 焦点不在输入框时敲的字接进输入框、退格删末一个：页面全页按键的最后一步，前面的键都没认才到这里。onType 是敲了字另外要做的（例如放掉选中的那一行） */

@@ -6,6 +6,7 @@ import type { DiningGuest, DiningReceipt, MenuDish, PendingDish, TableSessionDet
 import { formatYuan } from '@shared/money';
 import { api, errorMessage } from '../../lib/api';
 import type { useToast } from '../../components/Toast';
+import { openTableHint } from '../dining/diningTabs';
 import { methodOptionsOf } from '../dining/DishOptionsDialog';
 import { guestParams } from '../dining/OrderExtras';
 import type { useAsk } from './deskKit';
@@ -30,7 +31,7 @@ export async function guestByTag(code: string, toast: Toast): Promise<FoundTarge
   }
 }
 
-/** 手牌、桌号、房号各查了一遍，对上了谁：只对上一个直接用，对上几个就地问是哪个，都没对上弹一句；again 是没开台的桌开了台以后回来做什么，also 是没对上时多说的一句 */
+/** 手牌、桌号、房号各查了一遍，对上了谁：只对上一个直接用，对上几个就地问是哪个，都没对上弹一句；again 是没开台的桌开了台以后回来做什么 */
 export async function whichTarget(o: {
   kit: ReturnType<typeof useAsk>;
   toast: Toast;
@@ -39,6 +40,7 @@ export async function whichTarget(o: {
   byRoom: PromiseSettledResult<DiningGuest>;
   table: TablesBoard['tables'][number] | undefined;
   again: string;
+  /** 没对上时多说的一句 */
   also?: string;
 }): Promise<FoundTarget | null> {
   const { code, byTag, byRoom, table } = o;
@@ -58,7 +60,7 @@ export async function whichTarget(o: {
     return pick === null ? null : (found[Number(pick)]?.t ?? null);
   }
   const also = o.also ? `；${o.also}` : '';
-  if (table && !table.session) o.toast({ tone: 'error', title: `桌 ${table.name} 还没开台`, body: `先到桌台页开台，再回来${o.again}${also}` });
+  if (table && !table.session) o.toast({ tone: 'error', title: `桌 ${table.name} 还没开台`, body: `${openTableHint(o.kit.session, o.again)}${also}` });
   else o.toast({ tone: 'error', title: `没找到「${code}」`, body: `${byTag.status === 'rejected' ? errorMessage(byTag.reason) : '手牌、桌号、房号都没对上'}${also}` });
   return null;
 }
