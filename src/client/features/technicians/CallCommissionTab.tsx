@@ -176,7 +176,7 @@ export function CallCommissionTab() {
         </label>
       </div>
       <p className="mt-2 text-[12.5px] text-ink-3">
-        按分钟算提成的版本里，扩钟建议金额 = 实际分钟 × 板块单价 + 扩钟提成（如后台配置）；报表、提成导出与汤崎 OA
+        按板块（按分钟或按钟固定）算提成的版本里，扩钟建议金额 = 板块提成（实际分钟 × 单价 或 钟数 × 固定单价）+ 扩钟提成（如后台配置）；报表、提成导出与汤崎 OA
         技师手机端里，还没确认的按建议金额算、另列「其中待确认」，确认了按确认金额算。反结账的按同一金额冲回。
       </p>
       {q.data && (
@@ -200,7 +200,7 @@ export function CallCommissionTab() {
         onRetry={() => void q.refetch()}
         retrying={q.isFetching}
         failedTitle="扩钟提成没取回来"
-        empty={onlyPending ? '没有待确认的扩钟' : '这段时间没有按分钟算的扩钟'}
+        empty={onlyPending ? '没有待确认的扩钟' : '这段时间没有按板块算的扩钟'}
         rowKey={(r) => `${r.lineId}:${r.reviewId ?? 0}`}
         rowTestId={(r) => `call-row-${r.lineId}`}
         columns={columns}

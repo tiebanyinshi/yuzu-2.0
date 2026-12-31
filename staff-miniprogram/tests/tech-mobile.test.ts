@@ -140,6 +140,26 @@ describe('技师手机端纯函数展示辅助', () => {
       },
     });
     expect(legacyPerMin.some((l) => l.includes('扩钟提成'))).toBe(false);
+
+    // TK22：按分钟与按钟固定混配板块摘要区分 /分 与 /钟，并用「板块提成：」开头
+    const mixedLines = summarizeCommissionRules({
+      calcVersion: 2,
+      base: { kind: 'fixed', perClock: { professional: 5000, premium: 6000 } },
+      designatedBonus: 0,
+      callBonus: 2000,
+      items: {},
+      perMinute: {
+        boards: [
+          { key: 'spa', name: 'SPA·采耳·中医', unit: 'minute', professional: 190, premium: 210 },
+          { key: 'bath_fixed', name: '搓澡固定', unit: 'clock', professional: 6000, premium: 6000 },
+          { key: 'foot_fixed', name: '足疗固定', unit: 'clock', professional: 8000, premium: 10000 },
+        ],
+        categories: {},
+        items: {},
+      },
+    });
+    expect(mixedLines[0]).toBe('板块提成：SPA·采耳·中医（专业 ¥1.90/分 · 资深 ¥2.10/分）；搓澡固定（¥60.00/钟）；足疗固定（专业 ¥80.00/钟 · 资深 ¥100.00/钟）');
+    expect(mixedLines[1]).toContain('扩钟提成：每钟另加 ¥20.00');
   });
 
   it('开房派单 5 分钟倒计时纯函数格式化与过期判定', () => {

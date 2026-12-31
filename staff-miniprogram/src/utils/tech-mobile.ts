@@ -128,10 +128,16 @@ export function summarizeCommissionRules(rules: CommissionRules): string[] {
   const hasPerMinute = !!(rules.perMinute && rules.perMinute.boards.length > 0);
 
   if (hasPerMinute && rules.perMinute) {
+    const hasClock = rules.perMinute.boards.some((b) => b.unit === 'clock');
     const names = rules.perMinute.boards
-      .map((b) => (b.professional === b.premium ? `${b.name}（¥${yuan(b.professional)}/分）` : `${b.name}（专业 ¥${yuan(b.professional)}/分 · 资深 ¥${yuan(b.premium)}/分）`))
+      .map((b) => {
+        const unit = b.unit === 'clock' ? '/钟' : '/分';
+        return b.professional === b.premium
+          ? `${b.name}（¥${yuan(b.professional)}${unit}）`
+          : `${b.name}（专业 ¥${yuan(b.professional)}${unit} · 资深 ¥${yuan(b.premium)}${unit}）`;
+      })
       .join('；');
-    lines.push(`按分钟板块提成：${names}`);
+    lines.push(`${hasClock ? '板块提成：' : '按分钟板块提成：'}${names}`);
     if (isV2 && callBonus > 0) {
       lines.push(`扩钟提成：每钟另加 ¥${yuan(callBonus)}（结账后需在「扩钟提成」页确认金额）`);
     }
