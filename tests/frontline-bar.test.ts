@@ -19,6 +19,7 @@ import {
   ticketState,
   voidKind,
 } from '../src/client/features/frontline/barDeskModel';
+import { dueOf, dueText, freeFruit } from '../src/client/features/frontline/orderDeskCart';
 import type { KitchenItem } from '../src/shared/dining';
 import { queuedItem } from './kitchen-fixtures';
 
@@ -177,6 +178,27 @@ test('敲的正好是一张桌的桌名认桌，别的照旧认取餐号', async
 test('单里几杯：小料跟着饮品走，不另算', () => {
   expect(cupsOf([])).toBe(0);
   expect(cupsOf([{ quantity: 2 }, { quantity: 2, addonOf: 'a' }, { quantity: 4, addonOf: 'a' }, { quantity: 1 }])).toBe(3);
+});
+
+// 试营业前排查（2026-12-31，bar-3）：开了「果吧免费供应」，账上是 0，吧台、点单页的菜篮和下单键还写原价
+test('果吧免费供应：菜篮、合计、下单键写客人实付的', async ({ step }) => {
+  const lines = [
+    { dish: { outlet: 'water' as const }, quantity: 2, unit: 1800 },
+    { dish: { outlet: 'fruit' as const }, quantity: 1, unit: 3800 },
+    { dish: { outlet: 'restaurant' as const }, quantity: 1, unit: 500 },
+  ];
+  const due = (rules?: { fruitFree?: boolean }) => dueOf(lines, (l) => l.unit, rules);
+  await step('开着只免果吧的；没开、规则还没取到照原价', () => {
+    expect(due({ fruitFree: true })).toBe(4100);
+    expect(due({ fruitFree: false })).toBe(7900);
+    expect(due({})).toBe(7900);
+    expect(due()).toBe(7900);
+  });
+  await step('已经下架的（没有菜品）不算免费；全是免费的写「免费（¥0.00）」', () => {
+    expect(freeFruit(null, { fruitFree: true })).toBe(false);
+    expect(dueText(dueOf([lines[1]!], (l) => l.unit, { fruitFree: true }))).toBe('免费（¥0.00）');
+    expect(dueText(4100)).toBe('¥41.00');
+  });
 });
 
 test('限量压了杯数，加料跟着缩（Codex 审查 ed038fe）', async ({ step }) => {

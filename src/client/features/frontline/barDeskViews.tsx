@@ -5,7 +5,6 @@ import { BellRing, Zap } from 'lucide-react';
 import type { DiningReceipt, DiningReceiptLine, DiningReceiptOrder, KitchenItem, KitchenStation, MenuDish } from '@shared/dining';
 import { DINING_OUTLET_LABELS, kitchenElapsed } from '@shared/dining';
 import { pickupLabel } from '@shared/dining-meals';
-import { formatYuan } from '@shared/money';
 import { deskTargetOf } from '../../lib/deskPresence';
 import { cn, formatTime } from '../../lib/utils';
 import { DeskPresenceNote } from '../frontdesk/DeskPresence';
@@ -17,7 +16,7 @@ import { partsText, pickedMethods } from '@shared/dishes';
 import { PartTicketsLine } from '../dining/KitchenParts';
 import { CUP_STATE_LABELS, cupRows, STATE_LABELS, ticketClock, type BarPart, type BarTicket, type TicketState } from './barDeskModel';
 import { unitOf, whoOf, type BarOrder, type CartLine } from './barDeskOrder';
-import { FLAG_LABELS, FLAGS } from './orderDeskCart';
+import { dueText, FLAG_LABELS, FLAGS, freeFruit } from './orderDeskCart';
 import type { Picking } from './orderDeskPick';
 
 /** 一个动作按钮（卡片上、右栏、单下面）：键、名字；soon = 暂未开放（照样能点，点了提示）；off = 灰着写原因 */
@@ -443,7 +442,7 @@ export function MenuGrid({ ord, onAdd }: { ord: BarOrder; onAdd: (d: MenuDish) =
                   <span className="block text-[12px] font-semibold text-clay">{why}</span>
                 ) : (
                   <span className="flex items-baseline gap-1.5">
-                    <Money cents={d.price} className="text-[13.5px] font-bold" />
+                    {freeFruit(d, ord.menu.data?.rules) ? <span className="text-[13.5px] font-bold">免费</span> : <Money cents={d.price} className="text-[13.5px] font-bold" />}
                     {d.remaining !== null && <span className="text-[12px] font-semibold text-ember">剩 {d.remaining} 份</span>}
                   </span>
                 )}
@@ -483,7 +482,7 @@ export function CartPanel({ ord, acts, pending, onSubmit }: { ord: BarOrder; act
       </div>
       <div className="min-h-0 flex-1 overflow-y-auto p-2" data-testid="bar-cart-lines">
         {ord.lines.map((l, i) => (
-          <CartRow key={l.key} l={l} on={i === ord.cur} onPick={() => ord.setCur(i)} />
+          <CartRow key={l.key} l={l} free={freeFruit(l.dish, ord.menu.data?.rules)} on={i === ord.cur} onPick={() => ord.setCur(i)} />
         ))}
         {!ord.lines.length && <p className="px-2 py-6 text-center text-[13px] text-ink-3">单里还没有东西：敲首字母找饮品（bqcz），要几杯写 bqcz 2</p>}
         {ord.orderNote && <p className="mt-1 rounded-md bg-paper-2 px-3 py-1.5 text-[12.5px] text-ink-2">整单备注：{ord.orderNote}</p>}
@@ -500,7 +499,7 @@ export function CartPanel({ ord, acts, pending, onSubmit }: { ord: BarOrder; act
           className={cn('mt-2 flex h-12 w-full items-center justify-center gap-2 rounded-[12px] text-[15px] font-bold', ord.problem ? 'bg-paper-3 text-ink-3' : 'bg-pine text-paper')}
           data-testid="bar-go"
         >
-          {ord.op.busy ? '正在下单…' : (ord.problem ?? `下单 ${ord.count} 杯 · ${formatYuan(ord.total)}`)}
+          {ord.op.busy ? '正在下单…' : (ord.problem ?? `下单 ${ord.count} 杯 · ${dueText(ord.due)}`)}
           {!ord.problem && <Kbd>Enter</Kbd>}
         </button>
       </div>
@@ -508,7 +507,7 @@ export function CartPanel({ ord, acts, pending, onSubmit }: { ord: BarOrder; act
   );
 }
 
-function CartRow({ l, on, onPick }: { l: CartLine & { dish: MenuDish | null }; on: boolean; onPick: () => void }) {
+function CartRow({ l, free, on, onPick }: { l: CartLine & { dish: MenuDish | null }; free: boolean; on: boolean; onPick: () => void }) {
   const d = l.dish;
   const methods = d ? pickedMethods(methodOptionsOf(d), l.methods ?? []).map((m) => m.name) : [];
   return (
@@ -524,7 +523,7 @@ function CartRow({ l, on, onPick }: { l: CartLine & { dish: MenuDish | null }; o
           {d?.name ?? '（已下架）'}
         </span>
         <span className="num text-[13px] text-ink-2">×{l.quantity}</span>
-        <Money cents={unitOf(l, d) * l.quantity} className="w-[64px] text-right text-[13.5px] font-bold" />
+        {free ? <span className="w-[64px] text-[13.5px] font-bold">免费</span> : <Money cents={unitOf(l, d) * l.quantity} className="w-[64px] text-right text-[13.5px] font-bold" />}
       </span>
       {(methods.length > 0 || l.note) && <span className="mt-0.5 block text-[12.5px] text-ink-3">{[...methods, l.note].filter(Boolean).join(' · ')}</span>}
       {FLAGS.some((f) => l[f]) && (

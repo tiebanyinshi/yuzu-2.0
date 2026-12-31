@@ -66,7 +66,7 @@ import { useDiningMenu, useTablesBoard } from '../dining/queries';
 import { afterPlaced, orderFound, recoveredOrder, sentFlags, type OrderResult, type Submission } from './placedOrder';
 import { useSubmitLatch } from './submitLatch';
 import { addonSteps, guestAt, guestByTag, methodSteps, orderNosBefore, pendingOf, receiptOf, splitDrinks, toggleOpt, whichTarget } from './dishOrderKit';
-import { cartNames, FLAG_LABELS, FLAGS, forgetKeptCart, hasNote, QUICK_NOTES, toggleNote, useKeptCart, type CartLine, type Flag, type Target } from './orderDeskCart';
+import { cartNames, dueOf, dueText, FLAG_LABELS, FLAGS, forgetKeptCart, freeFruit, hasNote, QUICK_NOTES, toggleNote, useKeptCart, type CartLine, type Flag, type Target } from './orderDeskCart';
 import { OrderSheet, sheetRowsOf, STATE_LABELS, type Sheet } from './orderDeskSheet';
 import { PickPanel, type Picking, type Step } from './orderDeskPick';
 import { TeamCard } from './TeamCard';
@@ -209,6 +209,8 @@ export function OrderDeskPage() {
 
   const lines = cart.map((l) => ({ ...l, dish: dishOf(l.dishId) }));
   const total = lines.reduce((sum, l) => sum + unitOf(l, l.dish) * l.quantity, 0);
+  /** 客人要付的（果吧免费供应的那几行是 0）：页面上写它；交给服务端核对的还是折前的 total */
+  const due = dueOf(lines, (l) => unitOf(l, l.dish), menu.data?.rules);
   const count = cart.reduce((sum, l) => sum + l.quantity, 0);
   const who = target ? (target.kind === 'guest' ? (target.room ? `房 ${target.room.code}（手牌 ${target.g.tagCode}）` : `手牌 ${target.g.tagCode}`) : `桌 ${target.name}`) : '';
   /** 房间点单这一单怎么交：水吧、果吧照房态点单（记进这间房的点单），餐饮照点单页挂手牌；混了几处、这间房没开的写原因 */
@@ -757,7 +759,7 @@ export function OrderDeskPage() {
             tagCodes: [toSpot.tag],
             summary: `点单 ${count} 份（房 ${toSpot.code} · 手牌 ${toSpot.tag}）`,
             detail,
-            amount: total,
+            amount: due,
           }
         : t.kind === 'table'
           ? {
@@ -766,7 +768,7 @@ export function OrderDeskPage() {
               tagCodes: [`桌 ${t.name}`],
               summary: `点单 ${count} 份（桌 ${t.name}）`,
               detail,
-              amount: total,
+              amount: due,
             }
           : {
               url: '/api/dining/orders',
@@ -774,7 +776,7 @@ export function OrderDeskPage() {
               tagCodes: [room ? `${t.g.tagCode} · 客房 ${t.g.roomNo}` : t.g.tagCode],
               summary: `点单 ${count} 份（手牌 ${t.g.tagCode}）`,
               detail,
-              amount: total,
+              amount: due,
             };
     });
     if (!done || !submitted.current) return void qc.invalidateQueries({ queryKey: ['dining', 'menu'] });
@@ -1034,7 +1036,7 @@ export function OrderDeskPage() {
           : '敲菜名首字母回车加入（hl 2 = 2 份）；空着回车 = 下单；敲牌号 = 换人';
   const mainText =
     problem ??
-    `下单 ${cart.length} 道 · ${formatYuan(total)} · ${target!.kind === 'table' ? `记到桌 ${target!.name}` : roomOrder && spot ? `记到房 ${spot.code}（手牌 ${target!.g.tagCode}）` : `挂手牌 ${target!.g.tagCode}`}`;
+    `下单 ${cart.length} 道 · ${dueText(due)} · ${target!.kind === 'table' ? `记到桌 ${target!.name}` : roomOrder && spot ? `记到房 ${spot.code}（手牌 ${target!.g.tagCode}）` : `挂手牌 ${target!.g.tagCode}`}`;
 
   const returnHref = spot ? `${spot.back}?rk=${encodeURIComponent(spot.key)}` : backTo;
 
@@ -1291,7 +1293,11 @@ export function OrderDeskPage() {
                     {l.dish?.name ?? '这道菜已经下架'}
                   </span>
                   <span className="num text-[13px] text-ink-2">{l.weight ? weightText(l.weight) : `× ${l.quantity}`}</span>
-                  <Money cents={unitOf(l, l.dish) * l.quantity} className="w-[84px] text-right text-[14px] font-bold" />
+                  {freeFruit(l.dish, menu.data?.rules) ? (
+                    <span className="w-[84px] text-[14px] font-bold">免费</span>
+                  ) : (
+                    <Money cents={unitOf(l, l.dish) * l.quantity} className="w-[84px] text-right text-[14px] font-bold" />
+                  )}
                 </span>
                 {(() => {
                   const d = l.dish;

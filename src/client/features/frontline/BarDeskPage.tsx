@@ -96,7 +96,7 @@ import {
 import { NEED_KITCHEN, useBarSteps } from './barDeskSteps';
 import { useBarOrder, whoOf, type BarTarget, type Placed } from './barDeskOrder';
 import { receiptOf } from './dishOrderKit';
-import type { Flag } from './orderDeskCart';
+import { dueText, type Flag } from './orderDeskCart';
 import { useCupPrintStatus, usePickupBoard } from './barDeskQueries';
 import { CupLabelCard, cupOpFor, sendCupOp, usePendingCupTickets } from './barCupLabels';
 import { GuestDrinks, PartDetail, PickupCallBoard, SideNote, TicketDetail, type BarRecent } from './barDeskSide';
@@ -197,7 +197,7 @@ function BarDesk() {
     const parts = p.outlets.map((x) => (x === 'water' ? (p.pickupNo ? `取餐号 ${pickupLabel(p.pickupNo)}` : '水吧') : '果吧（不发取餐号）'));
     say({
       tone: p.orderNo ? 'ok' : 'wait',
-      title: p.cups ? [`已下单 ${p.who}`, parts.join('，'), `${p.cups} 杯`, formatYuan(p.amount)].filter(Boolean).join(' · ') : `${p.who} 上一笔点单已生效`,
+      title: p.cups ? [`已下单 ${p.who}`, parts.join('，'), `${p.cups} 杯`, dueText(p.amount)].filter(Boolean).join(' · ') : `${p.who} 上一笔点单已生效`,
       sub: p.orderNo
         ? [p.marks, p.who.startsWith('桌') ? '记在桌上，在桌台结账' : '挂在手牌上，最后在收银台一起结', p.outlets.includes('water') ? cupPlacedText(cups) : '', '选中本单后按空格开始做']
             .filter(Boolean)

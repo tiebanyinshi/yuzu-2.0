@@ -2,10 +2,11 @@
 import { randomUUID } from 'node:crypto';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import { minuteOfDay } from '../src/shared/business-date';
-import type { DiningAdmin, TableSessionDetail } from '../src/shared/dining';
+import type { DiningAdmin, DiningMenu, DiningReceipt, TableSessionDetail } from '../src/shared/dining';
 import type { DishesBoard } from '../src/shared/dishes';
 import { BAR_MASTER_AREA, BAR_MASTER_STATION_NAME } from '../src/shared/kitchen-print';
 import type { RoomOrderHistory } from '../src/shared/room-orders';
+import { dueOf } from '../src/client/features/frontline/orderDeskCart';
 import { lineState } from '../src/client/features/frontline/tableDeskModel';
 import { checkDevicesOnce, waitForDeviceJobs } from '../src/server/modules/devices';
 import { frontdeskChecks } from '../src/server/modules/frontdesk/checks';
@@ -33,6 +34,12 @@ let roomSpaceKey = '';
 let tableId = 0;
 
 const deps = () => ({ sql: ctx.sql, config: ctx.config });
+/** 吧台、点单页的菜篮与下单键给这几样写的客人实付（同页面的 dueOf，试营业前排查 2026-12-31）：要和账上记的一样 */
+const pageDue = async (lines: { itemId: number; quantity: number }[]) => {
+  const menu = (await api<DiningMenu>(ctx.app, entLead, 'GET', '/api/dining/menu')).body;
+  const cart = lines.map((l) => ({ ...l, dish: menu.dishes.find((d) => d.id === l.itemId)! }));
+  return dueOf(cart, (l) => l.dish.price, menu.rules);
+};
 const flushPrints = async () => {
   await dispatchKitchenTickets(deps());
   await settleDeviceJobs();
@@ -277,6 +284,10 @@ describe('果吧免费供应与水吧果吧送房/平板总单', () => {
       FROM bill_line_discounts d JOIN bill_lines l ON l.id = d.line_id JOIN visits vis ON vis.bill_id = l.bill_id
       WHERE vis.id = ${v.id} AND l.item_id = ${dishId['时令鲜切果盘']!} AND d.status = 'active'`;
     expect(disc).toEqual({ finalAmount: 0, reason: '免费水果' });
+    // 下单带的合计是折前的，页面写的是折后的：和点菜单上记的一样
+    const receipt = await api<DiningReceipt>(ctx.app, entLead, 'GET', `/api/dining/receipt?visit=${v.id}`);
+    expect(receipt.body.totals.amount).toBe(expectedTotal - dishPrice['时令鲜切果盘']!);
+    expect(await pageDue(lines)).toBe(receipt.body.totals.amount);
   });
 
   it('包房单独下果吧：果吧无出单机，自动在「水吧-奶茶出单机」打 1 张送房总单，房态金额为 ¥0.00', async () => {
@@ -418,6 +429,7 @@ describe('果吧免费供应与水吧果吧送房/平板总单', () => {
     const detail = await api<TableSessionDetail>(ctx.app, ctx.clerk, 'GET', `/api/dining/tables/sessions/${sessionId}`);
     expect(detail.status).toBe(200);
     expect(detail.body.amount).toBe(dishPrice['杨枝甘露']);
+    expect(await pageDue(detail.body.lines.map((l) => ({ itemId: l.itemId!, quantity: l.quantity })))).toBe(detail.body.amount);
     const fruitLine = detail.body.lines.find((l) => l.name === '时令鲜切果盘')!;
     const fruitPending = detail.body.pending.find((p) => p.billLineId === fruitLine.id)!;
     expect(fruitLine.status).toBe('active');
