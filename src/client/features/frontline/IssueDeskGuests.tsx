@@ -297,6 +297,9 @@ export function IssueDeskTodos({
 
 type GuestCardAct = { name: string; run: (x: VisitDetail) => void };
 
+/** 超时加收谁能做（auth.checkinRisk）：与服务端拒绝时的说法一样（incidents.ts） */
+export const SURCHARGE_WHO = '要前厅部负责人、值班经理及以上用自己的账号做';
+
 /** 客人卡上的动作要用的东西：都是页面这一次渲染时的值 */
 type GuestCardActsCtx = {
   kit: ReturnType<typeof useAsk>;
@@ -314,12 +317,31 @@ type GuestCardActsCtx = {
   after: (x: { id: number }, title: string, body?: string) => void;
   fail: (e: unknown, title: string) => void;
   setSwapDlg: (open: boolean) => void;
+  /** 能不能自己做超时加收（auth.checkinRisk，与服务端同一条权限）：这一页不做当场授权（店主 2026-12-02，docs/FRONTLINE_MERGE.md） */
+  canSurcharge: boolean;
   /** 收银台改版 ⑦：挂会员、撤下会员、设消费密码（与收银台同一套，deskMember.tsx） */
   member: Pick<ReturnType<typeof useDeskMember>, 'attach' | 'detach' | 'setPin'>;
 };
 
 /** 客人卡上的动作：数字键 1–9 */
-export function guestCardActs({ kit, askTag, toast, navigate, board, tags, cats, now, swapReasons, incidentOp, swapOp, after, fail, setSwapDlg, member }: GuestCardActsCtx): GuestCardAct[] {
+export function guestCardActs({
+  kit,
+  askTag,
+  toast,
+  navigate,
+  board,
+  tags,
+  cats,
+  now,
+  swapReasons,
+  incidentOp,
+  swapOp,
+  after,
+  fail,
+  setSwapDlg,
+  canSurcharge,
+  member,
+}: GuestCardActsCtx): GuestCardAct[] {
   /** 登记一条异常（提醒、加收、上报、外出、返回、未结离店），接口同柚子发卡台的异常处置 */
   const incident = async (x: VisitDetail, kind: IncidentKind, body: Record<string, unknown>, summary: string, amount: number | null = null, say?: string) => {
     const done = await incidentOp.submit((key) => ({ url: `/api/frontdesk/visits/${x.id}/incidents`, body: { clientKey: key, kind, ...body }, tagCodes: [x.tag.code], summary, amount }));
@@ -430,7 +452,8 @@ export function guestCardActs({ kit, askTag, toast, navigate, board, tags, cats,
       prompt: `手牌 ${x.tag.code} · 在场 ${stayText(x.checkedInAt, now)} · 已挂 ${formatYuan(x.bill.amountCents)}`,
       options: [
         { label: '提醒', sub: '记一条「已提醒」，不算已处理', value: 'remind' },
-        { label: '超时加收', sub: '挂一笔到这张牌上，结账时一起收', value: 'surcharge' },
+        // 没有这项权限的照样列着、写清找谁：原来填完金额、原因才被拒，拒绝的话还叫人「当场授权」，页面上没有地方授权（试营业前排查，2026-12-31）
+        { label: '超时加收', sub: canSurcharge ? '挂一笔到这张牌上，结账时一起收' : SURCHARGE_WHO, value: 'surcharge' },
         { label: '上报', sub: '写清情况，进「客人待处理」，马上通知前厅部负责人', value: 'report' },
         { label: '未结离店', sub: '客人走了没结账；钱收齐自动消掉', value: 'unsettled' },
       ],
@@ -442,6 +465,7 @@ export function guestCardActs({ kit, askTag, toast, navigate, board, tags, cats,
       return incident(x, 'remind', { note }, '已提醒');
     }
     if (k === 'surcharge') {
+      if (!canSurcharge) return toast({ tone: 'error', title: `超时加收${SURCHARGE_WHO}`, body: '请他用自己的账号登录后来加；他不在前台，就选「上报」写清楚，马上通知到他' });
       const line = await kit.askFor({ title: '超时加收', prompt: '一行写「金额 原因」，例如：50 超时 2 小时', placeholder: '金额 原因' });
       if (!line) return;
       const m = line.trim().match(/^(\S+)\s+(.{2,})$/);

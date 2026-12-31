@@ -620,7 +620,7 @@ export function IssueDeskPage() {
       void card.refetch();
     },
   });
-  const CARD_ACTS = guestCardActs({ kit, askTag, toast, navigate, board, tags, cats, now, swapReasons, incidentOp, swapOp, after, fail, setSwapDlg, member });
+  const CARD_ACTS = guestCardActs({ kit, askTag, toast, navigate, board, tags, cats, now, swapReasons, incidentOp, swapOp, after, fail, setSwapDlg, canSurcharge: can('auth.checkinRisk'), member });
   /** F3 快记客诉 / 特殊关照：牌号（空着回车 = 右边选中的那一组的主牌）→ 哪一种 → 内容 */
   const quickNote = async () => {
     const raw = await askTag('inStore', {
