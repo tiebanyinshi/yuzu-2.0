@@ -1,5 +1,7 @@
 // 开票来源的实收与可开金额（docs/FINANCE_V8021.md 第 3 节 CW13、docs/WALLET_LOTS.md 第 8 节 CZT13）：只有这一处算。
 //   · 结账单：现金类收款 − 已完成的退款，反结账的为 0；储值、券、优惠、挂账不算（储值在充值时开）；
+//     谁付款谁开（CX14，店主 2026-12-07）：替买单不离场的人先付的算进付款那张，留下的人离场那张不再算（试营业前排查，2026-12-31：
+//     原来只按各自的收款明细算，结清页写能开 ¥998、开票框只给开 ¥499）；
 //   · 会员充值：实收 − 退储值退掉的（退回明细按这笔充值记的），赠金不开票。
 // 申请、处理时的核对（sales-invoices.ts loadSource）、列表与详情上的「已开票 / 未开票」、开票对账表都从这里取，合计对得上逐笔。只读，不加锁。
 
@@ -7,8 +9,17 @@ import { PAYMENT_METHODS } from '@shared/labels';
 import type { InvoiceMark, InvoiceMarkState } from '@shared/sales-invoices';
 import type { Db, Fragment } from '../db';
 
-/** 这张结账单的现金类实收 */
-const checkoutCash = (db: Db, id: Fragment) => db`(SELECT coalesce(sum(p.amount), 0) FROM checkout_payments p WHERE p.checkout_id = ${id} AND p.method IN ${db([...PAYMENT_METHODS])})::bigint`;
+/** 一笔替别人先付的（d）在留下的人离场时抵掉了多少：多出的已经退给付款人，不能开票 */
+const stayUsed = (db: Db) => db`(SELECT coalesce(sum(u.amount), 0) FROM checkout_payments u WHERE u.checkout_id = d.checkout_id AND position(d.deposit_no in u.ref) > 0)`;
+/** 这张单里替买单不离场的人先付的：还押着的按全额，抵过的按抵掉的，退掉的不算 */
+export const stayPaidFor = (db: Db, id: Fragment) =>
+  db`(SELECT coalesce(sum(CASE WHEN d.status = 'held' THEN d.amount WHEN d.refund_kind = 'checkout' THEN ${stayUsed(db)} ELSE 0 END), 0) FROM tag_deposits d WHERE d.paid_in_checkout_id = ${id})`;
+/** 别人先付、这张单里抵掉的；付款那张反结账了的不算（没有别的单能开，照旧在这张开） */
+export const stayPaidBy = (db: Db, id: Fragment) =>
+  db`(SELECT coalesce(sum(${stayUsed(db)}), 0) FROM tag_deposits d JOIN checkouts payer ON payer.id = d.paid_in_checkout_id AND payer.status <> 'voided' WHERE d.checkout_id = ${id})`;
+/** 这张结账单能开票的现金类实收（CX14 谁付款谁开）：自己的收款明细 + 替别人先付的 − 别人先付的 */
+const checkoutCash = (db: Db, id: Fragment) =>
+  db`((SELECT coalesce(sum(p.amount), 0) FROM checkout_payments p WHERE p.checkout_id = ${id} AND p.method IN ${db([...PAYMENT_METHODS])}) + ${stayPaidFor(db, id)} - ${stayPaidBy(db, id)})::bigint`;
 /** 这张结账单已完成的退款 */
 const checkoutRefunded = (db: Db, id: Fragment) =>
   db`(SELECT coalesce(sum(rp.amount), 0) FROM refund_payments rp JOIN refunds r ON r.id = rp.refund_id WHERE r.checkout_id = ${id} AND r.status = 'completed')::bigint`;

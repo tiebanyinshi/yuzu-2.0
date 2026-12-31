@@ -9,7 +9,7 @@ import { afterAll, beforeAll, expect } from 'vitest';
 import { test } from './steps';
 import { createStaff } from '../src/server/modules/staff';
 import { api, login, PASSWORD, setup, type TestContext } from './helpers';
-import { checkinTag, seqTag, postCheckout } from './desk-kit';
+import { addItem, chargeVisit, checkinTag, seqTag, postCheckout } from './desk-kit';
 
 let ctx: TestContext;
 let duty: string;
@@ -94,6 +94,25 @@ test('买单不离场按手牌（CX12）', async ({ step }) => {
     expect(d!.payerNote).toMatch(/^由 S\d{3} 结账时先付$/);
     // B 还在店，结账时照押金抵扣：已先付够了
     expect(await quote(b)).toBe(0);
+
+    // CX14「谁付款谁开，替别人付的也算付款人的」：A 这张能开两张牌的钱（试营业前排查，2026-12-31：原来页面写 ¥998、开票框只给开 ¥499）
+    const canInvoice = async (id: number) => (await api(ctx.app, ctx.clerk, 'GET', `/api/invoice-requests/source?type=checkout&id=${id}`)).body as { invoiceableCents: number; basis: string[] };
+    const mine = await canInvoice(done.body.id);
+    expect(mine.invoiceableCents).toBe(due + stay);
+    expect(mine.basis[0]).toContain('含替买单不离场的人先付的');
+    // B 后来又点了一样，离场时自己只补差额：B 那张只能开自己付的，A 的不变；两张加起来就是两个人一共付的
+    const more = 12_800;
+    await chargeVisit(ctx, b, [{ itemId: await addItem(ctx, { name: '发票口径加项', category: '其他', price: more }), quantity: 1 }], more);
+    expect(await quote(b)).toBe(more);
+    const left = await checkout([b], await total([b]), [
+      { method: 'cash', amount: stay, ref: `预付 ${d!.depositNo}`, depositNo: d!.depositNo },
+      { method: 'cash', amount: more, ref: '' },
+    ]);
+    expect(left.status, JSON.stringify(left.body)).toBe(200);
+    const theirs = await canInvoice(left.body.id);
+    expect(theirs.invoiceableCents).toBe(more);
+    expect(theirs.basis.join('；')).toContain('由付款人开，不在这里开');
+    expect((await canInvoice(done.body.id)).invoiceableCents).toBe(due + stay);
   });
   await step('扫码一笔替留下的先付：扫码金额 = 结账 + 先付；记下是哪笔扫码；那张结账单不能反结账；先单独退掉（原路退回付款人）才能反结账', async () => {
     const a = await enter();
