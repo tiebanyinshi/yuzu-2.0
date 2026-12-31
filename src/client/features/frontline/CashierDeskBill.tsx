@@ -46,7 +46,7 @@ import { BackfillNotice, type useBackfill } from '../frontdesk/backfill';
 import { LineOpStrip, type LineOp } from './CashierLineOps';
 import { DealTag, TeamSelfDue, TeamCard } from './TeamCard';
 import { giftOriginText, TICKET_LINE, type CountCardPick, type DeferredPick, type LookupInfo, type Mate, type MidTab, type StagedCoupon, type StagedReduce } from './cashierDeskModel';
-import type { DoneSplit } from './cashierDeskStay';
+import { checkoutInvoice, doneSplitOf, type DoneSplit } from './cashierDeskStay';
 import { isKid, KidMark, kidTicketNote, SmallKidsMark } from './cashierDeskKid';
 import { CheckoutReceipt, PerkRow } from '../frontdesk/CheckoutReceipt';
 import { BillPerks } from '../frontdesk/desk';
@@ -69,6 +69,35 @@ import { CashierMemberActs } from './cashierDeskMember';
 import { teamLeftPrepay } from './cashierDeskTeam';
 import type { usePerks } from './cashierDeskPerks';
 import { stayText, type useBoard, type useCheckout, type useCheckoutPreview, type useCheckouts, type useRefreshFrontdesk, type useVisit } from '../frontdesk/queries';
+
+export type CheckoutSnapshot = {
+  visitIds: number[];
+  expectedTotal: number;
+  change: number;
+  offsetBy: Map<string, number>;
+  deposits: CheckoutPreview['deposits'];
+  stayLines: { tagCode: string; amount: number }[];
+  mates: readonly Mate[];
+  stayIds: number[];
+};
+
+/** 结账单只记入账额。找零、留场预付与开票提示只用这次提交时核对过的那份。 */
+export function checkoutCompletion(detail: CheckoutDetail, source: CheckoutSnapshot | null) {
+  const ids = detail.bills.map((b) => b.visitId);
+  if (!source || detail.status !== 'completed' || detail.totalAmount !== source.expectedTotal || ids.length !== source.visitIds.length || !source.visitIds.every((id) => ids.includes(id))) {
+    return { detail, ids, change: null, offset: 0, split: null, invoice: [], stayIds: [] };
+  }
+  const { change, offsetBy, stayLines, deposits, mates, stayIds } = source;
+  return {
+    detail,
+    ids,
+    change,
+    offset: [...offsetBy.values()].reduce((n, a) => n + a, 0),
+    split: doneSplitOf(detail, offsetBy, stayLines, mates, stayIds),
+    invoice: checkoutInvoice(detail, stayLines, deposits),
+    stayIds: stayLines.length ? stayIds : [],
+  };
+}
 
 /** 中：照 demo——页签「消费明细 / 操作记录 / 历史账单」一直在；明细行能选、能就地做单项操作；收款时这一栏上面多出收款要确认的几块 */
 export function CashierDeskBill({
