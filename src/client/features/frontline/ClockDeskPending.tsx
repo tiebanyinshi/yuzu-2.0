@@ -21,7 +21,7 @@ import type { useFrontdeskOp } from '../frontdesk/pending';
 import type { useAsk } from './deskKit';
 import type { BookingCarry } from './clockDeskModel';
 import type { TechHolds, TechPick } from './techHolds';
-import { byTechNo, canDo, cantServe, dispatchable, priceFor, rotationQueue, techLabel } from './roomDeskModel';
+import { byTechNo, canDo, cantServe, dispatchable, dualTierFor, priceFor, rotationQueue, techLabel } from './roomDeskModel';
 
 type Ctx = {
   board: ClockroomBoard | undefined;
@@ -147,7 +147,9 @@ export async function dispatchBooking(plan: { tagCode: string; itemId: number; c
     plan.carry,
   );
   if (!p) return;
-  const price = priceFor(item, p.tech, c.board?.techRules, null);
+  // 双价项目按派给的这位的等级取价（价格跟技师等级时）：以前一律按专业价提交，派给资深技师必拒（TECHNICIAN_TIER，试营业前排查，2026-12-31）
+  const rules = c.board?.techRules;
+  const price = priceFor(item, p.tech, rules, rules?.tierByGrade ? dualTierFor(item, p.tech) : null);
   if (price.unit === null) return toast({ tone: 'error', title: `${item.name}没有${p.tech.techNo} 号这一档的价格` });
   const unit = price.unit;
   const vid = visitId;

@@ -367,15 +367,18 @@ export const byTechNo = (a: BoardTechnician, b: BoardTechnician) => Number(a.tec
 /** 双价项目（价目表上只有专业价、资深价两档） */
 export const isDual = (item: ServiceItem) => !!item.catalogCategory && item.prices.length === 2 && item.prices.every((p) => p.tier === 'professional' || p.tier === 'premium');
 
-/** 这位技师做不了的原因；做得了为 null */
+/**
+ * 这位技师做不了的原因；做得了为 null。dualTier：这一钟已经定了做哪一档（双价项目选了档的、换技师与补派时明细上挂好价的），没定的传 null
+ */
 export function cantServe(t: BoardTechnician, item: ServiceItem | null, rules: TechnicianRules | undefined, dualTier: PriceTier | null): string | null {
   if (!item || !rules) return null;
   const why = canServe(t, item, rules.tierByGrade);
   if (why) return why;
-  // 双价项目选了档：专业、优选技师只做自己那一档（gradeTier 严格对档位，与服务端同一个算法；标准技师在上面 canServe 就拦了，1206-04）
+  // 定了档：专业、优选技师只做自己那一档（gradeTier 严格对档位，与服务端同一个算法；标准技师在上面 canServe 就拦了，1206-04）。
+  // 分档的项目都这样（换技师、补派不改价，服务端 checkTechnicianForLine 不只核对双价项目）
   const tiers = item.prices.map((p) => p.tier);
   const own = gradeTier(t.grade, tiers);
-  return isDual(item) && rules.tierByGrade && item.prices.length > 1 && dualTier && own !== dualTier ? `是${gradeLabel(t.grade)}，做不了这一档` : null;
+  return rules.tierByGrade && item.prices.length > 1 && dualTier && own !== dualTier ? `是${gradeLabel(t.grade)}，做不了这一档` : null;
 }
 
 /** 选技师的列表只列做得了这个项目的（1206-04「等级不对的不列」）；敲 #工号 点到做不了的照旧说明为什么 */
@@ -408,6 +411,26 @@ export const TIER_PRICE_LABELS: Record<PriceTier, string> = { standard: '标准�
 export const tierLabel = (item: Pick<ServiceItem, 'catalogCategory' | 'technicianRequired'>, tier: PriceTier) => (item.catalogCategory ? TIER_PRICE_LABELS[tier] : tierLabelsOf(item)[tier]);
 /** 双价项目这一钟按哪一档派技师（价格跟技师等级时只派这一档的）；不是双价为 null */
 export const dualTierOf = (item: ServiceItem | null, picked: PriceTier | null): PriceTier | null => (item && isDual(item) ? (picked ?? 'professional') : null);
+/** 双价项目按哪一档派：选了档按选的；没选的点了技师按他的等级，轮钟按专业价（与房态中心登记的默认一样） */
+export function dualTierFor(item: ServiceItem, tech: BoardTechnician | null, picked: PriceTier | null = null): PriceTier | null {
+  if (!isDual(item)) return null;
+  if (picked && item.prices.some((p) => p.tier === picked)) return picked;
+  return (
+    (tech &&
+      gradeTier(
+        tech.grade,
+        item.prices.map((p) => p.tier),
+      )) ??
+    'professional'
+  );
+}
+/**
+ * 换项目换成双价项目时按哪一档（页面不问，docs/CRM_ROOM_FLOW.md 第 16 节「原技师做得了接着做，做不了按轮钟另派」）：
+ * 接着做的（stays）跟他的等级；另派的照客人原来那一档，原来没有这一档的按专业价。价格不跟技师等级的照旧（null）。
+ * 以前一律按专业价提交：资深技师手上的钟换成双价项目服务端必拒（TECHNICIAN_TIER），试营业前排查，2026-12-31
+ */
+export const changeTierOf = (item: ServiceItem, stays: BoardTechnician | null, was: PriceTier | null | undefined, rules: TechnicianRules | undefined): PriceTier | null =>
+  rules?.tierByGrade ? dualTierFor(item, stays, stays ? null : (was ?? null)) : null;
 /**
  * 选了项目要不要问做哪一档（照柚子登记框、大厅开单、加项目、补单）：双价项目专业价 / 资深价二选一；
  * 别的多档项目价格不跟技师等级走时选一档（跟等级走的由技师定，不问）
