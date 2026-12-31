@@ -1,5 +1,5 @@
 import { resolve } from 'node:path';
-import { describe, expect, it } from 'vitest';
+import { describe, expect, it, vi } from 'vitest';
 import { test } from './steps';
 import { useTemplate } from './test-db-mode';
 // @ts-expect-error CLI 只需 Node 内置模块
@@ -91,8 +91,45 @@ test('检查页面、心跳、查库与附件状态', async ({ step }) => {
     const { get, requests } = transport();
     expect(await probe(root, expected, get)).toMatchObject({ ...expected, ok: true, db: true, blob: true, client, retries: [] });
     expect(requests).toEqual(['/api/ping', '/api/health', '/', client]);
-    const noBlob = transport({ '/api/health': () => json({ ...expected, ok: true, blobStore: null }) });
-    expect((await probe(root, expected, noBlob.get)).blob).toBeNull();
+    const noBlob = transport({
+      '/api/ping': () => json({ ...expected, ok: true, client, upgradeRemainingMs: 0 }),
+      '/api/health': () => json({ ...expected, ok: true, blobStore: null }),
+    });
+    const result = await probe(root, expected, noBlob.get);
+    expect(result.blob).toBeNull();
+    expect(result).not.toHaveProperty('clockSkewMs');
+  });
+  await step('即使版本正确，升级期间也不报就绪', async () => {
+    for (const upgradeRemainingMs of [5000, '错误正文']) {
+      const { get, requests } = transport({ '/api/ping': () => json({ ...expected, ok: true, client, upgradeRemainingMs }) });
+      await expect(probe(root, expected, get)).rejects.toThrow(upgradeRemainingMs === 5000 ? '升级中，尚未就绪' : '升级状态异常，尚未就绪');
+      expect(requests).toEqual(['/api/ping']);
+    }
+  });
+  await step('指定门店时区后，心跳和查库各自核对时区与一分钟钟差', async () => {
+    const timezone = 'Asia/Shanghai';
+    const now = Date.parse('2026-12-31T16:01:00.000Z');
+    const clock = vi.spyOn(Date, 'now').mockReturnValue(now);
+    const sample = (ms: number) => ({ timezone, time: new Date(now + ms).toISOString() });
+    const replies = (ping: object, health: object) =>
+      transport({
+        '/api/ping': () => json({ ...expected, ok: true, client, ...ping }),
+        '/api/health': () => json({ ...expected, ok: true, blobStore: null, ...health }),
+      });
+    try {
+      const strict = { ...expected, timezone };
+      const { get, requests } = replies(sample(-59_999), sample(59_999));
+      expect(await probe(root, strict, get)).toMatchObject({ ok: true, timezone, clockSkewMs: { '/api/ping': -59_999, '/api/health': 59_999 } });
+      expect(requests).toEqual(['/api/ping', '/api/health', '/', client]);
+      for (const bad of [{ ...sample(0), timezone: 'UTC' }, sample(-120_000), sample(60_000), { timezone }, { timezone, time: '错误正文' }, {}]) {
+        await expect(probe(root, strict, replies(bad, sample(0)).get)).rejects.toThrow(/ping.*(时区|时间|钟差)/);
+        await expect(probe(root, strict, replies(sample(0), bad).get)).rejects.toThrow(/health.*(时区|时间|钟差)/);
+      }
+      for (const invalid of ['', '+08:00', 'Unknown/Zone']) await expect(probe(root, { ...expected, timezone: invalid }, get)).rejects.toThrow('门店时区名');
+      expect(requests).toHaveLength(4);
+    } finally {
+      clock.mockRestore();
+    }
   });
   await step('仅一次连接重试并保留首错', async () => {
     let count = 0;

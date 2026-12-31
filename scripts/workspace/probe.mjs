@@ -17,6 +17,17 @@ export async function probe(input, expected, request = fetch) {
   const timing = {};
   if (!['demo', 'shadow', 'prod', 'test'].includes(expected.instance) || !/^[0-9a-f]{40}$/.test(expected.commit) || !/^\d+\.\d+\.\d+$/.test(expected.version))
     throw new Error('请指定实例、正式版本及完整提交');
+  const { timezone } = expected;
+  const clockSkewMs = {};
+  if (timezone !== undefined) {
+    // 与 APP_TIMEZONE 一样只认时区名，不把裸偏移当作时区。
+    try {
+      if (typeof timezone !== 'string' || !/^[A-Za-z][A-Za-z_]*(?:\/[A-Za-z0-9_+-]+)*$/.test(timezone)) throw new Error();
+      new Intl.DateTimeFormat('en', { timeZone: timezone });
+    } catch {
+      throw new Error('请提供有效的门店时区名');
+    }
+  }
   const started = performance.now();
   const signal = AbortSignal.timeout(18000);
   const retries = [];
@@ -56,19 +67,32 @@ export async function probe(input, expected, request = fetch) {
     timing[path] = Math.round(performance.now() - start);
     return Buffer.concat(chunks).toString('utf8');
   }
-  const pingText = await get('/api/ping', 'application/json');
-  const healthText = await get('/api/health', 'application/json');
-  const html = await get('/', 'text/html');
-  let ping, health;
-  try {
-    ping = JSON.parse(pingText);
-    health = JSON.parse(healthText);
-  } catch {
-    throw new Error('状态接口返回的 JSON 不完整');
-  }
-  for (const item of [ping, health]) {
+  async function status(path) {
+    const text = await get(path, 'application/json');
+    const received = Date.now();
+    let item;
+    try {
+      item = JSON.parse(text);
+    } catch {
+      throw new Error(path + ' 返回的 JSON 不完整');
+    }
     if (item?.ok !== true || item.instance !== expected.instance || item.commit !== expected.commit || item.version !== expected.version) throw new Error('实例、版本、提交或健康状态与预期不符');
+    if (path === '/api/ping' && item.upgradeRemainingMs !== undefined) {
+      if (!Number.isSafeInteger(item.upgradeRemainingMs) || item.upgradeRemainingMs < 0) throw new Error('升级状态异常，尚未就绪');
+      if (item.upgradeRemainingMs > 0) throw new Error('系统升级中，尚未就绪');
+    }
+    if (timezone !== undefined) {
+      if (item.timezone !== timezone) throw new Error(path + ' 门店时区与预期不符');
+      const time = typeof item.time === 'string' ? Date.parse(item.time) : NaN;
+      if (!Number.isFinite(time) || new Date(time).toISOString() !== item.time) throw new Error(path + ' 门店时间缺失或格式不对');
+      clockSkewMs[path] = time - received;
+      if (Math.abs(clockSkewMs[path]) >= 60_000) throw new Error(path + ' 门店系统与本机钟差达到一分钟，请核对自动对时');
+    }
+    return item;
   }
+  const ping = await status('/api/ping');
+  const health = await status('/api/health');
+  const html = await get('/', 'text/html');
   const entry = /<script\b[^>]*\bsrc="(\/assets\/[^"]+\.js)"/.exec(html)?.[1];
   if (!entry || !ENTRY.test(entry) || ping.client !== entry) throw new Error('首页和心跳接口报告的页面入口不一致');
   const js = await get(entry, 'script');
@@ -79,6 +103,7 @@ export async function probe(input, expected, request = fetch) {
     instance: expected.instance,
     commit: expected.commit,
     version: expected.version,
+    ...(timezone !== undefined ? { timezone, clockSkewMs } : {}),
     client: entry,
     db: true,
     blob: health.blobStore === null ? null : true,

@@ -83,9 +83,12 @@ npm run test:quick -- --isolated
 
 ```sh
 node scripts/yuzu.mjs probe "$ORIGIN" "$INSTANCE" "$TAG"
+node scripts/yuzu.mjs probe "$ORIGIN" "$INSTANCE" "$TAG" --timezone=Asia/Shanghai
 ```
 
 分别传入已批准的 HTTPS 站点或本机回环源站、实例名（`demo`、`shadow`、`prod` 或 `test`）和预期标签（`vX.Y.Z`）。先从官方仓库获取并核实标签。检查只做无登录 GET，不跟随重定向，不输出响应正文。
+
+心跳提示升级中时，两种用法都报未就绪并退出，等升级结束再查。默认不查时钟和时区。开业前先确认本机已自动对时，再用第二条命令，把时区换成门店配置的 `APP_TIMEZONE` 名称。心跳与健康接口都须返回指定时区和有效的 UTC 时间，各自与本机收到响应时的钟差须小于一分钟。通过后 `clockSkewMs` 列出两处钟差（毫秒，正数表示门店系统快）。终端、平板和收银机仍需逐台核对自动时间与时区。
 
 | 核对 | 成功说明 | 仍需另验 |
 | --- | --- | --- |

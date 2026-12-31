@@ -109,8 +109,8 @@ import { sendPickupCall } from './pickupCallOps';
 const SOON = '暂未开放';
 
 /** 下单以后提示里的杯贴一句：自动出到哪台，或为什么不自动出（右栏「杯贴」同一套判断） */
-function cupPlacedText(s: CupLabelStatus | null, selected: boolean): string {
-  const f7 = selected ? '要重打选中这一单按 F7' : '要重打在制作栏里选中这一单按 F7';
+function cupPlacedText(s: CupLabelStatus | null): string {
+  const f7 = '重打请选中本单按 F7';
   if (!s) return `杯贴见右栏「杯贴」，${f7}`;
   if (s.localMode || !s.printer) return `杯贴不自动出（见右栏「杯贴」），${f7}`;
   if (s.printer.problem || s.printer.status !== 'online') return `杯贴自动出到「${s.printer.name}」，那台现在打不了，恢复后补打（见右栏「杯贴」）`;
@@ -173,7 +173,8 @@ function BarDesk() {
   });
   /** 取餐叫号：这台电脑念一声「请 A004 号取餐」，每单叫了几次存在服务端（pickup_calls，店主 2026-12-17） */
   const speech = useSpeech();
-  const [selKey, setSelKey] = useState<string | null>(null);
+  // 刚下单时只允许选中本单。未认出、被档口过滤或看板尚未刷新时，空格不能推进旧单。
+  const [selKey, setSelKey] = useState<string | null | { placed: string | null }>(null);
   const [text, setTextState] = useState('');
   const [recent, setRecent] = useState<BarRecent[]>([]);
   const [sheet, setSheet] = useState<Sheet | null>(null);
@@ -192,14 +193,16 @@ function BarDesk() {
     const first = p.outlets.includes(outlet) ? outlet : (p.outlets[0] ?? outlet);
     setOutlet(first);
     setTab('make');
-    if (p.orderNo) setSelKey(`${first}:${p.orderNo}`);
+    setSelKey({ placed: p.orderNo ? `${first}:${p.orderNo}` : null });
     const parts = p.outlets.map((x) => (x === 'water' ? (p.pickupNo ? `取餐号 ${pickupLabel(p.pickupNo)}` : '水吧') : '果吧（不发取餐号）'));
     say({
-      tone: /没标上|没认出来/.test(p.marks) ? 'err' : 'ok',
-      title: `已下单 ${p.who} · ${parts.join('，')} · ${p.cups} 杯 · ${formatYuan(p.amount)}`,
-      sub: [p.who.startsWith('桌') ? '记在桌上，在桌台结账' : '挂在手牌上，最后在收银台一起结', p.outlets.includes('water') ? cupPlacedText(cups, !!p.orderNo) : '', '进了制作栏，空格开始做', p.marks]
-        .filter(Boolean)
-        .join('；'),
+      tone: p.orderNo ? 'ok' : 'wait',
+      title: p.cups ? [`已下单 ${p.who}`, parts.join('，'), `${p.cups} 杯`, formatYuan(p.amount)].filter(Boolean).join(' · ') : `${p.who} 上一笔点单已生效`,
+      sub: p.orderNo
+        ? [p.marks, p.who.startsWith('桌') ? '记在桌上，在桌台结账' : '挂在手牌上，最后在收银台一起结', p.outlets.includes('water') ? cupPlacedText(cups) : '', '选中本单后按空格开始做']
+            .filter(Boolean)
+            .join('；')
+        : [p.marks, '核对后请手动选单'].filter(Boolean).join('；'),
     });
   };
   const setText = (v: string) => {
@@ -234,7 +237,8 @@ function BarDesk() {
   // 制作中、待取餐、已取、已撤各是一页（水吧功能变更需求第 3 条：制作中、待取餐不再并排）
   const cols: BarTab[] = [tab];
   const visible = cols.flatMap((c) => lists[c]);
-  const sel = visible.find((t) => t.key === selKey) ?? lists[tab][0] ?? visible[0] ?? null;
+  const placed = selKey && typeof selKey === 'object' ? selKey : null;
+  const sel = placed ? (visible.find((t) => t.key === placed.placed) ?? null) : (visible.find((t) => t.key === selKey) ?? visible[0] ?? null);
   const selTab: BarTab = sel ? TAB_OF[sel.state] : tab;
 
   /** 选中别的档口的单（叫号核对、敲取餐号找到的）：换出品口，档口不对的换回全部 */
@@ -278,10 +282,7 @@ function BarDesk() {
   const moveSel = (delta: number) => {
     const list = lists[selTab];
     if (!list.length) return;
-    const i = Math.max(
-      0,
-      list.findIndex((t) => t.key === sel?.key),
-    );
+    const i = sel ? list.findIndex((t) => t.key === sel.key) : delta > 0 ? -1 : 0;
     setSelKey(list[(i + delta + list.length) % list.length]!.key);
   };
 
@@ -314,6 +315,7 @@ function BarDesk() {
    * want = 'done' 是 F5 直接做好（照旧版「待做」栏的「出餐」）：待制作的跳过开始做
    */
   const advance = async (c: BarCard | null, want?: 'done') => {
+    if (!c && placed) return info('请先核对并选中要做的单', '点单卡或按 ↑↓ 选单');
     if (!c) return info(text.trim() ? `没有对得上「${text.trim()}」的单` : `${TAB_LABELS[tab]}这一栏没有单`);
     if (c.kind === 'part') return steps.partStep(c, want);
     const t = c;
@@ -1085,7 +1087,7 @@ function BarDesk() {
                 onSubmit={() => void ord.submit()}
                 pending={
                   <>
-                    <PendingPanel op={ord.op} onResolved={() => ord.target && void ord.after(ord.target, ord.resolvedText)} />
+                    <PendingPanel op={ord.op} onResolved={ord.resolved} />
                     <DishBlockedNotice state={ord.op.state} from="吧台" newTab />
                   </>
                 }

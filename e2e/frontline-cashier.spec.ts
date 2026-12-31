@@ -1046,35 +1046,81 @@ test.describe('前端线 · 收银台（新版）· 现金结账', () => {
   test.skip(({ viewport }) => (viewport?.width ?? 0) < 1280, '会发牌、结账的流程只在门店电脑尺寸执行一次');
   test.setTimeout(120_000);
 
-  test('自己发一张牌、挂一笔 → 敲牌号打开 → F12 结账 → 人民币现金收刚好 → 已结清，手牌释放', async ({ page }) => {
+  test('现金连续结账：抵预付并找零手动查回，再人民币现金收刚好自动查回，手牌释放', async ({ page }) => {
     // 扫码通道只在这一页固定成开着（不改门店设置）：走通道开着的店的流程，默认扫码支付、↓ 换人民币现金。
     // 不固定的话跟着环境变：CI 没开模拟通道，默认就是人民币现金（通道没开的流程见「扫码通道没开」那一条）
     await page.route('**/api/pay/terminal/status', (route) => route.fulfill({ json: { mode: 'mock', enabled: true } }));
     await page.clock.install();
     await login(page, 'xiaozhou');
-    // 结账是收款，要在班次里：没开班就临时开一个，结束时按应有现金交掉
-    const shiftRes = await page.request.post('/api/shifts', { data: { openingCash: 0 } });
-    expect([200, 409], await shiftRes.text()).toContain(shiftRes.status());
-    const opened = shiftRes.status() === 200;
-    let visitId: number | null = null;
+    const closeShift = await tempShift(page, 'E2E：前端线收银台临时开的班');
+    const ids: number[] = [];
     try {
-      // 准备（接口）：一张空闲的牌发给「E2E 前端线结账」（默认票种），挂一笔 ¥100 的开瓶费
-      const tag = await freeTag(page);
-      expect(tag, '有空闲的男宾普通柜').not.toBeNull();
-      const types = await getJson<{ id: number; isDefault: boolean; active: boolean }[]>(page, '/api/frontdesk/ticket-types');
-      const ticket = types.find((t) => t.isDefault && t.active);
-      const checkin = await postJson<{ visits: { id: number }[] }>(page, '/api/frontdesk/checkins', {
-        clientKey: randomUUID(),
-        guests: [{ tagCode: tag, zone: 'male', guestLabel: 'E2E 前端线结账', ...(ticket ? { ticketTypeId: ticket.id } : {}) }],
-      });
-      visitId = checkin.visits[0]!.id;
-      await postJson(page, `/api/frontdesk/visits/${visitId}/charges`, { clientKey: randomUUID(), customLines: [{ name: 'E2E 开瓶费', amount: 10000 }], expectedTotal: 10000 });
-      const preview = await getJson<{ totalAmount: number }>(page, `/api/frontdesk/checkout-preview?ids=${visitId}`);
+      const ticket = await defaultTicket(page);
+      const guest = async () => {
+        const tag = await freeTag(page);
+        expect(tag, '有空闲的男宾普通柜').not.toBeNull();
+        const checkin = await postJson<{ visits: { id: number }[] }>(page, '/api/frontdesk/checkins', {
+          clientKey: randomUUID(),
+          guests: [{ tagCode: tag, zone: 'male', guestLabel: 'E2E 前端线结账', ...ticket }],
+        });
+        const visitId = checkin.visits[0]!.id;
+        ids.push(visitId);
+        await postJson(page, `/api/frontdesk/visits/${visitId}/charges`, { clientKey: randomUUID(), customLines: [{ name: 'E2E 开瓶费', amount: 10000 }], expectedTotal: 10000 });
+        const preview = await getJson<{ totalAmount: number }>(page, `/api/frontdesk/checkout-preview?ids=${visitId}`);
+        return { tag: tag!, visitId, preview };
+      };
+      const first = await guest();
+      const { tag, visitId, preview } = await guest();
       const total = formatYuan(preview.totalAmount);
+      const offset = 1000;
+      await postJson(page, `/api/frontdesk/visits/${first.visitId}/deposits`, {
+        clientKey: randomUUID(),
+        method: 'cash',
+        amount: offset,
+        reason: '预付当前消费',
+        ref: '',
+        kind: 'current_bill_prepay',
+      });
+      await openDesk(page);
+      await test.step('上一单抵预付、多给一元，丢回包后在结账区查回，再接下一位', async () => {
+        await openTag(page, first.tag);
+        const due = first.preview.totalAmount - offset;
+        await page.keyboard.press('F12');
+        await expect(page.getByTestId('pay-go')).toContainText('扫码支付');
+        await page.keyboard.press('ArrowDown');
+        await expect(page.getByTestId('pay-go')).toContainText(`人民币现金 收剩下的 ${formatYuan(due)}`);
+        await page.getByTestId('cashier-search').fill(String((due + 100) / 100));
+        await page.keyboard.press('Enter');
+        // 原请求生效后只收到 500，首次查询暂未查到。用结账区的按钮查回真实单号。
+        let checkoutNo = '';
+        const lookup = '**/api/frontdesk/ops/*?type=checkout';
+        await page.route(lookup, (route) => route.fulfill({ json: { found: false, abandoned: false } }));
+        await page.route(
+          '**/api/frontdesk/checkouts',
+          async (route) => {
+            const stored = await route.fetch({ maxRedirects: 0 });
+            await expect(stored).toBeOK();
+            checkoutNo = (await stored.json()).checkoutNo;
+            await route.fulfill({ status: 500, json: {} });
+          },
+          { times: 1 },
+        );
+        await settleNow(page);
+        await expect(page.getByText(/暂未查到已生效的结果/)).toBeVisible();
+        await page.unroute(lookup);
+        await page.getByTestId('pay-locked-check').click();
+        expect(checkoutNo).toMatch(/^JZ/);
+        await expect(page.getByTestId('checkout-done')).toContainText(checkoutNo);
+        await expect(page.getByTestId('pay-done-change')).toContainText(formatYuan(100));
+        await expect(page.getByTestId('pay-done-amount')).toHaveText(formatYuan(due));
+        await expect(page.getByTestId('pay-done-offset')).toContainText(formatYuan(offset));
+        await expect(page.getByTestId('checkout-done-offset')).toContainText(`这次收 ${formatYuan(due)}`);
+        await page.keyboard.press('Enter');
+        await expect(page.getByTestId('bill-main')).toContainText('敲牌号开始');
+      });
 
       // 敲牌号回车打开：明细里有这一笔，应收（关键金额）与结账核对的数一样
-      await openDesk(page);
-      await openTag(page, tag!);
+      await openTag(page, tag);
       await expect(page.getByTestId('bill-main')).toContainText('E2E 前端线结账');
       await expect(page.getByTestId('bill-lines')).toContainText('E2E 开瓶费');
       await expect(dueKey(page)).toHaveText(total);
@@ -1187,6 +1233,10 @@ test.describe('前端线 · 收银台（新版）· 现金结账', () => {
       await expect(done).toContainText(`手牌 ${tag} 已释放`);
       await expect(done.locator('[data-money="key"]')).toHaveText(total);
       await expect(page.getByTestId('pay-done')).toContainText('已收款');
+      await expect(page.getByTestId('pay-done-change')).toHaveCount(0);
+      await expect(page.getByTestId('pay-done-offset')).toHaveCount(0);
+      await expect(page.getByTestId('checkout-done-offset')).toHaveCount(0);
+      await expect(page.getByTestId('pay-done-amount')).toHaveText(total);
       await expect(page.getByTestId('receipt')).toContainText('结账单');
       await expect(page.locator('[role="dialog"]')).toHaveCount(0);
       // 结清了：输入框回到左下命令栏
@@ -1197,7 +1247,7 @@ test.describe('前端线 · 收银台（新版）· 现金结账', () => {
       expect((await boardTags(page)).find((t) => t.code === tag)!.visit).toBeNull();
       expect((await getJson<{ status: string }>(page, `/api/frontdesk/visits/${visitId}`)).status).not.toBe('open');
       const list = await checkouts();
-      const mine = list.find((c) => c.status === 'completed' && c.tagCodes.includes(tag!));
+      const mine = list.find((c) => c.status === 'completed' && c.tagCodes.includes(tag));
       expect(mine, '结账记录里有这张牌').toBeTruthy();
       const detail = await getJson<{ totalAmount: number; payments: { method: string; amount: number }[] }>(page, `/api/frontdesk/checkouts/${mine!.id}`);
       expect(mine!.id).toBe(id);
@@ -1213,10 +1263,10 @@ test.describe('前端线 · 收银台（新版）· 现金结账', () => {
       await page.keyboard.press('Enter');
       await expect(page.getByTestId('bill-main')).toContainText('敲牌号开始');
       await expect(page).not.toHaveURL(/[?&]v=/);
-      await page.keyboard.type(tag!, { delay: HAND_DELAY });
-      await expect(page.getByTestId('cashier-search')).toHaveValue(tag!);
+      await page.keyboard.type(tag, { delay: HAND_DELAY });
+      await expect(page.getByTestId('cashier-search')).toHaveValue(tag);
       await page.keyboard.press('Enter');
-      await expect(page.getByTestId('lookup-card')).toContainText(tag!);
+      await expect(page.getByTestId('lookup-card')).toContainText(tag);
       await expect(page.getByTestId('lookup-card')).toContainText('空着，可以发');
       await page.keyboard.press('Escape');
       await expect(page.getByTestId('lookup-card')).toHaveCount(0);
@@ -1235,7 +1285,7 @@ test.describe('前端线 · 收银台（新版）· 现金结账', () => {
         });
       });
       await page.goto(`${NEW_URL}?v=${visitId}`);
-      await expect(page.getByTestId('bill-tag')).toHaveText(tag!);
+      await expect(page.getByTestId('bill-tag')).toHaveText(tag);
       await expect(page.getByTestId('bill-checkout')).toContainText(mine!.checkoutNo);
       const perks = page.getByTestId('bill-perks');
       await expect(perks).toContainText('这张结账单用了的优惠与赠送');
@@ -1266,22 +1316,8 @@ test.describe('前端线 · 收银台（新版）· 现金结账', () => {
       await page.getByTestId('bill-checkout').click();
       await expect(histDetail).toContainText(mine!.checkoutNo);
     } finally {
-      // 收尾：中途失败、牌还在店的，退掉明细后撤销（不结账、不碰钱箱）；自己开的班按应有现金交掉
-      if (visitId !== null) {
-        const res = await page.request.get(`/api/frontdesk/visits/${visitId}`);
-        const left = res.ok() ? ((await res.json()) as { status: string; lines: { id: number; status: string }[] }) : null;
-        if (left?.status === 'open') {
-          for (const l of left.lines.filter((x) => x.status === 'active')) await page.request.post(`/api/frontdesk/lines/${l.id}/void`, { data: { reason: 'E2E：收尾' } });
-          await page.request.post(`/api/frontdesk/visits/${visitId}/cancel`, { data: { reason: 'E2E：前端线收银台收尾' } });
-        }
-      }
-      if (opened) {
-        const { shift } = await getJson<{ shift: { id: number; summary: { cash: { expected: number } } } | null }>(page, '/api/shifts/current');
-        if (shift) {
-          const closed = await closeShiftAtExpected(page.request, shift, 'E2E：前端线收银台临时开的班');
-          expect(closed.ok(), await closed.text()).toBe(true);
-        }
-      }
+      for (const id of ids) await cancelIfOpen(page, id, 'E2E：前端线收银台收尾');
+      await closeShift();
     }
   });
 });

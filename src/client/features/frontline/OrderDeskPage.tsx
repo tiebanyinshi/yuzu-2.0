@@ -24,11 +24,9 @@ import {
   DINING_OUTLET_LABELS,
   diningOutletsOf,
   MAX_DISH_NOTE,
-  type DiningGuest,
   type DiningOutlet,
   type DiningGroupSummary,
   type DiningMenu,
-  type DiningReceiptOrder,
   type DiningReceiptLine,
   type MenuDish,
   type PendingDish,
@@ -66,7 +64,7 @@ import { methodOptionsOf, needsOptions, swappableOf } from '../dining/DishOption
 import { DishBlockedNotice, OffSaleHint } from '../dining/DishBlockedNotice';
 import { orderExtras, useOrderOutlets } from '../dining/OrderExtras';
 import { useDiningMenu, useTablesBoard } from '../dining/queries';
-import { afterPlaced, sentFlags } from './placedOrder';
+import { afterPlaced, orderFound, recoveredOrder, sentFlags, type OrderResult, type Submission } from './placedOrder';
 import { useSubmitLatch } from './submitLatch';
 import { addonSteps, guestAt, guestByTag, methodSteps, orderNosBefore, pendingOf, receiptOf, splitDrinks, toggleOpt, whichTarget } from './dishOrderKit';
 import { cartNames, FLAG_LABELS, FLAGS, forgetKeptCart, hasNote, QUICK_NOTES, toggleNote, useKeptCart, type CartLine, type Flag, type Target } from './orderDeskCart';
@@ -99,7 +97,6 @@ const KEYS: { key: string; name: string; st: 'ok' | 'todo' | 'wait'; line?: bool
 const ALL = '';
 /** 长得像牌号、桌号、房号：0–2 个字母加 1–5 位数字（柚子的牌号可以带字母），回车时先当它们查 */
 const codeLike = (s: string) => /^[A-Za-z]{0,2}\d{2,5}$/.test(s.trim());
-const doneOnFound = () => true as const;
 
 export function OrderDeskPage() {
   const session = useSession();
@@ -211,19 +208,20 @@ export function OrderDeskPage() {
     : null;
   const roomOrder = route?.kind === 'room' ? route : null;
 
-  const op = useFrontdeskOp<DiningGuest | TableSessionDetail | true>({
+  const submitted = useRef<Submission | null>(null);
+  const op = useFrontdeskOp<OrderResult>({
     type: target?.kind === 'table' ? 'table_post' : roomOrder ? 'room_order' : 'bill_post',
     visitId: target?.kind === 'guest' ? target.g.visitId : null,
     sessionId: target?.kind === 'table' ? target.sessionId : null,
     roomKey: roomOrder && spot ? spot.key : null,
     staffName: session.staff.displayName,
-    pick: doneOnFound,
+    pick: orderFound,
     keepsForm: !!target && cart.length > 0,
   });
   const deskTarget = deskTargetOf(target);
   useDeskAction(target && (cart.length ? 'add' : 'view'), deskTarget); // 别处看得到「正在加单」（防并发 BK12）；还没点菜写「已打开」（BK28）
   const pendSummary = op.pending?.summary;
-  // 提交中（下单前查点菜单、下单、补标记这一整段）改不了这一单：清空、换人、加减、标记、备注都先等它回来（Codex 审查 8ad0089）；
+  // 提交中（下单前查点菜单、下单、核对取餐号这一整段）改不了这一单：清空、换人、加减、标记、备注都先等它回来（Codex 审查 8ad0089）；
   // 上一笔「结果待确认」没处理完也改不了（照旧版：表单锁着，查回、按原内容重提或确认作废以后才能另下新单，重提的是原来那一单）
   const frozen = () =>
     latch.held()
@@ -545,7 +543,7 @@ export function OrderDeskPage() {
   /**
    * F2 等叫、F3 加急、F4 打包（再按一次取消）。
    * 点菜单开着：标在已经下单的那道菜上，马上生效（柚子现成的接口）。
-   * 没开：标在单里选中的这道上；柚子下单时带不了标记，下单成功后页面紧跟着补标（需求方 2026-11-30 定：页面先顶着，同时请主线改成下单时一起带）
+   * 没开：标在单里选中的这道上；随下单一起发
    */
   const flag = async (f: Flag) => {
     if (frozen()) return;
@@ -736,8 +734,9 @@ export function OrderDeskPage() {
     const room = t.kind === 'guest' && toRoom && !!t.g.roomNo && !t.g.deliverRoom;
     const detail = cartNames(cart, (id) => dishOf(id)?.name);
     const toSpot = t.kind === 'guest' && t.room && roomOrder ? { ...t.room, tag: t.g.tagCode, visitId: t.g.visitId } : null;
-    const done = await op.submit((key) =>
-      toSpot && roomOrder
+    const done = await op.submit((key) => {
+      submitted.current = { key, before, sent };
+      return toSpot && roomOrder
         ? {
             // 房间点单的水吧、果吧（店主 2026-12-15）：照房态点单交，记进这间房的点单（卡片单数、点单记录、撤点单照旧）
             url: `/api/room-center/rooms/${toSpot.key}/orders`,
@@ -764,41 +763,39 @@ export function OrderDeskPage() {
               summary: `点单 ${count} 份（手牌 ${t.g.tagCode}）`,
               detail,
               amount: total,
-            },
-    );
-    if (!done) return void qc.invalidateQueries({ queryKey: ['dining', 'menu'] });
-    const placed = await afterPlaced({
-      before,
-      receipt: () => receiptOf(t),
-      pending: () => pendingOf(t),
-      sent,
-      unit: '道',
-      check: '（有的话）请按 F8 看点菜单',
+            };
     });
-    await after(t, cart.length, total, placed.marks, placed.order);
+    if (!done || !submitted.current) return void qc.invalidateQueries({ queryKey: ['dining', 'menu'] });
+    await after(t, submitted.current, done);
     // 从康美养生的房间点进来的：下完回那一页（康美部的侧栏没有餐饮，房间点单是房态里的一步）
     if (t.kind === 'guest' && t.room) navigate(t.room.back);
   };
-  /** 下单成了：提示挂到哪、取餐号、有没有折成 ¥0；然后照 demo 清空这一单和客人，等下一位 */
-  const after = async (t: Target, n: number, _sent: number, marks = '', own?: DiningReceiptOrder | null) => {
-    let tail = '';
-    try {
-      const last = own !== undefined ? own : (await receiptOf(t)).orders.at(-1); // own：下单后认出的这一单（null 不报）；事后确认的照取最后一单
-      // 含餐 / 自助 / 水吧赠饮是后端在下单时自动折的，下单的回复和小票里都不带折了多少（要主线加），这里只报取餐号
-      tail = last?.pickup ? `取餐号 ${pickupLabel(last.pickup.no)}` : '';
-    } catch {
-      tail = ''; // 小票没取到不影响下单，只是少一句提示
-    }
+
+  /** 下单、按原内容重提和查回共用同一套核对。 */
+  const after = async (t: Target, submission: Submission, result: OrderResult) => {
+    const { order, marks } = await afterPlaced({
+      ...submission,
+      result,
+      receipt: () => receiptOf(t),
+      pending: () => pendingOf(t),
+      unit: '道',
+      check: '请按 F8 核对点菜单',
+    });
+    const tail = order?.pickup ? `取餐号 ${pickupLabel(order.pickup.no)}` : '';
+    const n = cart.length || submission.sent.length;
     toast({
-      tone: /没标上|没认出来/.test(marks) ? 'error' : 'success',
+      tone: order ? 'success' : 'info',
       title: `已下单 ${n} 道，${t.kind === 'table' ? `记到桌 ${t.name}` : t.room && roomOrder ? `记到房 ${t.room.code}（手牌 ${t.g.tagCode}）` : `挂到手牌 ${t.g.tagCode}`}`,
       body: [tail, marks].filter(Boolean).join('；') || undefined,
     });
     resetOrder();
   };
-  /** 「结果待确认」核对过了、已经生效，可单里已经没有那几道了（刷新过、记着的菜篮没放回、横幅带来的桌）：照样写清，等下一位 */
-  const settledEmpty = (t: Target, summary?: string) => {
-    toast({ tone: 'success', title: '上一笔点单核对过了：已经生效', body: `${summary ? `${summary}，` : ''}${t.kind === 'table' ? `记在桌 ${t.name}` : `挂在手牌 ${t.g.tagCode}`}` });
+  const resolved = (result: OrderResult) => {
+    if (!target || !op.pending) return;
+    const submission = recoveredOrder(op.pending, submitted.current);
+    if (submission.sent.length) return void latch.run(() => after(target, submission, result));
+    // 旧记录没有可核对的菜品，不把当前菜篮当成上一笔。
+    toast({ tone: 'info', title: '上一笔点单已生效', body: [pendSummary, '请按 F8 核对点菜单'].filter(Boolean).join('，') });
     resetOrder();
   };
   const resetOrder = () => {
@@ -1328,15 +1325,7 @@ export function OrderDeskPage() {
                   })}
                 </div>
               )}
-              <PendingPanel
-                op={op}
-                onResolved={() =>
-                  target &&
-                  (cart.length
-                    ? void after(target, cart.length, total, cart.some((l) => FLAGS.some((f) => l[f])) ? '等叫 / 加急 / 打包没标上（这一单是事后确认成功的），请按 F8 到点菜单里补标' : '')
-                    : settledEmpty(target, pendSummary))
-                }
-              />
+              <PendingPanel op={op} onResolved={resolved} />
               <DishBlockedNotice state={op.state} from="点单" />
             </div>
           )}

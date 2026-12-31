@@ -432,7 +432,7 @@ export function CashierDeskCheckout({
   block: string | null;
   startPay: () => void;
   result: CheckoutDetail | null;
-  doneChange: number;
+  doneChange: number | null;
   /** CX96：这次结清里押金、预付抵掉的（大字只写这次收的钱） */
   doneOffset: number;
   nextGuest: () => void;
@@ -608,15 +608,21 @@ export function CashierDeskCheckout({
         </div>
       ) : result ? (
         <div data-testid="pay-done">
-          <div className="mb-2 flex items-end justify-between gap-3">
-            <span className="text-[12.5px] text-ink-3">已收款</span>
-            {/* CX96：大字是这次收的钱（不含押金、预付抵的，不含套餐抵扣、抹零、优惠） */}
-            <span data-testid="pay-done-amount">
-              <Money cents={done ? done.total : Math.max(0, checkoutReceivedOf(result.payments) - doneOffset)} className="text-[26px] leading-none font-bold" />
-            </span>
-          </div>
+          {doneChange === null ? (
+            <p role="alert" className="mb-2 text-[14px] font-bold text-clay">
+              已结清，请核对本单实收、找零和预付，勿重复收款
+            </p>
+          ) : (
+            <div className="mb-2 flex items-end justify-between gap-3">
+              <span className="text-[12.5px] text-ink-3">已收款</span>
+              {/* CX96：大字是这次收的钱（不含押金、预付抵的，不含套餐抵扣、抹零、优惠） */}
+              <span data-testid="pay-done-amount">
+                <Money cents={done ? done.total : Math.max(0, checkoutReceivedOf(result.payments) - doneOffset)} className="text-[26px] leading-none font-bold" />
+              </span>
+            </div>
+          )}
           {/* SY1：要找零的，找零和实收一样大，写在实收下面（原来是左边一行小字，递钱时看不清） */}
-          {doneChange > 0 && (
+          {doneChange !== null && doneChange > 0 && (
             <div className="mb-2 flex items-end justify-between gap-3 rounded-[10px] bg-clay-soft px-3 py-2" data-testid="pay-done-change">
               <span className="text-[14px] font-bold text-clay">找零给客人</span>
               <Money cents={doneChange} className="text-[26px] leading-none font-bold text-clay" />
