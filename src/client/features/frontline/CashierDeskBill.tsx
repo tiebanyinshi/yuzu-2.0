@@ -619,7 +619,7 @@ export function CashierDeskBill({
                   }}
                 />
               )}
-              {op.state.phase === 'error' && <Notice tone="error" title={op.state.message} />}
+              {/* 结清被拒的原因写在右边结账区按钮正上方（settleRefusedNote）：写在这里，1280×720 上被裁在滚动区外看不到 */}
             </div>
           )}
           <div className="flex shrink-0 flex-wrap items-center gap-x-4 gap-y-1 border-b border-line px-5 py-2.5">

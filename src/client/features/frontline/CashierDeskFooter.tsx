@@ -31,6 +31,7 @@ import { DeskStatusRow, type DeskStatus } from './CashierDeskStatus';
 import { CashierFaultReturnBox, type ReturnedFaultTag } from './cashierDeskLockerFault';
 import { CashierDeskAllCmds } from './CashierDeskAllCmds';
 import { HeldPayNote, type HeldPay } from './cashierDeskHeld';
+import { settleRefusedNote } from './cashierDeskPayNote';
 import type { DeskFix, PayByLeaveView } from './cashierDeskPayByLeave';
 import { askTakesText, DeskInput, PayingBarNote, type DeskField } from './cashierDeskPayField';
 import type { ReviewCheck } from './cashierDeskPreSettle';
@@ -322,7 +323,7 @@ function PayRowLine({ row, cents, as }: { row: Parameters<typeof payRowName>[0] 
 }
 
 /** 结账区按钮正上方那一句（SY1）：再按一次回车、会员卡不够（旁边「去充值」）、⌥ 键提示；不弹到屏幕顶上 */
-function PayNoteLine({ note, className }: { note: PayNote; className?: string }) {
+function PayNoteLine({ note, className, testId = 'pay-note' }: { note: PayNote; className?: string; testId?: string }) {
   return (
     <div
       role={note.tone === 'error' ? 'alert' : 'status'}
@@ -331,7 +332,7 @@ function PayNoteLine({ note, className }: { note: PayNote; className?: string })
         note.tone === 'error' ? 'bg-clay-soft text-clay' : note.tone === 'confirm' ? 'border border-pine bg-pine-tint text-ink' : 'bg-paper-2 text-ink-2',
         className,
       )}
-      data-testid="pay-note"
+      data-testid={testId}
       data-tone={note.tone}
     >
       <span className="min-w-0 flex-1">
@@ -558,6 +559,7 @@ export function CashierDeskCheckout({
   // SY6：分开收、已经记了几笔、这一笔没敲金额：按钮写「收剩下的 ¥x」，看得出回车收的是剩下的全部
   const rest = pay.rows.length > 0 && payTyped === null;
   const pending = review.checks.find((c) => !c.ok) ?? null; // 核对时还要回车确认的那一项（按钮写「确认……」）
+  const refused = settleRefusedNote(op.state); // 按「结清」被拒的原因（front3-4）
   const { ask = null, askCur = 0, askText = '', askDone } = asking ?? {};
   // SY1：核对清单换掉收款方式那一排以后结账区不变矮——记下收款时的高度，核对时至少这么高，结清按钮不挪、上面三栏不跳
   const dockRef = useRef<HTMLDivElement>(null);
@@ -957,6 +959,8 @@ export function CashierDeskCheckout({
               {/* SY 第二批：这一笔的金额就在按钮正上方敲（原来在左下命令栏）；核对时、结果待确认时不画 */}
               {(ask ? askTakesText(ask) : !reviewing && !op.locked) && <DeskInput field={field} at="pay" className="mb-2" />}
               {!ask && payNote && !reviewing && <PayNoteLine note={payNote} className="mb-2" />}
+              {/* 按「结清」被拒的原因（front3-4）：核对清单还开着也写，就在按钮正上方 */}
+              {!ask && refused && <PayNoteLine note={refused} className="mb-2" testId="settle-refused" />}
               {/* 结果待确认时收款锁住，大字写清（CX47）：就地查回，查不到的到中栏「结果待确认」里重提或作废 */}
               {op.locked ? (
                 <div role="alert" className="rounded-[14px] border border-clay bg-clay-soft px-3.5 py-3 text-center" data-testid="pay-locked">
