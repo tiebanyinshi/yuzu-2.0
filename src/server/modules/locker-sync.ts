@@ -11,11 +11,15 @@ import { CARD_UID_PATTERN, normalizeCardUid } from '@shared/frontdesk-risk';
 import {
   computeLockerSyncIssues,
   isLockerNeedsCleaning,
+  LOCKER_CARRY_SOURCES,
+  LOCKER_DIRTY_CARRY,
+  LOCKER_DIRTY_SOURCES,
   LOCKER_REMOTE_FRESH_MINUTES,
   LOCKER_REMOTE_HAND_STATUSES,
   LOCKER_REMOTE_MODES,
   LOCKER_REMOTE_RUN_STATUSES,
   LOCKER_REMOTE_SELL_STATUSES,
+  parseLockerSource,
   type LockerClothesMeta,
   type LockerClothesMode,
   type LockerModeResult,
@@ -132,6 +136,16 @@ export const lockerSyncLive = (config: AppConfig): boolean => canSyncForStore(co
 export const liveRunStatusSql = (db: Db, live: boolean) => db`
   CASE WHEN ${live}::boolean AND s.remote_reported_at > now() - make_interval(mins => ${LOCKER_REMOTE_FRESH_MINUTES}::int) THEN s.remote_run_status END`;
 
+/**
+ * 写新来源时留住「还没打扫」的记号（SQL 片段，用在 ON CONFLICT DO UPDATE 里）：上一位走了还没打扫，又手动同步、又发牌再撤销，
+ * 来源换成新的，待打扫不能跟着没了（试营业前排查，2026-12-31；写法见 shared/lockers.ts 的 LOCKER_DIRTY_CARRY）
+ */
+const carrySourceSql = (db: Db) => db`
+  CASE WHEN EXCLUDED.desired_source = ANY(${[...LOCKER_CARRY_SOURCES]}::text[])
+        AND (right(locker_sync_states.desired_source, length(${LOCKER_DIRTY_CARRY}::text)) = ${LOCKER_DIRTY_CARRY}::text
+             OR locker_sync_states.desired_source = ANY(${[...LOCKER_DIRTY_SOURCES]}::text[]))
+       THEN EXCLUDED.desired_source || ${LOCKER_DIRTY_CARRY}::text ELSE EXCLUDED.desired_source END`;
+
 /** 在给定事务内原子推进单柜目标状态与版本号（按调用方事务提交先后严格定序，防并发换客乱序） */
 async function upsertDesiredModeTx(tx: Tx, storeId: number, tagId: number, tagCode: string, mode: LockerClothesMode, source: LockerSyncSource, reason: string): Promise<number> {
   const [row] = await tx<{ desiredSeq: string }[]>`
@@ -147,7 +161,7 @@ async function upsertDesiredModeTx(tx: Tx, storeId: number, tagId: number, tagCo
       tag_code = EXCLUDED.tag_code,
       desired_mode = EXCLUDED.desired_mode,
       desired_seq = locker_sync_states.desired_seq + 1,
-      desired_source = EXCLUDED.desired_source,
+      desired_source = ${carrySourceSql(tx)},
       desired_reason = EXCLUDED.desired_reason,
       desired_at = now(),
       sync_status = 'pending',
@@ -201,7 +215,7 @@ interface SyncRow {
   cardUid: string | null;
   desiredMode: LockerClothesMode | null;
   desiredSeq: string;
-  desiredSource: LockerSyncSource | null;
+  desiredSource: string | null;
   desiredReason: string | null;
   appliedMode: LockerClothesMode | null;
   syncStatus: LockerSyncStatus;
@@ -277,7 +291,7 @@ async function drainTagSync(deps: SyncDeps, tagId: number, controller: LockerCon
       const detail = {
         code: row.code,
         mode,
-        source: row.desiredSource ?? 'manual',
+        source: parseLockerSource(row.desiredSource).source ?? 'manual',
         reason: row.desiredReason ?? '',
         driver: controller.info.driver,
         ok: result.ok,
@@ -415,7 +429,7 @@ export async function getClothesSyncOverview(deps: SyncDeps, controller: LockerC
       inStore: boolean;
       desiredMode: LockerClothesMode | null;
       desiredSeq: string | null;
-      desiredSource: LockerSyncSource | null;
+      desiredSource: string | null;
       desiredReason: string | null;
       desiredAt: Date | null;
       appliedMode: LockerClothesMode | null;
@@ -479,7 +493,7 @@ export async function getClothesSyncOverview(deps: SyncDeps, controller: LockerC
       expectedMode,
       desiredMode: r.desiredMode,
       desiredSeq: Number(r.desiredSeq ?? 0),
-      desiredSource: r.desiredSource,
+      desiredSource: parseLockerSource(r.desiredSource).source,
       desiredReason: r.desiredReason,
       desiredAt: iso(r.desiredAt),
       appliedMode: r.appliedMode,
@@ -708,7 +722,7 @@ async function backfillInStoreDesired(sql: Sql, storeId: number): Promise<number
     ON CONFLICT (tag_id) DO UPDATE SET
       desired_mode = EXCLUDED.desired_mode,
       desired_seq = locker_sync_states.desired_seq + 1,
-      desired_source = EXCLUDED.desired_source,
+      desired_source = ${carrySourceSql(sql)},
       desired_reason = EXCLUDED.desired_reason,
       desired_at = now(),
       sync_status = 'pending',

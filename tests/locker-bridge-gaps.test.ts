@@ -130,6 +130,31 @@ test('柜锁桥没接、中途接上、断开都走得下去', async ({ step }) 
     await cancel(bare, swapped);
   });
 
+  await step('「待打扫」不被手动同步、发牌后撤销抹掉；打扫过的撤销以后还是打扫过的', async () => {
+    // 接了桥：结账离场 → 待打扫
+    await checkout(ctx.app, await enter(ctx.app, 'A8066'));
+    expect(await item(ctx.app, 'A8066')).toMatchObject({ needsCleaning: true, desiredSource: 'checkout' });
+    // 手动同步关锁：锁关上，待打扫还在，来源照写「手动同步」
+    ok(await api(ctx.app, ctx.owner, 'POST', `/api/lockers/${id('A8066')}/sync`, { mode: 'free', reason: '异常状态校准' }));
+    expect(await item(ctx.app, 'A8066')).toMatchObject({ needsCleaning: true, desiredSource: 'manual', desiredMode: 'free' });
+    // 没打扫就发给下一位、又撤销：还是待打扫；在店期间不算
+    const next = await enter(ctx.app, 'A8066');
+    expect(await item(ctx.app, 'A8066')).toMatchObject({ inStore: true, needsCleaning: false, desiredSource: 'checkin' });
+    ok(await api(ctx.app, ctx.owner, 'POST', `/api/lockers/${id('A8066')}/sync`, { mode: 'in', reason: '异常状态校准' }));
+    await cancel(ctx.app, next);
+    expect(await item(ctx.app, 'A8066')).toMatchObject({ needsCleaning: true, desiredSource: 'cancel' });
+    expect((await boardTag(ctx.app, 'A8066')).needsCleaning).toBe(true);
+    // 审计里的来源不带记号
+    const [log] = await ctx.sql<{ source: string }[]>`
+      SELECT detail->>'source' AS source FROM audit_logs WHERE action = 'locker_clothes_synced' AND target_id = ${id('A8066')} ORDER BY id DESC LIMIT 1`;
+    expect(log!.source).toBe('cancel');
+    // 打扫过：清掉；再发牌、撤销也不会又变成待打扫
+    ok(await api(ctx.app, ctx.owner, 'POST', `/api/lockers/${id('A8066')}/clean`, { clientKey: randomUUID() }));
+    expect((await item(ctx.app, 'A8066'))?.needsCleaning).toBe(false);
+    await cancel(ctx.app, await enter(ctx.app, 'A8066'));
+    expect((await item(ctx.app, 'A8066'))?.needsCleaning).toBe(false);
+  });
+
   await step('手牌板只透出这家店接着桥、15 分钟内报的锁故障：过期、拆掉桥都当不知道', async () => {
     taige.setCabinet('A8067', { runStatus: '1', sex: '1' });
     ok(await api(ctx.app, ctx.owner, 'POST', '/api/lockers/sync/reconcile', { pullCards: false }));
