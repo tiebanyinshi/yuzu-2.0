@@ -380,6 +380,10 @@ CI 里「重试后才通过」本来就算失败（[`docs/TESTING.md`](TESTING.m
 | 2026-12-31 | 赠的那一杯挂错手牌转不走；餐饮转到另一张手牌以后，系统自检一直红；水吧饮品在收银台、房态、平板点是一行几杯，团队套餐只抵一杯 | 转单用例只转普通商品，转完没有跑自检；一杯一行只核对了点单页 | `tests/water-bar-v829.test.ts`、`tests/dining-v8139.test.ts`、`tests/drink-cups-unit.test.ts`、`tests/emenu-v8117.test.ts` | 本次 |
 | 2026-12-31 | 「买单不离场」替同行付的，结清页写能开票 ¥998，点进去只给开 ¥499 | 页面写的数和开票接口给的数各有用例，没有拿同一笔对过 | `tests/cashier-cx09-10-14.test.ts` 付款人、留下的那位各开一次 | 本次 |
 | 2026-12-31 | 轰趴房开着、已经卖到半夜，预约页还能把同一间约给别人；几位同房时先做完的那位不能单独安排；另一台刚派走的技师，这一台还能再派一次 | 预约冲突的用例只有预约对预约；同房用例几位一起做完；派钟用例只有一台机器 | `tests/party-room-price-table.test.ts`、`tests/room-item-actions-gate-unit.test.ts`、`tests/tech-holds-unit.test.ts` | 本次 |
+| 2026-12-31 | 「买单不离场」留下的那位后来退款，付款人照旧能开全额，两张票加起来比实收多（#1237 的 Codex 审查 P1） | 开票用例只核对结账那一刻，没有接着退款；当时写成已知缺口，没有当缺陷处理 | `tests/cashier-cx09-10-14.test.ts` 退款、两个人替付、作废退款、反结账各核对「两张加起来 = 实收 − 退款」 | 本次 |
+| 2026-12-31 | 团队结束、重新打开来回两次以后，最早那次「结束」原样重提，又把正在接待的团结束掉（#1237 的 Codex 审查 P1） | 重提的用例只来回了一次；预订上只记最近一次的编号 | `tests/group-status-1206.test.ts` 来回两次以后重提每一个旧编号 | 本次 |
+| 2026-12-31 | 试营业前第三遍走店：同房先做完的客人去不了别的房；上钟断网没收到回话写成「没上钟」，再按一次反而下了钟；带加料的菜留着划不掉的「待上 1」 | 同房用例做完就结账；断网的用例只断收银台；划菜用例的菜都不带加料 | `tests/room-leave-shared.test.ts`、`tests/desk-ask-again-unit.test.ts`、`tests/table-addons-unit.test.ts` | 本次 |
+| 2026-12-31 | 待取餐页手快连按几下空格，后面几位客人的单一起记成已取；收银台点中一项再按 F8，敲的金额进了「单项操作」改错价 | 连按的用例只有按住不放；单项操作的用例从不接着按功能键 | `tests/frontline-bar-steps-unit.test.ts`、`e2e/frontline-bar.spec.ts`、`tests/cashier-line-op-keys-unit.test.ts`、`e2e/frontline-cashier.spec.ts` | 本次 |
 
 补哪一样，按这个顺序选：能机械判断的写成检查脚本（`check:*`）；有明确输入输出的写成用例；是「PR 绿了、`main` 全量才红」的，补测试计划的对应关系（`scripts/test-plan.config.mjs` 的 `AREAS` / `HUBS`，让下次改到这里会挑到那条用例）；要读代码才能判断的写成可靠性清单条目。只写进文档不算补。
 
