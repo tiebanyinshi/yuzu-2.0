@@ -29,7 +29,7 @@ export interface SectionStaff {
 }
 
 /** 岗位在哪个内置部门（康美部员工 → kangmei）；总裁、总经办、自建部门、没有岗位的为 null */
-function lineDepartmentOf(position: string | null | undefined): LinedDepartment | null {
+export function lineDepartmentOf(position: string | null | undefined): LinedDepartment | null {
   const dept = position?.split('.')[0];
   return dept && (LINED_DEPARTMENTS as readonly string[]).includes(dept) ? (dept as LinedDepartment) : null;
 }

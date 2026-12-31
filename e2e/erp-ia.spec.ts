@@ -65,6 +65,26 @@ test('财务员工可看需求单和应付，采购旧链接回 ERP 首页且不
   await expect(page.getByTestId('scores-link')).toHaveAttribute('aria-current', 'page');
 });
 
+// 每个岗位都能提采购需求，首页先看「有没有 ERP 的模块」时，一线部门直接打开 /crm 都落到「采购需求单」（试营业前排查，2026-12-31）
+test('一线部门直接打开 /crm：落自己部门的门店页，不落采购需求单', async ({ page }) => {
+  await login(page, 'linlan');
+  const session: SessionInfo = await (await page.request.get('/api/auth/me')).json();
+  test.skip(!session.dining || !session.rooms, '这个环境没开餐饮、房间');
+  await page.route('**/api/auth/me', (route) => route.fulfill({ json: session }));
+  for (const [position, url] of [
+    ['ent.staff', /\/crm\/leisure$/],
+    ['male.staff', /\/crm\/frontdesk$/],
+    ['dining.staff', /\/crm\/dining(\/|$)/],
+    ['kitchen.staff', /\/crm\/dining(\/|$)/],
+  ] as const) {
+    session.permissions = positionDefaults(position, ALL_PERMISSIONS);
+    session.staff = { ...session.staff, role: 'clerk', position, duties: [] };
+    session.headOf = [];
+    await page.goto('/crm');
+    await expect(page, position).toHaveURL(url);
+  }
+});
+
 test.describe('8.0.18 ERP 的信息架构', () => {
   test.skip(({ viewport }) => (viewport?.width ?? 0) < 1280, '宽屏的侧栏与页签，只在门店电脑尺寸跑一次');
 
