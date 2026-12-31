@@ -78,10 +78,10 @@ describe('柜子报离线时自动分牌照样分得出', () => {
     expect(plan(tags, 3, { avoid }).codes).toEqual(['A8002', 'A8003', 'A8001']);
   });
 
-  it('区域卡片：只剩离线柜的区写「锁离线，应急可发」，不写已满；换区在有好柜的区里换，整店离线时才换离线的区', () => {
+  it('区域卡片：只剩离线柜的区写「锁离线，应急 N 张」，不写已满；换区在有好柜的区里换，整店离线时才换离线的区', () => {
     const allOff = areaStatuses([offline('A8001'), offline('B8101'), tag('B8102', { lockerFault: 'lock_fault' })], NOW);
     expect(allOff.find((a) => a.area === 'B')).toMatchObject({ free: 0, faultFree: 2, offlineFree: 1, state: 'full', recommended: false });
-    expect(areaText(allOff.find((a) => a.area === 'B')!, NOW)).toBe('锁离线，应急可发 1 张');
+    expect(areaText(allOff.find((a) => a.area === 'B')!, NOW)).toBe('锁离线，应急 1 张');
     expect(issueAreaOrder(allOff, 'male')).toEqual(['A', 'B']);
 
     const mixed = areaStatuses([offline('A8001'), tag('B8101')], NOW);
@@ -105,6 +105,12 @@ describe('还没打扫的柜排在打扫过的后面', () => {
     expect(plan(tags, 2).codes).toEqual(['A8002', 'B8102']);
     expect(plan(tags, 4).codes).toEqual(['A8002', 'B8102', 'A8001', 'B8101']);
     expect(plan(tags, 5)).toMatchObject({ codes: ['A8002', 'B8102', 'A8001', 'B8101', 'B8103'], short: 0 });
+  });
+
+  it('打扫过的不够一行人：剩下的先从已经拿了牌的那一区拿，不把一行人拆到推荐的区去', () => {
+    const tags = [tag('A8001'), tag('A8002'), dirty('A8003'), ...['C8501', 'C8502', 'C8503', 'C8504'].map((c) => dirty(c))];
+    expect(issueAreaOrder(areaStatuses(tags, NOW), 'male')[0]).toBe('C');
+    expect(plan(tags, 3)).toEqual({ codes: ['A8001', 'A8002', 'A8003'], short: 0, areas: ['A'] });
   });
 
   it('选了区：在你选的区里先取打扫过的，不会为了打扫过的跑到别的区', () => {

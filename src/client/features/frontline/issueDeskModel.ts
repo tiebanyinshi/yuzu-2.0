@@ -144,12 +144,18 @@ export function planTags(
     // 没选区时，最好的那一档里有一个区放得下就都放那个区
     const best = Math.min(...free.map((t) => t.cost));
     const fit = pref[s] === null ? wanted.find((a) => free.filter((t) => t.area === a && t.cost === best).length >= need) : undefined;
-    const seq = fit !== undefined ? [fit, ...wanted.filter((a) => a !== fit)] : wanted;
-    const auto = free
-      .filter((t) => seq.includes(t.area))
-      .sort((a, b) => a.cost - b.cost || seq.indexOf(a.area) - seq.indexOf(b.area) || byCode(a.code, b.code))
-      .slice(0, need)
-      .map((t) => t.code);
+    let seq = fit !== undefined ? [fit, ...wanted.filter((a) => a !== fit)] : wanted;
+    const auto: string[] = [];
+    for (const c of [...new Set(free.map((t) => t.cost))].sort((a, b) => a - b)) {
+      const more = free
+        .filter((t) => t.cost === c && seq.includes(t.area))
+        .sort((a, b) => seq.indexOf(a.area) - seq.indexOf(b.area) || byCode(a.code, b.code))
+        .slice(0, need - auto.length);
+      auto.push(...more.map((t) => t.code));
+      // 这一档不够、要用下一档的：先从已经拿了牌的区里拿，一行人少分几个区
+      const used = new Set(more.map((t) => t.area));
+      seq = [...seq.filter((a) => used.has(a)), ...seq.filter((a) => !used.has(a))];
+    }
     const codes = [...taken, ...auto];
     out[s] = { codes, short: need - auto.length, areas: [...new Set(codes.map((c) => tagArea(c)))] };
   }
@@ -226,7 +232,7 @@ export const areaText = (a: AreaStatus, now: number) => {
   const m = minutesSince(a.lastIssuedAt, now);
   return a.state === 'full'
     ? a.offlineFree > 0
-      ? `锁离线，应急可发 ${a.offlineFree} 张`
+      ? `锁离线，应急 ${a.offlineFree} 张`
       : '已满'
     : a.state === 'busy'
       ? `繁忙 · ${AREA_BUSY_WINDOW_MINUTES} 分钟发了 ${a.recent} 张`
