@@ -1,7 +1,7 @@
 import { useState } from 'react';
 import { Pencil } from 'lucide-react';
 import { registryOf } from '@shared/device-registry';
-import { DEVICE_CONNECTION_LABELS, DEVICE_ERROR_LABELS, DEVICE_KIND_LABELS, isWebUsbPrinter, NETWORK_CONNECTIONS, type Device } from '@shared/devices';
+import { DEVICE_CONNECTION_LABELS, DEVICE_ERROR_LABELS, DEVICE_KIND_LABELS, NETWORK_CONNECTIONS, type Device } from '@shared/devices';
 import { DataTable, type DataColumn } from '../../components/DataTable';
 import { Dialog } from '../../components/Overlay';
 import { useToast } from '../../components/Toast';
@@ -123,11 +123,7 @@ export function DeviceRegister({ devices, onEdit, onChange }: { devices: Device[
           {d.area}
           {!r?.only &&
             secondary(
-              [
-                isWebUsbPrinter(d) ? '浏览器 USB 直连' : DEVICE_CONNECTION_LABELS[d.connection],
-                NETWORK_CONNECTIONS.includes(d.connection) ? (d.host ? `${d.host}:${d.port}` : '没填 IP') : d.hostDeviceCode,
-                d.bridgeKey,
-              ]
+              [DEVICE_CONNECTION_LABELS[d.connection], NETWORK_CONNECTIONS.includes(d.connection) ? (d.host ? `${d.host}:${d.port}` : '没填 IP') : d.hostDeviceCode, d.bridgeKey]
                 .filter(Boolean)
                 .join(' · '),
             )}

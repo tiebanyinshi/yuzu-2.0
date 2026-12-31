@@ -416,8 +416,7 @@ function StationsCard() {
   if (!admin.data) return <Skeleton className="h-40" />;
   const editable = canStations(can);
   const stations = stationTree(admin.data.stations);
-  const printersById = new Map((admin.data.printers ?? []).map((p) => [p.id, p]));
-  const printing = stations.some((s) => s.active && s.printerDeviceId && !printersById.get(s.printerDeviceId)?.webusb);
+  const printing = stations.some((s) => s.active && s.printerDeviceId);
   return (
     <Card className="p-5" data-testid="dining-stations">
       <SectionTitle aside={editable && <AddButton label="新建档口" onClick={() => setEditing('new')} data-testid="dining-station-new" />}>出品档口</SectionTitle>
