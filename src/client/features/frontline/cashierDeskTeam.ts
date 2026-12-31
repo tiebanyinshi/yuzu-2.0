@@ -147,6 +147,8 @@ export function useScannedTags(selectedId: number | null, teamKey: string, mates
   }, [teamKey, idle]);
   return {
     scanned,
+    /** 打开的这张算滴过了（默认勾上）。刚打开的那一拍还没有：带着事情过来的（发卡台的外出、去处理的结账）等它再办，不然当成一张都没勾 */
+    opened: selectedId !== null && scanned.includes(selectedId),
     /** 问过「加入本单」的几张都算滴过 */
     markScanned: (ids: readonly number[]) => setScanned((s) => [...s, ...ids.filter((id) => !s.includes(id))]),
     /** 在组里换焦点（不算滴） */

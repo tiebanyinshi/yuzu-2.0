@@ -198,7 +198,7 @@ export function CashierDeskPage() {
   const payByMap = useServerPayBy(v, open, mates);
   const codeOf = (id: number) => mates.find((m) => m.visitId === id)?.tagCode ?? '';
   // CX10：滴过的手牌；Tab、点左栏 / 中栏的牌是在组里换焦点（focusMate），不算滴（cashierDeskTeam.ts）
-  const { scanned, markScanned, focus: focusMate } = useScannedTags(selectedId, teamKey, mates, select);
+  const { scanned, opened, markScanned, focus: focusMate } = useScannedTags(selectedId, teamKey, mates, select);
   // CX10：每张三种之一——结账离场 / 买单不离场（原「留下 · 先付到现在」）/ 这次不管（手选的照手选的，没选过的滴过的离场、其余不管）
   const pickMap = useMemo<Record<number, MateChoice>>(() => (picks.key === teamKey ? picks.map : {}), [picks, teamKey]);
   const choiceFor = (id: number) => choiceOf(id, pickMap, scanned, payByMap);
@@ -206,7 +206,7 @@ export function CashierDeskPage() {
   // CX78、CX79：按勾选定走哪条；已办团员离场的跟主手牌（或团里最后在店的几位）自动带上（cashierDeskTeam.ts ticksOf）
   const ticks = useMemo(() => ticksOf(mates, tickedIds), [mates, tickedIds]);
   const payIds = ticks.payIds;
-  const awayRequest = useAwayRequest({ selectedId, teamKey, payIds, open, paying, asking: !!ask });
+  const awayRequest = useAwayRequest({ selectedId, teamKey, payIds, open, paying, asking: !!ask, toast });
   const stayIds = useMemo(() => mates.filter((m) => !m.teamLeft && choiceFor(m.visitId) === 'stay').map((m) => m.visitId), [mates, pickMap, scanned, payByMap]); // 被代付的付钱那张离场时也能（店主 2026-12-16）
   const skipIds = useMemo(() => mates.filter((m) => !payIds.includes(m.visitId)).map((m) => m.visitId), [mates, payIds]);
   // 左栏每张手牌的金额也按此刻计价（含门票）；有没勾的手牌时另取一次全组的
@@ -334,7 +334,7 @@ export function CashierDeskPage() {
     setPaying(true);
     window.setTimeout(() => autoFocusField(inputRef.current), 30);
   };
-  useCashierDeskResume({ selectedId, v, open, paying, startPay, setRecordsId }); // 带着 resume 过来（cashierDeskResume.ts）
+  useCashierDeskResume({ selectedId, v, open, ticked: opened, paying, startPay, setRecordsId }); // 带着 resume 过来（cashierDeskResume.ts）
   const submit = async () => {
     if (!ready || (!p && !awayPlan)) return void notifyOverPaid(paying ? pay.remaining : null, toast);
     // 核对清单里还要确认的（没上钟的钟单、找零特别大多半敲错了一位）：回车一项项确认，就写在核对清单里（SY 第二批，cashierDeskPreSettle.ts）
@@ -1165,6 +1165,7 @@ export function CashierDeskPage() {
     refreshTeam,
     awayOp,
     cmdAway,
+    want: { id: awayRequest.want, clear: awayRequest.clearWant, selectedId, ticked: opened, shiftLoading: shiftReady.loading, asking: !!ask },
     select,
     setRiskOnly,
   });

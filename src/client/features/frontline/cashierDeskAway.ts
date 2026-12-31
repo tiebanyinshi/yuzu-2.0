@@ -351,8 +351,32 @@ export function useAwayPayPlan(o: {
 
 export const AWAY_LIST_KEY = ['frontdesk', 'away-locks'] as const;
 
-/** 外出询价与收款互斥，取消时使当前请求失效。 */
-export function useAwayRequest(o: { selectedId: number | null; teamKey: string; payIds: number[]; open: boolean; paying: boolean; asking: boolean }) {
+/**
+ * 发卡台带来的外出（`do=away`，CX30）此刻该做什么。原来手牌一打开就问，两种情形都问不出来、请求也用掉了（试营业前排查，2026-12-31）：
+ * 冷打开时班次还没查完，被「正在查班次」挡掉；开过收银台的，账马上就有，打开的这张却要下一拍才勾上，刚发出去的询价被当成「换了勾选」作废。
+ * 现在都落定了才问：wait 接着等；ask 问；closed 已经结过账；drop 等的时候打开了别的手牌，不问到别人头上
+ */
+export function awayWantStep(o: {
+  /** 发卡台带来的是哪张来访；没有是 null */
+  want: number | null;
+  selectedId: number | null;
+  v: Pick<VisitDetail, 'id' | 'awayLock'> | null;
+  open: boolean;
+  /** 打开的这张算滴过了（默认勾上，cashierDeskTeam.ts 的 useScannedTags） */
+  ticked: boolean;
+  shiftLoading: boolean;
+  asking: boolean;
+}): 'none' | 'wait' | 'ask' | 'closed' | 'drop' {
+  if (o.want === null) return 'none';
+  if (o.selectedId !== o.want) return 'drop';
+  if (!o.v || o.v.id !== o.want) return 'wait';
+  if (!o.open) return 'closed';
+  if (!o.ticked || o.asking) return 'wait';
+  return o.shiftLoading && !o.v.awayLock ? 'wait' : 'ask'; // 锁着的（客人回来）只解锁、不收钱，不等班次
+}
+
+/** 外出询价与收款互斥，取消时使当前请求失效。发卡台带来的外出还没问出来时也算（want） */
+export function useAwayRequest(o: { selectedId: number | null; teamKey: string; payIds: number[]; open: boolean; paying: boolean; asking: boolean; toast: ReturnType<typeof useToast> }) {
   // F2 查应收还没弹出问题时，回车、F12 和结账按钮不能抢先收款。换牌、换勾选、离开页面都丢掉旧答复。
   const active = useRef<symbol | null>(null);
   const selection = o.payIds.join(',');
@@ -362,19 +386,48 @@ export function useAwayRequest(o: { selectedId: number | null; teamKey: string; 
     },
     [o.selectedId, o.teamKey, selection, o.open, o.paying],
   );
+  /** 按 Esc 取消的那一次；此刻开着的手牌（离开页面是 null）：作废的那一次要不要说一声看这两样 */
+  const canceled = useRef<symbol | null>(null);
+  const opened = useRef<number | null>(null);
+  useLayoutEffect(() => {
+    opened.current = o.selectedId;
+    return () => {
+      opened.current = null;
+    };
+  }, [o.selectedId]);
+  // 发卡台带来的 do=away（CX30）：记下是哪一张，地址上的 do 马上去掉（只问一次）；真问出来、或说清楚为什么办不了才算用掉
+  const [params, setParams] = useSearchParams();
+  const doAway = params.get('do') === AWAY_DO;
+  const [want, setWant] = useState<number | null>(null);
+  useEffect(() => {
+    if (!doAway) return;
+    setWant(Number(params.get('v')) || null);
+    const next = new URLSearchParams(params);
+    next.delete('do');
+    setParams(next, { replace: true });
+  }, [doAway]);
+  const wanting = doAway || (want !== null && want === o.selectedId);
   return {
-    pending: () => active.current !== null,
+    want,
+    clearWant: () => setWant(null),
+    pending: () => active.current !== null || wanting,
     cancel() {
-      if (o.asking || !active.current) return false;
+      if (o.asking || (!active.current && !wanting)) return false;
+      canceled.current = active.current;
       active.current = null;
+      setWant(null);
       return true;
     },
-    async run(visit: VisitDetail, request: (visit: VisitDetail, current: () => boolean) => Promise<void>) {
+    async run(visit: VisitDetail, request: (visit: VisitDetail, current: () => boolean, changed: () => void) => Promise<void>) {
       if (active.current || o.asking) return;
       const token = Symbol();
       active.current = token;
+      // 还是这张牌，同行或勾选却刚变了：这一次作废，说一声再按（原来一声不吭）。换了手牌、按了 Esc 的不用说
+      const changed = () => {
+        if (canceled.current !== token && opened.current === visit.id) o.toast({ tone: 'info', title: `手牌 ${visit.tag.code} 的同行或勾选刚变了`, body: '外出没办，再按一次 F2' });
+      };
       try {
-        await request(visit, () => active.current === token);
+        await request(visit, () => active.current === token, changed);
       } finally {
         if (active.current === token) active.current = null;
       }
@@ -397,6 +450,8 @@ export function useCashierDeskAway(o: {
   refreshTeam: (ids: number[]) => void;
   awayOp: VisitOp;
   cmdAway: (x: VisitDetail) => Promise<void>;
+  /** 发卡台带来的外出（useAwayRequest 的 want）、打开的这张勾上了没有、班次查完了没有、正不正在问别的：都落定了才问（awayWantStep） */
+  want: { id: number | null; selectedId: number | null; ticked: boolean; shiftLoading: boolean; asking: boolean; clear: () => void };
   select: (id: number | null) => void;
   /** 左栏「风险」与「外出」只开一个（AW8） */
   setRiskOnly: (on: boolean) => void;
@@ -441,17 +496,15 @@ export function useCashierDeskAway(o: {
     void qc.invalidateQueries({ queryKey: AWAY_LIST_KEY });
   };
 
-  // 发卡台带来的 do=away（CX30）：这张手牌打开了就进锁牌外出（锁着的进解锁）那一问；地址上的 do 先去掉，只问一次
   const [params, setParams] = useSearchParams();
-  const wantAway = params.get('do') === AWAY_DO;
+  // 发卡台带来的 do=away（CX30）：这张手牌打开、都落定了就进锁牌外出（锁着的进解锁）那一问，只问一次
+  const wantStep = awayWantStep({ ...o.want, want: o.want.id, v: o.v, open: o.open });
   useEffect(() => {
-    if (!wantAway || !o.v || o.v.id !== Number(params.get('v'))) return;
-    const next = new URLSearchParams(params);
-    next.delete('do');
-    setParams(next, { replace: true });
-    if (o.open) void o.cmdAway(o.v);
-    else toast({ tone: 'info', title: `${o.v.tag.code} 已经结过账了`, body: '不用再办外出' });
-  }, [wantAway, o.v?.id]);
+    if (wantStep === 'none' || wantStep === 'wait') return;
+    o.want.clear();
+    if (wantStep === 'ask' && o.v) void o.cmdAway(o.v);
+    else if (wantStep === 'closed' && o.v) toast({ tone: 'info', title: `${o.v.tag.code} 已经结过账了`, body: '不用再办外出' });
+  }, [wantStep]);
 
   /** 外出清单「回来」（CX31）：解锁（接口同锁牌外出那一问里的解锁） */
   const back = async (x: Pick<AwayListItem, 'visitId' | 'tagCode' | 'lockId'>) => {

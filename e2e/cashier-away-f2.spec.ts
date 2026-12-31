@@ -205,6 +205,85 @@ test('F2 外出收预付：收款区现金收齐了锁牌；中栏写按 F2 解�
   await settle(page, [v!.id]);
 });
 
+// 试营业前排查（2026-12-31）：发卡台客人卡按 5 跳过来（CX30），冷打开时班次还没查完、被「正在查班次」挡掉，开过收银台的一声不吭
+// （打开的这张勾上的那一拍，把刚发出去的询价当成「换了勾选」作废），都得自己再按 F2。「去处理」带来的结账（resume=checkout）同一个毛病
+test('发卡台「临时外出」跳过来：班次没查完的等查完就问，手牌、班次都在手上的也问，锁着的问解锁；带着结账过来的直接进收款', async ({ page }, info) => {
+  test.skip(info.project.name !== '门店电脑', '会改数据：只在门店电脑尺寸跑一次');
+  await page.setViewportSize({ width: 1280, height: 720 });
+  await login(page, 'linlan');
+  await ensureShift(page);
+  const [a, b] = (await freeTags(page, 2)) as [string, string];
+  const [va] = await checkin(page, [a]);
+  const [vb] = await checkin(page, [b]);
+  const ask = page.getByTestId('ask-panel');
+  /** 发卡台敲牌号开客人卡，按 5 */
+  const goAway = async (tag: string, act: string) => {
+    await page.keyboard.type(tag, { delay: HAND_DELAY });
+    await page.keyboard.press('Enter');
+    await expect(page.getByTestId('card-acts')).toContainText(act);
+    await page.keyboard.press('5');
+    await expect(page.getByTestId('cashier-desk')).toBeVisible();
+    await expect(page.getByTestId('bill-tag')).toHaveText(tag);
+  };
+  // 冷打开：压住班次，账先回来——不能说「正在查班次」就算了，查完接着问；等的时候回车、F12 不会先开普通结账
+  let release!: () => void;
+  const held = new Promise<void>((resolve) => {
+    release = resolve;
+  });
+  await page.route('**/api/shifts/current', async (route) => {
+    await held;
+    await route.continue();
+  });
+  await page.goto('/crm/frontdesk');
+  await expect(page.getByTestId('issue-desk')).toBeVisible();
+  try {
+    await goAway(a, '临时外出');
+    await page.keyboard.press('Enter');
+    await page.keyboard.press('F12');
+    await expect(page.getByTestId('pay-dock')).toHaveCount(0);
+    await expect(ask).toHaveCount(0);
+  } finally {
+    release();
+  }
+  await expect(ask).toContainText(`手牌 ${a}：不限时 · 手牌放前台`);
+  await expect(page).toHaveURL(new RegExp(`/crm/cashier\\?v=${va!.id}$`)); // 地址上的 do 去掉了，刷新不再问
+  await ask.getByRole('button').filter({ hasText: '只锁牌' }).first().click();
+  await expect(page.getByTestId('pay-done')).toHaveAttribute('data-route', 'away');
+  await page.keyboard.press('Escape'); // 不打保管条
+  await page.keyboard.press('Enter');
+
+  // 不刷新、从侧栏回发卡台：班次、手牌都在手上，照样问得出来
+  await page.locator('a[href*="/crm/frontdesk"]').first().click();
+  await expect(page.getByTestId('issue-desk')).toBeVisible();
+  await goAway(b, '临时外出');
+  await expect(ask).toContainText(`手牌 ${b}：不限时 · 手牌放前台`);
+  await page.keyboard.press('Escape');
+  await expect(ask).toHaveCount(0);
+
+  // 锁着的那张：问解锁
+  await page.locator('a[href*="/crm/frontdesk"]').first().click();
+  await expect(page.getByTestId('issue-desk')).toBeVisible();
+  await goAway(a, '外出返回');
+  await expect(ask).toContainText(`手牌 ${a} 外出中`);
+  await page.keyboard.press('Enter');
+  await expect(page.getByTestId('bill-away')).toHaveCount(0);
+  expect((await visitOf(page, va!.id)).awayLock ?? null).toBeNull();
+
+  // 手牌刚看过（账在手上），带着「去处理」的结账过来：直接在收款，不报「一张手牌都没勾」
+  await page.evaluate((id) => {
+    window.history.pushState({}, '', `/crm/member`);
+    window.dispatchEvent(new PopStateEvent('popstate'));
+    window.history.pushState({}, '', `/crm/cashier?v=${id}&resume=checkout`);
+    window.dispatchEvent(new PopStateEvent('popstate'));
+  }, vb!.id);
+  await expect(page.getByTestId('bill-tag')).toHaveText(b);
+  await expect(page.getByTestId('pay-dock')).toBeVisible();
+  await page.keyboard.press('Escape');
+
+  await settle(page, [va!.id]);
+  await settle(page, [vb!.id]);
+});
+
 test('同行两张勾上按 F2「不收预付，只锁牌」：两张一起锁', async ({ page }, info) => {
   test.skip(info.project.name !== '门店电脑', '会改数据：只在门店电脑尺寸跑一次');
   await page.setViewportSize({ width: 1280, height: 720 });

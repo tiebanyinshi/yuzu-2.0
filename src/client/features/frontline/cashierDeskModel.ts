@@ -478,14 +478,18 @@ export function remarkKeyFor(prev: { sig: string; key: string } | null, sig: str
 
 /**
  * 收、退押金之前先说明为什么办不了（同旧版押金框：要「前台挂账」权限，店里要求先开班时要先开班）；能办是 null。
- * 只是事先说明，服务端照样核对
+ * 只是事先说明，服务端照样核对。what：外出（锁牌收预付）也走这一道，说的是「办外出」，不提押金（试营业前排查，2026-12-31）
  */
-export function depositBlock(canOperate: boolean, shift: { required: boolean; loading: boolean; ready: boolean; checkMessage?: string | null }): { title: string; body?: string } | null {
-  if (!canOperate) return { title: '这个账号不能收、退押金', body: '要有「前台挂账」权限的同事办' };
+export function depositBlock(
+  canOperate: boolean,
+  shift: { required: boolean; loading: boolean; ready: boolean; checkMessage?: string | null },
+  what = '收、退押金',
+): { title: string; body?: string } | null {
+  if (!canOperate) return { title: `这个账号不能${what}`, body: '要有「前台挂账」权限的同事办' };
   if (!shift.required || shift.ready) return null;
-  if (shift.loading) return { title: '正在查班次，稍等再收、退押金' };
+  if (shift.loading) return { title: `正在查班次，稍等再${what}` };
   if (shift.checkMessage) return { title: shift.checkMessage, body: '请到交班页重试' };
-  return { title: '还没开班', body: '收、退押金要先开班：按 F12 进收款时在中间开班，或敲 /交班 去交班页开班' };
+  return { title: '还没开班', body: `${what}要先开班：按 F12 进收款时在中间开班，或敲 /交班 去交班页开班` };
 }
 
 /**

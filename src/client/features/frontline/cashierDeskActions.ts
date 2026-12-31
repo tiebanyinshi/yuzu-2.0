@@ -198,7 +198,7 @@ export function cashierDeskCommands({
    * 8.3.28 I05 起默认不限时；限时的最多 4 小时，到点不自动解锁（CX34）；锁的时候写手牌放在哪、锁完打保管条（CX35）；
    * 发卡台的「外出 / 返回」也跳到这一问（CX30）
    */
-  const cmdAway = async (x: VisitDetail, current: () => boolean) => {
+  const cmdAway = async (x: VisitDetail, current: () => boolean, changed: () => void) => {
     if (x.awayLock) {
       const r = await askFor({
         title: '外出',
@@ -221,7 +221,7 @@ export function cashierDeskCommands({
       return;
     }
     if (paying) return toast({ tone: 'info', title: '正在收款', body: '先 Esc 退出这一笔，再按 F2 外出' });
-    if (depositStop()) return;
+    if (depositStop('办外出')) return;
     const targets = awayTargetsOf(x, mates, payIds);
     // Codex 审查 #534 P1：上一笔外出没有结果（含正在发的）就不再收钱，先查回或确认作废
     const unsure = awayOp.locked ? x.tag.code : awayPendingOf(frontdeskPendingNow(), targets);
@@ -238,9 +238,10 @@ export function cashierDeskCommands({
       if (current()) fail(e, '各张此刻的应收没取回来');
       return;
     }
-    if (!current()) return;
+    if (!current()) return changed();
     const r = await askAwayPlan(askFor, { items });
-    if (!r || !current()) return;
+    if (!r) return;
+    if (!current()) return changed();
     if (r.how === 'pay') return startAwayPay(r.plan);
     void lockAwayOnly(r.plan);
   };
@@ -516,9 +517,9 @@ export function cashierDeskCommands({
     }
   };
   // 会员（F1）与代付（F7）挪到 cashierDeskMember.tsx（收银台改版 ⑦：挂会员只认刷卡、扫码，代付存到服务端）
-  /** 收、退押金之前：没权限、没开班先说（同旧版押金框；服务端照样核对） */
-  const depositStop = () => {
-    const b = depositBlock(can('frontdesk.operate'), shiftReady);
+  /** 收、退押金（外出也收预付）之前：没权限、没开班先说（同旧版押金框；服务端照样核对）。what 是这次要办的 */
+  const depositStop = (what?: string) => {
+    const b = depositBlock(can('frontdesk.operate'), shiftReady, what);
     if (b) toast({ tone: 'error', ...b });
     return !!b;
   };
