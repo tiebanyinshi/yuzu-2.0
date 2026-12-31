@@ -1,4 +1,5 @@
 import { afterEach, beforeEach, expect, it, vi } from 'vitest';
+import { onlineManager, QueryClient } from '@tanstack/react-query';
 import { UPGRADE_TTL_MS } from '../src/shared/resilience';
 
 const ping = { ok: true, version: '1.0.0', instance: 'test', commit: '', client: null };
@@ -25,6 +26,7 @@ beforeEach(async () => {
   vi.stubGlobal('fetch', async (url: string) => (url === '/api/ping' ? heartbeat() : send()));
 });
 afterEach(() => {
+  onlineManager.setOnline(true); // 复用进程时，不能把上一页的升级锁带到别的查询用例
   vi.restoreAllMocks();
   vi.useRealTimers();
   vi.unstubAllGlobals();
@@ -96,7 +98,6 @@ it('服务器明确拒绝后的自动重发也受锁屏约束，通知过期仍�
 });
 
 it.each(['offline', 'upgrading'] as const)('%s 恢复时恰好在检查连接也能唤醒查询，重新中断则只按最后一次恢复查回', async (state) => {
-  const { onlineManager, QueryClient } = await import('@tanstack/react-query');
   setupWindow();
   vi.spyOn(Math, 'random').mockReturnValue(0.5); // 错峰 1 秒
   const normal = () => Response.json(ping);

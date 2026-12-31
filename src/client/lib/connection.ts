@@ -304,7 +304,7 @@ export function noteNetworkFailure(): void {
   signalSeq += 1;
   if (snap.state === 'online') set({ state: 'checking' });
   if (pendingReconnect?.wake != null) return;
-  wakeSeq += 1;
+  if (pendingReconnect) wakeSeq += 1;
   void probe({ fresh: true });
 }
 
