@@ -113,6 +113,91 @@ test('买单不离场按手牌（CX12）', async ({ step }) => {
     expect(theirs.invoiceableCents).toBe(more);
     expect(theirs.basis.join('；')).toContain('由付款人开，不在这里开');
     expect((await canInvoice(done.body.id)).invoiceableCents).toBe(due + stay);
+
+    // B 那张后来退了款：先退他自己付的；退超了的那一截是 A 的钱，A 那张跟着少开（试营业前排查，2026-12-31：原来 A 照旧能开全额，两张加起来比实收减退款多）
+    const asked = await api(ctx.app, ctx.clerk, 'POST', '/api/invoice-requests', {
+      clientKey: randomUUID(),
+      sourceType: 'checkout',
+      sourceId: done.body.id,
+      amountCents: due + stay,
+      titleType: 'personal',
+      title: '王先生',
+    });
+    expect(asked.status, JSON.stringify(asked.body)).toBe(201);
+    const reduced = async () => (await api(ctx.app, ctx.owner, 'GET', `/api/erp/sales-invoices/${asked.body.request.id}`)).body.sourceReduced as boolean;
+    let back = 0;
+    const refund = async (amount: number) => {
+      const opts = (await api(ctx.app, duty, 'GET', `/api/frontdesk/checkouts/${left.body.id}/refund-options`)).body as { items: { category: string; name: string; remainingAmount: number }[] };
+      const item = opts.items.find((x) => x.remainingAmount >= amount)!;
+      const r = await api(ctx.app, duty, 'POST', `/api/frontdesk/checkouts/${left.body.id}/refunds`, {
+        clientKey: randomUUID(),
+        reason: '客人投诉水温',
+        items: [{ category: item.category, name: item.name, quantity: 0, amount }],
+        payments: [{ method: 'cash', amount }],
+      });
+      expect(r.status, JSON.stringify(r.body)).toBe(201);
+      back += amount;
+      const [a1, b1] = [await canInvoice(done.body.id), await canInvoice(left.body.id)];
+      expect(a1.invoiceableCents + b1.invoiceableCents, '两张加起来 = 实收 − 退款').toBe(due + stay + more - back);
+      return { payer: a1, stayer: b1 };
+    };
+    // 没退超：只减 B 的
+    const within = await refund(more - 2_800);
+    expect([within.payer.invoiceableCents, within.stayer.invoiceableCents]).toEqual([due + stay, 2_800]);
+    expect(await reduced()).toBe(false);
+    // 退超了 ¥50：B 的到 0 为止，A 的少 ¥50，A 已经申请的那张标出来要按现在的金额重开
+    const over = await refund(2_800 + 5_000);
+    expect([over.payer.invoiceableCents, over.stayer.invoiceableCents]).toEqual([due + stay - 5_000, 0]);
+    expect(over.payer.basis.join('；')).toContain('后来退掉 ¥50.00');
+    expect(over.stayer.basis.join('；')).toContain('其中 ¥50.00 退的是付款人的钱');
+    expect(await reduced()).toBe(true);
+  });
+  await step('CX14：两个人先后替同一张牌付过，那张牌后来退款按先付的先扣，反结账了就整份都减掉；几张加起来一直是实收减退款', async () => {
+    const [a, c, b] = [await enter(), await enter(), await enter()];
+    const invoiceable = async (id: number) => (await api(ctx.app, ctx.clerk, 'GET', `/api/invoice-requests/source?type=checkout&id=${id}`)).body.invoiceableCents as number;
+    const [dueA, stay] = [await total([a]), await quote(b)];
+    const first = await checkout([a], dueA, [{ method: 'cash', amount: dueA + stay, ref: '' }], { stays: [{ visitId: b, amount: stay }] });
+    expect(first.status, JSON.stringify(first.body)).toBe(200);
+    const more = 8_000;
+    await chargeVisit(ctx, b, [{ itemId: await addItem(ctx, { name: '发票口径加项二', category: '其他', price: more }), quantity: 1 }], more);
+    const dueC = await total([c]);
+    const second = await checkout([c], dueC, [{ method: 'cash', amount: dueC + more, ref: '' }], { stays: [{ visitId: b, amount: more }] });
+    expect(second.status, JSON.stringify(second.body)).toBe(200);
+    const deposits = await depositsOf(b);
+    const pays = deposits.map((d) => ({ method: 'cash', amount: d.amount, ref: `预付 ${d.depositNo}`, depositNo: d.depositNo }));
+    expect(pays.map((p) => p.amount).sort((x, y) => x - y)).toEqual([more, stay].sort((x, y) => x - y));
+    const left = await checkout([b], await total([b]), pays);
+    expect(left.status, JSON.stringify(left.body)).toBe(200);
+    const all = async () => [await invoiceable(first.body.id), await invoiceable(second.body.id), await invoiceable(left.body.id)];
+    expect(await all()).toEqual([dueA + stay, dueC + more, 0]);
+
+    const refund = async (amount: number) => {
+      const opts = (await api(ctx.app, duty, 'GET', `/api/frontdesk/checkouts/${left.body.id}/refund-options`)).body as { items: { category: string; name: string; remainingAmount: number }[] };
+      const item = opts.items.find((x) => x.remainingAmount >= amount)!;
+      const r = await api(ctx.app, duty, 'POST', `/api/frontdesk/checkouts/${left.body.id}/refunds`, {
+        clientKey: randomUUID(),
+        reason: '客人投诉水温',
+        items: [{ category: item.category, name: item.name, quantity: 0, amount }],
+        payments: [{ method: 'cash', amount }],
+      });
+      expect(r.status, JSON.stringify(r.body)).toBe(201);
+      return r.body.id as number;
+    };
+    // B 自己一分没付：退的都是替付的钱，先付的 A 先扣，扣完了才轮到 C
+    const r1 = await refund(stay);
+    expect(await all()).toEqual([dueA, dueC + more, 0]);
+    const r2 = await refund(3_000);
+    expect(await all()).toEqual([dueA, dueC + more - 3_000, 0]);
+    // 退款单作废：都回来
+    for (const id of [r2, r1]) {
+      const back = await api(ctx.app, duty, 'POST', `/api/frontdesk/refunds/${id}/void`, { reason: '退错了' });
+      expect(back.status, JSON.stringify(back.body)).toBe(200);
+    }
+    expect(await all()).toEqual([dueA + stay, dueC + more, 0]);
+    // B 那张反结账：替付的钱都退掉了，要重新收，A、C 只能开自己的
+    const gone = await api(ctx.app, duty, 'POST', `/api/frontdesk/checkouts/${left.body.id}/void`, { reason: '收错了' });
+    expect(gone.status, JSON.stringify(gone.body)).toBe(200);
+    expect(await all()).toEqual([dueA, dueC, 0]);
   });
   await step('扫码一笔替留下的先付：扫码金额 = 结账 + 先付；记下是哪笔扫码；那张结账单不能反结账；先单独退掉（原路退回付款人）才能反结账', async () => {
     const a = await enter();
