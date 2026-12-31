@@ -2,7 +2,7 @@
 // 交班表列出当班的人与各人经办 → 交班 → 切回按人交班。依赖演示数据（仅独立演示库）；账号：店主 linlan、店员 ajie，密码 yuzu2026。
 // 交班方式是全店的规则：用例结束（含失败）时切回按人交班，之后的用例照旧按人开班（浏览器验收串行执行）。可重复执行。
 import { randomUUID } from 'node:crypto';
-import { expect, test, type APIRequestContext, type Page } from '@playwright/test';
+import { expect, test, type APIRequestContext, type Page, type Request } from '@playwright/test';
 import type { ShiftRecord } from '../src/shared/checkout';
 import type { FrontdeskBoard } from '../src/shared/frontdesk';
 import { getJson } from './api';
@@ -50,6 +50,59 @@ async function takeHkd(page: Page) {
   }
 }
 
+/** 已开班，重新打开页面没有缓存。断开首查和原有重试，恢复后只许读回原班。 */
+async function checkShiftRecovery(page: Page, shiftNo: string, phone: string) {
+  const writes: string[] = [];
+  const watchWrite = (r: Request) => {
+    if (r.method() !== 'GET' && /\/api\/(shifts|recharges)\b/.test(r.url())) writes.push(r.url());
+  };
+  page.on('request', watchWrite);
+  const current = '**/api/shifts/current';
+  const list = '**/api/shifts?date=*';
+  const retry = (title: string) => page.getByRole('alert').filter({ hasText: title }).getByRole('button', { name: '重试' });
+  const retryCurrent = retry('当前班次加载失败');
+
+  await page.route(current, (r) => r.abort('connectionreset'));
+  await page.goto('/crm');
+  await page.getByLabel('搜索会员').fill(phone);
+  await page.getByRole('option').filter({ hasText: 'E2E 钱箱' }).first().click();
+  await page.getByRole('button', { name: /^充值(\s|$)/ }).click();
+  await page.getByText('自定义金额').click();
+  await page.fill('#paid', '5000');
+  await expect(retryCurrent).toBeVisible();
+  await expect(page.getByTestId('shift-gate')).toHaveCount(0);
+  await page.unroute(current);
+  const recovered = page.waitForResponse(current);
+  await retryCurrent.click();
+  expect((await (await recovered).json()).shift.shiftNo).toBe(shiftNo);
+  await expect(retryCurrent).toHaveCount(0);
+  await expect(page.locator('#paid')).toHaveValue('5000');
+  await page.getByRole('button', { name: '关闭' }).first().click();
+  await expect(page.locator('#paid')).toHaveCount(0);
+
+  let reads = 0;
+  await page.route(current, (r) => {
+    reads++;
+    return r.abort('connectionreset');
+  });
+  await page.route(list, (r) => r.abort('connectionreset'));
+  await page.goto('/crm/shift');
+  const retryList = retry('今天的班次加载失败');
+  await expect(retryCurrent).toBeVisible();
+  await expect(retryList).toBeVisible();
+  expect(reads).toBe(3);
+  await expect(page.getByTestId('shift-start')).toHaveCount(0);
+  await expect(page.getByText('今天还没有班次')).toHaveCount(0);
+  await page.unroute(current);
+  await page.unroute(list);
+  await retryCurrent.click();
+  await expect(page.getByTestId('shift-open')).toContainText(shiftNo);
+  await retryList.click();
+  await expect(page.getByTestId('shift-list')).toContainText(shiftNo);
+  page.off('request', watchWrite);
+  expect(writes).toEqual([]);
+}
+
 test('按钱箱交班：后台切换 → 选钱箱开班 → 别人加入、收款记进来 → 交班 → 切回按人交班', async ({ page, playwright, baseURL }, info) => {
   test.skip(info.project.name !== '门店电脑', '写数据的只在门店电脑尺寸执行一次');
   await login(page, 'linlan');
@@ -83,13 +136,27 @@ test('按钱箱交班：后台切换 → 选钱箱开班 → 别人加入、收�
 
     // ② 交班页：选钱箱、登记备用金、开班
     await page.clock.install();
+    await page.route('**/api/shifts/drawers', (r) => r.abort('connectionreset'));
     await page.goto('/crm/shift');
+    const failed = page.getByRole('alert').filter({ hasText: '钱箱信息加载失败' });
+    await expect(failed).toBeVisible();
+    await expect(page.getByTestId('shift-start-submit')).toHaveCount(0);
+    await expect(page.getByTestId('shift-join-submit')).toHaveCount(0);
+    await page.unroute('**/api/shifts/drawers');
+    await failed.getByRole('button', { name: '重试' }).click();
     await page.getByTestId('shift-drawer').selectOption(k1.key);
     await page.getByTestId('shift-opening-cash').fill('200');
+    const started = page.waitForResponse((r) => r.request().method() === 'POST' && r.url().endsWith('/api/shifts'));
     await page.getByTestId('shift-start-submit').click();
     const open = page.getByTestId('shift-open');
     await expect(open).toContainText(k1.label);
     await expect(page.getByTestId('shift-members')).toContainText('林岚');
+
+    // 复用下方充值的会员，避免和其他页面用例抢同一个会员的充值占用。
+    const phone = `194${String(Date.now()).slice(-8)}`;
+    const m = (await (await ajie.post('/api/members', { data: { name: `E2E 钱箱 ${phone.slice(-4)}`, phone } })).json()) as { id: number };
+    const first = (await (await started).json()) as ShiftRecord;
+    await checkShiftRecovery(page, first.shiftNo, phone);
 
     // 另一端在确认期间交班并用同一个钱箱重新开班，页面直接从上一班刷新到下一班。
     const cash = page.getByTestId('shift-counted-cash');
@@ -97,6 +164,13 @@ test('按钱箱交班：后台切换 → 选钱箱开班 → 别人加入、收�
     const refresh = () => refreshOnReturn(page, (url) => url.endsWith('/api/shifts/current'));
     await cash.fill('201');
     await note.fill('上一班多一元');
+    // 已有班次刷新失败，实点和备注留在原班。拒绝只发生一次，不额外等待退避。
+    await page.route('**/api/shifts/current', (r) => r.fulfill({ status: 403, json: {} }), { times: 1 });
+    await page.clock.fastForward(30_000);
+    await page.getByRole('alert').filter({ hasText: '当前班次刷新失败' }).getByRole('button', { name: '重试' }).click();
+    await expect(page.getByText('当前班次刷新失败')).toHaveCount(0);
+    await expect(cash).toHaveValue('201');
+    await expect(note).toHaveValue('上一班多一元');
     await page.getByTestId('shift-reveal').click();
     await expect(page.getByTestId('shift-reveal-confirm')).toBeVisible();
     await refresh();
@@ -115,8 +189,6 @@ test('按钱箱交班：后台切换 → 选钱箱开班 → 别人加入、收�
 
     // ③ 阿杰加入同一个钱箱，他的现金充值记到这个钱箱的班次
     expect((await ajie.post(`/api/shifts/${shift.id}/join`, { data: {} })).ok()).toBe(true);
-    const phone = `194${String(Date.now()).slice(-8)}`;
-    const m = (await (await ajie.post('/api/members', { data: { name: `E2E 钱箱 ${phone.slice(-4)}`, phone } })).json()) as { id: number };
     const body = { idempotencyKey: randomUUID(), memberId: m.id, planId: null, paidAmount: 500000, bonusAmount: 0, bonusMode: 'auto', paymentMethod: 'cash', paymentConfirmed: true };
     let r = await ajie.post('/api/recharges', { data: body });
     if (r.status() === 409) {

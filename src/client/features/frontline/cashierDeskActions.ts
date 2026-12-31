@@ -184,7 +184,7 @@ export function cashierDeskCommands({
   noteKey: { current: { sig: string; key: string } | null };
   remarkRemoveReasons: readonly string[];
   /** 当班（useShiftReady）：收、退押金之前先看开没开班 */
-  shiftReady: { required: boolean; loading: boolean; ready: boolean };
+  shiftReady: Parameters<typeof depositBlock>[1];
 }) {
   const p = preview.data;
   const fail = (e: unknown, title: string) => toast({ tone: 'error', title, body: errorMessage(e) });
