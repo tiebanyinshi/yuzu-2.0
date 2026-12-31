@@ -26,8 +26,9 @@ import { Money } from '../../components/Money';
 import { useToast } from '../../components/Toast';
 import { Badge, Button, Card, Field, Input, Notice, PendingBadge, SectionTitle, Skeleton } from '../../components/ui';
 import { useTerminalState } from '../devices/terminal';
-import { SHIFT_ERRORS, shiftKeys, ShiftGate, useShiftReady } from '../shift/ShiftGate';
+import { SHIFT_ERRORS, shiftKeys, ShiftGate, toShiftCash, useShiftReady } from '../shift/ShiftGate';
 import { CardDepositFields, depositPayProblem, EMPTY_DEPOSIT_PAY, toDepositPay, type DepositPayDraft } from './CardDepositFields';
+import { cardShiftBlock } from './cardSale';
 
 const cardsKey = (memberId: number) => ['member', memberId, 'cards'] as const;
 const depositsKey = (memberId: number) => ['member', memberId, 'card-deposits'] as const;
@@ -220,7 +221,7 @@ function IssueDialog({
   const payProblem = deposit > 0 ? depositPayProblem(pay, 'receive') : null;
   // 要先开班的门店：确定还没开班时才拦（开班提示在下面）；开没开班还没取回来时不拦，服务端照样核对——刷卡回车不会白按
   const shiftReady = useShiftReady(deposit > 0);
-  const noShift = deposit > 0 && !shiftReady.loading && !shiftReady.ready;
+  const noShift = deposit > 0 ? cardShiftBlock(shiftReady, '收押金') : null;
   const ok = MEMBER_CARD_RE.test(normalized) && (!replacingActive || reason.trim().length >= 2) && !payProblem && !noShift;
   const submit = async () => {
     if (!ok || busy) return;
@@ -281,14 +282,23 @@ function IssueDialog({
             取消
           </Button>
           <Button variant="primary" size="lg" loading={busy} disabled={!ok} onClick={() => void submit()} data-testid="member-card-issue-submit">
-            {mode === 'replace' ? '确认补卡' : '确认发卡'}
+            {noShift ?? (mode === 'replace' ? '确认补卡' : '确认发卡')}
           </Button>
         </>
       }
     >
       <div className="space-y-3">
+        {/* 没开班先开班：放在最上面、光标先落在备用金框，回车开班，开完接着刷卡（front3-3，cardSale.ts） */}
+        {deposit > 0 && (
+          <ShiftGate
+            action="收押金"
+            focus
+            onStarted={() => void (cardNo.trim() ? toDepositPay(deposit) : document.querySelector<HTMLInputElement>('[role="dialog"] [data-testid="member-card-no"]')?.focus())}
+            onSwipe={setCardNo}
+          />
+        )}
         <Field label="卡号" hint={normalized && !MEMBER_CARD_RE.test(normalized) ? '卡号是 4–32 位数字或字母' : normalized ? `识别为 ${normalized}` : undefined}>
-          <CardNoInput value={cardNo} onChange={setCardNo} onEnter={() => toDepositPay(deposit) || void submit()} />
+          <CardNoInput value={cardNo} onChange={setCardNo} onEnter={() => (noShift ? toShiftCash() : toDepositPay(deposit)) || void submit()} />
         </Field>
         {replacingActive && (
           <Field label="换卡原因">
@@ -296,18 +306,15 @@ function IssueDialog({
           </Field>
         )}
         {deposit > 0 && (
-          <>
-            <ShiftGate action="收押金" />
-            <CardDepositFields
-              kind="receive"
-              amount={deposit}
-              value={pay}
-              onChange={setPay}
-              disabled={busy}
-              error={pay.ref || pay.method === 'other' ? payProblem : null}
-              onEnter={() => void submit()}
-            />
-          </>
+          <CardDepositFields
+            kind="receive"
+            amount={deposit}
+            value={pay}
+            onChange={setPay}
+            disabled={busy}
+            error={pay.ref || pay.method === 'other' ? payProblem : null}
+            onEnter={() => void (noShift ? toShiftCash() : submit())}
+          />
         )}
         {error && <Notice tone="error" title={error} />}
       </div>
@@ -330,7 +337,7 @@ function ReturnDialog({ member, current, held, onClose, onDone }: { member: Memb
   const [error, setError] = useState<string | null>(null);
   const payProblem = held > 0 ? depositPayProblem(pay, 'refund') : null;
   const shiftReady = useShiftReady(held > 0);
-  const noShift = held > 0 && !shiftReady.loading && !shiftReady.ready;
+  const noShift = held > 0 ? cardShiftBlock(shiftReady, '退押金') : null;
   const ok = reason.trim().length >= 2 && !payProblem && !noShift;
   const what = current ? (held > 0 ? '退卡、退押金' : '退卡') : '退押金';
   const submit = async () => {
@@ -385,21 +392,17 @@ function ReturnDialog({ member, current, held, onClose, onDone }: { member: Memb
             取消
           </Button>
           <Button variant="danger" size="lg" loading={busy} disabled={!ok} onClick={() => void submit()} data-testid="member-card-return-submit">
-            确认{what}
+            {noShift ?? `确认${what}`}
           </Button>
         </>
       }
     >
       <div className="space-y-3">
+        {held > 0 && <ShiftGate action="退押金" focus onStarted={() => document.querySelector<HTMLInputElement>('[data-testid="member-card-return-reason"]')?.focus()} />}
         <Field label="原因" hint="至少 2 个字">
           <Input autoFocus data-autofocus value={reason} onChange={(e) => setReason(e.target.value)} placeholder="如：客人不再用卡了" maxLength={100} data-testid="member-card-return-reason" />
         </Field>
-        {held > 0 && (
-          <>
-            <ShiftGate action="退押金" />
-            <CardDepositFields kind="refund" amount={held} value={pay} onChange={setPay} disabled={busy} error={pay.ref || pay.method !== 'cash' ? payProblem : null} />
-          </>
-        )}
+        {held > 0 && <CardDepositFields kind="refund" amount={held} value={pay} onChange={setPay} disabled={busy} error={pay.ref || pay.method !== 'cash' ? payProblem : null} />}
         {error && <Notice tone="error" title={error} />}
       </div>
     </Dialog>

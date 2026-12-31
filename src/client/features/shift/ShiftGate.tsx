@@ -9,6 +9,7 @@ import { cn } from '../../lib/utils';
 import { useToast } from '../../components/Toast';
 import { LoadFailed } from '../../components/LoadFailed';
 import { Button, Card, Field, MoneyInput, Notice, SectionTitle, Select, Skeleton } from '../../components/ui';
+import { createSwipeRecognizer } from '../frontline/deskCard';
 
 // 收款前必须先开班（R1.2，店主 2026-10-29 签认，经营规则可关闭）：充值、结账、反结账的页面上没有开班时就地开班，
 // 不用先跳到「交班」页。服务端同样核对（SHIFT_REQUIRED），页面只是提前提示。
@@ -161,6 +162,17 @@ export function ShiftStatus({ state, showRetry }: { state: ReturnType<typeof use
 }
 
 /**
+ * 光标落到备用金框、把开班那一块滚到看得见的地方（卖实体卡刷完卡还没开班时用，试营业前排查 2026-12-31，front3-3）：
+ * 放在中间，不让弹窗里钉在顶上的那一条盖住。没有这个框（已经开班、按钱箱加入）返回 false
+ */
+export function toShiftCash(): boolean {
+  const el = document.querySelector<HTMLInputElement>('[data-testid="shift-opening-cash"]');
+  el?.focus();
+  el?.scrollIntoView({ block: 'center' });
+  return !!el;
+}
+
+/**
  * 开班表单（交班页与收款页共用）：按人交班时登记钱箱里的备用金后开班；
  * 按钱箱交班时选钱箱——这个钱箱已经开班就「加入」，还没开班就登记备用金开班。
  */
@@ -170,12 +182,15 @@ export function StartShiftForm({
   compact,
   focus,
   onStarted,
+  onSwipe,
 }: {
   current?: ReturnType<typeof useCurrentShift>;
   action?: string;
   compact?: boolean;
   focus?: boolean;
   onStarted?: (s: ShiftRecord) => void;
+  /** 光标在备用金框里时刷了会员卡：卡号交给卖卡的那一格；不给的只提示没读 */
+  onSwipe?: (code: string) => void;
 }) {
   const session = useSession();
   const qc = useQueryClient();
@@ -192,6 +207,9 @@ export function StartShiftForm({
    * （试营业前排查 2026-12-31）。只管有键盘的电脑：平板上抢光标会把屏幕键盘顶出来
    */
   const cashRef = useRef<HTMLInputElement>(null);
+  /** 读卡器打进备用金框的卡号（弹窗里没有收银台那套整页认刷卡）：不当备用金，它带的回车也不开班；beforeSwipe = 刷卡以前框里的数 */
+  const swipe = useRef(createSwipeRecognizer());
+  const beforeSwipe = useRef('');
   const formUp = confirmed && board.isSuccess;
   useEffect(() => {
     if (focus && formUp && window.matchMedia('(hover: hover) and (pointer: fine)').matches) cashRef.current?.focus();
@@ -244,6 +262,7 @@ export function StartShiftForm({
       const s = await api.post<ShiftRecord>(`/api/shifts/${drawer!.shift!.id}/join`, {});
       await done(s, `已加入${s.drawerName ?? ''}（班次 ${s.shiftNo}）`);
     });
+  const canStart = cents !== null && (!drawerMode || !!drawer?.active);
   const cashField = (
     <Field label="备用金（元）" className={compact ? 'w-[160px]' : 'w-[200px]'}>
       <MoneyInput
@@ -251,9 +270,17 @@ export function StartShiftForm({
         value={cash}
         onChange={(e) => setCash(e.target.value)}
         onKeyDown={(e) => {
-          if (e.key !== 'Enter' || !focus || e.nativeEvent.isComposing) return;
+          const step = swipe.current.feed({ key: e.key, at: e.timeStamp, repeat: e.repeat, modifier: e.ctrlKey || e.metaKey || e.altKey, composing: e.nativeEvent.isComposing });
+          if (step.start) beforeSwipe.current = cash;
+          // 敲完备用金回车就开班：哪个页面上的这一块都一样（原来只有收银台结账这一处，front3-3）
+          if (e.key !== 'Enter' || e.nativeEvent.isComposing) return;
           e.preventDefault();
-          if (cents !== null && !busy) void start();
+          if (step.code !== null) {
+            setCash(beforeSwipe.current);
+            onSwipe?.(step.code);
+            return toast({ tone: 'info', title: onSwipe ? '卡号记下了，还没开班' : '还没开班，刷卡没有读', body: '先敲备用金、回车开班，再接着办' });
+          }
+          if (canStart && !busy) void start();
         }}
         aria-label="备用金"
         data-testid="shift-opening-cash"
@@ -282,7 +309,7 @@ export function StartShiftForm({
         ) : (
           <>
             {cashField}
-            <Button variant="primary" size={compact ? 'md' : 'lg'} disabled={cents === null || !drawer?.active} loading={busy} onClick={() => void start()} data-testid="shift-start-submit">
+            <Button variant="primary" size={compact ? 'md' : 'lg'} disabled={!canStart} loading={busy} onClick={() => void start()} data-testid="shift-start-submit">
               在{drawer?.name ?? '钱箱'}开班
             </Button>
           </>
@@ -329,11 +356,11 @@ export function StartShiftForm({
  * 收款页上的开班提示：规则要求先开班、本人还没有开班时显示；开班后自动消失，员工继续办理。
  * 服务端以 SHIFT_REQUIRED / SHIFT_CLOSED 拒绝时（班次可能刚在别处交班），调用方刷新当前班次，这里随之出现。
  */
-export function ShiftGate({ action, focus }: { action: string; focus?: boolean }) {
+export function ShiftGate({ action, focus, onStarted, onSwipe }: { action: string; focus?: boolean; onStarted?: () => void; onSwipe?: (code: string) => void }) {
   const { required, ready, loading, current, mayOpen, checkMessage } = useShiftReady();
   if (loading || !required || ready) return null;
   if (!mayOpen) return <Notice tone="warning" title={checkMessage ?? ''} />;
-  return <StartShiftForm current={current} compact action={action} focus={focus} />;
+  return <StartShiftForm current={current} compact action={action} focus={focus} onStarted={onStarted} onSwipe={onSwipe} />;
 }
 
 /** 收款被拒绝是因为没有开班或班次刚交班：刷新当前班次，让页面上的开班提示出现 */
