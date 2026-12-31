@@ -25,6 +25,7 @@ import {
   rowStatus,
   rowUrgent,
   rowWhere,
+  cellSpot,
   statusText,
   type CellGroup,
   type DeskRow,
@@ -300,6 +301,11 @@ export function PassGrid({
                       </span>
                       <Badge tone={c.allReady ? 'pine' : c.ready.length ? 'yuzu' : 'neutral'}>{c.pressed ? '压单' : cellState(c)}</Badge>
                     </span>
+                    {cellSpot(c) && (
+                      <span className="mt-0.5 block truncate text-[13px] font-bold text-pine" data-testid="kitchen-cell-spot">
+                        {cellSpot(c)}
+                      </span>
+                    )}
                     {c.closed && (
                       <span className="mt-1 inline-block">
                         <Badge tone="ember">{c.group === 'table' ? '这桌已结账' : '客人已结账'}</Badge>

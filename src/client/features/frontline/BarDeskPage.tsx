@@ -67,6 +67,7 @@ import {
   barParts,
   barStations,
   barTickets,
+  bringTo,
   cardMark,
   CUP_STATE_LABELS,
   cupRows,
@@ -377,7 +378,7 @@ function BarDesk() {
         : action === 'done'
           ? called
             ? `进了「待取餐」，叫号屏显示「请 ${label} 取餐」；在待取餐页按 F2 叫号，客人取走按空格（已取餐）`
-            : `${t.outlet === 'fruit' ? '果吧' : '这一单'}不发取餐号：送到${t.deliver ? t.deliver.replace(/^送到?\s*/, '') : t.where}，送到了按空格`
+            : `${t.outlet === 'fruit' ? '果吧' : '这一单'}不发取餐号：送到${bringTo(t)}，送到了按空格`
           : `${where}；进「已取」`;
     say({ tone: 'ok', title: `${label} ${what}${action === 'done' && called ? '，请取餐' : ''}`, sub });
     setSelKey(t.key);

@@ -6,7 +6,7 @@ import { randomUUID } from 'node:crypto';
 import { afterAll, beforeAll, describe, expect } from 'vitest';
 import { test } from './steps';
 import type { RoomCenterBoard } from '../src/shared/room-center';
-import type { DiningMenu } from '../src/shared/dining';
+import type { DiningMenu, KitchenBoard } from '../src/shared/dining';
 import type { RoomOrderHistory, RoomOrderResult } from '../src/shared/room-orders';
 import { findGuestByRoom } from '../src/server/modules/dining-order-v8115';
 import { createStaff } from '../src/server/modules/staff';
@@ -409,6 +409,21 @@ describe('房态点单（P07）', () => {
       expect(first.status, JSON.stringify(first.body)).toBe(200);
       const a1 = { n: a0.n + 1, amount: a0.amount + price['柠檬茶']! };
       expect(await billLines(a.visitId)).toEqual(a1);
+      // 出品卡片写人在哪（试营业前排查，2026-12-31）：在吧台按手牌点的（没有桌号、没说送到哪）带上他现在的床位；房里点的写着送到哪，不带
+      const atBar = async (visitId: number) => {
+        const r = await api(ctx.app, ctx.clerk, 'POST', '/api/dining/orders', {
+          clientKey: randomUUID(),
+          visitId,
+          lines: [{ itemId: item['柠檬茶'], quantity: 1, note: '' }],
+          expectedTotal: price['柠檬茶'],
+        });
+        expect(r.status, JSON.stringify(r.body)).toBe(200);
+      };
+      const spots = async (visitId: number) => {
+        const b = await api<KitchenBoard>(ctx.app, ctx.owner, 'GET', '/api/kitchen');
+        expect(b.status, JSON.stringify(b.body)).toBe(200);
+        return b.body.items.filter((k) => k.visitId === visitId).map((k) => [k.deliverTo, k.guestAt ?? null]);
+      };
       expect(await current()).toEqual({ count: 1, amount: price['柠檬茶'] });
       expect(await findGuestByRoom(ctx.sql, 'H371')).toEqual({ visitId: a.visitId, tagCode: a.tagCode });
       // 下钟：床位马上空出来（FT-12），他的登记单还开着（另登记、结账时才收尾）
@@ -435,6 +450,20 @@ describe('房态点单（P07）', () => {
       expect(await billLines(a.visitId)).toEqual(a1);
       expect(await current()).toEqual({ count: 1, amount: price['柠檬茶'] });
       expect(await findGuestByRoom(ctx.sql, 'H371')).toEqual({ visitId: b.visitId, tagCode: b.tagCode });
+      // 前一位下了钟、登记还开着：不写还在床位上；在这张床位上休息的这一位写 H371，床位有自定义编号的写编号
+      await atBar(a.visitId);
+      await atBar(b.visitId);
+      expect(await spots(a.visitId)).toEqual([
+        ['房 H371', null],
+        ['', null],
+      ]);
+      expect(await spots(b.visitId)).toEqual([
+        ['房 H371', null],
+        ['', 'H371'],
+      ]);
+      await ctx.sql`UPDATE spaces SET bed_no = 'A17' WHERE id = ${space['H371']!}`;
+      expect((await spots(b.visitId)).at(-1)).toEqual(['', 'A17']);
+      await ctx.sql`UPDATE spaces SET bed_no = NULL WHERE id = ${space['H371']!}`;
     });
     await step('只有「在水吧下单」的账号：能下单，断网后也能查回、确认作废（Codex 审查 90a09c7）', async () => {
       const made = await api(ctx.app, ctx.owner, 'POST', '/api/staff', {

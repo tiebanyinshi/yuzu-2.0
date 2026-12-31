@@ -99,6 +99,31 @@ export async function currentGuestOfSpace(db: Db, spaceId: number): Promise<{ vi
   return row ? { visitId: Number(row.visitId), tagNo: row.tagNo, memberId: row.memberId === null ? null : Number(row.memberId) } : null;
 }
 
+/**
+ * 这几位客人现在在哪（吧台、厨房的出品卡片写「人在 R201」；试营业前排查，2026-12-31：在麻将、电竞台位或休息大厅床位上点的，卡片只写手牌，端过去找不到人）：
+ * 开着的使用单（主手牌与房里登记着的）、开着的登记，取最后进去的那一处；轰趴房、休息大厅的床位上钟都下了的登记不算（leftRegSql）。
+ * 床位有自定义编号的写编号。只读、不加锁；三张表都按来访的索引找
+ */
+export async function guestSpotsOf(db: Db, visitIds: readonly number[]): Promise<Map<number, string>> {
+  const ids = [...new Set(visitIds)];
+  const out = new Map<number, string>();
+  if (ids.length === 0) return out;
+  const rows = await db<{ visitId: number; label: string; businessType: string; gone: boolean }[]>`
+    SELECT w.visit_id, coalesce(nullif(sp.bed_no, ''), sp.code) AS label, sp.business_type, w.gone
+    FROM (
+      SELECT r.visit_id, r.space_id, r.opened_at AS at, ${leftRegSql(db)} AS gone FROM room_registrations r WHERE r.visit_id IN ${db(ids)} AND r.status = 'open'
+      UNION ALL
+      SELECT g.visit_id, u.space_id, g.joined_at, false FROM space_usage_guests g JOIN space_usages u ON u.id = g.usage_id
+      WHERE g.visit_id IN ${db(ids)} AND g.left_at IS NULL AND u.status = 'open'
+      UNION ALL
+      SELECT u.visit_id, u.space_id, u.opened_at, false FROM space_usages u
+      WHERE u.visit_id IN ${db(ids)} AND u.status = 'open' AND NOT EXISTS (SELECT 1 FROM space_usage_guests g WHERE g.usage_id = u.id)
+    ) w JOIN spaces sp ON sp.id = w.space_id ORDER BY w.at`;
+  // 按进去的先后，后面的盖掉前面的
+  for (const r of rows) if (!r.gone || !(isPartyHostType(r.businessType) || isLobbyBusinessType(r.businessType))) out.set(Number(r.visitId), r.label);
+  return out;
+}
+
 /** 这间房开放的点单（8.2.37 第六项 / 店主 2026-12-19 迁移 1033：单间覆盖 → 房型 → 默认）；客房按绑定房型/空间覆盖，兜底按「客房」房型 */
 export async function roomSwitchesOf(db: Db, ref: { spaceId: number } | { roomId: number }): Promise<OrderSwitch[]> {
   // 房型台账按房号直接指定的房型（在用）在先，没指定的按业态（迁移 910）

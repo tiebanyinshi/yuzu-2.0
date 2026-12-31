@@ -47,7 +47,7 @@ export function TicketDetail({
         </dd>
         {t.deliver && (
           <>
-            <dt className="text-ink-3">送到</dt>
+            <dt className="text-ink-3">{t.deliver.startsWith('人在') ? '在哪' : '送到'}</dt>
             <dd className="font-semibold text-pine" data-testid="bar-detail-deliver">
               {t.deliver}
             </dd>

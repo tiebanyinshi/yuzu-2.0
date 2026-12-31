@@ -6,7 +6,7 @@ import { kitchenElapsed, servedTrackedFor, type KitchenBoard, type KitchenItem, 
 import { pickupLabel } from '@shared/dining-meals';
 import { toHalfWidth } from '@shared/halfwidth';
 import { matchesQuery, normalizeQuery } from '@shared/pinyin-initials';
-import { FRESH_MS, whereOf } from './kitchenDeskModel';
+import { FRESH_MS, spotNote, whereOf } from './kitchenDeskModel';
 
 /** 这一页管的两个出品口（需求方第 7 条 B：Tab 换水吧 / 果吧） */
 export type BarOutlet = 'water' | 'fruit';
@@ -97,7 +97,7 @@ export function barTickets(board: Pick<KitchenBoard, 'items'>, outlet: BarOutlet
       doneAt: latest(items.map((k) => k.doneAt)),
       servedAt: latest(items.map((k) => k.servedAt)),
       where: whereOf(first),
-      deliver: deliverNote(live.find((k) => k.deliverRoom || k.deliverTo) ?? first),
+      deliver: deliverNote(live.find((k) => k.deliverRoom || k.deliverTo) ?? live.find((k) => k.guestAt) ?? first),
       tagCode: first.tagCode,
       tableName: first.tableName,
       guest: first.guest,
@@ -122,15 +122,22 @@ export function pickupNosOf(board: Pick<KitchenBoard, 'items'> | null | undefine
   return map;
 }
 
-/** 送到哪（照旧版出品单）：送达房号写「送到房 8201」，小程序扫了桌码的写「送 A3 桌」（「客房 …」照原文）；卡上的 where 已经是这个地方的不重复 */
-export function deliverNote(k: Pick<KitchenItem, 'tableName' | 'tagCode' | 'deliverRoom' | 'deliverTo'>): string {
+/**
+ * 送到哪（照旧版出品单）：送达房号写「送到房 8201」，小程序扫了桌码的写「送 A3 桌」（「客房 …」照原文）；卡上的 where 已经是这个地方的不重复。
+ * 没说送到哪、客人在台位或床位上的写「人在 R201」（试营业前排查，2026-12-31：只写手牌，端过去找不到人）
+ */
+export function deliverNote(k: Pick<KitchenItem, 'tableName' | 'tagCode' | 'deliverRoom' | 'deliverTo' | 'guestAt'>): string {
   const where = whereOf(k);
   if (k.deliverRoom) return where === `房 ${k.deliverRoom}` ? '' : `送到房 ${k.deliverRoom}`;
-  if (!k.deliverTo) return '';
+  if (!k.deliverTo) return spotNote(k);
   // 房态里点的送到房里，服务端记的是「房 Q201」；不是桌（试营业前排查，2026-12-31：卡上写「送 房 Q201 桌」）
   const to = /^(客房|房 )/.test(k.deliverTo) ? k.deliverTo : `${k.deliverTo} 桌`;
   return where === to ? '' : `送 ${to}`;
 }
+
+/** 拼进「送到……」里的地方：「送到房 8201」→ 房 8201，「送 A3 桌」→ A3 桌，「人在 R201」→ R201（手牌 A8077）；都没有的写给谁 */
+export const bringTo = (t: Pick<BarTicket, 'where' | 'deliver'>): string =>
+  t.deliver.startsWith('人在') ? `${t.deliver.replace(/^人在/, '')}（${t.where}）` : t.deliver ? t.deliver.replace(/^送到?\s*/, '') : t.where;
 
 /** 一栏里的卡：制作栏加急的在前、再按下单先后；待取餐按下单先后；已取、已撤最近的在前 */
 export function tabList(tickets: readonly BarTicket[], tab: BarTab): BarTicket[] {

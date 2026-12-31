@@ -1,8 +1,9 @@
 // 试营业前排查（2026-12-31，第三遍走店 dining3-6、dining3-7、dining3-8、leisure3-1、relay3-1）：
 // 推完一单手快多按的不算到下一单头上；没推上、没收到回话的几句话读得通；出品卡片写人在哪；房里点单写实际收多少；没有手牌的操作怎么称呼。
 import { describe, expect, it } from 'vitest';
-import { barTickets, cardMark, stepTexts, STEP_VERBS } from '../src/client/features/frontline/barDeskModel';
+import { barTickets, bringTo, cardMark, stepTexts, STEP_VERBS } from '../src/client/features/frontline/barDeskModel';
 import { NEXT_GUARD_MS, pressedOver, type StepDone, type StepPress } from '../src/client/features/frontline/deskStepGuard';
+import { cellSpot, rowWhere } from '../src/client/features/frontline/kitchenDeskModel';
 import type { KitchenItem } from '../src/shared/dining';
 import { queuedItem } from './kitchen-fixtures';
 
@@ -95,5 +96,26 @@ describe('没推上、没收到回话的几句话（dining3-7）', () => {
       '刚重新取了一次，1 杯已经撤回，还有 1 杯没有：再按一次 F4',
       '刚重新取了一次，还没撤回：再按一次 F4',
     ]);
+  });
+});
+
+describe('出品卡片写人在哪（dining3-8）', () => {
+  const card = (p: Partial<KitchenItem>) => {
+    const t = barTickets({ items: [cup({ orderNo: 'CD-9', tagCode: 'A8077', ...p })] }, 'water')[0]!;
+    return [t.where, t.deliver, bringTo(t)];
+  };
+  it('在台位、床位上按手牌点的写「人在 R201」；有桌号、说了送到哪的照旧', () => {
+    expect(card({ guestAt: 'R201' })).toEqual(['手牌 A8077', '人在 R201', ' R201（手牌 A8077）']);
+    expect(card({ guestAt: null })).toEqual(['手牌 A8077', '', '手牌 A8077']);
+    expect(card({})).toEqual(['手牌 A8077', '', '手牌 A8077']);
+    expect(card({ deliverTo: 'A3', guestAt: 'R201' })).toEqual(['手牌 A8077', '送 A3 桌', 'A3 桌']);
+    expect(card({ deliverRoom: '8201', guestAt: 'R201' })).toEqual(['房 8201', '', '房 8201']);
+  });
+  it('厨房的「给谁」、传菜口的一格也写', () => {
+    const k = cup({ orderNo: 'CD-10', tagCode: 'A8077', guestAt: 'R201' });
+    expect(rowWhere({ kind: 'item', k })).toBe('手牌 A8077 · 人在 R201');
+    expect(rowWhere({ kind: 'item', k: { ...k, guestAt: null } })).toBe('手牌 A8077');
+    expect(cellSpot({ items: [{ ...k, guestAt: null }, k] })).toBe('人在 R201');
+    expect(cellSpot({ items: [{ ...k, guestAt: undefined }] })).toBe('');
   });
 });

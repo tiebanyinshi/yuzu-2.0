@@ -82,6 +82,7 @@ import { pendingPartsColumn, releaseHeldParts, servedWithHeldParts } from './par
 import { madeInKitchen, markPaper, onPaper, paperKitchen, paperKitchenDone, type DishRaw } from './kitchen-screen';
 import { kitchenNoPaper } from './kitchen-no-paper';
 import { openTagTableOf, tagTableJoin } from './tag-tables';
+import { guestSpotsOf } from './room-state';
 import { dishLimitChanges } from './dining-limit-log';
 import { shiftDate } from '@shared/labels';
 import { loadSettings } from './settings';
@@ -580,6 +581,13 @@ export async function kitchenBoard(db: Db, deps: Deps): Promise<KitchenBoard> {
       WHERE k.status IN ('queued', 'cooking', 'done') AND k.store_id = ${currentStoreId()} ORDER BY k.created_at, k.id`,
     outlets,
   );
+  // 没有桌号、也没说送到哪的：客人这会儿在哪张台位、哪张床位上（试营业前排查，2026-12-31：卡片只写手牌，端过去找不到人）
+  const roaming = open.filter((k) => k.visitId !== null && k.tableSessionId === null && !k.deliverRoom && !k.deliverTo);
+  const spots = await guestSpotsOf(
+    db,
+    roaming.map((k) => Number(k.visitId)),
+  );
+  for (const k of roaming) k.guestAt = spots.get(Number(k.visitId)) ?? null;
   // 昨晚的单、换了营业日以后才点「已取餐」（或撤）的也算今天的：原来按单子的营业日取，点完哪一页都没有它、F4 也撤不回来（试营业前排查，2026-12-31）
   const dayStart = businessDayStart(today, deps.config.timezone, (await loadSettings(db)).businessDayStartHour);
   const recent = withOutlet(

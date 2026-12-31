@@ -52,7 +52,12 @@ export function whereOf(x: { tableName: string | null; tagCode: string | null; d
 /** 厨房看的「送到哪」：手牌点的菜送到桌的（平板、点单页），桌号写在前面，和厨房单上印的一样（试营业前排查，2026-12-31） */
 export const placeOf = (x: Parameters<typeof whereOf>[0]): string =>
   x.tableName === null && x.tagCode && x.deliverTo && !x.deliverRoom ? `${whereOf({ ...x, tagCode: null })} · 手牌 ${x.tagCode}` : whereOf(x);
-export const rowWhere = (r: DeskRow) => (r.kind === 'item' ? placeOf(r.k) : `${placeOf(r.p)} · 套餐「${r.p.comboName}」`);
+/** 没有桌号、也没说送到哪的，客人这会儿在哪张台位、哪张床位上：「人在 R201」（试营业前排查，2026-12-31）；不在的为空 */
+export const spotNote = (k: Pick<KitchenItem, 'guestAt'>): string => (k.guestAt ? `人在 ${k.guestAt}` : '');
+/** 厨房看的「给谁」：地方，加上人在哪；套餐的子项单写哪一份套餐 */
+export const rowWhere = (r: DeskRow) => (r.kind === 'item' ? [placeOf(r.k), spotNote(r.k)].filter(Boolean).join(' · ') : `${placeOf(r.p)} · 套餐「${r.p.comboName}」`);
+/** 传菜口的一格：客人在哪（一格是同一单、同一位客人） */
+export const cellSpot = (c: Pick<PassCell, 'items'>): string => c.items.map(spotNote).find(Boolean) ?? '';
 
 /** 水吧、果吧的饮品（需求方第 9 条 A：不在档口屏，用吧台页）；手工的临时项目没有点单分类，算后厨 */
 export const isBarItem = (k: Pick<KitchenItem, 'outlet'>) => k.outlet === 'water' || k.outlet === 'fruit';
