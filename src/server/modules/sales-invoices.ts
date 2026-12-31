@@ -40,7 +40,7 @@ import { todayIn } from '../lib/dates';
 import { dateSchema, idParam, parse } from '../lib/validate';
 import { blobOffloadMode, cleanupQuarantinedAfterCommit, withBlobGcSharedLock } from './blobs';
 import { preparePdfForTx, readFile, savePreparedPdfTx, type PreparedPdf } from './inventory/files';
-import { invoiceSources, SOURCE_REDUCED, SOURCE_VOIDED } from './sales-invoice-sources';
+import { invoiceSources, SOURCE_REDUCED, SOURCE_VOIDED, stayPaidBy, stayPaidFor, stayRefundedFor, stayRefundOver } from './sales-invoice-sources';
 import { lockSalesInvoiceNo, assertInvoiceNoFree, registerInvoiceReconRoutes } from './sales-invoice-recon';
 import { systemStaffId } from './system-staff';
 import { autoSubmitAfterRequest, registerEinvoiceRoutes, requestAllinpayReverse, submitToAllinpay } from './einvoice-allinpay';
@@ -81,12 +81,19 @@ async function loadSource(db: Db, type: InvoiceSourceType, id: number, lock: boo
     if (!s) throw notFound(type === 'checkout' ? '结账单不存在' : '充值记录不存在');
     const base = { no: s.no, date: s.date, voided: s.voided, invoiceableCents: s.invoiceableCents };
     if (type === 'checkout') {
-      const [o] = await db<{ other: string; memberName: string | null }[]>`
+      const [o] = await db<{ other: string; paidFor: string; paidBy: string; refundedFor: string; refundOver: string; memberName: string | null }[]>`
         SELECT (SELECT coalesce(sum(amount), 0) FROM checkout_payments WHERE checkout_id = ${id} AND method NOT IN ${db([...PAYMENT_METHODS])})::text AS other,
+               ${stayPaidFor(db, db`${id}::bigint`)}::text AS paid_for, ${stayPaidBy(db, db`${id}::bigint`)}::text AS paid_by,
+               ${stayRefundedFor(db, db`${id}::bigint`)}::text AS refunded_for, ${stayRefundOver(db, db`${id}::bigint`)}::text AS refund_over,
                (SELECT m.name FROM checkout_payments p JOIN members m ON m.id = p.member_id WHERE p.checkout_id = ${id} ORDER BY p.id LIMIT 1) AS member_name`;
-      const basis = [`现金类收款 ${yuan(s.receivedCents)}`];
+      const basis = [`现金类收款 ${yuan(s.receivedCents)}${Number(o!.paidFor) > 0 ? `（含替买单不离场的人先付的 ${yuan(Number(o!.paidFor))}）` : ''}`];
+      if (Number(o!.paidBy) > 0) basis.push(`别人结账时先付的 ${yuan(Number(o!.paidBy))} 由付款人开，不在这里开`);
       if (Number(o!.other) > 0) basis.push(`储值、券、优惠、挂账等 ${yuan(Number(o!.other))} 不在这里开（储值在充值时开，挂账按回款开）`);
-      if (s.refundedCents > 0) basis.push(`已退款 ${yuan(s.refundedCents)}`);
+      // 这张自己退的写全额；替别人先付、后来在别人那张里退掉的另写一句（试营业前排查，2026-12-31）
+      const [back, over] = [Number(o!.refundedFor), Number(o!.refundOver)];
+      const own = s.refundedCents - back + over;
+      if (own > 0) basis.push(`已退款 ${yuan(own)}${over > 0 ? `（其中 ${yuan(over)} 退的是付款人的钱，从付款人那张减）` : ''}`);
+      if (back > 0) basis.push(`替买单不离场的人先付的，后来退掉 ${yuan(back)}`);
       return { ...base, basis, partyName: o!.memberName ?? '' };
     }
     const [r] = await db<{ bonus: string; memberName: string }[]>`

@@ -17,6 +17,7 @@ import { minuteOfDay } from '@shared/business-date';
 import { defaultTier, type TierPrice } from '@shared/catalog';
 import { diningOutletsOf, diningSlotOf, MAX_BILL_LINE_QUANTITY, MAX_TABLE_NAME, type DiningOutlet, type DiningOutletDef } from '@shared/dining';
 import { canOrderSlot } from '@shared/dining-v8115';
+import { cupLines } from '@shared/drink-cups';
 import { inWindow, type DishWindow } from '@shared/dining-v8139';
 import { BAR_OUTLETS, isSalePeriod, normalizeSalePeriods, type BarHours } from '@shared/menu-rules';
 import type { MealPeriod } from '@shared/dining-meals';
@@ -67,6 +68,7 @@ import { parse, positiveCents } from '../../lib/validate';
 import { loadDiningRules, saleFields } from '../dining';
 import { cleanupQuarantinedAfterCommit, placeBufferBlob, readBlobBuffer, registerBlobObject, withBlobGcSharedLock } from '../blobs';
 import { assertOrderOutlets } from '../dining-order-v8115';
+import { waterItemIds } from '../dining-pickup';
 import { DishLineFields } from '../dish-lines';
 import { comboRemainingOf, dishOptionsOf } from '../dish-options';
 import { postChargesTx } from '../frontdesk/bills';
@@ -190,6 +192,8 @@ interface SpecRow {
   /** SKU 表的出餐时间（菜单配置 MC8 / 菜品 SKU 表）：勾的餐段、自己设的售卖时段 */
   salePeriods: string[] | null;
   saleWindows: DishWindow[] | null;
+  /** 称重、时价的（要现场定价）：平板写「请找服务员点」 */
+  priceMode: string;
 }
 
 /**
@@ -270,7 +274,7 @@ export async function dishViews(
   const specs = await db<SpecRow[]>`
     SELECT sp.dish_id, sp.item_id, sp.label, sp.label_en, i.active AS item_active, i.technician_required, (st.id IS NOT NULL) AS in_kitchen, ${pricesColumn(db)} AS prices,
            (SELECT dl.remaining FROM dish_limits dl WHERE dl.item_id = i.id AND dl.business_date = ${today}) AS remaining,
-           i.category, i.dining_outlet, i.dining_group, st.name AS station_name, i.sale_periods, i.sale_windows
+           i.category, i.dining_outlet, i.dining_group, st.name AS station_name, i.sale_periods, i.sale_windows, i.price_mode
     FROM emenu_dish_specs sp JOIN service_items i ON i.id = sp.item_id LEFT JOIN kitchen_stations st ON st.id = i.station_id AND st.active
     WHERE sp.dish_id IN ${db(ids)} ORDER BY sp.dish_id, sp.sort_no, sp.item_id`;
   const blocked = place?.at
@@ -294,8 +298,13 @@ export async function dishViews(
   );
   const out = new Map<number, EmenuDishView>();
   for (const { imageId, detailImageId, active, ...dish } of dishes) {
+    // 卡上每个规格都按斤卖、都是时价的：价后面写「/斤」、写「时价」（原来称重菜写成「¥288/份」，那是一斤的价；试营业前排查，2026-12-31）
+    const modes = new Set(specs.filter((s) => Number(s.dishId) === dish.id).map((s) => s.priceMode));
+    const only = modes.size === 1 ? [...modes][0] : null;
     out.set(dish.id, {
       ...dish,
+      ...(only === 'weight' ? { unit: '斤', unitEn: '500 g' } : {}),
+      ...(only === 'open' ? { marketPrice: true as const } : {}),
       imageUrl: emenuImageUrl(imageId),
       detailUrl: emenuImageUrl(detailImageId),
       specs: specs
@@ -309,7 +318,9 @@ export async function dishViews(
           // 现在不在出餐时间（与下单核对的 assertOnSale 同一套：勾的餐段、自己的售卖时段、水吧果吧的供应时间）
           const sale = place ? saleFields({ salePeriods: normalizeSalePeriods((s.salePeriods ?? []).filter(isSalePeriod)), saleWindows: s.saleWindows }, outletOf(s), place.rules, place.minute) : null;
           const closed = !!sale && 'offSale' in sale && sale.offSale === true;
-          const state: EmenuSpecState = off ? 'off' : closed ? 'closed' : orderable && !orderable(s) ? 'unavailable' : remaining === 0 ? 'sold_out' : 'ok';
+          // 称重、时价的平板点不了（下单时整单被拒，连别的菜一起，SM 餐饮优化说明第 2 节）：先写「请找服务员点」，不让加进去（试营业前排查，2026-12-31）
+          const ask = (orderable && !orderable(s)) || (!!place && s.priceMode !== 'fixed');
+          const state: EmenuSpecState = off ? 'off' : closed ? 'closed' : ask ? 'unavailable' : remaining === 0 ? 'sold_out' : 'ok';
           const opensAt = state === 'closed' && sale && 'saleWindows' in sale ? nextOpen(sale.saleWindows, place!.minute) : undefined;
           const o = options.get(Number(s.itemId))?.view;
           return {
@@ -770,13 +781,15 @@ export async function placeEmenuOrder(deps: Deps, raw: unknown, from: OpContext)
     // 开着「点单密码」时输密码确认的服务员是经办人，也要能在那一处下单（与他在点单页下单一样）
     await assertTabletOutlets(tx, device, itemIds, 'tablet');
     if (waiter.id !== device.id) await assertTabletOutlets(tx, waiter, itemIds, 'waiter');
+    // 水吧的饮品一杯一行（平板不知道哪些是饮品，在这里拆；和点单页下单拆的一样）
+    const cups = await waterItemIds(tx, itemIds);
     const posted = await postChargesTx(
       tx,
       deps,
       input.visitId,
       {
         clientKey: key,
-        lines: input.lines.map((l) => ({
+        lines: cupLines(input.lines, (l) => cups.has(l.itemId)).map((l) => ({
           itemId: l.itemId,
           quantity: l.quantity,
           note: l.note || undefined,

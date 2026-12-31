@@ -26,7 +26,7 @@ import { PrintButton } from '../print/PrintButton';
 import { NetPrintButton } from '../print/NetPrintButton';
 import { CrossDayShiftNotice, shiftKeys, StartShiftForm, useCurrentShift } from './ShiftGate';
 import { formatHkd } from '@shared/cashier-v8230';
-import { shiftCashDifferences } from '@shared/shift-cash';
+import { shiftBehalfPrint, shiftCashDifferences } from '@shared/shift-cash';
 import { DEFAULT_FRONTDESK_RULES, type FrontdeskRules } from '@shared/frontdesk';
 import { HandoverList } from '../frontdesk/CashierRequests';
 
@@ -165,6 +165,7 @@ function ClosedShift({ s, onHide }: { s: ShiftRecord; onHide: () => void }) {
 
 /** 替别人交班：写清替谁、点的是谁的钱、记在谁的班上。从清单里点进来，焦点跟到这一块 */
 function BehalfNotice({ shift, onCancel }: { shift: ShiftRecord; onCancel: () => void }) {
+  const me = useSession().staff.displayName;
   const box = useRef<HTMLDivElement>(null);
   useEffect(() => box.current?.focus(), []);
   return (
@@ -178,7 +179,7 @@ function BehalfNotice({ shift, onCancel }: { shift: ShiftRecord; onCancel: () =>
           </Button>
         }
       >
-        交了这个班就结束，长短款记在{shift.drawerName ? '这个钱箱' : shift.staffName}的交班表上。系统里记着是你交的，打印的交班表上不写：为什么替他交，请写在下面的交班备注里，会一起印出来。
+        交了这个班就结束，长短款记在{shift.drawerName ? '这个钱箱' : shift.staffName}的交班表上。{shiftBehalfPrint(shift, me)}；为什么替他交，请写在下面的交班备注里，会一起印出来。
       </Notice>
     </div>
   );

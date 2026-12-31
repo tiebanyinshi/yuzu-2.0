@@ -830,10 +830,17 @@ describe('价目表录入 第四批：对接收银项目', () => {
       const auto = await api(ctx.app, ctx.owner, 'POST', '/api/admin/price-catalog/links/auto', { opKey });
       expect(auto.status, JSON.stringify(auto.body)).toBe(200);
       expect(auto.body).toMatchObject({ linked: 0 });
-      const links = (await api(ctx.app, ctx.owner, 'GET', '/api/admin/price-catalog/links')).body as { entryKey: string; itemId: number; prices: { tier: string; price: number }[] }[];
+      const links = (await api(ctx.app, ctx.owner, 'GET', '/api/admin/price-catalog/links')).body as {
+        entryKey: string;
+        itemId: number;
+        technicianRequired: boolean;
+        prices: { tier: string; price: number }[];
+      }[];
       const keyOf = (name: string) => links.find((l) => l.entryKey.endsWith(`|${name}`))?.itemId;
       expect(keyOf('瑜伽泰式')).toBe(yoga);
       expect(keyOf('台球')).toBe(pool);
+      // 对接表上各档的叫法照这一格写：技师项目「专业 / 资深」，别的照旧（试营业前排查，2026-12-31：原来技师项目也写「优选」）
+      expect([yoga, pool].map((id) => links.find((l) => l.itemId === id)?.technicianRequired)).toEqual([true, false]);
       expect([snooker1, snooker2]).not.toContain(keyOf('斯诺克'));
       expect(keyOf('斯诺克')).toBeDefined();
       // 双价：标准 / 专业 = 专业价，优选 = 资深价（PC7）；单价：每一档都是这个价

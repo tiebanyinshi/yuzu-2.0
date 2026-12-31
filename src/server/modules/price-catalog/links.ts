@@ -59,6 +59,8 @@ export interface PriceLink {
   itemId: number;
   itemName: string;
   itemActive: boolean;
+  /** 要技师做的：各档叫「专业 / 资深」，菜品等照旧「标准 / 专业 / 优选」（@shared/technicians 的 tierLabelsOf） */
+  technicianRequired: boolean;
   /** 收银项目现在的各档价（第二家店是本店价） */
   prices: TierPrice[];
 }
@@ -90,18 +92,18 @@ const same = (a: readonly TierPrice[], b: readonly TierPrice[]) =>
   a.length === b.length && sortTiers([...a]).every((t, i) => t.tier === sortTiers([...b])[i]!.tier && t.price === sortTiers([...b])[i]!.price);
 
 /** 收银项目现在的各档价：全公司（base）与这家门店实际用的（第二家店有本店价的用本店价） */
-async function itemPrices(db: Db | Tx, ids: number[]): Promise<Map<number, { name: string; active: boolean; base: TierPrice[]; store: TierPrice[] }>> {
+async function itemPrices(db: Db | Tx, ids: number[]): Promise<Map<number, { name: string; active: boolean; technicianRequired: boolean; base: TierPrice[]; store: TierPrice[] }>> {
   if (ids.length === 0) return new Map();
   const storeId = currentStoreId();
-  const rows = await db<{ id: number; name: string; active: boolean; base: TierPrice[]; store: TierPrice[] }[]>`
-    SELECT i.id, i.name, i.active,
+  const rows = await db<{ id: number; name: string; active: boolean; technicianRequired: boolean; base: TierPrice[]; store: TierPrice[] }[]>`
+    SELECT i.id, i.name, i.active, i.technician_required,
       coalesce((SELECT json_agg(json_build_object('tier', p.tier, 'price', p.price)) FROM service_item_prices p WHERE p.item_id = i.id), '[]'::json) AS base,
       coalesce((SELECT json_agg(json_build_object('tier', p.tier, 'price', coalesce(sp.price, p.price)))
                 FROM service_item_prices p
                 LEFT JOIN service_item_store_prices sp ON sp.item_id = p.item_id AND sp.tier = p.tier AND sp.store_id = ${storeId}
                 WHERE p.item_id = i.id), '[]'::json) AS store
     FROM service_items i WHERE i.id IN ${db(ids)}`;
-  return new Map(rows.map((r) => [Number(r.id), { name: r.name, active: r.active, base: sortTiers(r.base), store: sortTiers(r.store) }]));
+  return new Map(rows.map((r) => [Number(r.id), { name: r.name, active: r.active, technicianRequired: r.technicianRequired, base: sortTiers(r.base), store: sortTiers(r.store) }]));
 }
 
 /**
@@ -234,7 +236,7 @@ export async function priceLinks(db: Db | Tx): Promise<PriceLink[]> {
   );
   return rows.map((r) => {
     const it = items.get(Number(r.itemId))!;
-    return { entryKey: r.entryKey, itemId: Number(r.itemId), itemName: it.name, itemActive: it.active, prices: it.store };
+    return { entryKey: r.entryKey, itemId: Number(r.itemId), itemName: it.name, itemActive: it.active, technicianRequired: it.technicianRequired, prices: it.store };
   });
 }
 

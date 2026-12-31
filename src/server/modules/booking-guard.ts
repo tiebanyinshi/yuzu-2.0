@@ -8,6 +8,7 @@
 import { ACTIVE_BOOKING_STATUSES, DEFAULT_BOOKING_RULES, type BookingRules } from '@shared/bookings';
 import { clockTextOf } from '@shared/business-date';
 import { can } from '@shared/permissions';
+import type { TechnicianBookingHint } from '@shared/technicians';
 import type { Db, Tx } from '../db';
 import type { Actor } from '../lib/context';
 import { conflict } from '../lib/errors';
@@ -74,12 +75,17 @@ export async function bookedTechnicianIds(tx: Tx, a: { technicianIds: number[]; 
  * 每位技师今天接下来的预约（8.1.38：前台选技师、钟房派钟的格子上写「几点有预约」，锁定期内写「已锁给预约」）。
  * 只看还占着时段、还没结束的；只读、不取锁
  */
-export async function upcomingTechnicianBookings(db: Db, at: Date, withinMs = 24 * 3600_000): Promise<Map<number, { startsAt: string; locked: boolean }>> {
+export async function upcomingTechnicianBookings(db: Db, at: Date, withinMs = 24 * 3600_000): Promise<Map<number, TechnicianBookingHint>> {
   const hold = await technicianHoldMs(db);
   const rows = await db<{ technicianId: number; startsAt: Date }[]>`
     SELECT DISTINCT ON (b.technician_id) b.technician_id, b.starts_at FROM bookings b
     WHERE b.technician_id IS NOT NULL AND b.status IN ${db(ACTIVE_BOOKING_STATUSES)}
       AND b.ends_at > ${at} AND b.starts_at < ${new Date(at.getTime() + withinMs)}
     ORDER BY b.technician_id, b.starts_at`;
-  return new Map(rows.map((r) => [Number(r.technicianId), { startsAt: new Date(r.startsAt).toISOString(), locked: new Date(r.startsAt).getTime() - hold <= at.getTime() }]));
+  return new Map(
+    rows.map((r) => {
+      const from = new Date(r.startsAt).getTime() - hold;
+      return [Number(r.technicianId), { startsAt: new Date(r.startsAt).toISOString(), locked: from <= at.getTime(), lockFrom: new Date(from).toISOString() }];
+    }),
+  );
 }

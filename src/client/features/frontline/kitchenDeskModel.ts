@@ -52,7 +52,12 @@ export function whereOf(x: { tableName: string | null; tagCode: string | null; d
 /** 厨房看的「送到哪」：手牌点的菜送到桌的（平板、点单页），桌号写在前面，和厨房单上印的一样（试营业前排查，2026-12-31） */
 export const placeOf = (x: Parameters<typeof whereOf>[0]): string =>
   x.tableName === null && x.tagCode && x.deliverTo && !x.deliverRoom ? `${whereOf({ ...x, tagCode: null })} · 手牌 ${x.tagCode}` : whereOf(x);
-export const rowWhere = (r: DeskRow) => (r.kind === 'item' ? placeOf(r.k) : `${placeOf(r.p)} · 套餐「${r.p.comboName}」`);
+/** 没有桌号、也没说送到哪的，客人这会儿在哪张台位、哪张床位上：「人在 R201」（试营业前排查，2026-12-31）；不在的为空 */
+export const spotNote = (k: Pick<KitchenItem, 'guestAt'>): string => (k.guestAt ? `人在 ${k.guestAt}` : '');
+/** 厨房看的「给谁」：地方，加上人在哪；套餐的子项单写哪一份套餐 */
+export const rowWhere = (r: DeskRow) => (r.kind === 'item' ? [placeOf(r.k), spotNote(r.k)].filter(Boolean).join(' · ') : `${placeOf(r.p)} · 套餐「${r.p.comboName}」`);
+/** 传菜口的一格：客人在哪（一格是同一单、同一位客人） */
+export const cellSpot = (c: Pick<PassCell, 'items'>): string => c.items.map(spotNote).find(Boolean) ?? '';
 
 /** 水吧、果吧的饮品（需求方第 9 条 A：不在档口屏，用吧台页）；手工的临时项目没有点单分类，算后厨 */
 export const isBarItem = (k: Pick<KitchenItem, 'outlet'>) => k.outlet === 'water' || k.outlet === 'fruit';
@@ -172,7 +177,8 @@ export interface StationSummary {
 export function stationSummaries(board: KitchenBoard, now: number): StationSummary[] {
   return deskStations(board).map((station) => {
     const rows = stationRows(board, station.id);
-    const done = board.items.filter((k) => k.stationId === station.id && !isBarItem(k) && k.status === 'done');
+    // 上一拨客人没划掉的不算（和传菜口、「卡住了」一个判断；试营业前排查，2026-12-31：原来这里还数着、标红，传菜口却没有）
+    const done = board.items.filter((k) => k.stationId === station.id && !isBarItem(k) && !leftBehind(k) && k.status === 'done');
     return {
       station,
       queued: rows.filter((r) => !rowHold(r) && rowStatus(r) === 'queued').length,
@@ -220,11 +226,14 @@ const cellOf = (k: KitchenItem): { key: string; label: string; group: CellGroup 
 
 const GROUP_ORDER: CellGroup[] = ['table', 'room', 'tag', 'other'];
 
+/** 上一拨客人没划掉的：人走了、桌子又给了别人或清好了台（tableReused；平板刷手牌开的台看 tableCleared）。不再列在传菜口、「卡住了」，也不算总控的「压在传菜口」 */
+const leftBehind = (k: KitchenItem) => k.visitClosed && !!(k.tableReused || k.tableCleared);
+
 /** 传菜口一格一格：后厨的菜（水吧、果吧不进），还没上的；有做好了的格子排前面，可以走的最前 */
 export function passCells(board: KitchenBoard, now: number): PassCell[] {
   const map = new Map<string, PassCell>();
   for (const k of board.items) {
-    if (isBarItem(k) || !(k.status === 'queued' || k.status === 'cooking' || k.status === 'done')) continue;
+    if (isBarItem(k) || leftBehind(k) || !(k.status === 'queued' || k.status === 'cooking' || k.status === 'done')) continue;
     const c = cellOf(k);
     let cell = map.get(c.key);
     if (!cell) {
@@ -291,11 +300,11 @@ export function stuckList(board: KitchenBoard, now: number): Stuck[] {
   const out: Stuck[] = [];
   const stations = new Set(deskStations(board).map((s) => s.id));
   for (const k of board.items) {
-    if (isBarItem(k) || !stations.has(k.stationId)) continue;
+    if (isBarItem(k) || leftBehind(k) || !stations.has(k.stationId)) continue;
     if (k.status === 'done' && board.rules.trackServed && k.doneAt) {
       if (k.paper) continue;
       const m = kitchenElapsed(k.doneAt, now);
-      if (m >= PASS_STUCK_MINUTES) out.push({ key: `d${k.id}`, text: `${placeOf(k)} ${k.name} ×${k.quantity}`, sub: `做好 ${m} 分钟还没上（压在传菜口）· ${k.stationName}` });
+      if (m >= PASS_STUCK_MINUTES) out.push({ key: `d${k.id}`, text: `${placeOf(k)} ${k.name} ×${leftOf(k)}`, sub: `做好 ${m} 分钟还没上（压在传菜口）· ${k.stationName}` });
     } else if ((k.status === 'queued' || k.status === 'cooking') && !k.hold) {
       const m = kitchenElapsed(k.createdAt, now);
       if (m >= board.rules.warnMinutes)

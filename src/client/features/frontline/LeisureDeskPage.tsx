@@ -57,6 +57,8 @@ import {
   matchSpace,
   noFeeText,
   noteAsk,
+  openPickPrompt,
+  openPicks,
   pricePlanSay,
   tableStateActs,
   USAGE_RULES_PLACE,
@@ -315,7 +317,7 @@ export function LeisureDeskPage() {
     return null;
   };
 
-  /** 开台：没选台的先问开哪一台（第一项是最近的空台）；一小时内有预订的问一句确认占用；再问备注（选填）；人数记 1 */
+  /** 开台：没选台的先问开哪一台（第一项是最近的空台，快到预约的排后面）；一小时内有预订的问一句确认占用；再问备注（选填）；人数记 1 */
   const openFor = async (tag: string, preset: Space | null) => {
     if (blocked() || !guardOp()) return;
     return inFlow(tag, () => openTable(tag, preset));
@@ -327,18 +329,20 @@ export function LeisureDeskPage() {
     let useReserved = false;
     for (;;) {
       if (!target) {
-        // 别处正在开的排在后面，写着是谁
-        const spare = freeIn(spaces);
-        const free = [...spare.filter((x) => !held.texts.has(spotKey(x))), ...spare.filter((x) => held.texts.has(spotKey(x)))];
+        // 收拾好的在前；待清、待查的，快到预约的（和下面问「确认占用」同一个口径），别处正在开的依次往后，写明（openPicks）
+        const picks = openPicks(freeIn(spaces), {
+          room: (x) => roomOf.get(x.id),
+          status: (x) => statusOf(x, roomOf.get(x.id)),
+          held: (x) => held.texts.get(spotKey(x)),
+          refused: (x) => forceAsk.current.has(x.id),
+          now: serverNowMs(),
+        });
+        const free = picks.map((x) => x.space);
         if (!free.length) return no(`${current}都在用，换一类或等人结束`, types.length > 1 ? keyed('按 Tab 换一类', '点上面的分类换一类') : undefined);
         const v = await kit.askFor({
           title: `开台 · 手牌 ${tag}`,
-          prompt: `开哪一台？回车开第一台（最近的空台）${free.length > 9 ? '；后面的敲台号' : ''}`,
-          options: free.slice(0, 9).map((s, i) => ({
-            label: s.code,
-            sub: held.texts.get(spotKey(s)) ?? (i === 0 ? '最近的空台（推荐）' : roomOf.get(s.id)?.booking ? `${formatTime(roomOf.get(s.id)!.booking!.startsAt)} 有预订` : '空闲'),
-            value: `#${s.id}`,
-          })),
+          prompt: openPickPrompt(picks),
+          options: picks.slice(0, 9).map((x) => ({ label: x.space.code, sub: x.sub, value: `#${x.space.id}` })),
           placeholder: '回车开第一台，或敲台号',
         });
         if (v === null) return;
@@ -353,8 +357,8 @@ export function LeisureDeskPage() {
       if (bookedSoon(room, serverNowMs()) || forceAsk.current.has(t.id)) {
         const b = room?.booking;
         const v = await kit.askFor({
-          title: `${t.code} 一小时内有预订`,
-          prompt: `${b ? `预订 ${b.bookingNo}（${b.guest || '客人'} ${b.guests} 位，${formatTime(b.startsAt)} 到）。` : ''}是预订的客人到了，请从「预约」点到店开单；现场客人要占用就选 1，会记进操作日志`,
+          title: `${t.code} 一小时内有预约`,
+          prompt: `${b ? `预约 ${b.bookingNo}（${b.guest || '客人'} ${b.guests} 位，${formatTime(b.startsAt)} 到）。` : ''}是预约的客人到了，请从「预约」点到店开单；现场客人要占用就选 1，会记进操作日志`,
           options: [
             { label: `确认占用 ${t.code}`, sub: '记进审计', value: 'yes' },
             { label: '换一台', sub: '回到选台', value: 'other' },
@@ -474,9 +478,9 @@ export function LeisureDeskPage() {
       title: `撤单 · ${s.code} · 手牌 ${u.tagCode}`,
       prompt: '开错了才撤：写一下原因（至少 2 个字），回车。不收费，台位空出来',
       placeholder: '例如 刷错台，客人要旁边那台',
+      tooShort: '撤单原因至少写 2 个字',
     });
     if (reason === null) return;
-    if (reason.trim().length < 2) return toast({ tone: 'error', title: '撤单原因至少写 2 个字' });
     // 键盘式读卡器在问原因时刷了一下：打进来的是牌号或芯片号加回车，不能当原因撤掉（会漏收钱）
     if (looksLikeScan(reason)) return toast({ tone: 'error', title: '这像是刷到的卡号，不是撤单原因', body: keyed('没有撤单。要撤单再按 F8，用字写原因', '没有撤单。要撤单再点「撤单」，用字写原因') });
     await focusOn(null, u.id);
@@ -510,9 +514,9 @@ export function LeisureDeskPage() {
         title: `${a.name} · ${s.code}`,
         prompt: `哪里坏了？至少 2 个字。维修期间这一台不能开台${room.maintenance ? `（现在：${room.maintenance.reason}）` : ''}`,
         placeholder: '原因',
+        tooShort: '维修原因至少写 2 个字',
       });
       if (reason === null) return;
-      if (reason.trim().length < 2) return no('写一下原因，至少 2 个字', keyed('没有设维修：要设再按 F11', '没有设维修：要设再点「维修」'));
       if (looksLikeScan(reason))
         return toast({ tone: 'error', title: '这像是刷到的卡号，不是维修原因', body: keyed('没有设维修：要设再按 F11，用字写原因', '没有设维修：要设再点「维修」，用字写原因') });
       const expectedAt = await askRepairUntil(kit, s.code, serverNowMs, (t) => no(t, '没有设维修'));

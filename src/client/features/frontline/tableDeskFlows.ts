@@ -19,6 +19,7 @@ import { displayTimeZone, formatDateTime } from '../../lib/utils';
 import type { useAsk } from './deskKit';
 import type { StrictSpec } from './tableDeskAsk';
 import type { BillPick, ParkedBill } from './tableDeskBills';
+import type { ScanState } from './tableDeskPay';
 import { CANCEL_WHY, FIX_WHY, GIFT_WHY, isGiftLine, notOut, parseUntil, reasonProblem, untilChoices, VOID_WHY, voidTier, type Line, type StrictMode, type Tile } from './tableDeskModel';
 
 /** 明细里的一道菜（含并进来的桌的菜：tableName 是原来那桌） */
@@ -32,6 +33,8 @@ export interface ViewLine {
   water: boolean;
   /** 挂在这道菜上、还没退的加料（退主菜时照柚子默认一起退） */
   addons: Line[];
+  /** 名下还没上的加料：各有一张出品单，划菜、起菜、标记跟着主菜走（tableDeskAddons.ts，试营业前排查，2026-12-31） */
+  waiting: PendingDish[];
 }
 
 export interface FlowCtx {
@@ -63,6 +66,8 @@ export interface FlowCtx {
   submitReturn: (sessionId: number, tableName: string, reason: string, refundShiftId?: number) => Promise<TableSessionDetail | null>;
   /** 请经理当场授权（柚子的 AuthorizeDialog，这一页唯一的对话框）：授权了给授权编号，取消为 null */
   askAuth: (request: LineVoidGrantRequest, lines: string[]) => Promise<string | null>;
+  /** 扫码通道此刻开没开（和收银台一个口径）；问着的时候变了也读得到 */
+  scan: () => ScanState;
   /** 打开柚子的桌台结账面板（组合收款、优惠、免单、扫码、先开班） */
   openPanel: (sessionId: number) => void;
   /** 8.3.25：转挂账、还没结的单 */

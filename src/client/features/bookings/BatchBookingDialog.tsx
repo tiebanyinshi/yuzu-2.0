@@ -139,7 +139,7 @@ export function BatchBookingDialog({ board, date, lastDay, onClose }: { board: B
               </Select>
               <Select aria-label={`第 ${i + 1} 行技师`} value={r.technicianId ?? ''} onChange={(e) => patch(r.rid, { technicianId: e.target.value ? Number(e.target.value) : null })}>
                 <option value="">不指定</option>
-                <Options of={board.technicians} label={(t) => `${t.techNo} 号 ${t.name}`} />
+                <Options of={board.technicians} label={(t) => `${t.techNo} 号 ${t.name} · ${t.gender === 'female' ? '女' : '男'}`} />
               </Select>
               <Input aria-label={`第 ${i + 1} 行时间`} type="time" step={60 * board.rules.slotMinutes} value={r.time} onChange={(e) => patch(r.rid, { time: e.target.value })} />
               <IconButton label={`删掉第 ${i + 1} 行`} disabled={rows.length <= 1} onClick={() => setRows((list) => list.filter((x) => x.rid !== r.rid))}>

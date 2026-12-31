@@ -19,6 +19,7 @@ import {
   rowOrderNote,
   rowQty,
   rowWhere,
+  cellSpot,
   type DeskRow,
   type PassCell,
   type StationSummary,
@@ -213,6 +214,12 @@ export function CellDetail({ c, now, acts }: { c: PassCell; now: number; acts: A
         {c.pressed && <Badge tone="clay">压单：做好超过 {PASS_STUCK_MINUTES} 分钟</Badge>}
       </div>
       <Dl>
+        {cellSpot(c) && (
+          <>
+            <dt className="text-ink-3">在哪</dt>
+            <dd className="font-semibold text-pine">{cellSpot(c)}</dd>
+          </>
+        )}
         <dt className="text-ink-3">做好的</dt>
         <dd className={c.ready.length ? 'font-semibold' : 'text-ink-3'}>{c.ready.length ? c.ready.map(line).join('、') : '还没有'}</dd>
         <dt className="text-ink-3">还在做</dt>

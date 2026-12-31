@@ -102,8 +102,8 @@ export const typeCell = (c: CountCell, ch: string): CountCell =>
   c.settled || (!/^\d$/.test(ch) && !isCodeText(c.text)) ? { text: ch, kept: cellCount(c), settled: false } : { text: (c.text + ch).slice(0, 6), kept: c.kept, settled: false };
 /** 退格；刚开始敲的牌号删没了就回到原来的几位 */
 export const eraseCell = (c: CountCell): CountCell => (isCodeText(c.text) && c.text.length === 1 ? countCell(c.kept) : { ...c, text: c.text.slice(0, -1), settled: false });
-/** 不敲这个牌号了（换格、这张牌进了另一格）：回到敲牌号以前的几位 */
-export const dropCode = (c: CountCell): CountCell => (isCodeText(c.text) ? countCell(c.kept) : c);
+/** 离开这一格（换格、这张牌进了另一格）：不敲的牌号收掉，回到敲牌号以前的几位；几位就算定下，回来再敲从头算（原来敲过 1、换走再回来敲 2 成了 12 位） */
+export const dropCode = (c: CountCell): CountCell => countCell(cellCount(c));
 /** 手动进单到第 n 张：几位不少于 n */
 export const tagIntoCell = (c: CountCell, n: number): CountCell => countCell(Math.max(cellCount(c), n));
 /** 一张牌进了 s 那一格（手动第 n 张）；敲在 focus 这一格里的牌号用完了，一起收掉（女宾的牌敲在男宾格里，原来一直留在男宾格） */

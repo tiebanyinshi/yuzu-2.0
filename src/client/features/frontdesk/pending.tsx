@@ -12,6 +12,7 @@ import { api, errorMessage, isRejected, notSentAsRejection, UncertainError, type
 import { pendingLookup } from '../../lib/pendingLookup';
 import { onReconnect } from '../../lib/connection';
 import { useOptionalSession } from '../../lib/session';
+import { tagsAnd } from './pendingName';
 import { dropUnplaced, fromOrderPage, noteUnplaced, setOnPage, settleUnplaced } from './unplaced';
 import { askRepeat, askSettling } from '../../lib/repeatAsk';
 import { formatDateTime, uuid } from '../../lib/utils';
@@ -901,7 +902,7 @@ export function PendingPanel<T>({ op, onResolved }: { op: ReturnType<typeof useF
       }
     >
       <span data-testid="pending-op">
-        {p.tagCodes.join('、')} · {p.summary}
+        {tagsAnd(p.tagCodes, p.summary)}
         {p.amount !== null && (
           <>
             {' '}

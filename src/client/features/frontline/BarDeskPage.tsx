@@ -54,6 +54,7 @@ import { useDeskCardSwipe, type CardMessage } from './deskCard';
 import { useDigitPick } from './deskDigitPick';
 import { useDeskKeys } from './deskKeys';
 import { AskPanel, DeskInput, KeyChip, useAsk, type AskOpt } from './deskKit';
+import { useStepGuard } from './deskStepGuard';
 import { useBusy } from './deskWrite';
 import { cardProblemForOrder, orderCardLookup } from './orderDeskCard';
 import {
@@ -66,6 +67,8 @@ import {
   barParts,
   barStations,
   barTickets,
+  bringTo,
+  cardMark,
   CUP_STATE_LABELS,
   cupRows,
   finishPlan,
@@ -361,22 +364,43 @@ function BarDesk() {
     const what = ADVANCE_LABELS[action];
     const ok = await steps.run(
       cups.map((k) => ({ url: `/api/kitchen/items/${k.id}/${action}`, body: { from: k.status }, kind: 'item', id: k.id, reached: (n) => advancedStatus[action].includes(n.status) })),
-      { label, what, again: want ? ' F5' : '空格', unit: '杯' },
+      { label, action, again: want ? 'F5' : '空格', unit: '杯' },
     );
     if (!ok) return;
     setPickBump((n) => n + 1);
     // 送到哪：卡上写的给谁，加上小程序扫的桌码、送达房号（照旧版出品单）
     const where = [t.where, t.deliver].filter(Boolean).join(' · ');
+    // 桌上点的不发取餐号，叫号屏上没有它（试营业前排查，2026-12-31：原来写「叫号屏显示「请 单 0004 取餐」」，等不到人来取）
+    const called = t.outlet === 'water' && !!noOf(t);
     const sub =
       action === 'start'
         ? `${where}；做好了再按空格`
         : action === 'done'
-          ? t.outlet === 'water'
+          ? called
             ? `进了「待取餐」，叫号屏显示「请 ${label} 取餐」；在待取餐页按 F2 叫号，客人取走按空格（已取餐）`
-            : `果吧不发取餐号：送到${t.deliver ? t.deliver.replace(/^送到?\s*/, '') : t.where}，送到了按空格`
+            : `${t.outlet === 'fruit' ? '果吧' : '这一单'}不发取餐号：送到${bringTo(t)}，送到了按空格`
           : `${where}；进「已取」`;
-    say({ tone: 'ok', title: `${label} ${what}${action === 'done' && t.outlet === 'water' ? '，请取餐' : ''}`, sub });
+    say({ tone: 'ok', title: `${label} ${what}${action === 'done' && called ? '，请取餐' : ''}`, sub });
     setSelKey(t.key);
+    return true;
+  };
+
+  const guard = useStepGuard();
+  /**
+   * 键盘按的空格、F5、F4：推完一单选中的自动换成下一单，手快多按的几下不算到下一单头上，「刚刚」里说一声（deskStepGuard.ts）。
+   * 点卡片上、右栏、下面那排键上的按钮不走这里
+   */
+  const stepByKey = async (press: '空格' | 'F5' | 'F4') => {
+    if (blocked()) return;
+    const c = sel;
+    const is = c ? cardMark(c) : '';
+    const over = guard.over({ press, picked: typeof selKey === 'string' ? selKey : null, cur: c?.key ?? null, is }, () =>
+      say({ tone: 'wait', title: `多按的没算：${labelOf(c!)} 没动`, sub: `上一单刚推完，屏自动换到了 ${labelOf(c!)}；要推它再按一次${press === '空格' ? '' : ' '}${press}` }),
+    );
+    if (over) return;
+    if (c) setSelKey(c.key);
+    const ok = await (press === 'F4' ? steps.undo(c) : advance(c, press === 'F5' ? 'done' : undefined));
+    if (c) guard.done({ press, key: c.key, was: ok === true ? is : null });
   };
 
   /** Del 撤单（第 3、4 条 A）：几杯的先问撤哪一杯，对上账单明细再按状态问 */
@@ -391,11 +415,14 @@ function BarDesk() {
     if (blocked()) return;
     let k: KitchenItem | undefined = t.live[0];
     if (t.live.length > 1) {
-      const rows = cupRows(t).filter((r) => r.k.status !== 'cancelled');
+      // 一单两杯一样的：写明哪一杯是赠的、排在后面（试营业前排查，2026-12-31）——撤到赠的那杯，剩下那杯就照价收了
+      const rows = cupRows(t)
+        .filter((r) => r.k.status !== 'cancelled')
+        .sort((a, b) => Number(!!a.k.free) - Number(!!b.k.free));
       const v = await kit.askFor({
         title: `撤 ${labelOf(t)} 的哪一杯`,
-        prompt: '一杯一杯撤，没选的照常做',
-        options: rows.map((r) => ({ label: `${r.seq} ${r.k.name}`, sub: [r.k.note, CUP_STATE_LABELS[r.k.status]].filter(Boolean).join(' · '), value: String(r.k.id) })),
+        prompt: `一杯一杯撤，没选的照常做${rows.some((r) => r.k.free) ? '；撤了赠的那一杯，这位客人的下一单照赠，这一单剩下的照价收' : ''}`,
+        options: rows.map((r) => ({ label: `${r.seq} ${r.k.name}`, sub: [r.k.free ? '赠的（¥0）' : '', r.k.note, CUP_STATE_LABELS[r.k.status]].filter(Boolean).join(' · '), value: String(r.k.id) })),
       });
       if (v === null) return;
       k = t.live.find((x) => String(x.id) === v);
@@ -642,7 +669,13 @@ function BarDesk() {
   const idleEnter = async () => {
     const q = text.trim();
     if (!q) return sel ? info(`选中 ${labelOf(sel)}（${STATE_LABELS[sel.state]}）`, '空格下一步、Del 撤单、F8 点菜单；要点饮先感应手牌') : info('感应手牌开始点饮', '或敲手牌号、桌号回车');
-    const byPickup = (n: number | null) => (n !== null && board ? barTickets(board, 'water').find((t) => pickupNos.get(t.orderNo) === n) : undefined);
+    // 取餐号每个营业日从 A001 重来：昨晚没点「已取餐」的旧单还在板上时，敲 A003 要的是今天这一张（最近下的），不是昨晚那张
+    const byPickup = (n: number | null) =>
+      n !== null && board
+        ? barTickets(board, 'water')
+            .filter((t) => pickupNos.get(t.orderNo) === n)
+            .sort((a, b) => b.createdAt.localeCompare(a.createdAt))[0]
+        : undefined;
     const byNo = byPickup(parsePickupNo(q, ord.tables));
     if (byNo) {
       setText('');
@@ -806,6 +839,7 @@ function BarDesk() {
     digits,
     fkey: (key) => {
       if (kit.ask || ord.picking) return info('先完成右下这一步，或按 Esc 返回');
+      if ((key === 'F5' || key === 'F4') && mode === 'idle' && !sheet) return void stepByKey(key);
       return fkey(key);
     },
     // Tab 一律拦下，焦点不离开输入框（读卡器的回车才不会落到按钮上）
@@ -840,6 +874,8 @@ function BarDesk() {
         return;
       }
       const empty = !text;
+      // 按住不放的自动重复不算第二次按（试营业前排查，2026-12-31）：按住空格一秒，四单被一路推到「做好了」，屏上同时叫了四个号
+      if (e.repeat && (e.key === ' ' || e.key === 'Enter' || e.key === 'Delete')) return void e.preventDefault();
       if (e.key === 'Enter') {
         e.preventDefault();
         if (busyRef.current) return info('上一笔正在提交', '等它回来再按');
@@ -883,7 +919,7 @@ function BarDesk() {
         }
         if (e.key === ' ' && empty) {
           e.preventDefault();
-          return void advance(sel);
+          return void stepByKey('空格');
         }
         if (e.key === 'Delete' && empty) {
           e.preventDefault();

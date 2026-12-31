@@ -7,7 +7,7 @@
 import { useEffect, useState } from 'react';
 import { useQuery, type QueryClient } from '@tanstack/react-query';
 import type { BookingDetail } from '@shared/bookings';
-import type { RoomCard as Room, RoomGuestBooking, RoomGuestLookup } from '@shared/room-center';
+import { stuckInRoom, type RoomCard as Room, type RoomGuestBooking, type RoomGuestLookup } from '@shared/room-center';
 import { bookingCallType, TECH_BOOKING_TYPE_LABELS, TECH_ORDER_STATUS_LABELS } from '@shared/tech-bookings';
 import { CALL_TYPE_LABELS, type CallType } from '@shared/technicians';
 import { api } from '../../lib/api';
@@ -34,7 +34,7 @@ export function openTechBookingInDesk(a: {
   refetchClock: () => void;
 }): void {
   const { bk, guest } = a;
-  if (guest.registeredIn) {
+  if (stuckInRoom(guest)) {
     const at = a.rooms.find((r) => r.guests.some((x) => x.visitId === guest.visitId));
     if (at) a.setSelKey(at.key);
     return a.no(`手牌 ${guest.tagCode} 已在 ${guest.registeredIn}`, '已选中该房间：可点「安排项目」或按 F3 加项目，或先退房再开单');

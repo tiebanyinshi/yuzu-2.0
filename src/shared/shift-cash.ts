@@ -1,5 +1,6 @@
 import type { ShiftRecord, ShiftSummary } from './checkout';
 import { formatHkd } from './cashier-v8230';
+import { clockTextOf } from './business-date';
 import { formatYuan } from './money';
 
 /** 交班页和交班表都按已保存的实点分币种列差额，不能互相抵销。 */
@@ -21,6 +22,22 @@ export function shiftCashConclusion(s: ShiftRecord) {
   const differences = shiftCashDifferences(s);
   return differences.length ? differences : ['账实相符'];
 }
+
+/** 交班表上写谁交的班（试营业前排查，2026-12-31）：别人代交的写清楚替谁。原来只印当班的那一位，和签字的人对不上 */
+export const shiftHandBy = (s: Pick<ShiftRecord, 'staffName' | 'closedByName'>) => (s.closedByName && s.closedByName !== s.staffName ? `${s.closedByName}（代 ${s.staffName}）` : s.staffName);
+
+/**
+ * 替别人交班的面板上写：打出来的交班表怎么写谁交的（和打印同一个口径）。按人交班的印「交班人 你（代 他）」；按钱箱交班的只印钱箱和当班的人。
+ * 原来一律写「打印的交班表上不写」，印上了以后这句没跟上（试营业前排查，2026-12-31）
+ */
+export const shiftBehalfPrint = (s: Pick<ShiftRecord, 'staffName' | 'drawerName'>, me: string) =>
+  s.drawerName ? '系统里记着是你交的，打印的交班表上只写钱箱和当班的人' : `打印的交班表上写「交班人 ${shiftHandBy({ staffName: s.staffName, closedByName: me })}」`;
+
+/** 作废过的实点，一次一行：报了实点以后又有现金进出、重新点过的。日后查长短款时，纸上要看得到前面报过多少 */
+export const shiftVoidedCounts = (s: Pick<ShiftRecord, 'blindVoided'>, tz: string) =>
+  (s.blindVoided ?? []).map(
+    (v) => `作废的实点 ${formatYuan(v.countedCash)}${v.countedHkd !== null ? `、港元 ${formatHkd(v.countedHkd)}` : ''}：${v.countedByName} ${clockTextOf(v.countedAt, tz)} 报的`,
+  );
 
 /**
  * 这个班到此刻的现金进出（试营业前排查，2026-12-31）：钱箱每进一笔、出一笔现金，这一串就变；扫码、刷卡、储值、团购不动钱箱，不变。

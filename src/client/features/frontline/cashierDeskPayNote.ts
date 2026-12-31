@@ -5,6 +5,7 @@
 import { useCallback, useEffect, useLayoutEffect, useRef, useState, type SetStateAction } from 'react';
 import { formatYuan } from '@shared/money';
 import { autoFocusField } from '../../lib/keysMode';
+import type { OpState } from '../frontdesk/pending';
 import type { usePayRows } from '../frontdesk/payments';
 import { morePayOptions, type Ask, type PayNote } from './cashierDeskModel';
 
@@ -28,6 +29,16 @@ export function usePayEntry(paying: boolean) {
     if (!paying) setPayNote(null);
   }, [paying]);
   return { payM, setPayM, payText, setPayText, payNote, setPayNote };
+}
+
+/**
+ * 按「结清」被拒的原因（front3-4，试营业前排查 2026-12-31）：写在结账区按钮正上方，哪种屏都看得到。原来只写在中栏收款明细的最下面，
+ * 1280×720 上被裁在滚动区外，按「结清」像没反应。补录的（时间、纸质单号不对）另写去哪改
+ */
+const BACKFILL_FIXABLE = new Set(['BACKFILL_ORDER', 'BACKFILL_FUTURE', 'BACKFILL_WINDOW']);
+export function settleRefusedNote(state: OpState): PayNote | null {
+  if (state.phase !== 'error') return null;
+  return { tone: 'error', title: '没结成', body: `${state.message}${BACKFILL_FIXABLE.has(state.code ?? '') ? '。在页面顶上的补录条里改好时间，再按回车' : ''}` };
 }
 
 /**

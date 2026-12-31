@@ -47,6 +47,7 @@ import { loadDiningOutlets } from './dining-v8139';
 import { loadDiningRules } from './dining';
 import { findGuestByTag } from './dining-order-v8115';
 import {
+  FREE_FRUIT_REASON,
   assertOpen,
   awayLockBriefOf,
   businessDate,
@@ -279,7 +280,7 @@ export async function applyFruitFree(
       amount: l.amount,
       finalAmount: 0,
       rule: 'buffet',
-      reason: '免费水果',
+      reason: FREE_FRUIT_REASON,
       staffId: a.staffId,
       opKey: a.opKey,
       date: a.date,

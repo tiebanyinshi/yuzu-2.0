@@ -4,11 +4,13 @@
 //     挂失（押金照旧押着）→ 补卡（押金沿用）→ 退卡全额退、记回电子卡；
 //   ③ 电子卡：推荐人（找一位已有的会员）、偏好项目，建档后详情里看得到；
 //   ④ 后台「建档表单」把生日设成不显示 → 建档表单里没有生日；结束时（含失败）照原样改回；
-//   ⑤ 三台目标设备的尺寸上对话框不横向滚动、「建档」按钮点得到。
+//   ⑤ 三台目标设备的尺寸上对话框不横向滚动、「建档」按钮点得到；
+//   ⑥ 没开班卖实体卡：光标先落在备用金框、回车开班、接着填卡号收押金，灰着的主按钮写清原因（试营业前排查，2026-12-31，front3-3）；
+//   ⑦ 收银台充值时现场办卡、回包丢了：收银台顶上当场查回，没发到的在那里按原内容重新提交（同上，relay3-3）。
 // 依赖演示数据（仅独立演示库）；账号：店主 linlan，密码 yuzu2026。每次新建会员、新的卡号，可重复执行。
 import { expect, test, type Page } from '@playwright/test';
 import { getJson } from './api';
-import { ensureShift } from './shift';
+import { closeShiftAtExpected, ensureShift } from './shift';
 import { loginToMain as login } from './portal';
 
 const run = Date.now().toString(36).toUpperCase().slice(-6);
@@ -27,6 +29,21 @@ async function openCreate(page: Page) {
   const dialog = page.getByRole('dialog').filter({ hasText: '新建会员' });
   await expect(dialog.getByTestId('member-card-type-step')).toBeVisible();
   return dialog;
+}
+
+/**
+ * 键盘式读卡器刷一张卡（8 毫秒一个字，带回车）：每个键带上按下的时间，和真读卡器一样不受页面画得快慢影响
+ * （keyboard.type 的 delay 要等页面处理完一个键才发下一个，机器忙时会断成两串；同 frontline-cashier.spec.ts 的 slowReader）
+ */
+async function swipe(page: Page, uid: string) {
+  const cdp = await page.context().newCDPSession(page);
+  const t0 = Date.now() / 1000;
+  for (const [i, k] of [...uid, 'Enter'].entries()) {
+    const key = k === 'Enter' ? { key: 'Enter', code: 'Enter', windowsVirtualKeyCode: 13, text: '\r' } : { key: k, text: k, windowsVirtualKeyCode: k.charCodeAt(0) };
+    await cdp.send('Input.dispatchKeyEvent', { type: 'keyDown', ...key, timestamp: t0 + i * 0.008 });
+    await cdp.send('Input.dispatchKeyEvent', { type: 'keyUp', key: key.key, windowsVirtualKeyCode: key.windowsVirtualKeyCode, timestamp: t0 + i * 0.008 + 0.004 });
+  }
+  await cdp.detach();
 }
 
 const memberIdFromUrl = (page: Page) => Number(new URL(page.url()).searchParams.get('m'));
@@ -74,6 +91,98 @@ test.describe('新建会员先选卡类型', () => {
     await expect(page.getByText('未留手机号').first()).toBeVisible();
     const m = await getJson<{ phone: string | null; cardType: string }>(page, `/api/members/${memberIdFromUrl(page)}`);
     expect(m).toMatchObject({ phone: null, cardType: 'anonymous' });
+  });
+
+  test('没开班卖实体卡：开班露在最上面、光标落在备用金框；刷卡不当备用金也不开班；敲完回车开班，接着回车收押金建档', async ({ page }) => {
+    await login(page, 'linlan');
+    test.skip((await formRules(page)).cardDeposit <= 0, '这个库把实体卡押金设成了 0（不收押金），不用开班');
+    // 这个账号有开着的班就先按应有现金交掉，才看得到没开班的样子；别的用例要收款时自己会再开
+    const { shift } = await getJson<{ shift: Parameters<typeof closeShiftAtExpected>[1] | null }>(page, '/api/shifts/current');
+    if (shift) {
+      const closed = await closeShiftAtExpected(page.request, shift, 'E2E：验没开班时卖实体卡');
+      expect(closed.ok(), await closed.text()).toBe(true);
+    }
+    const cardNo = `9${String(Date.now()).slice(-9)}`;
+    const dialog = await openCreate(page);
+    await dialog.getByTestId('card-type-physical').click();
+    const cash = dialog.getByTestId('shift-opening-cash');
+    const submit = dialog.getByTestId('member-form-submit');
+    await expect(cash).toBeFocused();
+    await expect(cash).toBeInViewport();
+    await expect(submit).toBeDisabled();
+    await expect(submit).toHaveText('先开班，再收押金');
+
+    // 光标在备用金框里刷卡：卡号进卡号那一格，备用金还空着，班也没开
+    await swipe(page, cardNo);
+    await expect(dialog.getByTestId('member-card-no')).toHaveValue(cardNo);
+    await expect(cash).toHaveValue('');
+    await expect(page.getByText('卡号记下了，还没开班').first()).toBeVisible();
+
+    // 先填资料的：在卡号那一格回车，回到备用金框（原来跳到收款方式，开班那一块滚到标题栏后面）
+    await dialog.locator('#m-name').fill(`E2E 先开班 ${run}`);
+    await dialog.locator('#m-phone').fill(uniquePhone('194'));
+    await dialog.getByTestId('member-card-no').press('Enter');
+    await expect(cash).toBeFocused();
+    await expect(cash).toBeInViewport();
+
+    // 人手敲备用金、回车就开班；开完光标到收款方式，再回车收押金建档
+    await page.keyboard.type('300', { delay: 110 });
+    await page.keyboard.press('Enter');
+    await expect(cash).toHaveCount(0);
+    await expect(submit).toContainText('建档并收押金');
+    await expect(dialog.locator('#card-deposit-method')).toBeFocused();
+    // 光标刚落到收款方式的半秒内回车不算（CardDepositFields：防读卡器多带的一个回车把它提交掉），照人看一眼再按的节奏等过去
+    await page.waitForTimeout(700);
+    await page.keyboard.press('Enter');
+    await expect(page.getByText(`已为「E2E 先开班 ${run}」建档`)).toBeVisible();
+    const opened = await getJson<{ shift: { openingCash: number } | null }>(page, '/api/shifts/current');
+    expect(opened.shift?.openingCash).toBe(300_00);
+  });
+
+  test('收银台充值时现场办卡、回包丢了：收银台顶上当场查回；没发到的留在那里，刷新还在，按原内容重新提交', async ({ page }) => {
+    await login(page, 'linlan');
+    await page.goto('/crm/cashier');
+    await expect(page.getByTestId('cashier-desk')).toBeVisible();
+    const pending = page.getByTestId('erp-pending');
+    const newCard = async (name: string, phone: string) => {
+      await page.getByTestId('desk-topup').click();
+      // 新客：第一步什么都不敲，直接回车就办卡
+      await expect(page.getByTestId('ask-panel')).toContainText('新客');
+      await page.keyboard.press('Enter');
+      await page.locator('#m-name').fill(name);
+      await page.locator('#m-phone').fill(phone);
+      await page.getByTestId('member-form-submit').click();
+    };
+
+    // 门店系统已经建好、回包丢了：自动查回，写清接着怎么充值
+    await page.route('**/api/members', async (route) => {
+      if (route.request().method() !== 'POST') return route.continue();
+      await route.fetch();
+      await route.abort('connectionreset');
+    });
+    const a = `E2E 丢回包 ${run}`;
+    await newCard(a, uniquePhone('191'));
+    await expect(page.getByText('正在自动查：看收银台页面顶上「新建会员」那一条').first()).toBeVisible();
+    await expect(page.getByText('会员建好了，接着充值点右上角「充值」').first()).toBeVisible();
+    await expect(pending).toHaveCount(0);
+
+    // 根本没发到：那一条留在收银台顶上，刷新还在；按原内容重新提交，只建一位
+    await page.unroute('**/api/members');
+    await page.route('**/api/members', (route) => (route.request().method() === 'POST' ? route.abort('connectionreset') : route.continue()));
+    const b = `E2E 没发到 ${run}`;
+    await newCard(b, uniquePhone('190'));
+    await expect(pending).toContainText('新建会员结果待确认');
+    await expect(pending).toContainText(b);
+    await page.unroute('**/api/members');
+    await page.reload();
+    await expect(pending).toContainText(b);
+    await pending.getByRole('button', { name: /按原内容重新提交/ }).click();
+    await expect(page.getByText(`新建会员「${b}」`).first()).toBeVisible();
+    await expect(pending).toHaveCount(0);
+    for (const name of [a, b]) {
+      const found = await getJson<{ name: string }[]>(page, `/api/members?q=${encodeURIComponent(name)}`);
+      expect(found.filter((m) => m.name === name)).toHaveLength(1);
+    }
   });
 
   test('实体卡：填卡号、收押金建档；押金押着、储值余额不变、班次里有这笔；挂失、补卡押金照旧；退卡全额退', async ({ page }) => {

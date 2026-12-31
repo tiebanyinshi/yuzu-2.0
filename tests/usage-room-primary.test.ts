@@ -157,6 +157,31 @@ test('棋牌房：一位主手牌挂房费，别的客人登记不挂，主手�
     expect((await usage(u.id)).visitStatus).toBe('settled');
     await selfCheck();
   });
+  // 试营业前排查（2026-12-31）：主手牌换了人、开单的 A 结账走了，预约的客人到店时仍写「正在使用（SY…，手牌 A）」，照着找不到人
+  await step('这间房又来预约的客人、现场的客人：拒绝时写现在的主手牌 B，不写已经走了的 A；使用单照开', async () => {
+    const tomorrow = new Date(Date.now() + 86_400_000).toLocaleDateString('sv-SE', { timeZone: 'Asia/Shanghai' });
+    const q = new URLSearchParams({ kind: 'space', date: tomorrow, spaceId: String(sid.Q401!), durationMinutes: '120' });
+    const slots = (await api(ctx.app, ctx.clerk, 'GET', `/api/bookings/slots?${q}`)).body as { startsAt: string; free: number }[];
+    const booked = await api(ctx.app, ctx.clerk, 'POST', '/api/bookings', {
+      clientKey: randomUUID(),
+      guestName: '电话客人',
+      guestPhone: '13900000003',
+      kind: 'space',
+      spaceId: sid.Q401!,
+      startsAt: slots.find((x) => x.free > 0)!.startsAt,
+      durationMinutes: 120,
+      guests: 2,
+    });
+    expect(booked.status, JSON.stringify(booked.body)).toBe(200);
+    const next = await enter();
+    const text = `Q401 正在使用（${u.usageNo}，手牌 ${b.tagCode}），先结束这张再开单`;
+    const arrive = await api(ctx.app, ctx.clerk, 'POST', `/api/bookings/${booked.body.id}/change`, { clientKey: randomUUID(), action: 'arrive', tagCode: next.tagCode });
+    expect([arrive.status, errCode(arrive), errText(arrive)]).toEqual([409, 'USAGE_TAKEN', text]);
+    const walkIn = await api(ctx.app, ctx.clerk, 'POST', '/api/usages', { clientKey: randomUUID(), spaceId: sid.Q401!, tagCode: next.tagCode, guests: 1 });
+    expect([walkIn.status, errCode(walkIn), errText(walkIn)]).toEqual([409, 'USAGE_TAKEN', text]);
+    expect(await usageStatus(u.id)).toBe('open');
+    expect((await api(ctx.app, ctx.clerk, 'POST', `/api/bookings/${booked.body.id}/change`, { clientKey: randomUUID(), action: 'cancel', reason: '合成：换别的房' })).status).toBe(200);
+  });
   await step('登记的 C 结账：自动移出、不拦、不收房费', async () => {
     const r = await pay(c);
     expect(r.status, JSON.stringify(r.body)).toBe(200);

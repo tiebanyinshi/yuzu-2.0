@@ -222,6 +222,16 @@ export function payAltKey(
   return { pick: i };
 }
 
+/**
+ * 没在收款、就地正问着一句时按 ⌥ / Alt + 数字、⌥N：不跳页，提示先答完；没问着返回 null，照全局的规矩跳。
+ * F8 问「怎么收」时按 Alt+2（收款时那是现金），原来页面跳走、手里的单放下，问句还留着（试营业前排查，2026-12-31）
+ */
+export const askAltKey = (ask: { title: string; options?: readonly unknown[] } | null): { title: string; body: string } | null =>
+  ask && {
+    title: `正在问「${ask.title}」，没有换页`,
+    body: `${ask.options?.length ? '选第几项直接按数字，不用按 ⌥ / Alt' : '先答完按回车'}；不办了按 Esc，再换页`,
+  };
+
 export type MidTab = 'lines' | 'trail' | 'hist';
 export const TRAIL_LABELS: Record<string, string> = {
   checkin: '开牌',
@@ -277,6 +287,8 @@ export type Ask = {
   swipe?: 'tag' | 'option' | 'off';
   /** 问的那一句下面跟着敲的字变的一行（前台体验 07：F4 减免敲了金额当场写减免后的应收）；不写就没有这一行 */
   live?: (text: string) => string;
+  /** 同 deskKit 的 Ask.tooShort：敲的字不够 2 个时留在这一问、提示这一句 */
+  tooShort?: string;
   resolve: (v: string | null) => void;
 };
 

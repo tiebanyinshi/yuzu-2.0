@@ -152,6 +152,11 @@ test('可约时段与前台新建', async ({ step }) => {
     expect(arrived.status, JSON.stringify(arrived.body)).toBe(200);
     expect(arrived.body).toMatchObject({ status: 'arrived', arrivalTagCode: tag });
     expect(arrived.body.arrivalRef).toMatch(/^SY/);
+    // 到店以后房已经在用：约到几点就占到几点，这一段不能再约出去（试营业前排查，2026-12-31：原来只占此刻之后 60 分钟）
+    const after = await slots({ kind: 'space', date: tomorrow, spaceId, durationMinutes: 120 });
+    expect(after.find((x) => x.startsAt === party.startsAt)!.free).toBe(0);
+    expect((await create({ kind: 'space', spaceId, startsAt: party.startsAt, durationMinutes: 120 })).body.error.code).toBe('BOOKING_TAKEN');
+    expect(after.find((x) => Date.parse(x.startsAt) >= Date.parse(party.endsAt))!.free).toBe(1);
     const usage = (await api(ctx.app, ctx.clerk, 'GET', `/api/usages?date=${(await api(ctx.app, ctx.clerk, 'GET', '/api/auth/me')).body.today}`)).body as {
       usageNo: string;
       note: string;

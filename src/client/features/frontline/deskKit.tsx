@@ -24,8 +24,13 @@ export type Ask = {
    * 不写照页面平时的规矩
    */
   swipe?: 'off';
+  /** 问的是原因、情况：敲的字不够 2 个时留在这一问、写这一句，补上再回车；不把整句关掉从头来（试营业前排查，2026-12-31） */
+  tooShort?: string;
   resolve: (v: string | null) => void;
 };
+
+/** 回车时敲的字够不够：不够的写哪一句（问句没要求的、没敲字的为空） */
+export const askTooShort = (a: Pick<Ask, 'tooShort'>, typed: string): string => (a.tooShort && typed.trim() && typed.trim().length < 2 ? a.tooShort : '');
 
 export function useAsk(inputRef: RefObject<HTMLInputElement | null>) {
   /** 谁在用这一页：几页共用的提示照他的岗位写，不叫他去做做不到的事（dishOrderKit.ts 的 whichTarget） */
@@ -33,6 +38,8 @@ export function useAsk(inputRef: RefObject<HTMLInputElement | null>) {
   const [ask, setAsk] = useState<Ask | null>(null);
   const [cur, setCur] = useState(0);
   const [text, setText] = useState('');
+  /** 敲的字不够时写的那一句（Ask.tooShort）；接着敲就收起来 */
+  const [hint, setHint] = useState('');
   const live = useRef<Ask | null>(null);
   live.current = ask;
   /** 先填好的字（Ask.initial）还没动过：焦点不在输入框时敲的第一个字换掉它，不接在后面 */
@@ -47,6 +54,7 @@ export function useAsk(inputRef: RefObject<HTMLInputElement | null>) {
   const askFor = (a: Omit<Ask, 'resolve'>) =>
     new Promise<string | null>((resolve) => {
       setCur(0);
+      setHint('');
       setText(a.initial ?? '');
       fresh.current = !!a.initial;
       setAsk({ ...a, resolve });
@@ -67,6 +75,7 @@ export function useAsk(inputRef: RefObject<HTMLInputElement | null>) {
     const a = live.current;
     window.clearTimeout(focusTimer.current);
     setAsk(null);
+    setHint('');
     setText('');
     a?.resolve(value);
     // iPad：一套问答做完（没有接着问下一句）就收起软键盘，不留着盖住半个屏幕（店主 2026-12-15）
@@ -82,6 +91,8 @@ export function useAsk(inputRef: RefObject<HTMLInputElement | null>) {
     if (!a) return;
     const t = text.trim();
     const shortcut = a.confirmDigit && /^[1-9]$/.test(t) ? a.options?.[Number(t) - 1] : undefined;
+    const short = shortcut ? '' : askTooShort(a, t);
+    if (short) return setHint(short);
     if (t) return done(shortcut?.value ?? t);
     const o = a.options?.[cur];
     if (o) done(o.value);
@@ -99,6 +110,7 @@ export function useAsk(inputRef: RefObject<HTMLInputElement | null>) {
     // 先填好的字还没动过、敲的字接在了它后面（光标在末尾）：当作换掉
     const typed = fresh.current && a.initial && value.length > a.initial.length && value.startsWith(a.initial) ? value.slice(a.initial.length) : value;
     fresh.current = false;
+    setHint('');
     setText(typed.slice(0, 200));
   };
   /** 把输入框放回原来的字（刷卡没读时页面放回去，deskCard.ts）：放回的是先填好的字时照样全选着，敲字就换掉 */
@@ -135,6 +147,7 @@ export function useAsk(inputRef: RefObject<HTMLInputElement | null>) {
       inputRef.current?.focus();
       const first = fresh.current;
       fresh.current = false;
+      setHint('');
       setText((t) => (first ? e.key : t + e.key).slice(0, 200));
     } else return true;
     e.preventDefault();
@@ -142,7 +155,7 @@ export function useAsk(inputRef: RefObject<HTMLInputElement | null>) {
   };
   /** 人点了「键盘输入」（iPad）：这时才把光标放进输入框，弹出软键盘 */
   const typeIn = () => inputRef.current?.focus();
-  return { session, ask, cur, text, askFor, done, enter, onInput, restore, onInputKey, onWindowKey, typeIn };
+  return { session, ask, cur, text, hint, askFor, done, enter, onInput, restore, onInputKey, onWindowKey, typeIn };
 }
 
 /** 焦点不在输入框时敲的字接进输入框、退格删末一个：页面全页按键的最后一步，前面的键都没认才到这里。onType 是敲了字另外要做的（例如放掉选中的那一行） */
@@ -231,6 +244,11 @@ export function AskPanel({ kit, className }: { kit: ReturnType<typeof useAsk>; c
           </span>
         )}
       </div>
+      {kit.hint && (
+        <p className="mt-1.5 text-[13px] font-semibold text-clay" role="alert" data-testid="ask-hint">
+          {kit.hint}，接着敲就行
+        </p>
+      )}
       {!!ask.options?.length && (
         <div className="mt-2 flex flex-wrap gap-1.5">
           {ask.options.slice(0, 9).map((o, i) => (

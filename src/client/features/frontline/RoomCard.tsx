@@ -24,7 +24,7 @@ import { Badge } from '../../components/ui';
 import { dayText } from '../../lib/rooms';
 import { STATUS_META, StatusChip } from './roomStatus';
 import { roomName } from './roomDeskModel';
-import { bookedWho, capacityText, doneTechNos, lastEndedAt, occupancyText, seatsLeft, showsHeadcount, techStatusOf } from './roomDeskCrm';
+import { bookedWho, capacityText, doneTechNos, headcountOf, lastEndedAt, occupancyText, seatsLeft, showsHeadcount, techStatusOf } from './roomDeskCrm';
 import { useLongPress } from '../../lib/longPress';
 
 /** 到某个时刻还有几分钟（超了为负） */
@@ -238,8 +238,8 @@ function CardBody({ room, now, awaitAlert }: { room: Room; now: number; awaitAle
               )}
             </span>
           </p>
-        ) : techs.length === 0 && room.since ? (
-          // 派对房、休息大厅床位上休息的客人：从开单（开房）起已经用了多久
+        ) : (techs.length === 0 || room.usage) && room.since ? (
+          // 派对房（里面有人做按摩也写）、休息大厅床位上休息的客人：从开单（开房）起已经用了多久
           <p className="text-[12.5px] text-ink-2" data-testid="rc-elapsed">
             已用 <b className="num">{elapsedText(room.since, now)}</b>
           </p>
@@ -310,7 +310,7 @@ function OccupancyBadge({ room }: { room: Room }) {
         'num inline-flex h-6 shrink-0 items-center gap-0.5 rounded-full border bg-card px-1.5 text-[13px] leading-none font-bold',
         full ? 'border-clay/40 text-clay' : 'border-line text-ink-2',
       )}
-      title={room.capacity ? `来了 ${room.guests.length} 位 / ${room.capacity} 人间` : `来了 ${room.guests.length} 位`}
+      title={room.capacity ? `来了 ${headcountOf(room)} 位 / ${room.capacity} 人间` : `来了 ${headcountOf(room)} 位`}
       data-testid="rc-occupancy"
       data-full={full || undefined}
     >

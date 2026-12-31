@@ -23,6 +23,7 @@ import { onReconnect } from '../../lib/connection';
 import { useCan, useSession } from '../../lib/session';
 import { Dialog } from '../../components/Overlay';
 import { Notice } from '../../components/ui';
+import { pendingName } from './pendingName';
 import { pendingPageFor } from './pendingPage';
 
 /**
@@ -54,7 +55,7 @@ export function FrontdeskPendingBanner() {
             return;
           }
           if (out.kind === 'rejected') {
-            toast({ tone: 'error', title: `${op.tagCodes.join('、')} 的${FRONTDESK_OP_LABELS[op.type]}自动重提被拒绝`, body: `${out.message}。这一笔留在「结果待确认」里，请点「去处理」。` });
+            toast({ tone: 'error', title: `${pendingName(op, FRONTDESK_OP_LABELS[op.type])}自动重提被拒绝`, body: `${out.message}。这一笔留在「结果待确认」里，请点「去处理」。` });
             return;
           }
           void qc.invalidateQueries({ queryKey: ['frontdesk'] });
@@ -63,9 +64,9 @@ export function FrontdeskPendingBanner() {
           if (isRoomOp(op.type) || isUsageOp(op.type) || isSpaceOp(op.type) || op.type === 'room_order' || op.type === 'room_wait') void qc.invalidateQueries({ queryKey: ['room-center'] });
           if (isTechOp(op.type)) void qc.invalidateQueries({ queryKey: ['clockroom'] });
           if (out.kind === 'found') {
-            toast({ tone: 'success', title: `已查回：${op.tagCodes.join('、')} 的${FRONTDESK_OP_LABELS[op.type]}已生效`, body: '只生效了一次，无需重新操作。' });
+            toast({ tone: 'success', title: `已查回：${pendingName(op, FRONTDESK_OP_LABELS[op.type])}已生效`, body: '只生效了一次，无需重新操作。' });
           } else if (out.kind === 'resent') {
-            toast({ tone: 'success', title: `网络恢复，已按原编号补上：${op.tagCodes.join('、')} 的${FRONTDESK_OP_LABELS[op.type]}`, body: '同一个编号只生效一次，不会重复。' });
+            toast({ tone: 'success', title: `网络恢复，已按原编号补上：${pendingName(op, FRONTDESK_OP_LABELS[op.type])}`, body: '同一个编号只生效一次，不会重复。' });
           }
         });
       }
@@ -109,8 +110,8 @@ export function FrontdeskPendingBanner() {
         </span>
         {ops.slice(0, 3).map((op) => (
           <span key={op.key} className="flex items-center gap-2 rounded-full bg-card py-1 pr-1 pl-3 text-[13px] ring-1 ring-yuzu-deep/20">
-            <span className="num font-bold">{op.tagCodes.join('、')}</span>
-            <span className="text-ink-2">{FRONTDESK_OP_LABELS[op.type]}</span>
+            {op.tagCodes.length > 0 && <span className="num font-bold">{op.tagCodes.join('、')}</span>}
+            <span className="text-ink-2">{(!op.tagCodes.length && op.summary) || FRONTDESK_OP_LABELS[op.type]}</span>
             {op.amount !== null && <Money cents={op.amount} className="font-bold" />}
             <span className="hidden text-[12px] text-ink-3 sm:inline">
               {formatDateTime(op.createdAt)} · {op.staffName}
@@ -134,7 +135,7 @@ function PendingHere({ record, onClose }: { record: FrontdeskPendingOp; onClose:
   const qc = useQueryClient();
   const toast = useToast();
   const op = useFrontdeskOp<true>({ type: record.type, visitId: record.visitId, opKey: record.key, staffName: session.staff.displayName, pick: () => true });
-  const what = `${record.tagCodes.join('、')} 的${FRONTDESK_OP_LABELS[record.type]}`;
+  const what = pendingName(record, FRONTDESK_OP_LABELS[record.type]);
   const left = useRef(false);
   // 这一笔从本机记录里没了（查到生效、作废了，或别的页面处理好了）：关掉
   useEffect(() => {

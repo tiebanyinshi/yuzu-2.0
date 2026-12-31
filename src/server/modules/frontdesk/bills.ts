@@ -32,7 +32,8 @@ import { recordSupplement } from './guest-tx';
 import { locateCharges, locateSession } from '../locations';
 import { currentStoreId } from '../../lib/store-context';
 import { assertNotAwayLocked, assertVisitWritable } from './away-lock';
-import { revokeBuffetOfMeal } from './line-discounts';
+import { FREE_FRUIT_REASON, insertAutoDiscount, isFreeCup, revokeBuffetOfMeal } from './line-discounts';
+import { applyWaterGift } from '../dining-meals';
 import { assertNotSettling } from './desk-presence';
 import { assertNoRepeat } from './repeat-order';
 import { assertVisitAddable } from './who-did';
@@ -707,6 +708,39 @@ export async function voidLine(deps: Deps, lineId: number, raw: unknown, ctx: Op
 }
 
 /**
+ * 转单带走免费的饮品、水果（试营业前排查，2026-12-31）：原来一律拒「打过单项折扣，请先恢复原价」，自动免的又恢复不了，赠的那一杯挂错手牌就转不走。
+ * 果吧免费的照原样免。水吧赠饮按收的那张手牌重新算：照这一杯下单的时刻，那位客人轮得到就免，轮不到（没门票、几小时内免过）照价；
+ * 原手牌少了这一杯赠的，等于没送，下一单照免（WG6，与作废一样）
+ */
+async function moveFreeCups(
+  tx: Tx,
+  a: {
+    lineIds: number[];
+    movedTo: Map<number, number>;
+    lines: { id: number; itemId: number | null; unitPrice: number; amount: number; postedAt: Date | string }[];
+    to: { id: number; billId: number };
+    date: string;
+    at: Date;
+    key: string;
+    staffId: number;
+  },
+) {
+  const free = await tx<{ lineId: number; rule: 'water_gift' | 'first_cup' | 'buffet'; finalAmount: number }[]>`
+    SELECT d.line_id, d.rule, d.final_amount FROM bill_line_discounts d
+    WHERE d.line_id IN ${tx(a.lineIds)} AND d.status = 'active' AND d.tier = 'auto' AND ${isFreeCup(tx)} ORDER BY d.line_id`;
+  const base = { billId: a.to.billId, date: a.date, opKey: a.key, staffId: a.staffId };
+  for (const f of free) {
+    const old = a.lines.find((l) => Number(l.id) === Number(f.lineId))!;
+    const lineId = a.movedTo.get(Number(f.lineId))!;
+    if (f.rule === 'buffet') {
+      await insertAutoDiscount(tx, { ...base, lineId, amount: old.amount, finalAmount: Number(f.finalAmount), rule: 'buffet', reason: FREE_FRUIT_REASON, at: a.at });
+    } else if (old.itemId !== null) {
+      await applyWaterGift(tx, { ...base, visitId: a.to.id, at: new Date(old.postedAt), lines: [{ lineId, itemId: Number(old.itemId), unitPrice: old.unitPrice, amount: old.amount }] });
+    }
+  }
+}
+
+/**
  * 转单带走随门票结的那几行（畅玩券，店主 2026-12-11 WQ21）：原来那一行作废（折扣跟着作废的行不再算），在那张手牌上按原来的原因重新折成 0；
  * 结账时顺着转单记录（bill_line_moves）找回最初那一行的使用单、挂上的时间（play-pass-data.ts，使用单的计费只追加、不改指向）；
  * 那张手牌没选票种、规则此刻不生效的不折（照价收，与 R39 一致）。调用方已按「来访 → 账单 → 明细」锁好
@@ -825,10 +859,10 @@ export async function moveLines(deps: Deps, raw: unknown, ctx: OpContext) {
       assertCanFix(ctx.actor, l.postedBy, l.postedAt, rules, at, `「${l.name}」`);
     }
     // 单项打过折的（8.2.1）：折扣跟着这一行在原账单上，转过去会变回原价；先恢复原价再转（到那张手牌上再打）。
-    // 随门票结（畅玩券，店主 2026-12-11 WQ21）的那几行不用：没法恢复原价，转过去在那张手牌上照样随门票结（下面重新折）
+    // 随门票结（畅玩券，店主 2026-12-11 WQ21）的那几行不用：没法恢复原价，转过去在那张手牌上照样随门票结（下面重新折）；免费的饮品、水果同理
     const discounted = await tx<{ name: string }[]>`
       SELECT l.name FROM bill_line_discounts d JOIN bill_lines l ON l.id = d.line_id
-      WHERE d.line_id IN ${tx(lineIds)} AND d.status = 'active' AND NOT (d.tier = 'auto' AND d.rule = 'play_pass') LIMIT 1`;
+      WHERE d.line_id IN ${tx(lineIds)} AND d.status = 'active' AND NOT (d.tier = 'auto' AND (d.rule = 'play_pass' OR ${isFreeCup(tx)})) LIMIT 1`;
     if (discounted.length) throw unprocessable('LINE_NOT_MOVABLE', `「${discounted[0]!.name}」打过单项折扣，请先在收银台恢复原价再转，转过去以后再打`);
     // 主菜转了、它没退的加料没选的：一起选上（不然加料留在原手牌、挂着已经转走的主菜）
     const left = await tx<{ name: string }[]>`
@@ -862,6 +896,7 @@ export async function moveLines(deps: Deps, raw: unknown, ctx: OpContext) {
     await tx`UPDATE bills SET amount_cents = amount_cents - ${total}, line_count = line_count - ${lines.length} WHERE id = ${from.billId}`;
     await tx`UPDATE bills SET amount_cents = amount_cents + ${total}, line_count = line_count + ${lines.length} WHERE id = ${to.billId}`;
     await moveZeroedForPlayPass(tx, { lineIds, movedTo, lines, to, date, at, key, staffId: ctx.actor.id });
+    await moveFreeCups(tx, { lineIds, movedTo, lines, to, date, at, key, staffId: ctx.actor.id });
     await saveKey(tx, key, 'line_move', requestHash, from.id, ctx.actor.id);
     await writeAudit(tx, {
       staffId: ctx.actor.id,

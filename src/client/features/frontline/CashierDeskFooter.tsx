@@ -7,7 +7,8 @@ import { useLayoutEffect, useRef, useState, type Dispatch, type SetStateAction }
 import { checkoutReceivedOf, type CheckoutDetail } from '@shared/checkout';
 import type { VisitDetail } from '@shared/frontdesk';
 import { collectSplitOf, dueWithStays, payScopeLabel, skipCodesOf, type CollectSplit, type DoneSplit, type StayLine } from './cashierDeskStay';
-import { codesText, goLabelOf } from './cashierDeskGoLabel';
+import { codesText, goLabelOf, swapMasterHint } from './cashierDeskGoLabel';
+import { formatHkd, hkdWorth } from '@shared/cashier-v8230';
 import { formatYuan, parseYuan } from '@shared/money';
 import { pinyinInitials } from '@shared/pinyin-initials';
 import type { ServiceItem } from '@shared/types';
@@ -18,8 +19,9 @@ import type { CashierDeskScan } from './cashierDeskActions';
 import { PosPushPanel, type CashierDeskPos } from './cashierDeskPos';
 import { AskOption } from './deskKit';
 import { itemDirect, payRowName, type Ask, type Cmd, type Mate, type PayMethod, type PayMethods, type PayNote, type PayStep } from './cashierDeskModel';
-import type { usePayRows } from '../frontdesk/payments';
+import { useCashRules, type usePayRows } from '../frontdesk/payments';
 import type { useFrontdeskOp } from '../frontdesk/pending';
+import { ToApproveChip } from '../frontdesk/CashierRequests';
 import { InvoiceRequestButton } from '../sales-invoices/InvoiceRequest';
 import { collectNowOf, settleDeltaNote } from './cashierDeskPrepay';
 import type { TeamLeavePlan } from '@shared/group-reception';
@@ -29,6 +31,7 @@ import { DeskStatusRow, type DeskStatus } from './CashierDeskStatus';
 import { CashierFaultReturnBox, type ReturnedFaultTag } from './cashierDeskLockerFault';
 import { CashierDeskAllCmds } from './CashierDeskAllCmds';
 import { HeldPayNote, type HeldPay } from './cashierDeskHeld';
+import { settleRefusedNote } from './cashierDeskPayNote';
 import type { DeskFix, PayByLeaveView } from './cashierDeskPayByLeave';
 import { askTakesText, DeskInput, PayingBarNote, type DeskField } from './cashierDeskPayField';
 import type { ReviewCheck } from './cashierDeskPreSettle';
@@ -280,6 +283,9 @@ function PayRowLine({ row, cents, as }: { row: Parameters<typeof payRowName>[0] 
   // SY7：记下以后在收款明细里改过金额的，写原来多少（现金改少了的差额当找零，核对清单上「找零」写着）
   const was = row.orig !== undefined && cents !== null && cents !== row.orig ? row.orig : null;
   const given = row.method === 'cash' && !row.hkd && row.tendered.trim() ? parseYuan(row.tendered) : null;
+  // 港元写客人给了多少港元、折多少人民币（试营业前排查，2026-12-31）：原来只写「港元 ¥499.00」，结清前看不出敲错了没有
+  const { hkdRatePpm } = useCashRules();
+  const hk = row.method === 'cash' && row.hkd && row.tendered.trim() ? parseYuan(row.tendered) : null;
   const name = (
     <>
       <span className="font-semibold text-ink-2">{n.name}</span>
@@ -295,6 +301,12 @@ function PayRowLine({ row, cents, as }: { row: Parameters<typeof payRowName>[0] 
       )}
       {cents !== null ? formatYuan(cents) : '没填'}
       {given !== null && cents !== null && given > cents && <span className="ml-1.5 text-[12px] text-ink-3">客人给 {formatYuan(given)}</span>}
+      {hk !== null && (
+        <span className="ml-1.5 text-[12px] text-ink-3" data-testid="pay-row-hkd">
+          客人给 {formatHkd(hk)}
+          {hkdRatePpm !== null && `（按 ${hkdRatePpm / 1_000_000} 折 ${formatYuan(hkdWorth(hk, hkdRatePpm))}）`}
+        </span>
+      )}
     </>
   );
   if (as === 'dl')
@@ -311,7 +323,7 @@ function PayRowLine({ row, cents, as }: { row: Parameters<typeof payRowName>[0] 
 }
 
 /** 结账区按钮正上方那一句（SY1）：再按一次回车、会员卡不够（旁边「去充值」）、⌥ 键提示；不弹到屏幕顶上 */
-function PayNoteLine({ note, className }: { note: PayNote; className?: string }) {
+function PayNoteLine({ note, className, testId = 'pay-note' }: { note: PayNote; className?: string; testId?: string }) {
   return (
     <div
       role={note.tone === 'error' ? 'alert' : 'status'}
@@ -320,7 +332,7 @@ function PayNoteLine({ note, className }: { note: PayNote; className?: string })
         note.tone === 'error' ? 'bg-clay-soft text-clay' : note.tone === 'confirm' ? 'border border-pine bg-pine-tint text-ink' : 'bg-paper-2 text-ink-2',
         className,
       )}
-      data-testid="pay-note"
+      data-testid={testId}
       data-tone={note.tone}
     >
       <span className="min-w-0 flex-1">
@@ -547,6 +559,7 @@ export function CashierDeskCheckout({
   // SY6：分开收、已经记了几笔、这一笔没敲金额：按钮写「收剩下的 ¥x」，看得出回车收的是剩下的全部
   const rest = pay.rows.length > 0 && payTyped === null;
   const pending = review.checks.find((c) => !c.ok) ?? null; // 核对时还要回车确认的那一项（按钮写「确认……」）
+  const refused = settleRefusedNote(op.state); // 按「结清」被拒的原因（front3-4）
   const { ask = null, askCur = 0, askText = '', askDone } = asking ?? {};
   // SY1：核对清单换掉收款方式那一排以后结账区不变矮——记下收款时的高度，核对时至少这么高，结清按钮不挪、上面三栏不跳
   const dockRef = useRef<HTMLDivElement>(null);
@@ -578,6 +591,7 @@ export function CashierDeskCheckout({
   return (
     <div className="w-full min-w-0 lg:w-[420px] lg:min-w-[320px]" data-testid="checkout-area" aria-label="结账区">
       {!result && !leaveDone && !awayDone && <DeskStatusRow items={status} />}
+      <ToApproveChip />
       {awayDone ? (
         // AW3：外出办好了：大字写收了多少预付，下面写锁了哪几张、锁多久、牌放在哪；回车下一位
         <div data-testid="pay-done" data-route="away">
@@ -945,6 +959,8 @@ export function CashierDeskCheckout({
               {/* SY 第二批：这一笔的金额就在按钮正上方敲（原来在左下命令栏）；核对时、结果待确认时不画 */}
               {(ask ? askTakesText(ask) : !reviewing && !op.locked) && <DeskInput field={field} at="pay" className="mb-2" />}
               {!ask && payNote && !reviewing && <PayNoteLine note={payNote} className="mb-2" />}
+              {/* 按「结清」被拒的原因（front3-4）：核对清单还开着也写，就在按钮正上方 */}
+              {!ask && refused && <PayNoteLine note={refused} className="mb-2" testId="settle-refused" />}
               {/* 结果待确认时收款锁住，大字写清（CX47）：就地查回，查不到的到中栏「结果待确认」里重提或作废 */}
               {op.locked ? (
                 <div role="alert" className="rounded-[14px] border border-clay bg-clay-soft px-3.5 py-3 text-center" data-testid="pay-locked">
@@ -1085,6 +1101,12 @@ export function CashierDeskCheckout({
                 </Button>
               ))}
             </div>
+          )}
+          {/* 主手牌自己要先走的第三条路（换主手牌），写在两个「去办」下面；一行，不把上面三栏挤矮 */}
+          {fixes[0]?.key === 'tick-also' && (
+            <p className="mb-2 text-[12.5px] leading-snug text-ink-2" data-testid="checkout-swap-master">
+              {swapMasterHint(mates.find((m) => m.master && payIds.includes(m.visitId))?.tagCode)}
+            </p>
           )}
           {/* 前台体验 01：登记过的收款留着，写清已登记多少、还差多少（不按全额再收一遍） */}
           {held && v && open && (

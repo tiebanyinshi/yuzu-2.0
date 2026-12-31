@@ -41,6 +41,7 @@
  * 认刷卡用新版共用的 deskCard.ts（useDeskCardSwipe），第一步认手牌、第三步认工牌，怎么分开见 poolDeskCard.ts。
  */
 import { useEffect, useMemo, useRef, useState } from 'react';
+import { readPref, savePref } from './devicePref';
 import { useQueryClient } from '@tanstack/react-query';
 import { ChevronLeft } from 'lucide-react';
 import { Navigate } from 'react-router';
@@ -104,6 +105,7 @@ const DISPATCH_URL = '/api/clockroom/dispatch';
 type Order = { itemId: number | null; tier: PriceTier | null; guest: PoolGuest | null; zoneOk: PoolGuest['zone'] | null };
 /** 一级「项目面板」、二级「男汤 / 女汤」（原来的整页） */
 type Level = 'menu' | 'desk';
+const SIDE_PREF = 'yuzu.crm.pool-side';
 type Hint = { text: string; tone: 'ok' | 'warn' | 'error' };
 const label = (t: Pick<BoardTechnician, 'techNo' | 'name' | 'nickname'>) => `${t.techNo} ${t.nickname || t.name}`;
 const BIND_PERM = '绑工牌要「维护技师名册」权限（店长）';
@@ -131,7 +133,9 @@ export function PoolDeskPage() {
   // 男汤 / 女汤是两个常驻的按钮（合并前补的，不靠技师类型推）；每一边下面是这一边的几队（技师类型名带「男汤」「女汤」）
   const allQueues = useMemo(() => (board ? poolQueues(board.kinds, board.technicians) : []), [board]);
   const [level, setLevel] = useState<Level>('menu');
-  const [side, setSide] = useState<PoolSide>('male');
+  // 这台设备上次看的是哪一边（试营业前排查，2026-12-31：原来每次打开都是男汤，女宾部每单要多答一次「是女宾，这里是男汤」）
+  const [side, setSide] = useState<PoolSide>(() => (readPref(SIDE_PREF) === 'female' ? 'female' : 'male'));
+  useEffect(() => savePref(SIDE_PREF, side), [side]);
   const queues = allQueues.filter((q) => q.side === side);
   const [kind, setKind] = useState('');
   const cur = queues.find((q) => q.kind === kind) ?? queues[0] ?? null;

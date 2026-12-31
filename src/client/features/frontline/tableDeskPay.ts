@@ -6,18 +6,21 @@
  *   餐厅第 4 批：包房的「转挂账」叫「结单」（包房变待清台），客人还要加菜「撤销结单」（docs/DINING_BUFFET_ROOM.md 第 5.3 节）。
  * 接口、请求内容、操作编号都和旧版一样，服务端一行没动。
  */
-import type { CheckoutMember } from '@shared/checkout';
+import type { CheckoutDetail, CheckoutMember } from '@shared/checkout';
 import { normalizeStoreCouponCode, STORE_COUPON_CODE_PATTERN, type CheckoutCouponOption } from '@shared/coupons';
 import { fundsOf, splitWallet } from '@shared/wallet-lots';
 import { MAX_TABLES_PER_CHECKOUT, type PendingDish, type TableCheckoutPreview, type TableSessionDetail } from '@shared/dining';
 import type { ReturnableSession } from '@shared/dining-v8224';
+import { scanPayUsable, type PayTerminalStatus } from '@shared/integrations';
 import { formatYuan } from '@shared/money';
 import type { WalletAuth } from '@shared/wallet-proof';
 import { api, errorMessage } from '../../lib/api';
 import { claimDesk } from '../../lib/deskPresence';
 import { formatDateTime } from '../../lib/utils';
-import { chargeLines, couponChoices, noBillReason, pickTables } from './tableDeskBills';
+import { payMethodsOf } from './cashierDeskModel';
+import { afterSettled, chargeLines, couponChoices, noBillReason, pickTables, sameTableBills } from './tableDeskBills';
 import { askReason, askUntil, cancelFlow, canOrder, type FlowCtx } from './tableDeskFlows';
+import type { AskOpt } from './deskKit';
 import { withPins } from './deskMember';
 import { mainTagOf, noCheckoutHint, PARK_WHY, POS_REF_RE, REOPEN_WHY, RETURN_WHY, type Tile } from './tableDeskModel';
 
@@ -33,6 +36,25 @@ const payOptions = (amount: number, members: readonly CheckoutMember[]) => [
   { label: 'POS机', sub: `在 POS 机上刷 ${formatYuan(amount)}，回来输交易参考号`, value: 'pos' },
   ...members.map((m) => ({ label: `会员储值（${m.name}）`, sub: `扣 ${formatYuan(amount)} · 余额 ${formatYuan(m.principalBalance + m.bonusBalance)}`, value: `wallet:${m.id}` })),
 ];
+
+/** 扫码通道此刻的状态（和收银台一个口径，cashierDeskModel.ts 的 payMethodsOf）：没开、还在查、没查到的都不能扫码收 */
+export type ScanState = Parameters<typeof payMethodsOf>[0];
+export const scanStateOf = (q: { data: PayTerminalStatus | undefined; isLoading: boolean; isError: boolean }): ScanState =>
+  scanPayUsable(q.data) ? 'on' : q.isLoading ? 'loading' : q.isError ? 'error' : 'off';
+
+/**
+ * 选收款方式那一问的几项。扫码通道开着时「扫码支付」在第 1 项；没开时排到最后、写明原因，第 1 项（空着回车就选它）换成能收的人民币现金
+ * （试营业前排查，2026-12-31：原来没开也排第 1 项，照着选进去才发现扫不了）
+ */
+export function settleOptions(total: number, members: readonly CheckoutMember[], usableCoupons: number, scan: ScanState): AskOpt[] {
+  const off = payMethodsOf(scan).scanOff;
+  const rest: AskOpt[] = [
+    ...payOptions(total, members),
+    { label: '用券', sub: `${usableCoupons ? `这几桌的会员有 ${usableCoupons} 张能用` : '敲券码核对'}；券不够的再选别的方式`, value: 'coupon' },
+    { label: '组合收款 / 优惠 / 免单', sub: `打开柚子的结账面板（优惠要经理当场授权${off ? '；微信、支付宝到账后也在这里登记' : ''}）`, value: 'panel' },
+  ];
+  return off ? [...rest, { label: '扫码支付（现在不能用）', sub: off, value: 'scan' }] : [{ label: '扫码支付', sub: '在柚子的结账面板里扫付款码', value: 'scan' }, ...rest];
+}
 
 /** 收这一笔：人民币现金、POS机（问参考号）、会员储值（照柚子按扣款规则分本金、赠送金，看当天的储值额度）；不收了为 null */
 async function payBy(c: FlowCtx, pick: string, amount: number, members: readonly CheckoutMember[], t: Tile): Promise<Paid | null> {
@@ -199,19 +221,20 @@ async function settleTables(c: FlowCtx, t: Tile, extra: readonly number[], onSet
     const members = c.can('consume.create') ? pv.members.filter((m) => m.status === 'active') : [];
     const pend = pv.dishes;
     const usable = (pv.storeCoupons ?? []).filter((x) => x.usable).length;
-    const pick = await c.kit.askFor({
+    const ask = () => ({
       title: `${title} · ${formatYuan(total)}`,
       prompt: [
         charges + (topUp ? `\n含低消补足 ${formatYuan(short)}` : ''),
-        `${mainTagOf(s.guestLabel) ? '餐费记在桌上，不在手牌的账里：在这里结。' : ''}${pend.length ? `还有 ${pend.length} 道没上（${pend.map((d) => d.name).join('、')}），只提醒不拦。` : ''}选收款方式；组合收款、优惠、免单用最后一项`,
+        `${mainTagOf(s.guestLabel) ? '餐费记在桌上，不在手牌的账里：在这里结。' : ''}${pend.length ? `还有 ${pend.length} 道没上（${pend.map((d) => d.name).join('、')}），只提醒不拦。` : ''}选收款方式；几种一起收、优惠、免单选「组合收款 / 优惠 / 免单」`,
       ].join('\n'),
-      options: [
-        { label: '扫码支付', sub: '在柚子的结账面板里扫付款码', value: 'scan' },
-        ...payOptions(total, members),
-        { label: '用券', sub: `${usable ? `这几桌的会员有 ${usable} 张能用` : '敲券码核对'}；券不够的再选别的方式`, value: 'coupon' },
-        { label: '组合收款 / 优惠 / 免单', sub: '打开柚子的结账面板（优惠要经理当场授权）', value: 'panel' },
-      ],
+      options: settleOptions(total, members, usable, c.scan()),
     });
+    let pick = await c.kit.askFor(ask());
+    // 扫码通道没开：说明原因、留在这一问里换一种，不打开面板
+    for (let off = payMethodsOf(c.scan()).scanOff; pick === 'scan' && off; off = payMethodsOf(c.scan()).scanOff) {
+      c.no('「扫码支付」现在不能用，换一种收', off);
+      pick = await c.kit.askFor(ask());
+    }
     if (!pick) return;
     if (pick === 'scan' || pick === 'panel') return c.openPanel(s.id);
     if (pick === 'coupon') {
@@ -226,7 +249,7 @@ async function settleTables(c: FlowCtx, t: Tile, extra: readonly number[], onSet
         const v = await c.kit.askFor({
           title: `${title} · ${couponHow}，还差 ${formatYuan(rest)}`,
           prompt: '余下的用哪种方式收；要组合收款打开柚子的结账面板（券在面板里重新选）',
-          options: [...payOptions(rest, members), { label: '打开柚子的结账面板', sub: '组合收款、扫码', value: 'panel' }],
+          options: [...payOptions(rest, members), { label: '打开柚子的结账面板', sub: c.scan() === 'on' ? '组合收款、扫码' : '组合收款；微信、支付宝到账后登记', value: 'panel' }],
         });
         if (!v) return;
         if (v === 'panel') return c.openPanel(s.id);
@@ -256,9 +279,25 @@ async function settleTables(c: FlowCtx, t: Tile, extra: readonly number[], onSet
   );
   c.say(
     `${names} 已结账 ${formatYuan(d.totalAmount)}（${how}）`,
-    `单号 ${d.checkoutNo}${topUp ? `，含低消补足 ${formatYuan(short)}` : ''}。${parked ? '' : c.menu?.rules.clearAfterCheckout === false ? '桌台空出来了。' : '桌子转「待清台」，收拾好按 F9 清台。'}补打结账单、反结账：选这桌按 F8「结账单」，或页头「结账记录」`,
+    `单号 ${d.checkoutNo}${topUp ? `，含低消补足 ${formatYuan(short)}` : ''}。${afterSettled(
+      c.tables,
+      pv.sessions.map((x) => x.sessionId),
+      c.menu?.rules.clearAfterCheckout,
+    )}补打结账单、反结账：选这桌按 F8「结账单」，或页头「结账记录」`,
     t.id,
   );
+}
+
+/** 在柚子的结账面板里结完了：记下这几桌的结账单（F8「结账单」直接打开它），「刚刚」照这一页自己结的那样写 */
+export function panelPaid(c: FlowCtx, d: CheckoutDetail) {
+  const ids = d.bills.flatMap((b) => b.tableSessionId ?? []);
+  const here = c.tables.filter((t) => sameTableBills(t).some((b) => ids.includes(b.id)));
+  c.paid(
+    d,
+    here.map((t) => t.name),
+  );
+  const names = [...new Set(d.bills.flatMap((b) => b.tableName ?? []))].join(' + ') || '这一桌';
+  c.say(`${names} 已结账 ${formatYuan(d.totalAmount)}（柚子的结账面板）`, `单号 ${d.checkoutNo}。${afterSettled(c.tables, ids, c.menu?.rules.clearAfterCheckout)}`, here[0]?.id ?? null);
 }
 
 /** 合并结账：问另外一起结的几桌（敲桌号），几桌一张结账单（照旧版结账面板「合并其他桌一起结」） */
@@ -305,10 +344,9 @@ export async function roomCloseFlow(c: FlowCtx, t: Tile, pending: readonly Pendi
   if (c.blocked()) return;
   const s = t.session!;
   if (s.pendingDishes > 0) {
-    const listed = pending.reduce((sum, dish) => sum + dish.quantity, 0);
+    // 看板的「待上」也是减掉已经上了的（试营业前排查，2026-12-31）；明细还没读到、和看板对不上时照样拦结单，不报份数
     const remaining = pending.reduce((sum, dish) => sum + Math.max(0, dish.quantity - (dish.servedQty ?? 0)), 0);
-    // 明细还没读到或两份数据不同步时，仍拦结单，别拿看板的原始份数冒充余量。
-    const warning = listed === s.pendingDishes && remaining > 0 ? `还有 ${remaining} 份菜没上` : '还有菜没上';
+    const warning = remaining === s.pendingDishes ? `还有 ${remaining} 份菜没上` : '还有菜没上';
     return c.no(`${t.name} ${warning}，先不能结单`, '先去上菜；不要了的选中那道按 Del 退掉，再结单');
   }
   const v = await c.kit.askFor({

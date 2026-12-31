@@ -253,6 +253,7 @@ test('吧台卡片写送到哪', async ({ step }) => {
     const t = one([cup({ orderNo: 'D1', deliverTo: 'A3' })]);
     expect([t.where, t.deliver]).toEqual(['手牌 A8061', '送 A3 桌']);
     expect(deliverNote({ tableName: null, tagCode: 'A8061', deliverRoom: '', deliverTo: '客房 8201' })).toBe('送 客房 8201');
+    expect(deliverNote({ tableName: null, tagCode: 'A8061', deliverRoom: '', deliverTo: '房 Q201' })).toBe('送 房 Q201');
     expect(deliverNote({ tableName: 'B2', tagCode: null, deliverRoom: '', deliverTo: 'A3' })).toBe('送 A3 桌');
     expect(deliverNote({ tableName: null, tagCode: 'A8061', deliverRoom: '', deliverTo: '' })).toBe('');
   });

@@ -202,6 +202,7 @@ export type AuditAction =
   | 'group_booking_updated'
   | 'group_booking_count'
   | 'group_booking_completed'
+  | 'group_booking_reopened'
   | 'group_booking_cancelled'
   | 'group_booking_signed'
   | 'group_booking_imported'

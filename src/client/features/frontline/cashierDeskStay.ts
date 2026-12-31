@@ -226,6 +226,7 @@ export async function askDepositReturns(
     title: '多出的预付退给谁',
     prompt: `${returns.map((r) => `${r.depositNo}（${r.payerNote}）多 ${formatYuan(r.surplus)}`).join('；')}：当面退现金，写一句退给了谁`,
     placeholder: '例如：退给 A8075 本人',
+    tooShort: '写一句退给了谁，至少 2 个字',
   });
   if (!t || t.trim().length < 2) {
     toast({ tone: 'info', title: '没写退给谁，先不结', body: '多出的预付是别人付的，要写一句退给了谁（至少 2 个字）' });
@@ -247,7 +248,7 @@ export function invoiceLines(o: { paid: number; stays: readonly { tagCode: strin
 }
 
 /**
- * 结清以后这张结账单的发票几行，与服务端能开的同一个口径（sales-invoices.ts：只算现金类收款）：储值在充值时开（CW13）、挂账按对方回款开，
+ * 结清以后这张结账单的发票几行，与服务端能开的同一个口径（sales-invoice-sources.ts：只算现金类收款，谁付款谁开）：储值在充值时开（CW13）、挂账按对方回款开，
  * 不算进来，另写一行说清去哪开（试营业前排查：原来把储值也算进「可开发票」，照着申请会被拒）；别人替这几张先付、这次抵掉的
  * （按押金编号对上抵扣行）由付款人开
  */
@@ -266,6 +267,6 @@ export function checkoutInvoice(detail: CheckoutDetail, stays: readonly { tagCod
   });
   const others = paidByOthers.reduce((n, d) => n + d.amount, 0);
   const lines = invoiceLines({ paid: Math.max(0, paid - others), stays, paidByOthers });
-  // 没有现金类收款、也没有买单不离场的：不写「可开发票 ¥0.00」
-  return [...(elsewhere.length && paid - others <= 0 && !stays.length ? lines.slice(1) : lines), ...elsewhere];
+  // 没有现金类收款、也没有买单不离场的（全用储值付、全挂账、整单免掉、券全抵）：不写「可开发票 ¥0.00」
+  return [...(paid - others <= 0 && !stays.length ? lines.slice(1) : lines), ...elsewhere];
 }

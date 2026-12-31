@@ -37,6 +37,8 @@ export type DeskAsk = (a: {
   placeholder?: string;
   fallback?: string;
   swipe?: 'off';
+  /** 敲的字不够 2 个时留在这一问、写这一句（deskKit.tsx 的 Ask.tooShort） */
+  tooShort?: string;
 }) => Promise<string | null>;
 
 /** 储值那几笔收款并进消费密码、当场凭证编号（只在发的时候并，不存进待确认记录） */
@@ -392,7 +394,9 @@ export function useDeskMember(o: {
   /** 撤下会员（CX66）：写原因；要授权的先请值班经理 */
   const detach = async (x: MemberVisit) => {
     if (!x.member) return toast({ tone: 'info', title: `手牌 ${x.tag.code} 上没有会员` });
-    const reason = (await ask({ title: '撤下会员', prompt: `手牌 ${x.tag.code} 撤下会员「${x.member.name}」：为什么撤？（至少 2 个字）`, placeholder: '例如 刷错卡了' }))?.trim();
+    const reason = (
+      await ask({ title: '撤下会员', prompt: `手牌 ${x.tag.code} 撤下会员「${x.member.name}」：为什么撤？（至少 2 个字）`, placeholder: '例如 刷错卡了', tooShort: '原因至少写 2 个字' })
+    )?.trim();
     if (!reason) return;
     if (reason.length < 2) return toast({ tone: 'error', title: '原因至少写 2 个字' });
     const submit = async (grantId?: string) => {

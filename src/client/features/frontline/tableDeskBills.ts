@@ -9,7 +9,8 @@ import { MAX_TABLES_PER_CHECKOUT, type PendingDish, type TableCheckoutPreview, t
 import { formatYuan } from '@shared/money';
 import { serviceFeeText } from '@shared/table-charges';
 import type { FrontdeskPendingOp } from '../frontdesk/pending';
-import { guestOf, matchTable, type Tile } from './tableDeskModel';
+import { markIds } from './tableDeskAddons';
+import { asTagCode, guestOf, matchTable, type Tile } from './tableDeskModel';
 
 /** 转挂账、还没结的单（GET /api/dining/tables/parked，旧版「挂账中」同一个接口） */
 export interface ParkedBill {
@@ -47,7 +48,7 @@ export function briefOf(d: TableSessionDetail): TableSessionBrief {
     openedByName: d.openedByName,
     amount: d.amount,
     lineCount: d.lines.filter((l) => l.status === 'active').length,
-    pendingDishes: d.pending.reduce((n, p) => n + p.quantity, 0),
+    pendingDishes: d.pending.reduce((n, p) => n + Math.max(0, p.quantity - (p.servedQty ?? 0)), 0),
     mergedInto: d.mergedInto?.sessionId ?? null,
     oldestWaitingAt: waiting.length ? waiting.sort()[0]! : null,
   };
@@ -110,6 +111,27 @@ export function sameTableBills(t: Tile | null): { id: number; label: string; amo
     { id: t.session.id, label: guestOf(t.session), amount: t.session.amount, sessionNo: t.session.sessionNo, main: true },
     ...(t.shared ?? []).map((x) => ({ id: x.id, label: x.guestLabel || x.sessionNo, amount: x.amount, sessionNo: x.sessionNo, main: false })),
   ];
+}
+
+/**
+ * 结完账这几张桌接下来怎么办（settled 是这次结掉的几次开台）。拼台的桌还有别的单没结：客人还坐着，按 F9 清台会被拒，
+ * 写清还有几拨、哪几拨（试营业前排查，2026-12-31：原来照样写「收拾好按 F9 清台」）；都结完的才叫他收拾。挂账的单不占桌，不写
+ */
+export function afterSettled(tables: readonly Tile[], settled: readonly number[], clearAfterCheckout: boolean | undefined): string {
+  const here = tables.map((t) => ({ name: t.name, bills: sameTableBills(t) })).filter((t) => t.bills.some((b) => settled.includes(b.id)));
+  const rest = here.map((t) => ({ name: t.name, left: t.bills.filter((b) => !settled.includes(b.id)) })).filter((t) => t.left.length > 0);
+  const clean = clearAfterCheckout !== false;
+  const still = rest
+    .map((t) => `${t.name} 拼台还有 ${t.left.length} 拨没结（${t.left.map((b) => `${b.label} ${formatYuan(b.amount)}`).join('、')}）：都结完${clean ? '、收拾好再按 F9 清台' : '，桌台才空出来'}。`)
+    .join('');
+  if (here.length === rest.length) return still;
+  const done = rest.length
+    ? here
+        .filter((t) => !rest.some((r) => r.name === t.name))
+        .map((t) => t.name)
+        .join('、')
+    : '';
+  return `${clean ? `${done ? `${done} ` : '桌子'}转「待清台」，收拾好按 F9 清台。` : `${done ? `${done} ` : '桌台'}空出来了。`}${still}`;
 }
 
 /** 一次开台是哪张桌（看板上的主单、拼台的另一张、挂账的）：「结果待确认」写「桌 A01」 */
@@ -186,6 +208,16 @@ export function jumpTarget(params: URLSearchParams, tables: readonly Tile[], par
   return billTarget(into ?? sid, tables, parked);
 }
 
+/** 点单页「客人坐哪桌」去开台时带来的手牌（?pick=桌台号&tag=手牌）：开这张桌问主牌时先填好 */
+export interface CarriedTag {
+  tableId: number;
+  tag: string;
+}
+export function carriedTag(params: URLSearchParams, at: ReturnType<typeof resumeTarget>): CarriedTag | null {
+  const tag = asTagCode(params.get('tag') ?? '');
+  return tag && at?.tableId ? { tableId: at.tableId, tag } : null;
+}
+
 // ───────────── 单道菜的标记（照旧版 DishFlags.tsx） ─────────────
 
 export type MarkPatch = { hold?: boolean; urgent?: boolean; takeaway?: boolean };
@@ -202,19 +234,19 @@ export interface MarkOption {
 
 /**
  * 选中这道菜能改的标记：还没开始做的能等叫 / 起菜，没出餐的能加急 / 取消加急，都能打包 / 不打包；套餐里单独出的还有没开始做的，
- * 能其中一道等叫 / 起菜；这张单还没开始做的有两道以上时，整单等叫（都在等叫时是整单起菜）。只是标记，不动金额
+ * 能其中一道等叫 / 起菜；这张单还没开始做的有两道以上时，整单等叫（都在等叫时是整单起菜）。只是标记，不动金额。
+ * addons 是挂在这道菜上、还没上的加料：标记跟着主菜一起改（试营业前排查，2026-12-31：原来只改主菜，起了菜加料还在等叫）
  */
-export function markOptions(p: PendingDish | undefined, pending: readonly PendingDish[]): MarkOption[] {
+export function markOptions(p: PendingDish | undefined, pending: readonly PendingDish[], addons: readonly PendingDish[] = []): MarkOption[] {
   const out: MarkOption[] = [];
   if (p) {
-    if (p.status === 'queued')
-      out.push(
-        p.hold
-          ? { label: '起菜', sub: '去掉等叫，厨房开始做', ids: [p.id], patch: { hold: false }, done: `${p.name} 已起菜` }
-          : { label: '等叫', sub: '先不做，客人叫了再按 F2 起菜', ids: [p.id], patch: { hold: true }, done: `${p.name} 等叫` },
-      );
-    if (p.status !== 'done') out.push({ label: p.urgent ? '取消加急' : '加急', sub: '厨房屏上标出来', ids: [p.id], patch: { urgent: !p.urgent }, done: `${p.name} ${p.urgent ? '取消加急' : '加急'}` });
-    out.push({ label: p.takeaway ? '不打包' : '打包', sub: '出品时装打包盒', ids: [p.id], patch: { takeaway: !p.takeaway }, done: `${p.name} ${p.takeaway ? '不打包' : '打包'}` });
+    const mark = (label: string, sub: string, patch: MarkPatch, done: string) => out.push({ label, sub, ids: markIds(p, addons, patch), patch, done: `${p.name} ${done}` });
+    if (p.status === 'queued') {
+      if (p.hold) mark('起菜', '去掉等叫，厨房开始做', { hold: false }, '已起菜');
+      else mark('等叫', '先不做，客人叫了再按 F2 起菜', { hold: true }, '等叫');
+    }
+    if (p.status !== 'done') mark(p.urgent ? '取消加急' : '加急', '厨房屏上标出来', { urgent: !p.urgent }, p.urgent ? '取消加急' : '加急');
+    mark(p.takeaway ? '不打包' : '打包', '出品时装打包盒', { takeaway: !p.takeaway }, p.takeaway ? '不打包' : '打包');
     // 套餐里单独出的那几道（包房套餐的每一道、普通套餐在别的档口的）：一道道等叫 / 起菜
     const waiting = (p.parts ?? []).filter((x) => x.status === 'queued');
     if (waiting.length) out.push({ label: '套餐里的一道：等叫 / 起菜', sub: `单独出的还有 ${waiting.length} 道没开始做，其余照常`, ids: waiting.map((x) => x.id), patch: {}, parts: true, done: '' });

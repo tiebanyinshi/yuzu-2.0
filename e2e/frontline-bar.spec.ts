@@ -743,6 +743,52 @@ test.describe('前端线 · 吧台（新版）· 照旧版补的', () => {
     }
   });
 
+  // 试营业前排查，2026-12-31：推完一单选中的自动换成下一单，手快多按的几下原来把排在后面的客人也记成了「已取餐」
+  test('待取餐连着按几下空格（不是按住不放）：只推选中的那一单，自动换上来的下一单不动；自己点选了换一单，马上能按', async ({ page }, testInfo) => {
+    test.skip(testInfo.project.name !== '门店电脑', '会下单、推进，只在门店电脑尺寸跑一次');
+    test.setTimeout(120_000);
+    await login(page, 'linlan');
+    let ids: Awaited<ReturnType<typeof setUp>> | null = null;
+    const visits: number[] = [];
+    try {
+      await withTrackServed(page, async () => {
+        ids = await setUp(page);
+        const cups: { id: number; no: string }[] = [];
+        for (const g of await checkin(page, ['E2E 吧台连按甲', 'E2E 吧台连按乙'])) {
+          visits.push(g.visitId);
+          await order(page, g.visitId, ids.drink, DRINK.price);
+          const k = (await cupsOf(page, g.visitId)).find((x) => x.name === DRINK.name)!;
+          await send(page, 'post', `/api/kitchen/items/${k.id}/done`, { from: 'queued' });
+          cups.push({ id: k.id, no: await lastPickup(page, g.visitId) });
+        }
+        const [a, b] = [cups[0]!, cups[1]!];
+        const serves: string[] = [];
+        page.on('request', (r) => {
+          const path = new URL(r.url()).pathname;
+          if (r.method() === 'POST' && /^\/api\/kitchen\/items\/\d+\/serve$/.test(path)) serves.push(path);
+        });
+        await page.goto(NEW_URL);
+        await page.getByTestId('bar-tab-ready').click();
+        await pickCard(page.getByTestId(`bar-ticket-${a.no}`));
+        const input = page.getByTestId('bar-input');
+        await input.focus();
+        for (let i = 0; i < 4; i++) await page.keyboard.press(' ', { delay: 100 });
+        await expect.poll(() => statusOf(page, a.id)).toBe('served');
+        await expect(page.getByTestId('bar-desk')).not.toHaveAttribute('data-busy');
+        expect(serves).toEqual([`/api/kitchen/items/${a.id}/serve`]);
+        expect(await statusOf(page, b.id)).toBe('done');
+        // 自己点了乙那一单：不用等，按一下就取
+        await pickCard(page.getByTestId(`bar-ticket-${b.no}`));
+        await input.focus();
+        await stepTo(page, ' ', b.id, 'served');
+        expect(serves).toEqual([a, b].map((x) => `/api/kitchen/items/${x.id}/serve`));
+        await expect(page.locator('[role="dialog"]')).toHaveCount(0);
+      });
+    } finally {
+      await tearDown(page, visits, ids);
+    }
+  });
+
   test('只有点单权限的：F5、F4 撤回开始做都不让按（不发请求），撤回已取能按；只有厨房出品的 F5 能按', async ({ page, browser }, testInfo) => {
     test.skip(testInfo.project.name !== '门店电脑', '会下单、推进、撤回、临时改收银员的权限，只在门店电脑尺寸跑一次');
     test.setTimeout(150_000);

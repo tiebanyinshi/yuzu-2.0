@@ -188,6 +188,11 @@ export function reasonProblem(v: string): string | null {
 /** 柜子上的几样写操作：锁定、解锁、报修、修好了、暂停使用、恢复 */
 export type TagOp = 'lock' | 'unlock' | 'repair' | 'fixed' | 'pause' | 'resume';
 export const TAG_OP_LABELS: Record<TagOp, string> = { lock: '锁定', unlock: '解锁', repair: '报修', fixed: '修好了', pause: '暂停使用', resume: '恢复使用' };
+/**
+ * 拼进「X 了」「没 X」「还没 X」里的那个词：「修好了」自己带「了」，直接拿上面那张表拼会多一个字
+ * （「A8181 修好了了」「还没修好了」，试营业前排查，2026-12-31）
+ */
+export const tagOpVerb = (op: TagOp): string => TAG_OP_LABELS[op].replace(/了$/, '');
 
 /** 柜子现在的样子是不是这一笔要的结果（查回、手牌板刷新以后核对用） */
 export function tagOpDone(op: TagOp, t: Pick<BoardTag, 'locked' | 'serviceStatus'>): boolean {

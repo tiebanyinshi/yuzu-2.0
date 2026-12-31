@@ -9,8 +9,10 @@ import type { BillLine } from '../src/shared/frontdesk';
 import { kitchenAttentionItems, noPaperText, type KitchenNoPaper } from '../src/shared/kitchen-print';
 import { noPaperDishes } from '../src/client/features/dining/NoPaperNotice';
 import type { Target } from '../src/client/features/frontline/orderDeskCart';
-import { isTableDish, lacksSeat, seatOf, tableNamed, whoText } from '../src/client/features/frontline/orderDeskSeat';
-import { lineState } from '../src/client/features/frontline/tableDeskModel';
+import { savedFor, urlMatches, type SavedCart } from '../src/client/features/frontline/orderDeskCart';
+import { askSeat, isTableDish, lacksSeat, openTableHref, seatOf, tableNamed, whoText } from '../src/client/features/frontline/orderDeskSeat';
+import { carriedTag, jumpTarget } from '../src/client/features/frontline/tableDeskBills';
+import { lineState, type Tile } from '../src/client/features/frontline/tableDeskModel';
 
 const A05 = { sessionId: 7, name: 'A05', area: '散桌' };
 const guest = (g: Partial<DiningGuest> = {}, room?: { key: string; code: string }): Target =>
@@ -51,6 +53,46 @@ test('这一单送到哪张桌', async ({ step }) => {
     expect(tableNamed('A1', tables)).toBeNull();
     expect(tableNamed('b1', tables)?.name).toBe('B1');
     expect(tableNamed('B001', tables)).toBeNull();
+  });
+});
+
+test('「客人坐哪桌」敲的桌还空着、去桌台页开台：桌号、手牌、菜都带着（试营业前排查，2026-12-31：原来只跳过去，三样都要重敲）', async ({ step }) => {
+  const a05 = { id: 5, name: 'A05', state: 'available', session: null } as unknown as TablesBoard['tables'][number];
+  const toDesk = async (hasCart: boolean) => {
+    const subs: (string | undefined)[] = [];
+    const answers = ['a5', 'desk'];
+    const kit = {
+      askFor: async (a: { options?: { value: string; sub?: string }[] }) => {
+        subs.push(a.options?.find((o) => o.value === 'desk')?.sub);
+        return answers.shift() ?? null;
+      },
+    } as unknown as Parameters<typeof askSeat>[0]['kit'];
+    return { to: await askSeat({ kit, toast: () => undefined, tables: async () => [a05], tagCode: 'A8069', dish: '沙姜炒鸡', roomNo: null, hasCart, staffId: 1 }), sub: subs[1] };
+  };
+  await step('选「去桌台页」：地址带着这张桌、这张手牌，选项上写会带什么过去', async () => {
+    const r = await toDesk(true);
+    expect(r.to).toEqual({ href: openTableHref(5, 'A8069') });
+    expect(r.sub).toBe('选中桌 A05、带上手牌 A8069；这一单先留着，开好台从那一桌点「加菜」回来接着点');
+    expect((await toDesk(false)).sub).toBe('选中桌 A05、带上手牌 A8069');
+  });
+  await step('桌台页认得出：选中 A05，问主牌时先填 A8069；没带手牌、桌台没有了的不填', () => {
+    const at = (href: string) => new URL(href, 'http://yuzu.test');
+    const url = at(openTableHref(5, 'A8069'));
+    expect(url.pathname).toBe('/crm/dining/tables');
+    const tables = [a05 as unknown as Tile];
+    expect(jumpTarget(url.searchParams, tables, [])).toEqual({ tableId: 5, bill: null });
+    expect(carriedTag(url.searchParams, jumpTarget(url.searchParams, tables, []))).toEqual({ tableId: 5, tag: 'A8069' });
+    expect(carriedTag(new URLSearchParams('pick=5'), { tableId: 5, bill: null })).toBeNull();
+    expect(carriedTag(url.searchParams, jumpTarget(url.searchParams, [], []))).toBeNull();
+  });
+  await step('开好台从那一桌点「加菜」回来：原来那一单改点给这张桌；从别的桌进来的不放', () => {
+    const kept = { staffId: 1, at: 0, target: { kind: 'guest', visitId: 1, tag: 'A8069', room: null, label: '手牌 A8069' }, lines: [], orderNote: '', toRoom: true, toTable: 'A05' } as SavedCart;
+    const open = (sid: number) => (sid === 70 ? { sessionId: 70, name: 'A05' } : sid === 80 ? { sessionId: 80, name: 'B01' } : null);
+    const back = savedFor(kept, new URLSearchParams('table=70'), open);
+    expect(back).toMatchObject({ toRoom: false, target: { kind: 'table', sessionId: 70, label: '桌 A05' } });
+    expect(urlMatches(back, new URLSearchParams('table=70'))).toBe(true);
+    for (const q of ['table=80', 'table=99', '']) expect(savedFor(kept, new URLSearchParams(q), open)).toBe(kept);
+    expect(savedFor({ ...kept, toTable: undefined }, new URLSearchParams('table=70'), open).target.kind).toBe('guest');
   });
 });
 

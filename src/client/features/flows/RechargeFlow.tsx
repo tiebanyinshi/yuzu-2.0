@@ -222,6 +222,8 @@ function RechargeSteps({ member, onClose, onSwitchToConsume, due, onPhase }: Rec
   const busy = isBusy(op.state);
   const locked = isLocked(op.state);
   const shiftReady = useShiftReady();
+  // 「确认入账」灰着时写在按钮上方的原因（试营业前排查，2026-12-31：开班那一块在页面最上面，滚下来就只看到一个灰按钮）
+  const shiftWhy = shiftReady.loading || shiftReady.ready ? null : (shiftReady.checkMessage ?? '还没开班：在这一页最上面敲备用金、按回车开班，再确认入账');
   const [scanning, setScanning] = useState(false);
   const phase: Phase = op.state.status === 'success' ? 'done' : busy || locked || op.adopted || payTx || scanning ? 'locked' : 'open';
   useEffect(() => onPhase(phase), [phase, onPhase]);
@@ -295,7 +297,8 @@ function RechargeSteps({ member, onClose, onSwitchToConsume, due, onPhase }: Rec
         onClose={onClose}
         closeDisabled={op.state.status === 'submitting'}
         footer={
-          <div className="flex gap-2.5">
+          <div className="flex flex-wrap gap-2.5">
+            {shiftWhy ? <p className="basis-full text-sm text-clay">{shiftWhy}</p> : null}
             <Button
               variant="secondary"
               size="lg"

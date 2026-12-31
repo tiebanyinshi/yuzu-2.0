@@ -81,7 +81,7 @@ export function ActivityRow({
           </span>
         )}
         <DeltaLine label="本金" cents={row.principalDelta} struck={reversed} emphasize={row.entryType !== 'recharge'} />
-        {invoice && row.entryType === 'recharge' && row.rechargeId && (row.paidAmount ?? 0) > 0 && <InvoiceRequestButton sourceType="recharge" sourceId={row.rechargeId} />}
+        {invoice && row.entryType === 'recharge' && row.rechargeId && (row.paidAmount ?? 0) > 0 && <InvoiceRequestButton sourceType="recharge" sourceId={row.rechargeId} mark={row.invoice} />}
         {row.bonusDelta !== 0 && <DeltaLine label="赠金" cents={row.bonusDelta} struck={reversed} bonus />}
         {onReverse && row.entryType === 'consume' && !reversed && row.consumptionId && !row.checkoutNo && (
           <Button

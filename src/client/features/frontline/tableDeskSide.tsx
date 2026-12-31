@@ -247,12 +247,13 @@ export function DetailBox({
               onClick={() => onLine(i)}
               data-testid={`tables-line-${l.name}`}
               className={cn(
-                'tap relative flex w-full items-center gap-2 rounded-[10px] border px-2.5 py-1.5 text-left',
+                // 手持（商米 V3）上菜名占满一行、状态和金额换到下一行：原来「厨房没收到纸单」把菜名压得只剩一个字（试营业前排查，2026-12-31）
+                'tap relative flex w-full items-center gap-2 rounded-[10px] border px-2.5 py-1.5 text-left max-sm:flex-wrap max-sm:justify-end max-sm:gap-y-0.5',
                 i === cur ? 'border-yuzu bg-yuzu-soft/40' : 'border-transparent',
                 l.voided && 'opacity-60',
               )}
             >
-              <span className="min-w-0 flex-1">
+              <span className="min-w-0 flex-1 max-sm:basis-full">
                 <span className={cn('block truncate text-[13.5px] font-semibold', l.voided && !l.gift && 'line-through')}>
                   {l.name} <span className="num text-ink-3">×{l.quantity}</span>
                 </span>
@@ -320,7 +321,7 @@ export const TABLE_RULES = [
   '开台：散桌、景观包厢三步（桌号 → 人数，回车按座位数 → 感应主牌，没有手牌的空着回车两次）；别的区两步（桌号 → 人数）。不问称呼、会员，要登记在 F5 第三步。主牌记在称呼里，餐费记在桌上、在这里结；收银台结这张手牌时会提醒桌上还有多少没结。挂手牌、收银台一起结暂未开放。',
   '一张手牌不能在两张桌当主牌；没有在店客人的手牌不能挂。',
   '回车加菜：跳到新版点单页，带着这一桌；能点哪些出品口照点单页（你的岗位不能下的菜在那边灰掉）。',
-  'F2 起菜：这一桌（含并进来的桌）等叫的菜一起起。F3 催菜：催选中的这道。F4 划菜：厨房出餐以后才能划，几份的问上了几份，一次输完。',
+  'F2 起菜：这一桌（含并进来的桌）等叫的菜一起起。F3 催菜：催选中的这道。F4 划菜：厨房出餐以后才能划，几份的问上了几份，一次输完。加料跟着主菜一起起、一起划；主菜先上了的，加料出餐以后在这一行再按 F4。',
   'Del 退菜：照柚子选责任岗位、写原因；不超过小额上限直接退，超过的经理当场授权（经理输自己的账号密码）。按出品状态分（没出品直接撤、水吧制作中撤单）、只退其中几份、提交审批、退菜单暂未开放。没有那个出品口退菜权限的退不了。',
   'F5 人数备注：人数 → 桌台备注（暂未开放）→ 称呼、会员（挂着主牌的只登记会员，要能查会员的岗位）。F6 转台：只能转到空闲桌，原因必填（数字键选）。F7 并台：一组最多 10 桌，结账时在主台一起结。',
   'F8 更多：结账、合并结账（敲另外几桌的桌号，一张结账单）、赠送选中的这道、这道菜的标记（等叫 / 起菜、加急、打包、整单等叫）、拆台、撤台（还没点菜时，原因必填）、转挂账、拼台、换到同桌另一张单、看小票、设为维修（原因、预计恢复时间都必填）、恢复使用、桌台历史；待清台的桌有返台补低消、结账单（补打、反结账）。没选桌时按 F8 看挂账中的单、结账记录。',

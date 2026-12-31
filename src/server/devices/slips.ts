@@ -25,7 +25,7 @@ import {
 import { describeDate, PAYMENT_METHOD_LABELS, PAYMENT_METHODS } from '@shared/labels';
 import { formatYuan } from '@shared/money';
 import { formatHkd } from '@shared/cashier-v8230';
-import { shiftCashConclusion } from '@shared/shift-cash';
+import { shiftCashConclusion, shiftHandBy, shiftVoidedCounts } from '@shared/shift-cash';
 import type { CheckoutPrint } from '@shared/print';
 import type { SettlementSummary } from '@shared/types';
 import { touchillMark } from '@shared/touchill-print';
@@ -435,7 +435,7 @@ export function buildShiftSlip(r: ShiftRecord, meta: SlipMeta): Buffer {
       fields: {
         shift_no: r.shiftNo,
         business_date: r.businessDate,
-        staff_or_drawer: r.drawerName ?? r.staffName,
+        staff_or_drawer: r.drawerName ?? shiftHandBy(r),
         shift_period: `${stampTextOf(r.startedAt, tz)} – ${r.endedAt ? stampTextOf(r.endedAt, tz) : '当班中'}`,
         opening_cash: yuan(r.openingCash),
         checkout_summary: [`前台结账 ${sum.checkouts.count} 张\t${yuan(sum.checkouts.total)}`, ...sum.checkoutByMethod.map((m) => `  ${methodLabel(m.method)} ${m.count}笔\t${yuan(m.amount)}`)],
@@ -451,7 +451,7 @@ export function buildShiftSlip(r: ShiftRecord, meta: SlipMeta): Buffer {
         ...(!meta.production ? [`【${meta.instanceLabel} · 不是正式服】`] : []),
         ...(!closed ? ['当班中，尚未交班（预览）'] : []),
         `班次\t${r.shiftNo}`,
-        r.drawerName ? `钱箱\t${r.drawerName}` : `交班人\t${r.staffName}`,
+        r.drawerName ? `钱箱\t${r.drawerName}` : `交班人\t${shiftHandBy(r)}`,
         `营业日\t${r.businessDate}`,
         `开班\t${stampTextOf(r.startedAt, tz)}`,
         `交班\t${r.endedAt ? stampTextOf(r.endedAt, tz) : '—'}`,
@@ -467,6 +467,7 @@ export function buildShiftSlip(r: ShiftRecord, meta: SlipMeta): Buffer {
         `应有现金\t${yuan(expectedCash)}`,
         ...(closed && r.countedCash !== null ? [`实点现金\t${yuan(r.countedCash)}`] : []),
         ...conclusion.map((text) => `核对结论\t${text}`),
+        ...shiftVoidedCounts(r, tz),
         ...(r.note ? [`备注：${r.note}`] : []),
       ],
     };
@@ -482,7 +483,7 @@ export function buildShiftSlip(r: ShiftRecord, meta: SlipMeta): Buffer {
   s.pair('班次', r.shiftNo);
   // 按钱箱交班：钱箱名与在上面待过的人；按人交班：交班人
   if (r.drawerName) s.pair('钱箱', r.drawerName).text(`当班：${shiftPeople(r, tz)}`);
-  else s.pair('交班人', r.staffName);
+  else s.pair('交班人', shiftHandBy(r));
   s.pair('营业日', r.businessDate)
     .pair('开班', stampTextOf(r.startedAt, tz))
     .pair('交班', r.endedAt ? stampTextOf(r.endedAt, tz) : '—');
@@ -535,6 +536,7 @@ export function buildShiftSlip(r: ShiftRecord, meta: SlipMeta): Buffer {
       s.pair(`港元应有（${sum.hkd?.count ?? 0} 笔）`, formatHkd(r.expectedHkd)).pair('港元实点', formatHkd(counted), { strong: true });
       if (counted !== r.expectedHkd) s.pair(counted > r.expectedHkd ? '港元长款' : '港元短款', formatHkd(Math.abs(counted - r.expectedHkd)));
     }
+    for (const text of shiftVoidedCounts(r, tz)) s.text(text);
     if ((r.expectedCash ?? 0) < 0) s.text(`应有现金为负：反结账退的现金比本班收的多 ${yuan(-(r.expectedCash ?? 0))}，这部分从别的钱箱或保险柜拿出，记成长款，与出钱那个钱箱的短款相抵。`);
   }
   if (sum.voids.length > 0) {

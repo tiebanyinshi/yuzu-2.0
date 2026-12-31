@@ -4,7 +4,7 @@
 
 import { expect } from 'vitest';
 import { test } from './steps';
-import { usageGuestText, usageHostsGuests, usageOthers, usagePrimary, type UsageDetail, type UsageGuestView } from '../src/shared/usages';
+import { usageClosedText, usageGuestText, usageHostsGuests, usageOthers, usagePrimary, type UsageDetail, type UsageGuestView } from '../src/shared/usages';
 import type { RoomCard } from '../src/shared/room-center';
 import { chargeableRoom, roomChargeTargets, tagOpenAt } from '../src/client/features/frontline/roomDeskModel';
 
@@ -54,6 +54,21 @@ test('房费挂谁、卡片上怎么写（usagePrimary、usageOthers、usageGues
     const u = usage({ perPerson: true, people: [person(1, 'A001', true), person(3, 'A003', false)] });
     expect(usageOthers(u)).toEqual([]);
     expect(usageGuestText(u)).toBe('手牌 A001 · 4 人');
+  });
+});
+
+test('结束、撤单以后的提示写房费挂着的那张（usageClosedText）', async ({ step }) => {
+  const yuan = (cents: number) => `¥${(cents / 100).toFixed(2)}`;
+  const fee = { amount: 38800, chargedMinutes: 120, openFee: 0 };
+  const said = (f: UsageDetail['fee'], o: Partial<U> = {}) => usageClosedText({ ...usage(o), usageNo: 'SY1', fee: f }, yuan);
+  await step('主手牌换过：写现在的主手牌，开单那位可能已经走了', () => {
+    const swapped = { payerVisitId: 2, payerTagCode: 'A002' };
+    expect(said(fee, swapped)).toBe('SY1 · 手牌 A002；房费 ¥388.00 已挂到手牌 A002');
+    expect(said({ ...fee, openFee: 1000 }, swapped)).toBe('SY1 · 手牌 A002；房费 ¥388.00、开台费 ¥10.00 已挂到手牌 A002');
+  });
+  await step('没换过的照旧写开单那位；撤单没有房费就不写', () => {
+    expect(said(fee)).toBe('SY1 · 手牌 A001；房费 ¥388.00 已挂到手牌 A001');
+    expect(said(null)).toBe('SY1 · 手牌 A001');
   });
 });
 

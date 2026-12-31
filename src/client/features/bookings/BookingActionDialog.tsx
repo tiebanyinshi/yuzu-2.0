@@ -286,7 +286,7 @@ export function BookingActionDialog({ board, booking: b, action, onClose }: { bo
                     }}
                   >
                     <option value="">不指定</option>
-                    <Options of={board.technicians} label={(t) => `${t.techNo} 号 ${t.name}`} />
+                    <Options of={board.technicians} label={(t) => `${t.techNo} 号 ${t.name} · ${t.gender === 'female' ? '女' : '男'}`} />
                   </Select>
                 </Field>
               )}

@@ -27,6 +27,34 @@ export const aheadText = (a: ReturnType<typeof aheadOf>) =>
 export const assignWant = (techId: number, auto = false): HoldWant => ({ kind: 'tech', act: 'assign', keys: [String(techId)], party: null, seats: null, auto });
 const manual = (hs: readonly DeskHold[] | undefined) => (hs ?? []).filter((h) => !h.auto);
 
+/**
+ * 在钟上的先问等不等（钟房规则能关）；愿意等、不用等返回 true。同一位客人自己的钟不算排在前面。
+ * 康美部、泡池的账号看不到（别处的）钟单，看板只给名册与状态：照名册上的「不空」问，说不出前面几位、几点轮到
+ * （原来当他空着，两台机器能给同一位技师各派一单；试营业前排查，2026-12-31）
+ */
+export async function askWait(
+  kit: Pick<Kit, 'askFor'>,
+  clock: (Pick<ClockroomBoard, 'sessions' | 'rules'> & { technicians?: readonly Pick<BoardTechnician, 'id' | 'busy'>[] }) | undefined,
+  t: Tech,
+  visitId: number | null,
+  nowMs: number,
+): Promise<boolean> {
+  if (!clock || !clock.rules.askQueued) return true;
+  const a = aheadOf(t.id, clock.sessions, nowMs, visitId);
+  const known = clock.sessions.some((s) => s.technicianId === t.id);
+  const busy = known ? null : (clock.technicians?.find((x) => x.id === t.id)?.busy ?? null);
+  if (!a.n && !busy) return true;
+  const v = await kit.askFor({
+    title: `${techLabel(t)} 现在不空`,
+    prompt: `${busy ? (busy.status === 'serving' ? '正在上钟' : '别处刚派了钟给他，还没上') : aheadText(a)}。客人愿意等就排上，不愿意等换一位`,
+    options: [
+      { label: '换一位', sub: '重新选技师', value: 'swap' },
+      { label: '客人愿意等，排上', sub: busy ? '排在他手上这一钟后面' : `排在前面 ${a.n} 位后面`, value: 'wait' },
+    ],
+  });
+  return v === 'wait';
+}
+
 /** 选好的技师：skipReason 是轮钟改派（不派排第一的），也算点名 */
 export interface TechPick {
   tech: BoardTechnician;
@@ -40,6 +68,8 @@ export interface TechHolds {
   named: (techId: number) => readonly DeskHold[];
   /** 点名选了他：在钟上的先问等不等；愿意等、不用等返回 true */
   waitOk: (t: Tech, visitId?: number | null) => Promise<boolean>;
+  /** 要派之前再核一次：别处可能刚派给他，这一页的钟房看板还没跟上。当场取一次，已经不空的照 waitOk 问 */
+  recheck: (t: Tech, visitId?: number | null) => Promise<boolean>;
   /** 选好以后到派出去为止替自己占着；别处点名在排他的先问，选了「换一位」不做、返回 swap */
   run: (pick: TechPick, fn: () => Promise<unknown>) => Promise<'swap' | void>;
   /** 一次填好几位的（大厅开单） */
@@ -53,23 +83,14 @@ export function useTechHolds(c: { kit: Kit; clock: ClockroomBoard | undefined; n
   const texts = useMemo(() => new Map([...all].map(([k, hs]) => [k, holdShort(hs)] as const)), [all]);
   const named = (techId: number) => manual(all.get(String(techId)));
   const go = useHeldRun(c);
+  const waitOn = (clock: ClockroomBoard | undefined, t: Tech, visitId: number | null) => askWait(latest.current.kit, clock, t, visitId, serverNowMs());
   return {
     text: (techId) => texts.get(String(techId)),
     named,
-    waitOk: async (t, visitId = null) => {
-      const { clock, kit } = latest.current;
-      if (!clock || !clock.rules.askQueued) return true;
-      const a = aheadOf(t.id, clock.sessions, serverNowMs(), visitId);
-      if (!a.n) return true;
-      const v = await kit.askFor({
-        title: `${techLabel(t)} 现在不空`,
-        prompt: `${aheadText(a)}。客人愿意等就排上，不愿意等换一位`,
-        options: [
-          { label: '换一位', sub: '重新选技师', value: 'swap' },
-          { label: '客人愿意等，排上', sub: `排在前面 ${a.n} 位后面`, value: 'wait' },
-        ],
-      });
-      return v === 'wait';
+    waitOk: (t, visitId = null) => waitOn(latest.current.clock, t, visitId),
+    recheck: async (t, visitId = null) => {
+      const got = (await latest.current.refetch()) as { data?: ClockroomBoard } | undefined;
+      return waitOn(got?.data ?? latest.current.clock, t, visitId);
     },
     run: async ({ tech: t, call, skipReason }, fn) => {
       const known = named(t.id);

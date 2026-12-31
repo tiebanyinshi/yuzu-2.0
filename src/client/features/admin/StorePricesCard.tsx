@@ -6,7 +6,8 @@
 import { useMemo, useState } from 'react';
 import { useQuery, useQueryClient } from '@tanstack/react-query';
 import { formatYuan, parseYuan } from '@shared/money';
-import { PRICE_TIER_LABELS, type PriceTier } from '@shared/catalog';
+import type { PriceTier } from '@shared/catalog';
+import { tierLabelsOf } from '@shared/technicians';
 import { api, ApiError, errorMessage } from '../../lib/api';
 import { useReasons, useSession } from '../../lib/session';
 import { invalidateDomain } from '../../lib/queryDomains';
@@ -20,10 +21,14 @@ interface Row {
   name: string;
   category: string;
   active: boolean;
+  technicianRequired: boolean;
   tier: PriceTier;
   price: number;
   storePrice: number | null;
 }
+
+/** 这一档叫什么：技师项目「专业 / 资深」，菜品等「标准 / 专业 / 优选」（试营业前排查，2026-12-31：原来技师项目也写「优选」） */
+const tierName = (r: Row) => tierLabelsOf(r)[r.tier];
 
 export function StorePricesCard() {
   const session = useSession();
@@ -104,7 +109,7 @@ export function StorePricesCard() {
                       <span className="ml-1.5 text-[12px] text-ink-3">{r.category}</span>
                       {!r.active && <span className="ml-1.5 text-[12px] text-ink-3">（已停用）</span>}
                     </td>
-                    <td className="py-2 pr-3 text-ink-2">{PRICE_TIER_LABELS[r.tier]}</td>
+                    <td className="py-2 pr-3 text-ink-2">{tierName(r)}</td>
                     <td className="num py-2 pr-3 text-right">{formatYuan(r.price)}</td>
                     <td className="py-2 pr-3">
                       <Input
@@ -113,7 +118,7 @@ export function StorePricesCard() {
                         placeholder={r.storePrice === null ? '同全公司' : ''}
                         value={draft[key] ?? (r.storePrice === null ? '' : String(r.storePrice / 100))}
                         onChange={(e) => setDraft((d) => ({ ...d, [key]: e.target.value }))}
-                        aria-label={`${r.name}${PRICE_TIER_LABELS[r.tier]}的本店价`}
+                        aria-label={`${r.name}${tierName(r)}的本店价`}
                       />
                     </td>
                     <td className="py-2 text-right whitespace-nowrap">
@@ -138,7 +143,7 @@ export function StorePricesCard() {
       <ReasonDialog
         open={!!asking}
         busy={!!busy}
-        title={asking ? `改本店价 · ${asking.row.name}（${PRICE_TIER_LABELS[asking.row.tier]}）` : '改本店价'}
+        title={asking ? `改本店价 · ${asking.row.name}（${tierName(asking.row)}）` : '改本店价'}
         description={
           asking
             ? `${asking.row.storePrice === null ? `同全公司（${formatYuan(asking.row.price)}）` : formatYuan(asking.row.storePrice)} → ${asking.price === null ? `同全公司（${formatYuan(asking.row.price)}）` : formatYuan(asking.price)}。要写原因，记进改价记录（哪家店、改前改后、谁、几点）。`

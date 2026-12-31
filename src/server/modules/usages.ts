@@ -76,6 +76,7 @@ import { loadSettings } from './settings';
 import { leisureExclusiveTypesOf, loadPlayPass, zeroForPlayPass } from './play-pass-data';
 import { leaveUsages, locateUsage } from './locations';
 import { ctxOf } from '../lib/context';
+import { clockIn } from '../lib/dates';
 import { saveRuleSetting } from '../lib/rule-settings';
 import { settingRow } from '../lib/store-settings';
 import { currentStoreId } from '../lib/store-context';
@@ -573,8 +574,9 @@ export async function openUsageTx(
       );
     }
   }
+  // 手牌写现在房费挂的那张（主手牌、付费人）：换过人的，开单那张可能已经结账走了（试营业前排查，2026-12-31：预约到店时仍写走了的那张，找不到人）
   const [busy] = await tx<{ usageNo: string; tagCode: string }[]>`
-    SELECT u.usage_no, h.code AS tag_code FROM space_usages u JOIN visits v ON v.id = u.visit_id JOIN hand_tags h ON h.id = v.tag_id
+    SELECT u.usage_no, h.code AS tag_code FROM space_usages u JOIN visits v ON v.id = coalesce(${payerVisitSql(tx)}, u.visit_id) JOIN hand_tags h ON h.id = v.tag_id
     WHERE u.status = 'open' AND u.store_id=${currentStoreId()} AND (u.space_id = ${space.id} OR u.id IN (
       SELECT r.usage_id FROM netcafe_requests r WHERE r.store_id=${currentStoreId()} AND r.target_space_id=${space.id} AND r.kind='transfer' AND r.status IN ('accepted','done')
     ))`;
@@ -604,16 +606,19 @@ export async function openUsageTx(
     }
   }
   // 8.1.37：现场开单（不是预约到店）让着已有的预订——这间房从现在起一小时内有还占着时段的预订，就提示；
-  // 是预订的客人到了请从「预约」点到店开单，确认要占用的带 useReserved（记进审计）
+  // 是预订的客人到了请从「预约」点到店开单，确认要占用的带 useReserved（记进审计）。
+  // 选了档的轰趴房占到这一档结束：档里有预订的也先提示（试营业前排查，2026-12-31：原来只看一小时，下午开 12 小时档、晚上那间已经有人约，没有任何提醒）
   let reserved: { bookingNo: string; startsAt: Date } | undefined;
   if (options.guardBookings) {
     [reserved] = await tx<{ bookingNo: string; startsAt: Date }[]>`
       SELECT booking_no, starts_at FROM bookings
       WHERE space_id = ${space.id} AND status IN ${tx(ACTIVE_BOOKING_STATUSES)}
-        AND starts_at < ${new Date(at.getTime() + 60 * 60_000)} AND ends_at > ${at}
+        AND starts_at < ${new Date(at.getTime() + Math.max(1, tierHours ?? 0) * 60 * 60_000)} AND ends_at > ${at}
       ORDER BY starts_at LIMIT 1`;
     if (reserved && !input.useReserved) {
-      throw conflict('SPACE_BOOKED', `${space.code} 一小时内有预订（${reserved.bookingNo}）：是预订的客人到了，请在「预约」里点到店开单；确认要现场占用请勾选「占用已预订的房间」`, {
+      const from = new Date(reserved.startsAt);
+      const when = from.getTime() < at.getTime() + 60 * 60_000 ? '一小时内有预订' : `${clockIn(deps.config.timezone, from)} 有预订，开 ${tierHours} 小时档会撞上`;
+      throw conflict('SPACE_BOOKED', `${space.code} ${when}（${reserved.bookingNo}）：是预订的客人到了，请在「预约」里点到店开单；确认要现场占用请勾选「占用已预订的房间」`, {
         bookingNo: reserved.bookingNo,
       });
     }

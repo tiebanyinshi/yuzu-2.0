@@ -52,6 +52,21 @@ export async function guestAtTagTable(table: TablesBoard['tables'][number], toas
   return null;
 }
 
+/**
+ * 一次开台（桌台结账的）在哪张桌上：桌上的主单，或拼台的另一张（各点各的、各结各的）。原来只认主单：拼台的那张从桌台页点「加菜」过来变成
+ * 「这一桌已经不在用餐中了」，手敲桌号又只给主单，菜记到同桌别人的账上（试营业前排查，2026-12-31）。刷手牌开的台挂手牌点，不算
+ */
+export function tableBillOf(tables: TablesBoard['tables'], sid: number) {
+  for (const t of tables) {
+    const main = t.session?.id === sid ? t.session : null;
+    const s = main ?? t.shared?.find((x) => x.id === sid);
+    if (!s) continue;
+    if (s.kind === 'tag') return null;
+    return { bill: { sessionId: sid, name: t.name, guests: s.guests, label: main?.memberName || s.guestLabel }, area: t.area, buffet: s.kind === 'buffet' };
+  }
+  return null;
+}
+
 /** 手牌、桌号、房号各查了一遍，对上了谁：只对上一个直接用，对上几个就地问是哪个，都没对上弹一句；again 是没开台的桌开了台以后回来做什么 */
 async function pickTarget(o: {
   kit: ReturnType<typeof useAsk>;
@@ -74,9 +89,16 @@ async function pickTarget(o: {
       found.push({ label: `桌 ${table.name}`, sub: `${table.session.guests} 位 · 平板开台，挂手牌 ${table.session.tagCode ?? ''}`, t: () => guestAtTagTable(table, o.toast) });
   } else if (table?.session)
     found.push({
-      label: `桌 ${table.name}`,
-      sub: `${table.session.guests} 位 · 桌台结账`,
+      label: `桌 ${table.name}${table.shared?.length ? ` · ${table.session.memberName || table.session.guestLabel || '先开的单'}` : ''}`,
+      sub: `${table.session.guests} 位 · 桌台结账${table.shared?.length ? ` · 单 ${table.session.sessionNo}` : ''}`,
       t: { kind: 'table', sessionId: table.session.id, name: table.name, guests: table.session.guests, label: table.session.memberName ?? table.session.guestLabel },
+    });
+  // 拼台的另外几张单：各点各的，问清楚是哪一张
+  for (const x of table?.shared ?? [])
+    found.push({
+      label: `桌 ${table!.name} · ${x.guestLabel || '拼台'}`,
+      sub: `拼台 · ${x.guests} 位 · 单 ${x.sessionNo}`,
+      t: { kind: 'table', sessionId: x.id, name: table!.name, guests: x.guests, label: x.guestLabel },
     });
   if (byRoom.status === 'fulfilled' && !(byTag.status === 'fulfilled' && byTag.value.visitId === byRoom.value.visitId))
     found.push({ label: `房 ${code}`, sub: `${byRoom.value.guest} · 手牌 ${byRoom.value.tagCode}`, t: { kind: 'guest', g: byRoom.value } });
@@ -96,22 +118,28 @@ export const closedIn = (g: Pick<DiningGuest, 'roomClosed'>, sells: readonly Ord
 /** 「水吧、果吧」 */
 export const switchNames = (list: readonly { outlet: OrderSwitch }[]) => list.map((x) => ORDER_SWITCH_LABELS[x.outlet]).join('、');
 
+export type RoomGuest = Pick<DiningGuest, 'roomClosed' | 'deliverRoom' | 'tagCode'>;
+/** 按房号选的客人、那间房没开放点单的几处：哪几处、怎么点得成（选人时弹的、点单页一直写着的、下单键上的都是这一句）；都开着为 null */
+export function closedText(g: RoomGuest, sells: readonly OrderSwitch[] = ORDER_SWITCHES): { title: string; how: string; all: boolean } | null {
+  const closed = closedIn(g, sells);
+  if (!closed.length) return null;
+  const byTag = closed.filter((x) => x.byTag);
+  const byTable = closed.filter((x) => !x.byTag);
+  return {
+    title: `房 ${g.deliverRoom} 没有开放${switchNames(closed)}点单`,
+    how: [byTag.length && `${switchNames(byTag)}改敲手牌 ${g.tagCode} 就能下`, byTable.length && `${switchNames(byTable)}要选桌台点`].filter(Boolean).join('；'),
+    all: closed.length === sells.length,
+  };
+}
+
 /**
  * 点单页、吧台敲一个号找「点给谁」（pickTarget）。按房号找来的、那间房没开放点单的（休息床、按摩房这些默认都不开），选人这一刻就说、说怎么点得成
  * （试营业前排查，2026-12-31）：原来认得出客人、加得了菜，到下单才被拒（ROOM_ORDER_CLOSED）。人照样选中：看点菜单、催菜用得着
  */
 export async function whichTarget({ sells = ORDER_SWITCHES, ...o }: Parameters<typeof pickTarget>[0] & { sells?: readonly OrderSwitch[] }): Promise<FoundTarget | null> {
   const t = await pickTarget(o);
-  const closed = t?.kind === 'guest' ? closedIn(t.g, sells) : [];
-  if (t?.kind === 'guest' && closed.length) {
-    const byTag = closed.filter((x) => x.byTag);
-    const byTable = closed.filter((x) => !x.byTag);
-    o.toast({
-      tone: closed.length === sells.length ? 'error' : 'info',
-      title: `房 ${t.g.deliverRoom} 没有开放${switchNames(closed)}点单`,
-      body: [byTag.length && `${switchNames(byTag)}改敲手牌 ${t.g.tagCode} 就能下`, byTable.length && `${switchNames(byTable)}要选桌台点`].filter(Boolean).join('；'),
-    });
-  }
+  const c = t?.kind === 'guest' ? closedText(t.g, sells) : null;
+  if (c) o.toast({ tone: c.all ? 'error' : 'info', title: c.title, body: c.how });
   return t;
 }
 

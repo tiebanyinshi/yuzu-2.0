@@ -6,6 +6,7 @@
 import { useEffect, useLayoutEffect, useRef, useState, type RefObject } from 'react';
 import { useQueryClient } from '@tanstack/react-query';
 import type { CheckoutDetail } from '@shared/checkout';
+import { formatYuan } from '@shared/money';
 import { payKeys } from '../pay/ScanPay';
 
 export const SETTLE_PAUSE_MS = 600;
@@ -54,7 +55,16 @@ type AskFor = (a: { title: string; prompt: string; options?: { label: string; su
  * 默认（直接回车）是「还没到账」，看到了到账要按 2 或 ↓ 再回车。问的时候写上敲好的交易号（SY 第二批：问在等待卡里，框里这时是回答）；
  * 没记的那一句由 say 写（收银台写在等待卡里，不弹到屏幕顶上）
  */
-export async function confirmArrived(askFor: AskFor, say: (t: { title: string; body?: string }) => void, label: string, amountText: string, add: () => void, ref = ''): Promise<void> {
+export async function confirmArrived(
+  askFor: AskFor,
+  say: (t: { title: string; body?: string }) => void,
+  label: string,
+  amountText: string,
+  add: () => void,
+  ref = '',
+  /** 没到账：敲好的交易号选中——直接回车还是这一个，再扫一次整段换掉、不接在后面（原来接成 “旧号+新号”，试营业前排查，2026-12-31） */
+  keep?: () => void,
+): Promise<void> {
   const r = await askFor({
     title: `${label} 到账 ${amountText}`,
     prompt: `在${label}上看到到账 ${amountText} 了吗？没看到先别记${ref ? `（交易号 ${ref}）` : ''}`,
@@ -63,9 +73,28 @@ export async function confirmArrived(askFor: AskFor, say: (t: { title: string; b
       { label: `已看到到账 ${amountText}`, sub: '记下这一笔', value: 'yes' },
     ],
   });
-  if (r === 'yes') add();
-  else say({ title: `${label} 这一笔没记`, body: '看到到账再按回车登记' });
+  if (r === 'yes') return add();
+  say({ title: `${label} 这一笔没记`, body: '看到到账再按回车登记' });
+  keep?.();
 }
+
+/** 收银台用的那一问：没记的那一句写在等待卡里（note），敲好的交易号留着并选中（confirmArrived 的 keep） */
+export const askArrived =
+  (o: { askFor: AskFor; note: (t: { tone: 'info'; title: string; body?: string }) => void; inputRef: RefObject<HTMLInputElement | null> }) =>
+  (label: string, amount: number, add: () => void, ref: string): void =>
+    void confirmArrived(
+      o.askFor,
+      (t) => o.note({ tone: 'info', ...t }),
+      label,
+      formatYuan(amount),
+      add,
+      ref,
+      () =>
+        window.setTimeout(() => {
+          o.inputRef.current?.focus();
+          o.inputRef.current?.select();
+        }, 0),
+    );
 
 /**
  * 正在收款的手牌已经结过账了：退出收款，别再收一遍。两种来路——

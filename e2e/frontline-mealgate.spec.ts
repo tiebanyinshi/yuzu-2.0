@@ -251,11 +251,11 @@ test.describe('前端线 · 餐厅入口（新版）', () => {
       await page.getByTestId(`mealgate-row-${rowA.id}`).click();
       await page.keyboard.press('F8');
       await expect(page.getByTestId('ask-panel')).toContainText(`作废登记 · 手牌 ${a}`);
+      // 原因只敲了 1 个字：留在这一问、写清至少几个字，接着敲就行，不把整句关掉从头来（试营业前排查，2026-12-31）
       await typeEnter(page, 'x');
-      await expect(page.getByText('作废原因至少写 2 个字')).toBeVisible();
-      await page.keyboard.press('F8');
-      await expect(page.getByTestId('ask-panel')).toBeVisible();
-      await typeEnter(page, 'E2E 刷错了');
+      await expect(page.getByTestId('ask-hint')).toContainText('作废原因至少写 2 个字');
+      await expect(page.getByTestId('ask-panel')).toContainText(`作废登记 · 手牌 ${a}`);
+      await typeEnter(page, ' E2E 刷错了');
       await expect(page.getByTestId('mealgate-recent')).toContainText('登记作废了');
       await expect.poll(async () => (await entriesOf(page, visits)).find((e) => e.id === rowA.id)?.voided).toBe(true);
       // 作废的照样算在「今天共 n 条」里，另写作废了几条（这一条作废了，至少 1 条）

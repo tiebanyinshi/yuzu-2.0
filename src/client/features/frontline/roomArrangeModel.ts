@@ -12,7 +12,7 @@ import { itemCategoryKey, itemCategoryTabs, matchesItemSearch, type PriceTier } 
 import type { BoardTechnician } from '@shared/clockroom';
 import { normalizeTagCode } from '@shared/frontdesk';
 import type { ImageRef } from '@shared/requests';
-import { isLobbyBusinessType, type RoomCard, type RoomGuestBooking, type RoomGuestLookup } from '@shared/room-center';
+import { isLobbyBusinessType, stuckInRoom, type RoomCard, type RoomGuestBooking, type RoomGuestLookup } from '@shared/room-center';
 import { isBathVenueItem, type RoomWaitView } from '@shared/room-waits';
 import { bookingCallType } from '@shared/tech-bookings';
 import type { CallType, TechnicianRules } from '@shared/technicians';
@@ -861,7 +861,7 @@ export function planArrange(rows: readonly ArrangeRow[], env: ArrangeEnv): { pla
     const before = rows.slice(0, i);
     const g = r.guest;
     if (!g) return say(row, r.lookupError ?? (r.tag.trim() ? '手牌还没查到客人：在手牌框里按回车查' : '请刷手牌'));
-    if (g.registeredIn) return say(row, `手牌 ${g.tagCode} 的客人还登记在 ${g.registeredIn}：先在康美养生退房，或用「换房」`);
+    if (stuckInRoom(g)) return say(row, `手牌 ${g.tagCode} 的客人还登记在 ${g.registeredIn}：先在康美养生退房，或用「换房」`);
     const same = before.findIndex((x) => x.guest?.visitId === g.visitId);
     if (same >= 0) return say(row, `手牌 ${g.tagCode} 和第 ${same + 1} 位是同一位客人：一位客人一列`);
     if (env.pendingVisit(g.visitId)) return say(row, `手牌 ${g.tagCode} 上一笔挂账结果待确认：先到康美养生查回或作废，再安排`);
@@ -935,7 +935,7 @@ export function planArrange(rows: readonly ArrangeRow[], env: ArrangeEnv): { pla
   for (const d of drafts) {
     let tech = d.named;
     if (!tech) {
-      tech = rotationQueue([...env.techs], d.item, env.rules, dualTierFor(d.item, null, d.r.tier)).find((t) => !used.has(t.id)) ?? null;
+      tech = rotationQueue([...env.techs], d.item, env.rules, dualTierFor(d.item, null, d.r.tier), env.now).find((t) => !used.has(t.id)) ?? null;
       if (tech) used.add(tech.id);
     }
     const dual = dualTierFor(d.item, d.named ? tech : null, d.r.tier);

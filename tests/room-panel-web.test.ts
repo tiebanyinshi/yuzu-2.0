@@ -228,4 +228,117 @@ describe('包房钟控轻量化云端热页（src/client/public/room-panel）', 
     );
     expect(isBusy()).toBe(true);
   });
+
+  // 试营业前排查，2026-12-31：没权限的账号打开，顶上写「连接中断」、中间写「暂时连不上门店系统」，店员去查网线
+  it('没同步成按原因写：401、403 写「没有权限」，断网、5xx 才写「连接中断」；好了以后收起来', () => {
+    type Reply = { status: number; body?: unknown };
+    interface El {
+      tag: string;
+      textContent: string;
+      className: string;
+      children: El[];
+      readonly firstChild: El | null;
+      [k: string]: unknown;
+    }
+    const makeEl = (tag = 'div'): El => ({
+      tag,
+      textContent: '',
+      className: '',
+      value: '',
+      disabled: false,
+      children: [],
+      get firstChild() {
+        return this.children[0] ?? null;
+      },
+      appendChild(child: El) {
+        this.children.push(child);
+        return child;
+      },
+      removeChild(child: El) {
+        this.children = this.children.filter((x) => x !== child);
+      },
+      addEventListener() {},
+    });
+    const textOf = (n: El): string => [n.textContent, ...n.children.map(textOf)].filter(Boolean).join(' ');
+
+    /** 打开页面：接口照 reply 回；again 再同步一次 */
+    const open = (first: (path: string) => Reply) => {
+      let reply = first;
+      const byId = new Map<string, El>();
+      const get = (id: string) => byId.get(id) ?? byId.set(id, makeEl()).get(id)!;
+      const clicks = new Map<string, () => void>();
+      get('btn-refresh').addEventListener = ((_: string, fn: () => void) => clicks.set('refresh', fn)) as never;
+      class FakeXHR {
+        readyState = 0;
+        status = 0;
+        responseText = '';
+        path = '';
+        onreadystatechange: () => void = () => {};
+        open(_: string, path: string) {
+          this.path = path;
+        }
+        setRequestHeader() {}
+        send() {
+          const r = reply(this.path);
+          this.readyState = 4;
+          this.status = r.status;
+          this.responseText = r.body === undefined ? '' : JSON.stringify(r.body);
+          this.onreadystatechange();
+        }
+      }
+      const win = {
+        location: { origin: 'https://store.example', protocol: 'https:', host: 'store.example' },
+        localStorage: { getItem: () => null, setItem() {}, removeItem() {} },
+        setTimeout: () => 1,
+        clearTimeout() {},
+        setInterval: () => 1,
+        clearInterval() {},
+      };
+      const document = { activeElement: null, getElementById: get, createElement: makeEl };
+      vm.runInContext(readFileSync(jsPath, 'utf8'), vm.createContext({ window: win, document, XMLHttpRequest: FakeXHR, encodeURIComponent, Date, Math, JSON, String, parseInt, isNaN, Uint8Array }));
+      const pill = get('offline-pill');
+      return {
+        /** 顶上那一格：收着的是空的 */
+        pill: () => (pill.className.includes('hidden') ? '' : pill.textContent),
+        body: () => textOf(get('body-container')),
+        again(next: (path: string) => Reply) {
+          reply = next;
+          clicks.get('refresh')!();
+        },
+      };
+    };
+    const always = (status: number, body?: unknown) => () => ({ status, body });
+    const forbidden = always(403, { error: { code: 'FORBIDDEN', message: '当前岗位没有这项操作的权限' } });
+
+    const denied = open(forbidden);
+    expect(denied.pill()).toBe('没有权限');
+    expect(denied.body()).toContain('这个账号没有「包房终端」权限，请联系店长处理');
+    expect(denied.body()).not.toMatch(/连不上|连接中断|网线/);
+    // 没登录（401）也是没有权限，照门店系统说的写
+    const anonymous = open(always(401, { error: { code: 'UNAUTHORIZED', message: '请先登录' } }));
+    expect(anonymous.pill()).toBe('没有权限');
+    expect(anonymous.body()).toContain('请先登录');
+
+    for (const [why, bad] of [
+      ['断网', always(0)],
+      ['门店系统在重启', always(502)],
+    ] as const) {
+      const page = open(bad);
+      expect(page.pill(), why).toBe('连接中断');
+      expect(page.body(), why).toContain('暂时连不上门店系统');
+    }
+
+    // 同一个页面上换着来：断网 → 没权限 → 断网，写的跟着变；领到设备码以后收起来
+    const page = open(always(0));
+    page.again(forbidden);
+    expect([page.pill(), page.body().includes('暂时连不上门店系统')]).toEqual(['没有权限', false]);
+    page.again(always(503));
+    expect([page.pill(), page.body().includes('暂时连不上门店系统')]).toEqual(['连接中断', true]);
+    page.again((path) =>
+      path.endsWith('/panel-device')
+        ? { status: 200, body: { state: 'pending', code: '123456', expiresAt: new Date(Date.now() + 600_000).toISOString(), serverTime: new Date().toISOString() } }
+        : { status: 409, body: { error: { code: 'TERMINAL_NOT_BOUND', message: '这台面板还没绑房间' } } },
+    );
+    expect(page.pill()).toBe('');
+  });
 });

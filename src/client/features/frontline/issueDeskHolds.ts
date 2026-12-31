@@ -4,7 +4,7 @@
  *   · 手点、手输、滴卡的牌：别处也在发这一张就当场问「换一张 / 我来接手」；
  *   · 别的空牌都用完了才分到别处正在发的，按 Enter 时再问要不要接手，不会因为别处开着接待单就发不了牌。
  */
-import { useEffect, useMemo, useRef } from 'react';
+import { useEffect, useMemo, useRef, useState } from 'react';
 import { holdShort, holdText, type DeskHold, type HoldClash } from '@shared/desk-hold';
 import { presenceWho } from '@shared/desk-presence';
 import type { useToast } from '../../components/Toast';
@@ -26,6 +26,18 @@ export function useHeldTags(serving: boolean, frozen: boolean, refetch: () => Pr
   }, [by, serving, frozen]);
   const texts = useMemo(() => new Map([...by].map(([k, hs]) => [k, holdShort(hs)] as const)), [by]);
   return { by, avoid, texts };
+}
+
+/**
+ * 这一单的牌。发出去还没回话的这一段，定在发的那几张上（pendingCodes：结果没回来的那一笔带的牌号）。
+ * 不定住的话：门店系统其实已经发出去了、只是回话慢，看板先把这几张刷成在用，接待单就自动换成下两张；回话一到，拿新换的去比，
+ * 说「还有 2 张没发出去，再按 Enter」，照做就多发 2 张，2 位客人记成 4 位（试营业前排查，2026-12-31）。
+ * 返回 [这一单的牌, 提交前定住]
+ */
+export function useSentPlan(live: IssuePlan, pendingCodes: readonly string[] | undefined): [IssuePlan, () => void] {
+  const [sent, setSent] = useState<IssuePlan | null>(null);
+  const mine = !!sent && !!pendingCodes?.length && pendingCodes.every((c) => SEXES.some((s) => sent[s].codes.includes(c)));
+  return [mine ? sent : live, () => setSent(live)];
 }
 
 const want = (keys: string[], auto: boolean): HoldWant[] => (keys.length ? [{ kind: 'tag', act: 'issue', keys, party: null, seats: null, auto }] : []);

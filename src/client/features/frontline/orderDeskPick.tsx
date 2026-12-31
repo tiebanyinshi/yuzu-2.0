@@ -1,5 +1,7 @@
 // 下单新版（OrderDeskPage）右下「就地选做法」的面板：一组一步（做法组、不分组的做法、套餐里能换的一样、加料）。
 // 只画；选哪一组、选哪一项、下一步 / 加入都由页面给（数字键、← →、Enter 也在页面）。
+// 手指点哪一组里的哪一项就选哪一项（和吧台一样）：以前点别的组第一下只是换到那一组，做法、加料没选上也看不出来，
+// 照样加进了这一单——出品单少写、钱少收（试营业前排查，2026-12-31）
 import type { MenuDish } from '@shared/dining';
 import { comboChoice, methodsExtra } from '@shared/dishes';
 import { formatYuan } from '@shared/money';
@@ -17,7 +19,20 @@ export type Step = {
 };
 export type Picking = { dish: MenuDish; qty: number; steps: Step[]; at: number; chosen: string[][] };
 
-export function PickPanel({ picking, onAt, onPick, onNext }: { picking: Picking; onAt: (k: number) => void; onPick: (i: number) => void; onNext: () => void }) {
+/** onPick：选第 k 组的第 i 项 */
+export function PickPanel({
+  picking,
+  onAt,
+  onPick,
+  onNext,
+  onCancel,
+}: {
+  picking: Picking;
+  onAt: (k: number) => void;
+  onPick: (i: number, k: number) => void;
+  onNext: () => void;
+  onCancel: () => void;
+}) {
   return (
     <div className="rounded-[14px] border border-pine bg-card px-3.5 py-3 shadow-lift" role="group" aria-label={`${picking.dish.name}的做法`} data-testid="pick-panel">
       <div className="flex items-baseline gap-2">
@@ -47,7 +62,7 @@ export function PickPanel({ picking, onAt, onPick, onNext }: { picking: Picking;
                 <button
                   key={o.value}
                   type="button"
-                  onClick={() => (k !== picking.at ? onAt(k) : onPick(i))}
+                  onClick={() => onPick(i, k)}
                   className={cn(
                     'flex min-h-8 items-center gap-1.5 rounded-full border px-2.5 text-[12.5px]',
                     times ? 'border-pine bg-pine text-paper' : 'border-line bg-paper-2 text-ink-2',
@@ -68,7 +83,10 @@ export function PickPanel({ picking, onAt, onPick, onNext }: { picking: Picking;
         <span className="text-[12px] text-ink-3">
           数字键选 · <Kbd>←</Kbd> <Kbd>→</Kbd> 换组 · <Kbd>Enter</Kbd> 下一项，最后一项加入 · <Kbd>Esc</Kbd> 不加
         </span>
-        <Button variant="primary" size="sm" className="ml-auto" onClick={onNext} data-testid="pick-add">
+        <Button variant="secondary" size="sm" className="ml-auto" onClick={onCancel} data-testid="pick-cancel">
+          不加
+        </Button>
+        <Button variant="primary" size="sm" onClick={onNext} data-testid="pick-add">
           {picking.at < picking.steps.length - 1 ? '下一项' : '加入'}
         </Button>
       </div>

@@ -3,14 +3,16 @@
  *   · 左：没结束的团队（1205-07：跨天到店的也在；按团队名、负责人、预订号、电话搜），「现场新建团队」；
  *   · 右：选中的那个团——负责人、买单方式、套餐、特殊要求，预订 / 已发 / 还能发；负责人签字；按实到的人分批发牌、续发
  *     （1205-05：男宾女宾按手牌自己认；1205-06：主手牌单独点选，发了以后也能换）；已发的牌（主手牌标出来）；调人数、结束接待。
+ *     结束接待先问一句（写明还有几位没到）；结束早了在原地点「重新打开」接着发（试营业前排查，2026-12-31）；
+ *     切走再回来，左边最下面「今天结束的」里还找得到它（还有人在店、或没到齐的），搜团名也出来。
  * 发牌走接待发牌（/api/frontdesk/checkins 带 groupBookingId），「结果待确认」与散客发牌是同一套（类型 checkin）：没收到结果的那一笔先在这里处理完。
  * 子手牌挂主离场、部分自付分账在收银台（8.3.39）。
  * 右边的详情按预订 id 换一个（key）：扫了一半的牌、签字与调人数的对话框都跟着那个团，换团清空，不会把 A 团扫的牌按 B 团发出去（Codex 审查 c9f0843）。
  * 现场新建、签字没收到结果的在页头下面列出来原样重提（groupOps.ts）。
  * 前台体验 03（店主 2026-12-15）：搜了别的、选中的团不在搜索结果里时右边只能看——不能录牌、发牌、签字、调人数（原来搜不到新来的团，照样能把牌录给上一个团）；
- * 扫了一半的牌按团记在这一页（drafts），换团不带过去，选回原团带回来接着发。
+ * 扫了一半的牌按团记着（drafts），换团不带过去，选回原团带回来接着发；切去「发牌」给散客发一张再回来也还在。
  */
-import { useEffect, useMemo, useRef, useState, type KeyboardEvent as ReactKeyboardEvent, type ReactNode } from 'react';
+import { useEffect, useMemo, useState, type KeyboardEvent as ReactKeyboardEvent, type ReactNode } from 'react';
 import { useQuery, useQueryClient } from '@tanstack/react-query';
 import { MAX_CHECKIN_GUESTS, normalizeTagCode, TAG_CODE_PATTERN, ZONE_LABELS, type CheckinResult, type TagZone } from '@shared/frontdesk';
 import { useBoard } from '../frontdesk/queries';
@@ -29,6 +31,7 @@ import { useBusinessToday } from '../../lib/revenue';
 import { useCan, useSession } from '../../lib/session';
 import { cn, formatTime } from '../../lib/utils';
 import { LoadFailed } from '../../components/LoadFailed';
+import { Dialog } from '../../components/Overlay';
 import { useToast } from '../../components/Toast';
 import { Badge, Button, Input, Notice, Skeleton } from '../../components/ui';
 import { PendingPanel, useFrontdeskOp } from '../frontdesk/pending';
@@ -43,6 +46,12 @@ const MAX_BATCH = MAX_CHECKIN_GUESTS;
 type Sex = 'male' | 'female';
 /** 扫了一半、还没发的一批（按团记着，前台体验 03） */
 type Draft = { codes: { code: string; zone: Sex }[]; masterCode: string | null };
+/** 记在页面外面：原来跟着这一页走，切到「发牌」页签再回来就没了，也不提示（试营业前排查，2026-12-31）。换了人、换了门店另记一份 */
+const kept = { owner: '', drafts: new Map<number, Draft>() };
+const draftsOf = (owner: string) => {
+  if (kept.owner !== owner) Object.assign(kept, { owner, drafts: new Map<number, Draft>() });
+  return kept.drafts;
+};
 
 const STATUS_TONE = { reserved: 'lake', in_progress: 'pine', completed: 'neutral', cancelled: 'neutral' } as const;
 
@@ -58,17 +67,23 @@ export function GroupDeskPage() {
   const list = useQuery({
     queryKey: [...groupKeys.bookings(today, q.trim(), false), 'open'],
     // 1205-07：全部没结束的团（跨天到店的也在）；人都发齐、都结账离场了，或点了「结束接待」的不列
-    queryFn: () => api.get<{ date: string; bookings: GroupBookingSummary[] }>(`/api/group-bookings?date=${today}&open=1&q=${encodeURIComponent(q.trim())}`),
+    // ended = 今天点了「结束接待」、还有人在店或没到齐的（升级前的服务端不带，当没有）
+    queryFn: () => api.get<{ date: string; bookings: GroupBookingSummary[]; ended?: GroupBookingSummary[] }>(`/api/group-bookings?date=${today}&open=1&q=${encodeURIComponent(q.trim())}`),
   });
   // 别的前台也在发同一个团：每 15 秒取一次列表与打开的这张（后台、断网不取）
   useLivePoll(() => qc.invalidateQueries({ queryKey: ['group-bookings'] }), [qc], { intervalMs: 15_000 });
   const bookings = list.data?.bookings ?? [];
+  const ended = list.data?.ended ?? [];
   const current = picked ?? bookings[0]?.id ?? null;
   // 前台体验 03：搜着别的（还在找也算）、选中的团不在结果里：右边只能看，不能录牌发牌
-  const offList = picked !== null && q.trim() !== '' && !bookings.some((b) => b.id === picked);
-  const drafts = useRef(new Map<number, Draft>());
+  const offList = picked !== null && q.trim() !== '' && ![...bookings, ...ended].some((b) => b.id === picked);
+  const drafts = draftsOf(`${session.store.id}:${session.staff.id}`);
   const refresh = (b?: GroupBookingDetail) => {
-    if (b) qc.setQueryData(groupKeys.booking(b.id), b);
+    if (b) {
+      qc.setQueryData(groupKeys.booking(b.id), b);
+      // 停在这个团上：结束了的左边不再列，不停住就换成了别的团，看不到结果，也点不到「重新打开」
+      setPicked(b.id);
+    }
     void qc.invalidateQueries({ queryKey: ['group-bookings'] });
   };
 
@@ -98,8 +113,11 @@ export function GroupDeskPage() {
             <Input
               value={q}
               onChange={(e) => setQ(e.target.value)}
-              // 搜到了按回车选第一个（原来只能点）
-              onKeyDown={(e) => e.key === 'Enter' && bookings[0] && setPicked(bookings[0].id)}
+              // 搜到了按回车选第一个（原来只能点）；没结束的里没有、今天结束的里有，选那一个
+              onKeyDown={(e) => {
+                const first = bookings[0] ?? (q.trim() ? ended[0] : undefined);
+                if (e.key === 'Enter' && first) setPicked(first.id);
+              }}
               placeholder="团队名 / 负责人 / 预订号 / 电话"
               data-testid="group-search"
             />
@@ -110,27 +128,22 @@ export function GroupDeskPage() {
             ) : list.isError && !list.data ? (
               <LoadFailed title="团队预订没取回来" onRetry={() => void list.refetch()} retrying={list.isFetching} />
             ) : bookings.length === 0 ? (
-              <p className="px-2 py-6 text-center text-[13px] text-ink-3">{q.trim() ? '没有对得上的团队' : '没有没结束的团队；现场来的点「现场新建团队」'}</p>
+              <p className="px-2 py-6 text-center text-[13px] text-ink-3">
+                {!q.trim() ? '没有没结束的团队；现场来的点「现场新建团队」' : ended.length > 0 ? '没结束的里没有对得上的，下面今天结束的里有' : '没有对得上的团队'}
+              </p>
             ) : (
-              bookings.map((b) => (
-                <button
-                  key={b.id}
-                  type="button"
-                  onClick={() => setPicked(b.id)}
-                  className={cn('tap relative grid w-full gap-0.5 rounded-lg px-3 py-2 text-left', b.id === current ? 'bg-pine/10 ring-1 ring-pine/40' : 'hover:bg-paper-2')}
-                  data-testid={`group-item-${b.bookingNo}`}
-                >
-                  <span className="flex items-center gap-2">
-                    <b className="truncate text-[14px]">{b.teamName}</b>
-                    <Badge tone={STATUS_TONE[groupBookingShownStatus(b)]}>{GROUP_BOOKING_STATUS_LABELS[groupBookingShownStatus(b)]}</Badge>
-                    {b.source === 'walkin' && <Badge tone="yuzu">现场</Badge>}
-                  </span>
-                  <span className="text-[12.5px] text-ink-3">
-                    {b.leaderName} · {b.bookingNo} · 已发 <b className="num text-ink">{b.issuedCount}</b> / {b.expectedCount}
-                    {b.businessDate !== today && <span className="ml-1 text-ember-deep">· {b.businessDate.slice(5)} 起</span>}
-                  </span>
-                </button>
-              ))
+              bookings.map((b) => <BookingRow key={b.id} b={b} today={today} on={b.id === current} onPick={() => setPicked(b.id)} />)
+            )}
+            {/* 今天结束的（试营业前排查，2026-12-31）：结束早了、切走再回来，原来左边没有它、点不到「重新打开」 */}
+            {ended.length > 0 && (
+              <div className="mt-2 border-t border-line pt-2" data-testid="group-ended">
+                <p className="px-3 pb-1 text-[12.5px] text-ink-3">
+                  <b className="text-ink-2">今天结束的</b> {ended.length} 个 · 又来人了，点开按「重新打开」
+                </p>
+                {ended.map((b) => (
+                  <BookingRow key={b.id} b={b} today={today} on={b.id === current} onPick={() => setPicked(b.id)} />
+                ))}
+              </div>
             )}
           </div>
         </section>
@@ -144,8 +157,8 @@ export function GroupDeskPage() {
               onChanged={refresh}
               offList={offList ? (list.isPending ? 'finding' : 'out') : null}
               backToList={() => setQ('')}
-              draft={drafts.current.get(current)}
-              saveDraft={(d) => (d.codes.length ? drafts.current.set(current, d) : drafts.current.delete(current))}
+              draft={drafts.get(current)}
+              saveDraft={(d) => (d.codes.length ? drafts.set(current, d) : drafts.delete(current))}
             />
           )}
         </section>
@@ -165,6 +178,29 @@ export function GroupDeskPage() {
         }}
       />
     </div>
+  );
+}
+
+/** 左边的一行团队：没结束的、今天结束的同一个样子 */
+function BookingRow({ b, today, on, onPick }: { b: GroupBookingSummary; today: string; on: boolean; onPick: () => void }) {
+  const shown = groupBookingShownStatus(b);
+  return (
+    <button
+      type="button"
+      onClick={onPick}
+      className={cn('tap relative grid w-full gap-0.5 rounded-lg px-3 py-2 text-left', on ? 'bg-pine/10 ring-1 ring-pine/40' : 'hover:bg-paper-2')}
+      data-testid={`group-item-${b.bookingNo}`}
+    >
+      <span className="flex items-center gap-2">
+        <b className="truncate text-[14px]">{b.teamName}</b>
+        <Badge tone={STATUS_TONE[shown]}>{GROUP_BOOKING_STATUS_LABELS[shown]}</Badge>
+        {b.source === 'walkin' && <Badge tone="yuzu">现场</Badge>}
+      </span>
+      <span className="text-[12.5px] text-ink-3">
+        {b.leaderName} · {b.bookingNo} · 已发 <b className="num text-ink">{b.issuedCount}</b> / {b.expectedCount}
+        {b.businessDate !== today && <span className="ml-1 text-ember-deep">· {b.businessDate.slice(5)} 起</span>}
+      </span>
+    </button>
   );
 }
 
@@ -206,6 +242,7 @@ function GroupDetail({
   const [mastering, setMastering] = useState<number | null>(null);
   const board = useBoard();
   const [closing, setClosing] = useState(false);
+  const [ending, setEnding] = useState(false);
   const op = useFrontdeskOp<CheckinResult>({ type: 'checkin', visitId: null, staffName: session.staff.displayName, pick: (found) => ('checkin' in found ? found.checkin : null) });
   // 换主手牌带操作编号（group_master）：超时、断网、5xx 进「结果待确认」，处理完才能再换（Codex #245）
   const masterOp = useFrontdeskOp<unknown>({ type: 'group_master', visitId: null, staffName: session.staff.displayName, pick: (found) => ('visit' in found ? found.visit : null) });
@@ -309,18 +346,21 @@ function GroupDetail({
       setMastering(null);
     }
   };
-  const close = async () => {
+  const close = async (action: 'complete' | 'reopen') => {
     setClosing(true);
     try {
       // 带操作编号、发以前本机保存（1206-02，groupOps）：没收到结果的在上方「没收到结果」里原样重提核对
-      const r = await sendOp<GroupBookingDetail>(closeOp(b.id, b.teamName, 'complete'));
+      const r = await sendOp<GroupBookingDetail>(closeOp(b.id, b.teamName, action));
       onChanged(r);
-      toast({ tone: 'success', title: `团队「${b.teamName}」已结束接待`, body: '不再续发；在店的照旧在收银台结账' });
+      if (action === 'reopen') toast({ tone: 'success', title: `团队「${b.teamName}」重新打开了`, body: '接着给后到的人发牌' });
+      else toast({ tone: 'success', title: `团队「${b.teamName}」已结束接待`, body: '不再续发；在店的照旧在收银台结账。结束早了点「重新打开」；切走了，在左边最下面「今天结束的」里找' });
     } catch (e) {
-      if (e instanceof UncertainError) toast({ tone: 'error', title: `不确定「${b.teamName}」结束了没有`, body: `${errorMessage(e)}；上方「没收到结果」里点「原样重提」核对` });
-      else toast({ tone: 'error', title: '没结束成', body: errorMessage(e) });
+      if (e instanceof UncertainError)
+        toast({ tone: 'error', title: `不确定「${b.teamName}」${action === 'reopen' ? '重新打开' : '结束'}了没有`, body: `${errorMessage(e)}；上方「没收到结果」里点「原样重提」核对` });
+      else toast({ tone: 'error', title: action === 'reopen' ? '没打开成' : '没结束成', body: errorMessage(e) });
     } finally {
       setClosing(false);
+      setEnding(false);
     }
   };
 
@@ -341,13 +381,37 @@ function GroupDetail({
             </Button>
             {/* 1206-02：发齐了、人都结账走了的已经显示「已结束」，不用再点；又来人了点「调人数」接着发 */}
             {groupBookingShownStatus(b) !== 'completed' && (
-              <Button size="sm" variant="ghost" loading={closing} onClick={() => void close()} data-testid="group-complete">
+              <Button size="sm" variant="ghost" loading={closing} onClick={() => setEnding(true)} data-testid="group-complete">
                 结束接待
               </Button>
             )}
           </>
         )}
+        {b.status === 'completed' && can('frontdesk.operate') && (
+          <Button size="sm" loading={closing} onClick={() => void close('reopen')} title="后面还有人来：回到接待中，接着发牌" data-testid="group-reopen">
+            重新打开
+          </Button>
+        )}
       </div>
+      <Dialog
+        open={ending}
+        onClose={() => setEnding(false)}
+        title={`结束接待 · ${b.teamName}`}
+        description={remaining > 0 ? `预订 ${b.expectedCount} 人，已发 ${b.issuedCount} 张，还有 ${remaining} 位没到。` : `${b.issuedCount} 张都发齐了。`}
+        footer={
+          <>
+            <Button onClick={() => setEnding(false)}>先不结束</Button>
+            <Button variant="primary" loading={closing} onClick={() => void close('complete')} data-testid="group-complete-yes">
+              结束接待
+            </Button>
+          </>
+        }
+      >
+        <p className="text-[14px]">
+          {remaining > 0 ? '结束以后，后到的人发不进这个团，也不算在团队的人数里。' : '结束以后不再续发。'}
+          {b.openCount > 0 ? `在店的 ${b.openCount} 位不受影响，照旧在收银台结账。` : ''}
+        </p>
+      </Dialog>
       {offList && (
         <Notice
           tone="warning"
@@ -482,6 +546,12 @@ function GroupDetail({
 
       <section className="grid gap-1.5" aria-label="已发的牌">
         <h3 className="text-[14px] font-bold">已发的牌</h3>
+        {/* 主手牌撤销了、团里还有人在店（试营业前排查，2026-12-31）：原来不说，到收银台团员的消费没人挂 */}
+        {open && b.openCount > 0 && !b.visits.some((v) => v.master && v.status === 'open') && (
+          <Notice tone="warning" title="这个团现在没有主手牌" data-testid="group-no-master">
+            在下面给负责人那张点「设为主手牌」；没有主手牌时团员的消费没人挂，各结各的。
+          </Notice>
+        )}
         {b.visits.length === 0 ? (
           <p className="text-[13px] text-ink-3">还没发</p>
         ) : (

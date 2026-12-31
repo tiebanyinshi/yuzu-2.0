@@ -134,7 +134,7 @@ export function GuestMassageAlerts({
     <>
       {visible.length > 0 && (
         <div
-          className={cn('flex flex-col gap-2', surface === 'arrange' && 'fixed top-3 right-3 z-[56] max-h-[calc(100dvh-24px)] w-[min(370px,calc(100vw-24px))] overflow-y-auto print:hidden')}
+          className={cn('flex flex-col gap-2', surface === 'arrange' && 'max-h-[42dvh] shrink-0 overflow-y-auto border-b border-line bg-paper-2 px-4 py-2 lg:px-6 print:hidden')}
           role="alert"
           aria-live="assertive"
           data-testid="guest-massage-alerts"

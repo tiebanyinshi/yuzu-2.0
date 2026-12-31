@@ -22,19 +22,21 @@ import { resolveItemOutlet } from './dining';
 import { loadDiningOutlets } from './dining-v8139';
 import { businessDate } from './frontdesk/index';
 
-/** 这几道里有没有水吧的饮品（按点单分类） */
-async function hasWaterDrink(tx: Tx, itemIds: number[]): Promise<boolean> {
-  if (itemIds.length === 0) return false;
+/** 这几道里哪些是水吧的饮品（按点单分类） */
+export async function waterItemIds(tx: Tx, itemIds: number[]): Promise<Set<number>> {
+  if (itemIds.length === 0) return new Set();
   const slots = await loadDiningOutlets(tx);
-  const items = await tx<{ category: string; diningOutlet: string | null; diningGroup: string; stationName: string | null }[]>`
-    SELECT i.category, i.dining_outlet, i.dining_group, s.name AS station_name
+  const items = await tx<{ id: number; category: string; diningOutlet: string | null; diningGroup: string; stationName: string | null }[]>`
+    SELECT i.id, i.category, i.dining_outlet, i.dining_group, s.name AS station_name
     FROM service_items i LEFT JOIN kitchen_stations s ON s.id = i.station_id WHERE i.id IN ${tx([...new Set(itemIds)])}`;
-  return items.some((i) => diningSlotOf({ outlet: i.diningOutlet, group: i.diningGroup, category: i.category, stationName: i.stationName }, slots).outlet === 'water');
+  return new Set(
+    items.filter((i) => diningSlotOf({ outlet: i.diningOutlet, group: i.diningGroup, category: i.category, stationName: i.stationName }, slots).outlet === 'water').map((i) => Number(i.id)),
+  );
 }
 
 /** 这一单有水吧饮品的发一个取餐号；没有的不发。customWater：有送到水吧档口的临时项目，也算。挂账的事务里、建完出品单以后调用 */
 export async function issuePickup(tx: Tx, a: { orderNo: string | null; visitId: number; date: string; at: Date; itemIds: number[]; customWater?: boolean }) {
-  if (!a.orderNo || (!a.customWater && !(await hasWaterDrink(tx, a.itemIds)))) return;
+  if (!a.orderNo || (!a.customWater && !(await waterItemIds(tx, a.itemIds)).size)) return;
   await tx`SELECT pg_advisory_xact_lock(hashtext(${`pickup:${currentStoreId()}:${a.date}`}))`;
   const [n] = await tx<{ next: number }[]>`
     SELECT coalesce(max(pickup_no), 0)::int + 1 AS next FROM pickup_tickets WHERE store_id = ${currentStoreId()} AND business_date = ${a.date}`;

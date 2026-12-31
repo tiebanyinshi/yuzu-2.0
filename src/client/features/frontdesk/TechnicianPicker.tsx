@@ -10,8 +10,9 @@
 import { useState } from 'react';
 import { ArrowLeft, UserRoundX } from 'lucide-react';
 import { tierPrice, type PriceTier } from '@shared/catalog';
-import { CALL_TYPE_LABELS, canServe, gradeLabel, TECH_TIER_LABELS, tierFor, type CallType, type FrontdeskTechnicians } from '@shared/technicians';
+import { bookingInWay, CALL_TYPE_LABELS, canServe, gradeLabel, TECH_TIER_LABELS, tierFor, type CallType, type FrontdeskTechnicians } from '@shared/technicians';
 import type { ServiceItem } from '@shared/types';
+import { serverNowMs } from '../../lib/serverClock';
 import { useCan } from '../../lib/session';
 import { cn, formatTime } from '../../lib/utils';
 import { Money } from '../../components/Money';
@@ -133,7 +134,9 @@ export function TechnicianPicker({
                         ? '在钟上或已派钟'
                         : q.booking?.locked
                           ? `${formatTime(q.booking.startsAt)} 有预约，已锁给预约的客人`
-                          : null;
+                          : bookingInWay(q.booking, serverNowMs(), item.durationMinutes ?? 60)
+                            ? `${formatTime(q.booking!.startsAt)} 有预约，这一钟做不完`
+                            : null;
             const why = (t.listed || !order ? null : '未挂牌') ?? rotationWhy;
             // 点钟、扩钟能排给正忙的，先写明要等
             const waits = order && callType !== 'rotation' && q?.busy;

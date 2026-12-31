@@ -632,6 +632,7 @@ export function CleanBox({
   zoneDirtyCount,
   totalDirtyCount,
   canLockers,
+  remote,
   busy,
   onCleanZone,
 }: {
@@ -639,6 +640,8 @@ export function CleanBox({
   zoneDirtyCount: number;
   totalDirtyCount: number;
   canLockers: boolean;
+  /** 接了柜锁控制器、能远程开柜 */
+  remote: boolean;
   busy: boolean;
   onCleanZone: () => void;
 }) {
@@ -651,7 +654,14 @@ export function CleanBox({
         </span>
       </div>
       <p className="mt-1 text-[12.5px] text-ink-2">
-        {zoneLabel}待打扫 <b className="num text-ink">{zoneDirtyCount}</b> 个。退牌或换牌离场自动标待打扫；无清洁卡时按 <Kbd>F5</Kbd> 远程开柜打扫后刷新即可。
+        {zoneLabel}待打扫 <b className="num text-ink">{zoneDirtyCount}</b> 个。退牌或换牌离场自动标待打扫；
+        {remote ? (
+          <>
+            无清洁卡时按 <Kbd>F5</Kbd> 远程开柜打扫后刷新即可。
+          </>
+        ) : (
+          '没接柜锁控制器，用清洁卡开柜打扫，扫完再刷新。'
+        )}
       </p>
       {canLockers && (
         <button

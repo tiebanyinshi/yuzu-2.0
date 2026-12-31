@@ -6,7 +6,7 @@ import { kitchenElapsed, servedTrackedFor, type KitchenBoard, type KitchenItem, 
 import { pickupLabel } from '@shared/dining-meals';
 import { toHalfWidth } from '@shared/halfwidth';
 import { matchesQuery, normalizeQuery } from '@shared/pinyin-initials';
-import { FRESH_MS, whereOf } from './kitchenDeskModel';
+import { FRESH_MS, spotNote, whereOf } from './kitchenDeskModel';
 
 /** 这一页管的两个出品口（需求方第 7 条 B：Tab 换水吧 / 果吧） */
 export type BarOutlet = 'water' | 'fruit';
@@ -97,7 +97,7 @@ export function barTickets(board: Pick<KitchenBoard, 'items'>, outlet: BarOutlet
       doneAt: latest(items.map((k) => k.doneAt)),
       servedAt: latest(items.map((k) => k.servedAt)),
       where: whereOf(first),
-      deliver: deliverNote(live.find((k) => k.deliverRoom || k.deliverTo) ?? first),
+      deliver: deliverNote(live.find((k) => k.deliverRoom || k.deliverTo) ?? live.find((k) => k.guestAt) ?? first),
       tagCode: first.tagCode,
       tableName: first.tableName,
       guest: first.guest,
@@ -122,14 +122,22 @@ export function pickupNosOf(board: Pick<KitchenBoard, 'items'> | null | undefine
   return map;
 }
 
-/** 送到哪（照旧版出品单）：送达房号写「送到房 8201」，小程序扫了桌码的写「送 A3 桌」（「客房 …」照原文）；卡上的 where 已经是这个地方的不重复 */
-export function deliverNote(k: Pick<KitchenItem, 'tableName' | 'tagCode' | 'deliverRoom' | 'deliverTo'>): string {
+/**
+ * 送到哪（照旧版出品单）：送达房号写「送到房 8201」，小程序扫了桌码的写「送 A3 桌」（「客房 …」照原文）；卡上的 where 已经是这个地方的不重复。
+ * 没说送到哪、客人在台位或床位上的写「人在 R201」（试营业前排查，2026-12-31：只写手牌，端过去找不到人）
+ */
+export function deliverNote(k: Pick<KitchenItem, 'tableName' | 'tagCode' | 'deliverRoom' | 'deliverTo' | 'guestAt'>): string {
   const where = whereOf(k);
   if (k.deliverRoom) return where === `房 ${k.deliverRoom}` ? '' : `送到房 ${k.deliverRoom}`;
-  if (!k.deliverTo) return '';
-  const to = k.deliverTo.startsWith('客房') ? k.deliverTo : `${k.deliverTo} 桌`;
+  if (!k.deliverTo) return spotNote(k);
+  // 房态里点的送到房里，服务端记的是「房 Q201」；不是桌（试营业前排查，2026-12-31：卡上写「送 房 Q201 桌」）
+  const to = /^(客房|房 )/.test(k.deliverTo) ? k.deliverTo : `${k.deliverTo} 桌`;
   return where === to ? '' : `送 ${to}`;
 }
+
+/** 拼进「送到……」里的地方：「送到房 8201」→ 房 8201，「送 A3 桌」→ A3 桌，「人在 R201」→ R201（手牌 A8077）；都没有的写给谁 */
+export const bringTo = (t: Pick<BarTicket, 'where' | 'deliver'>): string =>
+  t.deliver.startsWith('人在') ? `${t.deliver.replace(/^人在/, '')}（${t.where}）` : t.deliver ? t.deliver.replace(/^送到?\s*/, '') : t.where;
 
 /** 一栏里的卡：制作栏加急的在前、再按下单先后；待取餐按下单先后；已取、已撤最近的在前 */
 export function tabList(tickets: readonly BarTicket[], tab: BarTab): BarTicket[] {
@@ -204,7 +212,32 @@ export function ticketMatches(t: BarTicket, query: string, pickupNo: number | nu
 // ───────────── 空格推进一步 ─────────────
 
 export type AdvanceAction = 'start' | 'done' | 'serve';
+/** 按钮、「刚刚」里写的：这一单到哪一步了 */
 export const ADVANCE_LABELS: Record<AdvanceAction, string> = { start: '开始做', done: '做好了', serve: '已取餐' };
+/** 拼在句子里用的动词（撤回一步也走同一套话） */
+export const STEP_VERBS: Record<AdvanceAction | 'undo', string> = { start: '开始做', done: '做好', serve: '取餐', undo: '撤回' };
+
+/**
+ * 一步没推上、或没收到回话时的几句话（空格、F5、F4、套餐的子项单共用）。用动词拼（试营业前排查，2026-12-31：
+ * 原来拿「做好了」「已取餐」去拼，写成「做好了了没有不确定」「没做好了上」「已经已取餐了」）。again 是再按哪个键
+ */
+export const stepTexts = (action: AdvanceAction | 'undo', label: string, unit: string, again: string) => {
+  const verb = STEP_VERBS[action];
+  const press = `再按一次${/^[A-Z]/.test(again) ? ' ' : ''}${again}`;
+  return {
+    /** 被拒绝（原因另写） */
+    refused: `${label} 没记上「${verb}」`,
+    /** 断网、超时、服务器出错 */
+    unsure: `${label}：${verb}了没有不确定`,
+    /** 重新取了一次看板：total 杯里 got 杯推上了 */
+    found: (got: number, total: number) =>
+      got >= total
+        ? `刚重新取了一次，已经${verb}了（不用再按）`
+        : got
+          ? `刚重新取了一次，${got} ${unit}已经${verb}，还有 ${total - got} ${unit}没有：${press}`
+          : `刚重新取了一次，还没${verb}：${press}`,
+  };
+};
 
 /**
  * 空格推进这一单（照原型 bAdvance）：待制作 → 开始做；制作中 → 做好了（还没开始的几杯一起做好，柚子照旧版允许待做直接出餐）；
@@ -350,6 +383,9 @@ export interface BarPart {
 }
 /** 制作屏上的一张卡：一单饮品，或套餐里的一样 */
 export type BarCard = BarTicket | BarPart;
+
+/** 一张卡现在什么样（每一杯到哪一步、取了几份）：推上了、屏还没换过来时认得出还是推之前的样子（deskStepGuard.ts） */
+export const cardMark = (c: BarCard): string => (c.kind === 'part' ? c.p.status : c.items.map((k) => `${k.id}${k.status}${k.servedQty ?? 0}`).join());
 
 /** 这个出品口（选了档口的只要这个档口）的子项单；退了的不列 */
 export function barParts(board: Pick<KitchenBoard, 'dishes' | 'parts'>, outlet: BarOutlet, station: number | 'all'): BarPart[] {

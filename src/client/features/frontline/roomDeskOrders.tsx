@@ -80,6 +80,7 @@ export function useOrderVoid(c: OrderVoidCtx) {
       title: `撤点单 · ${l.name} × ${l.quantity}`,
       prompt: `${formatYuan(l.amount)} 从手牌 ${o.tagCode} 的账上减掉，出品单改为已退。写原因（至少 2 个字）`,
       placeholder: '撤单原因',
+      tooShort: '撤单原因至少写 2 个字',
     });
     if (reason === null) return;
     const why = reason.trim().slice(0, 200);

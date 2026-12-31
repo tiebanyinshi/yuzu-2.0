@@ -1080,6 +1080,122 @@ test.describe('前端线 · 收银台（新版）· 现金结账', () => {
   test.skip(({ viewport }) => (viewport?.width ?? 0) < 1280, '会发牌、结账的流程只在门店电脑尺寸执行一次');
   test.setTimeout(120_000);
 
+  // 试营业前排查，2026-12-31：收款步上点「放下这组」，原来停在收款步，接着敲的牌号变成了金额
+  test('收款中点「放下这组」：退出收款、清空；接着敲的牌号进找牌的框，没有收款', async ({ page }) => {
+    await login(page, 'xiaozhou');
+    const closeShift = await tempShift(page, 'E2E：前端线收银台放下这组临时开的班');
+    let visitId: number | null = null;
+    try {
+      const code = await freeTag(page);
+      expect(code, '有空闲的男宾普通柜').not.toBeNull();
+      const res = await postJson<{ visits: { id: number }[] }>(page, '/api/frontdesk/checkins', {
+        clientKey: randomUUID(),
+        guests: [{ tagCode: code, zone: 'male', guestLabel: 'E2E 放下这组', ...(await defaultTicket(page)) }],
+      });
+      visitId = res.visits[0]!.id;
+      await postJson(page, `/api/frontdesk/visits/${visitId}/charges`, { clientKey: randomUUID(), customLines: [{ name: 'E2E 放下这组', amount: 1200 }], expectedTotal: 1200 });
+      const paid: string[] = [];
+      page.on('request', (r) => {
+        if (r.method() === 'POST' && /\/checkouts$|\/deposits$/.test(new URL(r.url()).pathname)) paid.push(r.url());
+      });
+      await openDesk(page);
+      await openTag(page, code!);
+      await expect(page.getByTestId('checkout-start')).toBeEnabled();
+      await page.keyboard.press('F12');
+      await expect(page.getByTestId('pay-dock')).toBeVisible();
+      await page.getByTestId('team-drop').click();
+      await expect(page.getByText('放下了这一组，这次不买单')).toBeVisible();
+      await expect(page.getByTestId('pay-dock')).toHaveCount(0);
+      await expect(page.getByTestId('bill-tag')).toHaveCount(0);
+      await page.keyboard.type(code!, { delay: HAND_DELAY });
+      await expect(page.getByTestId('cashier-search')).toHaveValue(code!);
+      expect(paid).toEqual([]);
+    } finally {
+      await cancelIfOpen(page, visitId, 'E2E：前端线收银台放下这组收尾');
+      await closeShift();
+    }
+  });
+
+  // 试营业前排查，2026-12-31：点中一项弹出「单项操作」以后按 F8、转项，下面已经在问了，敲的数字还进单项操作（1 赠送 / 2 打折 / 3 改价 / 4 退项）
+  test('单项操作开着时按 F8、转项：它先收起来，敲的数字都进问句，明细的价没动，问完也不自己弹出来', async ({ page }) => {
+    await login(page, 'xiaozhou');
+    const closeShift = await tempShift(page, 'E2E：前端线收银台单项操作让键临时开的班');
+    let visitId: number | null = null;
+    try {
+      const code = await freeTag(page);
+      expect(code, '有空闲的男宾普通柜').not.toBeNull();
+      const res = await postJson<{ visits: { id: number }[] }>(page, '/api/frontdesk/checkins', {
+        clientKey: randomUUID(),
+        guests: [{ tagCode: code, zone: 'male', guestLabel: 'E2E 单项操作让键', ...(await defaultTicket(page)) }],
+      });
+      visitId = res.visits[0]!.id;
+      await postJson(page, `/api/frontdesk/visits/${visitId}/charges`, {
+        clientKey: randomUUID(),
+        customLines: [
+          { name: 'E2E 让键甲', amount: 1200 },
+          { name: 'E2E 让键乙', amount: 800 },
+        ],
+        expectedTotal: 2000,
+      });
+      const lineId = (await getJson<{ lines: { id: number; name: string }[] }>(page, `/api/frontdesk/visits/${visitId}`)).lines.find((l) => l.name === 'E2E 让键甲')!.id;
+      const changed: string[] = [];
+      page.on('request', (r) => {
+        if (r.method() === 'POST' && /\/lines\/\d+\/(discount|void|move)/.test(new URL(r.url()).pathname)) changed.push(r.url());
+      });
+      await openDesk(page);
+      await openTag(page, code!);
+      const row = page.getByTestId(`line-${lineId}`);
+      const strip = page.getByTestId('line-op');
+      const ask = page.getByTestId('ask-panel');
+      const search = page.getByTestId('cashier-search');
+      // 没选中的点两下、已经选中的点一下：单项操作展开
+      const openStrip = async () => {
+        if ((await row.getAttribute('aria-pressed')) !== 'true') await row.click();
+        await row.click();
+        await expect(strip).toBeVisible();
+      };
+
+      await openStrip();
+      await page.keyboard.press('F8');
+      await expect(strip).toHaveCount(0);
+      await expect(ask).toContainText('此刻应收');
+      await page.keyboard.type('100', { delay: HAND_DELAY });
+      await expect(search).toHaveValue('100');
+      await page.waitForTimeout(400); // 数字键「等一下再选」是 0.2 秒：等过了也没选上
+      await expect(row).toContainText('¥12.00');
+      await expect(row).not.toContainText(/赠送|改价/);
+      await page.keyboard.press('Escape');
+      await expect(ask).toHaveCount(0);
+      await expect(strip).toHaveCount(0);
+
+      // 全部功能一打开它就收起来；转项问「转几项」「转到哪张」，按 1 选的是问句里的第 1 项
+      await openStrip();
+      await page.getByTestId('cmd-more').click();
+      await expect(strip).toHaveCount(0);
+      await page.getByTestId('cmd-all-move').click();
+      await expect(ask).toContainText('转几项');
+      await page.keyboard.press('1');
+      await expect(ask).toContainText('转到哪张手牌');
+      await expect(strip).toHaveCount(0);
+      await page.keyboard.press('Escape');
+      await expect(ask).toHaveCount(0);
+
+      // 它自己的子步骤照旧：按 3 改价，数字进「改成多少钱」；Esc 一层层退
+      await openStrip();
+      await page.keyboard.press('3');
+      await expect(page.getByTestId('line-op-number')).toBeFocused();
+      await page.keyboard.type('10', { delay: HAND_DELAY });
+      await expect(page.getByTestId('line-op-number')).toHaveValue('10');
+      await page.keyboard.press('Escape');
+      await page.keyboard.press('Escape');
+      await expect(strip).toHaveCount(0);
+      expect(changed).toEqual([]);
+    } finally {
+      await cancelIfOpen(page, visitId, 'E2E：前端线收银台单项操作让键收尾');
+      await closeShift();
+    }
+  });
+
   test('现金连续结账：抵预付并找零手动查回，再人民币现金收刚好自动查回，手牌释放', async ({ page }) => {
     // 扫码通道只在这一页固定成开着（不改门店设置）：走通道开着的店的流程，默认扫码支付、↓ 换人民币现金。
     // 不固定的话跟着环境变：CI 没开模拟通道，默认就是人民币现金（通道没开的流程见「扫码通道没开」那一条）
@@ -1913,6 +2029,32 @@ const pickedPay = (page: Page) => page.getByTestId('pay-methods').locator('[aria
 test.describe('前端线 · 收银台（新版）· 收款方式与 ⌥ 键（需求方 2026-12-01「修」）', () => {
   test.skip(({ viewport }) => (viewport?.width ?? 0) < 1280, '会发牌、开班的流程只在门店电脑尺寸执行一次');
   test.setTimeout(120_000);
+
+  test('还没收款、F8 正问着：⌥2 不跳页，手牌和问句都留着；Esc 不办以后 ⌥1 照全局规矩换页', async ({ page }) => {
+    await login(page, 'xiaozhou');
+    const prep = await preparePayKeys(page);
+    try {
+      await prep.ready();
+      await openDesk(page);
+      await openTag(page, prep.tag);
+      await page.keyboard.press('F8');
+      const ask = page.getByTestId('ask-panel');
+      await expect(ask).toContainText('预付当前消费');
+      // 收款时 ⌥2 是现金；这里还没收款，原来会切到别的页面、手里的单放下
+      await page.keyboard.press('Alt+Digit2');
+      await expect(page.getByText('正在问「预付当前消费」，没有换页')).toBeVisible();
+      await expect(page).toHaveURL(new RegExp(`${NEW_URL}\\?`));
+      await expect(ask).toContainText('预付当前消费');
+      await expect(page.getByTestId('bill-tag')).toHaveText(prep.tag);
+      await page.keyboard.press('Escape');
+      await expect(ask).toHaveCount(0);
+      await expect(page.getByTestId('bill-tag')).toHaveText(prep.tag);
+      await page.keyboard.press('Alt+Digit1');
+      await expect(page).not.toHaveURL(new RegExp(NEW_URL));
+    } finally {
+      await prep.cleanup();
+    }
+  });
 
   test('收款收到一半：⌥数字 选第几种收款方式、不跳页；⌥0、⌥N 只提示；等 POS 时不换；退出收款以后 ⌥0 照全局规矩打开全部功能', async ({ page }) => {
     // 扫码通道只在这一页固定成开着（不改门店设置；开着时才是 7 种、默认扫码支付）。原来按本机通道跳过，CI 没开模拟通道，这一条一直没跑；

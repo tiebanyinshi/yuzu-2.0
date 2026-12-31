@@ -20,6 +20,7 @@ import {
   type UsageDetail,
   type UsagePricePlanView,
 } from '@shared/usages';
+import { formatTime } from '../../lib/utils';
 import { looksLikeScan, noGuestReason, swipePaused } from './deskTagText';
 
 export type Space = UsageBoardSpace;
@@ -147,6 +148,49 @@ export function bookedSoon(room: RoomCard | undefined, now: number): boolean {
   return new Date(b.startsAt).getTime() - now < BOOKED_SOON_MS && new Date(b.endsAt).getTime() > now;
 }
 
+/** 「开哪一台」里的一台：soon 是快到预约了（开以前要先确认占用） */
+export interface OpenPick {
+  space: Space;
+  sub: string;
+  soon: boolean;
+}
+
+/**
+ * 刷手牌以后「开哪一台」：空台按什么先后列、每一台下面写什么。收拾好的在前，第一台写「推荐」；待清、待查的（照样能开）在后；
+ * 快到预约的再往后、不推荐，写几点有预约——和开台时问「确认占用」同一个口径（bookedSoon，或门店系统刚说过有预约的 refused）；
+ * 别处正在开的最后，写着是谁。都照样能选；离预约还有一小时以上的照常排，也写几点有预约。
+ * 原来排先后没看预约：21:00 有人约的台，20:34 刷手牌照样排第一、写「最近的空台（推荐）」（试营业前排查，2026-12-31）
+ */
+export function openPicks(
+  free: readonly Space[],
+  o: { room: (s: Space) => RoomCard | undefined; status: (s: Space) => DeskStatus; held: (s: Space) => string | undefined; refused: (s: Space) => boolean; now: number },
+): OpenPick[] {
+  const list = free.map((space) => {
+    const b = o.room(space)?.booking;
+    const st = o.status(space);
+    const held = o.held(space);
+    const soon = bookedSoon(o.room(space), o.now) || o.refused(space);
+    return {
+      space,
+      soon,
+      held,
+      state: st === 'dirty' ? '待清，还没收拾' : st === 'inspect' ? '待查' : '',
+      booked: b && new Date(b.endsAt).getTime() > o.now ? `${formatTime(b.startsAt)} 有预约` : soon ? '一小时内有预约' : '',
+      rank: held ? 4 : (soon ? 2 : 0) + (st === 'free' ? 0 : 1),
+    };
+  });
+  list.sort((a, b) => a.rank - b.rank);
+  return list.map((x, i) => {
+    const best = i === 0 && x.rank === 0 ? '最近的空台（推荐）' : '';
+    const sub = x.held ?? ((x.soon ? [x.booked, x.state] : [best || x.state, x.booked]).filter(Boolean).join('，') || '空闲');
+    return { space: x.space, sub, soon: x.soon };
+  });
+}
+
+/** 「开哪一台」那一句：第一台也快到预约的（别的空台都没有了）先说清，开以前还会问一句 */
+export const openPickPrompt = (picks: readonly OpenPick[]) =>
+  `开哪一台？回车开第一台（${picks[0]?.soon ? '空台都快到预约的时间了，会先问一句' : '最近的空台'}）${picks.length > 9 ? '；后面的敲台号' : ''}`;
+
 // ───────────── 开台备注、结束那一问（新老页面合并补的，docs/FRONTLINE_MERGE.md：照旧版的开单框、结束框） ─────────────
 
 /** 计费在后台哪里设（照旧版开单框、服务端 USAGE_PRICE_ITEM 的说法） */
@@ -229,11 +273,17 @@ export function endAsk(u: EndUsage, p: Pricing | null, minutes: number): { promp
   };
 }
 
+/** 用了多久：和计费的分钟数不一样的（起步 2 小时、按单位进位）两样都写，原来只写计费的，玩了 5 分钟也写 120 分钟 */
+export function playedText(d: UsageDetail, now: number): string {
+  const used = usageMinutes(d, now);
+  return d.fee && d.fee.chargedMinutes !== used ? `用了 ${used} 分钟，按 ${d.fee.chargedMinutes} 分钟收` : `${used} 分钟`;
+}
+
 /** 结束以后「刚刚」写的：挂了多少；没设计费、没挂钱的提醒场次费到收银台挂（tone warn） */
 export function endedSay(d: UsageDetail, now: number): { title: string; body: string; tone: 'ok' | 'warn' } {
   if (d.fee) {
     return {
-      title: `${d.spaceCode} 结束了：${d.fee.chargedMinutes} 分钟 ${formatYuan(d.fee.amount + d.fee.openFee)}，挂到手牌 ${d.tagCode}`,
+      title: `${d.spaceCode} 结束了：${playedText(d, now)} ${formatYuan(d.fee.amount + d.fee.openFee)}，挂到手牌 ${d.tagCode}`,
       body: `收银台可以接着给手牌 ${d.tagCode} 结账了 · 使用单 ${d.usageNo}`,
       tone: 'ok',
     };

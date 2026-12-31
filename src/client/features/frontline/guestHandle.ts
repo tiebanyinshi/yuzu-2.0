@@ -38,6 +38,7 @@ export async function handlePendingGuest(g: PendingGuest, { op, askFor, toast, n
       prompt: `${g.reasons.map((r) => r.text).join('；')}。怎么处理的？`,
       options: quick.map((x) => ({ label: x, value: x })),
       placeholder: '也可以直接敲一句',
+      tooShort: '至少写 2 个字',
     })
   )?.trim();
   if (!note) return;

@@ -2,7 +2,7 @@
 // 8.1.15（《浴族系统需求汇总》会员 1、2，docs/MEMBERS_V8115.md）：新建分两步——先选卡类型（电子卡 / 实体卡 / 匿名卡），再填表；
 // 选的类型固定在表单顶上，「上一步」回去改（填过的内容留着）。实体卡在同一笔里发卡、收押金；匿名卡手机号可以不留。
 // 选填项显示不显示、必填不必填按后台「会员体系 → 渠道与标签 → 建档表单」的设置（按门店），服务端同样核对。
-// 新建带操作编号：没收到结果时记录留在本机，会员列表上方查回、按原内容重新提交或确认作废（匿名卡没有手机号去重、实体卡同时收了押金）。
+// 新建带操作编号：没收到结果时记录留在本机，会员列表上方（收银台现场办卡的在收银台顶上）查回、按原内容重新提交或确认作废（匿名卡没有手机号去重、实体卡同时收了押金）。
 
 import { useState, type FormEvent, type ReactNode } from 'react';
 import { useQueryClient } from '@tanstack/react-query';
@@ -35,12 +35,13 @@ import { AuthorizeDialog } from '../../components/AuthorizeDialog';
 import { Dialog, DialogActions } from '../../components/Overlay';
 import { useToast } from '../../components/Toast';
 import { Button, ConfirmCheck, Field, Input, Notice, OnOff, Options, Segmented, Select, Textarea } from '../../components/ui';
-import { CardDepositFields, depositPayProblem, EMPTY_DEPOSIT_PAY, type DepositPayDraft } from '../membership/CardDepositFields';
+import { CardDepositFields, depositPayProblem, EMPTY_DEPOSIT_PAY, toDepositPay, type DepositPayDraft } from '../membership/CardDepositFields';
+import { cardShiftBlock, nextCardSaleField } from '../membership/cardSale';
 import { CardNoInput } from '../membership/MemberCardsCard';
 import { useMembershipRules } from '../membership/queries';
 import { ReferrerPicker, type ReferrerChoice } from '../membership/ReferrerPicker';
 import { TagPicker } from '../membership/TagPicker';
-import { SHIFT_ERRORS, shiftKeys, ShiftGate, useShiftReady } from '../shift/ShiftGate';
+import { SHIFT_ERRORS, shiftKeys, ShiftGate, toShiftCash, useShiftReady } from '../shift/ShiftGate';
 
 type Gender = 'female' | 'male' | 'unknown';
 
@@ -285,8 +286,13 @@ export function MemberFormDialog({
       onSaved(saved);
     } catch (err) {
       if (err instanceof UncertainError && creating) {
-        // 没收到结果：记录留在本机，会员列表上方查回、按原内容重新提交或确认作废；不要另建一位
-        toast({ tone: 'info', title: '建档结果待确认', body: '已记在本机：请在会员列表上方查回、按原内容重新提交或确认作废，不要另建一位。' });
+        // 没收到结果：记录留在本机，在哪一页建的就在哪一页的上方查回、按原内容重新提交或确认作废；不要另建一位
+        // （收银台现场办卡的在收银台顶上，relay3-3：原来写「会员列表上方」，收银台上没有会员列表）
+        toast({
+          tone: 'info',
+          title: '建档结果待确认',
+          body: `正在自动查：看${quick ? '收银台页面顶上' : '会员列表上方'}「新建会员」那一条，查不到的在那里按原内容重新提交或确认作废，不要另建一位。`,
+        });
         onClose();
         return;
       }
@@ -313,7 +319,13 @@ export function MemberFormDialog({
   const TypeIcon = CARD_TYPE_ICONS[type];
   const gradeNames = membership.data?.grades;
   // 要先开班的门店：确定还没开班时才拦（开班提示在押金上面）；还没取回来时不拦，服务端照样核对
-  const depositBlocked = deposit > 0 && !shiftReady.loading && !shiftReady.ready;
+  const depositBlocked = deposit > 0 ? cardShiftBlock(shiftReady, '收押金') : null;
+  /** 开完班接着卖卡：光标落到还没填的那一格，都填了到收款方式（front3-3） */
+  const afterShift = () => {
+    const next = nextCardSaleField({ name, phone, phoneNeeded: type !== 'anonymous', cardNo });
+    if (next === 'pay') return void toDepositPay(deposit);
+    document.querySelector<HTMLInputElement>({ name: '#m-name', phone: '#m-phone', card: '#member-form [data-testid="member-card-no"]' }[next])?.focus();
+  };
   const label = (text: string, required: boolean): ReactNode => (
     <>
       {text}
@@ -341,8 +353,9 @@ export function MemberFormDialog({
                 {quick ? '换卡类型' : '上一步'}
               </Button>
             )}
-            <DialogActions onCancel={onClose} cancelVariant="secondary" size="lg" type="submit" form="member-form" loading={saving} disabled={depositBlocked} data-testid="member-form-submit">
-              {member ? '保存' : deposit > 0 ? `建档并收押金 ${formatYuan(deposit)}` : '建档'}
+            <DialogActions onCancel={onClose} cancelVariant="secondary" size="lg" type="submit" form="member-form" loading={saving} disabled={!!depositBlocked} data-testid="member-form-submit">
+              {/* 灰着时把原因写在按钮上（front3-3） */}
+              {member ? '保存' : (depositBlocked ?? (deposit > 0 ? `建档并收押金 ${formatYuan(deposit)}` : '建档'))}
             </DialogActions>
           </>
         )
@@ -403,6 +416,8 @@ export function MemberFormDialog({
               </Button>
             )}
           </div>
+          {/* 没开班先开班：放在最上面、光标先落在备用金框，回车开班，开完接着填（front3-3，cardSale.ts） */}
+          {deposit > 0 && <ShiftGate action="收押金" focus onStarted={afterShift} onSwipe={setCardNo} />}
           <div className="grid gap-4 sm:grid-cols-2">
             <Field label={label('姓名', true)} htmlFor="m-name" error={errors.name}>
               <Input id="m-name" value={name} maxLength={32} onChange={(e) => setName(e.target.value)} invalid={!!errors.name} autoFocus data-autofocus />
@@ -440,13 +455,18 @@ export function MemberFormDialog({
                 error={errors.cardNo}
                 hint={normalizedCard && MEMBER_CARD_RE.test(normalizedCard) ? `识别为 ${normalizedCard}` : '把卡放到读卡器上，或手输卡号（4–32 位数字或字母）'}
               >
-                <CardNoInput value={cardNo} onChange={setCardNo} onEnter={() => void save()} autoFocus={false} invalid={!!errors.cardNo} />
+                <CardNoInput value={cardNo} onChange={setCardNo} onEnter={() => (depositBlocked ? toShiftCash() : toDepositPay(deposit)) || void save()} autoFocus={false} invalid={!!errors.cardNo} />
               </Field>
               {deposit > 0 ? (
-                <>
-                  <ShiftGate action="收押金" />
-                  <CardDepositFields kind="receive" amount={deposit} value={pay} onChange={setPay} disabled={saving} error={errors.depositRef} />
-                </>
+                <CardDepositFields
+                  kind="receive"
+                  amount={deposit}
+                  value={pay}
+                  onChange={setPay}
+                  disabled={saving}
+                  error={errors.depositRef}
+                  onEnter={() => void (depositBlocked ? toShiftCash() : save())}
+                />
               ) : (
                 <p className="text-[12.5px] text-ink-3">后台设的是不收押金。</p>
               )}

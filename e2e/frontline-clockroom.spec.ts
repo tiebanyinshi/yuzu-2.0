@@ -731,15 +731,14 @@ test.describe('前端线 · 钟房（新版）· 8.3.23 第二组', () => {
       await page.keyboard.press('2');
       await page.keyboard.insertText('病');
       await page.keyboard.press('Enter');
-      await expect(page.getByText('原因至少写 2 个字')).toBeVisible();
+      // 只敲了 1 个字：留在这一问，接着敲就行，天数、哪一种假不用重选（试营业前排查，2026-12-31）
+      await expect(page.getByTestId('ask-hint')).toContainText('原因至少写 2 个字');
       expect(sent.length).toBe(count);
-      await page.keyboard.press('F6');
+      await page.keyboard.insertText('了，发烧');
+      await expect(page.getByTestId('ask-hint')).toHaveCount(0);
       await page.keyboard.press('Enter');
-      await page.keyboard.press('2');
-      await page.keyboard.insertText('发烧');
-      await page.keyboard.press('Enter');
-      await expect(page.getByTestId('clock-recent')).toContainText('今天休假（病假）：发烧');
-      expect(sent.at(-1)).toMatchObject({ url: '/api/clockroom/technicians/990008/state', body: { action: 'leave', reason: '病假：发烧' } });
+      await expect(page.getByTestId('clock-recent')).toContainText('今天休假（病假）：病了，发烧');
+      expect(sent.at(-1)).toMatchObject({ url: '/api/clockroom/technicians/990008/state', body: { action: 'leave', reason: '病假：病了，发烧' } });
       await expect(page.locator('[role="dialog"]')).toHaveCount(0);
       await expectFits(page);
     } finally {

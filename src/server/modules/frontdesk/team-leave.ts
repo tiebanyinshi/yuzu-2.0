@@ -514,8 +514,12 @@ export async function teamSplitOf(tx: Tx, deps: Deps, visitId: number, at: Date)
     SELECT v.id AS visit_id, h.code AS tag_code, v.guest_label, v.team_left_at AS left_at
     FROM visits v JOIN hand_tags h ON h.id = v.tag_id
     WHERE v.group_id = ${team.groupId} AND v.status = 'open' ORDER BY v.id`;
+  // 主手牌撤销了、还没重选的（同行组上还记着那次来访）：没有主手牌可转，当没有（试营业前排查，2026-12-31：
+  // 收银台写「转给主手牌 B8186 ¥499、本人应付 ¥0」，按 F12 却照普通结账收他 ¥499）
   const masterTag =
-    team.masterVisitId === null ? null : ((await tx<{ code: string }[]>`SELECT h.code FROM visits v JOIN hand_tags h ON h.id = v.tag_id WHERE v.id = ${team.masterVisitId}`)[0]?.code ?? null);
+    team.masterVisitId === null
+      ? null
+      : ((await tx<{ code: string }[]>`SELECT h.code FROM visits v JOIN hand_tags h ON h.id = v.tag_id WHERE v.id = ${team.masterVisitId} AND v.status <> 'cancelled'`)[0]?.code ?? null);
   const base = {
     visitId,
     tagCode: team.tagCode,

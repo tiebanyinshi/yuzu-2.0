@@ -8,7 +8,7 @@ import { Ban, CircleStop } from 'lucide-react';
 import type { FloorMapSpace, FloorMapUsage } from '@shared/floormap';
 import { spaceLabel } from '@shared/spaces';
 import { partyRoomFee, partyRoomPartsText, partyRoomPriceText } from '@shared/party-room-price';
-import { durationText, pricingText, usageEstimate, usageMinutes, type UsageDetail } from '@shared/usages';
+import { durationText, pricingText, usageClosedText, usageEstimate, usageMinutes, type UsageDetail } from '@shared/usages';
 import { formatYuan } from '@shared/money';
 import { api, errorMessage } from '../../lib/api';
 import { useSession } from '../../lib/session';
@@ -19,6 +19,7 @@ import { useToast } from '../../components/Toast';
 import { Button, Field, Input, Notice } from '../../components/ui';
 import { PendingPanel } from '../frontdesk/pending';
 import { roomsKey } from '../../lib/rooms';
+import { useRefreshFrontdesk } from '../frontdesk/queries';
 import { useUsageOp } from './usageOps';
 
 type UsageSpace = Pick<FloorMapSpace, 'id' | 'code' | 'displayName' | 'businessType' | 'capacity'>;
@@ -63,14 +64,14 @@ function CloseUsageDialog({
   const [reason, setReason] = useState('');
   const type = mode === 'end' ? 'usage_end' : 'usage_cancel';
   const op = useUsageOp(type, { usageId: usage.id }, session.staff.displayName);
+  const refresh = useRefreshFrontdesk();
   const minutes = usageMinutes({ openedAt: usage.openedAt, closedAt: null }, serverNowMs());
   const catalogFee = usage.catalog ? partyRoomFee(usage.catalog.tiers, minutes, usage.catalog.graceMinutes) : null;
   const ok = mode === 'end' || reason.trim().length >= 2;
 
   const finish = (u: UsageDetail) => {
     void qc.invalidateQueries({ queryKey: roomsKey });
-    const fee = u.fee ? `；房费 ${formatYuan(u.fee.amount)}${u.fee.openFee > 0 ? `、开台费 ${formatYuan(u.fee.openFee)}` : ''} 已挂到手牌 ${u.tagCode}` : '';
-    toast({ tone: 'success', title: `${u.spaceCode} ${mode === 'end' ? '已结束使用' : '已撤单'}`, body: `${u.usageNo} · 手牌 ${u.tagCode}${fee}` });
+    toast({ tone: 'success', title: `${u.spaceCode} ${mode === 'end' ? '已结束使用' : '已撤单'}`, body: usageClosedText(u, formatYuan) });
     onDone(u);
   };
   const submit = async () => {
@@ -83,6 +84,8 @@ function CloseUsageDialog({
       amount: null,
     }));
     if (u) finish(u);
+    // 没办成（多半是别处刚结束过）：账单、房态当场重取，不等下一次轮询（原来取消以后账单上还写「还没结束」26 秒，结不了账）
+    else void Promise.all([qc.invalidateQueries({ queryKey: roomsKey }), refresh([usage.visitId])]);
   };
 
   return (

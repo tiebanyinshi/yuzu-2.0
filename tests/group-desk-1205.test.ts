@@ -5,7 +5,8 @@
 import { randomUUID } from 'node:crypto';
 import { afterAll, beforeAll, expect } from 'vitest';
 import { test } from './steps';
-import type { GroupBookingDetail, GroupBookingSummary } from '@shared/group-reception';
+import type { GroupBookingDetail, GroupBookingSummary, VisitTeamCard } from '@shared/group-reception';
+import { teamSplit } from './desk-kit';
 import { createStaff } from '../src/server/modules/staff';
 import { api, login, PASSWORD, setup, type TestContext } from './helpers';
 
@@ -121,6 +122,16 @@ test('1205-06 主手牌单独设置', async ({ step }) => {
     const mismatch = await setMaster(b.id, id('K015'), keyA);
     expect(mismatch.status).toBe(409);
     expect((await detail(b.id)).masterTagCode).toBe('K017');
+  });
+  await step('主手牌撤销了、还没重选：收银台不写「转给主手牌」，团队卡上没有主手牌；选上一张就恢复（试营业前排查，2026-12-31）', async () => {
+    const b = await booking({ businessDate: today, teamName: '没主牌团', leaderName: '庚', expectedCount: 3 });
+    const [m, x] = (await issue(b.id, ['K018', 'K019'])).body.visits.map((v) => v.id) as [number, number];
+    const masters = async () => [(await teamSplit(ctx, x))!.masterTagCode, (await api<{ team: VisitTeamCard }>(ctx.app, ctx.clerk, 'GET', `/api/frontdesk/visits/${x}/team`)).body.team.masterTagCode];
+    expect(await masters()).toEqual(['K018', 'K018']);
+    expect((await api(ctx.app, ctx.clerk, 'POST', `/api/frontdesk/visits/${m}/cancel`, { reason: '发错了' })).status).toBe(200);
+    expect(await masters()).toEqual([null, null]);
+    expect((await setMaster(b.id, x)).status).toBe(200);
+    expect(await masters()).toEqual(['K019', 'K019']);
   });
   await step('不在这个团的、已离店的、先离场的不能设；主手牌先离场了不能换走；结束接待以后不能换', async () => {
     const b = await booking({ businessDate: today, teamName: '换主拒绝团', leaderName: '己', expectedCount: 5 });

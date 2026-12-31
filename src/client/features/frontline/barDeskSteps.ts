@@ -8,7 +8,21 @@ import type { KitchenBoard, KitchenStatus } from '@shared/dining';
 import { api, isRejected, notSentAsRejection } from '../../lib/api';
 import { kitchenKey, tablesKey } from '../dining/queries';
 import { currentOf } from './kitchenDeskModel';
-import { ADVANCE_LABELS, CUP_STATE_LABELS, STATE_LABELS, stateAfter, TAB_OF, undoPlanOf, undoReached, type BarCard, type BarPart, type BarTab, type UndoCup } from './barDeskModel';
+import {
+  ADVANCE_LABELS,
+  CUP_STATE_LABELS,
+  STATE_LABELS,
+  stateAfter,
+  stepTexts,
+  TAB_OF,
+  undoPlanOf,
+  undoReached,
+  type AdvanceAction,
+  type BarCard,
+  type BarPart,
+  type BarTab,
+  type UndoCup,
+} from './barDeskModel';
 import type { useAsk } from './deskKit';
 import { reasonOf } from './deskWrite';
 
@@ -41,7 +55,8 @@ export function useBarSteps(ctx: StepsCtx) {
    * 一下一下发（一杯一下）：都成了返回 true；被拒绝的写原因；结果不确定的重新取一次看板，写清几杯推上了、要不要再按 again。
    * 饮品的写照旧版刷新客人的单、桌台
    */
-  const run = async (calls: readonly KitchenCall[], o: { label: string; what: string; again: string; unit: string }): Promise<boolean> => {
+  const run = async (calls: readonly KitchenCall[], o: { label: string; action: AdvanceAction | 'undo'; again: string; unit: string }): Promise<boolean> => {
+    const t = stepTexts(o.action, o.label, o.unit, o.again);
     setBusy(true);
     try {
       let b: KitchenBoard | null = null;
@@ -54,8 +69,8 @@ export function useBarSteps(ctx: StepsCtx) {
     } catch (raw) {
       const e = notSentAsRejection(raw);
       if (isRejected(e)) {
-        say({ tone: 'err', title: `${o.label} 没${o.what}上`, sub: e.message });
-        deny(`${o.label} 没${o.what}上`, e.message);
+        say({ tone: 'err', title: t.refused, sub: e.message });
+        deny(t.refused, e.message);
         void qc.invalidateQueries({ queryKey: kitchenKey });
         return false;
       }
@@ -67,23 +82,18 @@ export function useBarSteps(ctx: StepsCtx) {
           const now = currentOf(b, c.kind, c.id);
           return !!now && c.reached(now);
         }).length;
-        state =
-          got === calls.length
-            ? `刚重新取了一次，已经${o.what}了（不用再按）`
-            : got
-              ? `刚重新取了一次，${got} ${o.unit}已经${o.what}，还有 ${calls.length - got} ${o.unit}没有，要${o.what}再按${o.again}`
-              : `刚重新取了一次，还没${o.what}，要${o.what}再按${o.again}`;
+        state = t.found(got, calls.length);
       } catch {
         // 取不到就照上面那句
       }
-      say({ tone: 'wait', title: `${o.label}：${o.what}了没有不确定`, sub: `${reasonOf(e)}；${state}` });
+      say({ tone: 'wait', title: t.unsure, sub: `${reasonOf(e)}；${state}` });
       return false;
     } finally {
       setBusy(false);
     }
   };
 
-  /** 子项单的空格（待做 → 开始做，制作中 → 做好了）、F5（直接做好）：只给「厨房出品」（接口只给厨房）；上菜在套餐那一张上点 */
+  /** 子项单的空格（待做 → 开始做，制作中 → 做好了）、F5（直接做好）：只给「厨房出品」（接口只给厨房）；上菜在套餐那一张上点。推上了返回 true（撤回也是） */
   const partStep = async (x: BarPart, want?: 'done') => {
     const { p } = x;
     const label = labelOf(x);
@@ -95,11 +105,12 @@ export function useBarSteps(ctx: StepsCtx) {
     const what = ADVANCE_LABELS[action];
     const ok = await run(
       [{ url: `/api/kitchen/parts/${p.id}/${action}`, body: { from: p.status }, kind: 'part', id: p.id, reached: (n) => n.status === 'done' || (action === 'start' && n.status === 'cooking') }],
-      { label, what, again: want ? ' F5' : '空格', unit: '份' },
+      { label, action, again: want ? 'F5' : '空格', unit: '份' },
     );
     if (!ok) return;
     say({ tone: 'ok', title: `${label} ${p.name} ${what}`, sub: action === 'done' ? '随套餐上、不叫号；上菜在套餐那一张上点' : '做好了再按空格（或 F5）' });
     landed(x.key, action === 'done' ? 'ready' : 'make');
+    return true;
   };
 
   /** 子项单 F4 撤回一步：制作中 → 待做；做好了 → 制作中（没开始过的回待做） */
@@ -112,13 +123,14 @@ export function useBarSteps(ctx: StepsCtx) {
     const to: KitchenStatus = p.status === 'done' && p.startedAt ? 'cooking' : 'queued';
     const ok = await run([{ url: `/api/kitchen/parts/${p.id}/undo`, body: { from: p.status }, kind: 'part', id: p.id, reached: (n) => n.status === to }], {
       label,
-      what: '撤回',
-      again: ' F4',
+      action: 'undo',
+      again: 'F4',
       unit: '份',
     });
     if (!ok) return;
     say({ tone: 'ok', title: `${label} ${p.name} 撤回了一步`, sub: `回到${CUP_STATE_LABELS[to]}；再按 F4 再撤一步` });
     landed(x.key, 'make');
+    return true;
   };
 
   /**
@@ -151,12 +163,13 @@ export function useBarSteps(ctx: StepsCtx) {
     }
     const ok = await run(
       cups.map((x) => ({ url: `/api/kitchen/items/${x.k.id}/undo`, body: { from: x.from, servedQty: x.servedQty }, kind: 'item', id: x.k.id, reached: (n) => undoReached(x, n) })),
-      { label, what: '撤回', again: ' F4', unit: '杯' },
+      { label, action: 'undo', again: 'F4', unit: '杯' },
     );
     if (!ok) return;
     const next = stateAfter(c, cups);
     say({ tone: 'ok', title: `${label} 撤回了一步`, sub: `${cups.map((x) => x.k.name).join('、')} 回到${STATE_LABELS[next]}；再按 F4 再撤一步` });
     landed(c.key, TAB_OF[next]);
+    return true;
   };
 
   return { run, partStep, undo };

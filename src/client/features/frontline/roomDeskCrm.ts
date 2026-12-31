@@ -26,10 +26,13 @@ export const capacityText = (r: Pick<Room, 'capacity'> & Partial<Pick<Room, 'kin
  * 在用的人数小标识（卡片右下角，店主 2026-12-11）：「1/2」= 来了 1 位、2 人间；没填核定人数的写「1 位」。不在用、没人的为 null；休息大厅的床位、客房为 null。
  * 满了（几位 = 核定人数）卡片上标红，用 seatsLeft 判断
  */
-export const occupancyText = (r: Pick<Room, 'guests' | 'capacity' | 'status'> & Partial<Pick<Room, 'kind' | 'businessType'>>) => {
+export const occupancyText = (r: Pick<Room, 'guests' | 'capacity' | 'status'> & Partial<Pick<Room, 'kind' | 'businessType' | 'usage'>>) => {
   if (r.status !== 'in_use' || r.guests.length === 0 || !showsHeadcount(r)) return null;
-  return r.capacity && r.capacity > 0 ? `${r.guests.length}/${r.capacity}` : `${r.guests.length} 位`;
+  const n = headcountOf(r);
+  return r.capacity && r.capacity > 0 ? `${n}/${r.capacity}` : `${n} 位`;
 };
+/** 房里几位：开着使用单（轰趴房）的照开单时登记的人数——里面做按摩的只有一两位，不能把一屋 8 位写成 1/12（试营业前排查，2026-12-31） */
+export const headcountOf = (r: Pick<Room, 'guests'> & Partial<Pick<Room, 'usage'>>) => Math.max(r.guests.length, r.usage?.guests ?? 0);
 
 /** 卡片上一位技师的状态（第二份文档需求 4） */
 export interface TechStatus {

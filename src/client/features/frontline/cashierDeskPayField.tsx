@@ -46,6 +46,8 @@ export function deskHint(f: HintOf): string {
 export function askTakesText(a: Ask): boolean {
   return !a.options?.length || a.placeholder !== undefined;
 }
+/** 敲的原因够不够字（和其余几页同一条，deskKit.tsx） */
+export { askTooShort } from './deskKit';
 
 /** 收款时框前面写的那个词：这一下敲的是什么 */
 export function deskFieldLabel(f: HintOf): string {

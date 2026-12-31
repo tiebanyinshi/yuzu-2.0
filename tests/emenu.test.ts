@@ -796,6 +796,26 @@ describe('下单', () => {
     await mapItems(ctx, [{ id: offId, stationId }]);
     expect(await code(order([{ itemId: offId, quantity: 1 }], 100))).toBe('DISH_NOT_ON_MENU');
     expect(await code(order([{ itemId: item['搓澡']!, quantity: 1 }], 6800))).toBe('DISH_NOT_ON_MENU');
+    // 称重、时价的要服务员现场定价：平板先写「请找服务员点」，不让加进去（原来最后一步整单被拒，连别的菜一起；试营业前排查，2026-12-31）
+    const mode = (priceMode: string) => api(ctx.app, ctx.owner, 'POST', `/api/dining/dishes/${item['干锅杂菌']}/price-mode`, { priceMode });
+    const mushroomDish = async () =>
+      (await api<EmenuMenu>(ctx.app, pad, 'GET', '/api/emenu/menu')).body.categories
+        .flatMap((c) => c.pages.flatMap((p) => p.dishes))
+        .find((x) => x?.specs.some((sp) => sp.itemId === item['干锅杂菌']))!;
+    const mushroom = async () => (await mushroomDish()).specs.find((sp) => sp.itemId === item['干锅杂菌'])!.state;
+    expect(await mushroom()).toBe('ok');
+    const { unit: usual } = await mushroomDish();
+    expect((await mode('weight')).status).toBe(200);
+    expect(await mushroom()).toBe('unavailable');
+    // 价后面写「/斤」（那是一斤的价，不是一份的）；时价的写「时价」，不写价目表上的数
+    expect(await mushroomDish()).toMatchObject({ unit: '斤', unitEn: '500 g' });
+    expect((await mode('open')).status).toBe(200);
+    expect(await mushroomDish()).toMatchObject({ unit: usual, marketPrice: true });
+    expect((await mode('fixed')).status).toBe(200);
+    expect(await mushroom()).toBe('ok');
+    const back = await mushroomDish();
+    expect(back.unit).toBe(usual);
+    expect(back.marketPrice).toBeUndefined();
     // 菜品图文停用
     const d = (await admin()).dishes.find((x) => x.id === dish.mushroom)!;
     await api(ctx.app, ctx.owner, 'PUT', `/api/admin/emenu/dishes/${d.id}`, { ...d, specs: d.specs.map((s) => ({ itemId: s.itemId, label: s.label })), active: false });

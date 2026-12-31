@@ -176,7 +176,7 @@ export function CashierDeskBill({
   onTicket,
   lineOp,
   setLineOp,
-  linePick,
+  lineKeys,
   activeReduce,
   setReduce,
   autoDiscount,
@@ -267,8 +267,8 @@ export function CashierDeskBill({
   onTicket: () => void;
   lineOp: { id: number; start: LineOp | null } | null;
   setLineOp: (x: { id: number; start: LineOp | null } | null) => void;
-  /** 单项操作数字键「等一下再选」用页面的那一个（读卡器在打时页面能作废，见 LineOpStrip 的 picker） */
-  linePick: DeferredPick;
+  /** 单项操作的按键：数字键「等一下再选」用页面的那一个（读卡器在打时页面能作废）；页面正在问一句、开着「全部功能」时收起来（见 LineOpStrip） */
+  lineKeys: { picker: DeferredPick; asking: boolean };
   activeReduce: StagedReduce | null;
   /** 记一条整单调整（要授权）；null = 撤销现在这一条（8.3.30） */
   setReduce: (x: ReduceDraft | null) => void;
@@ -345,7 +345,7 @@ export function CashierDeskBill({
                 <PrintButton path={`/print/checkout/${histId}`} size="sm" testId="hist-print">
                   补打结账单
                 </PrintButton>
-                <InvoiceRequestButton sourceType="checkout" sourceId={histId} />
+                {histDetail.data && <InvoiceRequestButton sourceType="checkout" sourceId={histId} mark={histDetail.data.invoice} />}
                 <Button variant="secondary" size="sm" onClick={() => setRecordsId(histId)} data-testid="hist-refund">
                   退款 / 反结账
                 </Button>
@@ -619,7 +619,7 @@ export function CashierDeskBill({
                   }}
                 />
               )}
-              {op.state.phase === 'error' && <Notice tone="error" title={op.state.message} />}
+              {/* 结清被拒的原因写在右边结账区按钮正上方（settleRefusedNote）：写在这里，1280×720 上被裁在滚动区外看不到 */}
             </div>
           )}
           <div className="flex shrink-0 flex-wrap items-center gap-x-4 gap-y-1 border-b border-line px-5 py-2.5">
@@ -880,7 +880,7 @@ export function CashierDeskBill({
                         )}
                         {!voided && open && dealOf(l.id) > 0 && <DealTag partial={dealOf(l.id) < l.amount} testId={`line-${l.id}-deal`} />}
                       </span>
-                      <span className="block truncate text-[12px] text-ink-3">
+                      <span className="block truncate text-[12px] text-ink-3 max-sm:whitespace-normal">
                         {/* 商品库的 SKU 编码（店主 2026-12-11）：对得上的写在最前面 */}
                         {l.skuCode && (
                           <span className="num" data-testid={`line-${l.id}-sku`}>
@@ -912,7 +912,7 @@ export function CashierDeskBill({
                       line={l}
                       rules={board.data?.rules}
                       start={lineOp.start}
-                      picker={linePick}
+                      {...lineKeys}
                       onClose={() => setLineOp(null)}
                       onDone={(x, message) => {
                         setLineOp(null);

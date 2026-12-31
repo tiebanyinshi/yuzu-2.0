@@ -1,6 +1,7 @@
 import { useMemo, useState } from 'react';
 import { ArrowLeft, HandHeart, Minus, Plus, Trash2 } from 'lucide-react';
 import { categoryHotkeyMap, itemCategoryKey, itemCategoryTabs, matchesItemSearch, type PriceTier } from '@shared/catalog';
+import { cupLines } from '@shared/drink-cups';
 import { ZONE_LABELS, type VisitDetail } from '@shared/frontdesk';
 import { parseYuan } from '@shared/money';
 import { holdShort } from '@shared/desk-hold';
@@ -236,7 +237,11 @@ export function AddItemsDialog({
       url: `/api/frontdesk/visits/${visit.id}/charges`,
       body: {
         clientKey: key,
-        lines: lines.map((l) => ({ itemId: l.item.id, quantity: l.quantity, tier: l.tier, technicianId: l.technicianId, callType: l.callType })),
+        // 水吧的饮品一杯一行（和点单页一样）：并成一行的，团队套餐、水吧赠饮只抵得了一杯
+        lines: cupLines(
+          lines.map((l) => ({ itemId: l.item.id, quantity: l.quantity, tier: l.tier, technicianId: l.technicianId, callType: l.callType })),
+          (l) => slotOf.get(l.itemId)?.outlet === 'water',
+        ),
         customLines: customParsed.map((c) => ({ name: c.name, amount: c.amount, ...(c.stationId ? { stationId: c.stationId } : {}) })),
         expectedTotal: total,
         ...(order ? {} : { noKitchen: true }),

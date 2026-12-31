@@ -502,6 +502,7 @@ export function ComplaintDeskPage() {
         title: `${complaint ? '处理客诉' : `${r.tag}标已处理`} · 手牌 ${r.tagCode}`,
         prompt: `「${r.note.slice(0, 30)}」怎么处理的？标了以后不能改，只能看；处理结果通知登记的 ${r.createdByName} 暂未开放`,
         placeholder: complaint ? '例如 换了包厢，送一张水吧券' : '例如 客人已离店',
+        tooShort: '处理结果至少写 2 个字',
       });
       if (v === null) return no(complaint ? '没有处理' : '没有标');
       const t = v.trim();

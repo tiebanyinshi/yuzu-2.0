@@ -21,7 +21,7 @@ import type { useFrontdeskOp } from '../frontdesk/pending';
 import type { useAsk } from './deskKit';
 import type { BookingCarry } from './clockDeskModel';
 import type { TechHolds, TechPick } from './techHolds';
-import { byTechNo, canDo, cantServe, dispatchable, dualTierFor, priceFor, rotationQueue, techLabel, techPick } from './roomDeskModel';
+import { canDo, cantServe, dispatchable, dualTierFor, priceFor, rotationQueue, techChoices, techLabel, techNowText, techPick } from './roomDeskModel';
 
 type Ctx = {
   board: ClockroomBoard | undefined;
@@ -44,18 +44,17 @@ async function pickTech(c: Ctx, item: ServiceItem, tier: PriceTier | null, head:
   const techs = c.board?.technicians ?? [];
   const queue = rotationQueue(techs, item, rules, tier);
   const booked = carry?.technicianId ? (techs.find((t) => t.id === carry.technicianId) ?? null) : null;
-  const list = techs.filter((t) => dispatchable(t) && t.id !== booked?.id && canDo(item, rules, tier)(t)).sort(byTechNo);
-  const stateText = (t: BoardTechnician) =>
-    c.holds.text(t.id) ??
-    cantServe(t, item, rules, tier) ??
-    (!dispatchable(t) ? '现在不能派（不在牌上）' : t.busy ? (t.busy.status === 'serving' ? '在钟上，点钟要等钟' : '派了还没到房，点钟要等钟') : t.state === 'rest' ? '暂离' : '空闲');
+  const list = techs.filter((t) => dispatchable(t) && t.id !== booked?.id && canDo(item, rules, tier)(t));
+  const { shown, more } = techChoices(list, item, booked ? 7 : 8);
+  const stateText = (t: BoardTechnician) => c.holds.text(t.id) ?? cantServe(t, item, rules, tier) ?? (!dispatchable(t) ? '现在不能派（不在牌上）' : techNowText(t, '，点钟要等钟'));
   const bookedCall = booked && carry ? bookingCallType(carry.bookingType, carry.technicianId, booked.id) : null;
   const v = await kit.askFor({
     ...head,
+    prompt: `${head.prompt}${more}`,
     options: [
       ...(booked && bookedCall ? [{ label: `预约的 ${techPick(booked)}`, sub: `记${CALL_TYPE_LABELS[bookedCall]} · ${stateText(booked)}`, value: 'booked' }] : []),
       { label: '轮钟', sub: queue[0] ? `轮到 ${techPick(queue[0])}` : '现在没有空闲、会做的', value: 'rotation' },
-      ...list.slice(0, booked ? 7 : 8).map((t) => ({ label: techPick(t), sub: stateText(t), value: String(t.id) })),
+      ...shown.map((t) => ({ label: techPick(t), sub: stateText(t), value: String(t.id) })),
     ],
     placeholder: '#工号',
   });
@@ -92,7 +91,7 @@ async function pickTech(c: Ctx, item: ServiceItem, tier: PriceTier | null, head:
   });
   if (how === 'designated' || how === 'call') return { tech, call: how };
   if (how !== 'rotation') return null;
-  const r = await kit.askFor({ title: `轮钟改派 · ${techLabel(tech)}`, prompt: `为什么不派 ${techLabel(queue[0])}？至少 2 个字`, placeholder: '改派原因' });
+  const r = await kit.askFor({ title: `轮钟改派 · ${techLabel(tech)}`, prompt: `为什么不派 ${techLabel(queue[0])}？至少 2 个字`, placeholder: '改派原因', tooShort: '改派原因至少写 2 个字' });
   if (r === null) return null;
   if (c.board?.rules.skipNeedsReason && r.trim().length < 2) {
     toast({ tone: 'error', title: '写一下原因，至少 2 个字' });

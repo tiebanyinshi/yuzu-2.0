@@ -5,8 +5,10 @@
 import { randomUUID } from 'node:crypto';
 import { afterAll, beforeAll, expect } from 'vitest';
 import { test } from './steps';
+import type { PriceTier } from '../src/shared/catalog';
 import type { DishPriceChange, DishesBoard } from '../src/shared/dishes';
 import { storePriceChangeText } from '../src/shared/frontdesk-v8117';
+import { tierLabelsOf } from '../src/shared/technicians';
 import { api, login, mapItems, setup, type TestContext } from './helpers';
 import { addItem } from './desk-kit';
 
@@ -67,6 +69,15 @@ test('BW-11 本店价改价留痕', async ({ step }) => {
     // 审计
     const [audit] = await ctx.sql<{ detail: Record<string, unknown> }[]>`SELECT detail FROM audit_logs WHERE action = 'store_price_changed' AND target_id = ${String(dishId)} ORDER BY id DESC LIMIT 1`;
     expect(audit!.detail).toMatchObject({ before: null, after: 3500, basePrice: 3800, reason: '南山店开业促销', dish: true });
+  });
+  await step('列表带着是不是技师项目：技师项目的两档叫「专业 / 资深」，菜品照旧「优选」（试营业前排查，2026-12-31）', async () => {
+    const footId = await addItem(ctx, { name: '本店价足疗', category: '足浴', prices: { professional: 19_800, premium: 29_800 }, technicianRequired: true });
+    const list = await api<{ itemId: number; tier: PriceTier; technicianRequired: boolean }[]>(ctx.app, ftDesk, 'GET', '/api/admin/catalog/store-prices');
+    expect(list.status, JSON.stringify(list.body)).toBe(200);
+    const namesOf = (id: number) => list.body.filter((r) => r.itemId === id).map((r) => tierLabelsOf(r)[r.tier]);
+    expect(namesOf(footId).sort()).toEqual(['专业', '资深'].sort());
+    expect(namesOf(dishId)).toEqual(['标准']);
+    expect(list.body.find((r) => r.itemId === dishId)!.technicianRequired).toBe(false);
   });
   await step('改成一样的价什么都不做（回复丢了再点一次不多记）；带了打开时看到的价、别人刚改过的拒绝', async () => {
     const before = (await changes(`?store=${ft}`)).length;

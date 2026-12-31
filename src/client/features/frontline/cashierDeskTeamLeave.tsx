@@ -305,6 +305,7 @@ export function useTeamLeave(o: { v: VisitDetail | null; askFor: AskFor; refresh
         title,
         prompt: `团队「${p.teamName}」预授权 ${formatYuan(p.amount)}（POS ${p.posRef}）：POS 上撤了以后在这里登记，写原因`,
         placeholder: '撤销原因（至少 2 个字）',
+        tooShort: '撤销原因至少写 2 个字',
       });
       if (!reason || reason.trim().length < 2) return;
       const done = await preauthOp.submit((key) => ({

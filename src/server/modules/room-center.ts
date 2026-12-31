@@ -103,6 +103,7 @@ import {
   unmergeRoom,
 } from './room-center-ops';
 import { moveGuest } from './room-center-guest-move';
+import { othersInRoomSql, queuedClockSql } from './room-center-leave';
 import { loadRoomRules, roomsBoard } from './rooms';
 import { loadUsageRules, usageBoard } from './usages';
 import { lockCategories } from './table-types';
@@ -910,6 +911,7 @@ export function eventText(kind: RoomEventKind, d: Record<string, unknown>, tz: s
     case 'checkout':
       if (d.auto === 'checkout') return `手牌 ${s('tag')} 结账离店，房间自动腾出`;
       if (d.auto === 'visit_cancel') return `手牌 ${s('tag')} 的来访被撤销，登记一起结束`;
+      if (d.auto === 'next_room') return `手牌 ${s('tag')} 先做完，去了 ${s('to')}；同房的客人接着用这间`;
       return parts([`手牌 ${s('tag')}`, `这间房 ${formatYuan(n('roomAmount'))}`, n('unpaid') > 0 ? `账单未结 ${formatYuan(n('unpaid'))}，客人带手牌继续在店` : '账单没有未结金额']);
     case 'merge':
       return `${s('room')} 并入 ${s('into')}（手牌 ${list('tags').join('、')}）；账各在各的手牌上`;
@@ -1104,8 +1106,8 @@ export async function lookupGuest(deps: Deps, raw: unknown): Promise<RoomGuestLo
   if (!v) throw conflict('TAG_NOT_IN_STORE', `手牌 ${tag} 没有在店客人，请核对牌号；客人要先在发卡台接待、领手牌`);
   const today = await businessDate(db, deps, new Date());
   const badge = v.memberId === null ? undefined : (await memberGradeBadges(db, [Number(v.memberId)], today)).get(Number(v.memberId));
-  const [found] = await db<{ code: string; displayName: string; businessType: string; finished: boolean }[]>`
-    SELECT sp.code, sp.display_name, sp.business_type, ${finishedLobbyRegSql(db)} AS finished
+  const [found] = await db<{ code: string; displayName: string; businessType: string; finished: boolean; canLeave: boolean }[]>`
+    SELECT sp.code, sp.display_name, sp.business_type, ${finishedLobbyRegSql(db)} AS finished, (${othersInRoomSql(db)} AND NOT ${queuedClockSql(db)}) AS can_leave
     FROM room_registrations r JOIN spaces sp ON sp.id = r.space_id WHERE r.visit_id = ${v.id} AND r.status = 'open'`;
   // 休息大厅的床位、轰趴房（店主 2026-12-16）上钟都下了的（FT-12）不算还登记着：再登记时那张自动收尾
   const reg = found && !((isLobbyBusinessType(found.businessType) || isPartyHostType(found.businessType)) && found.finished) ? found : undefined;
@@ -1123,6 +1125,7 @@ export async function lookupGuest(deps: Deps, raw: unknown): Promise<RoomGuestLo
     memberGradeLabel: badge && badge.grade > 0 ? badge.label : null,
     billAmount: v.billAmount,
     registeredIn: reg ? roomLabel(reg) : null,
+    ...(reg?.finished && reg.canLeave ? { canLeave: true } : {}),
     checkedInAt: v.checkedInAt,
     profile,
     ...(pendingBookings.length > 0 ? { pendingBookings } : {}),

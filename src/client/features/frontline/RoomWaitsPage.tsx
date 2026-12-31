@@ -12,7 +12,7 @@ import { ArrowLeft, ArrowRight, CheckCircle2, Clock, ShieldCheck, Sparkles, X } 
 import { itemDurationText, type PriceTier } from '@shared/catalog';
 import { normalizeTagCode, TAG_CODE_PATTERN } from '@shared/frontdesk';
 import { CARD_UID_PATTERN, normalizeCardUid } from '@shared/frontdesk-risk';
-import type { RoomCard, RoomCenterBoard, RoomGuestLookup } from '@shared/room-center';
+import { stuckInRoom, type RoomCard, type RoomCenterBoard, type RoomGuestLookup } from '@shared/room-center';
 import type { RoomWaitView } from '@shared/room-waits';
 import { TECH_TIER_LABELS } from '@shared/technicians';
 import type { ServiceItem } from '@shared/types';
@@ -392,7 +392,7 @@ export function RoomWaitsPage() {
           .map((r) => r.code)
           .join('、')} 等 ${freeRooms.length} 间`;
   const hasFree = freeRooms.length > 0;
-  const submitDisabled = !canOp || !guest || !!guest.registeredIn || !!existingWait || !selectedItem || !selectedCatStat || !selectedCatStat.compatible || hasFree || waitOp.busy || !!waitOp.pending;
+  const submitDisabled = !canOp || !guest || stuckInRoom(guest) || !!existingWait || !selectedItem || !selectedCatStat || !selectedCatStat.compatible || hasFree || waitOp.busy || !!waitOp.pending;
 
   return (
     <div className="flex h-full min-h-0 flex-col overflow-x-hidden bg-paper" data-testid="room-waits-page">
@@ -503,7 +503,7 @@ export function RoomWaitsPage() {
                     </div>
                   )}
 
-                  {guest?.registeredIn && (
+                  {guest && stuckInRoom(guest) && (
                     <Notice tone="warning" className="mt-2" title={`手牌 ${guest.tagCode} 已在 ${guest.registeredIn}`}>
                       客人已在房间内，如需换房请返回「康美养生」直接办理换房，无需排队等房。
                     </Notice>

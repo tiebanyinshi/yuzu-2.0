@@ -10,9 +10,10 @@
 import { useEffect, useMemo, useState } from 'react';
 import { useQuery, useQueryClient } from '@tanstack/react-query';
 import { Link2, Wand2 } from 'lucide-react';
-import { PRICE_TIER_LABELS, type TierPrice } from '@shared/catalog';
+import type { TierPrice } from '@shared/catalog';
 import { PRICE_NOT_ITEM_KINDS, PRICE_SHEET_NAMES, matchesPriceSearch, priceNameKey, priceText, type PriceCatalogEntry } from '@shared/price-catalog';
 import { formatYuan } from '@shared/money';
+import { tierLabelsOf } from '@shared/technicians';
 import { api, errorMessage, UncertainError } from '../../lib/api';
 import { sendErpOp, useErpRecorded } from '../../lib/erpPending';
 import { useCatalog } from '../../lib/queries';
@@ -29,6 +30,7 @@ interface PriceLink {
   itemId: number;
   itemName: string;
   itemActive: boolean;
+  technicianRequired: boolean;
   prices: TierPrice[];
 }
 interface SyncResult {
@@ -48,8 +50,10 @@ const nameOf = (r: Row) => r.entry?.name ?? r.key.split('|').at(-1) ?? r.key;
 type Show = 'pending' | 'all';
 
 const linksKey = ['price-catalog', 'links'] as const;
-const tiersText = (prices: TierPrice[]) => (prices.length === 1 ? formatYuan(prices[0]!.price) : prices.map((p) => `${PRICE_TIER_LABELS[p.tier]} ${formatYuan(p.price)}`).join(' / '));
-/** 收银项目的价与价目表一致吗（单价：每一档都是这个价；双价：专业 = 专业价、优选 = 资深价） */
+/** 技师项目的两档写「专业 / 资深」，和左边价目表的叫法一样；菜品照旧（试营业前排查，2026-12-31：原来都写「优选」） */
+const tiersText = (item: { prices: TierPrice[]; technicianRequired?: boolean }) =>
+  item.prices.length === 1 ? formatYuan(item.prices[0]!.price) : item.prices.map((p) => `${tierLabelsOf(item)[p.tier]} ${formatYuan(p.price)}`).join(' / ');
+/** 收银项目的价与价目表一致吗（单价：每一档都是这个价；双价：专业档 = 专业价、第二档 premium = 资深价） */
 function agrees(e: PriceCatalogEntry, prices: TierPrice[]): boolean | null {
   if (e.priceMode === 'none' || e.priceCents === null) return null;
   const at = (t: TierPrice['tier']) => prices.find((p) => p.tier === t)?.price;
@@ -159,7 +163,7 @@ export function PriceLinksCard({ entries }: { entries: PriceCatalogEntry[] }) {
         const ok = r.entry ? agrees(r.entry, r.link.prices) : undefined;
         return (
           <span className="flex flex-wrap items-center gap-2">
-            {tiersText(r.link.prices)}
+            {tiersText(r.link)}
             {ok === undefined ? (
               <Badge tone="clay">不同步，请取消或改名对上</Badge>
             ) : ok === null ? (
@@ -304,7 +308,7 @@ function PickItemDialog({ row, busy, onClose, onPick }: { row: LiveRow; busy: bo
                   {i.name}
                   <span className="ml-2 text-xs text-ink-3">{i.category}</span>
                 </span>
-                <span className="shrink-0 text-sm text-ink-2">{tiersText(i.prices)}</span>
+                <span className="shrink-0 text-sm text-ink-2">{tiersText(i)}</span>
               </button>
             </li>
           ))}

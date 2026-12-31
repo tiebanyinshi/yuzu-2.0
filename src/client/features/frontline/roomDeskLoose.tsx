@@ -62,7 +62,7 @@ export function useLooseClocks(c: {
   now: number;
   say: (title: string, body: string | undefined, roomKey: string | null) => void;
   no: (title: string, body?: string) => void;
-  fail: (title: string, e: unknown) => void;
+  fail: (title: string, e: unknown, act?: string) => void;
   refresh: () => void;
   can: (p: Permission) => boolean;
   /** 先占住（防并发 BK19） */
@@ -107,6 +107,7 @@ export function useLooseClocks(c: {
           title: `${taken.room} 已经满了`,
           prompt: `${roomTakenText(taken)}。手牌 ${s.tagCode} 还没有排进去：按 Esc 换一间；一定要加，写原因（至少 2 个字）${c.can(GRANT_APPROVER_PERMISSION.room_over_capacity) ? '' : '，再请值班经理授权'}`,
           placeholder: '超过人数的原因',
+          tooShort: '原因至少写 2 个字',
         });
         if (reason === null) return false;
         const why = reason.trim().slice(0, 60);
@@ -169,7 +170,7 @@ export function useLooseClocks(c: {
         say(`${s.techNo} 号 ${s.techName}的钟排进 ${roomName(to)}`, `手牌 ${s.tagCode} · ${s.itemName}；上钟、下钟、加钟在这间房里做`, to.key);
       } catch (e) {
         refresh();
-        fail('没排进房间', e);
+        fail('没排进房间', e, '排进去');
       }
     };
     await c.holds.run(to, to.guests.length ? 'arrange' : 'open', send, 1);
@@ -191,7 +192,7 @@ export function useLooseClocks(c: {
       } catch (e) {
         refresh();
         if (e instanceof ApiError && e.code === 'TAG_MISMATCH') return fail('手牌号对不上，没有开始计时', e);
-        return fail('没核对上', e);
+        return fail('没核对上', e, '核对');
       }
     }
     const start = s.status === 'waiting';
@@ -207,7 +208,7 @@ export function useLooseClocks(c: {
       );
     } catch (e) {
       refresh();
-      fail(start ? '没上钟' : '没下钟', e);
+      fail(start ? '没上钟' : '没下钟', e, start ? '上钟' : '下钟');
     }
   };
 

@@ -70,6 +70,7 @@ import {
 } from './room-center-core';
 import { getUsage, loadUsageRules, OpenUsageInput, openUsageTx } from './usages';
 import { carryFeeRunTx, chargeRoomEndFeeTx, loadRoomCenterRules, quoteRoomFee } from './room-center-fees';
+import { leaveSharedRoomTx, othersInRoomSql, queuedClockSql } from './room-center-leave';
 import { endIdleFeeRunsTx } from './room-fee-runs-core';
 import { roomOvernightOf, waiveRoomFeeLineTx } from './room-overnight';
 import { assertDesignatedIdle, assertNoBookingClash, conflictText, guestConflicts, remainingMinutes } from './room-center-conflicts';
@@ -324,11 +325,13 @@ export const finishedLobbyRegSql = (db: Db | Tx) => db`
 /**
  * 这位客人已经登记在别的房间：一位客人同时只登记在一间房。
  * 休息大厅的床位上钟都下了的（FT-12）不算占着：在这里把那张登记单按退房收尾（锁那一行；不动那张床位的房态行），再登记新的。
- * 轰趴房里钟都下了的同样（店主 2026-12-16，第 59 节）：整间由使用单占着，登记只管派技师
+ * 轰趴房里钟都下了的同样（店主 2026-12-16，第 59 节）：整间由使用单占着，登记只管派技师。
+ * 同房还有别人、他先做完了的，也算离开那间（试营业前排查，2026-12-31，room-center-leave.ts）；to 是这次登记去的那间
  */
-export async function assertNotRegistered(tx: Tx, visitId: number, tagCode: string, actorId: number, at: Date) {
-  const [r] = await tx<{ id: number; code: string; displayName: string; businessType: string; finished: boolean; billAmount: number }[]>`
-    SELECT r.id, sp.code, sp.display_name, sp.business_type, ${finishedLobbyRegSql(tx)} AS finished, b.amount_cents AS bill_amount
+export async function assertNotRegistered(tx: Tx, visitId: number, tagCode: string, actorId: number, at: Date, to: { spaceId: number; label: string }) {
+  const [r] = await tx<{ id: number; spaceId: number; code: string; displayName: string; businessType: string; finished: boolean; billAmount: number; othersOpen: boolean; queued: boolean }[]>`
+    SELECT r.id, r.space_id, sp.code, sp.display_name, sp.business_type, ${finishedLobbyRegSql(tx)} AS finished, b.amount_cents AS bill_amount,
+           ${othersInRoomSql(tx)} AS others_open, ${queuedClockSql(tx)} AS queued
     FROM room_registrations r JOIN spaces sp ON sp.id = r.space_id JOIN visits v ON v.id = r.visit_id JOIN bills b ON b.id = v.bill_id
     WHERE r.visit_id = ${visitId} AND r.status = 'open' FOR UPDATE OF r`;
   if (!r) return;
@@ -337,6 +340,10 @@ export async function assertNotRegistered(tx: Tx, visitId: number, tagCode: stri
       UPDATE room_registrations SET status = 'closed', closed_at = greatest(opened_at, ${at}), closed_by = ${actorId}, close_kind = 'checkout', unpaid_cents = ${Number(r.billAmount)}
       WHERE id = ${r.id}`;
     return;
+  }
+  if (r.finished && r.othersOpen && Number(r.spaceId) !== to.spaceId) {
+    const left = { id: Number(r.id), spaceId: Number(r.spaceId), visitId, tagCode, label: roomLabel(r), billAmount: Number(r.billAmount), queued: r.queued };
+    return leaveSharedRoomTx(tx, left, { at, actorId, to: to.label });
   }
   throw conflict('GUEST_REGISTERED', `手牌 ${tagCode} 的客人还登记在 ${roomLabel(r)}：先在那间房退房，或用「换房」换过来`);
 }
@@ -434,7 +441,7 @@ export async function prepareRegister(
   if (!party) await assertNoBookingClash(tx, x, at, perClock * input.quantity, deps.config.timezone);
   const guest = await visitOfTag(tx, input.tagCode, '，请核对牌号；客人要先在发卡台接待、领手牌');
   const visitId = Number(guest.id);
-  await assertNotRegistered(tx, visitId, input.tagCode, ctx.actor.id, at);
+  await assertNotRegistered(tx, visitId, input.tagCode, ctx.actor.id, at, { spaceId, label: x.label });
   // 轰趴房这类开房计时房的人位只提醒不拦（店主 2026-12-15 FJ34），给房里的客人安排项目也不按核定人数拦
   if (!party) assertRoomCapacity(x, [...(a.batchBefore ?? []), visitId], rules);
   // 特殊情况跨房型安排：自动排房严禁跨房型；仅康美部员工/具备「项目安排」权限的账号手动二次确认后才允许
@@ -553,7 +560,7 @@ export async function finishRegister(
     if (other) throw conflict('ROOM_IN_USE', `${x.label} 刚刚被钟房派进了手牌 ${other.tagCode} 的客人，请换一间，或用「同房加人」`);
   }
   // 来访已经锁住：再核对一次没登记在别的房间（部分唯一索引兜底）
-  await assertNotRegistered(tx, visitId, input.tagCode, ctx.actor.id, at);
+  await assertNotRegistered(tx, visitId, input.tagCode, ctx.actor.id, at, { spaceId, label: x.label });
   if (startedAt) {
     if (s.status !== 'serving') throw conflict('START_NOT_SERVING', `${techLabel}还在别的钟上，这一钟要等钟，不能补记开始时间；请选「现在开始」或「稍后上钟」`);
     const [prev] = await tx<{ endedAt: string | null }[]>`

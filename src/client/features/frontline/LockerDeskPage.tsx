@@ -77,6 +77,7 @@ import {
   REASONS,
   resolveQuery,
   TAG_OP_LABELS,
+  tagOpVerb,
   tagOpDone,
   tagOpRequest,
   zoneKeyOf,
@@ -204,7 +205,7 @@ function LockerDesk() {
         lockerDeskPending.remove(p.id);
         say({ title: `核对过了：${TAG_OP_LABELS[p.op]} ${p.code} 已经生效`, body: afterText(t), code: p.code, tone: 'ok' });
       } else if (report) {
-        say({ title: `查回：${p.code} 还没${TAG_OP_LABELS[p.op]}`, body: '不能断定没生效（可能还在路上）；可以按原内容重提，或核对过了点「已核对」', code: p.code, tone: 'warn' });
+        say({ title: `查回：${p.code} 还没${tagOpVerb(p.op)}`, body: '不能断定没生效（可能还在路上）；可以按原内容重提，或核对过了点「已核对」', code: p.code, tone: 'warn' });
       }
     }
   };
@@ -231,16 +232,17 @@ function LockerDesk() {
         : b,
     );
   const okText = (op: TagOp, t: BoardTag, reason: string): { title: string; body: string } => {
-    const after = boardRef.current.find((x) => x.id === t.id) ?? t;
+    // 从刚改过的手牌板（patchTag）里取：boardRef 要等下一次画才更新，照它写的话解开了还说「还锁定了，发卡台照旧不发」（试营业前排查，2026-12-31）
+    const after = qc.getQueryData<FrontdeskBoard>(fk.board)?.tags.find((x) => x.id === t.id) ?? t;
     if (op === 'lock') return { title: `${t.code} 锁定了（${reason}）`, body: '发卡台不会发它；解锁再按 Enter' };
     if (op === 'repair') return { title: `${t.code} 报修了（${reason}）`, body: '修好前发卡台不发；修好了按 F3。推给工程部：暂未开放' };
     if (op === 'pause') return { title: `${t.code} 暂停使用（${reason}）`, body: '发卡台不发；恢复再按 F4' };
-    return { title: `${t.code} ${TAG_OP_LABELS[op]}了（${reason}）`, body: afterText(after) };
+    return { title: `${t.code} ${tagOpVerb(op)}了（${reason}）`, body: afterText(after) };
   };
   const doTagOp = async (op: TagOp, t: BoardTag, reason: string) => {
     const req = tagOpRequest(op, t.id, reason);
     const p: LockerDeskPending = { id: uuid(), storeId, staffId, staffName: session.staff.displayName.slice(0, 40), tagId: t.id, code: t.code, op, reason, at: new Date().toISOString() };
-    if (!lockerDeskPending.add(p)) return say({ title: `没有${TAG_OP_LABELS[op]} ${t.code}`, body: PENDING_STORAGE_HELP, code: t.code, tone: 'error' });
+    if (!lockerDeskPending.add(p)) return say({ title: `没有${tagOpVerb(op)} ${t.code}`, body: PENDING_STORAGE_HELP, code: t.code, tone: 'error' });
     setBusy(true);
     try {
       await api.post(req.url, req.body);
@@ -251,7 +253,7 @@ function LockerDesk() {
       const e = notSentAsRejection(raw);
       if (isRejected(e)) {
         lockerDeskPending.remove(p.id);
-        say({ title: `${t.code} 没${TAG_OP_LABELS[op]}`, body: e.message, code: t.code, tone: 'error' });
+        say({ title: `${t.code} 没${tagOpVerb(op)}`, body: e.message, code: t.code, tone: 'error' });
       } else {
         setPendHidden(false);
         say({ title: `结果待确认：${TAG_OP_LABELS[op]} ${t.code}`, body: '网络断了，没收到结果；手牌板刷新后自动核对。查回、按原内容重提都在右下', code: t.code, tone: 'warn' });
@@ -1269,6 +1271,7 @@ function LockerDesk() {
               zoneDirtyCount={zoneDirtyTags.length}
               totalDirtyCount={totalDirtyCount}
               canLockers={canLockers}
+              remote={!!ctl?.canOpen}
               busy={hw.busy}
               onCleanZone={() => cur && void hw.cleanZoneLockers(zoneTitle(cur), zoneDirtyTags)}
             />

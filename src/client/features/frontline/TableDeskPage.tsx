@@ -27,7 +27,7 @@ import { useEffect, useMemo, useRef, useState } from 'react';
 import { useQueries, useQuery, useQueryClient } from '@tanstack/react-query';
 import { Navigate, useNavigate, useSearchParams } from 'react-router';
 import type { CheckoutDetail } from '@shared/checkout';
-import { DEFAULT_DINING_RULES, type TableSessionDetail } from '@shared/dining';
+import { DEFAULT_DINING_RULES, type PendingDish, type TableSessionDetail } from '@shared/dining';
 import type { TableActionResult } from '@shared/dining-v8115';
 import type { FrontdeskBoard } from '@shared/frontdesk';
 import { tableTodos } from '@shared/frontdesk-v8117';
@@ -60,10 +60,12 @@ import { useRedraw, useWaitingWatch } from './deskPendingFlow';
 import { PendingBox, PendingReopen, RulesBox } from './deskSideParts';
 import { FRONTLINE_PATHS } from './frontlinePaths';
 import { orderCardLookup } from './orderDeskCard';
+import { addonNote, addonState, addonsUnder, heldIn, rushOf, servedText, servePlan, serveRow } from './tableDeskAddons';
 import { TableAskPanel, useStrictAsk } from './tableDeskAsk';
 import { usePinPrompt } from './deskMember';
 import {
   billTile,
+  carriedTag,
   jumpTarget,
   matchesHint,
   pendingOnPage,
@@ -73,11 +75,14 @@ import {
   sameTableBills,
   sessionTableName,
   type BillPick,
+  type CarriedTag,
   type ParkedBill,
   type ResumeHint,
 } from './tableDeskBills';
 import { BillChips, ParkedBox, ReceiptBox } from './tableDeskExtra';
 import { askReason, askUntil, voidFlow, type FlowCtx, type ViewLine } from './tableDeskFlows';
+import { panelPaid, scanStateOf, type ScanState } from './tableDeskPay';
+import { usePayTerminalStatus } from '../pay/ScanPay';
 import { idleMoreFlow, moreFlow } from './tableDeskMore';
 import {
   asTagCode,
@@ -223,6 +228,7 @@ export function TableDeskPage() {
               onTag: d.kind === 'tag',
               water: dishes?.find((x) => x.id === l.itemId)?.outlet === 'water',
               addons: d.lines.filter((a) => a.addonOf === l.id && a.status === 'active'),
+              waiting: addonsUnder(l.id, d.pending),
             })),
         ),
     // eslint-disable-next-line react-hooks/exhaustive-deps
@@ -416,6 +422,9 @@ export function TableDeskPage() {
   const [recordsId, setRecordsId] = useState<number | null>(null);
   /** 每桌最近一张这一页结的结账单：F8「结账单」直接打开它 */
   const lastPaid = useRef(new Map<number, number>());
+  const terminal = usePayTerminalStatus();
+  const scanNow = useRef<ScanState>('loading');
+  scanNow.current = scanStateOf(terminal);
   const ctx: FlowCtx = {
     kit,
     askStrict: sa.askStrict,
@@ -437,6 +446,7 @@ export function TableDeskPage() {
     submitReturn,
     askPin: pinPrompt.askPin,
     askAuth: (request, authLines) => new Promise((resolve) => setAuth({ request, lines: authLines, resolve })),
+    scan: () => scanNow.current,
     openPanel: (sid) => setPanelFor(sid),
     parked,
     openRecords: (id) => setRecordsId(id),
@@ -470,15 +480,25 @@ export function TableDeskPage() {
     if (target) ctx.pickBill(target.tableId, target.bill);
     if (!allPending.some((p) => matchesHint(p, h))) no('这一笔结果待确认已经处理完了', '可以照常操作');
   }, [params, boardQ.data, parkedQ.isFetched]); // eslint-disable-line react-hooks/exhaustive-deps
-  // 收银台跳过来（?bill=开台号：手牌主牌的桌还有餐费没结；?pick=桌台号：在收银台敲了桌号）：选中那张单，读完把参数去掉
+  /** 点单页「客人坐哪桌」叫过来开台时带来的手牌（?tag=）：开那张桌问主牌时先填好；放久了、去开别的桌就不算 */
+  const carried = useRef<(CarriedTag & { until: number }) | null>(null);
+  // 收银台跳过来（?bill=开台号：手牌主牌的桌还有餐费没结；?pick=桌台号：在收银台敲了桌号；点单页去开台的也用 ?pick=）：选中那张单，读完把参数去掉
   useEffect(() => {
     if (!(params.get('bill') || params.get('pick')) || !boardQ.data || !parkedQ.isFetched) return;
     const target = jumpTarget(params, tables, parked);
+    const tag = carriedTag(params, target);
+    carried.current = tag && { ...tag, until: performance.now() + 10 * 60_000 };
     const next = new URLSearchParams(params);
-    for (const k of ['bill', 'pick']) next.delete(k);
+    for (const k of ['bill', 'pick', 'tag']) next.delete(k);
     setParams(next, { replace: true });
+    const to = tag && tables.find((x) => x.id === tag.tableId);
     if (target) ctx.pickBill(target.tableId, target.bill);
-    else no('这张单不在桌台上了', '可能已经结账、撤台；结账单在「结账记录」里找');
+    if (to && !to.session && to.state !== 'maintenance')
+      no(
+        `选中了 ${to.name}`,
+        `${to.state === 'dirty' ? '收拾好按 F9 清台，再' : ''}按回车开台${payModeOf(to.area) === 'tag' && !inBuffetArea(to) ? `，问主牌时手牌 ${tag.tag} 已经填好` : ''}；开好以后再按一次回车，回点单页接着点`,
+      );
+    if (!target) no('这张单不在桌台上了', '可能已经结账、撤台；结账单在「结账记录」里找');
   }, [params, boardQ.data, parkedQ.isFetched]); // eslint-disable-line react-hooks/exhaustive-deps
   /** 转挂账的单：桌台已经空出来，只能结账、退菜、催菜、划菜、改标记（照旧版）；别的提示一句，返回 true */
   const parkedNo = (what: string) => {
@@ -526,6 +546,8 @@ export function TableDeskPage() {
     if (n === null) return;
     const guests = n.trim() ? Number(n.trim()) : Math.min(99, Math.max(1, t.seats));
     let main: string | null = null;
+    // 点单页带来的手牌：先填好，直接回车就挂它；挂不上的说原因、不再填
+    let ready = carried.current?.tableId === t.id && performance.now() < carried.current.until ? carried.current.tag : '';
     // 自助桌不问主牌：菜不收钱，平板上只填桌号就能点
     if (mode === 'tag' && !buffet) {
       let err = '';
@@ -536,14 +558,16 @@ export function TableDeskPage() {
         const v = await kit
           .askFor({
             title: `开台 ${t.name} · ${guests} 位 · 感应主牌`,
-            prompt: `${err ? `${err}。` : ''}感应主牌（或敲牌号），没有手牌的直接回车。餐费记在桌上、吃完按 F8 结账；收银台结这张手牌时会提醒桌上还有多少没结`,
+            prompt: `${err ? `${err}。` : ''}${ready ? `点单页带来的手牌 ${ready} 已经填好，直接回车就挂它；不是这张的重新感应、敲牌号` : '感应主牌（或敲牌号），没有手牌的直接回车'}。餐费记在桌上、吃完按 F8 结账；收银台结这张手牌时会提醒桌上还有多少没结`,
             placeholder: '感应手牌，或敲手牌号；没有手牌的直接回车',
             fallback: '',
+            initial: ready || undefined,
           })
           .finally(() => {
             askingTag.current = false;
           });
         if (v === null) return;
+        ready = '';
         if (!v.trim()) {
           if (bare) break;
           bare = true;
@@ -577,6 +601,7 @@ export function TableDeskPage() {
     try {
       const d = await submitOpen(t.id, { tableId: t.id, guests, guestLabel: main ? mainTagLabel(main) : '' }, `开台 ${guests} 位${main ? `（主牌 ${main}）` : ''}`);
       if (!d) return;
+      carried.current = null;
       locate(t);
       if (d.kind === 'buffet') return say(`${t.name} 已开台（自助），${guests} 位`, '自助桌的菜不收钱、不结账；平板上只填桌号就能点 · 吃完按 F9 清台', t.id);
       say(
@@ -655,10 +680,10 @@ export function TableDeskPage() {
     const t = needSession(sel);
     if (!t || blocked()) return;
     if (!can('dining.order')) return no('起菜要「餐饮点单」权限');
-    const held = lines.filter((x) => x.p?.hold && x.p.status === 'queued');
+    const held = heldIn(lines);
     if (!held.length) return no(`${t.name} 没有等叫的菜`);
-    const ok = await run(() => api.post('/api/dining/items/flags', { ids: held.map((x) => x.p!.id), hold: false }), `${t.name} 没起成菜`, t.id);
-    if (ok) say(`已通知厨房起菜：${held.map((x) => x.line.name).join('、')}`, `${t.name} · 厨房屏上「等叫」去掉，开始排队`, t.id);
+    const ok = await run(() => api.post('/api/dining/items/flags', { ids: held.map((p) => p.id), hold: false }), `${t.name} 没起成菜`, t.id);
+    if (ok) say(`已通知厨房起菜：${held.map((p) => p.name).join('、')}`, `${t.name} · 厨房屏上「等叫」去掉，开始排队`, t.id);
   };
   const needLine = () => {
     if (!needSession(sel)) return null;
@@ -669,28 +694,27 @@ export function TableDeskPage() {
     const x = needLine();
     if (!x || blocked()) return;
     if (!can('dining.order')) return no('催菜要「餐饮点单」权限');
-    const { line: l, p } = x;
-    if (l.status === 'voided' && (!isGiftLine(l) || l.kitchen?.status === 'cancelled')) return no(`${l.name} 已经退了`);
+    const { line: l } = x;
+    const p = rushOf(x); // 主菜上了、加料还在等厨房的，催的是加料
+    if (!p && l.status === 'voided' && (!isGiftLine(l) || l.kitchen?.status === 'cancelled')) return no(`${l.name} 已经退了`);
     if (!p) return no(l.kitchen ? `${l.name} 已经上了` : `${l.name} 不进厨房，不用催`);
-    if (p.hold) return no(`${l.name} 在等叫，先按 F2 起菜`);
+    if (p.hold) return no(`${p.name} 在等叫，先按 F2 起菜`);
     // 厨房屏停用（SM22）：餐厅的菜出单就算出餐，出了单还没上的照样能催，档口打一张「催单」
-    if (p.status === 'done' && !p.paper) return no(`${l.name} 已经出餐了，按 F4 划菜`);
-    const res = await run(() => sendRush<{ slips: number | null }>(p.id, session.staff.id), `${l.name} 没催成`, sel!.id);
+    if (p.status === 'done' && !p.paper) return no(`${p.name} 已经出餐了，按 F4 划菜`);
+    const res = await run(() => sendRush<{ slips: number | null }>(p.id, session.staff.id), `${p.name} 没催成`, sel!.id);
     if (!res) return;
-    if (res.slips === 0) return say(`已催 ${l.name}，但「催单」没打出来`, `${x.tableName} · 档口没配打印机或原单还没打出来，请口头告诉后厨`, sel!.id, 'warn');
-    say(`已催 ${l.name}（第 ${p.rushCount + 1} 次）`, `${x.tableName} · ${res.slips === null ? `厨房屏写「催 ${p.rushCount + 1}」` : '档口打一张「催单」'}`, sel!.id);
+    if (res.slips === 0) return say(`已催 ${p.name}，但「催单」没打出来`, `${x.tableName} · 档口没配打印机或原单还没打出来，请口头告诉后厨`, sel!.id, 'warn');
+    say(`已催 ${p.name}（第 ${p.rushCount + 1} 次）`, `${x.tableName} · ${res.slips === null ? `厨房屏写「催 ${p.rushCount + 1}」` : '档口打一张「催单」'}`, sel!.id);
   };
   const serve = async () => {
     const x = needLine();
     if (!x || blocked()) return;
     if (!can('dining.order')) return no('划菜要「餐饮点单」权限');
-    const { line: l, p } = x;
-    if (l.status === 'voided' && (!isGiftLine(l) || l.kitchen?.status === 'cancelled')) return no(`${l.name} 已经退了`);
-    if (!p) return no(l.kitchen ? `${l.name} 已经上过了` : `${l.name} 不进厨房，不用划`);
-    if (p.hold) return no(`${l.name} 还在等叫，先按 F2 起菜`);
-    // 需求方第 4 条 A：照柚子，厨房出餐以后才能划
-    if (p.status !== 'done') return no(`厨房还没出餐（${lineState(l, p, x.water, now, warn).text}），出餐后才能划`);
-    const left = p.quantity - (p.servedQty ?? 0);
+    // 主菜划完，名下做好的加料跟着划；主菜早划完了的，在这一行划剩下的加料（试营业前排查，2026-12-31，tableDeskAddons.ts）
+    const plan = servePlan(x, now, warn);
+    if ('no' in plan) return no(plan.no, plan.sub);
+    const { line: l } = x;
+    const left = plan.main ? plan.main.quantity - (plan.main.servedQty ?? 0) : 0;
     let k = left;
     if (left > 1) {
       const v = await askUntil(ctx, { title: `划菜 · ${l.name} · 还差 ${left} 份`, prompt: '上了几份？输数字；直接回车全部上齐', placeholder: String(left), fallback: '' }, (v) =>
@@ -699,8 +723,11 @@ export function TableDeskPage() {
       if (v === null) return;
       if (v.trim()) k = Number(v.trim());
     }
-    const ok = await run(() => api.post(`/api/kitchen/items/${p.id}/serve`, { from: 'done', quantity: k, servedQty: p.servedQty ?? 0 }), `${l.name} 没划成`, sel!.id);
-    if (ok) say(k >= left ? `已划菜：${l.name} ×${p.quantity} 上齐了` : `已划菜：${l.name} 上了 ${k} 份，还差 ${left - k} 份`, x.tableName, sel!.id);
+    const send = (p: PendingDish, quantity: number) => api.post(`/api/kitchen/items/${p.id}/serve`, { from: 'done', quantity, servedQty: p.servedQty ?? 0 });
+    const r = await run(() => serveRow(plan, k, send, errorMessage), `${l.name}${plan.main ? '' : ' 的加料'} 没划成`, sel!.id);
+    if (!r) return;
+    const { title, more } = servedText(x, plan, k, r);
+    say(title, [x.tableName, ...more].join('\n'), sel!.id, r.failed.length ? 'warn' : 'ok');
   };
 
   // ── F5 人数 → 桌台备注（暂未开放）→ 称呼、会员（只对桌台结账的桌） ──
@@ -1045,7 +1072,7 @@ export function TableDeskPage() {
     amount: lineNetOf(x.line) + x.addons.reduce((n, a) => n + lineNetOf(a), 0),
     sub: [
       x.line.kitchen?.note ?? '',
-      x.addons.length ? `加料 ${x.addons.map((a) => a.name).join('、')}` : '',
+      addonNote(x, now, warn),
       sel && x.tableName !== sel.name ? `原 ${x.tableName}` : '',
       x.p?.rushCount ? `催 ${x.p.rushCount} 次` : '',
       x.p?.urgent ? '加急' : '',
@@ -1056,7 +1083,7 @@ export function TableDeskPage() {
     ]
       .filter(Boolean)
       .join(' · '),
-    state: lineState(x.line, x.p, x.water, now, warn),
+    state: addonState(x, lineState(x.line, x.p, x.water, now, warn), now, warn),
     voided: x.line.status === 'voided',
     gift: (x.line.status === 'voided' && (x.line.voidReason ?? '').startsWith('赠送')) || (x.line.status === 'active' && x.line.discount?.finalAmount === 0),
   }));
@@ -1385,15 +1412,9 @@ export function TableDeskPage() {
             refresh();
           }}
           onDone={(d) => {
-            const t = tables.find((x) => x.session?.id === panelFor);
-            if (t) lastPaid.current.set(t.id, d.id);
             setPanelFor(null);
             refresh();
-            say(
-              `${t?.name ?? '这一桌'} 已结账 ${formatYuan(d.totalAmount)}（柚子的结账面板）`,
-              `单号 ${d.checkoutNo}。${rules?.clearAfterCheckout === false ? '桌台空出来了' : '桌子转「待清台」，收拾好按 F9 清台'}`,
-              t?.id ?? null,
-            );
+            panelPaid(ctx, d);
           }}
         />
       )}

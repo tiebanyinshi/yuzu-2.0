@@ -46,7 +46,7 @@ export async function restOnBed(deps: Deps, spaceId: number, raw: unknown, ctx: 
     const guest = await visitOfTag(tx, input.tagCode, '，请核对牌号；客人要先在发卡台接待、领手牌');
     const visitId = Number(guest.id);
     // 一位客人同时只登记在一个地方：在别的床位上钟都下了（或也是休息）的，那张收尾（离开那张床位）；别的房间里的拒绝
-    await assertNotRegistered(tx, visitId, input.tagCode, ctx.actor.id, at);
+    await assertNotRegistered(tx, visitId, input.tagCode, ctx.actor.id, at, { spaceId, label: x.label });
     // 1206-05：床位留给了排队等房的别的客人的不能安排（留给的就是这位客人的，这一位的排队结束）
     await takeHeldRoom(tx, { spaceId, label: x.label, visitIds: [visitId], at, actorId: ctx.actor.id });
     assertOpen((await lockVisits(tx, [visitId])).get(visitId)!);

@@ -29,9 +29,10 @@ import {
   type GroupPayMode,
   type GroupQuotaLine,
 } from '@shared/group-reception';
-import { lineName, PRICE_TIER_LABELS } from '@shared/catalog';
+import { lineName } from '@shared/catalog';
 import { shiftDate } from '@shared/labels';
 import { centsToInput, formatYuan, parseYuan } from '@shared/money';
+import { tierLabelsOf } from '@shared/technicians';
 import { api, errorMessage, UncertainError } from '../../lib/api';
 import { useSubmit } from '../../lib/useSubmit';
 import { useBusinessToday } from '../../lib/revenue';
@@ -100,14 +101,16 @@ function BookingsTab() {
    * 没发齐、发过的人都走了：点一下结束（不再续发），同发卡台团队页的「结束接待」。
    * 带操作编号、发以前本机保存（groupOps，存不了不发）：超时、断网、5xx 没收到结果的留在页面上方「没收到结果」里原样重提核对
    */
-  const end = async (b: GroupBookingSummary) => {
+  const end = async (b: GroupBookingSummary, action: 'complete' | 'reopen' = 'complete') => {
     setEnding(b.id);
     try {
-      await sendOp(closeOp(b.id, b.teamName, 'complete'));
-      toast({ tone: 'success', title: `团队「${b.teamName}」已结束`, body: `发了 ${b.issuedCount} 张、都已结账离店；不再续发` });
+      await sendOp(closeOp(b.id, b.teamName, action));
+      if (action === 'reopen') toast({ tone: 'success', title: `团队「${b.teamName}」重新打开了`, body: '在发卡台「团队」里接着发牌' });
+      else toast({ tone: 'success', title: `团队「${b.teamName}」已结束`, body: `发了 ${b.issuedCount} 张、都已结账离店；不再续发` });
     } catch (e) {
-      if (e instanceof UncertainError) toast({ tone: 'error', title: `不确定「${b.teamName}」结束了没有`, body: `${errorMessage(e)}；页面上方「没收到结果」里点「原样重提」核对` });
-      else toast({ tone: 'error', title: '没结束成', body: errorMessage(e) });
+      if (e instanceof UncertainError)
+        toast({ tone: 'error', title: `不确定「${b.teamName}」${action === 'reopen' ? '重新打开' : '结束'}了没有`, body: `${errorMessage(e)}；页面上方「没收到结果」里点「原样重提」核对` });
+      else toast({ tone: 'error', title: action === 'reopen' ? '没打开成' : '没结束成', body: errorMessage(e) });
     } finally {
       refresh();
       setEnding(null);
@@ -183,6 +186,19 @@ function BookingsTab() {
             {groupBookingCanEnd(b) && (
               <Button size="sm" variant="ghost" loading={ending === b.id} onClick={() => void end(b)} title="发过的人都已结账离店：结束以后不再续发" data-testid={`group-end-${b.bookingNo}`}>
                 结束
+              </Button>
+            )}
+            {/* 手动结束的（库里是已结束）才要重新打开；发齐、走完了显示「已结束」的又来人，在发卡台「调人数」接着发 */}
+            {b.status === 'completed' && (
+              <Button
+                size="sm"
+                variant="ghost"
+                loading={ending === b.id}
+                onClick={() => void end(b, 'reopen')}
+                title="结束早了、后面还有人来：回到接待中，接着发牌"
+                data-testid={`group-reopen-${b.bookingNo}`}
+              >
+                重新打开
               </Button>
             )}
           </span>
@@ -489,7 +505,7 @@ function pricedLine(opts: GroupPackageOptions | undefined, l: GroupQuotaLine): G
   const it = opts.items.find((x) => x.id === l.refId);
   const prices = it?.prices ?? [];
   const p = prices.length === 1 ? prices[0] : prices.find((x) => x.tier === l.tier);
-  return it && p ? { ...l, tier: p.tier, name: lineName(it.name, prices, p.tier), unitCents: p.price } : null;
+  return it && p ? { ...l, tier: p.tier, name: lineName(it.name, prices, p.tier, tierLabelsOf(it)), unitCents: p.price } : null;
 }
 
 const FIND_LIMIT = 8;
@@ -647,10 +663,10 @@ function PackageDialog({ editing, onClose, onSaved }: { editing: GroupPackage | 
                         <Button
                           key={p.tier}
                           size="sm"
-                          onClick={() => add({ kind: 'item', refId: it.id, tier: p.tier, name: lineName(it.name, it.prices ?? [], p.tier), unitCents: p.price })}
+                          onClick={() => add({ kind: 'item', refId: it.id, tier: p.tier, name: lineName(it.name, it.prices ?? [], p.tier, tierLabelsOf(it)), unitCents: p.price })}
                           data-testid="group-package-add-item"
                         >
-                          ＋ {(it.prices ?? []).length > 1 ? `${PRICE_TIER_LABELS[p.tier]} ` : ''}
+                          ＋ {(it.prices ?? []).length > 1 ? `${tierLabelsOf(it)[p.tier]} ` : ''}
                           <span className="num">{formatYuan(p.price)}</span>
                         </Button>
                       ))}

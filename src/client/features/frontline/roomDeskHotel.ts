@@ -8,6 +8,7 @@
  * 提交时带上看到的房态（expectedFrom，刚被别人改过柚子拒绝；同一下提交两次第二次也被拒），没有操作编号（柚子这两个接口不收）；
  * 预约页「去开房」带来的预约：回车入住时手牌、人数、称呼照预约带上，入住记到这张预约（bookingId）。
  */
+import { useEffect, useRef } from 'react';
 import { formatYuan } from '@shared/money';
 import type { RoomCard as Room } from '@shared/room-center';
 import type { BookingDetail } from '@shared/bookings';
@@ -52,8 +53,12 @@ export interface OpenUsageFields {
   tierHours?: number;
 }
 
-/** 预订在一小时以内（柚子：这时现场开单要确认占用，记进审计） */
-export const bookedSoon = (r: Room, now: number) => !!r.booking && new Date(r.booking.startsAt).getTime() - now < 60 * 60_000 && new Date(r.booking.endsAt).getTime() > now;
+/** 预订在一小时以内（柚子：这时现场开单要确认占用，记进审计）；选了档的轰趴房，预订在这一档里也算（tierHours） */
+export const bookedSoon = (r: Room, now: number, tierHours?: number | null) =>
+  !!r.booking && new Date(r.booking.startsAt).getTime() - now < Math.max(1, tierHours ?? 0) * 60 * 60_000 && new Date(r.booking.endsAt).getTime() > now;
+/** 那一句「什么时候有预订」：一小时内的照旧，再往后的写几点、会撞上哪一档 */
+export const bookedWhen = (r: Room, now: number, tierHours?: number | null) =>
+  bookedSoon(r, now) || !r.booking ? '一小时内有预订' : `${formatTime(r.booking.startsAt)} 有预订，开 ${tierHours} 小时档会撞上`;
 
 export function useHotelOps(sel: Room | null, c: HotelCtx) {
   const toast = useToast();
@@ -65,6 +70,12 @@ export function useHotelOps(sel: Room | null, c: HotelCtx) {
   const cancel = useUsageOp('usage_cancel', { usageId: usage?.id ?? null }, c.staffName);
   const checkin = useFrontdeskOp<StayDetail>({ type: 'room_checkin', visitId: null, roomId: sel?.hotel?.id ?? null, staffName: c.staffName, pick: (f) => (f.type === 'room_checkin' ? f.stay : null) });
   const close = useFrontdeskOp<StayDetail>({ type: 'room_close', visitId: null, stayId: stay?.id ?? null, staffName: c.staffName, pick: (f) => (f.type === 'room_close' ? f.stay : null) });
+
+  /** 门店系统说有预订、不让直接开的那几间（刚约的、跨营业日的，页面上还看不到）：再开时先问一句占不占 */
+  const refused = useRef(new Set<number>());
+  useEffect(() => {
+    if (open.state.phase === 'error' && open.state.code === 'SPACE_BOOKED' && sel?.spaceId) refused.current.add(sel.spaceId);
+  }, [open.state, sel?.spaceId]);
 
   const askTag = async (title: string): Promise<string | null> => {
     const v = await askTagFor(c.kit, { title, prompt: '刷客人的手牌，或输牌号', placeholder: '手牌号' });
@@ -124,10 +135,10 @@ export function useHotelOps(sel: Room | null, c: HotelCtx) {
     const note = nv.trim();
     if (note.length > MAX_USAGE_NOTE) return c.no(`备注最多 ${MAX_USAGE_NOTE} 个字`, '写短一点再开单');
     let useReserved = false;
-    if (bookedSoon(r, c.now)) {
+    if (bookedSoon(r, c.now, tierHours) || refused.current.has(r.spaceId!)) {
       const v = await c.kit.askFor({
-        title: `${roomName(r)}一小时内有预订`,
-        prompt: `${r.booking!.guest} · ${formatTime(r.booking!.startsAt)}。现在给手牌 ${tag} 开单，注意别和预约的时间撞上`,
+        title: `${roomName(r)}${bookedWhen(r, c.now, tierHours)}`,
+        prompt: `${r.booking ? `${r.booking.guest} · ${formatTime(r.booking.startsAt)}。` : ''}现在给手牌 ${tag} 开单，注意别和预约的时间撞上`,
         options: [{ label: '仍要现场开单', sub: '记进审计', value: 'yes' }],
       });
       if (v !== 'yes') return;
@@ -184,6 +195,7 @@ export function useHotelOps(sel: Room | null, c: HotelCtx) {
       title: `撤单 · ${roomName(r)} · ${u0.usageNo}`,
       prompt: `只用于开错了：房间变空闲，使用单留档；手牌 ${u0.tagCode} 上已经挂的费用不会自动作废，要到收银台按明细作废。写原因（至少 2 个字）`,
       placeholder: '例如 开错了房间',
+      tooShort: '撤单原因至少写 2 个字',
     });
     if (reason === null) return;
     if (reason.trim().length < 2) return c.no('写一下原因，至少 2 个字');
@@ -404,7 +416,12 @@ export function useHotelOps(sel: Room | null, c: HotelCtx) {
     if (status === 'maintenance' && occupied) return c.no(`${roomName(r)}有人住`, '换房或退房后再设为维修');
     let note: string | null;
     if (status === 'maintenance') {
-      const why = await c.kit.askFor({ title: `维修 · ${roomName(r)}`, prompt: `哪里坏了？至少 2 个字，最多 ${MAX_HOUSEKEEPING_NOTE} 个字。维修期间不能入住`, placeholder: '例如 空调不制冷' });
+      const why = await c.kit.askFor({
+        title: `维修 · ${roomName(r)}`,
+        prompt: `哪里坏了？至少 2 个字，最多 ${MAX_HOUSEKEEPING_NOTE} 个字。维修期间不能入住`,
+        placeholder: '例如 空调不制冷',
+        tooShort: '维修原因至少写 2 个字',
+      });
       if (why === null) return;
       if (why.trim().length < 2) return c.no('写一下维修原因，至少 2 个字');
       if (why.trim().length > MAX_HOUSEKEEPING_NOTE) return c.no(`维修原因最多 ${MAX_HOUSEKEEPING_NOTE} 个字`);

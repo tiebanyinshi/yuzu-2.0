@@ -5,11 +5,13 @@
  *   · 送到客房、房间点单不算；娱乐部在餐厅只点酒水，不用选桌（issue #1230）。
  */
 import type { DiningGuest, MenuDish, TablesBoard } from '@shared/dining';
+import { ORDER_SWITCHES } from '@shared/room-orders';
 import { cn } from '../../lib/utils';
 import type { useToast } from '../../components/Toast';
 import type { useAsk } from './deskKit';
-import { guestAtTagTable, type FoundTarget } from './dishOrderKit';
-import type { Target } from './orderDeskCart';
+import { closedText, guestAtTagTable, type FoundTarget, type RoomGuest } from './dishOrderKit';
+import { FRONTLINE_PATHS } from './frontlinePaths';
+import { keepCartFor, type Target } from './orderDeskCart';
 
 export interface SeatRules {
   tablesOn: boolean;
@@ -44,8 +46,11 @@ export function tableNamed(raw: string, tables: readonly Table[]): Table | null 
   return hits.length === 1 ? hits[0]! : null;
 }
 
+/** 去桌台页给这张桌开台：选中这张桌，问主牌时先填好这张手牌（试营业前排查，2026-12-31：原来只跳过去，桌号、手牌都要重敲） */
+export const openTableHref = (tableId: number, tagCode: string) => `${FRONTLINE_PATHS.tables}?pick=${tableId}&tag=${encodeURIComponent(tagCode)}`;
+
 /**
- * 餐厅的菜要选桌：就地问桌号，答到一张开着的桌为止。返回改点给谁；'desk' 是去桌台页开台；按 Esc 不点了为 null。
+ * 餐厅的菜要选桌：就地问桌号，答到一张开着的桌为止。返回改点给谁；href 是去桌台页开台的地址（菜篮先记着这张桌）；按 Esc 不点了为 null。
  * 敲的是别的客人刷手牌开的台：菜会记在那张手牌上，先说清楚再换
  */
 export async function askSeat(o: {
@@ -58,7 +63,8 @@ export async function askSeat(o: {
   roomNo: string | null;
   /** 单里已经有东西了 */
   hasCart: boolean;
-}): Promise<FoundTarget | 'desk' | null> {
+  staffId: number;
+}): Promise<FoundTarget | { href: string } | null> {
   const hints = [o.roomNo ? `要送到客房的，按 Esc 再点「送到客房 ${o.roomNo}」` : '', o.hasCart ? '单里的饮品要挂手牌的，按 Esc 先把那几样下了' : ''].filter(Boolean);
   for (;;) {
     const raw = await o.kit.askFor({
@@ -78,11 +84,11 @@ export async function askSeat(o: {
         title: '这张桌还没开台',
         prompt: `桌 ${t.name} ${t.state === 'dirty' ? '还没清台' : t.state === 'maintenance' ? '在维修' : '是空的'}：先到桌台页开台，开好以后在那一桌点「加菜」`,
         options: [
-          { label: '去桌台页', sub: o.hasCart ? '这一单先留着，回来接着点' : '给客人开台', value: 'desk' },
+          { label: '去桌台页', sub: `选中桌 ${t.name}、带上手牌 ${o.tagCode}${o.hasCart ? '；这一单先留着，开好台从那一桌点「加菜」回来接着点' : ''}`, value: 'desk' },
           { label: '换一张桌', value: 'again' },
         ],
       });
-      if (next === 'desk') return 'desk';
+      if (next === 'desk') return (keepCartFor(o.staffId, t.name), { href: openTableHref(t.id, o.tagCode) });
       if (next === null) return null;
       continue;
     }
@@ -98,6 +104,33 @@ export async function askSeat(o: {
     if (pick === null) return null;
     if (pick === 'yes') return guestAtTagTable(t, o.toast);
   }
+}
+
+/** 单里有那间房没开放的几处的菜：下了会被拒，下单键上写为什么、该怎么点（试营业前排查，2026-12-31）；下得了的为 null */
+export function closedProblem(t: { kind: 'guest'; g: RoomGuest } | { kind: 'table' } | null, lines: readonly { dish: Pick<MenuDish, 'outlet'> | null }[]): string | null {
+  const c =
+    t?.kind === 'guest'
+      ? closedText(
+          t.g,
+          ORDER_SWITCHES.filter((o) => lines.some((l) => l.dish?.outlet === o)),
+        )
+      : null;
+  return c && `${c.title}：${c.how}`;
+}
+
+/** 按房号选的客人写一行：送到哪间房；那间房没开放点单的一直写着、写怎么点（选人时弹过同一句，弹完就没了；试营业前排查，2026-12-31） */
+export function RoomLine({ g, spot }: { g: DiningGuest; /** 从康美养生的房间点进来的：只列这间房开着的几处，不用写 */ spot: boolean }) {
+  const c = spot ? null : closedText(g, ORDER_SWITCHES);
+  return (
+    <>
+      {g.deliverRoom && !c?.all && <p className="mt-1.5 text-[12.5px] font-semibold text-pine">送到 {g.deliverRoom} 房（出品单写房号）</p>}
+      {c && (
+        <p className="mt-1.5 text-[12.5px] font-semibold text-clay" data-testid="order-room-closed">
+          {c.title}：{c.how}
+        </p>
+      )}
+    </>
+  );
 }
 
 /** 点给手牌时写一行：送到哪张桌（点一下改成自己来取）；没开台的写清楚点餐厅的菜会先问桌号 */

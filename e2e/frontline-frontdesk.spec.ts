@@ -221,7 +221,7 @@ test.describe('前端线 · 发卡台（新版）', () => {
     await page.goto(`/crm?m=${member.id}`);
     await page.getByTestId('member-cards').getByTestId('member-card-issue-open').click();
     await page.getByTestId('member-card-no').fill(cardNo);
-    await page.getByTestId('member-card-no').press('Enter');
+    await page.getByTestId('member-card-issue-submit').click();
     await expect(page.getByTestId('member-cards').getByTestId(`member-card-${cardNo}`)).toHaveAttribute('data-status', 'active');
 
     await openDesk(page);
@@ -619,6 +619,40 @@ test.describe('前端线 · 发卡台（新版）· 发牌', () => {
     } finally {
       // 收尾：撤销这一单发出去的（没有消费）
       for (const id of ids) await page.request.post(`/api/frontdesk/visits/${id}/cancel`, { data: { reason: 'E2E：一单 14 位收尾' } });
+    }
+  });
+
+  // 试营业前排查，2026-12-31：门店系统其实已经发了、只是回话慢，看板先把这两张刷成在用，接待单就自动换成下两张；回话一到说「还有 2 张没发出去，再按 Enter」，照做会多发 2 张
+  test('发牌回话慢、看板先刷成在用：认的还是发的那两张，不说没发出去；走完撤销', async ({ page }) => {
+    test.setTimeout(90_000);
+    await login(page, 'xiaozhou');
+    const ids: number[] = [];
+    let sent = 0;
+    await page.route(
+      (u) => u.pathname === '/api/frontdesk/checkins',
+      async (route) => {
+        if (route.request().method() !== 'POST') return route.continue();
+        sent += 1;
+        const res = await route.fetch();
+        ids.push(...((await res.json()) as { visits: { id: number }[] }).visits.map((v) => v.id));
+        // 回话压着，等看板自己刷过一次（这两张变成在用）再放
+        const board = await page.waitForResponse((r) => new URL(r.url()).pathname === '/api/frontdesk/board', { timeout: 60_000 });
+        await board.finished();
+        await route.fulfill({ response: res });
+      },
+    );
+    try {
+      await openDesk(page);
+      await page.keyboard.press('2');
+      await expect(page.getByTestId('issue-go')).toContainText('发牌 2 张');
+      const codes = await orderCodes(page);
+      await page.keyboard.press('Enter');
+      await expect(page.getByText(`已发 2 张：${codes.join('、')}`)).toBeVisible({ timeout: 70_000 });
+      await expect(page.getByText(/没发出去/)).toHaveCount(0);
+      await expect(page.getByTestId('issue-go')).toHaveCount(0);
+      expect([sent, ids.length]).toEqual([1, 2]);
+    } finally {
+      for (const id of ids) await page.request.post(`/api/frontdesk/visits/${id}/cancel`, { data: { reason: 'E2E：发牌回话慢收尾' } });
     }
   });
 
@@ -1081,6 +1115,20 @@ test.describe('团队接待 · 滴手牌（2026-12-04 收银需求 02）', () =>
       await page.getByTestId(`group-batch-master-${pair[0]}`).click();
       await page.getByTestId('group-issue').click();
       await expect(page.getByTestId('group-counts')).toContainText('已发 2 张');
+
+      // 结束接待先问一次（还差 3 位没发）；点错了能重新打开接着发（试营业前排查，2026-12-31：原来一点就结束、改不回来，后到的人发不进这个团）
+      await page.getByTestId('group-complete').click();
+      await expect(page.getByText('结束以后，后到的人发不进这个团')).toBeVisible();
+      await page.getByTestId('group-complete-yes').click();
+      await expect(page.getByTestId('group-complete')).toHaveCount(0);
+      // 切去发牌再回来：左边「没结束的」里没有它了，最下面「今天结束的」里还找得到，点开照样能重新打开（front3-1：原来切走就找不到了）
+      await page.getByTestId('frontdesk-tab-issue').click();
+      await expect(page.getByTestId('group-desk')).toHaveCount(0);
+      await page.getByTestId('frontdesk-tab-groups').click();
+      await page.getByTestId('group-ended').getByTestId(`group-item-${booking.bookingNo}`).click();
+      await page.getByTestId('group-reopen').click();
+      await expect(page.getByTestId('group-complete')).toBeVisible();
+      await expect(page.getByTestId('group-ended').getByTestId(`group-item-${booking.bookingNo}`)).toHaveCount(0);
 
       // 收银需求 10：收银台打开团队的牌，看得到团队与备注
       await page.goto('/crm/cashier');

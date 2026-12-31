@@ -32,7 +32,7 @@ const builder = () => {
 /** 这道菜的标记：等叫 / 起菜、加急、打包，整单等叫（照旧版明细每一行的按钮，POST /api/dining/items/flags，只是标记、不动金额） */
 async function marksFlow(c: FlowCtx, t: Tile, x: ViewLine | undefined, pending: readonly PendingDish[]) {
   const p = x?.line.status === 'active' ? x.p : undefined;
-  const opts = markOptions(p, pending);
+  const opts = markOptions(p, pending, x?.waiting);
   if (!opts.length) return c.no('没有能改的标记', '已经出餐、上了的菜不能改');
   const v = await c.kit.askFor({
     title: `${p && x ? `${x.line.name} ×${x.line.quantity}` : t.name} · 标记`,

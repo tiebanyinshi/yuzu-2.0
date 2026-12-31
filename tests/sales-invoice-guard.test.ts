@@ -4,7 +4,7 @@ import { randomUUID } from 'node:crypto';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import type { MemberRefundPlan } from '../src/shared/member-refunds';
 import type { MembershipRules } from '../src/shared/membership';
-import type { InvoiceRecon, InvoiceReconItem } from '../src/shared/sales-invoices';
+import { canOpenInvoice, type InvoiceMark, type InvoiceRecon, type InvoiceReconItem } from '../src/shared/sales-invoices';
 import type { Actor } from '../src/server/lib/context';
 import { checkout, type CheckoutInputData } from '../src/server/modules/frontdesk/checkout';
 import { checkin } from '../src/server/modules/frontdesk/visits';
@@ -261,6 +261,12 @@ describe('列表上的开票状态', () => {
     expect(pick((await api(ctx.app, ctx.owner, 'GET', '/api/ledger/orders')).body.rows)).toEqual(states);
     expect((await api(ctx.app, ctx.clerk, 'GET', `/api/frontdesk/checkouts/${red.id}`)).body.invoice).toMatchObject({ state: 'red', invoiceNo: '26440000000000000602' });
     expect((await api(ctx.app, ctx.owner, 'GET', `/api/ledger/orders/checkouts/${plain.id}`)).body.invoice).toMatchObject({ state: 'none' });
+
+    // 「开票」按钮放不放看详情带的这一格（试营业前排查，2026-12-31）：没有能开的（全用储值付的、没开过就反结账的）不放，开过票的反结账了也照旧能看
+    const gone = await pay([{ method: 'wechat', amount: 49_900, ref: 'WX6003' }]);
+    expect((await api(ctx.app, ctx.owner, 'POST', `/api/frontdesk/checkouts/${gone.id}/void`, { reason: '收款方式记错' })).status).toBe(200);
+    const opens = async (id: number) => canOpenInvoice(((await api(ctx.app, ctx.clerk, 'GET', `/api/frontdesk/checkouts/${id}`)).body as { invoice?: InvoiceMark | null }).invoice);
+    expect([await opens(plain.id), await opens(red.id), await opens(walletOnly.id), await opens(gone.id)]).toEqual([true, true, false, false]);
 
     // 用不存在的大编号越过逐个绑定的参数上限，复用上面的单据核对去重、顺序和状态。
     const missing = Array.from({ length: 65_535 }, (_, i) => 5_000_000_000 + i);

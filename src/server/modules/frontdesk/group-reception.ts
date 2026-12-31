@@ -11,7 +11,7 @@
 
 import { z } from 'zod';
 import type { FastifyInstance } from 'fastify';
-import { ISO_DATE } from '@shared/business-date';
+import { businessDayStart, ISO_DATE } from '@shared/business-date';
 import {
   EMPTY_COVER_RULES,
   GROUP_BOOKING_SOURCES,
@@ -41,9 +41,11 @@ import {
   type GroupPayMode,
   type GroupQuotaLine,
 } from '@shared/group-reception';
-import { lineName, PRICE_TIERS, PRICE_TIER_LABELS, sortTiers, type PriceTier } from '@shared/catalog';
+import { lineName, PRICE_TIERS, sortTiers, type PriceTier } from '@shared/catalog';
+import { shiftDate } from '@shared/labels';
 import { formatYuan } from '@shared/money';
 import { can } from '@shared/permissions';
+import { tierLabelsOf } from '@shared/technicians';
 import { guard, guardAny } from '../../auth/guard';
 import { isUniqueViolation, type Db, type Fragment, type Tx } from '../../db';
 import { writeAudit } from '../../lib/audit';
@@ -58,6 +60,7 @@ import { derivedKey } from './guest-tx';
 import { rulesOf } from './group-cover-rules';
 import { teamCardOf } from './group-team-card';
 import { pricesColumn } from '../pricing';
+import { loadSettings } from '../settings';
 
 export { rulesOf };
 
@@ -160,7 +163,7 @@ const CountInput = z.object({
 });
 
 const CloseInput = z.object({
-  action: z.enum(['complete', 'cancel'], '请选择结束接待或取消预订'),
+  action: z.enum(['complete', 'reopen', 'cancel'], '请选择结束接待、重新打开或取消预订'),
   reason: z.string().trim().max(100, '原因最多 100 字').default(''),
   // 1206-02：操作编号（页面发以前本机保存，没收到结果的原样重提）。不带的是升级前在途的请求，照旧按状态判断
   clientKey: clientKey.optional(),
@@ -207,8 +210,8 @@ async function quotaOf(db: Db, lines: readonly QuotaInput[], strict: boolean): P
     ? await db<{ id: number; name: string; active: boolean; price12h: number }[]>`SELECT id, name, active, price_12h FROM ticket_types WHERE id IN ${db(ticketIds)}`
     : [];
   const items = itemIds.length
-    ? await db<{ id: number; name: string; active: boolean; prices: { tier: PriceTier; price: number }[] }[]>`
-        SELECT i.id, i.name, i.active, ${pricesColumn(db)} AS prices FROM service_items i WHERE i.id IN ${db(itemIds)}`
+    ? await db<{ id: number; name: string; active: boolean; technicianRequired: boolean; prices: { tier: PriceTier; price: number }[] }[]>`
+        SELECT i.id, i.name, i.active, i.technician_required, ${pricesColumn(db)} AS prices FROM service_items i WHERE i.id IN ${db(itemIds)}`
     : [];
   const bad = (why: string) => {
     throw unprocessable('PACKAGE_LINE_INVALID', why);
@@ -226,11 +229,11 @@ async function quotaOf(db: Db, lines: readonly QuotaInput[], strict: boolean): P
       const prices = it ? sortTiers(it.prices.map((p) => ({ tier: p.tier, price: Number(p.price) }))) : [];
       const tier = prices.length === 1 ? prices[0]!.tier : l.tier;
       const price = prices.find((p) => p.tier === tier);
-      if (it && price && (it.active || !strict)) line = { kind: 'item', refId: l.refId, tier, name: lineName(it.name, prices, tier!), qty: l.qty, unitCents: price.price };
+      if (it && price && (it.active || !strict)) line = { kind: 'item', refId: l.refId, tier, name: lineName(it.name, prices, tier!, tierLabelsOf(it)), qty: l.qty, unitCents: price.price };
       else if (strict) {
         if (!it) bad('清单里有一个项目已经不在了，请刷新后重新选');
         else if (!it.active) bad(`项目「${it.name}」已停用，从清单里拿掉或换一个`);
-        else bad(tier ? `项目「${it.name}」没有${PRICE_TIER_LABELS[tier]}档价格，换一档` : `项目「${it.name}」有几档价格，选一档`);
+        else bad(tier ? `项目「${it.name}」没有${tierLabelsOf(it)[tier]}档价格，换一档` : `项目「${it.name}」有几档价格，选一档`);
       }
     }
     const out = line ?? stored();
@@ -337,8 +340,8 @@ export async function listPackages(db: Db, all: boolean): Promise<GroupPackage[]
 }
 
 export async function packageOptions(db: Db): Promise<GroupPackageOptions> {
-  const items = await db<{ id: number; name: string; category: string; price: number; prices: { tier: PriceTier; price: number }[] }[]>`
-    SELECT i.id, i.name, i.category, i.price, ${pricesColumn(db)} AS prices FROM service_items i WHERE i.active ORDER BY i.category, i.price, i.sort_order, i.id`;
+  const items = await db<{ id: number; name: string; category: string; price: number; technicianRequired: boolean; prices: { tier: PriceTier; price: number }[] }[]>`
+    SELECT i.id, i.name, i.category, i.price, i.technician_required, ${pricesColumn(db)} AS prices FROM service_items i WHERE i.active ORDER BY i.category, i.price, i.sort_order, i.id`;
   const ticketTypes = await db<{ id: number; name: string; price12h: number }[]>`SELECT id, name, price_12h FROM ticket_types WHERE active ORDER BY sort_order, id`;
   return {
     items: items.map((x) => ({
@@ -346,6 +349,7 @@ export async function packageOptions(db: Db): Promise<GroupPackageOptions> {
       name: x.name,
       category: x.category,
       price: Number(x.price),
+      technicianRequired: x.technicianRequired,
       prices: sortTiers(x.prices.map((p) => ({ tier: p.tier, price: Number(p.price) }))),
     })),
     categories: [...new Set(items.map((x) => x.category).filter(Boolean))],
@@ -506,8 +510,13 @@ function bookingRows(db: Db, where: Fragment) {
     WHERE b.store_id = ${currentStoreId()} ${where}`;
 }
 
+/** 按团队名、负责人、预订号、电话搜；没填不筛 */
+function bookingSearch(db: Db, q: string): Fragment {
+  const like = `%${q.replace(/[\\%_]/g, (c) => `\\${c}`)}%`;
+  return q ? db`AND (b.team_name ILIKE ${like} OR b.leader_name ILIKE ${like} OR b.booking_no ILIKE ${like} OR b.leader_phone LIKE ${like})` : db``;
+}
+
 export async function listBookings(db: Db, o: { date: string; q: string; all: boolean; open?: boolean }): Promise<GroupBookingSummary[]> {
-  const like = `%${o.q.replace(/[\\%_]/g, (c) => `\\${c}`)}%`;
   // 还没结束的（1205-07、1206-02）：预订着、接待中，而且不是「人都发齐了、都结账离场」（那样的算已结束，@shared 的 groupBookingShownStatus 同一个口径）
   const live = db`(b.status IN ('reserved', 'in_progress')
                    AND NOT (b.status = 'in_progress'
@@ -522,8 +531,28 @@ export async function listBookings(db: Db, o: { date: string; q: string; all: bo
         : // 团队预订页：按日期看；不勾「连已结束、已取消的」时只列没结束的（1206-02：都离场的不再当接待中列着）
           db`b.business_date = ${o.date} ${o.all ? db`` : db`AND ${live}`}`
     }
-       ${o.q ? db`AND (b.team_name ILIKE ${like} OR b.leader_name ILIKE ${like} OR b.booking_no ILIKE ${like} OR b.leader_phone LIKE ${like})` : db``}
+       ${bookingSearch(db, o.q)}
        ORDER BY ${live} DESC, b.business_date DESC, b.id`,
+  );
+  const bp = await serviceFeeBpOf(db);
+  return rows.map((r) => toSummary(r, bp));
+}
+
+/**
+ * 发卡台「今天结束的」（试营业前排查，2026-12-31）：这个营业日里点了「结束接待」、还有团员在店或没到齐的团。
+ * 「没结束的团队」不列它们，结束早了、切走再回来就找不到，点不到「重新打开」（团队预订页前台又没权限）。
+ * 到齐又都走了的不列：没有人要再发牌。刚结束的排最前。只读，另放一栏，不和正在接待的混在一起
+ */
+export async function listEndedBookings(db: Db, timezone: string, o: { date: string; q: string }): Promise<GroupBookingSummary[]> {
+  const { businessDayStartHour: h } = await loadSettings(db);
+  const rows = await bookingRows(
+    db,
+    db`AND b.status = 'completed'
+       AND b.closed_at >= ${businessDayStart(o.date, timezone, h)} AND b.closed_at < ${businessDayStart(shiftDate(o.date, 1), timezone, h)}
+       AND (EXISTS (SELECT 1 FROM visits v WHERE v.group_booking_id = b.id AND v.status = 'open')
+            OR (SELECT count(*) FROM visits v WHERE v.group_booking_id = b.id AND v.status <> 'cancelled') < b.expected_count)
+       ${bookingSearch(db, o.q)}
+       ORDER BY b.closed_at DESC, b.id DESC`,
   );
   const bp = await serviceFeeBpOf(db);
   return rows.map((r) => toSummary(r, bp));
@@ -623,10 +652,22 @@ export async function issuedCountOf(tx: Tx, bookingId: number): Promise<number> 
   return Number(r!.n);
 }
 
+/** 团队的同行组（8.3.38 I09）不在发卡台的「同行」里加人、退出、并组：人数、主手牌、买单方式跟着团队预订（已锁住这一组以后调用） */
+export async function assertNotTeamGroup(tx: Tx, groupId: number | null, what: string) {
+  if (groupId === null) return;
+  const [g] = await tx<{ teamName: string | null; payMode: string }[]>`
+    SELECT b.team_name, g.pay_mode FROM visit_groups g JOIN group_bookings b ON b.id = g.group_booking_id WHERE g.id = ${groupId}`;
+  if (g)
+    throw conflict(
+      'TEAM_GROUP',
+      `这是团队「${g.teamName}」的同行组，不能在这里${what}；续发请到发卡台「团队」页签按预订发，${g.payMode === 'all_master' ? '这个团全部挂主手牌，团员自己付的在收银台先收「预付当前消费」，结团队账时抵掉' : '单独结账在收银台只选那张牌'}`,
+    );
+}
+
 /** 按预订发这一批之前的核对：预订还在接待、是今天的、发了不超人数 */
 export async function assertGroupIssuable(tx: Tx, b: LockedGroupBooking, count: number, date: string) {
   if (b.status === 'cancelled') throw conflict('GROUP_BOOKING_CLOSED', `团队「${b.teamName}」的预订已取消，不能再发牌`);
-  if (b.status === 'completed') throw conflict('GROUP_BOOKING_CLOSED', `团队「${b.teamName}」已结束接待，不能再续发；要再发请先在预订里重新打开（或新建一张）`);
+  if (b.status === 'completed') throw conflict('GROUP_BOOKING_CLOSED', `团队「${b.teamName}」已结束接待，不能再续发；还有人要来，先在发卡台「团队」或「团队预订」里点「重新打开」`);
   // 1205-07：团队成员可能跨天到店，没结束的团过了预订那天照样能续发；还没到预订那天的不能发
   if (b.businessDate > date) throw unprocessable('GROUP_BOOKING_NOT_TODAY', `团队「${b.teamName}」预订的是 ${b.businessDate}，还没到（今天 ${date}），请先改预订的日期`);
   if (b.dealPriceCents !== null && (await dealSettledOf(tx, b.id))) {
@@ -930,9 +971,13 @@ export async function adjustCount(deps: Deps, id: number, raw: unknown, ctx: OpC
 }
 
 /**
- * 结束接待（不再续发；在店的照旧结账）或取消（没发过牌才能取消，要写原因）。
+ * 结束接待（不再续发；在店的照旧结账）、重新打开（结束早了、后面还有人来：回到接待中，接着续发），或取消（没发过牌才能取消，要写原因）。
  * 带操作编号（1206-02，记在预订的 close_key 上，迁移 863）：同一编号原样重提返回这张预订、不再办一次；
- * 编号用在别的预订、或另一种操作上的拒绝。结束、取消都是终态，别人已经办成同一种的也按办好了算（不带编号的旧请求只按这一条判断）。
+ * 编号用在别的预订、或另一种操作上的拒绝。别人已经办成同一种的也按办好了算（不带编号的旧请求只按这一条判断）。
+ * 取消了的不能重新打开。重新打开不动 close_key（还记着那次「结束」的编号），自己的编号记在操作日志里：
+ *   · 原来那次「结束」拖到重新打开以后才重提：编号认得、状态对不上，拒绝，不会又把它结束；close_key 只留最近一次的编号，
+ *     所以重新打开时把被它撤掉的那次「结束」的编号也记进日志（closeKey），来回几次以后最早那次重提也认得；
+ *   · 「重新打开」没收到结果、别人又结束了才重提：日志里有这个编号，按办过了算，不会又打开一次。
  * 加锁：只锁团队预订这一行（先锁行再查编号，同一编号并发的两次排队）
  */
 export async function closeBooking(deps: Deps, id: number, raw: unknown, ctx: OpContext): Promise<GroupBookingDetail> {
@@ -943,7 +988,17 @@ export async function closeBooking(deps: Deps, id: number, raw: unknown, ctx: Op
   await deps.sql.begin(async (tx) => {
     await setTxTimeouts(tx);
     const b = await lockGroupBooking(tx, id);
-    const want: GroupBookingStatus = input.action === 'cancel' ? 'cancelled' : 'completed';
+    const reopen = input.action === 'reopen';
+    const issued = await issuedCountOf(tx, id);
+    const want: GroupBookingStatus = reopen ? (issued > 0 ? 'in_progress' : 'reserved') : input.action === 'cancel' ? 'cancelled' : 'completed';
+    /** 已经是要办成的样子；重新打开的：开着就算（预订着、接待中都行） */
+    const already = (status: GroupBookingStatus) => (reopen ? status === 'reserved' || status === 'in_progress' : status === want);
+    if (key && reopen) {
+      const [done] = await tx`
+        SELECT 1 FROM audit_logs WHERE target_type = 'group_booking' AND target_id = ${String(id)} AND action = 'group_booking_reopened' AND detail->>'clientKey' = ${key}
+          AND created_at >= (SELECT created_at FROM group_bookings WHERE id = ${id}) LIMIT 1`;
+      if (done) return;
+    }
     if (key) {
       const [used] = await tx<{ id: number; status: GroupBookingStatus }[]>`SELECT id, status FROM group_bookings WHERE close_key = ${key}`;
       if (used) {
@@ -951,15 +1006,22 @@ export async function closeBooking(deps: Deps, id: number, raw: unknown, ctx: Op
         return;
       }
     }
-    if (b.status === want) return;
-    if (b.status === 'completed' || b.status === 'cancelled') throw conflict('GROUP_BOOKING_CLOSED', `这张预订${b.status === 'completed' ? '已结束接待' : '已取消'}`);
-    const issued = await issuedCountOf(tx, id);
+    if (already(b.status)) return;
+    if (key && !reopen) {
+      const [undone] = await tx`
+        SELECT 1 FROM audit_logs WHERE target_type = 'group_booking' AND target_id = ${String(id)} AND action = 'group_booking_reopened' AND detail->>'closeKey' = ${key} LIMIT 1`;
+      if (undone) throw conflict('IDEMPOTENCY_MISMATCH', '这次「结束接待」办过了，后来又重新打开了；还要结束请刷新后再点一次');
+    }
+    if (b.status === 'cancelled' || (b.status === 'completed' && !reopen)) {
+      throw conflict('GROUP_BOOKING_CLOSED', `这张预订${b.status === 'completed' ? '已结束接待' : reopen ? '已取消，不能重新打开；要接待请新建一张' : '已取消'}`);
+    }
     if (input.action === 'cancel' && issued > 0) throw conflict('GROUP_BOOKING_ISSUED', `已经发了 ${issued} 张，不能取消；人都走了以后点「结束接待」`);
     const at = ctx.at ?? new Date();
+    const [last] = reopen ? await tx<{ closeKey: string | null }[]>`SELECT close_key FROM group_bookings WHERE id = ${id}` : [];
     try {
       await tx`
-        UPDATE group_bookings SET status = ${want}, closed_by = ${ctx.actor.id}, closed_at = ${at}, close_reason = ${input.reason || null},
-               close_key = ${key}, updated_by = ${ctx.actor.id}, updated_at = ${at}
+        UPDATE group_bookings SET status = ${want}, closed_by = ${reopen ? null : ctx.actor.id}, closed_at = ${reopen ? null : at},
+               close_reason = ${reopen ? null : input.reason || null}, close_key = ${reopen ? tx`close_key` : key}, updated_by = ${ctx.actor.id}, updated_at = ${at}
         WHERE id = ${id}`;
     } catch (e) {
       // 同一个编号同时发给了两张预订：唯一索引兜底，后到的拒绝
@@ -968,10 +1030,10 @@ export async function closeBooking(deps: Deps, id: number, raw: unknown, ctx: Op
     }
     await writeAudit(tx, {
       staffId: ctx.actor.id,
-      action: input.action === 'cancel' ? 'group_booking_cancelled' : 'group_booking_completed',
+      action: input.action === 'cancel' ? 'group_booking_cancelled' : reopen ? 'group_booking_reopened' : 'group_booking_completed',
       targetType: 'group_booking',
       targetId: id,
-      detail: { bookingNo: b.bookingNo, teamName: b.teamName, issued, reason: input.reason },
+      detail: { bookingNo: b.bookingNo, teamName: b.teamName, issued, reason: input.reason, ...(reopen && key ? { clientKey: key } : {}), ...(last?.closeKey ? { closeKey: last.closeKey } : {}) },
       ip: ctx.ip,
       businessDate: await businessDate(tx, deps, at),
     });
@@ -1174,7 +1236,9 @@ export function registerGroupRoutes(app: FastifyInstance, deps: Deps) {
   app.get('/api/group-bookings', { preHandler: guardAny('group.manage', 'frontdesk.read') }, async (req) => {
     const q = parse(ListQuery, req.query);
     const date = q.date ?? (await businessDate(sql, deps, new Date()));
-    return { date, bookings: await listBookings(sql, { date, q: q.q, all: q.all === '1', open: q.open === '1' }) };
+    const bookings = await listBookings(sql, { date, q: q.q, all: q.all === '1', open: q.open === '1' });
+    // 发卡台（open=1）另带「今天结束的」：结束早了，切走再回来还找得到、能重新打开
+    return q.open === '1' ? { date, bookings, ended: await listEndedBookings(sql, deps.config.timezone, { date, q: q.q }) } : { date, bookings };
   });
   // 2026-12-04 收银需求 10：团队手牌的套餐与备注（收银台、点单页；只读）
   app.get('/api/frontdesk/visits/:id/team', { preHandler: guardAny('frontdesk.read', 'dining.order') }, async (req) => {

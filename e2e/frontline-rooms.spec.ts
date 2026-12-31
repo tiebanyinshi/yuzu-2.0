@@ -1005,23 +1005,36 @@ test.describe('前端线 · 房态（新版）· 8.3.23 换到原地址之前补
       const placed = (await getJson<RoomOrderHistory>(page, `/api/room-center/rooms/${card.key}/orders`)).orders[0]!;
       expect(placed.tagCode).toBe(tag);
       expect(placed.note).toBe('E2E整单');
-      expect(placed.lines.map((l) => [l.name, l.quantity, l.note])).toEqual([[DRINK.name, 2, '少冰']]);
+      // 水吧的饮品一杯记一行（一杯一张贴纸、撤哪杯撤哪杯；需求方 2026-11-30 第 3 条，试营业前排查 2026-12-31 起房态点单也一样）
+      expect(placed.lines.map((l) => [l.name, l.quantity, l.note])).toEqual([
+        [DRINK.name, 1, '少冰'],
+        [DRINK.name, 1, '少冰'],
+      ]);
 
       // R-7：dj 点单记录（写着备注）；cd 撤这一行（要原因），记录里写已退
       await typeEnter(page, 'dj');
       const box = page.getByTestId('room-orders-box');
       await expect(box).toContainText('整单备注：E2E整单');
       await expect(box).toContainText('（少冰）');
-      await expect(box.getByTestId(`room-orders-void-${placed.lines[0]!.lineId}`)).toBeVisible();
+      for (const l of placed.lines) await expect(box.getByTestId(`room-orders-void-${l.lineId}`)).toBeVisible();
+      // 两杯两行：先问撤哪一样；剩最后一行就不用再问
       await typeEnter(page, 'cd');
-      await expect(ask).toContainText(`撤点单 · ${DRINK.name} × 2`);
+      await expect(ask).toContainText('撤哪一样？');
+      await page.keyboard.press('1');
+      await expect(ask).toContainText(`撤点单 · ${DRINK.name} × 1`);
       await typeEnter(page, 'E2E撤单');
-      await expect(recent).toContainText(`已撤单：${DRINK.name} × 2`);
+      await expect(recent).toContainText(`已撤单：${DRINK.name} × 1`);
       await expect(box).toContainText('已退：E2E撤单');
-      await expect(box.getByTestId(`room-orders-void-${placed.lines[0]!.lineId}`)).toHaveCount(0);
+      await expect(box.getByTestId(/^room-orders-void-/)).toHaveCount(1);
+      await typeEnter(page, 'cd');
+      await expect(ask).toContainText(`撤点单 · ${DRINK.name} × 1`);
+      await typeEnter(page, 'E2E撤单');
+      await expect(box.getByTestId(/^room-orders-void-/)).toHaveCount(0);
       const voided = (await getJson<RoomOrderHistory>(page, `/api/room-center/rooms/${card.key}/orders`)).orders.find((o) => o.id === placed.id)!;
-      expect(voided.lines[0]!.status).toBe('voided');
-      expect(voided.lines[0]!.voidReason).toBe('E2E撤单');
+      expect(voided.lines.map((l) => [l.status, l.voidReason])).toEqual([
+        ['voided', 'E2E撤单'],
+        ['voided', 'E2E撤单'],
+      ]);
 
       // R-6：cf 撤单（要原因）：房间回到空闲
       await typeEnter(page, 'cf');

@@ -273,15 +273,25 @@ async function unassignedBusy(db: Db, from: number, to: number, excludeBookingId
   return rows.map((r) => ({ start: Date.parse(r.startsAt), end: Date.parse(r.endsAt) }));
 }
 
-/** 这间房在 [from, to) 里占着的时段：还占着时段的预约、开着的使用单（开单起到此刻之后 60 分钟，N4） */
+/**
+ * 这间房在 [from, to) 里占着的时段：还占着时段的预约、开着的使用单。使用单从开单起，到下面最晚的一个为止：此刻之后 60 分钟（N4）、
+ * 开单选的套餐档、到店开这一单的那张预约约到的时间（试营业前排查，2026-12-31：原来只算 60 分钟，开了 12 小时档、约到 23 点已到店的轰趴房，晚上还能再约出去）
+ */
 async function spaceBusy(db: Db, spaceId: number, from: number, to: number, excludeBookingId?: number): Promise<Busy[]> {
   const rows = await db<{ startsAt: string; endsAt: string }[]>`
     SELECT starts_at, ends_at FROM bookings
     WHERE space_id = ${spaceId} AND status IN ${db(ACTIVE_BOOKING_STATUSES)} AND starts_at < ${new Date(to)} AND ends_at > ${new Date(from)}
       AND id <> ${excludeBookingId ?? 0}`;
   const out = rows.map((r) => ({ start: Date.parse(r.startsAt), end: Date.parse(r.endsAt) }));
-  const [u] = await db<{ openedAt: string }[]>`SELECT opened_at FROM space_usages WHERE space_id = ${spaceId} AND status = 'open'`;
-  if (u) out.push({ start: Date.parse(u.openedAt), end: Math.max(Date.now(), Date.parse(u.openedAt)) + 60 * 60_000 });
+  const [u] = await db<{ openedAt: string; tierHours: number | null; bookedTo: string | null }[]>`
+    SELECT u.opened_at, u.price_tier_hours AS tier_hours,
+           (SELECT max(b.ends_at) FROM bookings b WHERE b.space_id = u.space_id AND b.status = 'arrived' AND b.arrival_visit_id = u.visit_id) AS booked_to
+    FROM space_usages u WHERE u.space_id = ${spaceId} AND u.status = 'open'`;
+  if (u) {
+    const opened = Date.parse(u.openedAt);
+    const soon = Math.max(Date.now(), opened) + 60 * 60_000;
+    out.push({ start: opened, end: Math.max(soon, opened + Number(u.tierHours ?? 0) * 60 * 60_000, u.bookedTo ? Date.parse(u.bookedTo) : 0) });
+  }
   return out;
 }
 

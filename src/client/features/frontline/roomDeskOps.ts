@@ -42,6 +42,7 @@ import { roomUrl, type useRoomAction } from './roomQueries';
 import { stateTargets } from './roomDeskMerge';
 import type { RoomHolds } from './roomDeskHolds';
 import type { TechPick } from './techHolds';
+import { canGoElsewhere, ELSEWHERE_SUB } from './roomDeskLeave';
 import { moveTo } from './roomDeskMoveTo';
 import { bookingClash, capacityText, fitsParty, leftMinutes, occupancyText } from './roomDeskCrm';
 import {
@@ -78,7 +79,9 @@ import {
   askRepairUntil,
   roomName,
   rotationQueue,
+  techChoices,
   techLabel,
+  techNowText,
   techPick,
   tierAsked,
   tierLabel,
@@ -123,6 +126,8 @@ export interface RoomOpsCtx extends RoomTalk {
   refetchClock: () => void;
   /** 开始一单「同房加人」：手牌、项目照登记，房间就是这一间 */
   startJoin: (r: Room) => void;
+  /** 同房先做完的这位去别的房接着做（roomDeskLeave.ts） */
+  arrangeElsewhere: (tagCode: string) => Promise<void>;
   toggleClock: (r: Room) => Promise<void>;
   /** 客房的改房态（roomDeskHotel.ts：照柚子旧版客房的改房态框，R-19）；ft、右键、F11 维修遇到客房走它 */
   hotelState: (r: Room, to?: 'maintenance', how?: 'ask' | 'menu') => Promise<void>;
@@ -202,17 +207,14 @@ export function useRoomOps(c: RoomOpsCtx) {
    */
   const askTech = async (title: string, item: ServiceItem, dualTier: PriceTier | null, exclude: number | null, allowBusy: boolean): Promise<TechPick | null> => {
     const queue = rotationQueue(c.techs, item, rules, dualTier).filter((t) => t.id !== exclude);
-    const list = c.techs.filter((t) => dispatchable(t) && t.id !== exclude && canDo(item, rules, dualTier)(t)).sort(byTechNo);
+    const list = c.techs.filter((t) => dispatchable(t) && t.id !== exclude && canDo(item, rules, dualTier)(t));
+    const { shown, more } = techChoices(list, item, 8);
     const v = await kit.askFor({
       title,
-      prompt: '按数字键选，或敲 #工号；「轮钟」是按排位自动定',
+      prompt: `按数字键选，或敲 #工号；「轮钟」是按排位自动定${more}`,
       options: [
         { label: '轮钟', sub: queue[0] ? `轮到 ${techPick(queue[0])}` : '现在没有空闲、会做的', value: 'rotation' },
-        ...list.slice(0, 8).map((t) => ({
-          label: techPick(t),
-          sub: tech.text(t.id) ?? (t.busy ? (t.busy.status === 'serving' ? '在钟上' : '派了还没到房') : t.state === 'rest' ? '暂离' : '空闲'),
-          value: String(t.id),
-        })),
+        ...shown.map((t) => ({ label: techPick(t), sub: tech.text(t.id) ?? techNowText(t), value: String(t.id) })),
       ],
       placeholder: '#工号',
     });
@@ -250,7 +252,7 @@ export function useRoomOps(c: RoomOpsCtx) {
     });
     if (how === 'designated') return { tech: t, call: 'designated' };
     if (how !== 'rotation') return null;
-    const reason = await kit.askFor({ title: `轮钟改派 · ${techLabel(t)}`, prompt: `为什么不派 ${techLabel(queue[0])}？至少 2 个字`, placeholder: '改派原因' });
+    const reason = await kit.askFor({ title: `轮钟改派 · ${techLabel(t)}`, prompt: `为什么不派 ${techLabel(queue[0])}？至少 2 个字`, placeholder: '改派原因', tooShort: '改派原因至少写 2 个字' });
     if (reason === null || (skipNeedsReason && !reasonOk(reason))) return null;
     return { tech: t, call: 'rotation', skipReason: reason.trim() || undefined };
   };
@@ -567,7 +569,8 @@ export function useRoomOps(c: RoomOpsCtx) {
       ],
     });
     if (v !== 'dispatch' && v !== 'cancel') return;
-    const reason = v === 'cancel' ? await kit.askFor({ title: `退掉排队的${q.itemName}`, prompt: '原因（可以不写，直接回车）', placeholder: '原因（选填）', fallback: '' }) : '';
+    const reason =
+      v === 'cancel' ? await kit.askFor({ title: `退掉排队的${q.itemName}`, prompt: '原因（可以不写，直接回车）', placeholder: '原因（选填）', fallback: '', tooShort: '原因至少写 2 个字' }) : '';
     if (reason === null || !optReasonOk(reason)) return;
     const done = await c.bill.submit((key) => ({
       url: `/api/room-center/queued/${q.id}/${v}`,
@@ -672,6 +675,9 @@ export function useRoomOps(c: RoomOpsCtx) {
       const tech = c.techs.find((t) => t.id === r.technicianId) ?? null;
       const p = priceFor(it, tech, rules, picked);
       if (p.unit === null) return no(`${it.name}没有${tierLabel(it, p.tier)}这一档价格`);
+      // 现在这位技师做不了选的项目、档位：当场说，不等填完原因才被门店系统拒绝
+      const cant = tech && cantServe(tech, it, rules, p.tier);
+      if (cant) return no(`${tech.techNo} 号${cant}`, '先「改技师」，或者换一档、换一个项目');
       body = { itemId: it.id, tier: tech ? p.tier : p.sendTier };
       total = p.unit * r.clocks;
       what = `${r.itemName} → ${it.name}`;
@@ -690,7 +696,7 @@ export function useRoomOps(c: RoomOpsCtx) {
     } else {
       what = `改为不收费，${formatYuan(r.amount)} 从手牌上去掉`;
     }
-    const reason = await kit.askFor({ title: `${AMEND_KIND_LABELS[kind]} · ${what}`, prompt: '原因（至少 2 个字）', placeholder: '原因' });
+    const reason = await kit.askFor({ title: `${AMEND_KIND_LABELS[kind]} · ${what}`, prompt: '原因（至少 2 个字）', placeholder: '原因', tooShort: '原因至少写 2 个字' });
     if (!reasonOk(reason)) return;
     const done = await c.bill.submit((key) => ({
       url: `/api/room-center/sessions/${r.sessionId}/amend`,
@@ -727,7 +733,13 @@ export function useRoomOps(c: RoomOpsCtx) {
     await withTech(
       () => askTech(`换技师 · 手牌 ${x.g.tagCode} · ${x.s.itemName}（现在是 ${x.s.techNo} 号 ${x.s.techName}）`, it, x.s.tier ?? null, x.s.technicianId, true),
       async (pick) => {
-        const reason = await kit.askFor({ title: `换技师 · ${x.s.techNo} 号 → ${pick.tech.techNo} 号`, prompt: '原因（时限内可以不写，直接回车）', placeholder: '原因（选填）', fallback: '' });
+        const reason = await kit.askFor({
+          title: `换技师 · ${x.s.techNo} 号 → ${pick.tech.techNo} 号`,
+          prompt: '原因（时限内可以不写，直接回车）',
+          placeholder: '原因（选填）',
+          fallback: '',
+          tooShort: '原因至少写 2 个字',
+        });
         if (!optReasonOk(reason)) return;
         const done = await c.bill.submit((key) => ({
           url: `/api/room-center/rooms/${r.spaceId}/swap-tech`,
@@ -801,6 +813,7 @@ export function useRoomOps(c: RoomOpsCtx) {
       prompt: `原因（时限内可以不写，直接回车）；${awaitTech ? '先转候排，等钟房后续补排技师' : tech && tech.id !== x.s.technicianId ? `${x.s.techNo} 号不做${it.name}，轮钟另派 ${techLabel(tech)}` : `${x.s.techNo} 号接着做`}${isDual(it) ? `，按${tierLabel(it, p.tier)} ${formatYuan(p.unit)}` : ''}`,
       placeholder: '原因（选填）',
       fallback: '',
+      tooShort: '原因至少写 2 个字',
     });
     if (!optReasonOk(reason)) return;
     const done = await c.bill.submit((key) => ({
@@ -848,6 +861,7 @@ export function useRoomOps(c: RoomOpsCtx) {
       prompt: `${serving ? `已经上钟 ${served} 分钟` : '还没上钟'}：${formatYuan(x.s.amount)} 从手牌上去掉、不收费。${serving ? '写原因（至少 2 个字）' : '原因可以不写，直接回车'}`,
       placeholder: serving ? '原因' : '原因（选填）',
       ...(serving ? {} : { fallback: '' }),
+      tooShort: '原因至少写 2 个字',
     });
     if (reason === null || !(serving ? reasonOk(reason) : optReasonOk(reason))) return;
     const roomScoped = !(c.can('technician.dispatch') && c.can('frontdesk.operate'));
@@ -858,7 +872,8 @@ export function useRoomOps(c: RoomOpsCtx) {
       c.refetchClock();
       say(`退了手牌 ${x.g.tagCode} 的${x.s.itemName}`, `${formatYuan(x.s.amount)} 从手牌上去掉、不收费；${x.s.techNo} 号按店里的规则回排位`, r.key);
     } catch (e) {
-      fail('没退成', e);
+      c.refresh(null);
+      fail('没退成', e, '退');
     }
   };
 
@@ -1038,6 +1053,7 @@ export function useRoomOps(c: RoomOpsCtx) {
       title: `撤房 · ${roomName(r)}（还剩 ${left} 分钟）`,
       prompt: `整间撤掉：手牌 ${regs.map((g) => g.tagCode).join('、')} 的项目都不收费，房间直接回空闲。写原因（至少 2 个字）`,
       placeholder: '原因',
+      tooShort: '撤房原因至少写 2 个字',
     });
     if (!reasonOk(reason)) return;
     const ok = await c.dispatchAct.run('revoke', { expectedVersion: r.version, reason: reason.trim() }, `撤房 ${r.code}（手牌 ${regs.map((g) => g.tagCode).join('、')}）：${reason.trim()}`);
@@ -1054,6 +1070,7 @@ export function useRoomOps(c: RoomOpsCtx) {
       title: `撤房 · ${roomName(r)}`,
       prompt: `整间撤掉：手牌 ${tags} 这次开房的项目都不收费，房间直接回空闲。开房 ${limits?.revokeMinutes ?? 0} 分钟内、还没有钟下过、没在计费的才能撤。写原因（至少 2 个字）`,
       placeholder: '原因',
+      tooShort: '撤房原因至少写 2 个字',
     });
     if (!reasonOk(reason)) return;
     const ok = await c.dispatchAct.run('revoke', { expectedVersion: r.version, reason: reason.trim() }, `撤房 ${r.code}（手牌 ${tags}）：${reason.trim()}`);
@@ -1131,6 +1148,7 @@ export function useRoomOps(c: RoomOpsCtx) {
       title: `撤销计费 · ${roomName(r)}（开始计费 ${minutes} 分钟）`,
       prompt: `开始计费以来挂上的房费作废，这间房回到未计费。写原因（至少 2 个字）${needsGrant ? `；超过 ${FEE_REVOKE_MINUTES} 分钟，写完请值班经理当场授权` : ''}`,
       placeholder: '原因',
+      tooShort: '原因至少写 2 个字',
     });
     if (!reasonOk(reason)) return;
     const why = reason.trim();
@@ -1157,6 +1175,7 @@ export function useRoomOps(c: RoomOpsCtx) {
       title: `房费改挂手牌 ${g.tagCode} · ${roomName(r)}`,
       prompt: `房费现在挂${from ? `手牌 ${from}` : '已经离开这间房的客人'}：已挂、还没结账的一起转到 ${g.tagCode}（原条作废、补一条同样的），房间结束时的余下或差额也挂 ${g.tagCode}。写原因（至少 2 个字）`,
       placeholder: '原因',
+      tooShort: '原因至少写 2 个字',
     });
     if (!reasonOk(reason)) return;
     const ok = await c.dispatchAct.run(
@@ -1178,6 +1197,7 @@ export function useRoomOps(c: RoomOpsCtx) {
       title: `${r.status === 'maintenance' ? '改维修信息' : '维修'} · ${roomName(r)}`,
       prompt: `哪里坏了？至少 2 个字。维修期间这间房排不进来${r.maintenance ? `（现在：${r.maintenance.reason}）` : ''}`,
       placeholder: '原因',
+      tooShort: '维修原因至少写 2 个字',
     });
     if (!reasonOk(reason)) return;
     const expectedAt = await askRepairUntil(kit, roomName(r), () => c.now, no);
@@ -1201,6 +1221,7 @@ export function useRoomOps(c: RoomOpsCtx) {
       prompt: `为什么占？必填，至少 2 个字，最多 ${MAX_BLOCK_REASON} 字。占用以后不参与自动派房，不能安排项目、开房、计费，取消占用才能用`,
       placeholder: '占用原因，例如 留给老板的朋友',
       ...(again && r.blocked?.reason ? { initial: r.blocked.reason } : {}),
+      tooShort: '占用原因至少写 2 个字',
     });
     if (!reasonOk(reason)) return;
     if (reason.trim().length > MAX_BLOCK_REASON) return no(`原因最多 ${MAX_BLOCK_REASON} 个字，写短一点`);
@@ -1270,6 +1291,7 @@ export function useRoomOps(c: RoomOpsCtx) {
     const opts = [
       { label: '排技师', sub: `候排 ${g.pending ? g.pending.itemName : ''}：轮钟，或选一位（点钟）`, value: 'assign', on: roomActions && !!g.pending && g.registrationId !== null },
       { label: '安排项目', sub: '给这位客人安排项目', value: 'arrange', on: roomActions && g.registrationId !== null && !g.pending && mine.length === 0 },
+      { label: '去别的房做', sub: ELSEWHERE_SUB, value: 'elsewhere', on: (c.can('technician.dispatch') || c.can('room.arrange')) && canGoElsewhere(r, g) },
       { label: '加项目', sub: '另一个项目', value: 'add', on: roomActions && g.registrationId !== null && !g.pending && mine.length > 0 },
       { label: '加钟', sub: '客人正在做的项目再加，原技师接着做；做别的项目按加项目', value: 'extend', on: serving.length > 0 && roomActions },
       { label: waiting.length ? '上钟（到房核对）' : '下钟', sub: '一般技师自己上下钟，忘了的在这里补', value: 'clock', on: mine.length > 0 && roomActions },
@@ -1310,6 +1332,7 @@ export function useRoomOps(c: RoomOpsCtx) {
     const one = async (list: GuestSession[], title: string) => (list.length === 1 ? list[0]! : await pickSession(r, list, title));
     if (v === 'assign') return assign(r, g);
     if (v === 'arrange') return arrangeRoomItem(r, g);
+    if (v === 'elsewhere') return c.arrangeElsewhere(g.tagCode);
     if (v === 'add') return addItem(r, g);
     if (v === 'extend') {
       const x = await one(serving, '加钟');

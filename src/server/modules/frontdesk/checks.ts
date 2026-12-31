@@ -188,6 +188,9 @@ export async function frontdeskChecks(db: Db): Promise<FrontdeskCheck[]> {
       AND NOT EXISTS (SELECT 1 FROM meal_entries e WHERE e.line_id = l.id)
       -- 结账时自动记的服务费、低消补足、房费（charge_kind，8.1.39、8.2.4）不是菜，不进厨房
       AND l.charge_kind IS NULL
+      -- 转到另一张手牌的（8.1.39）：原来那一行作废，出品单跟着转过去的那一行走（那一行照样在这里核对）。
+      -- 原来没放过：收银台转过一道菜，自检就不过、下一次升级被拦（试营业前排查，2026-12-31）
+      AND NOT (l.status = 'voided' AND EXISTS (SELECT 1 FROM bill_line_moves m WHERE m.from_line_id = l.id))
     LIMIT 5`;
   const [kitchen] = await db<{ n: number; open: number }[]>`
     SELECT count(*)::int AS n, count(*) FILTER (WHERE status IN ('queued', 'cooking', 'done'))::int AS open FROM kitchen_items`;

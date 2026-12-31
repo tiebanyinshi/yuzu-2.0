@@ -50,6 +50,7 @@ import { diningMenu } from './dining';
 import type { DiningMenu } from '@shared/dining';
 import { PostInput, postChargesTx } from './frontdesk/bills';
 import { hashRequest, runIdempotent } from './frontdesk/common';
+import { freeLineDue } from './frontdesk/index';
 import { currentGuestOfSpace, leftRegsDrop, leftRegSql, roomSwitchesOf } from './room-state';
 
 type RoomRef = { spaceId: number } | { roomId: number };
@@ -307,6 +308,7 @@ async function loadOrders(db: Db, f: OrderFilter): Promise<RoomOrderView[]> {
       unitPrice: number;
       amount: number;
       freeFruit: boolean;
+      due: number;
       note: string | null;
       status: string;
       voidReason: string | null;
@@ -317,6 +319,7 @@ async function loadOrders(db: Db, f: OrderFilter): Promise<RoomOrderView[]> {
     SELECT ol.room_order_id AS order_id, l.id AS line_id, l.name, l.quantity, l.unit_price, l.amount,
            EXISTS (SELECT 1 FROM bill_line_discounts d
                     WHERE d.line_id = l.id AND d.status = 'active' AND d.rule = 'buffet' AND d.reason = '免费水果') AS free_fruit,
+           coalesce(${freeLineDue(db, db`l.id`)}, l.amount)::int AS due,
            k.note, l.status, l.void_reason,
            vs.display_name AS voided_by_name, l.voided_at
     FROM room_order_lines ol JOIN bill_lines l ON l.id = ol.bill_line_id
@@ -328,6 +331,7 @@ async function loadOrders(db: Db, f: OrderFilter): Promise<RoomOrderView[]> {
     const netOf = (l: (typeof mine)[number]) => (l.freeFruit ? 0 : l.amount);
     const freeSum = mine.filter((l) => l.freeFruit).reduce((n, l) => n + l.amount, 0);
     const postedNet = Math.max(0, o.totalCents - freeSum);
+    const live = mine.filter((l) => l.status !== 'voided');
     return {
       id: Number(o.id),
       roomCode: o.roomCode,
@@ -337,7 +341,10 @@ async function loadOrders(db: Db, f: OrderFilter): Promise<RoomOrderView[]> {
       visitOpen: o.visitOpen,
       note: o.note,
       postedTotal: postedNet,
-      total: mine.filter((l) => l.status !== 'voided').reduce((n, l) => n + netOf(l), 0),
+      total: live.reduce((n, l) => n + netOf(l), 0),
+      // 与点菜单同一条（freeLineDue）：水吧赠的那一杯、免费的水果不收；一行两瓶只赠一瓶的也数得出来
+      due: live.reduce((n, l) => n + l.due, 0),
+      freeQty: live.reduce((n, l) => n + (l.unitPrice > 0 ? Math.round((l.amount - l.due) / l.unitPrice) : 0), 0),
       staffUsername: o.staffUsername,
       staffName: o.staffName,
       createdAt: o.createdAt,

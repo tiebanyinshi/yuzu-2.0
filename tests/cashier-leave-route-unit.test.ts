@@ -1,5 +1,6 @@
 // 按勾选定 F12 走哪条（店主 2026-12-12 CX78–CX82，docs/CASHIER_REVAMP.md 第 12.7 节）：页面先按左栏的勾选与团员信息（主手牌、已离场）定，
 // 服务端的离场核对（leaveRouteOf）再定一次；结账区与小票按离场显示的条件；勾了主手牌、还有在店团员没勾的提示。秒级，不连数据库。
+import { readFileSync } from 'node:fs';
 import { expect } from 'vitest';
 import { test } from './steps';
 import { capByTeamGap, leaveRouteOf, type TeamLeavePlan, type TeamSplit } from '../src/shared/group-reception';
@@ -8,6 +9,7 @@ import { ticksOf } from '../src/client/features/frontline/cashierDeskTeam';
 import { AWAY_PAY_OFF } from '../src/client/features/frontline/cashierDeskAway';
 import { awayPaymentsOf, leaveDueNote, leavePaymentsOf, leavePayRows, leaveStayBlock, leaveViewOf } from '../src/client/features/frontline/cashierDeskTeamLeave';
 import { checkoutBlock } from '../src/client/features/frontline/cashierDeskActions';
+import { swapMasterHint } from '../src/client/features/frontline/cashierDeskGoLabel';
 
 const mate = (visitId: number, tagCode: string, extra: Partial<Mate> = {}): Mate => ({ visitId, tagCode, label: '散客', amountCents: 0, lineCount: 0, ...extra });
 // 一个团：1 号主手牌，2、3、4 团员
@@ -192,7 +194,21 @@ test('leaveRouteOf 与结账区显示', async ({ step }) => {
 
 test('checkoutBlock：勾了主手牌、还有在店团员没勾', async ({ step }) => {
   const base = { p: undefined, picked: 2, needsTicket: false, backfillBlocked: false, canCheckout: true };
-  await step('写清哪几张、两个办法', () => expect(checkoutBlock({ ...base, unticked: ['B02', 'B04'] })).toBe('团里还在店的 B02、B04 没勾：勾上由主手牌一起付，或先让他们走（只付自己的）'));
+  // 第三条路：主手牌自己要先走的换主手牌，发卡台「团队」页签里那个按钮的原字（试营业前排查，2026-12-31）
+  await step('写清哪几张、三个办法', () =>
+    expect(checkoutBlock({ ...base, unticked: ['B02', 'B04'] })).toBe(
+      '团里还在店的 B02、B04 没勾：勾上由主手牌一起付，或先让他们走（只付自己的）；主手牌要先走：先在发卡台「团队」给留下的那张点「设为主手牌」',
+    ),
+  );
+  await step('结账区那一行写牌号；和发卡台「团队」页签的叫法对得上', () => {
+    expect(swapMasterHint('A8100')).toBe('A8100 要先走：先在发卡台「团队」给留下的那张点「设为主手牌」');
+    const page = readFileSync('src/client/features/frontline/GroupDeskPage.tsx', 'utf8');
+    const tabs = readFileSync('src/client/features/frontline/FrontdeskTabs.tsx', 'utf8');
+    expect(page).toContain('group-set-master-');
+    expect(page).toMatch(/>\s*设为主手牌\s*</);
+    expect(tabs).toContain("label: '团队'");
+    expect(tabs).toContain('aria-label="发卡台页签"');
+  });
   await step('都勾上了不拦；一张没勾照旧先说没勾', () => {
     expect(checkoutBlock({ ...base, unticked: [] })).toBeNull();
     expect(checkoutBlock({ ...base, picked: 0, unticked: ['B02'] })).toBe('左边一张手牌都没勾，这次不买单');

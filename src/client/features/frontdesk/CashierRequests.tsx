@@ -403,6 +403,34 @@ export function CashierRequestsPage() {
   );
 }
 
+/**
+ * 收银台上的「收银申请 N 张待批」（试营业前排查，2026-12-31）：收银员替客人申请了退款、反结账，能批的人就在收银台，
+ * 原来只有门户首页的铃铛提醒、交班页写着，客人站着等、批的人不知道。没有批的权限、没有待批的不显示
+ */
+export function ToApproveChip() {
+  const can = useCan();
+  const qc = useQueryClient();
+  const on = can('frontdesk.refund') || can('frontdesk.checkoutVoid');
+  const q = useQuery({ queryKey: ['cashier-requests', 'handover'], queryFn: () => api.get<ShiftHandover>('/api/cashier-requests/handover'), retry: false, enabled: on });
+  useLivePoll(
+    async () => {
+      if (on) await qc.invalidateQueries({ queryKey: ['cashier-requests', 'handover'] });
+    },
+    [qc, on],
+    { intervalMs: 30_000 },
+  );
+  if (!on || !q.data?.toApprove) return null;
+  return (
+    <Link
+      to="/crm/cashier-requests"
+      className="mb-2 inline-flex min-h-9 items-center rounded-full bg-clay-soft px-3 text-[12.5px] font-bold text-clay underline-offset-2 hover:underline"
+      data-testid="desk-to-approve"
+    >
+      收银申请 {q.data.toApprove} 张待批，点开处理
+    </Link>
+  );
+}
+
 /** 交班页「交给下一班」（CM-9）：本人没处理完的申请、等本人审批的申请、没读的通知、在店没结的手牌；只读、不拦交班 */
 export function HandoverList() {
   const qc = useQueryClient();
