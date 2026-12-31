@@ -227,6 +227,10 @@ test('按钱箱交班：后台切换 → 选钱箱开班 → 别人加入、收�
     await expect(row).toContainText(`${k1.label}（林岚、阿杰）`);
     await expect(row).toContainText(shortage);
     await expect(row).not.toContainText('现金一致');
+    // 交完留下「已交班」一块、只有一份（2026-12-31：清单刷新前两块用同一个 key，画成过两份），里面就能打交班表
+    await expect(page.getByTestId('shift-closed')).toHaveCount(1);
+    await expect(page.getByTestId('shift-closed')).toContainText(shortage);
+    await expect(page.getByTestId('shift-closed-print')).toBeVisible();
     await page.goto(`/print/shift/${shift.id}`);
     await expect(page.getByTestId('print-shift-conclusion')).toHaveText(shortage);
   } finally {
@@ -234,6 +238,101 @@ test('按钱箱交班：后台切换 → 选钱箱开班 → 别人加入、收�
     await offShift(ajie, true);
     await offShift(page.request);
     expect((await page.request.put('/api/settings', { data: { shiftMode: 'person' } })).ok()).toBe(true);
+    await ajie.dispose();
+  }
+});
+
+/** 收一位客人的现金（票价原价），返回结账单 */
+async function cashSale(req: APIRequestContext) {
+  const read = async <T>(url: string) => {
+    const r = await req.get(url);
+    expect(r.ok(), await r.text()).toBe(true);
+    return (await r.json()) as T;
+  };
+  const { tags } = await read<FrontdeskBoard>('/api/frontdesk/board');
+  const tag = tags.find((t) => t.zone === 'male' && t.kind === 'normal' && t.active && !t.locked && t.serviceStatus === 'normal' && !t.visit)!;
+  const checkin = await req.post('/api/frontdesk/checkins', { data: { clientKey: randomUUID(), guests: [{ tagCode: tag.code, zone: 'male' }] } });
+  expect(checkin.ok(), await checkin.text()).toBe(true);
+  const id = ((await checkin.json()) as { visits: { id: number }[] }).visits[0]!.id;
+  const { totalAmount } = await read<{ totalAmount: number }>(`/api/frontdesk/checkout-preview?ids=${id}`);
+  const paid = await req.post('/api/frontdesk/checkouts', { data: { clientKey: randomUUID(), visitIds: [id], expectedTotal: totalAmount, payments: [{ method: 'cash', amount: totalAmount }] } });
+  expect(paid.ok(), await paid.text()).toBe(true);
+  return (await paid.json()) as { id: number; totalAmount: number };
+}
+
+// 试营业前排查（2026-12-31）：当班的人和值班经理交班时会卡住的几处，走一遍。值班经理 zhangjl 全程不开班。
+//   · 收银申请：批反结账时选现金从哪个钱箱退，默认原收款那个班——原来要批准人先开班，钱却记到他自己班上；
+//   · 上一位没交班就走了：在「今天的班次」里替他交——原来只有接口能交，页面上没有入口；
+//   · 报了实点还没交班又收了现金：那次作废、重新点——原来只能拿旧的数交班，必记一笔假短款；
+//   · 交完就能打交班表，作废过的实点列在班次里。
+test('按人交班：批收银申请选钱箱 → 替人交班 → 报了实点又收现金重新点 → 打交班表', async ({ page, playwright, baseURL }, info) => {
+  test.skip(info.project.name !== '门店电脑', '写数据的只在门店电脑尺寸执行一次');
+  const yuan = (cents: number) => (cents / 100).toFixed(2);
+  const ajie = await playwright.request.newContext({ baseURL });
+  expect((await ajie.post('/api/auth/login', { data: { username: 'ajie', password: PASSWORD } })).ok()).toBe(true);
+  await page.clock.install();
+  await login(page, 'zhangjl');
+  try {
+    await offShift(ajie);
+    await offShift(page.request);
+    const opened = await ajie.post('/api/shifts', { data: { openingCash: 10000 } });
+    expect(opened.ok(), await opened.text()).toBe(true);
+    const shift = (await opened.json()) as ShiftRecord;
+    const first = await cashSale(ajie);
+    const asked = await ajie.post('/api/cashier-requests', { data: { clientKey: randomUUID(), kind: 'void', checkoutId: first.id, reason: 'E2E：收款方式记错' } });
+    expect(asked.ok(), await asked.text()).toBe(true);
+    const { requestNo } = (await asked.json()) as { requestNo: string };
+
+    // ① 没开班的值班经理批反结账：默认选原收款那个班，不用自己先开班；退的现金扣在收银员班上
+    await page.goto('/crm/cashier-requests');
+    const card = page.getByTestId(`cashier-request-${requestNo}`);
+    await expect(card.getByTestId(`refund-drawer-${shift.shiftNo}`)).toHaveAttribute('aria-checked', 'true');
+    await expect(card.getByTestId('shift-start-submit')).toHaveCount(0);
+    await card.getByTestId('request-approve').click();
+    await expect(page.getByText(`已批准 ${requestNo}`)).toBeVisible();
+    const after = await getJson<ShiftRecord>(page, `/api/shifts/${shift.id}`);
+    expect(after.summary.cash).toMatchObject({ checkout: first.totalAmount, refund: first.totalAmount, expected: 10000 });
+
+    // ② 收银员没交班就走了：值班经理在今天的班次里替他交，写明替谁，盲点照样先报实点
+    await page.goto('/crm/shift');
+    await page.getByTestId(`shift-behalf-${shift.shiftNo}`).click();
+    const behalf = page.getByTestId('shift-behalf');
+    await expect(behalf).toContainText('替阿杰交班');
+    const cash = behalf.getByTestId('shift-counted-cash');
+    const count = async (cents: number) => {
+      await cash.fill(yuan(cents));
+      await behalf.getByTestId('shift-reveal').click();
+      await page.getByTestId('shift-reveal-confirm').click();
+      await expect(behalf.getByTestId('shift-diff')).toContainText('与应有一致');
+    };
+    await expect(behalf.getByTestId('shift-diff')).toHaveCount(0);
+    await count(10000);
+    await expect(cash).toBeDisabled();
+
+    // ③ 报完实点又收了一笔现金：那次作废，填的数清掉，应有和差额重新遮住；重新点了再交，没有长短款
+    const second = await cashSale(ajie);
+    await refreshOnReturn(page, (url) => url.includes('/api/shifts?date='));
+    await expect(behalf.getByTestId('shift-recount')).toContainText('¥100.00');
+    await expect(cash).toHaveValue('');
+    await expect(behalf.getByTestId('shift-diff')).toHaveCount(0);
+    await expect(behalf.getByTestId('shift-close')).toHaveCount(0);
+    await count(10000 + second.totalAmount);
+    await behalf.getByTestId('shift-close').click();
+
+    // ④ 交完留着打印交班表的入口；班次里列着作废的那次
+    const closed = page.getByTestId('shift-closed');
+    await expect(closed).toHaveCount(1);
+    await expect(closed).toContainText(shift.shiftNo);
+    await expect(closed).toContainText('现金一致');
+    await expect(closed.getByTestId('shift-closed-print')).toBeVisible();
+    await expect(behalf).toHaveCount(0);
+    const row = page.getByTestId('shift-list').getByRole('button').filter({ hasText: shift.shiftNo });
+    await expect(row).toContainText('现金一致');
+    await row.click();
+    await expect(page.getByTestId('shift-voided-counts')).toContainText('¥100.00');
+  } finally {
+    await offShift(ajie);
+    await offShift(page.request);
     await ajie.dispose();
   }
 });
