@@ -4,7 +4,7 @@ import { useQueryClient } from '@tanstack/react-query';
 import { ArrowRight, Hourglass } from 'lucide-react';
 import type { Permission } from '@shared/permissions';
 import type { OperationLookup } from '@shared/types';
-import { api } from '../lib/api';
+import { pendingLookup, useBannerOwner } from '../lib/pendingLookup';
 import { PENDING_LABELS, removePending, usePendingOps, type PendingOp } from '../lib/pendingOps';
 import { useCan } from '../lib/session';
 import { formatDateTime } from '../lib/utils';
@@ -36,15 +36,22 @@ export function PendingOpsBanner() {
   const toast = useToast();
   const qc = useQueryClient();
   const checked = useRef(new Set<string>());
+  const checking = useRef(new Set<string>());
+  const owns = useBannerOwner(ops);
 
   useEffect(() => {
     const run = () => {
       for (const op of ops) {
-        if (checked.current.has(op.key)) continue;
+        if (checked.current.has(op.key) || checking.current.has(op.key)) continue;
         checked.current.add(op.key);
-        api
-          .get<OperationLookup>(`/api/operations/${op.key}?type=${op.type}`)
+        checking.current.add(op.key);
+        const active = () => owns(op);
+        pendingLookup<OperationLookup>(`/api/operations/${op.key}?type=${op.type}`, op.type === 'recharge' ? active : undefined)
           .then((found) => {
+            if (!active()) {
+              checked.current.delete(op.key);
+              return;
+            }
             if (!found.found) {
               // 已确认作废的（例如作废答复在网络中丢失）直接移除；查不到的保留，不能断定没有入账
               if (found.abandoned) removePending(op);
@@ -61,7 +68,8 @@ export function PendingOpsBanner() {
               body: `单号 ${docNoOf(found)}，只入账了一次。`,
             });
           })
-          .catch(() => checked.current.delete(op.key)); // 暂时连不上，稍后再查
+          .catch(() => checked.current.delete(op.key))
+          .finally(() => checking.current.delete(op.key));
       }
     };
     run();
@@ -79,7 +87,7 @@ export function PendingOpsBanner() {
       clearInterval(timer);
       off();
     };
-  }, [ops, qc, toast]);
+  }, [ops, qc, toast, owns]);
 
   if (ops.length === 0) return null;
 

@@ -92,19 +92,34 @@ test.describe('待确认操作在关闭、刷新、重新登录后仍可处理',
     const countBefore = await rechargeCount(page, '唐果');
 
     // 请求到达服务器并入账，但浏览器收到 503（模拟成功响应在网络中断时丢失）
+    const posts: string[] = [];
     await page.route('**/api/recharges', async (route) => {
-      await route.fetch();
+      posts.push(route.request().postDataJSON().idempotencyKey);
+      await expect(await route.fetch({ maxRedirects: 0 })).toBeOK();
       await route.fulfill({ status: 503, body: 'Service Unavailable' });
     });
     await prepareRecharge(page, /轻享 300/, '现金');
     await page.getByRole('button', { name: /确认入账/ }).click();
     await expect(page.getByText('结果待确认').first()).toBeVisible();
-    await page.unroute('**/api/recharges');
 
-    // 直接关闭面板：页面顶部按原操作编号查回结果
-    await page.getByRole('button', { name: '关闭' }).first().click();
+    // 关闭面板，顶部首次查回和紧接着的一次心跳都中断。恢复时没到判离线门槛，也要按原号只读查回。
+    const lookups: string[] = [];
+    await page.route('**/api/operations/*?type=recharge', async (route) => {
+      lookups.push(`${route.request().method()} ${new URL(route.request().url()).pathname}`);
+      if (lookups.length > 1) return route.continue();
+      await page.route('**/api/ping', (ping) => ping.abort('connectionreset'), { times: 1 });
+      await route.abort('connectionreset');
+    });
+    await Promise.all([page.waitForEvent('requestfailed', (req) => req.url().endsWith('/api/ping')), page.getByRole('button', { name: '关闭' }).first().click()]);
+    await expect(pendingBanner(page)).toBeVisible();
+    await Promise.all([page.waitForResponse('**/api/ping'), page.evaluate(() => window.dispatchEvent(new Event('online')))]);
+    await expect(page.getByTestId('network-banner')).toHaveCount(0);
     await expect(page.getByText('已查回：唐果 的充值已入账')).toBeVisible();
     await expect(pendingBanner(page)).toHaveCount(0);
+    const original = `GET /api/operations/${posts[0]}`;
+    expect(lookups).toEqual([original, original]);
+    expect(posts).toHaveLength(1);
+    await page.unroute('**/api/recharges');
     expect(await balance(page, '唐果')).toEqual({ principal: before.principal + 30000, bonus: before.bonus });
     expect(await rechargeCount(page, '唐果')).toBe(countBefore + 1);
 
