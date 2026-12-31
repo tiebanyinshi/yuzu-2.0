@@ -4,13 +4,15 @@
  * ② 点的菜还没上齐（不拦结账）；
  * ③ 还住着客房：有客房权限的就地退房（柚子的退房框：补挂房费、押金原路退）；
  * ④ 开着的房间使用单：按时长收费的就地「结束使用并挂房费」，不计费的结账后自动结束；
- * ⑤ 团队套餐按成交价收（店主 2026-12-11 TD7–TD10）：实到、保底、这次收几人保底差额，结完不能再发牌；不能结的原因。
+ * ⑤ 团队套餐按成交价收（店主 2026-12-11 TD7–TD10）：实到、保底、这次收几人保底差额，结完不能再发牌；不能结的原因；
+ * ⑥ 这几张牌当「主牌」的桌上还有餐费没结（2026-12-31 试营业前排查）：餐费记在桌上、不在手牌账单里，写桌号、金额，一键到那张桌去收。
  * 退房、结束使用的接口、操作编号与「结果待确认」都在柚子原来的两个框里（CloseStayById、EndUsageById），这里只负责打开、完了重新核对。
  * 有两类以上时合成一条「提醒（N）」，默认收起、只写每类一个短名，点开再看（CX59 G3：提醒一多，中栏明细被挤没）；展开时限高、自己滚。
  */
 import { useEffect, useState, type ReactNode } from 'react';
+import { useNavigate } from 'react-router';
 import { ChevronDown } from 'lucide-react';
-import { LogOut } from 'lucide-react';
+import { LogOut, UtensilsCrossed } from 'lucide-react';
 import { minutesText } from '@shared/benefits';
 import type { CheckoutPreview } from '@shared/checkout';
 import { KITCHEN_STATUS_LABELS } from '@shared/dining';
@@ -18,8 +20,10 @@ import { formatYuan } from '@shared/money';
 import { useCan } from '../../lib/session';
 import { Button, Notice } from '../../components/ui';
 import { cn } from '../../lib/utils';
+import { tableBillText } from './cashierDeskPreSettle';
 import { CloseStayById } from './CloseStayDialog';
 import { EndUsageById } from './CloseUsageDialog';
+import { FRONTLINE_PATHS } from './frontlinePaths';
 
 type Item = { key: string | number; text: ReactNode; action?: ReactNode };
 
@@ -55,6 +59,7 @@ export function CashierDeskNotices({
   onRoomDone,
   onDialog,
   leaving = false,
+  paying = false,
 }: {
   p: CheckoutPreview;
   /** 已确认的「没上钟的钟单」（钟单号用逗号连起来）；和收款时再按一次回车是同一个确认 */
@@ -67,8 +72,11 @@ export function CashierDeskNotices({
   onDialog: (open: boolean) => void;
   /** CX82：只勾了团员、走团员离场：套餐的拦截不适用（团员离场只收套餐外的，套餐由主手牌最后一起结），不写「现在还不能结」 */
   leaving?: boolean;
+  /** 收款中：不给「去这张桌」（离开这一页，收到一半的就没了） */
+  paying?: boolean;
 }) {
   const can = useCan();
+  const navigate = useNavigate();
   const roomOk = can('room.operate');
   const [stayId, setStayId] = useState<number | null>(null);
   const [usageId, setUsageId] = useState<number | null>(null);
@@ -87,6 +95,7 @@ export function CashierDeskNotices({
   const priced = (p.usages ?? []).filter((u) => u.priced);
   const plain = (p.usages ?? []).filter((u) => !u.priced);
   const dishes = p.dishes ?? [];
+  const tables = p.tables ?? [];
   const deals = (p.groupDeals ?? []).map((g) => (leaving ? { ...g, blockers: [] } : g)).filter((g) => g.note || g.blockers.length > 0);
   // 5e-4a（JG45）：能在收银台一步「退房并结账」的（门店打开了「新房费计价」、没押金、有客房权限）
   const oneStep = (r: (typeof rooms)[number]) => roomOk && r.due != null;
@@ -100,6 +109,7 @@ export function CashierDeskNotices({
   };
   const kinds = [
     deals.length > 0 && '团队套餐',
+    tables.length > 0 && '桌上还有餐费没结',
     sessions.length > 0 && (waitingKey ? '技师没上钟' : '技师在钟上'),
     dishes.length > 0 && '菜没上齐',
     rooms.length > 0 && '客房没退',
@@ -148,6 +158,32 @@ export function CashierDeskNotices({
                   : []),
                 ...g.blockers.map((b, i) => ({ key: `${g.groupId}-b${i}`, text: <span className="font-semibold text-clay">{b}</span> })),
               ])}
+            />
+          )}
+          {tables.length > 0 && (
+            <NoticeList
+              testId="checkout-tables"
+              tone="warning"
+              title="桌上还有餐费没结：不在这张手牌的账里，先到「桌台」收"
+              items={tables.map((t) => ({
+                key: t.sessionId,
+                text: (
+                  <>
+                    <Code>{t.tagCode}</Code> · {tableBillText(t)}
+                  </>
+                ),
+                action: paying ? undefined : (
+                  <Button
+                    size="sm"
+                    variant="secondary"
+                    icon={<UtensilsCrossed className="size-3.5" />}
+                    onClick={() => navigate(`${FRONTLINE_PATHS.tables}?bill=${t.sessionId}`)}
+                    data-testid={`checkout-table-go-${t.tableName}`}
+                  >
+                    去 {t.mergedInto ?? t.tableName} 收餐费
+                  </Button>
+                ),
+              }))}
             />
           )}
           {sessions.length > 0 && (

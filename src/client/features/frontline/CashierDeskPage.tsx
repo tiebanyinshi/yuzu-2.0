@@ -48,7 +48,7 @@ import { CashierDeskCheckout, CashierDeskCommandBar } from './CashierDeskFooter'
 import { returnedFaultTagsOf } from './cashierDeskLockerFault';
 import { askTakesText, type DeskField } from './cashierDeskPayField';
 import { useOnAccountPay } from './cashierDeskOnAccount';
-import { reviewChecksOf, useDepositAnswer } from './cashierDeskPreSettle';
+import { reviewChecksOf, useDepositAnswer, type OkMarks } from './cashierDeskPreSettle';
 import { useCashierDeskPos } from './cashierDeskPos';
 import { stayShortCents } from './cashierDeskPosModel';
 import { CMDS, countCardOf, LOCKED_CMDS, giftMemberOf, itemDirect, lookupInfoOf, payMethodsOf, TICKET_GUARD, TICKET_LINE, type Ask, type Mate, type MidTab, type PayStep } from './cashierDeskModel';
@@ -157,7 +157,7 @@ export function CashierDeskPage() {
   const { payM, setPayM, payText, setPayText, payNote, setPayNote } = usePayEntry(paying); // payNote = 按钮上方那一句（SY1，cashierDeskPayNote.ts）
   const [payStep, setPayStep] = useState<null | PayStep>(null);
   const [showRows, setShowRows] = useState(false);
-  const [bigOk, setBigOk] = useState('');
+  const [okMarks, setOkMarks] = useState<OkMarks>({});
   const [moreOpen, setMoreOpen] = useState(false);
   /** 结账中按了一次 Esc：再按一次才放下这一组（需求方 2026-12-01：结账只有这一种固定的退出方式） */
   const [dropArmed, setDropArmed] = useState(false);
@@ -318,7 +318,7 @@ export function CashierDeskPage() {
     setPayText('');
     setPayStep(null);
     setShowRows(false);
-    setBigOk('');
+    setOkMarks({});
     autoSubmit.current = false;
   };
   const startPay = () => {
@@ -338,7 +338,7 @@ export function CashierDeskPage() {
     if (!ready || (!p && !awayPlan)) return void notifyOverPaid(paying ? pay.remaining : null, toast);
     // 核对清单里还要确认的（没上钟的钟单、找零特别大多半敲错了一位）：回车一项项确认，就写在核对清单里（SY 第二批，cashierDeskPreSettle.ts）
     const check = checks.find((c) => !c.ok);
-    if (check) return void (check.key === 'big' ? setBigOk(check.mark) : setUnstartedOk(check.mark));
+    if (check) return void (check.key === 'unstarted' ? setUnstartedOk(check.mark) : setOkMarks((m) => ({ ...m, [check.key]: check.mark })));
     // AW3：外出收预付收齐了锁牌（cashierDeskAway.ts 的 pay）
     if (awayPlan) return void ((await away.pay(awayPlan, pay.payments(), { change, overScan: pay.overScan, askPins: member.askPins })) && (setPaying(false), setPayText('')));
     if (leavePlan)
@@ -498,7 +498,7 @@ export function CashierDeskPage() {
       return setMoreOpen(true);
     }
     if (id === 'history') return goTab('hist');
-    if (id === 'handover') return navigate('/crm/shift');
+    if (id === 'handover' || id === 'tables') return navigate(id === 'tables' ? '/crm/dining/tables' : '/crm/shift');
     if (id === 'risk') {
       away.showRisk(true);
       setLookup(null);
@@ -1064,13 +1064,13 @@ export function CashierDeskPage() {
   const { payWallet, payByMemberCode } = useWalletPay({ ...walletOn, ...walletAsk, ...walletNow, autoSubmit, setPayText, setPayM, setPayStep, note: setPayNote, toast });
   const payScanned = (raw: string) => !op.locked && shiftReady.ready && pay.remaining !== null && !payStep && payByMemberCode(raw); // 收款中扫码盒扫到会员码（读卡那一层交过来的）
   const change = pay.rows.reduce((sum, r, i) => sum + (r.method === 'cash' && r.tendered.trim() ? (cashChange(r, pay.rowCents[i] ?? null, cashRules.hkdRatePpm)?.change ?? 0) : 0), 0);
-  const checks = reviewChecksOf({ waitingNos, unstartedOk, plain: !leavePlan && !awayPlan, change, due: pay.due ?? 0, bigLimit: cashRules.bigChangeCents, bigOk }); // 核对清单里还要确认的
+  const checks = reviewChecksOf({ waitingNos, unstartedOk, plain: !leavePlan && !awayPlan, tables: awayPlan ? [] : p?.tables, change, due: pay.due ?? 0, bigLimit: cashRules.bigChangeCents, okMarks }); // 核对清单里还要确认的
 
   // 命令栏输入框：敲字与输入框里的按键（全页按键在上面那个 effect 里），在 cashierDeskSearch.ts
   const { onSearchChange, onSearchKeyDown } = deskSearchHandlers(
     { ask, askPick, askDone, askEnter, setAskText, setAskCur, paying, payStep, payMs, payIdx, setPayM, setPayText, payGo, payEsc },
     { cmd, setCmd, cmdMatches, setCmdCur, cmdPick, runCmd, itemQ, setItemQ, setItemCur, itemPick, itemMatches, addItem },
-    { q, setQ, setCursor, matches, primary, inStore, tags, boardReady: !!board.data, histRows, v, open, result, addScanned, openTag, setLookup, setRiskOnly, goTab, toast, inputRef },
+    { q, setQ, setCursor, matches, primary, inStore, tags, boardReady: !!board.data, histRows, v, open, result, addScanned, openTag, setLookup, setRiskOnly, goTab, toast, inputRef, navigate },
   );
   const field: DeskField = { inputRef, onChange: onSearchChange, onKeyDown: onSearchKeyDown, value: ask ? askText : paying ? payText : cmd || itemQ || q, ask, paying, payStep, payRemain, payMethod }; // 收款时画在结账区（SY 第二批）
 

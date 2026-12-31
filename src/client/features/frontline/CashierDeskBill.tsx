@@ -680,7 +680,16 @@ export function CashierDeskBill({
             <TeamCard visitId={v.id} className="mx-5 my-2" />
             {/* 结账前的提醒：钟单、出菜、客房、房间使用单（能就地退房、结束使用、确认没上钟的） */}
             {open && p && (
-              <CashierDeskNotices p={p} unstartedOk={unstartedOk} setUnstartedOk={setUnstartedOk} locked={op.locked} onRoomDone={() => refreshTeam([v.id])} onDialog={setRoomDlg} leaving={leaving} />
+              <CashierDeskNotices
+                p={p}
+                unstartedOk={unstartedOk}
+                setUnstartedOk={setUnstartedOk}
+                locked={op.locked}
+                onRoomDone={() => refreshTeam([v.id])}
+                onDialog={setRoomDlg}
+                leaving={leaving}
+                paying={paying}
+              />
             )}
             {/* 已结的手牌：这张结账单用了的优惠与赠送（柚子原来的那一块，没用就不画） */}
             {!open && v.checkout && (

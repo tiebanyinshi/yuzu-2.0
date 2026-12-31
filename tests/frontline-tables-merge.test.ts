@@ -8,6 +8,7 @@ import {
   briefOf,
   chargeLines,
   couponChoices,
+  jumpTarget,
   markOptions,
   matchesHint,
   pendingOnPage,
@@ -213,6 +214,17 @@ describe('结果待确认：五类都认、横幅「去处理」回到哪（T-M2
       expect(resumeTarget({ type: 'table_return', t: null, s: 404 }, tables, parked, [settled])).toEqual({ tableId: 3, bill: null });
       expect(resumeTarget({ type: 'table_return', t: null, s: 405 }, tables, parked, [settled])).toBeNull();
     });
+    await step('收银台跳过来的：?bill=开台号选那张单（并进别桌的选主台，挂账的选那张单），?pick=桌台号选那张桌；已经结掉的为 null', () => {
+      const go = (q: string, list: readonly Tile[] = tables) => jumpTarget(new URLSearchParams(q), list, parked);
+      expect(go('bill=10')).toEqual({ tableId: 1, bill: null });
+      expect(go('bill=11')).toEqual({ tableId: 1, bill: { kind: 'shared', sessionId: 11 } });
+      expect(go('bill=70')).toEqual({ tableId: null, bill: { kind: 'parked', sessionId: 70 } });
+      expect(go('bill=404')).toBeNull();
+      expect(go('pick=3')).toEqual({ tableId: 3, bill: null });
+      expect(go('pick=99')).toBeNull();
+      const merged = [table(1, 'A01', { session: brief(10) }), table(2, 'A02', { session: brief(20, { mergedInto: 10 }) })];
+      expect(go('bill=20', merged)).toEqual({ tableId: 1, bill: null });
+    });
   });
 });
 
@@ -293,6 +305,8 @@ describe('结账：服务费、房费、低消说明（T-M18）；合并结账�
     table(3, 'C3', { session: brief(30, { mergedInto: 20 }) }),
     table(4, 'C4'),
     table(5, 'T1', { area: '散桌', session: brief(50) }),
+    table(6, 'B1', { session: brief(60, { kind: 'buffet' }) }),
+    table(7, 'P1', { session: brief(70, { kind: 'tag' }) }),
     ...Array.from({ length: 9 }, (_, i) => table(10 + i, `X${i}`, { session: brief(100 + i) })),
   ];
   test('合并桌号、结账校验与用券顺序', async ({ step }) => {
@@ -300,11 +314,14 @@ describe('结账：服务费、房费、低消说明（T-M18）；合并结账�
       expect(pickTables('c2 C3', tables, self)).toEqual({ ids: [20, 30], problem: null });
       expect(pickTables('C2，C2、C1+X0', tables, self)).toEqual({ ids: [20, 100], problem: null });
     });
-    await step('不对的写第一处：没有这张桌、没在用餐、结账方式不一样、只敲了自己、超过 10 桌', () => {
+    await step('不对的写第一处：没有这张桌、没在用餐、不在桌台结账的（自助桌、平板开的台）、只敲了自己、超过 10 桌', () => {
       expect(pickTables('', tables, self).problem).toBe('敲要一起结的桌号');
       expect(pickTables('C2 Z9', tables, self).problem).toBe('没有「Z9」这张桌');
       expect(pickTables('C4', tables, self).problem).toBe('C4 没有在用餐');
-      expect(pickTables('T1', tables, self).problem).toBe('T1 的结账方式和 C1 不一样，不能一起结');
+      // 散桌和水吧区现在都在桌台结账：能一起结（2026-12-31 试营业前排查 dining-1）
+      expect(pickTables('T1', tables, self)).toEqual({ ids: [50], problem: null });
+      expect(pickTables('B1', tables, self).problem).toBe('B1 是自助桌，不用结账');
+      expect(pickTables('P1', tables, self).problem).toBe('P1 是平板开的台，菜记在客人手牌上、离店时在前台一起结');
       expect(pickTables('C1', tables, self).problem).toBe('敲另外几桌（不用敲 C1）');
       expect(pickTables('C2 X0 X1 X2 X3 X4 X5 X6 X7', tables, self)).toEqual({ ids: [20, 100, 101, 102, 103, 104, 105, 106, 107], problem: null });
       expect(pickTables('C2 X0 X1 X2 X3 X4 X5 X6 X7 X8', tables, self).problem).toBe('一次最多结 10 桌');

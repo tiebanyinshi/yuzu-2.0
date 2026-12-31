@@ -16,16 +16,16 @@ import type { WalletAuth } from '@shared/wallet-proof';
 import { api, errorMessage } from '../../lib/api';
 import { claimDesk } from '../../lib/deskPresence';
 import { formatDateTime } from '../../lib/utils';
-import { chargeLines, couponChoices, pickTables } from './tableDeskBills';
+import { chargeLines, couponChoices, noBillReason, pickTables } from './tableDeskBills';
 import { askReason, askUntil, cancelFlow, canOrder, type FlowCtx } from './tableDeskFlows';
 import { withPins } from './deskMember';
-import { PARK_WHY, payModeOf, POS_REF_RE, REOPEN_WHY, RETURN_WHY, type Tile } from './tableDeskModel';
+import { mainTagOf, noCheckoutHint, PARK_WHY, POS_REF_RE, REOPEN_WHY, RETURN_WHY, type Tile } from './tableDeskModel';
 
 /** pins：储值那几笔客人输的消费密码（CX61）、亮码换的凭证编号，只随这一次请求发出 */
 type Paid = { payments: Record<string, unknown>[]; how: string; pins?: Map<number, WalletAuth> };
 
 const isParked = (c: FlowCtx, sid: number) => c.parked.some((p) => p.id === sid);
-const noCheckout = (c: FlowCtx, t: Tile) => c.say(`${c.postName}没有结账收款权限`, '要收银员或值班经理来结（结账收款权限）', t.id, 'error');
+const noCheckout = (c: FlowCtx, t: Tile) => c.say(`${c.postName}没有结账收款权限`, noCheckoutHint(t.name), t.id, 'error');
 
 /** 现金、POS机、会员储值三样（数字键选） */
 const payOptions = (amount: number, members: readonly CheckoutMember[]) => [
@@ -203,7 +203,7 @@ async function settleTables(c: FlowCtx, t: Tile, extra: readonly number[], onSet
       title: `${title} · ${formatYuan(total)}`,
       prompt: [
         charges + (topUp ? `\n含低消补足 ${formatYuan(short)}` : ''),
-        `${payModeOf(t.area) === 'tag' ? '挂手牌在收银台结暂未开放：这一桌照旧在这里结。' : ''}${pend.length ? `还有 ${pend.length} 道没上（${pend.map((d) => d.name).join('、')}），只提醒不拦。` : ''}选收款方式；组合收款、优惠、免单用最后一项`,
+        `${mainTagOf(s.guestLabel) ? '餐费记在桌上，不在手牌的账里：在这里结。' : ''}${pend.length ? `还有 ${pend.length} 道没上（${pend.map((d) => d.name).join('、')}），只提醒不拦。` : ''}选收款方式；组合收款、优惠、免单用最后一项`,
       ].join('\n'),
       options: [
         { label: '扫码支付', sub: '在柚子的结账面板里扫付款码', value: 'scan' },
@@ -265,8 +265,8 @@ async function settleTables(c: FlowCtx, t: Tile, extra: readonly number[], onSet
 export async function mergeCheckoutFlow(c: FlowCtx, t: Tile) {
   if (!t.session || c.blocked()) return;
   if (!c.can('frontdesk.checkout')) return noCheckout(c, t);
-  const others = c.tables.filter((x) => x.session && x.id !== t.id && payModeOf(x.area) === payModeOf(t.area));
-  if (!others.length) return c.no('没有别的桌可以一起结', `一起结的桌要在用餐、结账方式和 ${t.name} 一样`);
+  const others = c.tables.filter((x) => x.session && x.id !== t.id && !noBillReason(x));
+  if (!others.length) return c.no('没有别的桌可以一起结', '一起结的桌要在用餐');
   let ids: number[] = [];
   const v = await askUntil(
     c,
@@ -275,7 +275,7 @@ export async function mergeCheckoutFlow(c: FlowCtx, t: Tile) {
       prompt: `敲另外几桌的桌号，空格隔开（例如 ${others
         .slice(0, 2)
         .map((x) => x.name)
-        .join(' ')}）；一次最多 ${MAX_TABLES_PER_CHECKOUT} 桌，并台的一组一起带上，结账方式要一样`,
+        .join(' ')}）；一次最多 ${MAX_TABLES_PER_CHECKOUT} 桌，并台的一组一起带上`,
       placeholder: '桌号，空格隔开',
     },
     (x) => {

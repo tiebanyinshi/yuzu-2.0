@@ -513,7 +513,7 @@ test('结清之前问完（depositOffsetsOf、depositReturnLines、reviewChecksO
     expect(lines[0]!.value).toBe('原路退回 · 参考号 R12345');
   });
   await checkStep('还要确认的：没上钟的钟单（普通结账才有）、找零特别大；确认过的打勾，钟单或找零变了重新确认', () => {
-    const base = { waitingNos: ['S1', 'S2'], unstartedOk: '', plain: true, change: 0, due: 10000, bigLimit: 50000, bigOk: '' };
+    const base = { waitingNos: ['S1', 'S2'], unstartedOk: '', plain: true, change: 0, due: 10000, bigLimit: 50000, okMarks: {} };
     expect(reviewChecksOf(base).map((c) => c.key)).toEqual(['unstarted']);
     expect(reviewChecksOf({ ...base, plain: false })).toEqual([]);
     expect(reviewChecksOf({ ...base, unstartedOk: 'S1,S2' })[0]!.ok).toBe(true);
@@ -521,7 +521,20 @@ test('结清之前问完（depositOffsetsOf、depositReturnLines、reviewChecksO
     const big = reviewChecksOf({ ...base, waitingNos: [], change: 60000 });
     expect(big).toHaveLength(1);
     expect(big[0]).toMatchObject({ key: 'big', ok: false, mark: '60000:10000', go: '找零 ¥600.00 没敲错' });
-    expect(reviewChecksOf({ ...base, waitingNos: [], change: 60000, bigOk: '60000:10000' })[0]!.ok).toBe(true);
-    expect(reviewChecksOf({ ...base, waitingNos: [], change: 60000, bigOk: '50000:10000' })[0]!.ok).toBe(false);
+    expect(reviewChecksOf({ ...base, waitingNos: [], change: 60000, okMarks: { big: '60000:10000' } })[0]!.ok).toBe(true);
+    expect(reviewChecksOf({ ...base, waitingNos: [], change: 60000, okMarks: { big: '50000:10000' } })[0]!.ok).toBe(false);
+  });
+  await checkStep('桌上还有餐费没结（这张牌是那桌的主牌）：写桌号、金额，回车确认才结清；又加了菜重新确认', () => {
+    const base = { waitingNos: [], unstartedOk: '', plain: true, change: 0, due: 10000, bigLimit: 50000, okMarks: {} };
+    const a01 = { sessionId: 7, tableId: 1, tableName: 'A01', mergedInto: null, tagCode: 'A8060', amount: 16400, parked: false };
+    const c = reviewChecksOf({ ...base, tables: [a01, { ...a01, sessionId: 9, tableName: 'V1', mergedInto: 'V2', amount: 5000 }] });
+    expect(c).toHaveLength(1);
+    expect(c[0]).toMatchObject({ key: 'table', ok: false, mark: '7:16400,9:5000', go: '餐费另外收，只结手牌' });
+    expect(c[0]!.text).toContain('桌台 A01 的餐费 ¥164.00、桌台 V1（并在 V2） 的餐费 ¥50.00');
+    expect(reviewChecksOf({ ...base, tables: [a01], okMarks: { table: '7:16400' } })[0]!.ok).toBe(true);
+    expect(reviewChecksOf({ ...base, tables: [{ ...a01, amount: 20000 }], okMarks: { table: '7:16400' } })[0]!.ok).toBe(false);
+    // 升级前的服务端没有这一项、桌上没有没结的：不问
+    expect(reviewChecksOf(base)).toEqual([]);
+    expect(reviewChecksOf({ ...base, tables: [] })).toEqual([]);
   });
 });

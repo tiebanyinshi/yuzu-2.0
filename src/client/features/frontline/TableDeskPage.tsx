@@ -7,6 +7,7 @@
  * 需求方 2026-12-01 定：
  *   1 A 按区域：散桌、包厢挂手牌（开台感应主牌，收银台一起结），吧台座不用手牌、在桌台结——开台记主牌、菜挂手牌、区域配置要主线补：
  *       主牌照样认卡、填进去，先写进称呼（「主牌 A8061」），账照旧记在桌上、在这一页结（tableDeskModel 的 payModeOf）；
+ *       没有手牌的客人空着回车两次也能开；收银台结这张主牌时提醒桌上还有多少没结、跳得过来（试营业前排查，2026-12-31）；
  *   2 A 退菜合并规则：按出品状态分、制作中撤单、提交审批要主线补（入口在，写「暂未开放」）；现成的照柚子：选责任、写原因、按金额分级；
  *   3 A 照柚子当场授权（AuthorizeDialog）；4 A 厨房出餐以后才能划，份数一次输（serve 接口收 quantity）；
  *   5 A 「待催」一个数（餐饮规则 warnMinutes，默认 15）；6 A 转台原因必填、数字键选；7 A 撤台原因、维修预计恢复时间都必填、给快捷项；
@@ -60,7 +61,20 @@ import { FRONTLINE_PATHS } from './frontlinePaths';
 import { orderCardLookup } from './orderDeskCard';
 import { TableAskPanel, useStrictAsk } from './tableDeskAsk';
 import { usePinPrompt } from './deskMember';
-import { billTile, matchesHint, pendingOnPage, PARKED_KEY, resumeHintOf, resumeTarget, sameTableBills, sessionTableName, type BillPick, type ParkedBill, type ResumeHint } from './tableDeskBills';
+import {
+  billTile,
+  jumpTarget,
+  matchesHint,
+  pendingOnPage,
+  PARKED_KEY,
+  resumeHintOf,
+  resumeTarget,
+  sameTableBills,
+  sessionTableName,
+  type BillPick,
+  type ParkedBill,
+  type ResumeHint,
+} from './tableDeskBills';
 import { BillChips, ParkedBox, ReceiptBox } from './tableDeskExtra';
 import { askReason, askUntil, voidFlow, type FlowCtx, type ViewLine } from './tableDeskFlows';
 import { idleMoreFlow, moreFlow } from './tableDeskMore';
@@ -454,6 +468,16 @@ export function TableDeskPage() {
     if (target) ctx.pickBill(target.tableId, target.bill);
     if (!allPending.some((p) => matchesHint(p, h))) no('这一笔结果待确认已经处理完了', '可以照常操作');
   }, [params, boardQ.data, parkedQ.isFetched]); // eslint-disable-line react-hooks/exhaustive-deps
+  // 收银台跳过来（?bill=开台号：手牌主牌的桌还有餐费没结；?pick=桌台号：在收银台敲了桌号）：选中那张单，读完把参数去掉
+  useEffect(() => {
+    if (!(params.get('bill') || params.get('pick')) || !boardQ.data || !parkedQ.isFetched) return;
+    const target = jumpTarget(params, tables, parked);
+    const next = new URLSearchParams(params);
+    for (const k of ['bill', 'pick']) next.delete(k);
+    setParams(next, { replace: true });
+    if (target) ctx.pickBill(target.tableId, target.bill);
+    else no('这张单不在桌台上了', '可能已经结账、撤台；结账单在「结账记录」里找');
+  }, [params, boardQ.data, parkedQ.isFetched]); // eslint-disable-line react-hooks/exhaustive-deps
   /** 转挂账的单：桌台已经空出来，只能结账、退菜、催菜、划菜、改标记（照旧版）；别的提示一句，返回 true */
   const parkedNo = (what: string) => {
     if (!parkedSel) return false;
@@ -503,18 +527,28 @@ export function TableDeskPage() {
     // 自助桌不问主牌：菜不收钱，平板上只填桌号就能点
     if (mode === 'tag' && !buffet) {
       let err = '';
+      // 没有手牌的客人（只来吃饭的）：空着回车两次就开台，免得手快多按一下就漏了主牌
+      let bare = false;
       for (;;) {
         askingTag.current = true;
         const v = await kit
           .askFor({
             title: `开台 ${t.name} · ${guests} 位 · 感应主牌`,
-            prompt: `${err ? `${err}。` : ''}感应主牌（或敲牌号）。餐费挂这张手牌、收银台一起结暂未开放：主牌先记在称呼里，账照旧记在桌上`,
-            placeholder: '感应手牌，或敲手牌号',
+            prompt: `${err ? `${err}。` : ''}感应主牌（或敲牌号），没有手牌的直接回车。餐费记在桌上、吃完按 F8 结账；收银台结这张手牌时会提醒桌上还有多少没结`,
+            placeholder: '感应手牌，或敲手牌号；没有手牌的直接回车',
+            fallback: '',
           })
           .finally(() => {
             askingTag.current = false;
           });
         if (v === null) return;
+        if (!v.trim()) {
+          if (bare) break;
+          bare = true;
+          err = '没有手牌？再按一次回车就开台';
+          continue;
+        }
+        bare = false;
         const code = asTagCode(v);
         if (!code) {
           err = '感应手牌，或敲手牌号';
@@ -546,8 +580,8 @@ export function TableDeskPage() {
       say(
         `${t.name} 已开台，${guests} 位`,
         main
-          ? `主牌 ${main}（记在称呼里；餐费挂手牌暂未开放，这一桌照旧在这里结账）· 按回车给 ${t.name} 点菜`
-          : `${t.area || '这一区'}不用手牌：餐费记在桌上，吃完按 F8 结账 · 按回车给 ${t.name} 点菜`,
+          ? `主牌 ${main}（记在称呼里）：餐费记在桌上，吃完按 F8 结账 · 按回车给 ${t.name} 点菜`
+          : `${mode === 'tag' ? '没挂手牌' : `${t.area || '这一区'}不用手牌`}：餐费记在桌上，吃完按 F8 结账 · 按回车给 ${t.name} 点菜`,
         t.id,
       );
     } finally {
@@ -684,11 +718,13 @@ export function TableDeskPage() {
     let label = s.guestLabel;
     let memberId = detail?.member?.id ?? s.memberId ?? null;
     let who = '';
-    if (payModeOf(t.area) === 'bill') {
+    // 挂着主牌的桌也问会员（2026-12-31 试营业前排查）：餐费在桌上结，不登记会员就用不了储值；主牌记在称呼里，不改称呼
+    const main = mainTagOf(s.guestLabel);
+    if (!main || can('member.read')) {
       // 会员码（8.3.25 照旧版 T-M27）：扫码盒扫进来很快，这一问不认刷卡（swipe: 'off'，同收银台记会员那一问），扫的字照常进框
       const v = await kit.askFor({
-        title: `${t.name} · 称呼、会员`,
-        prompt: `称呼（王先生）或会员手机号 / 会员号，或扫会员码（结账能用储值）；直接回车${s.memberName ? `保留会员 ${s.memberName}` : s.guestLabel ? `保留「${s.guestLabel}」` : '不登记'}`,
+        title: `${t.name} · ${main ? '会员' : '称呼、会员'}`,
+        prompt: `${main ? '' : '称呼（王先生）或'}会员手机号 / 会员号，或扫会员码（结账能用储值）；直接回车${s.memberName ? `保留会员 ${s.memberName}` : s.guestLabel ? `保留「${s.guestLabel}」` : '不登记'}`,
         placeholder: '王先生 / 手机号 / 会员号 / 会员码',
         fallback: '',
         swipe: 'off',
@@ -718,6 +754,8 @@ export function TableDeskPage() {
         }
         memberId = m.id;
         who = `会员 ${m.name}（${m.memberNo}）`;
+      } else if (term && main) {
+        no(`${t.name} 挂着主牌 ${main}，不改称呼`, '这里只登记会员：敲手机号、会员号，或扫会员码');
       } else if (term) {
         label = term.label;
         who = `称呼 ${label}`;
@@ -737,7 +775,7 @@ export function TableDeskPage() {
     const t = needSession(sel);
     if (!t || parkedNo('转台') || blocked() || !needOrder()) return;
     if (t.session!.mergedInto || subsOf(t).length) return no(`${t.name} 并着台，先 F8 拆台再转`);
-    const mode = payModeOf(t.area);
+    // 挂手牌的区、桌台结账的区现在都在桌台结账：两边互相能转、能并、能一起结（收银台一起结开放以后再按结账方式拦）
     const buffet = t.session!.kind === 'buffet';
     const to = await askTable(`转台：${t.name} →`, buffet ? '输要转去的自助餐区空桌（例如 A06）' : '输要转去的空桌（例如 A06）', (x) =>
       x.id === t.id
@@ -748,9 +786,7 @@ export function TableDeskPage() {
             ? buffet
               ? `${x.name} 不在自助餐区：自助桌只能转到自助餐区的空桌`
               : `${x.name} 在自助餐区：收费的桌不能转过去`
-            : !buffet && payModeOf(x.area) !== mode
-              ? `${x.name} 在${x.area || '未分区'}，结账方式和 ${t.name} 不一样，不能转过去`
-              : null,
+            : null,
     );
     if (!to) return;
     if ((await held.run(String(to.id), to.name, 'shift', () => moveNow(t, to))) === 'swap') return move();
@@ -771,7 +807,6 @@ export function TableDeskPage() {
     if (s.kind === 'tag') return no(`${t.name} 是平板开的台，不用并台`, '菜记在客人手牌上、离店时在前台一起结：吃完按 F9 清台');
     if (s.mergedInto) return no(`${t.name} 已经并入 ${nameOfSession(s.mergedInto) ?? '别的桌'}，到那边去并`);
     const subs = subsOf(t);
-    const mode = payModeOf(t.area);
     const sub = await askTable(`并台：把哪桌并进 ${t.name}？`, `输要并进来的桌（结账时在 ${t.name} 一起结，一组最多 10 桌）`, (x) =>
       x.id === t.id
         ? '不能选同一张桌'
@@ -783,11 +818,9 @@ export function TableDeskPage() {
               ? `${x.name} 是平板开的台，不用并台`
               : x.session.mergedInto || subsOf(x).length
                 ? `${x.name} 自己并着台，先拆开`
-                : payModeOf(x.area) !== mode
-                  ? `${x.name} 的结账方式和 ${t.name} 不一样，不能并台`
-                  : subs.length + 2 > 10
-                    ? '一组最多 10 桌'
-                    : null,
+                : subs.length + 2 > 10
+                  ? '一组最多 10 桌'
+                  : null,
     );
     if (!sub) return;
     const r = await submitMerge(s.id, `/api/dining/tables/sessions/${s.id}/merge`, { subSessionIds: [sub.session!.id] }, `并台：桌 ${sub.name} 并入桌 ${t.name}`);
@@ -811,8 +844,8 @@ export function TableDeskPage() {
       if (s.kind === 'tag') return tagClear(t);
       // 餐厅第 4 批：包房用完餐先结单（包房变待清台，账单到收银台结），收拾好再清台
       if (t.roomTypeId && s.lineCount > 0) return no(`${t.name} 还没结单（${formatYuan(s.amount)}）`, '包房用完餐按 F8「结单」：包房变待清台、账单到收银台结，收拾好再按 F9 清台');
-      if (payModeOf(t.area) === 'tag') return no('挂手牌的桌不等结账直接清台暂未开放', `现在照旧先按 F8 结账（${formatYuan(s.amount)}），结完再清台`);
       if (s.lineCount === 0) return no(`${t.name} 还没点菜：开错台按 F8 选「撤台」`);
+      if (mainTagOf(s.guestLabel)) return no('挂手牌的桌不等结账直接清台暂未开放', `现在照旧先按 F8 结账（${formatYuan(s.amount)}），结完再清台`);
       return no(`${t.name} 还没结账（${formatYuan(s.amount)}）：这一桌不用手牌，先按 F8 结账，再清台`);
     }
     if (t.state === 'maintenance') return no(`${t.name} 在维修，不用清台`, '修好了按 F8 选「恢复使用」');
@@ -1043,7 +1076,7 @@ export function TableDeskPage() {
                   ? `主牌 ${mainTag}${canGroup ? '（同组的牌刷卡也认这桌）' : ''}`
                   : payModeOf(sel.area) === 'bill'
                     ? '不用手牌，吃完 F8 结账'
-                    : '',
+                    : '没挂手牌，吃完 F8 结账',
             s.memberName ? `会员 ${s.memberName}${detail?.member ? `（${detail.member.memberNo}）` : ''}` : s.guestLabel && !mainTag ? s.guestLabel : '',
             subs.length ? `并着 ${subs.map((x) => x.name).join('、')}` : '',
             mainName ? `并入了 ${mainName}，在那边结账、清台` : '',

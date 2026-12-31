@@ -580,6 +580,8 @@ export interface CheckoutPreview {
   sessions: { sessionNo: string; tagCode: string; techNo: string; techName: string; itemName: string; clocks: number; status: 'waiting' | 'serving' }[];
   /** 还没上的菜（餐饮）：结账时只提醒，不改出品状态；客人没吃到的请先退菜 */
   dishes: { tagCode: string; name: string; quantity: number; status: 'queued' | 'cooking' | 'done' | 'served' | 'cancelled' }[];
+  /** 这几张牌当「主牌」的桌上还没结的餐费（记在桌上、在桌台结，不在手牌账单里）：结账前问清再结；升级前的服务端没有这一项 */
+  tables?: import('./table-main-tag').OpenTableBill[];
   /** 还在住的客房（S7）：要先退房（补齐房费挂到手牌账单、退押金）才能结账 */
   rooms?: {
     stayId: number;

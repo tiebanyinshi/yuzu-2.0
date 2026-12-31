@@ -2,12 +2,13 @@
  * 结清之前问完（店主 2026-12-17，SY 第二批，docs/CASHIER_REVAMP.md 第 21.6 节）：按了结清就是最后一步。
  *   · 多出的押金、预付怎么退（DL3 原路退回填参考号、CX13 别人付的现金写退给了谁）：收齐了、出核对清单之前就在结账区问，
  *     答案写进核对清单；原来核对完按结清才问。收款改了（抵掉的押金变了）就作废重问。
- *   · 核对时还要确认的（没上钟的钟单按做完收、找零特别大 CM-4）：写在核对清单里，回车一项项确认，原来是结清时弹到屏幕顶上或中栏。
+ *   · 核对时还要确认的（没上钟的钟单按做完收、桌上还有餐费没结、找零特别大 CM-4）：写在核对清单里，回车一项项确认，原来是结清时弹到屏幕顶上或中栏。
  * 设了消费密码的会员照旧结清时输（SY4：店主 2026-12-17「暂时不设置密码，后面会接入小程序扫会员码付款」）。
  */
 import { useState } from 'react';
 import { bigChange } from '@shared/cashier-v8230';
 import { formatYuan } from '@shared/money';
+import type { OpenTableBill } from '@shared/table-main-tag';
 import type { TagDeposit } from '@shared/tag-deposit';
 import type { PayRow } from '../frontdesk/payments';
 import { askDepositReturns, cashReturnsOf, originReturnsOf } from './cashierDeskStay';
@@ -60,12 +61,31 @@ export function useDepositAnswer(o: { on: boolean; deposits: readonly TagDeposit
   };
 }
 
-/** 核对清单里还要回车确认的一项：ok = 已经确认过；mark 是确认时记下的（收款、钟单变了就不算确认过） */
-export type ReviewCheck = { key: 'unstarted' | 'big'; text: string; go: string; ok: boolean; mark: string };
+/** 核对清单里还要回车确认的一项：ok = 已经确认过；mark 是确认时记下的（收款、钟单、桌上的餐费变了就不算确认过） */
+export type ReviewCheck = { key: 'unstarted' | 'table' | 'big'; text: string; go: string; ok: boolean; mark: string };
 
-/** 核对时还要确认的：没上钟的钟单按做完收（普通结账才有）、找零特别大（CM-4：多半是把客人给的钱敲错了一位） */
-export function reviewChecksOf(o: { waitingNos: readonly string[]; unstartedOk: string; plain: boolean; change: number; due: number; bigLimit: number; bigOk: string }): ReviewCheck[] {
+/** 结清前确认过的（没上钟的钟单另有一处勾选，不在这里） */
+export type OkMarks = { table?: string; big?: string };
+
+/** 桌上还没结的餐费写成一句：「桌台 A01 的餐费 ¥164.00」；并进别桌的写在哪桌结 */
+export const tableBillText = (t: Pick<OpenTableBill, 'tableName' | 'mergedInto' | 'amount' | 'parked'>) =>
+  `桌台 ${t.tableName}${t.mergedInto ? `（并在 ${t.mergedInto}）` : t.parked ? '（挂账中）' : ''} 的餐费 ${formatYuan(t.amount)}`;
+
+/** 核对时还要确认的：没上钟的钟单按做完收（普通结账才有）、桌上还有餐费没结（主牌的桌，试营业前排查 dining-2）、找零特别大（CM-4：多半是把客人给的钱敲错了一位） */
+export function reviewChecksOf(o: {
+  waitingNos: readonly string[];
+  unstartedOk: string;
+  plain: boolean;
+  /** 这几张牌当主牌的桌上还没结的餐费；外出收预付不问 */
+  tables?: readonly OpenTableBill[];
+  change: number;
+  due: number;
+  bigLimit: number;
+  okMarks: OkMarks;
+}): ReviewCheck[] {
   const waiting = o.waitingNos.join(',');
+  const tables = o.tables ?? [];
+  const seats = tables.map((t) => `${t.sessionId}:${t.amount}`).join(',');
   const big = `${o.change}:${o.due}`;
   return [
     ...(o.plain && o.waitingNos.length
@@ -79,8 +99,19 @@ export function reviewChecksOf(o: { waitingNos: readonly string[]; unstartedOk: 
           },
         ]
       : []),
+    ...(tables.length
+      ? [
+          {
+            key: 'table' as const,
+            text: `${tables.map(tableBillText).join('、')} 还没结，不在这张手牌的账里：先到「桌台」收，或问清另外有人付`,
+            go: '餐费另外收，只结手牌',
+            ok: o.okMarks.table === seats,
+            mark: seats,
+          },
+        ]
+      : []),
     ...(bigChange(o.change, o.due, o.bigLimit)
-      ? [{ key: 'big' as const, text: `找零 ${formatYuan(o.change)}，比平时大很多：确认没把客人给的钱敲错`, go: `找零 ${formatYuan(o.change)} 没敲错`, ok: o.bigOk === big, mark: big }]
+      ? [{ key: 'big' as const, text: `找零 ${formatYuan(o.change)}，比平时大很多：确认没把客人给的钱敲错`, go: `找零 ${formatYuan(o.change)} 没敲错`, ok: o.okMarks.big === big, mark: big }]
       : []),
   ];
 }

@@ -5,6 +5,8 @@
 //   ② 主流程（会开台、点单、结账，只在门店电脑跑）：散桌敲桌号 → 人数回车按座位数 → 问主牌、敲牌号 → 开台（称呼记「主牌 …」）→
 //      接口点两份菜 → F3 催菜 → 厨房出餐 → F4 划菜问上了几份、输 1 →「刚刚」写还差 1 份；休闲水吧区开台两步（不问主牌）→ 点菜 → F8 结账 →
 //      人民币现金 →「刚刚」写已结账、桌子转待清台 → F9 清台（没开班的库只核到「先开班」那一问）；
+//   ②' 试营业前排查（2026-12-31，只在门店电脑跑）：没有手牌的客人问主牌时空着回车两次也能开散桌；挂主牌的点两份菜以后，收银台打开
+//      这张手牌提醒「桌上还有餐费没结」，点「去 … 收餐费」、或在收银台敲桌号，都到那张桌；
 //   ③ 刷卡（需求方 2026-12-01，共用部件 deskCard.ts，只在门店电脑跑）：给一位客人、一张空牌绑专用的芯片号（E2EC81 开头），
 //      问主牌时快的读卡器滴空牌写原因、滴客人的牌就填进去开台；平时慢的读卡器滴卡 = 敲牌号（选中它当主牌的那桌）、框里不留卡号；
 //      问人数时滴卡不读；没绑的写原因；人手 150 毫秒敲 8 位照旧是敲的字；
@@ -359,6 +361,61 @@ test.describe('前端线 · 桌台（新版）', () => {
         await page.keyboard.press('Escape');
       }
       await expect(page.locator('[role="dialog"]')).toHaveCount(0);
+    } finally {
+      await tearDown(page, ctx);
+    }
+  });
+
+  test('没有手牌的客人也开得了散桌；主牌客人桌上没结的餐费，收银台提醒、点一下（或敲桌号）就到那张桌', async ({ page }, testInfo) => {
+    test.skip(testInfo.project.name !== '门店电脑', '会登记、开台、点单，只在门店电脑尺寸跑一次');
+    test.setTimeout(150_000);
+    await login(page, 'linlan');
+    const ctx: Ctx = { tablesEnabled: null, visits: [], checkouts: [] };
+    try {
+      const tag = await setUp(page, ctx);
+      const dish = await ensureDish(page, ctx);
+      await page.goto(NEW_URL);
+      const ask = page.getByTestId('tables-ask');
+      const recent = page.getByTestId('tables-recent');
+      // 没挂手牌的：问主牌时空着回车，再确认一次就开台（试营业前排查 dining-1：原来停在这一问，桌开不了）
+      await typeEnter(page, T1);
+      await expect(ask).toContainText('直接回车按 4 座');
+      await page.keyboard.press('Enter');
+      await expect(ask).toContainText('没有手牌的直接回车');
+      await page.keyboard.press('Enter');
+      await expect(ask).toContainText('没有手牌？再按一次回车就开台');
+      await page.keyboard.press('Enter');
+      await expect(recent).toContainText(`${T1} 已开台，4 位`);
+      await expect(recent).toContainText('没挂手牌');
+      const bare = await sessionOf(page, T1);
+      expect(bare!.guestLabel || '').toBe('');
+      await send(page, 'post', `/api/dining/tables/sessions/${bare!.id}/cancel`, { reason: 'E2E 换成主牌开' });
+
+      // 挂主牌的：餐费在桌上，不在手牌的账里。收银台打开这张手牌要提醒，点按钮到那张桌（dining-2、dining-3）
+      await page.goto(NEW_URL);
+      await expect(page.getByTestId(`tables-tile-${T1}`)).toHaveAttribute('data-state', 'free');
+      await typeEnter(page, T1);
+      await page.keyboard.press('Enter');
+      await expect(ask).toContainText('感应主牌');
+      await typeEnter(page, tag);
+      await expect(recent).toContainText(`主牌 ${tag}`);
+      const s = await sessionOf(page, T1);
+      await send(page, 'post', `/api/dining/tables/sessions/${s!.id}/orders`, { clientKey: randomUUID(), lines: [{ itemId: dish.id, quantity: 2 }], expectedTotal: dish.price * 2 });
+      await page.goto(`/crm/cashier?v=${ctx.visits[0]}`);
+      const notice = page.getByTestId('checkout-tables');
+      await expect(notice).toContainText('桌上还有餐费没结');
+      await expect(notice).toContainText(`桌台 ${T1} 的餐费 ${formatYuan(dish.price * 2)}`);
+      await page.getByTestId(`checkout-table-go-${T1}`).click();
+      await expect(page).toHaveURL(new RegExp(NEW_URL));
+      await expect(page.getByTestId('tables-detail')).toContainText(T1);
+      await expect(page.getByTestId(`tables-line-${dish.name}`)).toBeVisible();
+
+      // 客人只报桌号：收银台敲桌号回车也到那张桌
+      await page.goto('/crm/cashier');
+      await page.getByTestId('cashier-search').fill(T1);
+      await page.keyboard.press('Enter');
+      await expect(page).toHaveURL(new RegExp(NEW_URL));
+      await expect(page.getByTestId('tables-detail')).toContainText(T1);
     } finally {
       await tearDown(page, ctx);
     }
