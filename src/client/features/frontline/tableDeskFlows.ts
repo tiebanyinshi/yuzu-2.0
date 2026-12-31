@@ -153,10 +153,11 @@ export async function voidFlow(c: FlowCtx, x: ViewLine | undefined, gift = false
   }
   const reason = await askReason(c, blame ? `${title} · ${VOID_BLAME_LABELS[blame]}` : title, gift ? '菜照出、这一行不收钱；写原因' : '写原因', gift ? GIFT_WHY : VOID_WHY);
   if (reason === null) return;
+  const netAmount = l.discount ? l.discount.finalAmount : l.amount;
   const mine = l.postedById === c.staffId && (Date.now() - new Date(l.postedAt).getTime()) / 60_000 <= (c.menu?.selfVoidMinutes ?? 15);
-  const tier = voidTier(c.menu?.rules, l.amount, { correct: c.can('frontdesk.correct'), mine });
+  const tier = voidTier(c.menu?.rules, netAmount, { correct: c.can('frontdesk.correct'), mine });
   const request: LineVoidGrantRequest = { purpose: 'line_void', scope: { lineId: l.id, amount: l.amount, name: l.name, reason: reason.trim() } };
-  const authLines = [`${verb}「${l.name}」× ${l.quantity} · ${formatYuan(l.amount)}`, `${blame ? `责任：${VOID_BLAME_LABELS[blame]} · ` : ''}原因：${reason.trim()}`];
+  const authLines = [`${verb}「${l.name}」× ${l.quantity} · ${formatYuan(netAmount)}`, `${blame ? `责任：${VOID_BLAME_LABELS[blame]} · ` : ''}原因：${reason.trim()}`];
   const askGrant = async (): Promise<string | null> => {
     const how = await c.kit.askFor({
       title: `${title} · ${formatYuan(l.amount)}`,

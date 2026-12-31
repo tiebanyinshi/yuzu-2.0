@@ -1037,8 +1037,8 @@ const RulesInput = z.object({
     .refine((ps) => ps.every((p) => p.start !== p.end), '餐段的开始和结束不能是同一时间'),
   // 店主 2026-12-15 SM40：水吧、果吧的供应时间（null = 不限）。不设默认值：旧页面不带的照存着的（loadDiningRules 已补成不限）
   barHours: z.object({ water: BarWindowInput.nullable(), fruit: BarWindowInput.nullable() }, '供应时间不正确'),
-  // 店主 2026-12-30：果吧免费供应开关（默认关）
-  fruitFree: z.boolean('果吧免费供应开关不对').default(DEFAULT_DINING_RULES.fruitFree ?? false),
+  // 店主 2026-12-30：果吧免费供应开关（默认关；不设默认值：部分更新时保留已存状态，loadDiningRules 已补默认 false）
+  fruitFree: z.boolean('果吧免费供应开关不对'),
 });
 const StationInput = z.object({
   name: z.string().trim().min(1, '请填写档口名称').max(MAX_STATION_NAME, `档口名称最多 ${MAX_STATION_NAME} 字`),

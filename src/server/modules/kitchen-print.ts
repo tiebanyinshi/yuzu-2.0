@@ -20,6 +20,7 @@ import { isDiningOutlet, stationOutletByName, type BarMasterConfig, type DiningO
 import { mergeCopyTasks } from '@shared/dish-print-stations';
 import { INSTANCE_LABELS } from '@shared/instance';
 import {
+  BAR_MASTER_AREA,
   BAR_MASTER_STATION_NAME,
   KITCHEN_AREA_OTHER,
   KITCHEN_AREA_OTHER_LABEL,
@@ -199,9 +200,8 @@ export async function registerKitchenTickets(tx: Tx, a: { orderNo: string; date:
     if (barStations.length > 0) {
       const single = barStations.length === 1 ? barStations[0]! : null;
       const singleAlreadyOnMaster = single !== null && !hasChildren.has(single) && stationPrinterOf.get(single) === barMasterDeviceId;
-      const anchor = barStations.find((id) => !hasChildren.has(id)) ?? barStations[0]!;
-      if (!singleAlreadyOnMaster && !plans.some((p) => p.kind === 'master' && p.route === 'pass' && p.stationId === anchor)) {
-        plans.push({ ...base, kind: 'master', route: 'pass', stationId: anchor, stationIds: barStations });
+      if (!singleAlreadyOnMaster && !plans.some((p) => p.kind === 'master' && p.route === 'area' && p.area === BAR_MASTER_AREA)) {
+        plans.push({ ...base, kind: 'master', route: 'area', stationId: null, stationIds: barStations, area: BAR_MASTER_AREA });
       }
     }
   }
@@ -358,30 +358,21 @@ interface TicketRow {
   dismissedAt: Date | null;
 }
 
-/** 水吧果吧送房/平板总单（route = 'pass' 且挂在独立水吧/果吧档口上）：不是总档口的传菜口单 */
-const isBarPassTicketSql = (db: Db) => db`
-  (t.route = 'pass' AND EXISTS (
-    SELECT 1 FROM kitchen_stations ks
-    WHERE ks.id = t.station_id
-      AND (ks.outlet IN ('water', 'fruit') OR (ks.outlet IS NULL AND (ks.name LIKE '%水吧%' OR ks.name LIKE '%果吧%')))
-      AND NOT EXISTS (SELECT 1 FROM kitchen_stations ch WHERE ch.parent_id = ks.id AND ch.active)
-  ))`;
-
-const ticketStationNameSql = (db: Db) => db`CASE WHEN ${isBarPassTicketSql(db)} THEN ${BAR_MASTER_STATION_NAME} ELSE s.name END`;
+const ticketStationNameSql = (db: Db) => db`CASE WHEN t.route = 'area' AND t.area = ${BAR_MASTER_AREA} THEN ${BAR_MASTER_STATION_NAME} ELSE s.name END`;
 
 /**
  * 这张厨房单现在该打到哪台（别名 t）：小单打到登记时记下的那台（原单交出去过的）；别的按路线现查这家店配的——
- * 档口的出单打印机 / 总档口的传菜口打印机（独立吧台档口为水吧果吧送房/平板总单机）/ 区域打印机（这个区域没配的用「其他」那台）。后台改了打印机，还没交出去的单打到新配的那台
+ * 档口的出单打印机 / 总档口的传菜口打印机 / 区域打印机（水吧果吧专属标记走送房总单机，其余这个区域没配的用「其他」那台）。后台改了打印机，还没交出去的单打到新配的那台
  */
 const printerOf = (db: Db) => db`
   coalesce(t.device_id, CASE t.route
      WHEN 'station' THEN (SELECT x.device_id FROM kitchen_station_printers x WHERE x.store_id = t.store_id AND x.station_id = t.station_id)
-     WHEN 'pass' THEN CASE
-       WHEN ${isBarPassTicketSql(db)} THEN (SELECT (st.value->>'deviceId')::bigint FROM settings st WHERE st.key = 'bar_master_printer:' || t.store_id)
-       ELSE (SELECT x.device_id FROM kitchen_pass_printers x WHERE x.store_id = t.store_id AND x.station_id = t.station_id)
+     WHEN 'pass' THEN (SELECT x.device_id FROM kitchen_pass_printers x WHERE x.store_id = t.store_id AND x.station_id = t.station_id)
+     ELSE CASE
+       WHEN t.area = ${BAR_MASTER_AREA} THEN (SELECT (st.value->>'deviceId')::bigint FROM settings st WHERE st.key = 'bar_master_printer:' || t.store_id)
+       ELSE coalesce((SELECT x.device_id FROM kitchen_area_printers x WHERE x.store_id = t.store_id AND x.area = t.area),
+                     (SELECT x.device_id FROM kitchen_area_printers x WHERE x.store_id = t.store_id AND x.area = ''))
      END
-     ELSE coalesce((SELECT x.device_id FROM kitchen_area_printers x WHERE x.store_id = t.store_id AND x.area = t.area),
-                   (SELECT x.device_id FROM kitchen_area_printers x WHERE x.store_id = t.store_id AND x.area = ''))
    END)`;
 
 /** 厨房单与它的档口、这会儿该打到哪台（锁的时候 FOR UPDATE OF t） */
@@ -801,7 +792,9 @@ export async function kitchenPrintAlerts(db: Db, now = new Date()): Promise<Kitc
               ? '档口已经不出纸单'
               : r.route === 'pass'
                 ? '传菜口已经不配打印机'
-                : '区域已经不配打印机'
+                : r.area === BAR_MASTER_AREA
+                  ? '送房总单已经不配打印机'
+                  : '区域已经不配打印机'
             : (issues.get(Number(r.printerDeviceId))?.label ?? '打印机还没准备好')
         : code
           ? DEVICE_ERROR_LABELS[code]

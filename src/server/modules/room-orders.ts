@@ -324,7 +324,8 @@ async function loadOrders(db: Db, f: OrderFilter): Promise<RoomOrderView[]> {
   return orders.map((o) => {
     const mine = lines.filter((l) => Number(l.orderId) === Number(o.id));
     const netOf = (l: (typeof mine)[number]) => (l.freeFruit ? 0 : l.amount);
-    const postedNet = mine.every((l) => l.freeFruit) ? 0 : o.totalCents;
+    const freeSum = mine.filter((l) => l.freeFruit).reduce((n, l) => n + l.amount, 0);
+    const postedNet = Math.max(0, o.totalCents - freeSum);
     return {
       id: Number(o.id),
       roomCode: o.roomCode,
