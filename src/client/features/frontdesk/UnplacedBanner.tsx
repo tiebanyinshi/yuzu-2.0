@@ -7,6 +7,7 @@ import { useToast } from '../../components/Toast';
 import { useCan, useSession } from '../../lib/session';
 import { cn, formatDateTime } from '../../lib/utils';
 import { keptCartFor } from '../frontline/orderDeskCart';
+import { tagsAnd } from './pendingName';
 import { clearUnplaced, dropUnplaced, ORDER_PAGE, useUnplaced, type Unplaced } from './unplaced';
 
 /** 会往账单上加东西的岗位才看得到（同一台设备换了别的岗位登录不列） */
@@ -34,7 +35,7 @@ export function UnplacedBanner() {
   const open = (u: Unplaced) => navigate(u.orderPage && keptCartFor(staff.id, u.target) ? ORDER_PAGE : u.href);
   const giveUp = (u: Unplaced) => {
     dropUnplaced([u.key]);
-    toast({ tone: 'info', title: '不再提醒这一笔', body: `${u.tagCodes.join('、')} · ${u.detail ?? u.summary}，没有加，也没有记账` });
+    toast({ tone: 'info', title: '不再提醒这一笔', body: `${tagsAnd(u.tagCodes, u.detail ?? u.summary)}，没有加，也没有记账` });
   };
   // 最近的在前
   const rows = [...list].reverse();

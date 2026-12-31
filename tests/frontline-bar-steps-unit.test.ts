@@ -1,6 +1,7 @@
 // 试营业前排查（2026-12-31，第三遍走店 dining3-6、dining3-7、dining3-8、leisure3-1、relay3-1）：
 // 推完一单手快多按的不算到下一单头上；没推上、没收到回话的几句话读得通；出品卡片写人在哪；房里点单写实际收多少；没有手牌的操作怎么称呼。
 import { describe, expect, it } from 'vitest';
+import { pendingName, tagsAnd } from '../src/client/features/frontdesk/pendingName';
 import { barTickets, bringTo, cardMark, stepTexts, STEP_VERBS } from '../src/client/features/frontline/barDeskModel';
 import { NEXT_GUARD_MS, pressedOver, type StepDone, type StepPress } from '../src/client/features/frontline/deskStepGuard';
 import { cellSpot, rowWhere } from '../src/client/features/frontline/kitchenDeskModel';
@@ -131,5 +132,17 @@ describe('房里点单写实际收多少（leisure3-1）', () => {
   it('没拿到这一单的（查回来只知道生效了）：写明是菜单价，不当成实收', () => {
     expect(roomOrderPaid(null, 'A8117', 2000)).toBe('菜单价 ¥20.00，挂在手牌 A8117（有免费的不收，实际收多少看账单）');
     expect(roomOrderPaid(null, 'A8117', 0)).toBe('免费（¥0.00） 挂在手牌 A8117');
+  });
+});
+
+describe('结果待确认的一笔怎么称呼（relay3-1）', () => {
+  it('有手牌的写手牌；没有手牌的（退款、反结账申请）写这一笔的摘要，不缺主语', () => {
+    expect(`已查回：${pendingName({ tagCodes: ['A8061', 'A8062'], summary: '挂账 足疗' }, '挂账')}已生效`).toBe('已查回：A8061、A8062 的挂账已生效');
+    expect(`已查回：${pendingName({ tagCodes: [], summary: '退款申请 · 结账单 CO-1' }, '收银申请')}已生效`).toBe('已查回：「退款申请 · 结账单 CO-1」已生效');
+    expect(pendingName({ tagCodes: [], summary: '' }, '收银申请')).toBe('「收银申请」');
+  });
+  it('手牌和摘要连着写：没有手牌的前面不留空的「 · 」', () => {
+    expect(tagsAnd(['A8061'], '挂账 足疗')).toBe('A8061 · 挂账 足疗');
+    expect(tagsAnd([], '退款 · 结账单 CO-1')).toBe('退款 · 结账单 CO-1');
   });
 });
