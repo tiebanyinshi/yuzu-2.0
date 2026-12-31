@@ -96,6 +96,7 @@ import { useAskHold } from './deskDigitPick';
 import { assignCats, catRoom, catTally, cycleTagCat, EMPTY_CATS, setAllCat, setCatCount, type CatState } from './issueDeskCats';
 import { handlePendingGuest } from './guestHandle';
 import { faultSwipeAction, lockerFaultLabel, resolveFaultTagDecision } from './issueDeskFault';
+import { useGroupCursor } from './issueDeskGroupCursor';
 import { TagServicePendingBox } from './tagServicePending';
 import { useVisitOp } from './visitOps';
 import { CASHIER_OPS, PendingPanel, useFrontdeskOp, type FrontdeskOpType } from '../frontdesk/pending';
@@ -267,7 +268,6 @@ export function IssueDeskPage() {
   manualRef.current = manual;
   const [view, setView] = useState<View>('areas');
   const [areaTab, setAreaTab] = useState<string | null>(null);
-  const [groupCur, setGroupCur] = useState(0);
   // 客人类型（柚子叫「类别」，清单在后台）：整单一个默认的，个别的牌单独改；会员：每张牌可以各记一位；加人：发出后并进选中的那一组
   const guestRules = useGuestRules();
   const cats = guestRules.categories;
@@ -330,6 +330,7 @@ export function IssueDeskPage() {
 
   // ── 右边：在店已登记，一组一行；主牌 = 组里最早发的那张（柚子没有「主牌」，页面自己算） ──
   const groups = useMemo(() => groupTags(tags), [tags]);
+  const cursor = useGroupCursor(groups);
   // 「全部」手牌板上和客人卡那一位同组的
   const companions = useMemo(() => groupMates(groups, cardId), [groups, cardId]);
   // 客人待处理（店主 2026-12-27，docs/GUEST_PENDING.md）：和收银台同一个数，离场占位牌、已经离店没处理完的也在里面；「已处理」只归前厅部负责人及以上
@@ -342,8 +343,7 @@ export function IssueDeskPage() {
   /** 从找客人、客人待处理、找客人框里滴卡打开一位的客人卡（右边定位到他那一组） */
   const openGuest = (id: number) => {
     setTool(null);
-    const i = groups.findIndex((g) => g.tags.some((t) => t.visit?.id === id));
-    if (i >= 0) setGroupCur(i);
+    cursor.show(id);
     setTodoOpen(false);
     setCardId(id);
     if (serving) toast({ tone: 'info', title: '先把这一单发完，或按 Esc 清空，再看客人卡' });
@@ -843,7 +843,7 @@ export function IssueDeskPage() {
         body: [joined ? `加到主牌 ${joined.lead} 这一组` : codes.length > 1 ? `同一组，主牌 ${lead}` : '', kidsSaid].filter(Boolean).join('；') || undefined,
       });
       clear();
-      setGroupCur(0);
+      cursor.follow(sent.map((x) => x.id));
       return;
     }
     const left = leftAfterPartial(plan, got);
@@ -858,7 +858,7 @@ export function IssueDeskPage() {
     setSmall(kidsLeftAfterPartial(hosts, got));
     setPref({ male: null, female: null });
     setJoin({ visitId: joined?.visitId ?? sent[0]!.id, lead: joined?.lead ?? lead });
-    setGroupCur(0);
+    cursor.follow(sent.map((x) => x.id));
     toast({ tone: 'error', title: `已发 ${codes.length} 张，还有 ${rest.male.length + rest.female.length} 张没发出去`, body: '没发的还在接待单里；看清原因后再按 Enter 接着发，会并进同一组' });
   };
   /**
@@ -898,7 +898,7 @@ export function IssueDeskPage() {
     if (t.visit) {
       const i = groups.findIndex((g) => g.tags.some((x) => x.code === code));
       if (!serving && i >= 0) {
-        setGroupCur(i);
+        cursor.pick(i);
         setCells({ male: EMPTY_CELL, female: EMPTY_CELL });
         setTodoOpen(false);
         setCardId(t.visit.id);
@@ -1110,7 +1110,7 @@ export function IssueDeskPage() {
         cmdJoin(group);
       } else if ((e.key === 'ArrowDown' || e.key === 'ArrowUp') && !serving) {
         e.preventDefault();
-        setGroupCur((c) => Math.max(0, Math.min(groups.length - 1, c + (e.key === 'ArrowDown' ? 1 : -1))));
+        cursor.move(e.key === 'ArrowDown' ? 1 : -1);
       } else if (e.key === 'Enter') {
         e.preventDefault();
         if (codeMode) {
@@ -1229,7 +1229,7 @@ export function IssueDeskPage() {
   const stableJoin = useStableFn(cmdJoin);
 
   const stats = board.data?.stats;
-  const group = groups[Math.min(groupCur, Math.max(0, groups.length - 1))];
+  const group = groups[cursor.row];
 
   // 侧栏的导航表里没有这一页（docs/FRONTLINE.md 第 5 节：新版先放新地址），门店外壳不会替它按权限拦，这里自己拦：规矩同外壳对旧版的（AppShell）
   if (!can('frontdesk.read')) return <Navigate to="/crm" replace />;
@@ -1304,7 +1304,7 @@ export function IssueDeskPage() {
           cats={cats}
           now={now}
           cancelling={cancelling}
-          setGroupCur={setGroupCur}
+          setGroupCur={cursor.pick}
           cmdCancel={stableCancel}
           cmdJoin={stableJoin}
         />
