@@ -65,7 +65,7 @@ import { DishBlockedNotice, OffSaleHint } from '../dining/DishBlockedNotice';
 import { NoPaperCart, noPaperDishes } from '../dining/NoPaperNotice';
 import { orderExtras, useOrderOutlets } from '../dining/OrderExtras';
 import { useDiningMenu, useTablesBoard } from '../dining/queries';
-import { afterPlaced, orderFound, recoveredOrder, sentFlags, type OrderResult, type Submission } from './placedOrder';
+import { afterPlaced, freeText, orderFound, recoveredOrder, sentFlags, type OrderResult, type Submission } from './placedOrder';
 import { useSubmitLatch } from './submitLatch';
 import { addonSteps, askPrice, guestAt, guestAtTagTable, guestByTag, methodSteps, orderNosBefore, pendingOf, receiptOf, splitDrinks, tableBillOf, toggleOpt, whichTarget } from './dishOrderKit';
 import { cartNames, dueOf, dueText, FLAG_LABELS, FLAGS, forgetKeptCart, freeFruit, hasNote, QUICK_NOTES, toggleNote, useKeptCart, type CartLine, type Flag, type Target } from './orderDeskCart';
@@ -837,7 +837,7 @@ export function OrderDeskPage() {
     toast({
       tone: order ? 'success' : 'info',
       title: `已下单 ${n} 道，${t.kind === 'table' ? `记到桌 ${t.name}` : t.room && roomOrder ? `记到房 ${t.room.code}（手牌 ${t.g.tagCode}）` : `挂到手牌 ${t.g.tagCode}${seat ? ` · 桌 ${seat.name}` : ''}`}`,
-      body: [tail, marks].filter(Boolean).join('；') || undefined,
+      body: [freeText(order), tail, marks].filter(Boolean).join('；') || undefined,
     });
     if (unseen) toast({ tone: 'error', title: `厨房没有收到纸单：${unseen}`, body: '请马上口头告诉厨房' });
     resetOrder();

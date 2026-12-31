@@ -276,7 +276,7 @@ test.describe('康美部开房、在房间里点单（店主 2026-12-15）', () 
       await expect(page).toHaveURL(/\/crm\/room-center/);
       await expect.poll(async () => (await cardOf(owner, spaceId)).guests[0]?.tagCode).toBe(tag);
       expect((await cardOf(owner, spaceId)).guests[0]).toMatchObject({ tagCode: tag, sellerName: 'E2E 康美小美' });
-      const before = (await cardOf(owner, spaceId)).orders?.count ?? 0;
+      const { count: before, amount: paidBefore } = (await cardOf(owner, spaceId)).orders ?? { count: 0, amount: 0 };
 
       // ③ 房间里「点单」：到点单页，桌号是这间房；只列能在房间点的
       await page.goto('/crm/room-center');
@@ -292,9 +292,11 @@ test.describe('康美部开房、在房间里点单（店主 2026-12-15）', () 
       await expect(page.getByTestId('order-go')).toContainText(`记到房 ${ROOM}（手牌 ${tag}）`);
       await page.getByTestId('order-go').click();
       await expect(page.getByText(`已下单 1 道，记到房 ${ROOM}（手牌 ${tag}）`)).toBeVisible({ timeout: 30_000 });
+      // 入场第一杯是赠的：写明没收钱（din5-2，试营业前排查 2026-12-31）；原来只写已下单，房间上又写菜单价，客人问价会报多
+      await expect(page.getByText('赠的、免费的，不收钱')).toBeVisible();
       // 回到康美养生；这间房的点单多了一单
       await expect(page).toHaveURL(/\/crm\/room-center/, { timeout: 30_000 });
-      await expect.poll(async () => (await cardOf(owner, spaceId)).orders?.count ?? 0).toBe(before + 1);
+      await expect.poll(async () => (await cardOf(owner, spaceId)).orders).toEqual({ count: before + 1, amount: paidBefore });
       await expect(page.locator('[role="dialog"]')).toHaveCount(0);
 
       // ④ 店主 2026-12-16（第 60 节）：钟做完了，康美部自己退房——预览只写手牌与房费，不写账上多少；确认以后房间转待清

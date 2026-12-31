@@ -17,6 +17,7 @@ import { AuthorizeDialog } from '../../components/AuthorizeDialog';
 import { LoadFailed } from '../../components/LoadFailed';
 import { Money } from '../../components/Money';
 import { Kbd } from '../../components/ui';
+import { dueText } from './orderDeskCart';
 import { canVoidOrder, voidableLines } from './roomDeskMerge';
 import { roomName, type RoomTalk } from './roomDeskModel';
 
@@ -25,6 +26,9 @@ const historyKey = (roomKey: string) => ['room-center', 'orders', roomKey] as co
 const loadHistory = (roomKey: string) => api.get<RoomOrderHistory>(`/api/room-center/rooms/${roomKey}/orders`);
 
 type OrderPick = { o: RoomOrderView; l: RoomOrderLineView };
+
+/** 撤这一样，账上减多少：照实收说；赠的、免费的本来就没收钱（din5-2，试营业前排查 2026-12-31） */
+export const offBill = (l: Pick<RoomOrderLineView, 'due'>, tag: string): string => (l.due > 0 ? `${formatYuan(l.due)} 从手牌 ${tag} 的账上减掉` : `这一样没收钱，手牌 ${tag} 的账不变`);
 
 export interface OrderVoidCtx extends RoomTalk {
   can: (p: Permission) => boolean;
@@ -65,7 +69,7 @@ export function useOrderVoid(c: OrderVoidCtx) {
       prompt: list.length > 9 ? `撤哪一样？只列最近 9 样，别的在点单记录（输 dj）里点那一行的「撤单」` : '撤哪一样？',
       options: list.slice(0, 9).map((x, k) => ({
         label: `手牌 ${x.o.tagCode} · ${x.l.name} × ${x.l.quantity}`,
-        sub: `${formatYuan(x.l.amount)} · ${ROOM_ORDER_OUTLET_LABELS[x.o.outlet]} ${formatTime(x.o.createdAt)}${x.l.note ? ` · ${x.l.note}` : ''}`,
+        sub: `${dueText(x.l.due)} · ${ROOM_ORDER_OUTLET_LABELS[x.o.outlet]} ${formatTime(x.o.createdAt)}${x.l.note ? ` · ${x.l.note}` : ''}`,
         value: String(k),
       })),
     });
@@ -78,7 +82,7 @@ export function useOrderVoid(c: OrderVoidCtx) {
     const { o, l } = x;
     const reason = await c.kit.askFor({
       title: `撤点单 · ${l.name} × ${l.quantity}`,
-      prompt: `${formatYuan(l.amount)} 从手牌 ${o.tagCode} 的账上减掉，出品单改为已退。写原因（至少 2 个字）`,
+      prompt: `${offBill(l, o.tagCode)}，出品单改为已退。写原因（至少 2 个字）`,
       placeholder: '撤单原因',
       tooShort: '撤单原因至少写 2 个字',
     });
@@ -108,7 +112,7 @@ export function useOrderVoid(c: OrderVoidCtx) {
       }
     }
     after();
-    c.say(`已撤单：${l.name} × ${l.quantity}`, `${formatYuan(l.amount)} 从手牌 ${o.tagCode} 的账上减掉，出品单改为已退`, r.key);
+    c.say(`已撤单：${l.name} × ${l.quantity}`, `${offBill(l, o.tagCode)}，出品单改为已退`, r.key);
   };
 
   const g = grantAsk;
@@ -116,7 +120,7 @@ export function useOrderVoid(c: OrderVoidCtx) {
     <AuthorizeDialog<LineVoidGrantRequest>
       open={!!g}
       request={{ purpose: 'line_void', scope: { lineId: g?.x.l.lineId ?? 0, amount: g?.x.l.amount ?? 0, name: g?.x.l.name ?? '', reason: g?.reason ?? '' } }}
-      lines={g ? [`${g.x.l.name} × ${g.x.l.quantity}`, `金额 ${formatYuan(g.x.l.amount)}`, `原因：${g.reason}`] : []}
+      lines={g ? [`${g.x.l.name} × ${g.x.l.quantity}`, `金额 ${formatYuan(g.x.l.amount)}${g.x.l.due < g.x.l.amount ? `（实收 ${dueText(g.x.l.due)}）` : ''}`, `原因：${g.reason}`] : []}
       onClose={() => settle(null)}
       onGranted={(granted) => settle(granted.grantId)}
     />
@@ -131,7 +135,8 @@ const DishText = ({ l }: { l: RoomOrderLineView }) => (
       {l.name} × {l.quantity}
       {l.note && <span className="ml-1 text-ink-3">（{l.note}）</span>}
     </span>
-    <Money cents={l.amount} className={cn(l.status === 'voided' && 'text-ink-4')} />
+    {/* 赠的那一杯写 ¥0，和账单一样（din5-2，试营业前排查 2026-12-31）；退掉的写原来的价 */}
+    <Money cents={l.status === 'voided' ? l.amount : l.due} className={cn(l.status === 'voided' && 'text-ink-4')} />
   </>
 );
 
@@ -173,7 +178,7 @@ export function RoomOrdersBox({ room, can, onVoid, onClose }: { room: Room; can:
                   </span>
                   <span className="num text-ink-3">{formatTime(o.createdAt)}</span>
                   <span className="text-ink-3">{o.staffName}</span>
-                  <Money cents={o.total} className="ml-auto font-semibold" />
+                  <Money cents={o.due} className="ml-auto font-semibold" />
                 </p>
                 {o.note && <p>整单备注：{o.note}</p>}
                 <ul className="mt-0.5 grid gap-0.5">

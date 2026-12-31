@@ -133,7 +133,12 @@ describe('房态点单（P07）', () => {
       expect(kitchen.map((k) => k.orderNote)).toEqual(['客人在泡池', '客人在泡池']);
       expect(kitchen[0]!.note).toBe('少冰');
       expect(await billLines(g.visitId)).toEqual({ n: base.n + 2, amount: base.amount + 5800 });
-      expect((await card('H601')).orders).toEqual({ count: 1, amount: 5800 });
+      // 房间的合计照实收：赠的那一杯不算（din5-2，试营业前排查 2026-12-31）。原来写菜单价，客人问价康美部会报多
+      expect((await card('H601')).orders).toEqual({ count: 1, amount: 5800 - gift!.off });
+      expect(o.lines.map((l) => [l.name, l.amount, l.due])).toEqual([
+        ['柠檬茶', price['柠檬茶']! * 2, price['柠檬茶']! * 2],
+        ['椰子水', price['椰子水'], 0],
+      ]);
       // 同一编号原样重提：返回第一次那一单，不再挂账
       const again = await place('H601', 'water', [{ name: '柠檬茶', quantity: 2, note: '少冰' }, { name: '椰子水' }], { orderNote: '客人在泡池' }, km, key);
       expect(again.status).toBe(200);
@@ -149,7 +154,7 @@ describe('房态点单（P07）', () => {
       expect((await api(ctx.app, km, 'GET', `/api/room-center/order-ops/fruit/${key}`)).body).toEqual({ found: false, abandoned: false });
       // 再点一单果吧
       expect((await place('H601', 'fruit', [{ name: '果盘' }])).status).toBe(200);
-      expect((await card('H601')).orders).toEqual({ count: 2, amount: 9600 });
+      expect((await card('H601')).orders).toEqual({ count: 2, amount: 9600 - gift!.off });
     });
     await step('空房、别的出品口的菜、餐厅的菜、合计对不上都整单拒绝；不能点的岗位进不来', async () => {
       const empty = await place('H602', 'water', [{ name: '柠檬茶' }]);
@@ -195,18 +200,18 @@ describe('房态点单（P07）', () => {
     });
     await step('撤单：康美部按行作废（要原因、留审计），记录里写谁退的；卡片上的单数与金额跟着变，退光的那一单不算', async () => {
       const before = await history('H601');
-      expect(before.current).toEqual({ count: 2, amount: 9600 });
+      expect(before.current).toEqual({ count: 2, amount: 9600 - price['椰子水']! });
       expect(before.orders.map((o) => o.outlet)).toEqual(['fruit', 'water']);
       const fruit = before.orders[0]!;
       const line = fruit.lines[0]!;
       expect((await api(ctx.app, km, 'POST', `/api/frontdesk/lines/${line.lineId}/void`, { reason: '客人不要了' })).status).toBe(200);
       const after = await history('H601');
-      expect(after.current).toEqual({ count: 1, amount: 5800 });
+      expect(after.current).toEqual({ count: 1, amount: 5800 - price['椰子水']! });
       const voided = after.orders.find((o) => o.id === fruit.id)!;
       expect(voided.total).toBe(0);
       expect(voided.postedTotal).toBe(3800);
       expect(voided.lines[0]).toMatchObject({ status: 'voided', voidReason: '客人不要了', voidedByName: '康美小周' });
-      expect((await card('H601')).orders).toEqual({ count: 1, amount: 5800 });
+      expect((await card('H601')).orders).toEqual({ count: 1, amount: 5800 - price['椰子水']! });
       // 再退一次：已退过
       expect((await api(ctx.app, km, 'POST', `/api/frontdesk/lines/${line.lineId}/void`, { reason: '客人不要了' })).status).toBe(409);
       // 记录只追加：改不了
@@ -265,14 +270,15 @@ describe('房态点单（P07）', () => {
       expect((await dine([dish('宫保鸡丁')], 4800, { toRoom: true })).status).toBe(200);
       const h = await history('H606');
       expect([h.orders.length, h.dining.map((o) => o.total)]).toEqual([1, [4800, 9600]]);
-      expect(h.current).toEqual({ count: 3, amount: 16200 });
-      expect((await card('H606')).orders).toEqual({ count: 3, amount: 16200 });
+      // 房里点的那杯柠檬茶是赠的，不算钱（din5-2）
+      expect(h.current).toEqual({ count: 3, amount: 16200 - price['柠檬茶']! });
+      expect((await card('H606')).orders).toEqual({ count: 3, amount: 16200 - price['柠檬茶']! });
     });
     await step('没写送到房间的（客人在吧台自己点）、送到别的房的不列进这一间', async () => {
       expect((await dine([dish('柠檬茶')], 1800)).status).toBe(200);
       const h = await history('H606');
       expect(h.dining).toHaveLength(2);
-      expect(h.current).toEqual({ count: 3, amount: 16200 });
+      expect(h.current).toEqual({ count: 3, amount: 16200 - price['柠檬茶']! });
       expect((await history('H603')).dining).toEqual([]);
     });
     await step('退掉的写谁退的、不算钱；退光的那一单不算一单', async () => {
@@ -280,8 +286,8 @@ describe('房态点单（P07）', () => {
       expect((await api(ctx.app, ctx.clerk, 'POST', `/api/frontdesk/lines/${line.lineId}/void`, { reason: '客人不要了' })).status).toBe(200);
       const h = await history('H606');
       expect(h.dining[1]).toMatchObject({ total: 0, lines: [{ status: 'voided', voidReason: '客人不要了' }] });
-      expect(h.current).toEqual({ count: 2, amount: 6600 });
-      expect((await card('H606')).orders).toEqual({ count: 2, amount: 6600 });
+      expect(h.current).toEqual({ count: 2, amount: 6600 - price['柠檬茶']! });
+      expect((await card('H606')).orders).toEqual({ count: 2, amount: 6600 - price['柠檬茶']! });
     });
   });
 
@@ -309,7 +315,7 @@ describe('房态点单（P07）', () => {
       };
       const r = await api<RoomOrderResult>(ctx.app, km, 'POST', `/api/room-center/rooms/r${room['H605']}/orders`, body);
       expect(r.status, JSON.stringify(r.body)).toBe(200);
-      expect(r.body.order).toMatchObject({ roomCode: 'H605', outlet: 'water', tagCode: g.tagCode, postedTotal: 1700, total: 1700, note: '房间点单' });
+      expect(r.body.order).toMatchObject({ roomCode: 'H605', outlet: 'water', tagCode: g.tagCode, postedTotal: 1700, total: 1700, due: 200, note: '房间点单' });
       const lines = await ctx.sql<{ name: string; unitPrice: number; addonOf: number | null }[]>`
       SELECT l.name, l.unit_price, l.addon_of FROM bill_lines l JOIN visits v ON v.bill_id = l.bill_id WHERE v.id = ${g.visitId} AND l.name LIKE '房点%' ORDER BY l.id`;
       expect(lines.map((l) => [l.name.startsWith('房点奶茶'), l.unitPrice, l.addonOf !== null])).toEqual([
@@ -322,7 +328,7 @@ describe('房态点单（P07）', () => {
         [true, '房 H605'],
         [true, '房 H605'],
       ]);
-      expect((await card('H605')).orders).toEqual({ count: (before.orders?.count ?? 0) + 1, amount: (before.orders?.amount ?? 0) + 1700 });
+      expect((await card('H605')).orders).toEqual({ count: (before.orders?.count ?? 0) + 1, amount: (before.orders?.amount ?? 0) + 200 }); // 奶茶是赠的，只收加料 ¥2
       // 原样重提：同一单，不再挂账；换了内容（去掉加急）同一个编号拒绝
       const again = await api<RoomOrderResult>(ctx.app, km, 'POST', `/api/room-center/rooms/r${room['H605']}/orders`, body);
       expect(again.body).toMatchObject({ replayed: true, order: { id: r.body.order.id } });
@@ -430,7 +436,7 @@ describe('房态点单（P07）', () => {
         expect(b.status, JSON.stringify(b.body)).toBe(200);
         return b.body.items.filter((k) => k.visitId === visitId).map((k) => [k.deliverTo, k.guestAt ?? null]);
       };
-      expect(await current()).toEqual({ count: 1, amount: price['柠檬茶'] });
+      expect(await current()).toEqual({ count: 1, amount: 0 }); // 入场第一杯是赠的
       expect(await findGuestByRoom(ctx.sql, 'H371')).toEqual({ visitId: a.visitId, tagCode: a.tagCode });
       // 下钟：床位马上空出来（FT-12），他的登记单还开着（另登记、结账时才收尾）
       for (const s of await ctx.sql<{ id: number }[]>`SELECT id FROM technician_sessions WHERE visit_id = ${a.visitId}`) {
@@ -454,7 +460,7 @@ describe('房态点单（P07）', () => {
       expect((await order()).status).toBe(200);
       expect(await billLines(b.visitId)).toEqual({ n: b0.n + 1, amount: b0.amount + price['柠檬茶']! });
       expect(await billLines(a.visitId)).toEqual(a1);
-      expect(await current()).toEqual({ count: 1, amount: price['柠檬茶'] });
+      expect(await current()).toEqual({ count: 1, amount: 0 });
       expect(await findGuestByRoom(ctx.sql, 'H371')).toEqual({ visitId: b.visitId, tagCode: b.tagCode });
       // 前一位下了钟、登记还开着：不写还在床位上；在这张床位上休息的这一位写 H371，床位有自定义编号的写编号
       await atBar(a.visitId);

@@ -319,7 +319,7 @@ async function loadOrders(db: Db, f: OrderFilter): Promise<RoomOrderView[]> {
     SELECT ol.room_order_id AS order_id, l.id AS line_id, l.name, l.quantity, l.unit_price, l.amount,
            EXISTS (SELECT 1 FROM bill_line_discounts d
                     WHERE d.line_id = l.id AND d.status = 'active' AND d.rule = 'buffet' AND d.reason = '免费水果') AS free_fruit,
-           coalesce(${freeLineDue(db, db`l.id`)}, l.amount)::int AS due,
+           ${dueSql(db)} AS due,
            k.note, l.status, l.void_reason,
            vs.display_name AS voided_by_name, l.voided_at
     FROM room_order_lines ol JOIN bill_lines l ON l.id = ol.bill_line_id
@@ -353,7 +353,8 @@ async function loadOrders(db: Db, f: OrderFilter): Promise<RoomOrderView[]> {
         name: l.name,
         quantity: l.quantity,
         unitPrice: l.freeFruit ? 0 : l.unitPrice,
-        amount: netOf(l),
+        amount: l.amount,
+        due: l.due,
         note: l.note ?? '',
         status: l.status === 'voided' ? 'voided' : 'posted',
         voidReason: l.voidReason,
@@ -364,8 +365,11 @@ async function loadOrders(db: Db, f: OrderFilter): Promise<RoomOrderView[]> {
   });
 }
 
-/** 免费水果（自助餐）那一行客人不付钱，算进房间的合计时按 0（与房态点单同一个口径） */
-const freeFruitSql = (db: Db) => db`EXISTS (SELECT 1 FROM bill_line_discounts d WHERE d.line_id = l.id AND d.status = 'active' AND d.rule = 'buffet' AND d.reason = '免费水果')`;
+/**
+ * 这一行实际收多少：水吧赠的那一杯、免费的水果不收，与账单、点菜单同一条（freeLineDue）。
+ * 原来只认免费的水果，赠的那一杯照菜单价加进房间的合计：客人点两瓶赠一瓶，房里写 ¥20、账单收 ¥10（din5-2，试营业前排查 2026-12-31）
+ */
+const dueSql = (db: Db) => db`coalesce(${freeLineDue(db, db`l.id`)}, l.amount)::int`;
 
 /**
  * 点单页下的、送到这间房的单子（试营业前排查 2026-12-31）：康美部从房间点餐饮走的是点单页（RF98），只出一张写着「房 X」的出品单、不进 room_orders，
@@ -384,8 +388,7 @@ async function loadRoomDining(db: Db, ref: RoomRef, code: string): Promise<RoomD
       name: string;
       quantity: number;
       unitPrice: number;
-      amount: number;
-      freeFruit: boolean;
+      due: number;
       note: string;
       status: string;
       voidReason: string | null;
@@ -394,7 +397,7 @@ async function loadRoomDining(db: Db, ref: RoomRef, code: string): Promise<RoomD
     }[]
   >`
     SELECT k.order_no, h.code AS tag_code, v.status = 'open' AS visit_open, s.display_name AS staff_name, k.created_at,
-           l.id AS line_id, l.name, l.quantity, l.unit_price, l.amount, ${freeFruitSql(db)} AS free_fruit, k.note, l.status, l.void_reason,
+           l.id AS line_id, l.name, l.quantity, l.unit_price, ${dueSql(db)} AS due, k.note, l.status, l.void_reason,
            vs.display_name AS voided_by_name, l.voided_at
     FROM kitchen_items k JOIN bill_lines l ON l.id = k.bill_line_id JOIN visits v ON v.id = k.visit_id JOIN hand_tags h ON h.id = v.tag_id
     JOIN staff s ON s.id = k.created_by LEFT JOIN staff vs ON vs.id = l.voided_by
@@ -405,16 +408,16 @@ async function loadRoomDining(db: Db, ref: RoomRef, code: string): Promise<RoomD
   const out = new Map<string, RoomDiningOrderView>();
   for (const r of rows) {
     const o = out.get(r.orderNo) ?? { orderNo: r.orderNo, tagCode: r.tagCode, visitOpen: r.visitOpen, total: 0, staffName: r.staffName, createdAt: r.createdAt, lines: [] };
-    const amount = r.freeFruit ? 0 : r.amount;
     const voided = r.status === 'voided';
-    if (!voided) o.total += amount;
+    if (!voided) o.total += r.due;
     // 按编号倒着取的（新的一单在前），一单里的几样放回下单的先后
     o.lines.unshift({
       lineId: Number(r.lineId),
       name: r.name,
       quantity: r.quantity,
-      unitPrice: r.freeFruit ? 0 : r.unitPrice,
-      amount,
+      unitPrice: r.due === 0 ? 0 : r.unitPrice,
+      amount: r.due,
+      due: r.due,
       note: r.note,
       status: voided ? 'voided' : 'posted',
       voidReason: r.voidReason,
@@ -449,7 +452,7 @@ export async function roomOrderSums(db: Db, visitIds: number[]): Promise<Map<num
   const ids = [...new Set(visitIds)];
   if (ids.length === 0) return new Map();
   const rows = await db<{ visitId: number; count: number; amount: number }[]>`
-    SELECT x.visit_id, count(DISTINCT x.order_ref)::int AS count, coalesce(sum(CASE WHEN ${freeFruitSql(db)} THEN 0 ELSE l.amount END), 0)::int AS amount
+    SELECT x.visit_id, count(DISTINCT x.order_ref)::int AS count, coalesce(sum(${dueSql(db)}), 0)::int AS amount
     FROM (
       SELECT o.visit_id, 'R' || o.id AS order_ref, ol.bill_line_id
       FROM room_orders o JOIN room_order_lines ol ON ol.room_order_id = o.id

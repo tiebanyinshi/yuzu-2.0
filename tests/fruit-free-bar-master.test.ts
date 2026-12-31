@@ -308,7 +308,8 @@ describe('果吧免费供应与水吧果吧送房/平板总单', () => {
     });
     expect(r.status, JSON.stringify(r.body)).toBe(200);
     expect(r.body.order).toMatchObject({ roomCode: 'F301', outlet: 'fruit', total: 0, postedTotal: 0 });
-    expect(r.body.order.lines[0]).toMatchObject({ name: '时令鲜切果盘', quantity: 2, unitPrice: 0, amount: 0 });
+    // amount 是这一行的原价（要不要授权服务端按它定，授权框里写它）；页面上写的是 due（din5-2）
+    expect(r.body.order.lines[0]).toMatchObject({ name: '时令鲜切果盘', quantity: 2, unitPrice: 0, amount: dishPrice['时令鲜切果盘']! * 2, due: 0 });
 
     await flushPrints();
     expect(coffeePrinter.jobs.length - c0).toBe(0);
