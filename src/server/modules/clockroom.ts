@@ -30,7 +30,7 @@ import { loadPricedItems } from './pricing';
 import { loadTechnicianKinds, loadTechnicianRules, loadTechnicians } from './technicians';
 import { announcerClaim, recentCalls, recordCall, spokenRoom } from './clock-calls';
 import { approvedLeavesOn, groupNames, scheduleOn, type ApprovedLeave } from './technician-day';
-import { assertTechnicianNotBooked, bookedTechnicianIds, upcomingTechnicianBookings } from './booking-guard';
+import { assertTechnicianNotBooked, bookedByMember, bookedTechnicianIds, upcomingTechnicianBookings } from './booking-guard';
 import { locateSession, locateSessionEnd, locateSignIn, locateSignOut } from './locations';
 import { settingRow } from '../lib/store-settings';
 import { currentStoreId, DEFAULT_STORE_ID } from '../lib/store-context';
@@ -419,12 +419,8 @@ export async function attachSessions(
         // 8.1.38：只和同工种的比（中医的轮钟不会因为 SPA 队列里有人排在前面而要跳过）。
         // 第 4 批（JF1）：和他有共同工种（主或兼）的都比——兼做足疗的人排在前面、也做得了这个项目，就该先派他（待确认：项目不带工种，按「共同工种 + 做得了这个项目」认）
         const candidates = queueOrderSharing(statuses, techs, t.id).filter((id) => techs.has(id));
-        const booked = await bookedTechnicianIds(tx, {
-          technicianIds: candidates.filter((id) => id !== t.id),
-          from: at.getTime(),
-          to: at.getTime() + minutes * 60_000,
-          memberId: await visitMember(tx, args.visitId),
-        });
+        const span = { from: at.getTime(), to: at.getTime() + minutes * 60_000, memberId: await visitMember(tx, args.visitId) };
+        const booked = await bookedTechnicianIds(tx, { technicianIds: candidates.filter((id) => id !== t.id), ...span });
         const eligible = candidates.filter(
           (id) =>
             id !== excluded &&
@@ -438,6 +434,10 @@ export async function attachSessions(
         const ahead = eligible.slice(0, Math.max(0, eligible.indexOf(t.id)));
         if (ahead.length > 0) {
           const first = techs.get(ahead[0]!)!;
+          // 客人自己就约了排在前面的这位、还没报到：轮钟总会轮到下一位、又被叫回来，写明该怎么办（试营业前排查，2027-01-01）
+          if ((frontdeskRotation || (rules.skipNeedsReason && !check.skipReason?.trim())) && (await bookedByMember(tx, { technicianId: first.id, ...span }))) {
+            throw unprocessable('SKIP_REASON_REQUIRED', `轮钟应派给排在前面的 ${first.techNo} 号 ${first.name}，这位客人约的就是 ${first.techNo} 号：先把预约报到，或者改选「点钟」`);
+          }
           if (frontdeskRotation) {
             throw unprocessable('SKIP_REASON_REQUIRED', `轮钟应派给排在前面的 ${first.techNo} 号 ${first.name}；要跳过请选「交给钟房派钟」，由钟房写原因跳过，或者客人点名的改选「点钟」`);
           }
