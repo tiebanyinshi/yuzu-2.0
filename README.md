@@ -6,6 +6,7 @@
 
 | 想改什么 | 入口 | 先确认什么 |
 | --- | --- | --- |
+| 按业务查代码和用例 | [收银结账](docs/FLOW_MAP.md#收银结账) · [会员充值](docs/FLOW_MAP.md#会员充值) · [仓库入库与 ERP SKU](docs/FLOW_MAP.md#仓库入库与-erp-sku) | 核对操作权限、异常查回和入账结果 |
 | 员工看到的页面 | [React 界面](src/client/features/) → [请求与错误处理](src/client/lib/api.ts) | 手机、平板、门店电脑，写入超时能否查回 |
 | 金额、权限与单据 | [共享规则](src/shared/) → [Fastify 服务](src/server/app.ts) → [业务模块](src/server/modules/) | 金额用整数分，每笔写入有操作编号，账本和单据同事务 |
 | 数据库与恢复 | [PostgreSQL 16 迁移](src/server/migrations/) → [自检与对账](src/server/ops/) | 迁移只追加，备份要在独立库里恢复验证 |
