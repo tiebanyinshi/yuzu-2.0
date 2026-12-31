@@ -113,7 +113,7 @@ export function SpaceCard({
           )}
           {room?.booking && (
             <span className={cn('mt-1 text-[12.5px] font-semibold', soon ? 'text-ember-deep' : 'text-ink-3')} data-testid={`leisure-booked-${s.code}`}>
-              {formatTime(room.booking.startsAt)} 有预订
+              {formatTime(room.booking.startsAt)} 有预约
             </span>
           )}
         </>
@@ -233,7 +233,7 @@ export function DetailBox({
               </SideRow>
             )}
             {room?.booking && (
-              <SideRow k="预订">
+              <SideRow k="预约">
                 <span className={cn(bookedSoon(room, now) && 'font-semibold text-ember-deep')}>
                   {room.booking.guest || '客人'} {room.booking.guests} 位 · {formatTime(room.booking.startsAt)} 到 {formatTime(room.booking.endsAt)}
                   {bookedSoon(room, now) ? '（一小时内，开台要确认占用）' : ''}
@@ -283,7 +283,7 @@ const RULES = [
   '读卡器刷卡等于敲了这个牌号，光标在不在输入框里都认；同一次操作（开台、结束、撤单）里再刷这一张只提示「本次已刷」；卡没绑手牌的到后台「手牌与前台 → 手牌池」绑定，这一次先手输牌号。',
   '同一张手牌同时只能一个项目：已经在用一台的，先结束那一台；也不能录新生乐园门票（F7）。',
   '锁牌外出的手牌、没有在店客人的手牌不能开台；维修中的台不能开。',
-  '一小时内有预订的台：开台前问一句「确认占用」，确认的记进操作日志；是预订的客人到了，请从「预约」点到店开单。',
+  '一小时内有预约的台：问开哪一台时排在后面、写几点有预约，开台前再问一句「确认占用」，确认的记进操作日志；是预约的客人到了，请从「预约」点到店开单。',
   '结束时按时长算钱，挂到手牌（有加钟价的分基础一行、加钟一行，按单位计费的一行），最后在收银台一起结。没结束就去结账，收银台会拦下：结账框里点「结束使用并挂房费」就能接着结，或者先在这一页按 F6 结束。',
   '没设计费的一类结束不收费，场次费等请到收银台挂到手牌；要按时长收，请店主在后台「房间 → 规则 → 派对房等」设计费项目。',
   '开错了按 F8 撤单：写原因（至少 2 个字），不收费，台位空出来。',

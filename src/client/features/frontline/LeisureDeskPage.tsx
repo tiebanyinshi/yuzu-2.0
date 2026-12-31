@@ -57,6 +57,8 @@ import {
   matchSpace,
   noFeeText,
   noteAsk,
+  openPickPrompt,
+  openPicks,
   pricePlanSay,
   tableStateActs,
   USAGE_RULES_PLACE,
@@ -315,7 +317,7 @@ export function LeisureDeskPage() {
     return null;
   };
 
-  /** 开台：没选台的先问开哪一台（第一项是最近的空台）；一小时内有预订的问一句确认占用；再问备注（选填）；人数记 1 */
+  /** 开台：没选台的先问开哪一台（第一项是最近的空台，快到预约的排后面）；一小时内有预订的问一句确认占用；再问备注（选填）；人数记 1 */
   const openFor = async (tag: string, preset: Space | null) => {
     if (blocked() || !guardOp()) return;
     return inFlow(tag, () => openTable(tag, preset));
@@ -327,29 +329,20 @@ export function LeisureDeskPage() {
     let useReserved = false;
     for (;;) {
       if (!target) {
-        // 收拾好的排前面；待清、待查的（照样能开）排后面、写明；别处正在开的排最后，写着是谁
-        const stOf = (x: Space) => statusOf(x, roomOf.get(x.id));
-        const rank = (x: Space) => (held.texts.has(spotKey(x)) ? 2 : stOf(x) === 'free' ? 0 : 1);
-        const free = freeIn(spaces).sort((a, b) => rank(a) - rank(b));
+        // 收拾好的在前；待清、待查的，快到预约的（和下面问「确认占用」同一个口径），别处正在开的依次往后，写明（openPicks）
+        const picks = openPicks(freeIn(spaces), {
+          room: (x) => roomOf.get(x.id),
+          status: (x) => statusOf(x, roomOf.get(x.id)),
+          held: (x) => held.texts.get(spotKey(x)),
+          refused: (x) => forceAsk.current.has(x.id),
+          now: serverNowMs(),
+        });
+        const free = picks.map((x) => x.space);
         if (!free.length) return no(`${current}都在用，换一类或等人结束`, types.length > 1 ? keyed('按 Tab 换一类', '点上面的分类换一类') : undefined);
         const v = await kit.askFor({
           title: `开台 · 手牌 ${tag}`,
-          prompt: `开哪一台？回车开第一台（最近的空台）${free.length > 9 ? '；后面的敲台号' : ''}`,
-          options: free.slice(0, 9).map((s, i) => ({
-            label: s.code,
-            sub:
-              held.texts.get(spotKey(s)) ??
-              (stOf(s) === 'dirty'
-                ? '待清，还没收拾'
-                : stOf(s) === 'inspect'
-                  ? '待查'
-                  : i === 0
-                    ? '最近的空台（推荐）'
-                    : roomOf.get(s.id)?.booking
-                      ? `${formatTime(roomOf.get(s.id)!.booking!.startsAt)} 有预订`
-                      : '空闲'),
-            value: `#${s.id}`,
-          })),
+          prompt: openPickPrompt(picks),
+          options: picks.slice(0, 9).map((x) => ({ label: x.space.code, sub: x.sub, value: `#${x.space.id}` })),
           placeholder: '回车开第一台，或敲台号',
         });
         if (v === null) return;
@@ -364,8 +357,8 @@ export function LeisureDeskPage() {
       if (bookedSoon(room, serverNowMs()) || forceAsk.current.has(t.id)) {
         const b = room?.booking;
         const v = await kit.askFor({
-          title: `${t.code} 一小时内有预订`,
-          prompt: `${b ? `预订 ${b.bookingNo}（${b.guest || '客人'} ${b.guests} 位，${formatTime(b.startsAt)} 到）。` : ''}是预订的客人到了，请从「预约」点到店开单；现场客人要占用就选 1，会记进操作日志`,
+          title: `${t.code} 一小时内有预约`,
+          prompt: `${b ? `预约 ${b.bookingNo}（${b.guest || '客人'} ${b.guests} 位，${formatTime(b.startsAt)} 到）。` : ''}是预约的客人到了，请从「预约」点到店开单；现场客人要占用就选 1，会记进操作日志`,
           options: [
             { label: `确认占用 ${t.code}`, sub: '记进审计', value: 'yes' },
             { label: '换一台', sub: '回到选台', value: 'other' },
