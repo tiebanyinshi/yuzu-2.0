@@ -2030,6 +2030,32 @@ test.describe('前端线 · 收银台（新版）· 收款方式与 ⌥ 键（�
   test.skip(({ viewport }) => (viewport?.width ?? 0) < 1280, '会发牌、开班的流程只在门店电脑尺寸执行一次');
   test.setTimeout(120_000);
 
+  test('还没收款、F8 正问着：⌥2 不跳页，手牌和问句都留着；Esc 不办以后 ⌥1 照全局规矩换页', async ({ page }) => {
+    await login(page, 'xiaozhou');
+    const prep = await preparePayKeys(page);
+    try {
+      await prep.ready();
+      await openDesk(page);
+      await openTag(page, prep.tag);
+      await page.keyboard.press('F8');
+      const ask = page.getByTestId('ask-panel');
+      await expect(ask).toContainText('预付当前消费');
+      // 收款时 ⌥2 是现金；这里还没收款，原来会切到别的页面、手里的单放下
+      await page.keyboard.press('Alt+Digit2');
+      await expect(page.getByText('正在问「预付当前消费」，没有换页')).toBeVisible();
+      await expect(page).toHaveURL(new RegExp(`${NEW_URL}\\?`));
+      await expect(ask).toContainText('预付当前消费');
+      await expect(page.getByTestId('bill-tag')).toHaveText(prep.tag);
+      await page.keyboard.press('Escape');
+      await expect(ask).toHaveCount(0);
+      await expect(page.getByTestId('bill-tag')).toHaveText(prep.tag);
+      await page.keyboard.press('Alt+Digit1');
+      await expect(page).not.toHaveURL(new RegExp(NEW_URL));
+    } finally {
+      await prep.cleanup();
+    }
+  });
+
   test('收款收到一半：⌥数字 选第几种收款方式、不跳页；⌥0、⌥N 只提示；等 POS 时不换；退出收款以后 ⌥0 照全局规矩打开全部功能', async ({ page }) => {
     // 扫码通道只在这一页固定成开着（不改门店设置；开着时才是 7 种、默认扫码支付）。原来按本机通道跳过，CI 没开模拟通道，这一条一直没跑；
     // 这里只选方式、等 POS，不真扫码收款

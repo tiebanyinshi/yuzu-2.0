@@ -49,7 +49,7 @@ const drawer: ShiftRecord = {
 };
 const flat = (s: string) => s.replace(/\s+/g, ' ');
 const slip = (s: ShiftRecord) => flat(decodePrintedText(buildShiftSlip(s, meta)));
-const page = (s: ShiftRecord) => shiftDesignFields(s, { storeName: meta.storeName, tz: meta.timeZone }).meta!.join('\n');
+const page = (s: ShiftRecord) => [shiftDesignFields(s, { storeName: meta.storeName, tz: meta.timeZone }).meta!].flat().join('\n');
 
 test('替别人交班：面板写的和打出来的是同一句', async ({ step }) => {
   await step('按人交班：写「交班人 你（代 他）」，两处打印都有这几个字', () => {
