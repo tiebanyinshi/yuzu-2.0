@@ -74,7 +74,7 @@ export async function openRoomOnly(deps: Deps, spaceId: number, raw: unknown, ct
     const guest = await visitOfTag(tx, input.tagCode, '，请核对牌号；客人要先在发卡台接待、领手牌');
     const visitId = Number(guest.id);
     assertRoomCapacity(x, [visitId], rules);
-    await assertNotRegistered(tx, visitId, input.tagCode, ctx.actor.id, at);
+    await assertNotRegistered(tx, visitId, input.tagCode, ctx.actor.id, at, { spaceId, label: x.label });
     await takeHeldRoom(tx, { spaceId, label: x.label, visitIds: [visitId], at, actorId: ctx.actor.id });
     assertOpen((await lockVisits(tx, [visitId])).get(visitId)!);
     // 从没人到有人：别的路径空出这间房、没收尾的旧计费单先收尾，新开的房不接着它算（与登记一样）

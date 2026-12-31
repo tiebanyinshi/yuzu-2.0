@@ -6,7 +6,7 @@
 
 import { useEffect, useRef, useState } from 'react';
 import { Clock } from 'lucide-react';
-import type { RoomCard, RoomCenterBoard, RoomGuestLookup, RoomGuestView } from '@shared/room-center';
+import { stuckInRoom, type RoomCard, type RoomCenterBoard, type RoomGuestLookup, type RoomGuestView } from '@shared/room-center';
 import { waitText, type RoomWaitView } from '@shared/room-waits';
 import { PRIORITY_PROTECT_MINUTES, waitedMinutesAt } from '@shared/vip-priority-queue';
 import { Badge, Button } from '../../components/ui';
@@ -77,7 +77,7 @@ export function useRoomWaitsBridge(opts: {
     setWaitBusy(w.id);
     try {
       const g = await api.get<RoomGuestLookup>(`/api/room-center/guest?tag=${encodeURIComponent(w.tagCode)}`);
-      if (g.registeredIn) return cur.no(`手牌 ${g.tagCode} 还在 ${g.registeredIn}`, '先给这位客人退房（或换到留的这间），再安排');
+      if (stuckInRoom(g)) return cur.no(`手牌 ${g.tagCode} 还在 ${g.registeredIn}`, '先给这位客人退房（或换到留的这间），再安排');
       cur.onSelectRoom(r);
       cur.setOrder({ ...newOrder(g, r.key), itemId: w.itemId, tier: w.tier, vip: !!w.vip });
       if (!noKeys()) cur.focusInput();

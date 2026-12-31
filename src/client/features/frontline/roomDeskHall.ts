@@ -9,7 +9,7 @@ import type { BoardTechnician, ClockroomBoard } from '@shared/clockroom';
 import { normalizeTagCode } from '@shared/frontdesk';
 import { formatYuan } from '@shared/money';
 import { matchesQuery, normalizeQuery } from '@shared/pinyin-initials';
-import { arrangeRooms, type RoomCard as Room, type RoomCenterBoard, type RoomGuestBooking, type RoomGuestLookup, type RoomSellerLookup } from '@shared/room-center';
+import { arrangeRooms, stuckInRoom, type RoomCard as Room, type RoomCenterBoard, type RoomGuestBooking, type RoomGuestLookup, type RoomSellerLookup } from '@shared/room-center';
 import { bookingCallType, TECH_BOOKING_TYPE_LABELS } from '@shared/tech-bookings';
 import { CALL_TYPE_LABELS, type CallType } from '@shared/technicians';
 import type { ServiceItem } from '@shared/types';
@@ -144,7 +144,7 @@ async function fillHall(c: HallCtx, preferBed: Room | null, beds: ReturnType<Roo
       no(`手牌 ${normalizeTagCode(v)}`, errorMessage(e));
       return pickGuest(bed);
     }
-    if (g.registeredIn) {
+    if (stuckInRoom(g)) {
       no(`手牌 ${g.tagCode} 已经在 ${g.registeredIn}`, '同一位客人同时只登记在一个地方；换一张手牌');
       return pickGuest(bed);
     }
@@ -172,7 +172,7 @@ async function fillHall(c: HallCtx, preferBed: Room | null, beds: ReturnType<Roo
     // 店主 2026-12-15 需求 4：休息大厅只做大堂的局部项目这类——床位的房型不做的项目不列
     const all = itemsForRoom(c.itemsFor(g.zone), bed);
     if (!all.length) {
-      no(`${roomName(bed)}没有能做的项目`, '床位能做哪几类项目在后台「房间 → 房型与房价」里配');
+      no(`${roomName(bed)}没有能做的项目`, '床位能做哪几类项目在后台「房间 → 项目与房间」里配');
       return null;
     }
     const v = await kit.askFor({

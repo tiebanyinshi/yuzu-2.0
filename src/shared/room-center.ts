@@ -720,6 +720,8 @@ export interface RoomGuestLookup {
   billAmount: number;
   /** 这位客人已经登记在哪间房（要先退房或换房）；没有为 null */
   registeredIn: string | null;
+  /** 他这间的项目都做完了、同房还有别的客人（试营业前排查，2026-12-31）：直接安排去别的房就行，派出去时自动离开这间 */
+  canLeave?: boolean;
   /** 入场时刻（1205-13） */
   checkedInAt: string;
   /** CRM 房态 P03 需求 4：刷手牌后的客人信息面板（只读；只看这次在店的单） */
@@ -732,6 +734,9 @@ export interface RoomGuestLookup {
    */
   itemNotes: RoomGuestItemNote[];
 }
+
+/** 要先退房、换房才能安排去别的房的（同房先做完的那位不用，见 canLeave） */
+export const stuckInRoom = (g: Pick<RoomGuestLookup, 'registeredIn' | 'canLeave'>): boolean => !!g.registeredIn && !g.canLeave;
 
 /** 「项目安排」刷手牌带出的上次备注最多几条（新的在前） */
 export const ROOM_GUEST_NOTES_MAX = 10;

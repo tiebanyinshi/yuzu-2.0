@@ -42,6 +42,7 @@ import { roomUrl, type useRoomAction } from './roomQueries';
 import { stateTargets } from './roomDeskMerge';
 import type { RoomHolds } from './roomDeskHolds';
 import type { TechPick } from './techHolds';
+import { canGoElsewhere, ELSEWHERE_SUB } from './roomDeskLeave';
 import { moveTo } from './roomDeskMoveTo';
 import { bookingClash, capacityText, fitsParty, leftMinutes, occupancyText } from './roomDeskCrm';
 import {
@@ -125,6 +126,8 @@ export interface RoomOpsCtx extends RoomTalk {
   refetchClock: () => void;
   /** 开始一单「同房加人」：手牌、项目照登记，房间就是这一间 */
   startJoin: (r: Room) => void;
+  /** 同房先做完的这位去别的房接着做（roomDeskLeave.ts） */
+  arrangeElsewhere: (tagCode: string) => Promise<void>;
   toggleClock: (r: Room) => Promise<void>;
   /** 客房的改房态（roomDeskHotel.ts：照柚子旧版客房的改房态框，R-19）；ft、右键、F11 维修遇到客房走它 */
   hotelState: (r: Room, to?: 'maintenance', how?: 'ask' | 'menu') => Promise<void>;
@@ -1288,6 +1291,7 @@ export function useRoomOps(c: RoomOpsCtx) {
     const opts = [
       { label: '排技师', sub: `候排 ${g.pending ? g.pending.itemName : ''}：轮钟，或选一位（点钟）`, value: 'assign', on: roomActions && !!g.pending && g.registrationId !== null },
       { label: '安排项目', sub: '给这位客人安排项目', value: 'arrange', on: roomActions && g.registrationId !== null && !g.pending && mine.length === 0 },
+      { label: '去别的房做', sub: ELSEWHERE_SUB, value: 'elsewhere', on: (c.can('technician.dispatch') || c.can('room.arrange')) && canGoElsewhere(r, g) },
       { label: '加项目', sub: '另一个项目', value: 'add', on: roomActions && g.registrationId !== null && !g.pending && mine.length > 0 },
       { label: '加钟', sub: '客人正在做的项目再加，原技师接着做；做别的项目按加项目', value: 'extend', on: serving.length > 0 && roomActions },
       { label: waiting.length ? '上钟（到房核对）' : '下钟', sub: '一般技师自己上下钟，忘了的在这里补', value: 'clock', on: mine.length > 0 && roomActions },
@@ -1328,6 +1332,7 @@ export function useRoomOps(c: RoomOpsCtx) {
     const one = async (list: GuestSession[], title: string) => (list.length === 1 ? list[0]! : await pickSession(r, list, title));
     if (v === 'assign') return assign(r, g);
     if (v === 'arrange') return arrangeRoomItem(r, g);
+    if (v === 'elsewhere') return c.arrangeElsewhere(g.tagCode);
     if (v === 'add') return addItem(r, g);
     if (v === 'extend') {
       const x = await one(serving, '加钟');

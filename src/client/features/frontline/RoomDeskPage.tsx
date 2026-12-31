@@ -91,6 +91,7 @@ import { attachNightSlip, NightSlipDraft } from './NightSlip';
 import { seatsLeft } from './roomDeskCrm';
 import { ROOM_WAITS_PATH, useRoomWaitsBridge, WaitPendings, WaitsBar, WaitsEntryButton } from './RoomDeskWaits';
 import { hallOrder } from './roomDeskHall';
+import { askNextRoom, goElsewhere } from './roomDeskLeave';
 import { RoomOrdersBox, useOrderVoid } from './roomDeskOrders';
 import { useFeeRevokeGrant } from './roomDeskFeeGrant';
 import { HeldNote, useRoomHolds } from './roomDeskHolds';
@@ -349,9 +350,13 @@ export function RoomDeskPage({ dept = 'kangmei' }: { dept?: RoomDepartment }) {
       no(`正在给手牌 ${order.guest.tagCode} 安排`, keyed('一次排一位：先回车派掉这一单，或 Esc 退回', '一次排一位：先派掉这一单，或点「上一步」退回'));
       return false;
     }
-    if (g.registeredIn) {
+    if (g.registeredIn && !(g.canLeave && (swap || into || joinRoom))) {
       const at = rooms.find((r) => r.guests.some((x) => x.visitId === g.visitId));
       if (at) setSelKey(at.key);
+      if (at && g.canLeave) {
+        void askNextRoom(kit, g, at, { stay: (x) => void ops.arrangeRoomItem(at, x), go: () => openGuestNow.current({ ...g, registeredIn: null }) });
+        return true;
+      }
       const open = at ? openSessionsOf(at).filter((x) => x.g.visitId === g.visitId) : [];
       no(`手牌 ${g.tagCode} 在 ${g.registeredIn}${open.length ? `：${open.map((x) => x.s.itemName).join('、')}` : ''}`, '已经选中那间房；同一位客人同时只登记在一间房（要去别的房先退房或换房）');
       return true;
@@ -617,6 +622,7 @@ export function RoomDeskPage({ dept = 'kangmei' }: { dept?: RoomDepartment }) {
       no(`同房加人 · ${roomName(r)}`, `刷第 ${r.guests.length + 1} 位客人的手牌，再输项目${left !== null ? `（核定 ${r.capacity} 人，还能进 ${left} 位）` : ''}`);
     },
     toggleClock,
+    arrangeElsewhere: (tag) => goElsewhere(tag, { no, fail, open: (g) => openGuestNow.current(g) }),
     hotelState: (r, to, how) => hotel.housekeep(r, to, how),
     feeGrant: feeGrant.request,
   });
@@ -1111,7 +1117,7 @@ export function RoomDeskPage({ dept = 'kangmei' }: { dept?: RoomDepartment }) {
   const awaitLate = rooms.filter((r) => awaitingOf(r).some((g) => !!board && awaitIsLate(g, now, board)));
   const acts = sel
     ? [
-        ...projectRoomActions(sel, roomActions, dispatcher || arranger, ops),
+        ...projectRoomActions(sel, roomActions, dispatcher || arranger, ops, undefined, can('room.operate')),
         sel.status === 'in_use'
           ? { key: 'F10', name: '转待清', on: isServiceRoom(sel) && !sel.usage && openSessionsOf(sel).length === 0 && turnover, why: '钟做完才能转待清（走退房）；要「钟房派钟」或「房间调度」' }
           : {

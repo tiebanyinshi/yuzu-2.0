@@ -715,6 +715,8 @@ export function projectRoomActions(
   canArrange: boolean,
   handlers: (() => void) | { changeItem: (r: RoomCard) => unknown; arrangeRoomItem?: (r: RoomCard) => unknown },
   arrangeInRoom?: () => void,
+  /** 「客房入住、退房」权限：结束计费、客房退房要它。不给就不看（只看技师房的用例） */
+  canOperate = true,
 ) {
   const change = typeof handlers === 'function' ? handlers : () => void handlers.changeItem(sel);
   const arrange = arrangeInRoom ?? (typeof handlers === 'function' || !handlers.arrangeRoomItem ? undefined : () => void handlers.arrangeRoomItem!(sel));
@@ -756,8 +758,8 @@ export function projectRoomActions(
     {
       key: 'F6',
       name: sel.usage ? '结束计费' : sel.wormhole ? '离开' : '退房',
-      on: sel.status === 'in_use' && (!!sel.usage || !!sel.hotel?.stay || !!sel.wormhole?.stay || (isServiceRoom(sel) && !hasOpen)),
-      why: '房里的项目都下钟了才能退房；没上钟、不做了的点那一单下面的「退项目」',
+      on: sel.status === 'in_use' && (sel.usage || sel.hotel?.stay ? canOperate : !!sel.wormhole?.stay || (isServiceRoom(sel) && !hasOpen)),
+      why: sel.usage || sel.hotel?.stay ? `${sel.usage ? '结束计费' : '退房'}要「客房入住、退房」权限，请前台或娱乐部来做` : '房里的项目都下钟了才能退房；没上钟、不做了的点那一单下面的「退项目」',
     },
     { key: 'F7', name: '换房', on: sel.status === 'in_use' && isServiceRoom(sel), why: '有客人的技师房或休息大厅床位才能换房' },
     isPartyHost(sel)

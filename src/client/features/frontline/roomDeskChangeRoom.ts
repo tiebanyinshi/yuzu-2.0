@@ -76,7 +76,7 @@ export async function findItemForAsk(args: {
   const { title, v, room, notId, allowUnsupported, askFor, no, byKey, found, itemDurationText, formatYuan, notFitText } = args;
   const hits = room && !allowUnsupported ? found.filter((i) => fitsItem(i, room)) : found;
   if (!hits.length && room && found.length) {
-    no(byKey ? `${roomName(room)}不做「${byKey.name ?? v.trim()}」这一类` : notFitText(found[0]!, room), '换这间能做的项目（房型能做哪几类在后台「房间 → 房型与房价」里配）');
+    no(byKey ? `${roomName(room)}不做「${byKey.name ?? v.trim()}」这一类` : notFitText(found[0]!, room), '换这间能做的项目（房型能做哪几类在后台「房间 → 项目与房间」里配）');
     return null;
   }
   if (!hits.length) {
