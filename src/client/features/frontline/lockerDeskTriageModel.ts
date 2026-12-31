@@ -7,7 +7,7 @@
  *   3. 消毒/回收手牌上发卡台前的「快速扫牌分拣」（无提示音，纯大字视觉反馈 + 批量标待修）。
  */
 import { normalizeTagCode, ZONE_LABELS, type BoardTag } from '@shared/frontdesk';
-import type { LockerSyncItemView } from '@shared/lockers';
+import { isLockerFaultNote, type LockerSyncItemView } from '@shared/lockers';
 import { zoneKeyOf, zoneTitle } from './lockerDeskModel';
 import { lockerFaultLabel, type LockerFaultKind } from './issueDeskFault';
 
@@ -87,12 +87,16 @@ export function buildOffShelfGroups(tags: readonly BoardTag[], syncByTagId: Read
   return Array.from(map.values());
 }
 
-/** 全店已修复待重新上架清单（曾标维修中/暂停，但泰格实时回传硬件已 ok） */
+/**
+ * 全店已修复待重新上架清单：当初是因为锁离线、锁具异常标的，现在泰格报锁正常。
+ * 人工报修的（门坏、漏水）锁一直在线，不能算「已修好」，留在维修中等人看过按 F3（试营业前排查，2026-12-31）
+ */
 export function buildRecoveredList(tags: readonly BoardTag[], syncByTagId: ReadonlyMap<number, LockerSyncItemView>): TriageRecoveredItem[] {
   const out: TriageRecoveredItem[] = [];
   for (const tag of tags) {
     if (!tag.active || tag.locked || tag.visit) continue;
     if (tag.serviceStatus !== 'repair' && tag.serviceStatus !== 'paused') continue;
+    if (!isLockerFaultNote(tag.serviceNote)) continue;
     const sync = syncByTagId.get(tag.id);
     // 只有明确收到泰格回报 remoteRunStatus === 'ok' 才提示可重新上架
     if (sync?.remoteRunStatus !== 'ok') continue;

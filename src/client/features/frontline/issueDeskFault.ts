@@ -6,6 +6,7 @@
  *   · 问句打开期间若员工直接顺手刷下一张不同的手牌，自动放弃当前红牌并无缝读取新牌，不打断高峰期连刷节奏。
  */
 import type { BoardTag } from '@shared/frontdesk';
+import { lockerFaultNote } from '@shared/lockers';
 import type { Ask } from './deskKit';
 import { NEED_TAGS } from './tagPoolAccess';
 import { sendTagServiceOp } from './tagServicePending';
@@ -17,7 +18,7 @@ export function lockerFaultLabel(fault: LockerFaultKind): string {
 }
 
 export function faultRepairNote(fault: LockerFaultKind): string {
-  return fault === 'comm_fault' ? '发卡台检测到泰格锁离线，已抽出待修' : '发卡台检测到泰格锁具异常，已抽出待修';
+  return lockerFaultNote('issue', fault, '已抽出待修');
 }
 
 /** 构造发卡台底部「就地问一句」：默认第一项为「不发，换一张」，按 Enter 或 Esc 都不会误把红牌发出去 */

@@ -370,7 +370,9 @@ export const LOCKER_REMOTE_FRESH_MINUTES = 15;
  * 因为锁离线、锁具异常标「维修中」时的说明，都以这几句开头（柜况页红牌清池、发卡台、收银台离场收牌三处写，都从这里拿）。
  * 锁报正常了，只有这样标的才算「已修好待上架」；门坏、漏水报修的锁一直在线，不能跟着放回去（试营业前排查，2026-12-31）
  */
-export const LOCKER_FAULT_NOTES = { triage: '红牌清池：泰格锁', issue: '发卡台检测到泰格锁', cashier: '收银台离场收牌检测到' } as const;
+export const LOCKER_FAULT_NOTES = { triage: '红牌清池：泰格锁', issue: '发卡台检测到泰格锁', cashier: '收银台离场收牌检测到泰格锁' } as const;
+export const lockerFaultNote = (from: keyof typeof LOCKER_FAULT_NOTES, fault: Exclude<LockerRemoteRunStatus, 'ok'>, done: string): string =>
+  `${LOCKER_FAULT_NOTES[from]}${fault === 'comm_fault' ? '离线' : '具异常'}，${done}`;
 export const isLockerFaultNote = (note: string | null | undefined): boolean => !!note && Object.values(LOCKER_FAULT_NOTES).some((prefix) => note.startsWith(prefix));
 
 /** 泰格衣柜锁远端售卖状态（sellStatus）：1 未售卖 / 2 已售卖 / 3 禁用 */

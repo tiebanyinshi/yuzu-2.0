@@ -34,7 +34,7 @@ import {
   type TagZone,
 } from '@shared/frontdesk';
 import { UNLOCK_PERMISSIONS } from '@shared/guest-pending';
-import { lockerState, LOCKER_STATE_LABELS } from '@shared/lockers';
+import { lockerFaultNote, lockerState, LOCKER_STATE_LABELS } from '@shared/lockers';
 import { maskMasterCardUid, MASTER_TAG_OPEN_REASONS, masterTagLabel } from '@shared/master-tags';
 import { api, isRejected, notSentAsRejection } from '../../lib/api';
 import { PENDING_STORAGE_HELP } from '../../lib/pendingStorage';
@@ -534,7 +534,7 @@ function LockerDesk() {
     try {
       for (const t of targets) {
         const fault = syncByTagId.get(t.id)?.remoteRunStatus ?? t.lockerFault;
-        const note = fault === 'comm_fault' ? '红牌清池：泰格锁离线，已下架待修' : '红牌清池：泰格锁具异常，已下架待修';
+        const note = lockerFaultNote('triage', fault === 'comm_fault' ? 'comm_fault' : 'lock_fault', '已下架待修');
         const res = await sendTagServiceOp({ storeId, staffId, staffName: session.staff.displayName, tagId: t.id, code: t.code, op: 'repair', reason: note });
         if (res.outcome === 'ok') {
           done += 1;

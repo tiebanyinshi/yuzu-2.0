@@ -272,7 +272,9 @@ export function LockerTriagePanel({
                 <p className="font-semibold text-ink">
                   已修好待重新上架 <b className="num text-pine">{recovered.length}</b> 个
                 </p>
-                <p className="text-[12px] text-ink-3">这些手牌曾被标为「维修中」或「暂停使用」，泰格实时推送已回报硬件正常，可从待修盒取回发卡架并恢复使用。</p>
+                <p className="text-[12px] text-ink-3">
+                  这些是因为锁离线、锁具异常标的「维修中」，泰格已回报锁正常，可从待修盒取回发卡架并恢复使用。门坏、漏水这类人工报修的不在这里：看过修好了，在柜况页选中按 F3。
+                </p>
               </div>
               {canTags && recovered.length > 0 && (
                 <button
@@ -290,7 +292,7 @@ export function LockerTriagePanel({
 
             {recovered.length === 0 ? (
               <p className="py-8 text-center text-[13px] text-ink-3" data-testid="triage-recovered-empty">
-                当前没有「已标维修/暂停且硬件已恢复正常」的待上架手牌。
+                当前没有「因锁故障标维修、锁已恢复正常」的待上架手牌。
               </p>
             ) : (
               <div className="grid grid-cols-[repeat(auto-fill,minmax(180px,1fr))] gap-2">
