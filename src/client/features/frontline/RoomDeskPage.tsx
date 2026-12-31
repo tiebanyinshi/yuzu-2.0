@@ -1180,7 +1180,7 @@ export function RoomDeskPage({ dept = 'kangmei' }: { dept?: RoomDepartment }) {
       {dept !== 'leisure' && canViewRoomCalls(can) && <RoomCallAlerts />}
       {/* 12.19 方式 C：对客按摩双 APK 实时新单（0.5 秒推送 + 提示音 + 立即刷新房态） */}
       {dept !== 'leisure' && canViewGuestMassageOrders(can) && <GuestMassageAlerts surface="desk" onOrderArrived={() => void boardQ.refetch()} />}
-      <header className="flex shrink-0 flex-wrap items-center gap-x-6 gap-y-1 border-b border-line bg-paper-2 px-6 py-2.5">
+      <header className="flex shrink-0 flex-wrap items-center gap-x-2 gap-y-1 border-b border-line bg-paper-2 px-4 py-2 lg:gap-x-6 lg:px-6 lg:py-2.5">
         {/* 第二份文档需求 3：房态中心改名「康美养生」；休闲娱乐的房间另是一页（侧栏「休闲娱乐」，页头可换到台位） */}
         <h1 className="text-[16px] font-bold" data-testid="room-desk-title">
           {DEPARTMENT_LABELS[dept]}
@@ -1190,7 +1190,7 @@ export function RoomDeskPage({ dept = 'kangmei' }: { dept?: RoomDepartment }) {
           {session.storeName} · {session.staff.displayName}
         </span>
         <DeskSideToggle
-          label={order ? '回到这一单' : side.on && sel ? `回到登记 · ${sel.code}` : sel ? `查看 ${sel.code}` : '房间信息'}
+          label={order ? '回到这一单' : side.on && sel ? `回到登记 · ${sel.code}` : sel ? `查看 ${sel.code}` : '详情'}
           active={!!order || side.on || !!resume}
           onClick={() => setDrawerOpen((x) => !x)}
           testId="room-side-toggle"
@@ -1204,13 +1204,13 @@ export function RoomDeskPage({ dept = 'kangmei' }: { dept?: RoomDepartment }) {
             还没派的房、各人工作量、一键分配在点开的窗口里，状态小块选「待清」「待查」时下面一行也有，不在页面上常驻一行 */}
         {d12.heads}
       </header>
-      <main className="@container relative flex min-h-0 flex-1 gap-4 overflow-hidden p-4 lg:p-6">
+      <main className="@container relative flex min-h-0 flex-1 gap-4 overflow-hidden p-3 lg:p-6">
         {/* 左：房型页签、状态小块、房间卡片 */}
-        <section className="flex min-h-0 min-w-0 flex-1 flex-col overflow-hidden rounded-[14px] border border-line bg-card" data-testid="room-main">
+        <section className="relative flex min-h-0 min-w-0 flex-1 flex-col overflow-y-auto rounded-[14px] border border-line bg-card lg:overflow-hidden" data-testid="room-main">
           <RoomFilterBars f={f} board={board} showMoney={showMoney} below={d12.assignBar(f.status)} />
           <PriceSyncNotice kinds={ROOM_SYNC_KINDS} className="shrink-0 px-3 pt-2" />
           {f.view === 'map' ? (
-            <div className="min-h-0 flex-1 overflow-y-auto p-3" data-testid="room-map">
+            <div className="p-3 lg:min-h-0 lg:flex-1 lg:overflow-y-auto" data-testid="room-map">
               <FloorMapView board={hotelBoard} onAction={mapAction} onSelect={mapPick} simpleStay />
             </div>
           ) : (
@@ -1246,7 +1246,7 @@ export function RoomDeskPage({ dept = 'kangmei' }: { dept?: RoomDepartment }) {
               {board && canWaitOps && <WaitPendings exceptVisitId={order?.guest.visitId ?? null} staffName={session.staff.displayName} onResolved={() => refresh()} />}
               {/* 等房态到了再画（Issue #975）：钟房先到就画的话，上面的提醒一出来「选房间」就往下移，正好点空；房间里的钟也会先误列进来 */}
               {board && dept === 'kangmei' && <LooseClocksBar loose={loose} now={now} />}
-              <div className="min-h-0 flex-1 overflow-y-auto p-3" ref={gridRef} data-testid="room-grid">
+              <div className="p-3 lg:min-h-0 lg:flex-1 lg:overflow-y-auto" ref={gridRef} data-testid="room-grid">
                 {boardQ.isPending ? (
                   <Skeleton className="h-40" />
                 ) : (
