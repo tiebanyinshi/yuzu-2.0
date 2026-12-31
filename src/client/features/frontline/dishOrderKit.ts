@@ -52,6 +52,21 @@ export async function guestAtTagTable(table: TablesBoard['tables'][number], toas
   return null;
 }
 
+/**
+ * 一次开台（桌台结账的）在哪张桌上：桌上的主单，或拼台的另一张（各点各的、各结各的）。原来只认主单：拼台的那张从桌台页点「加菜」过来变成
+ * 「这一桌已经不在用餐中了」，手敲桌号又只给主单，菜记到同桌别人的账上（试营业前排查，2026-12-31）。刷手牌开的台挂手牌点，不算
+ */
+export function tableBillOf(tables: TablesBoard['tables'], sid: number) {
+  for (const t of tables) {
+    const main = t.session?.id === sid ? t.session : null;
+    const s = main ?? t.shared?.find((x) => x.id === sid);
+    if (!s) continue;
+    if (s.kind === 'tag') return null;
+    return { bill: { sessionId: sid, name: t.name, guests: s.guests, label: main?.memberName || s.guestLabel }, area: t.area, buffet: s.kind === 'buffet' };
+  }
+  return null;
+}
+
 /** 手牌、桌号、房号各查了一遍，对上了谁：只对上一个直接用，对上几个就地问是哪个，都没对上弹一句；again 是没开台的桌开了台以后回来做什么 */
 async function pickTarget(o: {
   kit: ReturnType<typeof useAsk>;
@@ -74,9 +89,16 @@ async function pickTarget(o: {
       found.push({ label: `桌 ${table.name}`, sub: `${table.session.guests} 位 · 平板开台，挂手牌 ${table.session.tagCode ?? ''}`, t: () => guestAtTagTable(table, o.toast) });
   } else if (table?.session)
     found.push({
-      label: `桌 ${table.name}`,
-      sub: `${table.session.guests} 位 · 桌台结账`,
+      label: `桌 ${table.name}${table.shared?.length ? ` · ${table.session.memberName || table.session.guestLabel || '先开的单'}` : ''}`,
+      sub: `${table.session.guests} 位 · 桌台结账${table.shared?.length ? ` · 单 ${table.session.sessionNo}` : ''}`,
       t: { kind: 'table', sessionId: table.session.id, name: table.name, guests: table.session.guests, label: table.session.memberName ?? table.session.guestLabel },
+    });
+  // 拼台的另外几张单：各点各的，问清楚是哪一张
+  for (const x of table?.shared ?? [])
+    found.push({
+      label: `桌 ${table!.name} · ${x.guestLabel || '拼台'}`,
+      sub: `拼台 · ${x.guests} 位 · 单 ${x.sessionNo}`,
+      t: { kind: 'table', sessionId: x.id, name: table!.name, guests: x.guests, label: x.guestLabel },
     });
   if (byRoom.status === 'fulfilled' && !(byTag.status === 'fulfilled' && byTag.value.visitId === byRoom.value.visitId))
     found.push({ label: `房 ${code}`, sub: `${byRoom.value.guest} · 手牌 ${byRoom.value.tagCode}`, t: { kind: 'guest', g: byRoom.value } });

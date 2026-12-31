@@ -241,6 +241,15 @@ test('桌台结账与反结账', async ({ step }) => {
     // 厨房屏：这桌已结账
     const kds = (await api(ctx.app, cook, 'GET', '/api/kitchen')).body.items as { tableName: string | null; visitClosed: boolean }[];
     expect(kds.filter((k) => k.tableName === 'A2').every((k) => k.visitClosed)).toBe(true);
+    // 没划掉的两道：桌子还没给别人就照样列着；开给下一拨客人以后标出来，厨房屏不再当成这桌要上的（试营业前排查，2026-12-31）
+    const left = async () =>
+      ((await api(ctx.app, cook, 'GET', '/api/kitchen')).body.items as { tableName: string | null; visitClosed: boolean; tableReused: boolean }[])
+        .filter((k) => k.tableName === 'A2' && k.visitClosed)
+        .map((k) => k.tableReused);
+    expect(await left()).toEqual([false, false]);
+    const next = (await open(table['A2']!, { guests: 2 })).body;
+    expect(await left()).toEqual([true, true]);
+    expect((await api(ctx.app, ctx.clerk, 'POST', `/api/dining/tables/sessions/${next.id}/cancel`, { reason: '客人走了' })).status).toBe(200);
   });
   await step('储值只能由这桌登记的会员付，消费单写桌号；优惠授权的对象是这几桌，手牌的授权不能用', async () => {
     const m = await createMember(ctx, '桌台会员', '19900008801');

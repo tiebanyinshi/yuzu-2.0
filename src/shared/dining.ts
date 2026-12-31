@@ -401,6 +401,10 @@ export interface KitchenItem {
    */
   tagSessionId?: number | null;
   tableCleared?: boolean;
+  /** 前台开的台（tableSessionId）那次已经结束，桌子又开给了下一拨客人、或清好了台空着：没划掉的菜不再算这张桌现在的（试营业前排查，2026-12-31） */
+  tableReused?: boolean;
+  /** 这一样是免费的：水吧赠的那一杯、果吧免费供应的水果（撤单时要看得出哪一杯是赠的） */
+  free?: boolean;
   /** 套餐下单当时含哪几样（8.1.15 菜品管理，每份套餐的份数）；不是套餐为空 */
   parts: DishPart[];
   status: KitchenStatus;
@@ -742,6 +746,16 @@ export interface DiningTable {
 }
 
 /** 桌台看板上的一桌（用餐中的开台） */
+/** 拼台（8.1.39）：同一张桌上另外一拨客人的单；kind 同 TableSessionBrief（自助餐区拼的也是自助桌） */
+export interface SharedTableBill {
+  id: number;
+  sessionNo: string;
+  guests: number;
+  guestLabel: string;
+  amount: number;
+  kind?: TableSessionBrief['kind'];
+}
+
 export interface TableSessionBrief {
   id: number;
   sessionNo: string;
@@ -782,7 +796,7 @@ export interface TablesBoard {
   /** 菜单配置第 2 批：分区按后台排的顺序（停用的也在，桌台页按它分组排；没有这一项的按原来写死的四个） */
   zones?: { name: string; active: boolean; buffet: boolean }[];
   /** shared：拼台（8.1.39）——同一张桌上另外几拨客人的单（各点各的、各结各的）；没拼台的为空 */
-  tables: (DiningTable & TableStateInfo & { session: TableSessionBrief | null; shared?: { id: number; sessionNo: string; guests: number; guestLabel: string; amount: number }[] })[];
+  tables: (DiningTable & TableStateInfo & { session: TableSessionBrief | null; shared?: SharedTableBill[] })[];
 }
 
 export interface TableSessionDetail {

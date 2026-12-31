@@ -3,7 +3,7 @@
 //   ① 新地址能打开：左边「每桌还差几道」、右边一栏、底部整页唯一的输入框与一排键都在；页头没有「旧版」；在餐饮的「上菜」页签下面画、页签行常在；侧栏「新版」一栏不再列；
 //      敲对不上的有提示；F1 提示在这一页没有用；没有弹窗；
 //   ② 主流程（会下单、划菜、退菜，只在门店电脑跑）：接待一位客人、点两份果盘一杯奶茶，厨房把果盘出餐 →
-//      敲手牌找到这一行 → Enter 划菜，选果盘、上了 1 份 →「刚刚」写还差 1 份；F7 分次上的撤回暂未开放；再 Enter 空着回车上齐；
+//      敲手牌找到这一行 → Enter 划菜，选果盘、上了 1 份 →「刚刚」写还差 1 份；F7 撤回上过的份数、重新划 1 份；再 Enter 空着回车上齐；
 //      F7 撤回一次上齐的；F4 催菜、F5 加急整桌；F8 退奶茶（责任、原因，小额直接退）；果盘上齐以后 F8 退已上桌的（读点菜单对上明细，记一笔退菜）；
 //   ③ 刷卡（需求方 2026-12-01，共用部件 deskCard.ts，只在门店电脑跑）：给客人和一张空牌绑专用的芯片号（E2EC91 开头），
 //      平时滴卡 = 找这张手牌的菜在哪一桌；F2 平板开台问手牌时只敲数字补成全号、滴卡加进这一桌，同一桌再滴「本次已刷」；空牌、没绑的写原因；
@@ -216,9 +216,18 @@ test.describe('前端线 · 平板点餐与上菜（新版）', () => {
       await typeEnter(page, '1');
       await expect(recent).toContainText(`${MEAL} 1 份（还差 1 份） 已上`);
       await expect(page.getByTestId('tablet-detail')).toContainText('已上 1/2');
-      // 分次上的撤回暂未开放
+      // 划错了份数：自己按 F7 撤回，已上份数清零，再重新划（2026-12-31 起，原来要厨房在出品屏上撤）
       await page.keyboard.press('F7');
-      await expect(page.getByText('分次上的撤回暂未开放').first()).toBeVisible();
+      await expect(ask).toContainText('撤回划菜');
+      await expect(ask).toContainText(`${MEAL} 已上 1/2`);
+      await page.keyboard.press('Enter');
+      await expect(recent).toContainText('上过的 1 份清零，还差 2 份');
+      await expect(ask).toHaveCount(0);
+      await page.keyboard.press('Enter');
+      await pickOption(page, MEAL);
+      await expect(ask).toContainText('上了几份 ·');
+      await typeEnter(page, '1');
+      await expect(page.getByTestId('tablet-detail')).toContainText('已上 1/2');
       // 只剩一道一份没上：回车直接划掉，不再问
       await page.keyboard.press('Enter');
       await expect(recent).toContainText(`${MEAL} 1 份 已上`);

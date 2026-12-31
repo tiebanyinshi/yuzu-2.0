@@ -46,7 +46,7 @@ import { registerDiningV8139Routes, loadDiningOutlets, stationWindowsOf } from '
 import { isEntBarStaff } from '@shared/store-sections';
 import { MAX_SERVICE_FEE_BP } from '@shared/table-charges';
 import { MAX_RETURN_WINDOW_MINUTES } from '@shared/dining-v8224';
-import { minuteOfDay } from '@shared/business-date';
+import { businessDayStart, minuteOfDay } from '@shared/business-date';
 import { inWindow, notOnSaleText, onSaleAt, stationAt, type DishStationWindow, type DishWindow } from '@shared/dining-v8139';
 import { defaultTier, type TierPrice } from '@shared/catalog';
 import type { DishPart } from '@shared/dishes';
@@ -60,6 +60,7 @@ import { auditOp } from '../lib/op-audit';
 import { withTx } from '../lib/tx';
 import { idParam, parse } from '../lib/validate';
 import { businessDate, loadFrontdeskRules, nextDocNo } from './frontdesk/common';
+import { freeLineDue } from './frontdesk/index';
 import { pricesColumn } from './pricing';
 import { productWrite } from './product-library-hook';
 import { ctxOf } from '../lib/context';
@@ -82,6 +83,7 @@ import { madeInKitchen, markPaper, onPaper, paperKitchen, paperKitchenDone, type
 import { kitchenNoPaper } from './kitchen-no-paper';
 import { openTagTableOf, tagTableJoin } from './tag-tables';
 import { dishLimitChanges } from './dining-limit-log';
+import { shiftDate } from '@shared/labels';
 import { loadSettings } from './settings';
 import { assertStationPrinter, barMasterConfig, kitchenPrintAlerts, kitchenPrinterOptions, registerKitchenChanges, registerKitchenTickets, saveBarMasterConfig } from './kitchen-print';
 import { recordKitchenCopies } from './dish-print-stations';
@@ -511,11 +513,19 @@ export async function kitchenDishes(db: Db, today: string, clock?: DiningClock):
   });
 }
 
+/**
+ * 这道菜那次开台以后，这张桌已经给了下一拨客人，或清好了台空着（试营业前排查，2026-12-31）：结了账、清了桌、又开给别人的，没划掉的菜还列在厨房的
+ * 「卡住了」和传菜口，写着现在这桌的号，传菜的会送错。结了账、桌子还没清的不算（没上的照样提醒）；clears：「结账后先待清台」开着，空闲才说明清过
+ */
+const tableReused = (db: Db, clears: boolean) => db`
+  (ts.id IS NOT NULL AND ts.status <> 'open'
+   AND ((${clears} AND dt.state = 'available') OR EXISTS (SELECT 1 FROM table_sessions nx WHERE nx.table_id = ts.table_id AND nx.status = 'open' AND nx.id > ts.id)))`;
 // 手牌客人的菜显示牌号；桌台的菜（第二步）显示桌号。8.3.46：带取餐号（单号在 pickup_tickets 里唯一，一单最多一行，不会多出行）与退菜时间
-const ITEM_COLUMNS = (db: Db) => db`
+const ITEM_COLUMNS = (db: Db, clears: boolean) => db`
   k.id, k.bill_line_id, k.order_no, k.visit_id, h.code AS tag_code, v.zone, k.table_session_id, dt.name AS table_name,
   coalesce(m.name, nullif(v.guest_label, ''), tm.name, nullif(ts.guest_label, ''), '散客') AS guest, k.item_id, bl.name,
   k.quantity, k.note, coalesce(tg.name, k.deliver_to) AS deliver_to, tg.id AS tag_session_id, coalesce(tg.status <> 'open', false) AS table_cleared,
+  ${tableReused(db, clears)} AS table_reused, coalesce(${freeLineDue(db, db`k.bill_line_id`)} = 0, false) AS free,
   k.parts, k.status, k.station_id, s.name AS station_name, k.rush_count, k.created_at, k.started_at, k.done_at, k.served_at,
   p.display_name AS posted_by_name, coalesce(v.status, ts.status) <> 'open' AS visit_closed, k.order_note, k.deliver_room,
   k.hold, k.urgent, k.takeaway, k.served_qty, k.cancelled_at, pt.pickup_no,
@@ -566,14 +576,17 @@ export async function kitchenBoard(db: Db, deps: Deps): Promise<KitchenBoard> {
   const outlets = diningOutletsOf(rules);
   const open = withOutlet(
     await db<(KitchenItem & ItemOutletRaw)[]>`
-      SELECT ${ITEM_COLUMNS(db)} FROM ${ITEM_FROM(db)}
+      SELECT ${ITEM_COLUMNS(db, rules.clearAfterCheckout)} FROM ${ITEM_FROM(db)}
       WHERE k.status IN ('queued', 'cooking', 'done') AND k.store_id = ${currentStoreId()} ORDER BY k.created_at, k.id`,
     outlets,
   );
+  // 昨晚的单、换了营业日以后才点「已取餐」（或撤）的也算今天的：原来按单子的营业日取，点完哪一页都没有它、F4 也撤不回来（试营业前排查，2026-12-31）
+  const dayStart = businessDayStart(today, deps.config.timezone, (await loadSettings(db)).businessDayStartHour);
   const recent = withOutlet(
     await db<(KitchenItem & ItemOutletRaw)[]>`
-      SELECT ${ITEM_COLUMNS(db)} FROM ${ITEM_FROM(db)}
-      WHERE k.business_date = ${today} AND k.status IN ('served', 'cancelled') AND k.store_id = ${currentStoreId()} ORDER BY coalesce(k.served_at, k.cancelled_at) DESC, k.id DESC LIMIT 30`,
+      SELECT ${ITEM_COLUMNS(db, rules.clearAfterCheckout)} FROM ${ITEM_FROM(db)}
+      WHERE k.business_date IN (${today}, ${shiftDate(today, -1)}) AND k.status IN ('served', 'cancelled') AND k.store_id = ${currentStoreId()}
+        AND (k.business_date = ${today} OR coalesce(k.served_at, k.cancelled_at) >= ${dayStart}) ORDER BY coalesce(k.served_at, k.cancelled_at) DESC, k.id DESC LIMIT 30`,
     outlets,
   );
   // 套餐的子项单（8.1.17 BW7）：在别的档口出的。套餐那一张（屏上列着的）带上各子项做到哪了；子项单在自己的档口列到出了餐
@@ -762,7 +775,9 @@ export async function kitchenAction(
     // 第二下不能接着把整道退回制作中（还冲回扣料）。没带已上份数的当作看到 0 份（老页面没先上过几份，照旧撤回出餐）
     const seenServed = opts.servedQty ?? (action === 'undo' && opts.from === 'done' ? 0 : undefined);
     if (seenServed !== undefined && seenServed !== k.servedQty) throw stale();
-    if (opts.servedOnly && (action === 'start' || action === 'done' || (action === 'undo' && k.status !== 'served'))) {
+    // 服务员划错的自己撤得回：已上菜的，和分次上了几份还没上齐的（试营业前排查，2026-12-31：原来后一种要厨房在出品屏上撤，厨房屏停用的店没人能撤）
+    const undoesServe = k.status === 'served' || (k.status === 'done' && k.servedQty > 0);
+    if (opts.servedOnly && (action === 'start' || action === 'done' || (action === 'undo' && !undoesServe))) {
       throw new AppError(403, 'KITCHEN_ONLY', action === 'undo' ? '撤回出餐、撤回开始做由厨房在出品屏上操作' : '开始做、出餐由厨房在出品屏上操作');
     }
     // 8.2.30 等叫：服务员点「起菜」之前厨房不做

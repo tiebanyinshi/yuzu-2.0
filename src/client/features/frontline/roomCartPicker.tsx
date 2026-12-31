@@ -32,6 +32,10 @@ export type CartPickReq = {
   extra?: { label: string; sub: string };
   /** 上次被拒绝、没加上的那一单（防并发 BK17）：打开就放回来，价格照现在的 */
   again?: CartPickResult;
+  /** 这里点不了的（要选做法、换菜、称重的）：敲到了写明去哪点，不说「没有找到」 */
+  elsewhere?: { names: readonly string[]; where: string };
+  /** 这一单不收钱时写的字（果吧免费）：合计、下单按钮照它写，不写原价 */
+  freeText?: string;
 };
 export type CartPickResult = { lines: CartLine[]; extra: boolean; orderNote: string };
 
@@ -94,6 +98,10 @@ function CartPicker({ req, onDone }: { req: CartPickReq; onDone: (r: CartPickRes
   const { q, qty } = parsePick(text);
   const shown = q ? req.pool.filter((i) => matchesQuery(normalizeQuery(q), [i.name])) : req.pool.filter((i) => !group || i.group === group);
   const total = lines.reduce((a, l) => a + l.price * l.qty, 0);
+  const due = req.freeText ?? formatYuan(total);
+  // 要选做法的饮品以前整个不列、搜不到，只说「没有找到」，看着像菜单里没有这一样（试营业前排查，2026-12-31）
+  const away = q ? (req.elsewhere?.names ?? []).filter((n) => matchesQuery(normalizeQuery(q), [n])) : [];
+  const awayText = away.length ? `「${away.slice(0, 3).join('」「')}」${away.length > 3 ? `等 ${away.length} 样` : ''}${req.elsewhere!.where}` : null;
   const qtyOf = (id: number) => lines.find((l) => l.id === id)?.qty ?? 0;
 
   const add = (i: CartPickItem, n = 1) => {
@@ -114,7 +122,7 @@ function CartPicker({ req, onDone }: { req: CartPickReq; onDone: (r: CartPickRes
     if (shown.length === 1) {
       add(shown[0]!, qty);
       setText('');
-    } else setMiss(shown.length ? `「${q}」对上 ${shown.length} 样，点一下选` : `没有找到「${q}」，换个名字或首字母`);
+    } else setMiss(shown.length ? `「${q}」对上 ${shown.length} 样，点一下选` : (awayText ?? `没有找到「${q}」，换个名字或首字母`));
   };
 
   return (
@@ -129,7 +137,7 @@ function CartPicker({ req, onDone }: { req: CartPickReq; onDone: (r: CartPickRes
           <span className="mr-auto self-center text-[14px] text-ink-2" data-testid="cart-total">
             {lines.length ? (
               <>
-                {lines.reduce((a, l) => a + l.qty, 0)} 份 · 合计 <b className="num text-ink">{formatYuan(total)}</b>
+                {lines.reduce((a, l) => a + l.qty, 0)} 份 · 合计 <b className="num text-ink">{due}</b>
               </>
             ) : (
               '还没点'
@@ -143,7 +151,7 @@ function CartPicker({ req, onDone }: { req: CartPickReq; onDone: (r: CartPickRes
           )}
           <Button variant="primary" disabled={!lines.length} onClick={confirm} data-testid="cart-confirm">
             {req.confirm}
-            {lines.length ? ` · ${formatYuan(total)}` : ''}
+            {lines.length ? ` · ${due}` : ''}
           </Button>
         </>
       }
@@ -192,7 +200,13 @@ function CartPicker({ req, onDone }: { req: CartPickReq; onDone: (r: CartPickRes
             </div>
           )}
           {shown.length === 0 ? (
-            <EmptyState art="search" title={q ? `没有对得上「${q}」的` : '这一类没有能点的'} description={q ? '换个名字或首字母；清掉搜索框看全部' : undefined} className="py-6" testId="cart-empty" />
+            <EmptyState
+              art="search"
+              title={q ? `没有对得上「${q}」的` : '这一类没有能点的'}
+              description={awayText ?? (q ? '换个名字或首字母；清掉搜索框看全部' : undefined)}
+              className="py-6"
+              testId="cart-empty"
+            />
           ) : (
             <ul className="grid grid-cols-2 gap-2 sm:grid-cols-3">
               {shown.map((i) => {

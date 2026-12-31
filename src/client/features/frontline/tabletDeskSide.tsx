@@ -83,8 +83,10 @@ export function BoardRow({ row: r, selected, just, onPick }: { row: DeskRow; sel
           <>
             还差 <b className="num">{r.open.length}</b> 道
           </>
-        ) : (
+        ) : r.items.length ? (
           '上齐了'
+        ) : (
+          '还没点菜'
         )}
         {r.hold.length > 0 && <span className="block text-[12px] font-semibold text-yuzu-deep @2xl:hidden">{padText(r)}</span>}
       </span>
@@ -194,7 +196,7 @@ export function DetailBox({ row: r, now, warnMinutes, acts }: { row: DeskRow; no
       <h2 className="flex flex-wrap items-center gap-2">
         <b className="num text-[17px]">{r.label}</b>
         {r.area && <span className="text-[12.5px] text-ink-3">{r.area}</span>}
-        <Badge tone={r.stuck.length ? 'clay' : r.open.length ? 'lake' : 'pine'}>{r.open.length ? `还差 ${r.open.length} 道` : '上齐了'}</Badge>
+        <Badge tone={r.stuck.length ? 'clay' : r.open.length ? 'lake' : 'pine'}>{r.open.length ? `还差 ${r.open.length} 道` : r.items.length ? '上齐了' : '还没点菜'}</Badge>
       </h2>
       <dl className="mt-1.5 grid grid-cols-[auto_1fr] gap-x-4 gap-y-0.5 text-[12.5px]">
         <SideRow k="客人">
@@ -258,7 +260,7 @@ export function DetailBox({ row: r, now, warnMinutes, acts }: { row: DeskRow; no
 /** 这一页的规矩 */
 export const TABLET_RULES = [
   '照柚子四步：待做 → 制作中 → 已出餐 → 已上菜。厨房出餐了，送到桌上按 Enter 划掉；一道几份的可以先上几份（问「上了几份」，空着回车是全部）。',
-  '划错了按 F7 撤回：一次上齐的菜回到「已出餐」（已上份数清零）；分次上了几份、还没上齐的撤回暂未开放，请厨房在出品屏上撤回。',
+  '划错了按 F7 撤回：回到「已出餐」，已上份数清零（分次上了几份、还没上齐的也能撤，撤了重新划）。',
   'F3 起菜：这一桌等叫的菜一起进厨房。F4 催菜、F5 加急：这一桌还在等厨房的菜一起标（厨房屏上标出来）。',
   'F8 退菜：选哪一道、是谁的原因、写原因（至少 2 个字）；小额（后台「餐饮」设的上限，默认 ¥50）以内直接退，超过的请值班经理及以上当场授权。已经上桌的也能退（记一笔退菜，不用收回）。',
   'F2 平板开台：选桌（或底部只敲空桌的桌号回车）、刷这一桌客人的手牌（一张一张刷，只敲数字也行，重复的不再读）、人数（默认手牌张数）；这一餐没登记的就地登记（含餐的折 0、裸票照价）；不在供餐时间只有今天登记过进餐的能开。开台记到桌上、平板记住手牌暂未开放，客人下单时照旧在平板上输手牌、桌号、人数。',

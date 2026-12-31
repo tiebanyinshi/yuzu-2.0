@@ -127,7 +127,8 @@ export function deliverNote(k: Pick<KitchenItem, 'tableName' | 'tagCode' | 'deli
   const where = whereOf(k);
   if (k.deliverRoom) return where === `房 ${k.deliverRoom}` ? '' : `送到房 ${k.deliverRoom}`;
   if (!k.deliverTo) return '';
-  const to = k.deliverTo.startsWith('客房') ? k.deliverTo : `${k.deliverTo} 桌`;
+  // 房态里点的送到房里，服务端记的是「房 Q201」；不是桌（试营业前排查，2026-12-31：卡上写「送 房 Q201 桌」）
+  const to = /^(客房|房 )/.test(k.deliverTo) ? k.deliverTo : `${k.deliverTo} 桌`;
   return where === to ? '' : `送 ${to}`;
 }
 

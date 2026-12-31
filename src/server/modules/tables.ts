@@ -176,8 +176,8 @@ export async function tablesBoard(db: Db, deps: Deps): Promise<TablesBoard> {
     WHERE (t.active OR s.id IS NOT NULL) AND t.store_id = ${currentStoreId()}
     ORDER BY t.sort_order, t.id`;
   // 拼台（8.1.39）：同一张桌上另外几拨客人的单
-  const sharedRows = await db<{ tableId: number; id: number; sessionNo: string; guests: number; guestLabel: string; amount: number }[]>`
-    SELECT s.table_id, s.id, s.session_no, s.guests, s.guest_label, ${netTableBillAmountSql(db)} AS amount
+  const sharedRows = await db<{ tableId: number; id: number; sessionNo: string; guests: number; guestLabel: string; amount: number; kind: SessionKind }[]>`
+    SELECT s.table_id, s.id, s.session_no, s.guests, s.guest_label, ${netTableBillAmountSql(db)} AS amount, s.kind
     FROM table_sessions s JOIN bills b ON b.id = s.bill_id
     WHERE s.status = 'open' AND s.parked_at IS NULL AND s.store_id = ${currentStoreId()}
       AND s.id NOT IN (SELECT y.id FROM table_sessions y WHERE y.table_id = s.table_id AND y.status = 'open' AND y.parked_at IS NULL ORDER BY y.shared, y.id LIMIT 1)
@@ -187,7 +187,8 @@ export async function tablesBoard(db: Db, deps: Deps): Promise<TablesBoard> {
     ? await db<NonNullable<TablesBoard['tables'][number]['session']>[]>`
         SELECT s.id, s.session_no, s.table_id, s.guests, s.guest_label, s.member_id, m.name AS member_name, s.opened_at, s.kind,
                st.display_name AS opened_by_name, ${netTableBillAmountSql(db)} AS amount, b.line_count,
-               (SELECT coalesce(sum(k.quantity), 0) FROM kitchen_items k
+               -- 分次上的减掉已经上过的份数，和上菜页「还差」同一个数（试营业前排查，2026-12-31）
+               (SELECT coalesce(sum(k.quantity - k.served_qty), 0) FROM kitchen_items k
                 WHERE k.table_session_id = s.id AND k.status IN ('queued', 'cooking', 'done'))::int AS pending_dishes, s.merged_into,
                -- 8.2.30 待催：最早一道下了单、还没出餐的菜（等叫的不算）
                (SELECT min(k.created_at) FROM kitchen_items k

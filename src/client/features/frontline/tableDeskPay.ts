@@ -305,10 +305,9 @@ export async function roomCloseFlow(c: FlowCtx, t: Tile, pending: readonly Pendi
   if (c.blocked()) return;
   const s = t.session!;
   if (s.pendingDishes > 0) {
-    const listed = pending.reduce((sum, dish) => sum + dish.quantity, 0);
+    // 看板的「待上」也是减掉已经上了的（试营业前排查，2026-12-31）；明细还没读到、和看板对不上时照样拦结单，不报份数
     const remaining = pending.reduce((sum, dish) => sum + Math.max(0, dish.quantity - (dish.servedQty ?? 0)), 0);
-    // 明细还没读到或两份数据不同步时，仍拦结单，别拿看板的原始份数冒充余量。
-    const warning = listed === s.pendingDishes && remaining > 0 ? `还有 ${remaining} 份菜没上` : '还有菜没上';
+    const warning = remaining === s.pendingDishes ? `还有 ${remaining} 份菜没上` : '还有菜没上';
     return c.no(`${t.name} ${warning}，先不能结单`, '先去上菜；不要了的选中那道按 Del 退掉，再结单');
   }
   const v = await c.kit.askFor({

@@ -796,6 +796,18 @@ describe('下单', () => {
     await mapItems(ctx, [{ id: offId, stationId }]);
     expect(await code(order([{ itemId: offId, quantity: 1 }], 100))).toBe('DISH_NOT_ON_MENU');
     expect(await code(order([{ itemId: item['搓澡']!, quantity: 1 }], 6800))).toBe('DISH_NOT_ON_MENU');
+    // 称重、时价的要服务员现场定价：平板先写「请找服务员点」，不让加进去（原来最后一步整单被拒，连别的菜一起；试营业前排查，2026-12-31）
+    const mode = (priceMode: string) => api(ctx.app, ctx.owner, 'POST', `/api/dining/dishes/${item['干锅杂菌']}/price-mode`, { priceMode });
+    const mushroom = async () =>
+      (await api<EmenuMenu>(ctx.app, pad, 'GET', '/api/emenu/menu')).body.categories
+        .flatMap((c) => c.pages.flatMap((p) => p.dishes))
+        .flatMap((x) => x?.specs ?? [])
+        .find((sp) => sp.itemId === item['干锅杂菌'])!.state;
+    expect(await mushroom()).toBe('ok');
+    expect((await mode('weight')).status).toBe(200);
+    expect(await mushroom()).toBe('unavailable');
+    expect((await mode('fixed')).status).toBe(200);
+    expect(await mushroom()).toBe('ok');
     // 菜品图文停用
     const d = (await admin()).dishes.find((x) => x.id === dish.mushroom)!;
     await api(ctx.app, ctx.owner, 'PUT', `/api/admin/emenu/dishes/${d.id}`, { ...d, specs: d.specs.map((s) => ({ itemId: s.itemId, label: s.label })), active: false });

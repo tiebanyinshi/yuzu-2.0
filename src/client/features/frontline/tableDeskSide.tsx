@@ -247,12 +247,13 @@ export function DetailBox({
               onClick={() => onLine(i)}
               data-testid={`tables-line-${l.name}`}
               className={cn(
-                'tap relative flex w-full items-center gap-2 rounded-[10px] border px-2.5 py-1.5 text-left',
+                // 手持（商米 V3）上菜名占满一行、状态和金额换到下一行：原来「厨房没收到纸单」把菜名压得只剩一个字（试营业前排查，2026-12-31）
+                'tap relative flex w-full items-center gap-2 rounded-[10px] border px-2.5 py-1.5 text-left max-sm:flex-wrap max-sm:justify-end max-sm:gap-y-0.5',
                 i === cur ? 'border-yuzu bg-yuzu-soft/40' : 'border-transparent',
                 l.voided && 'opacity-60',
               )}
             >
-              <span className="min-w-0 flex-1">
+              <span className="min-w-0 flex-1 max-sm:basis-full">
                 <span className={cn('block truncate text-[13.5px] font-semibold', l.voided && !l.gift && 'line-through')}>
                   {l.name} <span className="num text-ink-3">×{l.quantity}</span>
                 </span>

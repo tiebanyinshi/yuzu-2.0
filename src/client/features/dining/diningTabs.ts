@@ -32,7 +32,7 @@ export const DINING_TABS: readonly DiningTab[] = [
     key: 'entry',
     label: '餐厅入口',
     perms: ['dining.orderRestaurant'],
-    subtitle: '刷手牌登记进餐：含餐的这一餐抵扣成 0，裸票按时段价记在手牌上；登记了的客人点餐厅的菜不另收，最后在前台结账',
+    subtitle: '刷手牌登记进餐：含餐的这一餐抵扣成 0，裸票按时段价记在手牌上；另外点餐厅的菜照价收，最后在前台结账',
     // 8.3.20 换成新版（餐饮第 1 步，FRONTLINE_MERGE.md 第 4 节）；8.3.23 旧版删了（QM9）
     impl: 'new',
   },

@@ -192,6 +192,8 @@ interface SpecRow {
   /** SKU 表的出餐时间（菜单配置 MC8 / 菜品 SKU 表）：勾的餐段、自己设的售卖时段 */
   salePeriods: string[] | null;
   saleWindows: DishWindow[] | null;
+  /** 称重、时价的（要现场定价）：平板写「请找服务员点」 */
+  priceMode: string;
 }
 
 /**
@@ -272,7 +274,7 @@ export async function dishViews(
   const specs = await db<SpecRow[]>`
     SELECT sp.dish_id, sp.item_id, sp.label, sp.label_en, i.active AS item_active, i.technician_required, (st.id IS NOT NULL) AS in_kitchen, ${pricesColumn(db)} AS prices,
            (SELECT dl.remaining FROM dish_limits dl WHERE dl.item_id = i.id AND dl.business_date = ${today}) AS remaining,
-           i.category, i.dining_outlet, i.dining_group, st.name AS station_name, i.sale_periods, i.sale_windows
+           i.category, i.dining_outlet, i.dining_group, st.name AS station_name, i.sale_periods, i.sale_windows, i.price_mode
     FROM emenu_dish_specs sp JOIN service_items i ON i.id = sp.item_id LEFT JOIN kitchen_stations st ON st.id = i.station_id AND st.active
     WHERE sp.dish_id IN ${db(ids)} ORDER BY sp.dish_id, sp.sort_no, sp.item_id`;
   const blocked = place?.at
@@ -311,7 +313,9 @@ export async function dishViews(
           // 现在不在出餐时间（与下单核对的 assertOnSale 同一套：勾的餐段、自己的售卖时段、水吧果吧的供应时间）
           const sale = place ? saleFields({ salePeriods: normalizeSalePeriods((s.salePeriods ?? []).filter(isSalePeriod)), saleWindows: s.saleWindows }, outletOf(s), place.rules, place.minute) : null;
           const closed = !!sale && 'offSale' in sale && sale.offSale === true;
-          const state: EmenuSpecState = off ? 'off' : closed ? 'closed' : orderable && !orderable(s) ? 'unavailable' : remaining === 0 ? 'sold_out' : 'ok';
+          // 称重、时价的平板点不了（下单时整单被拒，连别的菜一起，SM 餐饮优化说明第 2 节）：先写「请找服务员点」，不让加进去（试营业前排查，2026-12-31）
+          const ask = (orderable && !orderable(s)) || (!!place && s.priceMode !== 'fixed');
+          const state: EmenuSpecState = off ? 'off' : closed ? 'closed' : ask ? 'unavailable' : remaining === 0 ? 'sold_out' : 'ok';
           const opensAt = state === 'closed' && sale && 'saleWindows' in sale ? nextOpen(sale.saleWindows, place!.minute) : undefined;
           const o = options.get(Number(s.itemId))?.view;
           return {

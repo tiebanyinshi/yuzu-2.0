@@ -184,6 +184,31 @@ test('点单与厨房出品', async ({ step }) => {
     await expect(ctx.sql`UPDATE kitchen_items SET status = 'queued', done_at = NULL, served_at = NULL WHERE id = ${k!.id}`).rejects.toThrow('出品状态不能');
     await expect(ctx.sql`DELETE FROM kitchen_items WHERE id = ${k!.id}`).rejects.toThrow('禁止删除');
   });
+  await step('昨晚的单换了营业日才上：看板上还有它、撤得回来（试营业前排查，2026-12-31）；昨天就上完的不列', async () => {
+    const v = await enter();
+    await order(
+      v.id,
+      [
+        { itemId: item['拍黄瓜']!, quantity: 1 },
+        { itemId: item['宫保鸡丁']!, quantity: 1 },
+      ],
+      1800 + 4800,
+    );
+    const [late, old] = await itemsOf(v.id);
+    for (const k of [late!, old!]) {
+      expect((await act(k.id, 'done')).status).toBe(200);
+      expect((await act(k.id, 'serve')).status).toBe(200);
+    }
+    await ctx.sql.begin(async (tx) => {
+      await tx`SET LOCAL session_replication_role = replica`;
+      await tx`UPDATE kitchen_items SET business_date = business_date - 1 WHERE id IN (${late!.id}, ${old!.id})`;
+      await tx`UPDATE kitchen_items SET served_at = served_at - interval '1 day', done_at = done_at - interval '1 day', created_at = created_at - interval '1 day' WHERE id = ${old!.id}`;
+    });
+    const recent = (await itemsOf(v.id)).map((k) => k.id);
+    expect(recent).toContain(late!.id);
+    expect(recent).not.toContain(old!.id);
+    expect((await act(late!.id, 'undo', cook, 'served')).status).toBe(200);
+  });
   await step('连点两下「撤回」只退一步；只有点单权限的岗位只能上菜与撤回上菜（在锁内判断）', async () => {
     const v = await enter();
     await order(
@@ -212,6 +237,15 @@ test('点单与厨房出品', async ({ step }) => {
       expect((await act(b!.id, 'undo', duty, 'served')).status).toBe(200);
       expect((await act(b!.id, 'undo', duty, 'done')).body.error.code).toBe('KITCHEN_ONLY');
       expect((await itemsOf(v.id)).find((k) => k.id === b!.id)!.status).toBe('done');
+      // 分次上了几份、还没上齐的，服务员自己也撤得回（试营业前排查，2026-12-31）：只清已上份数，不动厨房那一步；重按被拒
+      await order(v.id, [{ itemId: item['拍黄瓜']!, quantity: 2 }], 3600);
+      const two = (await itemsOf(v.id)).find((k) => k.quantity === 2)!;
+      const partial = (servedQty: number, action: string, body: object = {}) => api(ctx.app, duty, 'POST', `/api/kitchen/items/${two.id}/${action}`, { from: 'done', servedQty, ...body });
+      expect((await act(two.id, 'done', cook)).status).toBe(200);
+      expect((await partial(0, 'serve', { quantity: 1 })).status).toBe(200);
+      expect((await partial(1, 'undo')).status).toBe(200);
+      expect((await itemsOf(v.id)).find((k) => k.id === two.id)).toMatchObject({ status: 'done', servedQty: 0 });
+      expect((await partial(1, 'undo')).body.error.code).toBe('DISH_CHANGED');
       expect((await api(ctx.app, duty, 'PUT', `/api/kitchen/limits/${item['拍黄瓜']}`, { remaining: 3 })).status).toBe(403);
     } finally {
       expect((await setDuty(before)).status).toBe(200);

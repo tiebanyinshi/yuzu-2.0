@@ -47,7 +47,7 @@ export function briefOf(d: TableSessionDetail): TableSessionBrief {
     openedByName: d.openedByName,
     amount: d.amount,
     lineCount: d.lines.filter((l) => l.status === 'active').length,
-    pendingDishes: d.pending.reduce((n, p) => n + p.quantity, 0),
+    pendingDishes: d.pending.reduce((n, p) => n + Math.max(0, p.quantity - (p.servedQty ?? 0)), 0),
     mergedInto: d.mergedInto?.sessionId ?? null,
     oldestWaitingAt: waiting.length ? waiting.sort()[0]! : null,
   };

@@ -862,6 +862,13 @@ test.describe('前端线 · 桌台（新版）· 照旧版补的（8.3.25）', (
       const shared = (await getJson<TablesBoard>(page, '/api/dining/tables')).tables.find((t) => t.name === C1)!.shared![0]!;
       await orderVia(page, shared.id, dish);
       await expect(page.getByTestId('tables-detail').getByTestId(`tables-line-${dish.name}`)).toHaveCount(1, { timeout: 25_000 });
+      // 拼的那张上按回车加菜：点单页认得是拼的这一张，不说「没有开着的台」（试营业前排查，2026-12-31）
+      await page.keyboard.press('Enter');
+      await expect(page.getByTestId('order-target')).toContainText(`桌 ${C1}`, { timeout: 25_000 });
+      await page.goto(NEW_URL);
+      await typeEnter(page, C1);
+      await page.getByTestId(`tables-bill-${shared.sessionNo}`).click();
+      await expect(page.getByTestId('tables-detail').getByTestId(`tables-line-${dish.name}`)).toHaveCount(1, { timeout: 25_000 });
       await more(page, /^1\s*结账/);
       const one = nextCheckout(page);
       await pick(page, /人民币现金/);

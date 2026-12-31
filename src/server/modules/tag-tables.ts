@@ -53,7 +53,7 @@ export async function tagTableStats(db: Db, sessionIds: number[]): Promise<Map<n
     SELECT tgs.id, h.code AS tag_code, v.status <> 'open' AS tag_left,
            coalesce(sum(coalesce(ld.final_amount, l.amount)) FILTER (WHERE l.status = 'active'), 0)::bigint AS amount,
            (count(*) FILTER (WHERE l.status = 'active'))::int AS line_count,
-           coalesce(sum(k.quantity) FILTER (WHERE k.status IN ('queued', 'cooking', 'done')), 0)::int AS pending_dishes,
+           coalesce(sum(k.quantity - k.served_qty) FILTER (WHERE k.status IN ('queued', 'cooking', 'done')), 0)::int AS pending_dishes,
            min(k.created_at) FILTER (WHERE k.status IN ('queued', 'cooking') AND NOT k.hold) AS oldest_waiting_at
     FROM table_sessions tgs JOIN dining_tables tgd ON tgd.id = tgs.table_id JOIN visits v ON v.id = tgs.visit_id JOIN hand_tags h ON h.id = v.tag_id
     LEFT JOIN kitchen_items k ON ${ofTagTable(db)}

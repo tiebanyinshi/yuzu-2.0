@@ -220,11 +220,14 @@ const cellOf = (k: KitchenItem): { key: string; label: string; group: CellGroup 
 
 const GROUP_ORDER: CellGroup[] = ['table', 'room', 'tag', 'other'];
 
+/** 上一拨客人没划掉的：人走了、桌子又给了别人或清好了台（tableReused；平板刷手牌开的台看 tableCleared）。不再列在传菜口和「卡住了」 */
+const leftBehind = (k: KitchenItem) => k.visitClosed && !!(k.tableReused || k.tableCleared);
+
 /** 传菜口一格一格：后厨的菜（水吧、果吧不进），还没上的；有做好了的格子排前面，可以走的最前 */
 export function passCells(board: KitchenBoard, now: number): PassCell[] {
   const map = new Map<string, PassCell>();
   for (const k of board.items) {
-    if (isBarItem(k) || !(k.status === 'queued' || k.status === 'cooking' || k.status === 'done')) continue;
+    if (isBarItem(k) || leftBehind(k) || !(k.status === 'queued' || k.status === 'cooking' || k.status === 'done')) continue;
     const c = cellOf(k);
     let cell = map.get(c.key);
     if (!cell) {
@@ -291,11 +294,11 @@ export function stuckList(board: KitchenBoard, now: number): Stuck[] {
   const out: Stuck[] = [];
   const stations = new Set(deskStations(board).map((s) => s.id));
   for (const k of board.items) {
-    if (isBarItem(k) || !stations.has(k.stationId)) continue;
+    if (isBarItem(k) || leftBehind(k) || !stations.has(k.stationId)) continue;
     if (k.status === 'done' && board.rules.trackServed && k.doneAt) {
       if (k.paper) continue;
       const m = kitchenElapsed(k.doneAt, now);
-      if (m >= PASS_STUCK_MINUTES) out.push({ key: `d${k.id}`, text: `${placeOf(k)} ${k.name} ×${k.quantity}`, sub: `做好 ${m} 分钟还没上（压在传菜口）· ${k.stationName}` });
+      if (m >= PASS_STUCK_MINUTES) out.push({ key: `d${k.id}`, text: `${placeOf(k)} ${k.name} ×${leftOf(k)}`, sub: `做好 ${m} 分钟还没上（压在传菜口）· ${k.stationName}` });
     } else if ((k.status === 'queued' || k.status === 'cooking') && !k.hold) {
       const m = kitchenElapsed(k.createdAt, now);
       if (m >= board.rules.warnMinutes)

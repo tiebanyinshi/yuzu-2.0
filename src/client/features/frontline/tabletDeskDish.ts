@@ -1,7 +1,7 @@
 /**
  * 前端线第三波：平板点餐与上菜新版对一桌菜的几个动作（就地问一句，不弹窗；页面在 TabletDeskPage.tsx）：
  *   · Enter 划菜：全部或哪几道，多份的问「上了几份」（POST /api/kitchen/items/:id/serve，带 quantity 与看到的已上份数）；
- *   · F7 撤回划菜：一次上齐的回到「已出餐」（POST /api/kitchen/items/:id/undo）；分次上了几份的撤回暂未开放（服务员撤不了，KITCHEN_ONLY）；
+ *   · F7 撤回划菜：一次上齐的回到「已出餐」（POST /api/kitchen/items/:id/undo）；分次上了几份、还没上齐的，已上份数清零（2026-12-31 起服务员自己能撤）；
  *   · F3 起菜、F5 加急（POST /api/dining/items/flags，一次多道）、F4 催菜（POST /api/dining/items/:id/rush，整桌逐道调；需求方 4 A）；
  *   · F8 退菜：选哪一道（还没上的，和已经上桌的「记一笔退菜」）、责任岗位、原因；超过小额上限要经理当场授权（柚子的 AuthorizeDialog，
  *     页面给 grant），提交审批暂未开放。出品单不带账单明细编号：没上的读开台详情或按手牌读点过没上的（pending），
@@ -46,7 +46,7 @@ export type GrantAsk = (req: LineVoidGrantRequest, lines: string[]) => Promise<s
 export function dishErr(e: unknown): string {
   if (e instanceof UncertainError) return '网络断了，没收到结果：先看这一桌刷新后的状态再决定（重按不会多上、多退，服务端会核对）';
   if (e instanceof ApiError && e.code === 'DISH_CHANGED') return '这道菜的状态刚刚变了（别的终端动过），看刷新后的再按';
-  if (e instanceof ApiError && e.code === 'KITCHEN_ONLY') return '服务员撤不了：分次上的、还没上齐的请厨房在出品屏上撤回';
+  if (e instanceof ApiError && e.code === 'KITCHEN_ONLY') return '服务员只能撤回划菜；出餐、开始做请厨房在出品屏上撤回';
   return errorMessage(e);
 }
 
@@ -127,27 +127,32 @@ export async function serveFlow(c: DishCtx, r: DeskRow) {
   c.say(`${r.label} 划菜：${ok.join('、')} 已上`, [`还差 ${Math.max(0, left)} 道；划错了按 F7 撤回`, ...bad.map((b) => `没划上 ${b}`)].join('\n'), r, bad.length ? 'warn' : 'ok');
 }
 
-/** F7 撤回划菜：一次上齐的（已上菜）回到「已出餐」；最近上的排第一，回车就是它 */
+/** F7 撤回划菜：一次上齐的（已上菜）回到「已出餐」，最近上的排第一，回车就是它；分次上了几份的排后面，已上份数清零 */
 export async function undoFlow(c: DishCtx, r: DeskRow) {
   const served = r.items.filter((k) => k.status === 'served').sort((a, b) => (b.servedAt ?? '').localeCompare(a.servedAt ?? ''));
   const partial = r.items.filter((k) => k.status === 'done' && (k.servedQty ?? 0) > 0);
   if (!served.length && !partial.length) return c.no(`${r.label} 没有可以撤回的划菜`);
-  if (!served.length) return c.no(`分次上的撤回暂未开放：${partial.map((k) => `${k.name} 已上 ${k.servedQty}/${k.quantity}`).join('、')}`, '服务员只能撤回已经上齐的；还没上齐的请厨房在出品屏上撤回');
   const v = await c.kit.askFor({
     title: `撤回划菜 · ${r.label}`,
-    prompt: '撤回哪一道？回车是最近上的那一道。撤回以后回到「已出餐」，已上份数清零',
+    prompt: `撤回哪一道？回车是${served.length ? '最近上的那一道' : '第一道'}。撤回以后回到「已出餐」，已上份数清零`,
     options: [
       ...served.slice(0, 8).map((k) => ({ label: `${k.name} ×${k.quantity}`, sub: `${k.servedAt ? formatTime(k.servedAt) : ''} 上的 · 回到「已出餐」`, value: `#${k.id}` })),
-      ...partial.slice(0, Math.max(0, 9 - Math.min(8, served.length))).map((k) => ({ label: `${k.name} 已上 ${k.servedQty}/${k.quantity}`, sub: '分次上的撤回暂未开放', value: `p#${k.id}` })),
+      ...partial
+        .slice(0, Math.max(0, 9 - Math.min(8, served.length)))
+        .map((k) => ({ label: `${k.name} 已上 ${k.servedQty}/${k.quantity}`, sub: '还没上齐 · 已上份数清零，送到桌上再重新划', value: `#${k.id}` })),
     ],
   });
   if (v === null) return;
-  if (v.startsWith('p#')) return c.no('分次上的撤回暂未开放', '服务员只能撤回已经上齐的；还没上齐的请厨房在出品屏上撤回');
-  const k = served.find((x) => `#${x.id}` === v);
+  const k = [...served, ...partial].find((x) => `#${x.id}` === v);
   if (!k) return c.no(`没看懂「${v}」`, '按数字键选，或 ↑↓ 再回车');
+  const all = k.status === 'served';
   await doing(c, r, `撤回 ${r.label} 的划菜`, `撤回没成：${k.name}`, async () => {
-    c.setBoard(await api.post<KitchenBoard>(`/api/kitchen/items/${k.id}/undo`, { from: 'served', servedQty: k.servedQty ?? k.quantity }));
-    c.say(`${r.label} 撤回了划菜：${k.name} ×${k.quantity} 回到「已出餐」`, '送到桌上以后再按 Enter 划掉', r);
+    c.setBoard(await api.post<KitchenBoard>(`/api/kitchen/items/${k.id}/undo`, { from: k.status, servedQty: k.servedQty ?? (all ? k.quantity : 0) }));
+    c.say(
+      all ? `${r.label} 撤回了划菜：${k.name} ×${k.quantity} 回到「已出餐」` : `${r.label} 撤回了划菜：${k.name} 上过的 ${k.servedQty} 份清零，还差 ${k.quantity} 份`,
+      '送到桌上以后再按 Enter 划掉',
+      r,
+    );
   });
 }
 

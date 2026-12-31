@@ -412,7 +412,9 @@ export function useBarOrder(o: { kit: ReturnType<typeof useAsk>; outlet: BarOutl
     });
     const outlets = BAR_OUTLETS.filter((x) => submission.sent.some((l) => l.dishId !== null && dishOf(l.dishId)?.outlet === x));
     const cups = cupsOf(submission.sent);
-    o.onPlaced({ who: whoOf(t), outlets, orderNo: order?.orderNo ?? null, pickupNo: order?.pickup?.no ?? null, cups, amount: op.pending?.amount ?? due, marks });
+    // 金额照点菜单上这一单的：赠的那一杯、免费的水果是 ¥0（试营业前排查，2026-12-31：原来写单里的原价，客人问多少钱会报错数）
+    const amount = order ? order.lines.reduce((n, l) => n + (l.state === 'voided' ? 0 : l.amount), 0) : (op.pending?.amount ?? due);
+    o.onPlaced({ who: whoOf(t), outlets, orderNo: order?.orderNo ?? null, pickupNo: order?.pickup?.no ?? null, cups, amount, marks });
     setCart([]);
     setOrderNote('');
     setTarget(null);

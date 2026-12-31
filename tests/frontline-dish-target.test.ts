@@ -1,7 +1,7 @@
 // 吧台、点单页敲一个号找「点给谁」（dishOrderKit.ts 的 whichTarget，两页共用）：点不了的当场说，说的是这个岗位照着就能做的（试营业前排查，2026-12-31）。
 import { expect } from 'vitest';
 import { test } from './steps';
-import { onThisTag, whichTarget } from '../src/client/features/frontline/dishOrderKit';
+import { onThisTag, tableBillOf, whichTarget } from '../src/client/features/frontline/dishOrderKit';
 import type { DiningGuest, TablesBoard } from '../src/shared/dining';
 import { ALL_PERMISSIONS } from '../src/shared/permissions';
 import { positionDefaults, type BuiltinPositionKey } from '../src/shared/positions';
@@ -70,5 +70,38 @@ test('按房号找到客人、那间房没开放点单：选人这一刻就说�
   });
   await step('都开着、按手牌找到的：不说', async () => {
     for (const p of [{}, { via: 'tag', deliverRoom: undefined }] satisfies Partial<DiningGuest>[]) expect((await enter('dining.staff', { code: 'R201', byRoom: guest(p) })).said).toEqual([]);
+  });
+});
+
+// 拼台（8.1.39）：原来只认桌上的主单——桌台页选拼台的那张点「加菜」变成「这一桌已经不在用餐中了」，手敲桌号只给主单，菜记到同桌别人的账上
+test('拼台的桌：点给哪一张单要认得、要问清楚', async ({ step }) => {
+  const shared = {
+    ...table('A04'),
+    area: '大厅',
+    session: { id: 11, sessionNo: 'KT-0001', guests: 4, guestLabel: '', memberName: '李女士', kind: 'regular' },
+    shared: [{ id: 12, sessionNo: 'KT-0002', guests: 2, guestLabel: '靠窗两位', amount: 0, kind: 'buffet' }],
+  } as unknown as TablesBoard['tables'][number];
+  await step('按开台编号找：主单、拼台的那张都找得到；刷手牌开的台不算（挂手牌点）；不在用餐的没有', () => {
+    const tables = [table('A03'), shared, { ...table('B01'), session: { id: 21, kind: 'tag' } } as unknown as TablesBoard['tables'][number]];
+    expect(tableBillOf(tables, 11)).toEqual({ bill: { sessionId: 11, name: 'A04', guests: 4, label: '李女士' }, area: '大厅', buffet: false });
+    expect(tableBillOf(tables, 12)).toEqual({ bill: { sessionId: 12, name: 'A04', guests: 2, label: '靠窗两位' }, area: '大厅', buffet: true });
+    expect([tableBillOf(tables, 21), tableBillOf(tables, 99)]).toEqual([null, null]);
+  });
+  await step('手敲桌号：两张单都列出来问点给谁，选哪张就点给哪张；没拼台的照旧直接用', async () => {
+    const asked: { label: string; sub?: string }[][] = [];
+    const kit = {
+      session: null,
+      askFor: async (q: { options: { label: string; sub?: string; value: string }[] }) => (asked.push(q.options.map(({ label, sub }) => ({ label, sub }))), '1'),
+    } as unknown as Parameters<typeof whichTarget>[0]['kit'];
+    const find = (t: TablesBoard['tables'][number]) => whichTarget({ kit, toast: () => undefined, code: 'A04', byTag: none, byRoom: none, table: t, again: '点菜' });
+    expect(await find(shared)).toEqual({ kind: 'table', sessionId: 12, name: 'A04', guests: 2, label: '靠窗两位' });
+    expect(asked).toEqual([
+      [
+        { label: '桌 A04 · 李女士', sub: '4 位 · 桌台结账 · 单 KT-0001' },
+        { label: '桌 A04 · 靠窗两位', sub: '拼台 · 2 位 · 单 KT-0002' },
+      ],
+    ]);
+    expect(await find({ ...shared, shared: [] })).toEqual({ kind: 'table', sessionId: 11, name: 'A04', guests: 4, label: '李女士' });
+    expect(asked).toHaveLength(1);
   });
 });

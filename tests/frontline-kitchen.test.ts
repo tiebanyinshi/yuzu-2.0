@@ -132,6 +132,16 @@ test('传菜口：一桌、一张手牌、一个房间一格（需求方第 8 �
     const b = board([item({ status: 'done', doneAt: minsAgo(10) })], { rules: { ...DEFAULT_DINING_RULES, trackServed: false, warnMinutes: 15 } });
     expect(passCells(b, NOW)[0]!.pressed).toBe(false);
   });
+  await checkStep('上一拨客人没划掉的（桌子给了别人、清好了台）不列、也不算卡住；只结了账、桌子还没清的照列', () => {
+    const old = { tableSessionId: 7, tableName: 'A1', visitId: null, tagCode: null, status: 'done' as const, doneAt: minsAgo(9), visitClosed: true };
+    const b = board([
+      item({ ...old, tableReused: true }),
+      item({ ...old, tableSessionId: 8, tableName: 'A2' }),
+      item({ tagCode: 'A8009', visitClosed: true, tableCleared: true, createdAt: minsAgo(40) }),
+    ]);
+    expect(passCells(b, NOW).map((c) => c.label)).toEqual(['桌 A2']);
+    expect(stuckList(b, NOW).map((s) => s.text)).toEqual(['桌 A2 宫保鸡丁 ×1']);
+  });
   await checkStep('敲手牌号、桌号筛到那一格', () => {
     const cells = passCells(board([item({ visitId: 900, tagCode: 'A8001' }), item({ tableSessionId: 3, tableName: 'B04', visitId: null, tagCode: null })]), NOW);
     expect(cells.filter((c) => cellMatches(c, 'a8001')).map((c) => c.label)).toEqual(['手牌 A8001']);

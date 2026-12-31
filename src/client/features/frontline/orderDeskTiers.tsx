@@ -16,6 +16,7 @@ import { roomSetGuestsText } from '@shared/room-sets';
 import { serverNowMs } from '../../lib/serverClock';
 import { cn } from '../../lib/utils';
 import { Kbd, Select } from '../../components/ui';
+import { tableBillOf } from './dishOrderKit';
 import { useDeviceFloor } from './orderDeskFloor';
 import type { Target } from './orderDeskCart';
 
@@ -46,7 +47,7 @@ export function useMenuTiers(args: {
   const { dishes, zones, target, seat, tables, outlet, mealPeriods, meal } = args;
   const [deviceFloor, setDeviceFloor] = useDeviceFloor(args.storeId);
   const floorsOn = zones.length > 0 && dishes.some((d) => !!d.zoneIds?.length);
-  const tableArea = target?.kind === 'table' ? tables?.find((x) => x.session?.id === target.sessionId)?.area : seat?.area;
+  const tableArea = target?.kind === 'table' ? tableBillOf(tables ?? [], target.sessionId)?.area : seat?.area;
   const tableName = target?.kind === 'table' ? target.name : (seat?.name ?? '');
   const tableZone = tableArea === undefined ? undefined : (zones.find((z) => z.name === tableArea) ?? null);
   const deviceZone = zones.find((z) => z.id === deviceFloor && z.active) ?? null;
