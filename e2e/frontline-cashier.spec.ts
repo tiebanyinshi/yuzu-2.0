@@ -21,8 +21,9 @@
 // 依赖演示数据（seed-demo、seed-frontdesk-demo：店主 linlan、前台 xiaozhou，密码 yuzu2026；仅独立演示库）。
 // 只读的几条不发牌、不收款：挑一张此刻在店的手牌打开看。完整流程自己发牌、自己结掉；自己开的班结束时交掉，可重复执行。
 import { randomUUID } from 'node:crypto';
-import { expect, test, type Browser, type Page } from '@playwright/test';
+import { expect, test, type Browser, type Page, type Route } from '@playwright/test';
 import { getJson } from './api';
+import type { CheckoutSummary } from '../src/shared/checkout';
 import { KITCHEN_STATUS_LABELS } from '../src/shared/dining';
 import { formatYuan } from '../src/shared/money';
 import { pinyinInitials } from '../src/shared/pinyin-initials';
@@ -1049,6 +1050,7 @@ test.describe('前端线 · 收银台（新版）· 现金结账', () => {
     // 扫码通道只在这一页固定成开着（不改门店设置）：走通道开着的店的流程，默认扫码支付、↓ 换人民币现金。
     // 不固定的话跟着环境变：CI 没开模拟通道，默认就是人民币现金（通道没开的流程见「扫码通道没开」那一条）
     await page.route('**/api/pay/terminal/status', (route) => route.fulfill({ json: { mode: 'mock', enabled: true } }));
+    await page.clock.install();
     await login(page, 'xiaozhou');
     // 结账是收款，要在班次里：没开班就临时开一个，结束时按应有现金交掉
     const shiftRes = await page.request.post('/api/shifts', { data: { openingCash: 0 } });
@@ -1120,7 +1122,66 @@ test.describe('前端线 · 收银台（新版）· 现金结账', () => {
       await expect(page.getByTestId('pay-row-cash').getByTestId('pay-row-method')).toHaveValue('cash');
       await page.getByTestId('cashier-search').focus();
       await page.keyboard.press('Enter');
+      const checkouts = () => getJson<CheckoutSummary[]>(page, '/api/frontdesk/checkouts');
+      const before = new Set((await checkouts()).map((c) => c.id));
+      // #1195：先让服务端结清，升级锁住页面后才丢掉回包。写请求和原号查回都走真实接口。
+      const posts: Route[] = [];
+      const lookups: string[] = [];
+      await page.route('**/api/frontdesk/checkouts', (route) => {
+        if (route.request().method() !== 'POST') return route.continue();
+        posts.push(route);
+        if (posts.length > 1) return route.abort();
+      });
+      page.on('request', (req) => {
+        const { pathname, search } = new URL(req.url());
+        if (pathname.startsWith('/api/frontdesk/ops/')) lookups.push(`${req.method()} ${pathname}${search}`);
+      });
       await settleNow(page);
+      await expect.poll(() => posts.length).toBe(1);
+      const post = posts[0]!;
+      const body = post.request().postDataJSON();
+      const stored = await post.fetch({ maxRedirects: 0 });
+      await expect(stored).toBeOK();
+      const { id } = await stored.json();
+      expect(id).toBeGreaterThan(0);
+
+      const pending = () => page.evaluate(() => JSON.parse(localStorage.getItem('yuzu.frontdeskPending.v1') ?? '[]'));
+      const original = [`GET /api/frontdesk/ops/${body.clientKey}?type=checkout`];
+      await test.step('结清后升级、回包丢失，恢复时再次短断，自动查回一次', async () => {
+        const screen = page.getByTestId('upgrade-screen');
+        const ping = '**/api/ping';
+        const probe = () => Promise.all([page.waitForResponse(ping), page.evaluate(() => window.dispatchEvent(new Event('online')))]);
+        const normal = await (await page.request.get('/api/ping')).json();
+        await page.clock.pauseAt(new Date((await page.evaluate(() => Date.now())) + 1000));
+        await page.route(ping, (route) => route.fulfill({ json: { ...normal, upgradeRemainingMs: 60_000 } }));
+        await probe();
+        await expect(screen).toBeVisible();
+        await Promise.all([page.waitForResponse(ping), post.abort('connectionreset')]);
+        await expect(page.getByTestId('pay-locked')).toContainText('先查回，不要再收钱');
+        expect(await pending()).toMatchObject([{ key: body.clientKey, type: 'checkout', body }]);
+
+        // 首次恢复后立刻再断。让旧错峰计时（最多 2 秒）在检查中到期，不能靠一分钟后的轮询补救。
+        await page.unroute(ping);
+        await probe();
+        await expect(screen).toHaveCount(0);
+        await page.route(
+          ping,
+          async (route) => {
+            await page.clock.fastForward(2000);
+            await route.abort('connectionreset');
+          },
+          { times: 1 },
+        );
+        await Promise.all([page.waitForEvent('requestfailed', (req) => req.url().endsWith('/api/ping')), page.evaluate(() => window.dispatchEvent(new Event('offline')))]);
+        expect(lookups).toEqual([]);
+        expect(posts).toHaveLength(1);
+        // 连续成功也只唤醒一次。第二次心跳发出时，第一次检查已结束，推进完整的错峰窗口。
+        await probe();
+        await probe();
+        await page.clock.fastForward(2000);
+        await page.clock.resume();
+        await expect.poll(() => lookups, '再次连通应自动按原编号查回').toEqual(original);
+      });
       const done = page.getByTestId('checkout-done');
       await expect(done).toContainText('已结清', { timeout: 30_000 });
       await expect(done).toContainText(`手牌 ${tag} 已释放`);
@@ -1135,12 +1196,18 @@ test.describe('前端线 · 收银台（新版）· 现金结账', () => {
       // 库里：这张牌空出来了，这次来访已结账，结账单是一笔现金、金额对
       expect((await boardTags(page)).find((t) => t.code === tag)!.visit).toBeNull();
       expect((await getJson<{ status: string }>(page, `/api/frontdesk/visits/${visitId}`)).status).not.toBe('open');
-      const list = await getJson<{ id: number; checkoutNo: string; tagCodes: string[]; status: string }[]>(page, '/api/frontdesk/checkouts');
+      const list = await checkouts();
       const mine = list.find((c) => c.status === 'completed' && c.tagCodes.includes(tag!));
       expect(mine, '结账记录里有这张牌').toBeTruthy();
       const detail = await getJson<{ totalAmount: number; payments: { method: string; amount: number }[] }>(page, `/api/frontdesk/checkouts/${mine!.id}`);
+      expect(mine!.id).toBe(id);
       expect(detail.totalAmount).toBe(preview.totalAmount);
       expect(detail.payments.map((p) => [p.method, p.amount])).toEqual([['cash', preview.totalAmount]]);
+
+      expect(list.filter((c) => !before.has(c.id))).toEqual([mine]);
+      expect(await pending()).toEqual([]);
+      expect(posts).toHaveLength(1);
+      expect(lookups).toEqual(original);
 
       // 回车到下一位；再敲这张牌号是「速查」：已经空着、可以发
       await page.keyboard.press('Enter');
