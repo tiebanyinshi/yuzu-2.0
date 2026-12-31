@@ -41,7 +41,7 @@ beforeAll(async () => {
     item[name] = await addItem(ctx, { name, category: '饮品', price });
     await mapItems(ctx, [{ id: item[name]!, stationId: stations[station]!, slot }]);
   }
-  expect((await api(ctx.app, ctx.owner, 'POST', '/api/frontdesk/tags/batch', { prefix: 'P', from: 1, to: 20, width: 3, zone: 'male' })).status).toBe(200);
+  expect((await api(ctx.app, ctx.owner, 'POST', '/api/frontdesk/tags/batch', { prefix: 'P', from: 1, to: 30, width: 3, zone: 'male' })).status).toBe(200);
 });
 afterAll(async () => ctx.close());
 
@@ -119,6 +119,106 @@ test('叫号次数存下来（pickup_calls）', async ({ step: s }) => {
     expect((await call(w.orderNo)).body.error.code).toBe('PICKUP_NOT_READY');
     await expect(ctx.sql`UPDATE pickup_calls SET staff_id = staff_id WHERE client_key = ${first}`).rejects.toThrow();
     await expect(ctx.sql`DELETE FROM pickup_calls WHERE client_key = ${first}`).rejects.toThrow();
+  });
+});
+
+// 试营业前排查（2026-12-31，bar-1）：取餐号只管水吧的饮品。原来按整单的出品单算——果吧、餐厅菜没做好，饮品做好了也叫不了号、叫号屏一直「制作中」；
+// 厨房屏停用时餐厅菜出单就算已出餐，饮品取走了叫号屏还一直「请取餐」
+test('一单里混着果吧、餐厅菜：叫号屏、客人扫码、叫号只看水吧的', async ({ step: s }) => {
+  /** 一次下单几样：同一张出品单号、同一个取餐号 */
+  const mixed = async (visitId: number, names: readonly string[]) => {
+    const price: Record<string, number> = { 柠檬茶: 3800, 西瓜汁: 2800, 炒饭: 4800 };
+    const r = await api(ctx.app, ctx.clerk, 'POST', '/api/dining/orders', {
+      clientKey: randomUUID(),
+      visitId,
+      lines: names.map((n) => ({ itemId: item[n], quantity: 1 })),
+      expectedTotal: names.reduce((sum, n) => sum + price[n]!, 0),
+    });
+    expect(r.status, JSON.stringify(r.body)).toBe(200);
+    const [t] = await ctx.sql<{ pickupNo: number; token: string; orderNo: string }[]>`
+      SELECT pickup_no, token, order_no FROM pickup_tickets WHERE visit_id = ${visitId} ORDER BY id DESC LIMIT 1`;
+    const rows = await ctx.sql<{ id: number; name: string }[]>`
+      SELECT k.id, bl.name FROM kitchen_items k JOIN bill_lines bl ON bl.id = k.bill_line_id WHERE k.order_no = ${t!.orderNo}`;
+    expect(rows.map((k) => k.name).sort()).toEqual([...names].sort());
+    return { no: Number(t!.pickupNo), token: t!.token, orderNo: t!.orderNo, id: Object.fromEntries(rows.map((k) => [k.name, Number(k.id)])) };
+  };
+  const board = async () => (await api(ctx.app, ctx.clerk, 'GET', '/api/dining/pickups')).body as { making: number[]; ready: number[] };
+  const scan = async (token: string) =>
+    (await ctx.app.inject({ method: 'GET', url: `/api/public/pickup/${token}` })).json() as { state: string; ahead: number; items: { name: string; status: string }[] };
+
+  await s('水吧 + 果吧：饮品做好了就是「请取餐」，能叫号；客人扫码只列饮品；前面还有几单不算只剩果吧的', async () => {
+    const a = await mixed(await checkin(), ['柠檬茶', '西瓜汁']);
+    const b = await mixed(await checkin(), ['柠檬茶']);
+    expect((await board()).making).toEqual(expect.arrayContaining([a.no, b.no]));
+    const before = await scan(b.token);
+    expect(before.state).toBe('making');
+    expect((await call(a.orderNo)).body.error.code).toBe('PICKUP_NOT_READY');
+
+    expect((await step(a.id['柠檬茶']!, 'done')).status).toBe(200);
+    const now = await board();
+    expect(now.ready).toContain(a.no);
+    expect(now.making).not.toContain(a.no);
+    expect(await scan(a.token)).toMatchObject({ state: 'ready', ahead: 0, items: [{ name: '柠檬茶', status: 'done' }] });
+    expect((await scan(b.token)).ahead).toBe(before.ahead - 1);
+    const called = await call(a.orderNo);
+    expect(called.status, JSON.stringify(called.body)).toBe(200);
+    expect(called.body).toMatchObject({ calls: 1, pickupNo: a.no });
+
+    // 客人取走了饮品，果吧还在做：屏上不再列、不能再叫
+    expect((await step(a.id['柠檬茶']!, 'serve')).status).toBe(200);
+    const after = await board();
+    expect([...after.making, ...after.ready]).not.toContain(a.no);
+    expect((await scan(a.token)).state).toBe('served');
+    expect((await call(a.orderNo)).body.error.code).toBe('PICKUP_NOT_READY');
+    expect(await statusOf(a.id['西瓜汁']!)).toBe('queued');
+  });
+
+  await s('果吧先做好、饮品还没做：还是「制作中」，不能叫号', async () => {
+    const m = await mixed(await checkin(), ['柠檬茶', '西瓜汁']);
+    expect((await step(m.id['西瓜汁']!, 'done')).status).toBe(200);
+    expect((await board()).making).toContain(m.no);
+    expect((await scan(m.token)).state).toBe('making');
+    expect((await call(m.orderNo)).body.error.code).toBe('PICKUP_NOT_READY');
+  });
+
+  await s('餐厅菜：厨房屏开着、菜还没做不耽误叫号；厨房屏停用、菜出单就算已出餐，饮品取走了屏上不留着', async () => {
+    const rules = (kitchenScreen: boolean) => api(ctx.app, ctx.owner, 'PUT', '/api/admin/dining/rules', { kitchenScreen });
+    const was = (await api(ctx.app, ctx.owner, 'GET', '/api/admin/dining')).body.rules.kitchenScreen as boolean;
+    try {
+      for (const screen of [true, false]) {
+        expect((await rules(screen)).status).toBe(200);
+        const m = await mixed(await checkin(), ['柠檬茶', '炒饭']);
+        expect(await statusOf(m.id['炒饭']!)).toBe(screen ? 'queued' : 'done');
+        expect((await board()).making, `厨房屏${screen ? '开着' : '停用'}`).toContain(m.no);
+        expect((await step(m.id['柠檬茶']!, 'done')).status).toBe(200);
+        expect((await board()).ready).toContain(m.no);
+        expect((await call(m.orderNo)).status).toBe(200);
+        expect((await step(m.id['柠檬茶']!, 'serve')).status).toBe(200);
+        const after = await board();
+        expect([...after.making, ...after.ready], `厨房屏${screen ? '开着' : '停用'}，取走以后`).not.toContain(m.no);
+        expect((await scan(m.token)).state).toBe('served');
+      }
+    } finally {
+      await rules(was);
+    }
+  });
+
+  await s('饮品退了、只剩果吧：屏上不列，扫码是「已退」；下单以后后台把饮品改到别的出品口：照整单算，号不凭空没了', async () => {
+    const m = await mixed(await checkin(), ['柠檬茶', '西瓜汁']);
+    const [line] = await ctx.sql<{ billLineId: number }[]>`SELECT bill_line_id FROM kitchen_items WHERE id = ${m.id['柠檬茶']!}`;
+    expect((await api(ctx.app, ctx.owner, 'POST', `/api/frontdesk/lines/${line!.billLineId}/void`, { reason: '客人不要了' })).status).toBe(200);
+    const b = await board();
+    expect([...b.making, ...b.ready]).not.toContain(m.no);
+    expect((await scan(m.token)).state).toBe('cancelled');
+
+    const moved = await mixed(await checkin(), ['柠檬茶']);
+    await ctx.sql`UPDATE service_items SET dining_outlet = 'restaurant', dining_group = '餐饮' WHERE id = ${item['柠檬茶']!}`;
+    try {
+      expect((await board()).making).toContain(moved.no);
+      expect(await scan(moved.token)).toMatchObject({ state: 'making', items: [{ name: '柠檬茶' }] });
+    } finally {
+      await ctx.sql`UPDATE service_items SET dining_outlet = 'water', dining_group = '手作饮料' WHERE id = ${item['柠檬茶']!}`;
+    }
   });
 });
 
