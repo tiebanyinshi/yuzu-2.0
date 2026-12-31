@@ -108,9 +108,9 @@ describe('还没打扫的柜排在打扫过的后面', () => {
   });
 
   it('打扫过的不够一行人：剩下的先从已经拿了牌的那一区拿，不把一行人拆到推荐的区去', () => {
-    const tags = [tag('A8001'), tag('A8002'), dirty('A8003'), ...['C8501', 'C8502', 'C8503', 'C8504'].map((c) => dirty(c))];
-    expect(issueAreaOrder(areaStatuses(tags, NOW), 'male')[0]).toBe('C');
-    expect(plan(tags, 3)).toEqual({ codes: ['A8001', 'A8002', 'A8003'], short: 0, areas: ['A'] });
+    const tags = [...['A8001', 'A8002', 'A8003', 'A8004'].map((c) => dirty(c)), tag('B8101'), tag('B8102'), dirty('B8103')];
+    expect(issueAreaOrder(areaStatuses(tags, NOW), 'male')[0]).toBe('A');
+    expect(plan(tags, 3)).toEqual({ codes: ['B8101', 'B8102', 'B8103'], short: 0, areas: ['B'] });
   });
 
   it('选了区：在你选的区里先取打扫过的，不会为了打扫过的跑到别的区', () => {
