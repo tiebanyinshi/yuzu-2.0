@@ -5,11 +5,11 @@
 //   · 菜单 GET /api/dining/menu（能卖的才列，不在售卖时段、沽清的收起，搜名字看得到原因）；
 //   · 下单 POST /api/dining/orders（手牌）/ POST /api/dining/tables/sessions/:id/orders（桌台），走柚子的「结果待确认」（useFrontdeskOp）；
 //     水吧的饮品下单时一杯拆成一行（需求方第 3 条 A，同新版点单页），以后撤一杯只撤这一杯；
-//   · 等叫、加急、打包下单带不了，下单成功后紧跟着 POST /api/dining/items/flags 补标（同新版点单页）。
+//   · 等叫、加急、打包随下单一起发（同新版点单页）。
 // 称重、时价、套餐换菜水吧果吧用不到，遇到了提示去点单页下。临时项目（F6）暂未开放（同新版点单页）。
 import { useMemo, useRef, useState } from 'react';
 import { useQueryClient } from '@tanstack/react-query';
-import { MAX_DISH_NOTE, type DiningGuest, type DiningReceiptOrder, type MenuDish, type TableSessionDetail } from '@shared/dining';
+import { MAX_DISH_NOTE, type MenuDish } from '@shared/dining';
 import { pickupLabel } from '@shared/dining-meals';
 import { MAX_ORDER_NOTE, outletBlockedText } from '@shared/dining-v8115';
 import { windowsText } from '@shared/dining-v8139';
@@ -27,7 +27,7 @@ import { addonsForCups, BAR_NOTE_WORDS, BAR_OUTLET_LABELS, BAR_OUTLETS, isBarOut
 import { addonSteps, guestAt, guestByTag, methodSteps, orderNosBefore, pendingOf, receiptOf, splitDrinks, toggleOpt, whichTarget, type FoundTarget } from './dishOrderKit';
 import { cartNames, FLAG_LABELS, FLAGS, type Flag } from './orderDeskCart';
 import type { Picking, Step } from './orderDeskPick';
-import { afterPlaced, sentFlags } from './placedOrder';
+import { afterPlaced, orderFound, recoveredOrder, sentFlags, type OrderResult, type Submission } from './placedOrder';
 import type { useAsk } from './deskKit';
 import { useSubmitLatch } from './submitLatch';
 
@@ -40,7 +40,6 @@ export type Placed = { who: string; outlets: BarOutlet[]; orderNo: string | null
 
 export const whoOf = (t: BarTarget) => (t.kind === 'guest' ? `手牌 ${t.g.tagCode}` : `桌 ${t.name}`);
 const codeLike = (s: string) => /^[A-Za-z]{0,2}\d{2,5}$/.test(s.trim());
-const doneOnFound = () => true as const;
 const ALL = '';
 
 /** 一行的单价（同服务端算）：这一档的价 + 做法加价 */
@@ -106,12 +105,13 @@ export function useBarOrder(o: { kit: ReturnType<typeof useAsk>; outlet: BarOutl
   const total = lines.reduce((sum, l) => sum + unitOf(l, l.dish) * l.quantity, 0);
   const count = cart.reduce((sum, l) => sum + l.quantity, 0);
 
-  const op = useFrontdeskOp<DiningGuest | TableSessionDetail | true>({
+  const submitted = useRef<Submission | null>(null);
+  const op = useFrontdeskOp<OrderResult>({
     type: target?.kind === 'table' ? 'table_post' : 'bill_post',
     visitId: target?.kind === 'guest' ? target.g.visitId : null,
     sessionId: target?.kind === 'table' ? target.sessionId : null,
     staffName: session.staff.displayName,
-    pick: doneOnFound,
+    pick: orderFound,
     keepsForm: !!target && cart.length > 0,
   });
   useDeskAction(target && (cart.length ? 'add' : 'view'), deskTargetOf(target)); // 别处看得到「正在加单」（防并发 BK12）；还没点菜写「已打开」（BK28）
@@ -278,7 +278,7 @@ export function useBarOrder(o: { kit: ReturnType<typeof useAsk>; outlet: BarOutl
     setCur(Math.max(0, cur - 1));
     info(`从单里去掉了「${dishOf(gone.dishId)?.name ?? ''}」`);
   };
-  /** F2 等叫、F3 加急、F4 打包：标在选中的这一行（再按一次取消）；下单后紧跟着补标 */
+  /** F2 等叫、F3 加急、F4 打包：标在选中的这一行（再按一次取消）；随下单一起发 */
   const flag = (f: Flag) => {
     const l = cart[cur];
     if (!l) return info('先选中单里的一行', `↑ ↓ 或点一下，再按键标${FLAG_LABELS[f]}`);
@@ -359,8 +359,9 @@ export function useBarOrder(o: { kit: ReturnType<typeof useAsk>; outlet: BarOutl
     const before = await orderNosBefore(t);
     const cups = cart.filter((l) => !l.addonOf).reduce((n, l) => n + l.quantity, 0);
     const detail = cartNames(cart, (id) => dishOf(id)?.name);
-    const done = await op.submit((key) =>
-      t.kind === 'table'
+    const done = await op.submit((key) => {
+      submitted.current = { key, before, sent };
+      return t.kind === 'table'
         ? {
             url: `/api/dining/tables/sessions/${t.sessionId}/orders`,
             body: { clientKey: key, lines: orderLines, expectedTotal: total, ...(orderNote ? { orderNote } : {}) },
@@ -376,34 +377,25 @@ export function useBarOrder(o: { kit: ReturnType<typeof useAsk>; outlet: BarOutl
             summary: `吧台点饮 ${cups} 杯（手牌 ${t.g.tagCode}）`,
             detail,
             amount: total,
-          },
-    );
-    if (!done) return void qc.invalidateQueries({ queryKey: ['dining', 'menu'] });
-    const placed = await afterPlaced({
-      before,
+          };
+    });
+    if (!done || !submitted.current) return void qc.invalidateQueries({ queryKey: ['dining', 'menu'] });
+    await after(t, submitted.current, done);
+  };
+
+  /** 下单、按原内容重提和查回共用同一套核对。 */
+  const after = async (t: BarTarget, submission: Submission, result: OrderResult) => {
+    const { order, marks } = await afterPlaced({
+      ...submission,
+      result,
       receipt: () => receiptOf(t),
       pending: () => pendingOf(t),
-      sent,
       unit: '杯',
       check: '请在制作屏上核对',
     });
-    await after(t, placed.marks, placed.order);
-  };
-  /** 下单成了（或「结果待确认」查回是成了）：报这一单的取餐号，清空等下一位。own 是下单后认出来的那一单（null = 认不出，不报）；
-   * 「结果待确认」事后确认的没有下单前的记录，照原来取点菜单最后一单 */
-  const after = async (t: BarTarget, marks = '', own?: DiningReceiptOrder | null) => {
-    const outlets = BAR_OUTLETS.filter((x) => cart.some((l) => dishOf(l.dishId)?.outlet === x));
-    const cups = cart.filter((l) => !l.addonOf).reduce((n, l) => n + l.quantity, 0);
-    let orderNo: string | null = null;
-    let pickupNo: number | null = null;
-    try {
-      const last = own !== undefined ? own : (await receiptOf(t)).orders.at(-1);
-      orderNo = last?.orderNo ?? null;
-      pickupNo = last?.pickup?.no ?? null;
-    } catch {
-      // 小票没取到不影响下单，只是少一句取餐号
-    }
-    o.onPlaced({ who: whoOf(t), outlets, orderNo, pickupNo, cups, amount: total, marks });
+    const outlets = BAR_OUTLETS.filter((x) => submission.sent.some((l) => dishOf(l.dishId)?.outlet === x));
+    const cups = submission.sent.filter((l) => !l.addonOf).reduce((n, l) => n + l.quantity, 0);
+    o.onPlaced({ who: whoOf(t), outlets, orderNo: order?.orderNo ?? null, pickupNo: order?.pickup?.no ?? null, cups, amount: op.pending?.amount ?? total, marks });
     setCart([]);
     setOrderNote('');
     setTarget(null);
@@ -413,7 +405,11 @@ export function useBarOrder(o: { kit: ReturnType<typeof useAsk>; outlet: BarOutl
     void qc.invalidateQueries({ queryKey: ['dining'] });
     void qc.invalidateQueries({ queryKey: ['frontdesk'] });
   };
-  const resolvedText = cart.some((l) => FLAGS.some((f) => l[f])) ? '等叫 / 加急 / 打包没标上（这一单是事后确认成功的），请在制作屏上核对' : '';
+  const resolved = (result: OrderResult) => {
+    if (!target || !op.pending) return;
+    const submission = recoveredOrder(op.pending, submitted.current);
+    void latch.run(() => after(target, submission, result));
+  };
 
   /** Esc（照原型）：先清框里的字；单里有东西的按两次清空；空的不点了 */
   const escape = (): string | null => {
@@ -445,7 +441,7 @@ export function useBarOrder(o: { kit: ReturnType<typeof useAsk>; outlet: BarOutl
     setPicking(null);
   };
 
-  // 提交中（下单前查点菜单、下单、补标记这一整段）改不了这一单：清空、换人、加减、标记、备注都先等它回来（Codex 审查 8ad0089）
+  // 提交中（下单前查点菜单、下单、核对取餐号这一整段）改不了这一单：清空、换人、加减、标记、备注都先等它回来（Codex 审查 8ad0089）
   const wait = () => info('正在下单', '等这一单回来再改');
   const g = latch.guard;
   return {
@@ -500,8 +496,7 @@ export function useBarOrder(o: { kit: ReturnType<typeof useAsk>; outlet: BarOutl
     lineNote: g(lineNote, wait),
     wholeNote: g(wholeNote, wait),
     submit,
-    after,
-    resolvedText,
+    resolved,
     escape: g(escape, wait),
     turnGroup,
     reset: g(reset, wait),
