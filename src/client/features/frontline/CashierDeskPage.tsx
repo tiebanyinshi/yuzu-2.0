@@ -121,10 +121,8 @@ export function CashierDeskPage() {
   const [finding, setFinding] = useState(false);
   const [giftDlg, setGiftDlg] = useState(false);
   const [moveDlg, setMoveDlg] = useState(false);
-  // 结账前提醒里的退房、结束使用框（框在 CashierDeskNotices 里）开着：同别的框，不认刷卡
-  const [roomDlg, setRoomDlg] = useState(false);
-  /** 价目试算、前台账务自检：柚子原来的两个只读框（同旧版收银台工具栏） */
-  const [tool, setTool] = useState<null | 'trial' | 'checks' | 'keys'>(null);
+  const [roomDlg, setRoomDlg] = useState(false); // 结账前提醒里的退房、结束使用框（在 CashierDeskNotices 里）开着：同别的框，不认刷卡
+  const [tool, setTool] = useState<null | 'trial' | 'checks' | 'keys'>(null); // 价目试算、前台账务自检：柚子原来的两个只读框（同旧版收银台工具栏）
   /** 备注上一次没收到结果时的操作编号：原样再记一次沿用它（cashierDeskModel 的 remarkKeyFor） */
   const noteKey = useRef<{ sig: string; key: string } | null>(null);
   const remarkRemoveReasons = useReasons('remarkRemoveReasons');
@@ -408,6 +406,14 @@ export function CashierDeskPage() {
     inputRef.current?.blur();
   };
   useSettledRefresh(result, refresh); // 结清以后再刷新手牌、扫码入账提醒、历史账单（cashierDeskSettle.ts）
+  /** 换一组以前：勾选、并单、减免、券、次卡都清掉（下一位、放下这组共用） */
+  const clearGroup = () => {
+    setPicks({ key: '', map: {} });
+    setExtra({ key: '', tags: [] });
+    perks.clear();
+    setCardUses({ key: '', uses: {} });
+    setGiftOffFor('');
+  };
   /** 下一位（I06）：同组还有没结的就接着结它们（默认全勾），整组结完才回到敲牌号；to = 点了左栏的哪一张 */
   const nextGuest = (to?: number) => {
     const next = to ?? remaining[0]?.visitId ?? null;
@@ -415,13 +421,8 @@ export function CashierDeskPage() {
     teamLeave.clearDone();
     away.clearDone();
     setRemaining([]);
-    // 原来漏清：重开同组时上一次没勾的还记着，剩下的手牌默认不勾
-    setPicks({ key: '', map: {} });
+    clearGroup(); // 勾选原来漏清：重开同组时上一次没勾的还记着，剩下的手牌默认不勾
     setUnstartedOk('');
-    setExtra({ key: '', tags: [] });
-    perks.clear();
-    setCardUses({ key: '', uses: {} });
-    setGiftOffFor('');
     select(next);
     if (next) setTab('lines');
     autoFocusField(inputRef.current);
@@ -756,11 +757,11 @@ export function CashierDeskPage() {
   const dropGroup = () => {
     const codes = mates.map((m) => m.tagCode).join('、');
     setDropArmed(false);
-    setExtra({ key: '', tags: [] });
-    setPicks({ key: '', map: {} });
-    perks.clear();
-    setCardUses({ key: '', uses: {} });
-    setGiftOffFor('');
+    // 收款中也点得到：按离开收款的规矩先退出来，不然停在收款步、接着敲的牌号变成金额（试营业前排查，2026-12-31）
+    if (scanWaiting) return payEsc();
+    if (!leavePay()) return;
+    if (paying) void (resetPay(), settle.close());
+    clearGroup();
     setLineId(null);
     setLineOp(null);
     setQ('');
@@ -902,7 +903,8 @@ export function CashierDeskPage() {
       if (e.metaKey || e.ctrlKey || e.altKey) return;
       if (e.key === '?' && !paying && (!typing || (e.target === inputRef.current && !q && !cmd && !itemQ))) return void (e.preventDefault(), setTool('keys')); // 快捷键表（CX59 G5）
       if (e.key === 'Escape') {
-        if (op.locked) return;
+        // 结账没收到结果：客人多要先接别人，也是按两次 Esc 放下（原来按了没反应）；正在提交的不理
+        if (op.locked) return void (paying && !op.busy && (dropArmed ? dropGroup() : setDropArmed(true)));
         if (moreOpen) setMoreOpen(false);
         else if (histId) setHistId(null);
         else if (tab !== 'lines') goTab('lines');
@@ -1068,7 +1070,7 @@ export function CashierDeskPage() {
   const { onSearchChange, onSearchKeyDown } = deskSearchHandlers(
     { ask, askPick, askDone, askEnter, setAskText, setAskCur, paying, payStep, payMs, payIdx, setPayM, setPayText, payGo, payEsc },
     { cmd, setCmd, cmdMatches, setCmdCur, cmdPick, runCmd, itemQ, setItemQ, setItemCur, itemPick, itemMatches, addItem },
-    { q, setQ, setCursor, matches, primary, inStore, tags, boardReady: !!board.data, histRows, v, open, result, addScanned, openTag, setLookup, setRiskOnly, goTab, toast, inputRef, navigate },
+    { q, setQ, setCursor, matches, primary, inStore, board, histRows, v, open, result, addScanned, openTag, setLookup, setRiskOnly, goTab, toast, inputRef, navigate },
   );
   const field: DeskField = { inputRef, onChange: onSearchChange, onKeyDown: onSearchKeyDown, value: ask ? askText : paying ? payText : cmd || itemQ || q, ask, paying, payStep, payRemain, payMethod }; // 收款时画在结账区（SY 第二批）
 
@@ -1168,7 +1170,7 @@ export function CashierDeskPage() {
   });
   // 认刷卡（滴牌 = 敲这个牌号回车）：在 cashierDeskCard.ts
   useCashierDeskCard({
-    desk: { ask, tags, v, open, result, histRows, mates, payIds, payByMap, codeOf, locked: op.locked, teamKey },
+    desk: { ask, board, v, open, result, histRows, mates, payIds, payByMap, codeOf, locked: op.locked, teamKey },
     gate: { payStep, swapDlg, ticketDlg, toolDlg: finding || giftDlg || moveDlg || roomDlg || !!tool, recordsId, paying, lineOp: !!lineOp, supplement: !!supplement && !!open },
     snap: { q, cmd, itemQ, askText, payText, cursor, itemCur },
     set: { setQ, setCmd, setItemQ, setAskText, setPayText, setCursor, setItemCur },

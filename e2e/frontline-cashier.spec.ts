@@ -1080,6 +1080,42 @@ test.describe('前端线 · 收银台（新版）· 现金结账', () => {
   test.skip(({ viewport }) => (viewport?.width ?? 0) < 1280, '会发牌、结账的流程只在门店电脑尺寸执行一次');
   test.setTimeout(120_000);
 
+  // 试营业前排查，2026-12-31：收款步上点「放下这组」，原来停在收款步，接着敲的牌号变成了金额
+  test('收款中点「放下这组」：退出收款、清空；接着敲的牌号进找牌的框，没有收款', async ({ page }) => {
+    await login(page, 'xiaozhou');
+    const closeShift = await tempShift(page, 'E2E：前端线收银台放下这组临时开的班');
+    let visitId: number | null = null;
+    try {
+      const code = await freeTag(page);
+      expect(code, '有空闲的男宾普通柜').not.toBeNull();
+      const res = await postJson<{ visits: { id: number }[] }>(page, '/api/frontdesk/checkins', {
+        clientKey: randomUUID(),
+        guests: [{ tagCode: code, zone: 'male', guestLabel: 'E2E 放下这组', ...(await defaultTicket(page)) }],
+      });
+      visitId = res.visits[0]!.id;
+      await postJson(page, `/api/frontdesk/visits/${visitId}/charges`, { clientKey: randomUUID(), customLines: [{ name: 'E2E 放下这组', amount: 1200 }], expectedTotal: 1200 });
+      const paid: string[] = [];
+      page.on('request', (r) => {
+        if (r.method() === 'POST' && /\/checkouts$|\/deposits$/.test(new URL(r.url()).pathname)) paid.push(r.url());
+      });
+      await openDesk(page);
+      await openTag(page, code!);
+      await expect(page.getByTestId('checkout-start')).toBeEnabled();
+      await page.keyboard.press('F12');
+      await expect(page.getByTestId('pay-dock')).toBeVisible();
+      await page.getByTestId('team-drop').click();
+      await expect(page.getByText('放下了这一组，这次不买单')).toBeVisible();
+      await expect(page.getByTestId('pay-dock')).toHaveCount(0);
+      await expect(page.getByTestId('bill-tag')).toHaveCount(0);
+      await page.keyboard.type(code!, { delay: HAND_DELAY });
+      await expect(page.getByTestId('cashier-search')).toHaveValue(code!);
+      expect(paid).toEqual([]);
+    } finally {
+      await cancelIfOpen(page, visitId, 'E2E：前端线收银台放下这组收尾');
+      await closeShift();
+    }
+  });
+
   test('现金连续结账：抵预付并找零手动查回，再人民币现金收刚好自动查回，手牌释放', async ({ page }) => {
     // 扫码通道只在这一页固定成开着（不改门店设置）：走通道开着的店的流程，默认扫码支付、↓ 换人民币现金。
     // 不固定的话跟着环境变：CI 没开模拟通道，默认就是人民币现金（通道没开的流程见「扫码通道没开」那一条）

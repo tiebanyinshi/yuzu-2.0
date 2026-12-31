@@ -10,7 +10,7 @@ import type { useToast } from '../../components/Toast';
 import type { useAskPick } from './cashierDeskCard';
 import type { useCmdSearch } from './cashierDeskQuickbar';
 import type { Ask, MidTab, PayStep, payMethodsOf } from './cashierDeskModel';
-import { goTable } from './cashierDeskTables';
+import { freshTag, goTable, tagOrTable, type DeskBoard } from './cashierDeskTables';
 
 type Set<T> = Dispatch<SetStateAction<T>>;
 type CmdSearch = ReturnType<typeof useCmdSearch>;
@@ -57,9 +57,8 @@ type TagNav = {
   matches: readonly BoardTag[];
   primary: BoardTag | undefined;
   inStore: BoardTag[];
-  tags: readonly BoardTag[];
-  /** 手牌板第一次取回来了没有（没取回来时 tags 是空的，不能据此说「没有牌号」，#537 P2） */
-  boardReady: boolean;
+  /** 手牌板：没取回来时是空的，不能据此说「没有牌号」（#537 P2）；没对上时当场再取一次（freshTag） */
+  board: DeskBoard;
   histRows: readonly { tagCodes: readonly string[] }[];
   v: VisitDetail | null | undefined;
   open: boolean;
@@ -77,7 +76,8 @@ type TagNav = {
 export function deskSearchHandlers(a: AskPay, b: CmdItem, c: TagNav) {
   const { ask, askPick, askDone, askEnter, setAskText, setAskCur, paying, payStep, payMs, payIdx, setPayM, setPayText, payGo, payEsc } = a;
   const { cmd, setCmd, cmdMatches, setCmdCur, cmdPick, runCmd, itemQ, setItemQ, setItemCur, itemPick, itemMatches, addItem } = b;
-  const { q, setQ, setCursor, matches, primary, inStore, tags, boardReady, histRows, v, open, result, addScanned, openTag, setLookup, setRiskOnly, goTab, toast, inputRef, navigate } = c;
+  const { q, setQ, setCursor, matches, primary, inStore, board, histRows, v, open, result, addScanned, openTag, setLookup, setRiskOnly, goTab, toast, inputRef, navigate } = c;
+  const tags = board.data?.tags ?? [];
   /** 敲字：就地问一句、收款、「/」命令、项目、牌号，各走各的 */
   const onSearchChange = (e: ChangeEvent<HTMLInputElement>) => {
     if (ask) {
@@ -114,6 +114,8 @@ export function deskSearchHandlers(a: AskPay, b: CmdItem, c: TagNav) {
     setCursor(0);
     // 结账中删字、敲数字都不退出这一组（需求方 2026-12-01）：敲的牌号回车加进这次结账；退出只有 Esc 按两次
   };
+  /** 对上了手牌：↓ 选过的直接用；只是末位对得上、敲的又是一张有客人的桌，按桌号走（cashierDeskTables.ts） */
+  const byTag = (t: BoardTag, go: (t: BoardTag) => void) => (matches.indexOf(t) > 0 ? go(t) : void tagOrTable(q, t, { navigate, toast, asTag: () => go(t) }));
   /** 输入框里的按键 */
   const onSearchKeyDown = (e: ReactKeyboardEvent<HTMLInputElement>) => {
     if (/^F\d+$/.test(e.key) || composing(e.nativeEvent)) return;
@@ -177,21 +179,24 @@ export function deskSearchHandlers(a: AskPay, b: CmdItem, c: TagNav) {
       e.preventDefault();
       e.stopPropagation();
       // 收银台刚打开、手牌板还没取回来：先别下结论（原来报「没有牌号」，取回来又要再按一次回车，#537 P2）；敲的字留着
-      if (!boardReady) return void toast({ tone: 'info', title: '手牌还在取', body: `取回来以后再按一次回车打开「${q}」` });
+      if (!board.data) return void toast({ tone: 'info', title: '手牌还在取', body: `取回来以后再按一次回车打开「${q}」` });
       if (v && open && !result) {
         const t = primary ?? uniqueTagMatch(inStore, q);
-        if (t) addScanned(t);
+        if (t) byTag(t, addScanned);
+        else if (tags.some((x) => x.code === q))
+          void freshTag(board, q).then((f) => (f ? addScanned(f) : toast({ tone: 'error', title: `在店的手牌里没有「${q}」`, body: '这一组照旧在结账；放下这组按两次 Esc' })));
         else void goTable(q, { navigate, toast, none: { title: `在店的手牌里没有「${q}」`, body: '这一组照旧在结账；放下这组按两次 Esc' } });
         setQ('');
         return;
       }
-      if (primary) openTag(primary);
+      if (primary) byTag(primary, openTag);
       else if (tags.some((t) => t.code === q) || histRows.some((h) => h.tagCodes.includes(q))) {
-        setLookup(q);
+        const code = q;
         setRiskOnly(false);
         setQ('');
         goTab('lines');
         inputRef.current?.blur();
+        void freshTag(board, code).then((f) => (f ? openTag(f) : setLookup(code)));
       } else void goTable(q, { navigate, toast, none: { title: `没有牌号「${q}」`, body: '在店的、空着的、今天结过账的手牌里都没有' } });
     } else if ((e.key === 'ArrowDown' || e.key === 'ArrowUp') && !q && v && open) {
       // 结账中输入框空着：↑↓ 选明细（含门票），和焦点不在输入框时一样

@@ -24,7 +24,8 @@ export function useDeskKeys(
       if (document.querySelector('[role="dialog"]')) return;
       if (/^F([1-9]|1[0-2])$/.test(e.key)) {
         e.preventDefault();
-        on.fkey(e.key);
+        // 按住不放的自动重复不算第二次按（试营业前排查，2026-12-31）：按住 F5 会把几张单一路推到「做好了」
+        if (!e.repeat) on.fkey(e.key);
         return;
       }
       const plain = !e.metaKey && !e.ctrlKey && !e.altKey;

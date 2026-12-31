@@ -799,6 +799,7 @@ export function cashierDeskCommands({
     if (!which) return;
     if (which === 'line') return lineCmd('rate');
     if (due === null || dueShown === null) return toast({ tone: 'info', title: '应收还没算出来，稍等' });
+    if (activeReduce) return toast({ tone: 'info', title: '已经有整单减免了', body: '先撤销那一笔，再打折' }); // 先说清再问（原来问完几折、原因才说）
     if (waiveBusy('打折')) return;
     if (countCard) return toast({ tone: 'error', title: '整单打折不能和次卡一起用', body: '先撤销次卡' });
     if (perkCoupon && !perkCoupon.stackable) {
@@ -811,7 +812,6 @@ export function cashierDeskCommands({
     const n = Number(a);
     const rate = Number.isFinite(n) && n > 0 ? (n >= 10 ? n : n * 10) : NaN;
     if (!(rate > 0 && rate < 100)) return toast({ tone: 'error', title: '折扣没看懂', body: '输 85 是八五折，输 9 是九折' });
-    if (activeReduce) return toast({ tone: 'info', title: '已经有整单减免了', body: '先撤销那一笔，再打折' });
     const rateBp = Math.round(rate * 100);
     const amount = discountAmountOf(base, rateBp);
     if (amount <= 0) return toast({ tone: 'error', title: '这个折扣省不了钱' });
@@ -919,6 +919,7 @@ export function cashierDeskCommands({
   /** 整单减免：先记在这一单上，收款时变成一笔「优惠 / 免单」，照柚子的规矩要当场授权 */
   const cmdReduce = async () => {
     if (due === null || dueShown === null) return toast({ tone: 'info', title: '应收还没算出来，稍等' });
+    if (activeReduce) return toast({ tone: 'info', title: '已经有整单减免了', body: '先撤销那一笔，再减免' });
     if (waiveBusy('减免')) return;
     // 前台体验 07 + 2026-12-27 WCP 四层级统一池：提示照屏上应收与本单累计优惠写，授权框写明统一总额池与 WCP 可授权层级
     const now: DueSplit = { base: due, ...dueNow, due: dueShown };
@@ -955,7 +956,6 @@ export function cashierDeskCommands({
     });
     if (!reason) return;
     if (perkCoupon && !perkCoupon.stackable) perks.setPerk(null);
-    if (activeReduce) return toast({ tone: 'info', title: '已经有整单减免了', body: '先撤销那一笔，再减免' });
     const tagCodes = (p?.visits ?? []).map((x) => x.tagCode);
     setReduce({
       amount,

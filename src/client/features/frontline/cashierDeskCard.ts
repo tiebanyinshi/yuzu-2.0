@@ -10,6 +10,7 @@ import { useEffect, useRef, type RefObject } from 'react';
 import type { CheckoutDetail, CheckoutSummary } from '@shared/checkout';
 import type { BoardTag, VisitDetail } from '@shared/frontdesk';
 import { createDeferredPick, lookupInfoOf, swipeOption, swipePausedText, type Ask, type DeferredPick, type Mate, type MidTab, type PayStep } from './cashierDeskModel';
+import { freshTag, type DeskBoard } from './cashierDeskTables';
 import { useDeskCardSwipe, type DeskCardHit } from './deskCard';
 import { autoFocusField } from '../../lib/keysMode';
 
@@ -61,7 +62,7 @@ interface CashierCardOptions {
   /** 页面现在的样子 */
   desk: {
     ask: Ask | null;
-    tags: BoardTag[];
+    board: DeskBoard;
     v: VisitDetail | null;
     open: boolean;
     result: CheckoutDetail | null;
@@ -99,7 +100,8 @@ interface CashierCardOptions {
 }
 
 export function useCashierDeskCard({ desk, gate, snap, set, act }: CashierCardOptions) {
-  const { ask, tags, v, open, result, histRows, mates, payIds, payByMap, codeOf } = desk;
+  const { ask, board, v, open, result, histRows, mates, payIds, payByMap, codeOf } = desk;
+  const tags = board.data?.tags ?? [];
   const { askDone, askPick, toast } = act;
 
   /**
@@ -139,14 +141,17 @@ export function useCashierDeskCard({ desk, gate, snap, set, act }: CashierCardOp
         toast({ tone: 'error', title: `手牌 ${code} 不在店（${lookupInfoOf(code, tags, histRows).status}）`, body: '没登记或已经结账，没有加进来；这一组照旧在结账' });
         return false;
       }
-      // 没在结账：同敲了牌号回车，看这张牌的速查
+      // 没在结账：同敲了牌号回车，先当场取一次手牌板（别的电脑刚发的、刚反结账的还没到这台），真的没有客人才看这张牌的速查
       if (result) act.nextGuest();
-      act.setLookup(code);
       act.setRiskOnly(false);
       set.setQ('');
       act.goTab('lines');
       act.inputRef.current?.blur();
-      toast({ tone: 'info', title: `手牌 ${code} 没有在店的客人`, body: '中间是这张牌的速查' });
+      void freshTag(board, code).then((f) => {
+        if (f) return act.openTag(f);
+        act.setLookup(code);
+        toast({ tone: 'info', title: `手牌 ${code} 没有在店的客人`, body: '中间是这张牌的速查' });
+      });
       return true;
     }
     if (inCheckout) {

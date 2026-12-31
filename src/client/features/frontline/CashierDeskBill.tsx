@@ -880,7 +880,7 @@ export function CashierDeskBill({
                         )}
                         {!voided && open && dealOf(l.id) > 0 && <DealTag partial={dealOf(l.id) < l.amount} testId={`line-${l.id}-deal`} />}
                       </span>
-                      <span className="block truncate text-[12px] text-ink-3">
+                      <span className="block truncate text-[12px] text-ink-3 max-sm:whitespace-normal">
                         {/* 商品库的 SKU 编码（店主 2026-12-11）：对得上的写在最前面 */}
                         {l.skuCode && (
                           <span className="num" data-testid={`line-${l.id}-sku`}>

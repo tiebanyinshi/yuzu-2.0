@@ -8,6 +8,7 @@ import { checkoutReceivedOf, type CheckoutDetail } from '@shared/checkout';
 import type { VisitDetail } from '@shared/frontdesk';
 import { collectSplitOf, dueWithStays, payScopeLabel, skipCodesOf, type CollectSplit, type DoneSplit, type StayLine } from './cashierDeskStay';
 import { codesText, goLabelOf } from './cashierDeskGoLabel';
+import { formatHkd, hkdWorth } from '@shared/cashier-v8230';
 import { formatYuan, parseYuan } from '@shared/money';
 import { pinyinInitials } from '@shared/pinyin-initials';
 import type { ServiceItem } from '@shared/types';
@@ -18,8 +19,9 @@ import type { CashierDeskScan } from './cashierDeskActions';
 import { PosPushPanel, type CashierDeskPos } from './cashierDeskPos';
 import { AskOption } from './deskKit';
 import { itemDirect, payRowName, type Ask, type Cmd, type Mate, type PayMethod, type PayMethods, type PayNote, type PayStep } from './cashierDeskModel';
-import type { usePayRows } from '../frontdesk/payments';
+import { useCashRules, type usePayRows } from '../frontdesk/payments';
 import type { useFrontdeskOp } from '../frontdesk/pending';
+import { ToApproveChip } from '../frontdesk/CashierRequests';
 import { InvoiceRequestButton } from '../sales-invoices/InvoiceRequest';
 import { collectNowOf, settleDeltaNote } from './cashierDeskPrepay';
 import type { TeamLeavePlan } from '@shared/group-reception';
@@ -280,6 +282,9 @@ function PayRowLine({ row, cents, as }: { row: Parameters<typeof payRowName>[0] 
   // SY7：记下以后在收款明细里改过金额的，写原来多少（现金改少了的差额当找零，核对清单上「找零」写着）
   const was = row.orig !== undefined && cents !== null && cents !== row.orig ? row.orig : null;
   const given = row.method === 'cash' && !row.hkd && row.tendered.trim() ? parseYuan(row.tendered) : null;
+  // 港元写客人给了多少港元、折多少人民币（试营业前排查，2026-12-31）：原来只写「港元 ¥499.00」，结清前看不出敲错了没有
+  const { hkdRatePpm } = useCashRules();
+  const hk = row.method === 'cash' && row.hkd && row.tendered.trim() ? parseYuan(row.tendered) : null;
   const name = (
     <>
       <span className="font-semibold text-ink-2">{n.name}</span>
@@ -295,6 +300,12 @@ function PayRowLine({ row, cents, as }: { row: Parameters<typeof payRowName>[0] 
       )}
       {cents !== null ? formatYuan(cents) : '没填'}
       {given !== null && cents !== null && given > cents && <span className="ml-1.5 text-[12px] text-ink-3">客人给 {formatYuan(given)}</span>}
+      {hk !== null && (
+        <span className="ml-1.5 text-[12px] text-ink-3" data-testid="pay-row-hkd">
+          客人给 {formatHkd(hk)}
+          {hkdRatePpm !== null && `（按 ${hkdRatePpm / 1_000_000} 折 ${formatYuan(hkdWorth(hk, hkdRatePpm))}）`}
+        </span>
+      )}
     </>
   );
   if (as === 'dl')
@@ -578,6 +589,7 @@ export function CashierDeskCheckout({
   return (
     <div className="w-full min-w-0 lg:w-[420px] lg:min-w-[320px]" data-testid="checkout-area" aria-label="结账区">
       {!result && !leaveDone && !awayDone && <DeskStatusRow items={status} />}
+      <ToApproveChip />
       {awayDone ? (
         // AW3：外出办好了：大字写收了多少预付，下面写锁了哪几张、锁多久、牌放在哪；回车下一位
         <div data-testid="pay-done" data-route="away">
