@@ -63,6 +63,7 @@
 
 - **入口与二级页**：不在左侧主导航另建一级或二级模块（保持九组不变）；在「康美养生」页头常驻「排队等房」按钮（带留房/等候角标），点击进入二级页面 `/crm/room-center/waits`（左上角「← 返回康美养生」，侧栏高亮留在「康美养生」），页面全设备自适应（PC / 商米 D3 Pro / 平板横屏双栏独立滚动，手持机 360px 自动切顶部页签单栏）。
 - **权限放开**：排队、取消、20 分钟手动优先保护（`POST /api/room-center/waits`、`:id/cancel`、`:id/protect`、`/rooms/:id/await-protect` 及 `wait-ops`）放开给具备 `frontdesk.operate` 且拥有 `technician.dispatch` 或 `room.arrange` 的康美部与钟房/前台账号；看板 `waits` 对持 `room.arrange` / `room.dispatch` 的康美部同样返回。
+- **能排哪些房型**：里面有能安排技师的房间的康美养生房型（与派钟同一条 `hostsTechnicians`），照房间认、不照房型的种类认：按小时收的足浴包房（种类 `party`）也能排，轰趴房、棋牌房不排（试营业前排查 2026-12-31）。
 - **未满房拦截**：登记排队指定 `targetCategoryId` 时，若目标房型仍有空闲、未留房、可做该项目的房间，前后端均拦下排队（`409 ROOM_CATEGORY_AVAILABLE`，带空房号清单），提示「还有空闲的『XX房型』（房号），不需要排队等房」并引导直接返回康美养生开房；未传 `targetCategoryId` 的旧接口调用保持向后兼容。
 - **VIP 优先服务（仅限安排项目开房候排 `room_await` 与排队等房 `room_wait`）**：
   - 核心纯函数在 `src/shared/vip-priority-queue.ts`，前后端共用；状态持久化在 `vip_queue_state`（按 `store_id + scope + bucket_key` 记 `cut_in_count ∈ [0, 2]`）。

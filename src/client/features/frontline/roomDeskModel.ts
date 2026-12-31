@@ -19,6 +19,7 @@ import {
   partyHostsItems,
   partyNotOpenText,
   type RoomCard,
+  type RoomCategoryView,
   type RoomGuestLookup,
   type RoomGuestView,
   type RoomSessionView,
@@ -321,6 +322,19 @@ export const notFitText = (
   r: Pick<RoomCard, 'code' | 'name'> & Partial<Pick<RoomCard, 'businessType' | 'itemCategories' | 'itemCategoryIds'>>,
   allowedRoomNames?: readonly string[],
 ) => itemNotFitText(item, roomName(r), { businessType: r.businessType, itemCategories: r.itemCategories ?? null, itemCategoryIds: r.itemCategoryIds }, allowedRoomNames);
+/**
+ * 「排队等房」页列的房型：康美养生的、里面有能安排技师的房间的（试营业前排查，2026-12-31）。照房间认，不照房型的种类认——
+ * 按小时收的足浴包房在价格表里的种类是开单即占用（party），房间照样做足浴，原来按种类只列技师服务房、休息大厅，这一类排不了；
+ * 轰趴房、棋牌房不安排技师，不列（与服务端 createWait 同一条 hostsTechnicians）。有人排着的照列：房间停用了也看得到、取消得了
+ */
+export const waitableCategories = <C extends Pick<RoomCategoryView, 'id' | 'key' | 'department'>>(
+  cats: readonly C[],
+  rooms: readonly RoomCard[],
+  waits: readonly Partial<Pick<RoomWaitView, 'targetCategoryId'>>[],
+): (C & { id: number })[] =>
+  cats.filter(
+    (c): c is C & { id: number } => c.id !== null && c.department === 'kangmei' && (rooms.some((r) => r.categoryKey === c.key && isServiceRoom(r)) || waits.some((w) => w.targetCategoryId === c.id)),
+  );
 /** 排队等房的「结果待确认」查回到了（1206-05）：只说排上了，看板上读得到排在第几位 */
 export const waitFound = () => true as const;
 /** 这间房留给了哪位排队等房的客人（1206-05）；没留为 null */

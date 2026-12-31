@@ -313,9 +313,6 @@ export async function createWait(deps: Deps, raw: unknown, ctx: OpContext): Prom
           tx<{ heldSpaceId: number }[]>`SELECT held_space_id FROM room_waits WHERE store_id = ${store} AND status = 'held' AND held_space_id IS NOT NULL`,
         ]);
         const cat = cats.find((c) => Number(c.id) === input.targetCategoryId);
-        if (!cat || (cat.source !== 'service' && cat.source !== 'hall')) {
-          throw unprocessable('ROOM_NOT_SERVICE', '请选择康美养生的有效房型（技师服务房或休息大厅）');
-        }
         const categoryOf = categoryResolver(cats);
         const column = itemColumnResolver(cats);
         const excluded = new Set(rules.autoExcluded);
@@ -328,6 +325,8 @@ export async function createWait(deps: Deps, raw: unknown, ctx: OpContext): Prom
             f.space.sellable &&
             hostsTechnicians(roomKindOf(f.space.businessType, usage.businessTypes), f.space.businessType, rules.wormhole.businessTypes.includes(f.space.businessType)),
         );
+        // 照房间认，不照房型的种类认（试营业前排查，2026-12-31）：按小时收的足浴包房种类是开单即占用（party），房间照样安排技师
+        if (!cat || catRooms.length === 0) throw unprocessable('ROOM_NOT_SERVICE', '请选择康美养生里能安排技师的房型（轰趴房、棋牌房不参加排队等房）');
         const fitting = catRooms.filter((f) => itemFitsRoom(fit, slotOf(rules, column, Number(f.space.id), input.targetCategoryId, f.space.businessType)));
         if (fitting.length === 0) throw unprocessable('ROOM_NOT_FOR_ITEM', itemNotFitText({ ...fit, name: item.name }, `「${cat.name}」`));
         const freeAvailable = fitting.filter((f) => !held.has(Number(f.space.id)) && !excluded.has(Number(f.space.id)) && freeForWait(f, usage.businessTypes, rules.wormhole.businessTypes));

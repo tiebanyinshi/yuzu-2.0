@@ -3,7 +3,8 @@
 //   2. 指定 targetCategoryId 且该房型仍有空房时服务端拒绝 409 ROOM_CATEGORY_AVAILABLE 并返回空房清单；满房后方可入队；
 //   3. 排队等房自动留房严格按 2:1 实际插队（VIP1 → VIP2 → 甲 → VIP3；先来 VIP 不占名额）；
 //   4. 20 分钟手动优先保护（排队等房 /protect 与安排项目候排 /await-protect）：未满 20 分钟 422 WAIT_TOO_SHORT，满 20 分钟保留原登记时间并排在后到 VIP 之前；
-//   5. 补排技师（assignTechnician）原子推进 room_await/default 2:1 插队计数。
+//   5. 补排技师（assignTechnician）原子推进 room_await/default 2:1 插队计数；
+//   6. 按小时收的足浴包房（房型种类 party、房间照样是技师房）能按房型排队、空出来照样留；轰趴房照旧不排（试营业前排查 2026-12-31，kroom-9）。
 // 全部使用独立合成库与合成数据。
 
 import { randomUUID } from 'node:crypto';
@@ -31,6 +32,7 @@ const SPACES_CSV = [
   'L3,S,S401,SPA,1,合成SPA 401,,合成 S401,',
   'L3,S,S402,SPA,1,合成SPA 402,,合成 S402,',
   'L3,F,F411,足浴,1,合成足浴 411,,合成 F411,',
+  'L3,P,P411,派对房,8,合成派对 411,,合成 P411,',
 ].join('\r\n');
 
 const enter = () => checkinTag(ctx, seqTag('V', ++tagNo), { zone: 'female' });
@@ -337,5 +339,39 @@ describe('康美养生排队等房与 VIP 优先服务（迁移 1027–1028）',
       // 剩余已无其他普通候排客人，插队名额重置为 0
       expect(assignNorm.body.awaitCutInCount).toBe(0);
     });
+  });
+
+  test('按小时收的足浴包房（房型种类 party）也能按房型排队等房，轰趴房照旧不排', async ({ step }) => {
+    const footItem = await addItem(ctx, { name: '合成足部疗愈', category: '合成', technicianRequired: true, price: 19800, roomCategoryIds: [footCategoryId] });
+    // 价格表给这一组定了按小时收，房型种类就是 party（room-price-table.ts 的 sourceOfMode）；房间的业态还是足浴，照样安排技师
+    await ctx.sql`UPDATE room_categories SET source = 'party' WHERE id = ${footCategoryId}`;
+    const partyCategoryId = Number((await board()).categories.find((c) => c.source === 'party' && c.id !== null && Number(c.id) !== footCategoryId)!.id);
+    const queue = (visitId: number, targetCategoryId: number) =>
+      api<RoomCenterBoard>(ctx.app, kangmeiToken, 'POST', '/api/room-center/waits', { clientKey: randomUUID(), visitId, itemId: footItem, tier: null, targetCategoryId, vip: false });
+    const g = await enter();
+    try {
+      await step('还有空房：照别的房型一样说有空房、不用排', async () => {
+        const r = await queue(g.visitId, footCategoryId);
+        expect(r.status, JSON.stringify(r.body)).toBe(409);
+        expect((r.body as unknown as { error: { code: string } }).error.code).toBe('ROOM_CATEGORY_AVAILABLE');
+      });
+      await step('满了：排得上；房间空出来、打扫好就留给这一位', async () => {
+        const h = await enter();
+        const reg = await registerAwait('F411', h.tagCode, footItem);
+        expect(reg.status, JSON.stringify(reg.body)).toBe(200);
+        const r = await queue(g.visitId, footCategoryId);
+        expect(r.status, JSON.stringify(r.body)).toBe(200);
+        expect(r.body.waits).toMatchObject([{ tagCode: g.tagCode, status: 'waiting', targetCategoryId: footCategoryId, targetCategoryName: '足浴房' }]);
+        await vacateAndClean('F411');
+        expect((await board()).waits).toMatchObject([{ tagCode: g.tagCode, status: 'held', heldSpaceId: spaceId.F411 }]);
+      });
+      await step('轰趴房不参加排队等房：照旧拒绝', async () => {
+        const r = await queue((await enter()).visitId, partyCategoryId);
+        expect(r.status, JSON.stringify(r.body)).toBe(422);
+        expect((r.body as unknown as { error: { code: string } }).error.code).toBe('ROOM_NOT_SERVICE');
+      });
+    } finally {
+      await ctx.sql`UPDATE room_categories SET source = 'service' WHERE id = ${footCategoryId}`;
+    }
   });
 });

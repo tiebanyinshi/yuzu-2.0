@@ -1,9 +1,12 @@
 // 1206-05 项目配可用房型与房间号、排队等房（店主 2026-12-06；docs/ROOM_WAITS.md）：秒级，不要数据库。
 // 拦的是：没配的项目被限了房、配了房型的项目在别的房型里也列出来（推荐与服务端判断不一致）；
-// 空出来的房间没按排队先后留（后排的先拿到、一间房留给两位、一位留两间）；后台整类勾的存成一间间（以后新加的房间不算）。
+// 空出来的房间没按排队先后留（后排的先拿到、一间房留给两位、一位留两间）；后台整类勾的存成一间间（以后新加的房间不算）；
+// 「排队等房」页漏了按小时收的足浴包房（kroom-9）——试营业前排查 2026-12-31。
 
 import { expect } from 'vitest';
 import { test } from './steps';
+import { waitableCategories } from '../src/client/features/frontline/roomDeskModel';
+import type { RoomCard } from '../src/shared/room-center';
 import { categoryIdOfKey, itemFitsRoom, itemRoomLimited, pickedRooms, planHolds, roomsFromPicked, waitText, type ItemRoomOptions } from '../src/shared/room-waits';
 
 const SPA = 1;
@@ -93,5 +96,26 @@ test('后台勾选：一类全勾的记整类，其余逐个记', async ({ step 
     const picked = pickedRooms(saved, groups);
     expect([...picked].sort()).toEqual([10, 12, 13]);
     expect(roomsFromPicked(picked, groups)).toEqual(saved);
+  });
+});
+
+test('「排队等房」页列哪些房型：照里面有没有能安排技师的房间认', async ({ step }) => {
+  const cat = (id: number, department: 'kangmei' | 'leisure' = 'kangmei') => ({ id, key: `c${id}`, department });
+  const room = (spaceId: number, categoryId: number, kind: RoomCard['kind'], businessType: string) =>
+    ({ spaceId, categoryKey: `c${categoryId}`, kind, businessType, wormhole: null }) as unknown as RoomCard;
+  const rooms = [
+    room(1, 1, 'service', 'SPA'),
+    room(2, 2, 'service', '足浴'),
+    room(3, 3, 'hall', '休息大厅'),
+    room(4, 4, 'party', '轰趴房'),
+    room(5, 5, 'party', '棋牌房'),
+    room(6, 7, 'service', '按摩'),
+  ];
+  const cats = [cat(1), cat(2), cat(3), cat(4), cat(5), cat(6), cat(7, 'leisure'), { id: null, key: 'other', department: 'kangmei' as const }];
+  await step('技师房、按小时收的足浴包房（种类是开单即占用，房间照样是技师房）、休息大厅都列；轰趴房、棋牌房、没有房间的、别的板块的不列', () => {
+    expect(waitableCategories(cats, rooms, []).map((c) => c.id)).toEqual([1, 2, 3]);
+  });
+  await step('有人排着的照列：房间停用、改了种类以后也看得到、取消得了', () => {
+    expect(waitableCategories(cats, rooms, [{ targetCategoryId: 6 }, { targetCategoryId: null }]).map((c) => c.id)).toEqual([1, 2, 3, 6]);
   });
 });
