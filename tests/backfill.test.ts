@@ -89,6 +89,15 @@ describe('补录纸质单：接待、挂账、结账按实际时间', () => {
 
     // 挂账：实际时间早于接待拒绝；按实际时间登记
     expect((await charge(duty, id, 3000, { backfill: slip(ago(31), 'P-0001') })).body.error.code).toBe('BACKFILL_ORDER');
+    // 纸质单只写到分钟：和接待落在同一分钟里的，提示上两个时间一模一样，写明往后写一分钟；写了就过（试营业前排查，2027-01-01）
+    const minute = Math.floor((base - 40 * H) / 60_000) * 60_000;
+    const early = await enter(duty, 'B069', { backfill: slip(new Date(minute + 30_000), 'P-0069') });
+    expect(early.status, JSON.stringify(early.body)).toBe(201);
+    const earlyId = early.body.visits[0].id as number;
+    const same = await charge(duty, earlyId, 3000, { backfill: slip(new Date(minute), 'P-0069') });
+    expect(same.body.error).toMatchObject({ code: 'BACKFILL_ORDER', message: expect.stringMatching(/^补录的挂账时间早于接待（.+），是同一分钟里的，往后写一分钟就行$/) });
+    expect((await charge(duty, earlyId, 3000, { backfill: slip(new Date(minute + 60_000), 'P-0069') })).status).toBe(200);
+    expect((await charge(duty, earlyId, 3000, { backfill: slip(new Date(minute - 3_600_000), 'P-0069') })).body.error.message).toContain('请核对纸质单');
     const lineAt = new Date(base - 25 * H);
     const c = await charge(duty, id, 3000, { backfill: slip(lineAt, 'P-0001') });
     expect(c.status, JSON.stringify(c.body)).toBe(200);
