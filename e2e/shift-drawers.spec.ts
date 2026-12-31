@@ -298,6 +298,9 @@ test('按人交班：批收银申请选钱箱 → 替人交班 → 报了实点�
     await page.getByTestId(`shift-behalf-${shift.shiftNo}`).click();
     const behalf = page.getByTestId('shift-behalf');
     await expect(behalf).toContainText('替阿杰交班');
+    // 交班表上印的「交班人 你（代 他）」，面板上照实写（原来还写「打印的交班表上不写」）
+    await expect(behalf).toContainText('打印的交班表上写「交班人 张经理（代 阿杰）」');
+    await expect(behalf).not.toContainText('打印的交班表上不写');
     const cash = behalf.getByTestId('shift-counted-cash');
     const count = async (cents: number) => {
       await cash.fill(yuan(cents));
