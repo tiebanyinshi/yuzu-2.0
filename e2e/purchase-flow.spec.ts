@@ -54,7 +54,9 @@ test.describe('8.0.17 ERP 采购流程图', () => {
       depts = await getJson<{ id: number; name: string }[]>(api, '/api/inventory/departments');
     }
     const dept = depts[0]!;
-    const mat = (await getJson<{ id: number; code: string; name: string }[]>(api, '/api/inventory/materials?all=1')).find((m) => m.code === 'M016')!;
+    // 收货用例会给 M016 补足一箱，申购时就会整行留货。两条采购流程共用一个独立的零库存物料。
+    const code = `FLOW${randomUUID().slice(0, 8)}`;
+    const mat = await post<{ id: number; name: string }>(api, '/api/inventory/materials', { code, name: `流程床单${code}`, inventoryUnit: '张', purchaseUnit: '箱', purchaseFactorMilli: 500_000 });
     const suppliers = await getJson<{ id: number; code: string; name: string }[]>(api, '/api/inventory/suppliers?all=1');
     const supplier = suppliers.find((s) => s.code === 'S004')!;
     const newRequest = async (qty: number) => {

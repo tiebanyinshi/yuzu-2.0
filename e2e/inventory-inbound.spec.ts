@@ -1,6 +1,6 @@
 // 库存入库优化（店主 2026-12-07《库存入库功能优化需求说明》，docs/INBOUND.md）的浏览器验收：
-//   ① 收货不关联采购单（库管入库开着）：输入名称加一行，查不到时提示「物品未建档」；焦点在数量框时「扫」物料编号，
-//      扫进来的字不落在数量框里，而是另加一行（P01 扫码防串、P03 每扫一次一行）；
+//   ① 按采购单收货：扫码找到已有行，删行后支持搜索与扫码加回，查不到时提示「物品未建档」，
+//      扫进来的字不落在数量框里（P01 扫码防串）；
 //   ② 勾选两行批量填货架位置，再单独改第 2 行，确认入库；货架位置是一段选填的说明文字
 //      （店主 2026-12-08：不建货架档案、选填），单据详情上显示；
 //   ③ 库存 → 按货架筛：第 1 个位置上有这次入的数量。
@@ -42,9 +42,16 @@ test.describe('库存入库优化（2026-12-07）', () => {
     expect(poRes.status(), await poRes.text()).toBe(201);
     const po = (await poRes.json()).po as { id: number };
 
-    // ① 收货：关联采购单后先删掉自动带出的两行，再通过搜索与扫码重新加回采购单行
+    // ① 已带出的行保留人工数量；删掉的行还能通过搜索与扫码接回。
     await page.goto(`/inventory/new/receipt?po=${po.id}`);
     await expect(page.getByTestId('receipt-place')).toHaveCount(2);
+    const qty = page.getByRole('textbox', { name: /^送达数量/ });
+    await qty.first().fill('2');
+    await qty.nth(1).focus();
+    await swipe(page, 'M006');
+    await expect(qty.first()).toBeFocused();
+    await expect(qty.first()).toHaveValue('2');
+    await expect(qty).toHaveCount(2);
     await page.getByRole('button', { name: '删除这一行' }).first().click();
     await page.getByRole('button', { name: '删除这一行' }).first().click();
     await expect(page.getByTestId('receipt-place')).toHaveCount(0);
@@ -56,7 +63,6 @@ test.describe('库存入库优化（2026-12-07）', () => {
     await expect(page.getByTestId('inbound-option').first()).toContainText('M006');
     await page.keyboard.press('Enter');
     // 焦点已经在第 1 行的送达数量（填数量用 fill：不发按键，不会和后面的扫码连成一串）
-    const qty = page.getByRole('textbox', { name: /^送达数量/ });
     await expect(qty.first()).toBeFocused();
     await qty.first().fill('3');
     // 扫码枪：焦点在数量框里扫物料编号。扫进去的字要撤回，改成另加一行，焦点到新行的数量
@@ -99,22 +105,22 @@ test.describe('库存入库优化（2026-12-07）', () => {
     const me = await getJson<{ calendarToday: string }>(page, '/api/auth/me');
     const supplier = (await getJson<{ id: number; code: string }[]>(page, '/api/inventory/suppliers')).find((s) => s.code === 'S001')!;
     const mats = await getJson<{ id: number; code: string }[]>(page, '/api/inventory/materials');
-    // 单价 12.5 / 20 元（① 没填价、按参考价入账）；只用 M006、M007，不改别的用例要看的「上次价格」
-    const makePo = async (code: string, priceCents: number) => {
+    // 两张单都买同一个物料，沿用上一条的采购价。
+    const makePo = async () => {
       const res = await page.request.post('/api/purchase-orders', {
         data: {
           clientKey: crypto.randomUUID(),
           supplierId: supplier.id,
           orderDate: me.calendarToday,
           approveNow: true,
-          lines: [{ materialId: mats.find((m) => m.code === code)!.id, purchaseQtyMilli: 1000, priceCents }],
+          lines: [{ materialId: mats.find((m) => m.code === 'M006')!.id, purchaseQtyMilli: 1000, priceCents: 1250 }],
         },
       });
       expect(res.status(), await res.text()).toBe(201);
       return (await res.json()).po as { id: number; docNo: string };
     };
-    const a = await makePo('M006', 1250);
-    const b = await makePo('M007', 2000);
+    const a = await makePo();
+    const b = await makePo();
 
     await page.goto(`/inventory/new/receipt?po=${a.id}`);
     await expect(page.getByTestId('receipt-po-chip')).toHaveCount(1);
@@ -124,6 +130,18 @@ test.describe('库存入库优化（2026-12-07）', () => {
     await expect(page.getByTestId('receipt-po-chip')).toHaveCount(2);
     await expect(page.getByTestId('receipt-place')).toHaveCount(2);
     await expect(page.getByTestId('receipt-place').nth(1)).toContainText(b.docNo);
+
+    // 同一物料两张单都在收，必须选行，不能擅自改第一行或加成单外物品。
+    const picker = page.getByLabel('添加物料');
+    await picker.fill('M006');
+    await picker.press('Enter');
+    const choose = page.getByRole('dialog', { name: '选择采购行' });
+    await expect(choose).toContainText(a.docNo);
+    await choose.getByRole('button').filter({ hasText: b.docNo }).click();
+    await expect(page.getByRole('textbox', { name: /^送达数量/ }).nth(1)).toBeFocused();
+    await expect(page.getByTestId('receipt-place')).toHaveCount(2);
+
+    await expect(picker).toHaveAttribute('aria-expanded', 'false');
 
     // 第 2 行改进部门小仓：表头「入库仓库」变成「不选」，第 1 行照旧进总仓
     const lineWh = page.getByTestId('receipt-warehouse');

@@ -11,7 +11,7 @@ import type { Actor } from '../../lib/context';
 import { loadSettings } from '../settings';
 import { lockDirectLines, recordDirectReceipt, resumeBoughtHolds, settleHolds } from './holds';
 import { inApprovalCenter, warehouseRef } from './doc-access';
-import { assertNoCounterUse, receiptRoom, receiptExceedsMessage, receivedByPoLine } from './doc-prepare';
+import { assertNoCounterUse, assertReceiptUnit, assertStockMaterial, receiptRoom, receiptExceedsMessage, receivedByPoLine } from './doc-prepare';
 import type { SupplierSettlement } from '@shared/expenses';
 import { loadPurchaseRules } from './purchase-rules';
 import { afterReceiptConfirmed, assertReturnPrices } from './receipt-price';
@@ -77,6 +77,7 @@ async function needsApproval(db: Db, docId: number, type: InvDocType, doc?: { wa
 interface LineRow {
   id: number;
   materialId: number;
+  inventoryUnit: string;
   qtyMilli: number;
   amountCents: number | null;
   poLineId: number | null;
@@ -113,7 +114,7 @@ export async function confirmDoc(tx: Tx, doc: DocRow & { docNo: string; amountCe
     }
   }
   const lines = await tx<LineRow[]>`
-    SELECT id, material_id, qty_milli, amount_cents, po_line_id, source_line_id, book_move_id, diff_reason
+    SELECT id, material_id, inventory_unit, qty_milli, amount_cents, po_line_id, source_line_id, book_move_id, diff_reason
     FROM inv_doc_lines WHERE doc_id = ${doc.id} ORDER BY line_no`;
 
   // 锁顺序：原单 / 采购单 → 物料（与其他单据一致，避免死锁）
@@ -143,6 +144,14 @@ export async function confirmDoc(tx: Tx, doc: DocRow & { docNo: string; amountCe
   // 直接收进部门小仓的：对应的申购行在锁物料之前锁好（开单时已经锁过的这里再取一次行号），生效以后算给到了部门
   const direct = doc.docType === 'receipt' && doc.purchaseOrderId && doc.warehouseId !== null ? await lockDirectLines(tx, [doc.purchaseOrderId], [doc.warehouseId]) : [];
   const mats = await lockMaterials(tx, lines);
+  // 草稿直接提交不再经过 prepare。收货在锁内逐行核对；采购包装可以改，库存单位不能混记。
+  if (doc.docType === 'receipt') {
+    for (const line of lines) {
+      const m = mats.get(line.materialId)!;
+      assertStockMaterial(m);
+      assertReceiptUnit(m, line.inventoryUnit);
+    }
+  }
   // v0.7.11 两级库存：这张单动的仓（迁移前的领料、退回为空，只动总仓）
   const wh = doc.warehouseId === null ? null : await warehouseRef(tx, doc.warehouseId);
   const whId = wh?.id ?? CENTRAL_WAREHOUSE_ID;

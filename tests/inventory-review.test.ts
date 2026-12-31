@@ -23,10 +23,11 @@ const post = (path: string, body: unknown) => api(ctx.app, ctx.owner, 'POST', pa
 async function fixture() {
   const code = randomUUID().slice(0, 8);
   const supplier = await post('/api/inventory/suppliers', { code, name: `复审供应商${code}` });
-  const material = await post('/api/inventory/materials', { code, name: `复审物料${code}`, inventoryUnit: '瓶', purchaseUnit: '箱', purchaseFactorMilli: 10000 });
+  const sku = { code, name: `复审物料${code}`, inventoryUnit: '瓶', purchaseUnit: '箱', purchaseFactorMilli: 10000 };
+  const material = await post('/api/inventory/materials', sku);
   expect(supplier.status).toBe(201);
   expect(material.status).toBe(201);
-  return { supplierId: supplier.body.find((s: { code: string }) => s.code === code).id as number, materialId: material.body.id as number };
+  return { sku, supplierId: supplier.body.find((s: { code: string }) => s.code === code).id as number, materialId: material.body.id as number };
 }
 async function orderAndDraft() {
   const f = await fixture();
@@ -50,6 +51,24 @@ async function orderAndDraft() {
   expect(draft.status).toBe(201);
   return { ...f, po: po.body.po, draft: draft.body.doc, receiptBody };
 }
+
+it.each([
+  ['停用', { active: false }, 'MATERIAL_INACTIVE'],
+  ['改为候选', { tracked: false }, 'MATERIAL_NOT_TRACKED'],
+  ['改库存单位', { inventoryUnit: '罐' }, 'RECEIPT_UNIT_CHANGED'],
+] as const)('无流水的 SKU 存收货草稿后%s，直接提交和新建都不能入账', async (_, change, code) => {
+  const { sku, materialId, draft, receiptBody } = await orderAndDraft();
+  const update = await api(ctx.app, ctx.owner, 'PUT', `/api/inventory/materials/${materialId}`, { ...sku, ...change });
+  expect(update.status, JSON.stringify(update.body)).toBe(200);
+  const submit = await post(`/api/inventory/docs/${draft.id}/submit`, {});
+  expect(submit.body.error?.code, JSON.stringify(submit.body)).toBe(code);
+  const create = await post('/api/inventory/docs', { ...receiptBody, clientKey: randomUUID(), action: 'save' });
+  expect(create.body.error?.code).toBe(code);
+  const [row] = await ctx.sql`SELECT status, (SELECT stock_milli FROM materials WHERE id = ${materialId}) AS stock,
+    (SELECT count(*)::int FROM stock_moves WHERE doc_id = ${draft.id}) AS moves,
+    (SELECT count(*)::int FROM ap_entries WHERE inv_doc_id = ${draft.id}) AS entries FROM inv_docs WHERE id = ${draft.id}`;
+  expect(row).toEqual({ status: 'draft', stock: 0, moves: 0, entries: 0 });
+});
 
 it.each(['price', 'supplier', 'material'] as const)('收货与采购改版交错（%s）时，旧快照不能入账', async (change) => {
   const f = await fixture();

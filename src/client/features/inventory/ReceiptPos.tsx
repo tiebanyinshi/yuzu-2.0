@@ -115,7 +115,7 @@ export function ReceiptPoCheck({
           <li key={d.kind === 'missing' ? `m${d.poLineId}` : `${d.kind}${d.row}`} className="flex flex-wrap items-center gap-x-2 gap-y-1" data-testid={`receipt-po-diff-${d.kind}`}>
             {d.kind === 'extra' && (
               <span>
-                第 {d.row} 行「{nameOf(d.materialId)}」不在关联的采购单里：采购单以外另加，按手填的单价入库，不算采购单的到货
+                第 {d.row} 行「{nameOf(d.materialId)}」未关联采购行，请删掉该行，按采购单收货。
               </span>
             )}
             {d.kind === 'missing' && (
@@ -141,11 +141,13 @@ export function ReceiptPoCheck({
           </li>
         ))}
       </ul>
-      <div className="mt-3">
-        <ConfirmCheck checked={confirmed} onChange={onConfirm} tone="clay">
-          <span data-testid="receipt-po-confirm">已核对：按实际到货收，上面这些与采购单不一致的地方都确认过</span>
-        </ConfirmCheck>
-      </div>
+      {!diffs.some((d) => d.kind === 'extra') && (
+        <div className="mt-3">
+          <ConfirmCheck checked={confirmed} onChange={onConfirm} tone="clay">
+            <span data-testid="receipt-po-confirm">已核对：按实际到货收，上面这些与采购单不一致的地方都确认过</span>
+          </ConfirmCheck>
+        </div>
+      )}
     </Notice>
   );
 }
