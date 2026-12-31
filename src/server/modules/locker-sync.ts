@@ -639,6 +639,52 @@ async function saveRemoteSnapshots(
   return updates.length;
 }
 
+/**
+ * 在店客人的柜按「在店」补齐期望状态（试营业前排查，2026-12-31）：营业中途才接上桥、桥拆掉那阵发的牌，发牌时没处记「要解锁」，
+ * 接上以后也没有谁再补，客人一直开不了柜。只补这一位进店（或换到这张牌）以后没人动过的：
+ *   · 没有这一行、没有期望状态，或者期望状态是上一位那时留下的 → 改成进场、排进同步；
+ *   · 这一位在店期间人工设过的（消费禁开、同步关锁）、反结账回到在店的（店主：不自动解锁）时刻都更晚，不动。
+ * 补过的就是进场了，再跑一遍一行都不改；不另写审计（下发成功那一条照常记）。
+ * 锁序照「业务表 → locker_sync_states（tag_id 升序）」：手牌取的是外键本来就要取的那把共享锁，只是排在写状态之前；
+ * 前台正在办的牌跳过、下一分钟再补，后台任务不等前台，也不让前台等
+ */
+async function backfillInStoreDesired(sql: Sql, storeId: number): Promise<number> {
+  const rows = await sql`
+    WITH occ AS (
+      SELECT t.id AS tag_id, t.store_id, t.code, o.since
+      FROM visits v
+      JOIN hand_tags t ON t.id = v.tag_id
+      LEFT JOIN locker_sync_states s ON s.tag_id = t.id
+      CROSS JOIN LATERAL (
+        SELECT greatest(v.checked_in_at, (SELECT max(c.created_at) FROM visit_tag_changes c WHERE c.visit_id = v.id AND c.to_tag_id = t.id)) AS since
+      ) o
+      WHERE v.status = 'open' AND t.store_id = ${storeId} AND t.deleted_at IS NULL AND t.placeholder_of IS NULL
+        AND (s.desired_mode IS NULL OR (s.desired_mode <> 'in' AND s.desired_at < o.since))
+      ORDER BY t.id
+      FOR KEY SHARE OF t SKIP LOCKED
+    )
+    INSERT INTO locker_sync_states (
+      tag_id, store_id, tag_code, desired_mode, desired_seq, desired_source, desired_reason, desired_at, sync_status, retry_count, next_retry_at, updated_at
+    )
+    SELECT tag_id, store_id, code, 'in', 1, 'checkin', '客人在店，接上柜锁桥以后补上', now(), 'pending', 0, now(), now() FROM occ ORDER BY tag_id
+    ON CONFLICT (tag_id) DO UPDATE SET
+      desired_mode = EXCLUDED.desired_mode,
+      desired_seq = locker_sync_states.desired_seq + 1,
+      desired_source = EXCLUDED.desired_source,
+      desired_reason = EXCLUDED.desired_reason,
+      desired_at = now(),
+      sync_status = 'pending',
+      retry_count = 0,
+      next_retry_at = now(),
+      last_error = NULL,
+      updated_at = now()
+    -- 拿到这一行时再核对一遍：前台这一刻刚结账、刚手动设过的不盖掉
+    WHERE locker_sync_states.desired_mode IS NULL
+       OR (locker_sync_states.desired_mode <> 'in' AND locker_sync_states.desired_at < (SELECT occ.since FROM occ WHERE occ.tag_id = EXCLUDED.tag_id))
+    RETURNING tag_id`;
+  return rows.length;
+}
+
 /** 主动向泰格拉取本店衣柜运行状态（可选同时拉取芯片号）并更新对账缓存 */
 export async function reconcileClothesLockers(
   deps: SyncDeps,
@@ -708,6 +754,7 @@ export async function reconcileClothesLockers(
     });
   }
   await saveRemoteSnapshots(deps.sql, storeId, updates);
+  await backfillInStoreDesired(deps.sql, storeId);
   const overview = await getClothesSyncOverview(deps, controller);
   if (opts.ctx) {
     await auditOp(deps.sql, opts.ctx, {
@@ -737,6 +784,7 @@ export async function retryFailedClothesSync(
     if (ctx) throw new AppError(503, 'LOCKER_SYNC_NOT_CONFIGURED', '还没有接泰格衣柜同步能力（LOCKER_CAPABILITIES 需含 sync）');
     return { attempted: 0, succeeded: 0, failed: 0, bridgeUnavailable: false, remaining: 0 };
   }
+  await backfillInStoreDesired(deps.sql, storeId);
   const rows = await deps.sql<{ tagId: string; code: string }[]>`
     SELECT s.tag_id, t.code
     FROM locker_sync_states s

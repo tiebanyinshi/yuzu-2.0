@@ -125,6 +125,54 @@ test('柜锁桥没接、中途接上、断开都走得下去', async ({ step }) 
     ok(await api(ctx.app, ctx.owner, 'POST', '/api/lockers/sync/reconcile', { pullCards: false }));
   });
 
+  await step('营业中途接上桥：在店客人的柜按「在店」补齐；人工设过的、反结账回来的不动；再跑一遍什么都不重复', async () => {
+    // 没接桥时进来的三位：A8060 库里有这一行、没有期望状态（只报过柜况）；A8068 库里没有这一行；A8062 是换牌换到的，留着上一位的「空闲」
+    await ctx.sql`DELETE FROM locker_sync_states WHERE tag_id IN (${id('A8060')}, ${id('A8068')})`;
+    await ctx.sql`INSERT INTO locker_sync_states (tag_id, store_id, tag_code, remote_mode, remote_run_status, remote_reported_at) VALUES (${id('A8060')}, 1, 'A8060', 'free', 'ok', now())`;
+    await ctx.sql`
+      INSERT INTO locker_sync_states (tag_id, store_id, tag_code, desired_mode, desired_seq, desired_source, desired_at, applied_mode, sync_status)
+      VALUES (${id('A8062')}, 1, 'A8062', 'free', 3, 'cleaned', now() - interval '1 hour', 'free', 'synced')
+      ON CONFLICT (tag_id) DO UPDATE SET desired_mode = 'free', desired_seq = 3, desired_source = 'cleaned', desired_at = now() - interval '1 hour', applied_mode = 'free', sync_status = 'synced'`;
+    const before = await enter(bare, 'A8060');
+    const fresh = await enter(bare, 'A8068');
+    const swapped = await enter(bare, 'A8061');
+    ok(await api(bare, ctx.owner, 'POST', `/api/frontdesk/visits/${swapped}/swap`, { clientKey: randomUUID(), toTagCode: 'A8062', reason: '客人要求换柜' }));
+    expect(await stateOf('A8068')).toBeUndefined();
+    // 接上以后：一位人工设了「同步关锁」（客人外出），一位反结账回来（店主：反结账不自动解锁）
+    const manual = await enter(ctx.app, 'A8063');
+    ok(await api(ctx.app, ctx.owner, 'POST', `/api/lockers/${id('A8063')}/sync`, { mode: 'free', reason: '前台应急关锁' }));
+    const reopened = await enter(ctx.app, 'A8065');
+    const paidId = await checkout(ctx.app, reopened);
+    ok(await api(ctx.app, ctx.owner, 'POST', `/api/frontdesk/checkouts/${paidId}/void`, { reason: '收款方式记错' }));
+
+    const audits = await syncedAudits();
+    expect(await sweep()).toBe(3);
+    for (const code of ['A8060', 'A8068', 'A8062']) {
+      expect(await stateOf(code), code).toMatchObject({ desiredMode: 'in', appliedMode: 'in', syncStatus: 'synced' });
+      expect(modeOf(code), code).toBe('1');
+    }
+    expect(await stateOf('A8063')).toMatchObject({ desiredMode: 'free', desiredSource: 'manual' });
+    expect(await stateOf('A8065')).toMatchObject({ desiredMode: 'free', desiredSource: 'checkout' });
+    expect(await syncedAudits()).toBe(audits + 3);
+
+    const seqs = await ctx.sql`SELECT tag_id, desired_seq FROM locker_sync_states ORDER BY tag_id`;
+    const calls = taige.requests.length;
+    expect(await sweep()).toBe(0);
+    expect(await ctx.sql`SELECT tag_id, desired_seq FROM locker_sync_states ORDER BY tag_id`).toEqual(seqs);
+    expect(await syncedAudits()).toBe(audits + 3);
+    expect(taige.requests.length).toBe(calls);
+    for (const v of [before, fresh, swapped, manual, reopened]) await cancel(ctx.app, v);
+  });
+
+  await step('点「立即对账」就能看到在店客人的柜在等着补；「一键重试」当场补上', async () => {
+    const v = await enter(bare, 'A8069');
+    const seen = ok(await api<LockerSyncOverview>(ctx.app, ctx.owner, 'POST', '/api/lockers/sync/reconcile', { pullCards: false }));
+    expect(seen.items.find((x) => x.code === 'A8069')).toMatchObject({ inStore: true, desiredMode: 'in', syncStatus: 'pending' });
+    expect(ok(await api(ctx.app, ctx.owner, 'POST', '/api/lockers/sync/retry', {}))).toMatchObject({ attempted: 1, succeeded: 1, failed: 0, remaining: 0 });
+    expect(modeOf('A8069')).toBe('1');
+    await cancel(ctx.app, v);
+  });
+
   await step('桥恢复以后不再一分钟只补 10 个：先补在店要解锁的，再补别的', async () => {
     const codes = Array.from({ length: 30 }, (_, i) => `B${String(8101 + i)}`);
     await addTags(codes);
