@@ -161,6 +161,18 @@ test('1206-02 团队都离场以后的状态', async ({ step }) => {
     const [logs] = await ctx.sql<{ n: number }[]>`SELECT count(*)::int AS n FROM audit_logs WHERE target_type = 'group_booking' AND target_id = ${String(b.id)} AND action = 'group_booking_reopened'`;
     expect(logs!.n).toBe(1);
 
+    // 结束、打开来回两次以后（编号只留最近一次的），最早那次「结束」才重提：照样认得，不会又把它结束（Codex 审查 #1237）
+    const again = randomUUID();
+    expect((await close(b.id, { clientKey: randomUUID(), action: 'reopen' })).body.status).toBe('in_progress');
+    expect((await close(b.id, { clientKey: again, action: 'complete' })).body.status).toBe('completed');
+    // 现在正是结束着的：最早那次重提按办好了算
+    expect((await close(b.id, { clientKey: endKey, action: 'complete' })).body.status).toBe('completed');
+    expect((await close(b.id, { clientKey: randomUUID(), action: 'reopen' })).body.status).toBe('in_progress');
+    for (const old of [endKey, again]) expect((await close(b.id, { clientKey: old, action: 'complete' })).body.error.code).toBe('IDEMPOTENCY_MISMATCH');
+    expect(await status(b.id)).toBe('in_progress');
+    // 新点的一次照常结束
+    expect((await close(b.id, { clientKey: randomUUID(), action: 'complete' })).body.status).toBe('completed');
+
     // 还没发过牌的打开以后是「预订着」；取消了的不能打开
     const none = await booking({ businessDate: today, teamName: '没发过就结束的团', leaderName: '庚', expectedCount: 2 });
     await close(none.id, { clientKey: randomUUID(), action: 'complete' });

@@ -948,7 +948,8 @@ export async function adjustCount(deps: Deps, id: number, raw: unknown, ctx: OpC
  * 带操作编号（1206-02，记在预订的 close_key 上，迁移 863）：同一编号原样重提返回这张预订、不再办一次；
  * 编号用在别的预订、或另一种操作上的拒绝。别人已经办成同一种的也按办好了算（不带编号的旧请求只按这一条判断）。
  * 取消了的不能重新打开。重新打开不动 close_key（还记着那次「结束」的编号），自己的编号记在操作日志里：
- *   · 原来那次「结束」拖到重新打开以后才重提：编号认得、状态对不上，拒绝，不会又把它结束；
+ *   · 原来那次「结束」拖到重新打开以后才重提：编号认得、状态对不上，拒绝，不会又把它结束；close_key 只留最近一次的编号，
+ *     所以重新打开时把被它撤掉的那次「结束」的编号也记进日志（closeKey），来回几次以后最早那次重提也认得；
  *   · 「重新打开」没收到结果、别人又结束了才重提：日志里有这个编号，按办过了算，不会又打开一次。
  * 加锁：只锁团队预订这一行（先锁行再查编号，同一编号并发的两次排队）
  */
@@ -979,11 +980,17 @@ export async function closeBooking(deps: Deps, id: number, raw: unknown, ctx: Op
       }
     }
     if (already(b.status)) return;
+    if (key && !reopen) {
+      const [undone] = await tx`
+        SELECT 1 FROM audit_logs WHERE target_type = 'group_booking' AND target_id = ${String(id)} AND action = 'group_booking_reopened' AND detail->>'closeKey' = ${key} LIMIT 1`;
+      if (undone) throw conflict('IDEMPOTENCY_MISMATCH', '这次「结束接待」办过了，后来又重新打开了；还要结束请刷新后再点一次');
+    }
     if (b.status === 'cancelled' || (b.status === 'completed' && !reopen)) {
       throw conflict('GROUP_BOOKING_CLOSED', `这张预订${b.status === 'completed' ? '已结束接待' : reopen ? '已取消，不能重新打开；要接待请新建一张' : '已取消'}`);
     }
     if (input.action === 'cancel' && issued > 0) throw conflict('GROUP_BOOKING_ISSUED', `已经发了 ${issued} 张，不能取消；人都走了以后点「结束接待」`);
     const at = ctx.at ?? new Date();
+    const [last] = reopen ? await tx<{ closeKey: string | null }[]>`SELECT close_key FROM group_bookings WHERE id = ${id}` : [];
     try {
       await tx`
         UPDATE group_bookings SET status = ${want}, closed_by = ${reopen ? null : ctx.actor.id}, closed_at = ${reopen ? null : at},
@@ -999,7 +1006,7 @@ export async function closeBooking(deps: Deps, id: number, raw: unknown, ctx: Op
       action: input.action === 'cancel' ? 'group_booking_cancelled' : reopen ? 'group_booking_reopened' : 'group_booking_completed',
       targetType: 'group_booking',
       targetId: id,
-      detail: { bookingNo: b.bookingNo, teamName: b.teamName, issued, reason: input.reason, ...(reopen && key ? { clientKey: key } : {}) },
+      detail: { bookingNo: b.bookingNo, teamName: b.teamName, issued, reason: input.reason, ...(reopen && key ? { clientKey: key } : {}), ...(last?.closeKey ? { closeKey: last.closeKey } : {}) },
       ip: ctx.ip,
       businessDate: await businessDate(tx, deps, at),
     });
