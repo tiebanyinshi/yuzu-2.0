@@ -2804,12 +2804,14 @@ test.describe('前端线 · 收银台（新版）· 刷卡', () => {
       await expect(page.getByText('这张卡没绑手牌').first()).toBeVisible();
       await expect(search).toHaveValue('');
 
-      // 收款时滴卡：不读，卡号不进金额框，还在收款
+      // 收款时滴卡：不读，卡号不进金额框，还在收款；还没开班的光标在备用金框里，卡号也不进去、读卡器的回车不开班（试营业前排查，2026-12-31）
       await page.keyboard.press('F12');
       await expect(page.getByTestId('pay-dock')).toBeVisible();
       await swipeCard(page, cards[b!]!, 8);
       await expect(page.getByText('正在收款：刷卡没有读').first()).toBeVisible();
       await expect(search).toHaveValue('');
+      const float = page.getByTestId('shift-opening-cash');
+      if (await float.isVisible()) await expect(float).toHaveValue('');
       await expect(page.getByTestId('pay-dock')).toBeVisible();
       await page.keyboard.press('Escape');
 

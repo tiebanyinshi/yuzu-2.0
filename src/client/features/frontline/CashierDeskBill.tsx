@@ -554,10 +554,15 @@ export function CashierDeskBill({
         </div>
       ) : (
         <>
+          {/* 开班的提示单独一块，不放进下面标了 data-no-swipe 的：光标一上来就在备用金框里，这时滴手牌，卡号会打进备用金、读卡器的回车按那个数开了班 */}
+          {paying && (
+            <div className="shrink-0 border-b border-line px-5 py-3 empty:hidden" data-testid="pay-shift">
+              <ShiftGate action="结账" focus />
+            </div>
+          )}
           {/* 收款明细（团购完整券码、无记名券码、POS 参考号、单号后几位……）要扫码、敲长串：标 data-no-swipe，认刷卡（deskCard）不收这一块的按键 */}
           {paying && (
             <div className="max-h-[55%] shrink-0 space-y-3 overflow-y-auto border-b border-line px-5 py-3 empty:hidden" data-testid="pay-extra" data-no-swipe>
-              <ShiftGate action="结账" focus />
               <BackfillNotice action="结账" />
               <PayConflictNotice pay={pay} scope={payFor} current={payFor.current} errorCode={op.state.phase === 'error' ? op.state.code : null} canPass={payFor.canPass} />
               <PendingPanel op={op} onResolved={finish} />
