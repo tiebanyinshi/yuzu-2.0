@@ -200,8 +200,11 @@ test('设置：中英切换、选项的英文、动效', async ({ step }) => {
     expect((await send(['Mild'])).body.error.code).toBe('REMARK_OPTION_INVALID');
     const ok = await send(['不加香菜']);
     expect(ok.status, JSON.stringify(ok.body)).toBe(200);
-    const [k] = await ctx.sql<{ note: string }[]>`SELECT k.note FROM kitchen_items k JOIN bill_lines l ON l.id = k.bill_line_id JOIN visits v ON v.bill_id = l.bill_id WHERE v.id = ${visitId}`;
-    expect(k!.note).toBe('不加香菜，no ice please');
+    const [k] = await ctx.sql<
+      { note: string; orderNote: string }[]
+    >`SELECT k.note, k.order_note FROM kitchen_items k JOIN bill_lines l ON l.id = k.bill_line_id JOIN visits v ON v.bill_id = l.bill_id WHERE v.id = ${visitId}`;
+    expect(k!.note).toBe('');
+    expect(k!.orderNote).toBe('不加香菜，no ice please');
     // 已下单里带英文名（页面切到英文时用）
     expect(ok.body.guest.ordered.map((l: { name: string; nameEn: string }) => [l.name, l.nameEn])).toEqual([['龙虾班尼迪蛋', 'Lobster Eggs Benedict']]);
   });

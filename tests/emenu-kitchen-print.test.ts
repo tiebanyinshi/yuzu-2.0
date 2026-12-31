@@ -25,7 +25,7 @@ const item: Record<string, number> = {};
 const visit: Record<string, number> = {};
 
 const deps = () => ({ sql: ctx.sql, config: ctx.config });
-const tabletOrder = (o: { table: string; tag?: string; lines: { itemId: number; quantity: number }[]; total: number }) =>
+const tabletOrder = (o: { table: string; tag?: string; lines: { itemId: number; quantity: number; note?: string }[]; total: number; avoid?: string[]; customNote?: string }) =>
   api(ctx.app, pad, 'POST', '/api/emenu/orders', {
     clientKey: randomUUID(),
     visitId: o.tag ? visit[o.tag] : 0,
@@ -33,9 +33,9 @@ const tabletOrder = (o: { table: string; tag?: string; lines: { itemId: number; 
     tableName: o.table,
     guests: 2,
     lines: o.lines,
-    avoid: [],
+    avoid: o.avoid ?? [],
     serve: null,
-    customNote: '',
+    customNote: o.customNote ?? '',
     expectedTotal: o.total,
   });
 /** 这一单的厨房单（按档口） */
@@ -132,6 +132,31 @@ test('平板下的单厨房出单', async ({ step }) => {
     const out = hot.texts().slice(h0);
     expect(out).toHaveLength(1);
     for (const s of ['清蒸鱼', 'Z1']) expect(out[0], s).toContain(s);
+  });
+  await step('单品备注只印在对应菜下，整单备注只印在最下面一行（不再复制到所有菜）', async () => {
+    const h0 = hot.texts().length;
+    const r = await tabletOrder({
+      table: 'Z1',
+      lines: [
+        { itemId: item['小炒肉']!, quantity: 2, note: '不要辣' },
+        { itemId: item['清蒸鱼']!, quantity: 1 },
+      ],
+      total: 5800 * 2 + 8800,
+      customNote: '老人同桌慢点上',
+    });
+    expect(r.status, JSON.stringify(r.body)).toBe(200);
+    await dispatchKitchenTickets(deps(), {});
+    await settle();
+    const out = hot.texts().slice(h0);
+    expect(out).toHaveLength(1);
+    const slip = out[0]!;
+    // 单品备注只出现一次，且夹在小炒肉与清蒸鱼之间
+    expect(slip.split('不要辣')).toHaveLength(2);
+    expect(slip.indexOf('小炒肉')).toBeLessThan(slip.indexOf('不要辣'));
+    expect(slip.indexOf('不要辣')).toBeLessThan(slip.indexOf('清蒸鱼'));
+    // 整单备注只出现一次，且在最下面（晚于合计行）
+    expect(slip.split('整单备注：老人同桌慢点上')).toHaveLength(2);
+    expect(slip.indexOf('共 2 道 3 份')).toBeLessThan(slip.indexOf('整单备注：老人同桌慢点上'));
   });
   await step('打印机离线：平板照样下成，厨房单留着；打印机恢复以后补打出来', async () => {
     const port = hot.port;

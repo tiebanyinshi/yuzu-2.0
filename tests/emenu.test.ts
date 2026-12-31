@@ -63,7 +63,7 @@ interface OrderOpts {
   pin?: string;
   cookie?: string;
 }
-const order = (lines: { itemId: number; quantity: number }[], expectedTotal: number, o: OrderOpts = {}) =>
+const order = (lines: { itemId: number; quantity: number; note?: string }[], expectedTotal: number, o: OrderOpts = {}) =>
   api(ctx.app, o.cookie ?? pad, 'POST', '/api/emenu/orders', {
     clientKey: o.key ?? randomUUID(),
     visitId: o.visitId ?? visit[o.tag ?? 'A8001'],
@@ -90,8 +90,8 @@ const wrongPin = (...taken: string[]) => {
   }
 };
 const dishLinesOf = async (visitId: number) =>
-  ctx.sql<{ name: string; quantity: number; amount: number; postedBy: number; status: string; deliverTo: string | null; note: string | null }[]>`
-    SELECT l.name, l.quantity, l.amount, l.posted_by, l.status, k.deliver_to, k.note
+  ctx.sql<{ name: string; quantity: number; amount: number; postedBy: number; status: string; deliverTo: string | null; note: string | null; orderNote: string | null }[]>`
+    SELECT l.name, l.quantity, l.amount, l.posted_by, l.status, k.deliver_to, k.note, k.order_note
     FROM bill_lines l JOIN visits v ON v.bill_id = l.bill_id LEFT JOIN kitchen_items k ON k.bill_line_id = l.id
     WHERE v.id = ${visitId} AND l.source = 'dining' ORDER BY l.id`;
 
@@ -711,11 +711,11 @@ describe('下单', () => {
       ['砂锅焗溪鳗（大份）', 'Baked Eel With Casserole Yellow Pepper Sauce', 1, 8800],
       ['华夫牛角', 'Waffle Croissant', 2, 7600],
     ]);
-    // 备注按设置里的顺序拼
+    // 备注按设置里的顺序拼进整单备注（order_note），不再错误复制到每一道菜的单品备注（note）
     const note = '不加香菜，少辣，慢起，老人牙口不好';
     expect(await dishLinesOf(visit.A8001!)).toEqual([
-      { name: '砂锅焗溪鳗（大份）', quantity: 1, amount: 8800, postedBy: ctx.clerkId, status: 'active', deliverTo: 'A01', note },
-      { name: '华夫牛角', quantity: 2, amount: 7600, postedBy: ctx.clerkId, status: 'active', deliverTo: 'A01', note },
+      { name: '砂锅焗溪鳗（大份）', quantity: 1, amount: 8800, postedBy: ctx.clerkId, status: 'active', deliverTo: 'A01', note: '', orderNote: note },
+      { name: '华夫牛角', quantity: 2, amount: 7600, postedBy: ctx.clerkId, status: 'active', deliverTo: 'A01', note: '', orderNote: note },
     ]);
     const [o] = await ctx.sql<
       {
@@ -748,9 +748,9 @@ describe('下单', () => {
       waiterId: ctx.clerkId,
       deviceStaffId: padId,
     });
-    // 厨房屏看得到桌号与备注
-    const board = (await api(ctx.app, ctx.clerk, 'GET', '/api/kitchen')).body.items as { name: string; deliverTo: string; note: string; tagCode: string }[];
-    expect(board.find((k) => k.name === '华夫牛角')).toMatchObject({ deliverTo: 'A01', note, tagCode: 'A8001' });
+    // 厨房屏看得到桌号与整单备注（单品未写备注时为空）
+    const board = (await api(ctx.app, ctx.clerk, 'GET', '/api/kitchen')).body.items as { name: string; deliverTo: string; note: string; orderNote: string; tagCode: string }[];
+    expect(board.find((k) => k.name === '华夫牛角')).toMatchObject({ deliverTo: 'A01', note: '', orderNote: note, tagCode: 'A8001' });
     // 前台这张手牌的账单上有这两道
     const v = (await api(ctx.app, ctx.clerk, 'GET', `/api/frontdesk/visits/${visit.A8001}`)).body;
     expect(v.lines.filter((l: { source: string }) => l.source === 'dining')).toHaveLength(2);
@@ -850,15 +850,35 @@ describe('下单', () => {
     expect((await ctx.sql<{ n: number }[]>`SELECT count(*)::int AS n FROM emenu_orders`)[0]!.n).toBe(1);
   });
 
-  it('整单备注最长的情形（选项全选 + 30 字自定义）放得进出品单；口味备注放宽到 100 字', async () => {
+  it('整单备注最长的情形（选项全选 + 30 字自定义）放得进出品单的整单备注；且支持单道菜独立备注与同菜不同备注拆行', async () => {
     const all = (await admin()).rules.avoidOptions;
     const custom = '备'.repeat(30);
     const r = await order([{ itemId: item['龙虾班尼迪蛋']!, quantity: 1 }], 4200, { tag: 'B8001', avoid: all, serve: '即起', customNote: custom });
     expect(r.status, JSON.stringify(r.body)).toBe(200);
     const [k] = await dishLinesOf(visit.B8001!);
-    expect(k!.note).toBe(`${all.join('，')}，即起，${custom}`);
-    expect(k!.note!.length).toBeGreaterThan(40);
-    expect(k!.note!.length).toBeLessThanOrEqual(100);
+    expect(k!.note).toBe('');
+    expect(k!.orderNote).toBe(`${all.join('，')}，即起，${custom}`);
+    expect(k!.orderNote!.length).toBeGreaterThan(40);
+    expect(k!.orderNote!.length).toBeLessThanOrEqual(60);
+
+    // 单品备注 + 整单备注分流；同一道菜不同单品备注可分两行下单（如 2 份不要辣 + 1 份正常）
+    await enter('B8002');
+    const split = await order(
+      [
+        { itemId: item['华夫牛角']!, quantity: 2, note: '不要辣' },
+        { itemId: item['华夫牛角']!, quantity: 1 },
+        { itemId: item['龙虾班尼迪蛋']!, quantity: 1 },
+      ],
+      3800 * 3 + 4200,
+      { tag: 'B8002', customNote: '一起上' },
+    );
+    expect(split.status, JSON.stringify(split.body)).toBe(200);
+    const after = await dishLinesOf(visit.B8002!);
+    expect(after.map((x) => [x.name, x.quantity, x.note, x.orderNote])).toEqual([
+      ['华夫牛角', 2, '不要辣', '一起上'],
+      ['华夫牛角', 1, '', '一起上'],
+      ['龙虾班尼迪蛋', 1, '', '一起上'],
+    ]);
   });
 });
 
@@ -929,7 +949,7 @@ describe('不要点单密码（8.0.15，默认）', () => {
     const r = await api(ctx.app, pad, 'POST', '/api/emenu/orders', body);
     expect(r.status, JSON.stringify(r.body)).toBe(200);
     expect(r.body).toMatchObject({ tableName: 'A01', total: 3800, quantity: 1, waiterName: '一号桌平板', replayed: false });
-    expect(await dishLinesOf(visit.A8009!)).toEqual([{ name: '华夫牛角', quantity: 1, amount: 3800, postedBy: padId, status: 'active', deliverTo: 'A01', note: '' }]);
+    expect(await dishLinesOf(visit.A8009!)).toEqual([{ name: '华夫牛角', quantity: 1, amount: 3800, postedBy: padId, status: 'active', deliverTo: 'A01', note: '', orderNote: '' }]);
     const [o] = await ctx.sql<{ waiterId: number; deviceStaffId: number }[]>`SELECT waiter_id, device_staff_id FROM emenu_orders WHERE client_key = ${key}`;
     expect({ waiterId: Number(o!.waiterId), deviceStaffId: Number(o!.deviceStaffId) }).toEqual({ waiterId: padId, deviceStaffId: padId });
     const [log] = await ctx.sql<

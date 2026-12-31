@@ -2,7 +2,7 @@
 // 订单抽屉（「订单信息」未下单 / 已下单）与备注抽屉（「备注」忌口 / 起菜方式）。坐标都是设计稿 1024×768 上量的。
 
 import { useEffect, useLayoutEffect, useMemo, useRef, useState, type ReactNode } from 'react';
-import { dishBlock, EMENU_MAX_CUSTOM_NOTE, type EmenuDishView, type EmenuGuest, type EmenuSpecView } from '@shared/emenu';
+import { dishBlock, EMENU_MAX_CUSTOM_NOTE, EMENU_MAX_DISH_NOTE, type EmenuDishView, type EmenuGuest, type EmenuSpecView } from '@shared/emenu';
 import { blockLabel, dishAttrs, dishDescription, dishNames, dishTagline, dishUnit, EnName, namePair, optionLabel, specLabel, useLang, useM, type NamePair } from './i18n';
 import { ArrowDot, CloseDot, MinusDot, PlusDot, SearchIcon } from './icons';
 import { Backdrop } from './modals';
@@ -610,6 +610,7 @@ export function OrderDrawer({
   problem,
   callStaff,
   onQuantity,
+  onDishNote,
   onRemark,
   onSubmit,
   onClose,
@@ -629,6 +630,7 @@ export function OrderDrawer({
   /** 下单要服务员输点单密码（后台开着「点单密码」）：按钮上写「请呼叫服务员」 */
   callStaff: boolean;
   onQuantity: (key: string, quantity: number) => void;
+  onDishNote?: (key: string) => void;
   onRemark: () => void;
   onSubmit: () => void;
   onClose: () => void;
@@ -674,51 +676,83 @@ export function OrderDrawer({
                 {m.cartEmptyHint}
               </div>
             ) : (
-              rows.map((r) => (
-                <div key={r.key} className="em-rise" style={{ position: 'relative', height: 45.4, opacity: r.problem ? 0.55 : 1 }} data-testid={`emenu-cart-${r.key}`}>
-                  <div
-                    className={`em-clip${r.names.mainEn ? ' em-en' : ''}`}
-                    style={{ ...box(0.5, r.names.mainEn ? 16.9 : 15.9, large ? 252 : 270), fontSize: r.names.mainEn ? 13 : 14, lineHeight: '14px' }}
-                  >
-                    {r.names.mainEn ? <EnName>{r.names.main}</EnName> : r.names.main}
-                    {r.label && <span style={{ fontSize: 10, lineHeight: 0, color: MUTE }}>{r.names.mainEn ? ` (${r.label})` : `（${r.label}）`}</span>}
-                    {r.tagline.text && <span style={{ fontSize: 10, lineHeight: 0, color: MUTE, fontFamily: r.tagline.en ? undefined : 'var(--em-zh)' }}>{wrapParen(r.tagline.text)}</span>}
+              rows.map((r) => {
+                const canNote = !!onDishNote && !r.addonOf && !r.problem;
+                const nameW = canNote ? (large ? 204 : 224) : large ? 252 : 270;
+                const noted = !!r.note?.trim();
+                return (
+                  <div key={r.key} className="em-rise" style={{ position: 'relative', height: 45.4, opacity: r.problem ? 0.55 : 1 }} data-testid={`emenu-cart-${r.key}`}>
+                    <div className={`em-clip${r.names.mainEn ? ' em-en' : ''}`} style={{ ...box(0.5, r.names.mainEn ? 16.9 : 15.9, nameW), fontSize: r.names.mainEn ? 13 : 14, lineHeight: '14px' }}>
+                      {r.names.mainEn ? <EnName>{r.names.main}</EnName> : r.names.main}
+                      {r.label && <span style={{ fontSize: 10, lineHeight: 0, color: MUTE }}>{r.names.mainEn ? ` (${r.label})` : `（${r.label}）`}</span>}
+                      {r.tagline.text && <span style={{ fontSize: 10, lineHeight: 0, color: MUTE, fontFamily: r.tagline.en ? undefined : 'var(--em-zh)' }}>{wrapParen(r.tagline.text)}</span>}
+                    </div>
+                    {r.problem ? (
+                      <div className={`em-clip${en ? ' em-en' : ''}`} style={{ ...box(0.5, 30.6, nameW), fontSize: 8, lineHeight: '8px', color: 'var(--em-error)' }}>
+                        {r.problem}
+                      </div>
+                    ) : r.detail ? (
+                      // 8.1.17 + 2026-12-31：选的做法、换菜、单品备注、加料配的哪道菜
+                      <div className="em-clip" style={{ ...box(0.5, 30.2, nameW), fontSize: 9, lineHeight: '9px', color: 'var(--em-tan)' }} data-testid={`emenu-cart-detail-${r.key}`}>
+                        {r.detail}
+                      </div>
+                    ) : r.names.mainEn ? (
+                      <div className="em-clip" style={{ ...box(0.5, 31.2, nameW), fontSize: 9, lineHeight: '9px', color: MUTE }}>
+                        {r.names.sub}
+                      </div>
+                    ) : (
+                      <div className="em-en-display em-clip" style={{ ...box(0.5, 30.6, nameW), fontSize: 8, lineHeight: '8px', color: MUTE }}>
+                        {r.names.sub}
+                      </div>
+                    )}
+                    {canNote && (
+                      <button
+                        type="button"
+                        onClick={() => onDishNote(r.key)}
+                        disabled={locked}
+                        aria-label={m.dishNoteAria(r.names.main)}
+                        className={`em-tap-soft${en ? ' em-en' : ''}`}
+                        style={{
+                          ...box(large ? 210 : 230, 11, 48, 22),
+                          padding: 0,
+                          borderRadius: 2,
+                          border: noted ? '0' : '0.5px solid var(--em-mute)',
+                          background: noted ? 'var(--em-tan)' : 'transparent',
+                          color: noted ? 'var(--em-light)' : MUTE,
+                          fontSize: en ? 10 : 11,
+                          lineHeight: '22px',
+                          textAlign: 'center',
+                        }}
+                        data-testid={`emenu-line-note-${r.key}`}
+                      >
+                        {noted ? m.dishNoteEdit : m.dishNote}
+                      </button>
+                    )}
+                    {/* 减号、份数、加号 */}
+                    {step(() => onQuantity(r.key, r.quantity - 1), <MinusDot size={dot} />, large ? 264 : 283.6, m.less(r.names.main), `emenu-minus-${r.key}`, locked)}
+                    <span
+                      key={r.quantity}
+                      className="em-en em-bump"
+                      style={
+                        large
+                          ? { ...box(282, 14.4, 43.3), textAlign: 'center', fontSize: 14, lineHeight: '14px', letterSpacing: 0 }
+                          : { ...box(296.2, 16.2, 34.5), textAlign: 'center', fontSize: 12, lineHeight: '12px', letterSpacing: 0 }
+                      }
+                      data-testid={`emenu-qty-${r.key}`}
+                    >
+                      {r.quantity}
+                    </span>
+                    {step(
+                      () => onQuantity(r.key, r.quantity + 1),
+                      <PlusDot size={dot} />,
+                      large ? 325.3 : 330.7,
+                      m.more(r.names.main),
+                      `emenu-plus-${r.key}`,
+                      locked || !!r.problem || r.quantity >= 99,
+                    )}
                   </div>
-                  {r.problem ? (
-                    <div className={`em-clip${en ? ' em-en' : ''}`} style={{ ...box(0.5, 30.6, 270), fontSize: 8, lineHeight: '8px', color: 'var(--em-error)' }}>
-                      {r.problem}
-                    </div>
-                  ) : r.detail ? (
-                    // 8.1.17：选的做法、加料配的哪道菜
-                    <div className="em-clip" style={{ ...box(0.5, 30.2, 270), fontSize: 9, lineHeight: '9px', color: 'var(--em-tan)' }} data-testid={`emenu-cart-detail-${r.key}`}>
-                      {r.detail}
-                    </div>
-                  ) : r.names.mainEn ? (
-                    <div className="em-clip" style={{ ...box(0.5, 31.2, 270), fontSize: 9, lineHeight: '9px', color: MUTE }}>
-                      {r.names.sub}
-                    </div>
-                  ) : (
-                    <div className="em-en-display em-clip" style={{ ...box(0.5, 30.6, 270), fontSize: 8, lineHeight: '8px', color: MUTE }}>
-                      {r.names.sub}
-                    </div>
-                  )}
-                  {/* 减号 283.6、加号 330.7（离内容左边），份数在两个圆点中间；圆点比菜名高 1.3 */}
-                  {step(() => onQuantity(r.key, r.quantity - 1), <MinusDot size={dot} />, large ? 264 : 283.6, m.less(r.names.main), `emenu-minus-${r.key}`, locked)}
-                  <span
-                    key={r.quantity}
-                    className="em-en em-bump"
-                    style={
-                      large
-                        ? { ...box(282, 14.4, 43.3), textAlign: 'center', fontSize: 14, lineHeight: '14px', letterSpacing: 0 }
-                        : { ...box(296.2, 16.2, 34.5), textAlign: 'center', fontSize: 12, lineHeight: '12px', letterSpacing: 0 }
-                    }
-                    data-testid={`emenu-qty-${r.key}`}
-                  >
-                    {r.quantity}
-                  </span>
-                  {step(() => onQuantity(r.key, r.quantity + 1), <PlusDot size={dot} />, large ? 325.3 : 330.7, m.more(r.names.main), `emenu-plus-${r.key}`, locked || !!r.problem || r.quantity >= 99)}
-                </div>
-              ))
+                );
+              })
             )}
           </ScrollArea>
           <button
@@ -880,7 +914,7 @@ export function RemarkDrawer({
   );
   const options = tab === 'avoid' ? avoidOptions : serveOptions;
   return (
-    <Drawer kind="remark" swap={swap} title="备注" subtitle="REMARKS" tableName={tableName} onClose={onDone} testId="emenu-remark">
+    <Drawer kind="remark" swap={swap} title="整单备注" subtitle="ORDER REMARKS" tableName={tableName} onClose={onDone} testId="emenu-remark">
       <div style={{ ...box(DX, 100.4, 343.3, 0), borderTop: LINE }} />
       {tabButton('avoid', m.tabAvoid, 75.4, 36)}
       {tabButton('serve', m.tabServe, 178.1, 72)}
@@ -929,6 +963,115 @@ export function RemarkDrawer({
         </span>
       </button>
       <DrawerButton onClick={onDone} testId="emenu-remark-done">
+        {en ? (
+          <span className="em-en" style={{ fontSize: 14 }}>
+            {m.remarkDone}
+          </span>
+        ) : (
+          m.remarkDone
+        )}
+      </DrawerButton>
+    </Drawer>
+  );
+}
+
+/** 切分单品备注里的词组并切换快捷忌口（保持顺序、不超过单品上限） */
+function toggleDishNoteOption(current: string, option: string): string {
+  const parts = current
+    .split(/[，,、；;]/)
+    .map((s) => s.trim())
+    .filter(Boolean);
+  const idx = parts.indexOf(option);
+  if (idx >= 0) {
+    parts.splice(idx, 1);
+    return parts.join('，');
+  }
+  const next = [...parts, option].join('，');
+  return next.length <= EMENU_MAX_DISH_NOTE ? next : current;
+}
+
+/** 单品备注抽屉（店主 2026-12-31）：给单道菜快选忌口或手写要求，只印在这道菜下面 */
+export function DishNoteDrawer({
+  dishName,
+  initialNote,
+  avoidOptions,
+  optionsEn,
+  swap,
+  tableName,
+  onSave,
+  onClose,
+}: {
+  dishName: string;
+  initialNote: string;
+  avoidOptions: string[];
+  optionsEn: Readonly<Record<string, string>>;
+  swap?: boolean;
+  tableName: string;
+  onSave: (note: string) => void;
+  onClose: () => void;
+}) {
+  const lang = useLang();
+  const en = lang === 'en';
+  const m = useM();
+  const [value, setValue] = useState(initialNote);
+  const input = useRef<HTMLInputElement>(null);
+  const drop = useDrawerDrop();
+  const tokens = value
+    .split(/[，,、；;]/)
+    .map((s) => s.trim())
+    .filter(Boolean);
+  const done = () => onSave(value.trim().slice(0, EMENU_MAX_DISH_NOTE));
+  return (
+    <Drawer kind="remark" swap={swap} title="单品备注" subtitle="DISH NOTE" tableName={tableName} onClose={onClose} testId="emenu-dish-note">
+      <div style={{ ...box(DX, 100.4, 343.3, 0), borderTop: LINE }} />
+      <div className={`em-clip${en ? ' em-en' : ''}`} style={{ ...box(DX, 114, 343.3), fontSize: 16, lineHeight: '20px' }} data-testid="emenu-dish-note-title">
+        {dishName}
+      </div>
+      {avoidOptions.map((o, i) => {
+        const on = tokens.includes(o);
+        return (
+          <Pill
+            key={o}
+            x={DX + (i % 3) * 120.65}
+            y={152 + Math.floor(i / 3) * 44.1}
+            on={on}
+            onClick={() => setValue((cur) => toggleDishNoteOption(cur, o))}
+            testId={`emenu-dish-note-opt-${o}`}
+            en={en && optionLabel(o, lang, optionsEn) !== o}
+          >
+            {optionLabel(o, lang, optionsEn)}
+          </Pill>
+        );
+      })}
+      <div style={{ ...box(DX, 624 - drop, 343.3, 32) }}>
+        <input
+          ref={input}
+          value={value}
+          onChange={(e) => setValue(e.target.value.slice(0, EMENU_MAX_DISH_NOTE))}
+          maxLength={EMENU_MAX_DISH_NOTE}
+          placeholder={m.dishNotePlaceholder}
+          aria-label={m.dishNoteAria(dishName)}
+          autoComplete="off"
+          enterKeyHint="done"
+          onKeyDown={(e) => e.key === 'Enter' && done()}
+          style={{ width: '100%', height: 30, border: 0, borderBottom: LINE, outline: 'none', background: 'transparent', fontSize: 15, padding: 0, textAlign: 'center' }}
+          data-testid="emenu-dish-note-input"
+        />
+      </div>
+      {value.trim() && (
+        <button
+          type="button"
+          onClick={() => setValue('')}
+          className="em-press"
+          style={{ ...box(DX, 672 - drop, 343.3, 24), padding: 0, border: 0, background: 'none', fontSize: 12, lineHeight: '12px', color: MUTE }}
+          data-testid="emenu-dish-note-clear"
+        >
+          <span className={en ? 'em-en' : undefined} style={{ ...box(0, 6, 343.3), textAlign: 'center' }}>
+            {m.dishNoteClear}
+          </span>
+        </button>
+      )}
+      <DrawerButton onClick={done} testId="emenu-dish-note-done">
         {en ? (
           <span className="em-en" style={{ fontSize: 14 }}>
             {m.remarkDone}

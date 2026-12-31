@@ -142,7 +142,8 @@ function buildKitchenDesignFields(d: KitchenTicketDoc, meta: KitchenSlipMeta): i
 
   const portions = d.lines.reduce((s, l) => s + l.quantity, 0);
   const total = isBar ? `共 ${portions} ${/果吧/.test(d.stationName) ? '份' : '杯'}` : `共 ${d.lines.length} 道 ${portions} 份`;
-  const summary = [d.orderNote ? `整单备注：${d.orderNote}` : '', `${d.orderNo}\t${total}`, `下单 ${clock} · ${d.postedBy}`].filter(Boolean);
+  // 店主 2026-12-31：整单备注统一只显示在最下面一行说明
+  const summary = [`${d.orderNo}\t${total}`, `下单 ${clock} · ${d.postedBy}`, d.orderNote ? `整单备注：${d.orderNote}` : ''].filter(Boolean);
 
   return {
     notice: noticeParts.length ? `【${noticeParts.join(' · ')}】` : undefined,
@@ -274,11 +275,6 @@ export function buildKitchenTicket(d: KitchenTicketDoc, meta: KitchenSlipMeta): 
     if (l.parts.length) text(`含：${l.parts.map((x) => `${x.name} ×${x.quantity}`).join('、')}`, 2);
   }
   p.rule(cols, '-');
-  if (d.orderNote) {
-    p.bold(true).size(1, 2);
-    text(`整单备注：${d.orderNote}`);
-    p.size(1, 1).bold(false);
-  }
   const portions = d.lines.reduce((s, l) => s + l.quantity, 0);
   if (branded) {
     const total = '共 ' + portions + (/果吧/.test(d.stationName) ? ' 份' : ' 杯');
@@ -290,5 +286,11 @@ export function buildKitchenTicket(d: KitchenTicketDoc, meta: KitchenSlipMeta): 
     p.rule(cols, '-');
     text('下单 ' + clockTextOf(d.orderedAt, meta.timeZone) + ' · ' + d.postedBy);
   } else p.align(1).line(`共 ${d.lines.length} 道 ${portions} 份`).align(0);
+  // 店主 2026-12-31：整单备注只显示在最下面一行说明（不再重复印到每道菜下）
+  if (d.orderNote) {
+    p.bold(true).size(1, 2);
+    text(`整单备注：${d.orderNote}`);
+    p.size(1, 1).bold(false);
+  }
   return p.bytes();
 }

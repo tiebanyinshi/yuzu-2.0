@@ -24,6 +24,8 @@ export interface CartLine {
   addonOf?: string;
   /** 套餐换菜（8.1.17 BW7）：套餐里的哪一样换成哪一样 */
   swaps?: DishSwapChoice[];
+  /** 单道菜的口味/忌口备注（只印在这道菜下面） */
+  note?: string;
 }
 
 /** 「未下单」一行的标识：老的一行（没选做法、加料）就是项目编号 */

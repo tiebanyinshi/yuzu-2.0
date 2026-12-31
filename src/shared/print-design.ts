@@ -398,8 +398,8 @@ export function originalLayout(type: PrintType): PrintLayout {
           fieldBlock(type, 'item_note', { size: 4.2, bold: true, y: 0.6 }),
           fieldBlock(type, 'item_flags', { size: 3.2, bold: true, y: 0.6 }),
           divider('dash-1', 'dash'),
-          fieldBlock(type, 'order_note', { size: 4.2, bold: true }),
           fieldBlock(type, 'total_count', { size: 3.6, bold: true }),
+          fieldBlock(type, 'order_note', { size: 4.2, bold: true }),
           full('footer', 3, 'center', ''),
         ],
       };
@@ -418,8 +418,8 @@ export function originalLayout(type: PrintType): PrintLayout {
           fieldBlock(type, 'item_note', { size: 4.2, bold: true, y: 0.6 }),
           fieldBlock(type, 'item_flags', { size: 3.2, bold: true, y: 0.6 }),
           divider('dash-1', 'dash'),
-          fieldBlock(type, 'order_note', { size: 4.2, bold: true }),
           fieldBlock(type, 'total_count', { size: 3.6, bold: true }),
+          fieldBlock(type, 'order_note', { size: 4.2, bold: true }),
           full('footer', 3, 'center', ''),
         ],
       };
@@ -439,8 +439,8 @@ export function originalLayout(type: PrintType): PrintLayout {
           fieldBlock(type, 'item_note', { size: 4.8, bold: true, y: 0.8 }),
           fieldBlock(type, 'item_flags', { size: 3.6, bold: true, y: 0.6 }),
           divider('dash-1', 'dash'),
-          fieldBlock(type, 'order_note', { size: 4.8, bold: true }),
           fieldBlock(type, 'total_count', { size: 3.8, bold: true }),
+          fieldBlock(type, 'order_note', { size: 4.8, bold: true }),
           full('footer', 3, 'center', ''),
         ],
       };
