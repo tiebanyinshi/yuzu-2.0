@@ -20,6 +20,7 @@ import { AskOption } from './deskKit';
 import { itemDirect, payRowName, type Ask, type Cmd, type Mate, type PayMethod, type PayMethods, type PayNote, type PayStep } from './cashierDeskModel';
 import type { usePayRows } from '../frontdesk/payments';
 import type { useFrontdeskOp } from '../frontdesk/pending';
+import { InvoiceRequestButton } from '../sales-invoices/InvoiceRequest';
 import { collectNowOf, settleDeltaNote } from './cashierDeskPrepay';
 import type { TeamLeavePlan } from '@shared/group-reception';
 import { leaveCollectOf, leaveCouponText, leaveDueNote, leaveMemberText, leavePaidText, leaveRoundOffText, type LeaveDone } from './cashierDeskTeamLeave';
@@ -659,6 +660,12 @@ export function CashierDeskCheckout({
               {invoice.map((t) => (
                 <li key={t}>{t}</li>
               ))}
+              {/* 写着「可开发票」就要能当场开（试营业前排查 2026-12-31：原来只有历史账单里的「退款 / 反结账」弹窗才有） */}
+              {invoice.some((t) => t.startsWith('可开发票')) && (
+                <li className="-ml-2">
+                  <InvoiceRequestButton sourceType="checkout" sourceId={result.id} />
+                </li>
+              )}
             </ul>
           )}
           <CashierFaultReturnBox key={`res-${result.id}`} items={faultReturnTags} />

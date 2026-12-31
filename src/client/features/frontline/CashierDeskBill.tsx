@@ -40,6 +40,7 @@ import type { useToast } from '../../components/Toast';
 import { Button, Kbd, Notice, Skeleton } from '../../components/ui';
 import { NetPrintButton } from '../print/NetPrintButton';
 import { PrintButton } from '../print/PrintButton';
+import { InvoiceRequestButton } from '../sales-invoices/InvoiceRequest';
 import { ShiftGate } from '../shift/ShiftGate';
 import { AddItemsDialog } from '../frontdesk/AddItemsDialog';
 import { BackfillNotice, type useBackfill } from '../frontdesk/backfill';
@@ -344,6 +345,7 @@ export function CashierDeskBill({
                 <PrintButton path={`/print/checkout/${histId}`} size="sm" testId="hist-print">
                   补打结账单
                 </PrintButton>
+                <InvoiceRequestButton sourceType="checkout" sourceId={histId} />
                 <Button variant="secondary" size="sm" onClick={() => setRecordsId(histId)} data-testid="hist-refund">
                   退款 / 反结账
                 </Button>
@@ -555,7 +557,7 @@ export function CashierDeskBill({
           {/* 收款明细（团购完整券码、无记名券码、POS 参考号、单号后几位……）要扫码、敲长串：标 data-no-swipe，认刷卡（deskCard）不收这一块的按键 */}
           {paying && (
             <div className="max-h-[55%] shrink-0 space-y-3 overflow-y-auto border-b border-line px-5 py-3 empty:hidden" data-testid="pay-extra" data-no-swipe>
-              <ShiftGate action="结账" />
+              <ShiftGate action="结账" focus />
               <BackfillNotice action="结账" />
               <PayConflictNotice pay={pay} scope={payFor} current={payFor.current} errorCode={op.state.phase === 'error' ? op.state.code : null} canPass={payFor.canPass} />
               <PendingPanel op={op} onResolved={finish} />
