@@ -67,7 +67,7 @@ import { addPlan, leavePayRows, leaveStayBlock, useLeaveView, useLeftTeamGroups,
 import { confirmMerge, useBackfillGuard } from './cashierDeskBackfill';
 import { checkoutCmdStop, useCmdSearch, useQuickbar } from './cashierDeskQuickbar';
 import { deskStatus } from './CashierDeskStatus';
-import { confirmArrived, useSettleAuto, useSettledElsewhere, useSettledRefresh, useSettleReview } from './cashierDeskSettle';
+import { askArrived, useSettleAuto, useSettledElsewhere, useSettledRefresh, useSettleReview } from './cashierDeskSettle';
 import { useTicketDowngrade } from './cashierDeskTicket';
 import { useWalletPay } from './cashierDeskWalletPay';
 import { useCashierMember, useServerPayBy } from './cashierDeskMember';
@@ -655,7 +655,7 @@ export function CashierDeskPage() {
   const more = usePayMore({ paying, away: !!awayPlan, leave: !!leavePlan, due, pay, askFor, setShowRows, note: setPayNote, teamKey }); // ⌥0 更多方式（SY2）
   const keyArgs = { paying, methods: payMs, payM, setPayM, payStep, setPayStep, setPayText, scanOn, scanWaiting, busy: op.busy, locked: op.locked, ask, askPick, toast };
   const { payHold } = useCashierDeskPayKeys({ ...keyArgs, note: setPayNote, reviewing: settle.reviewing, onMore: more.onKey }); // 提示写在按钮上方；核对时不换方式；⌥0 更多方式
-  const arrived = (label: string, amount: number, add: () => void, ref: string) => void confirmArrived(askFor, (t) => setPayNote({ tone: 'info', ...t }), label, formatYuan(amount), add, ref); // CX48：没到账写在等待卡里
+  const arrived = askArrived({ askFor, note: setPayNote, inputRef }); // CX48：没到账写在等待卡里
   const onAccount = useOnAccountPay({ paying, askFor, pay, note: setPayNote, setPayText, setShowRows, autoSubmit, teamKey });
   const say = (t: { tone: string; title: string; body?: string }) => setPayNote({ tone: t.tone === 'error' ? 'error' : 'info', title: t.title, body: t.body }); // 收款时的提示写在结账区（SY1）
   const deposit = useDepositAnswer({ on: paying && !!p && !awayPlan && !leavePlan, deposits: p?.deposits, rows: pay.rows, cents: pay.rowCents, askFor, say }); // 多出的押金、预付核对前问
