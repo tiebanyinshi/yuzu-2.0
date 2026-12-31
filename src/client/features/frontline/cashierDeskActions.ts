@@ -33,6 +33,7 @@ import type { useToast } from '../../components/Toast';
 import { payKeys, savePending, type PendingScan } from '../pay/ScanPay';
 import type { LineOp } from './CashierLineOps';
 import {
+  askAltKey,
   depositBlock,
   giftOriginText,
   lineFixable,
@@ -1206,7 +1207,7 @@ export type CashierDeskScan = ReturnType<typeof useCashierDeskScan>;
  *    正在等的那一笔还没发出去的作废这一步（已经发出去、结果不确定或等客人输密码的照旧先查回，不丢）；
  *    收款中实际用的从扫码支付换成了别的（默认选着的也算），之后第一次回车只提示、不收（payHold）；通道没开的店没自己选过方式、空着回车（整单按默认收齐）也先确认一次；
  * ② 收款时 ⌥1–⌥9 选第几种收款方式（只认底部那一排，收款明细展开着也一样：店主 2026-12-17，SY2）、⌥0 打开「更多方式」、⌥N 只提示，都不跳页
- *    （frontlineAltKeys.ts 排在全局快捷键前面拦）；不在收款时照全局的规矩。
+ *    （frontlineAltKeys.ts 排在全局快捷键前面拦）；不在收款时照全局的规矩，正问着一句时也不跳页（2026-12-31）。
  * 「再按一次回车」这几句（payHold）写在结账区按钮正上方（note），不弹到屏幕顶上（SY1）
  */
 export function useCashierDeskPayKeys({
@@ -1315,7 +1316,12 @@ export function useCashierDeskPayKeys({
   };
 
   useFrontlineAltKeys((k) => {
-    if (!paying) return false;
+    if (!paying) {
+      // 没在收款、正问着一句（F8 怎么收、转到哪张……）：不跳页，手里的单留着（askAltKey）
+      const stay = askAltKey(ask);
+      if (stay) toast({ tone: 'info', ...stay });
+      return stay !== null;
+    }
     askPick.current?.cancel();
     const r = payAltKey(k, { methods, payStep, busy, locked, asking: ask?.title ?? null, reviewing });
     if ('pick' in r) setPayM(r.pick);

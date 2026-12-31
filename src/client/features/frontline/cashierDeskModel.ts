@@ -222,6 +222,16 @@ export function payAltKey(
   return { pick: i };
 }
 
+/**
+ * 没在收款、就地正问着一句时按 ⌥ / Alt + 数字、⌥N：不跳页，提示先答完；没问着返回 null，照全局的规矩跳。
+ * F8 问「怎么收」时按 Alt+2（收款时那是现金），原来页面跳走、手里的单放下，问句还留着（试营业前排查，2026-12-31）
+ */
+export const askAltKey = (ask: { title: string; options?: readonly unknown[] } | null): { title: string; body: string } | null =>
+  ask && {
+    title: `正在问「${ask.title}」，没有换页`,
+    body: `${ask.options?.length ? '选第几项直接按数字，不用按 ⌥ / Alt' : '先答完按回车'}；不办了按 Esc，再换页`,
+  };
+
 export type MidTab = 'lines' | 'trail' | 'hist';
 export const TRAIL_LABELS: Record<string, string> = {
   checkin: '开牌',

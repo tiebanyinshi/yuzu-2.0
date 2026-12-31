@@ -17,6 +17,7 @@ import {
   cmdHit,
   LOCKED_CMDS,
   morePayOptions,
+  askAltKey,
   payAltKey,
   payChannelShift,
   payMethodsOf,
@@ -111,6 +112,19 @@ test('收款时的 ⌥ 键（payAltKey）', async ({ step: checkStep }) => {
     expect(payAltKey('2', { ...base, methods, locked: true })).toMatchObject({ text: '这一笔结账结果待确认' });
     expect(payAltKey('2', { ...base, methods, asking: '整单减免' })).toMatchObject({ text: '正在「整单减免」' });
   });
+});
+
+// 试营业前排查（2026-12-31）：F8 问「怎么收」时按 Alt+2（收款时那是现金），页面跳走、手里的单放下，问句还留着
+test('没在收款、正问着一句时的 ⌥ 键（askAltKey）：不跳页', async ({ step: checkStep }) => {
+  await checkStep('有选项的：说清直接按数字；没选项的：先答完；都写 Esc 不办', () => {
+    expect(askAltKey({ title: '预付 · 手牌 A8159', options: [{}, {}] })).toEqual({
+      title: '正在问「预付 · 手牌 A8159」，没有换页',
+      body: '选第几项直接按数字，不用按 ⌥ / Alt；不办了按 Esc，再换页',
+    });
+    expect(askAltKey({ title: '预付多少' })?.body).toBe('先答完按回车；不办了按 Esc，再换页');
+    expect(askAltKey({ title: '预付多少', options: [] })?.body).toBe('先答完按回车；不办了按 Esc，再换页');
+  });
+  await checkStep('没问着：照全局的规矩跳页（返回 null）', () => expect(askAltKey(null)).toBeNull());
 });
 
 test('收款时 ⌥ 数字只认底部那一排；收齐了核对时不换方式（SY2）', async ({ step: checkStep }) => {
