@@ -65,7 +65,7 @@ import type { Db, Tx } from '../db';
 import { writeAudit } from '../lib/audit';
 import { ctxOf, type Actor, type Deps } from '../lib/context';
 import { AppError, badRequest, conflict, forbidden, notFound, unprocessable } from '../lib/errors';
-import { LARGE_GROUP_BODY_LIMIT, parse, positiveCents } from '../lib/validate';
+import { parse, positiveCents } from '../lib/validate';
 import { loadVipLockerRules } from '../modules/vip-lockers';
 import { businessDateOf } from '@shared/business-date';
 import { loadSettings } from '../modules/settings';
@@ -333,7 +333,7 @@ const KIND_LABEL: Record<OverLimitScope['kind'], string> = { recharge: '充值',
 export function registerGrantRoutes(app: FastifyInstance, deps: Deps) {
   const { sql } = deps;
 
-  app.post('/api/auth/authorize', { preHandler: guard(), bodyLimit: LARGE_GROUP_BODY_LIMIT }, async (req): Promise<IssuedGrant> => {
+  app.post('/api/auth/authorize', { preHandler: guard() }, async (req): Promise<IssuedGrant> => {
     const input = parse(Purpose, req.body);
     // 授权人怎么证明是自己（8.3.29：刷权限卡 / 点选 + 授权密码 / 手机号 + 登录密码）；先核对格式，密码等核对完申请人再核对
     const credentials = parse(ApproverCredentials, req.body);
