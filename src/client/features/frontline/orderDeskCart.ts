@@ -76,7 +76,8 @@ const KEY = 'yuzu.frontline.order.cart';
 export const CART_KEEP_MS = 4 * 3600_000;
 /** 记着点给谁：手牌按原来怎么找的（手牌号、送到的房号）再找一次，对上同一次来访才算；桌按开台号 */
 type SavedTarget = { kind: 'guest'; visitId: number; tag: string | null; room: string | null; label: string; spot?: RoomSpot } | { kind: 'table'; sessionId: number; label: string };
-export type SavedCart = { staffId: number; at: number; target: SavedTarget; lines: CartLine[]; orderNote: string; toRoom: boolean };
+/** toTable：问「客人坐哪桌」时去桌台页开台的那张桌（桌名） */
+export type SavedCart = { staffId: number; at: number; target: SavedTarget; lines: CartLine[]; orderNote: string; toRoom: boolean; toTable?: string };
 export type CartState = { target: Target | null; cart: CartLine[]; orderNote: string; toRoom: boolean };
 
 export function savedTargetOf(t: Target): SavedTarget {
@@ -142,6 +143,21 @@ function writeSaved(s: SavedCart | null) {
   }
 }
 
+/** 去桌台页给这张桌开台以前：菜篮上记着它 */
+export function keepCartFor(staffId: number, tableName: string) {
+  const s = readSaved(staffId);
+  if (s) writeSaved({ ...s, toTable: tableName });
+}
+/**
+ * 记着的菜篮这次放回给谁：去桌台页开好台、从那一桌点「加菜」回来的，改点给那张桌（试营业前排查，2026-12-31：
+ * 原来当成从别的页带了别的桌进来，菜不放回、要重敲）；别的照记着的那一位
+ */
+export function savedFor(s: SavedCart, params: URLSearchParams, openSession: (sessionId: number) => { sessionId: number; name: string } | null): SavedCart {
+  const sid = Number(params.get('table')) || 0;
+  const bill = sid && s.toTable ? openSession(sid) : null;
+  return bill && bill.name === s.toTable ? { ...s, toRoom: false, target: { kind: 'table', sessionId: bill.sessionId, label: `桌 ${bill.name}` } } : s;
+}
+
 /** 地址里带了点给谁（从桌台、房态过来）：是不是记着的那一位（是就照样放回菜篮，不是就不放回） */
 export function urlMatches(s: SavedCart, params: URLSearchParams): boolean {
   const table = Number(params.get('table')) || null;
@@ -198,9 +214,10 @@ export function useKeptCart(o: {
   live.current = o;
 
   useEffect(() => {
-    const s = saved.current;
+    const kept = saved.current;
     const c = live.current;
-    if (!deciding.current || !s || !o.ready) return;
+    if (!deciding.current || !kept || !o.ready) return;
+    const s = savedFor(kept, urlAtOpen.current, c.openSession);
     saved.current = null;
     const n = s.lines.reduce((sum, l) => sum + l.quantity, 0);
     const drop = (why: string) => {
@@ -213,7 +230,7 @@ export function useKeptCart(o: {
       if (live.current.started()) return drop('你已经开始点新的了');
       if (live.current.pendingAt(target)) return drop('这一位还有一笔点单结果待确认，先处理那一笔');
       live.current.apply({ target, cart: s.lines, orderNote: s.orderNote, toRoom: s.toRoom });
-      live.current.say(`上次没下单的 ${n} 份放回来了（${s.target.label}）`, '核对过还是这一位；不要了按两次 Esc 清空');
+      live.current.say(`上次没下单的 ${n} 份放回来了（${s.target.label}）`, `${s === kept ? '核对过还是这一位' : '改点给这张桌了，核对一遍再下单'}；不要了按两次 Esc 清空`);
     };
     if (!urlMatches(s, urlAtOpen.current)) return drop('这次从别的页带了别的桌、客人进来');
     const t = s.target;

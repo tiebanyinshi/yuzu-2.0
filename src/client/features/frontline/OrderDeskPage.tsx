@@ -359,8 +359,8 @@ export function OrderDeskPage() {
   const seatFirst = async (dish: string, t: Target): Promise<Target | null> => {
     if (t.kind !== 'guest') return null;
     const tables = async () => (await board.refetch()).data?.tables ?? board.data?.tables ?? [];
-    const to = await askSeat({ kit, toast, tables, tagCode: t.g.tagCode, dish, roomNo: t.g.roomNo, hasCart: cartNow.current.length > 0 });
-    if (to === 'desk') return (navigate('/crm/dining/tables'), null);
+    const to = await askSeat({ kit, toast, tables, tagCode: t.g.tagCode, dish, roomNo: t.g.roomNo, hasCart: cartNow.current.length > 0, staffId: session.staff.id });
+    if (to && 'href' in to) return (navigate(to.href), null); // 去桌台页给那张桌开台：桌号、手牌带过去
     return to && (await arrive.current(to)) ? to : null;
   };
   /** 加一道菜；还没选客人就先问挂到哪张手牌，答完照样加上 */

@@ -10,7 +10,7 @@ import { formatYuan } from '@shared/money';
 import { serviceFeeText } from '@shared/table-charges';
 import type { FrontdeskPendingOp } from '../frontdesk/pending';
 import { markIds } from './tableDeskAddons';
-import { guestOf, matchTable, type Tile } from './tableDeskModel';
+import { asTagCode, guestOf, matchTable, type Tile } from './tableDeskModel';
 
 /** 转挂账、还没结的单（GET /api/dining/tables/parked，旧版「挂账中」同一个接口） */
 export interface ParkedBill {
@@ -206,6 +206,16 @@ export function jumpTarget(params: URLSearchParams, tables: readonly Tile[], par
   }
   const into = tables.find((x) => x.session?.id === sid)?.session?.mergedInto;
   return billTarget(into ?? sid, tables, parked);
+}
+
+/** 点单页「客人坐哪桌」去开台时带来的手牌（?pick=桌台号&tag=手牌）：开这张桌问主牌时先填好 */
+export interface CarriedTag {
+  tableId: number;
+  tag: string;
+}
+export function carriedTag(params: URLSearchParams, at: ReturnType<typeof resumeTarget>): CarriedTag | null {
+  const tag = asTagCode(params.get('tag') ?? '');
+  return tag && at?.tableId ? { tableId: at.tableId, tag } : null;
 }
 
 // ───────────── 单道菜的标记（照旧版 DishFlags.tsx） ─────────────

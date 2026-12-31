@@ -65,6 +65,7 @@ import { TableAskPanel, useStrictAsk } from './tableDeskAsk';
 import { usePinPrompt } from './deskMember';
 import {
   billTile,
+  carriedTag,
   jumpTarget,
   matchesHint,
   pendingOnPage,
@@ -74,6 +75,7 @@ import {
   sameTableBills,
   sessionTableName,
   type BillPick,
+  type CarriedTag,
   type ParkedBill,
   type ResumeHint,
 } from './tableDeskBills';
@@ -478,15 +480,25 @@ export function TableDeskPage() {
     if (target) ctx.pickBill(target.tableId, target.bill);
     if (!allPending.some((p) => matchesHint(p, h))) no('这一笔结果待确认已经处理完了', '可以照常操作');
   }, [params, boardQ.data, parkedQ.isFetched]); // eslint-disable-line react-hooks/exhaustive-deps
-  // 收银台跳过来（?bill=开台号：手牌主牌的桌还有餐费没结；?pick=桌台号：在收银台敲了桌号）：选中那张单，读完把参数去掉
+  /** 点单页「客人坐哪桌」叫过来开台时带来的手牌（?tag=）：开那张桌问主牌时先填好；放久了、去开别的桌就不算 */
+  const carried = useRef<(CarriedTag & { until: number }) | null>(null);
+  // 收银台跳过来（?bill=开台号：手牌主牌的桌还有餐费没结；?pick=桌台号：在收银台敲了桌号；点单页去开台的也用 ?pick=）：选中那张单，读完把参数去掉
   useEffect(() => {
     if (!(params.get('bill') || params.get('pick')) || !boardQ.data || !parkedQ.isFetched) return;
     const target = jumpTarget(params, tables, parked);
+    const tag = carriedTag(params, target);
+    carried.current = tag && { ...tag, until: performance.now() + 10 * 60_000 };
     const next = new URLSearchParams(params);
-    for (const k of ['bill', 'pick']) next.delete(k);
+    for (const k of ['bill', 'pick', 'tag']) next.delete(k);
     setParams(next, { replace: true });
+    const to = tag && tables.find((x) => x.id === tag.tableId);
     if (target) ctx.pickBill(target.tableId, target.bill);
-    else no('这张单不在桌台上了', '可能已经结账、撤台；结账单在「结账记录」里找');
+    if (to && !to.session && to.state !== 'maintenance')
+      no(
+        `选中了 ${to.name}`,
+        `${to.state === 'dirty' ? '收拾好按 F9 清台，再' : ''}按回车开台${payModeOf(to.area) === 'tag' && !inBuffetArea(to) ? `，问主牌时手牌 ${tag.tag} 已经填好` : ''}；开好以后再按一次回车，回点单页接着点`,
+      );
+    if (!target) no('这张单不在桌台上了', '可能已经结账、撤台；结账单在「结账记录」里找');
   }, [params, boardQ.data, parkedQ.isFetched]); // eslint-disable-line react-hooks/exhaustive-deps
   /** 转挂账的单：桌台已经空出来，只能结账、退菜、催菜、划菜、改标记（照旧版）；别的提示一句，返回 true */
   const parkedNo = (what: string) => {
@@ -534,6 +546,8 @@ export function TableDeskPage() {
     if (n === null) return;
     const guests = n.trim() ? Number(n.trim()) : Math.min(99, Math.max(1, t.seats));
     let main: string | null = null;
+    // 点单页带来的手牌：先填好，直接回车就挂它；挂不上的说原因、不再填
+    let ready = carried.current?.tableId === t.id && performance.now() < carried.current.until ? carried.current.tag : '';
     // 自助桌不问主牌：菜不收钱，平板上只填桌号就能点
     if (mode === 'tag' && !buffet) {
       let err = '';
@@ -544,14 +558,16 @@ export function TableDeskPage() {
         const v = await kit
           .askFor({
             title: `开台 ${t.name} · ${guests} 位 · 感应主牌`,
-            prompt: `${err ? `${err}。` : ''}感应主牌（或敲牌号），没有手牌的直接回车。餐费记在桌上、吃完按 F8 结账；收银台结这张手牌时会提醒桌上还有多少没结`,
+            prompt: `${err ? `${err}。` : ''}${ready ? `点单页带来的手牌 ${ready} 已经填好，直接回车就挂它；不是这张的重新感应、敲牌号` : '感应主牌（或敲牌号），没有手牌的直接回车'}。餐费记在桌上、吃完按 F8 结账；收银台结这张手牌时会提醒桌上还有多少没结`,
             placeholder: '感应手牌，或敲手牌号；没有手牌的直接回车',
             fallback: '',
+            initial: ready || undefined,
           })
           .finally(() => {
             askingTag.current = false;
           });
         if (v === null) return;
+        ready = '';
         if (!v.trim()) {
           if (bare) break;
           bare = true;
@@ -585,6 +601,7 @@ export function TableDeskPage() {
     try {
       const d = await submitOpen(t.id, { tableId: t.id, guests, guestLabel: main ? mainTagLabel(main) : '' }, `开台 ${guests} 位${main ? `（主牌 ${main}）` : ''}`);
       if (!d) return;
+      carried.current = null;
       locate(t);
       if (d.kind === 'buffet') return say(`${t.name} 已开台（自助），${guests} 位`, '自助桌的菜不收钱、不结账；平板上只填桌号就能点 · 吃完按 F9 清台', t.id);
       say(
