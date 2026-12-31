@@ -446,8 +446,8 @@ export function registerCatalogRoutes(app: FastifyInstance, deps: Deps) {
   app.get('/api/admin/catalog/store-prices', { preHandler: guard('catalog.manage') }, async () => {
     const storeId = currentStoreId();
     if (storeId === DEFAULT_STORE_ID) throw badRequest('本店用全公司的价目表；本店价在第二家店里设');
-    return sql<{ itemId: number; name: string; category: string; active: boolean; tier: PriceTier; price: number; storePrice: number | null }[]>`
-      SELECT i.id AS item_id, i.name, i.category, i.active, p.tier, p.price, sp.price AS store_price
+    return sql<{ itemId: number; name: string; category: string; active: boolean; technicianRequired: boolean; tier: PriceTier; price: number; storePrice: number | null }[]>`
+      SELECT i.id AS item_id, i.name, i.category, i.active, i.technician_required, p.tier, p.price, sp.price AS store_price
       FROM service_items i JOIN service_item_prices p ON p.item_id = i.id
       LEFT JOIN service_item_store_prices sp ON sp.item_id = i.id AND sp.tier = p.tier AND sp.store_id = ${storeId}
       ORDER BY i.active DESC, i.sort_order, i.id, p.tier`.then((rows) =>
