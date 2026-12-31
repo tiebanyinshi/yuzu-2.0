@@ -25,6 +25,7 @@ import type { TeamLeavePlan } from '@shared/group-reception';
 import { leaveCollectOf, leaveCouponText, leaveDueNote, leaveMemberText, leavePaidText, leaveRoundOffText, type LeaveDone } from './cashierDeskTeamLeave';
 import { awayCodes, awayDoneText, awayMinutesLabel, awayPlanLine, type AwayDone, type AwayPlan } from './cashierDeskAway';
 import { DeskStatusRow, type DeskStatus } from './CashierDeskStatus';
+import { CashierFaultReturnBox, type ReturnedFaultTag } from './cashierDeskLockerFault';
 import { CashierDeskAllCmds } from './CashierDeskAllCmds';
 import { HeldPayNote, type HeldPay } from './cashierDeskHeld';
 import type { DeskFix, PayByLeaveView } from './cashierDeskPayByLeave';
@@ -420,6 +421,7 @@ export function CashierDeskCheckout({
   onCheck,
   field,
   review = { lines: [], checks: [] },
+  faultReturnTags = [],
 }: {
   v: VisitDetail | null;
   open: boolean;
@@ -513,6 +515,8 @@ export function CashierDeskCheckout({
   field: DeskField;
   /** 核对清单里多写的（SY 第二批，cashierDeskPreSettle.ts）：lines 是多出的押金、预付怎么退（出清单之前问的）；checks 是还要回车确认的几项 */
   review?: { lines: { label: string; value: string }[]; checks: ReviewCheck[] };
+  /** 本次离场收回的手牌中存在锁离线/锁异常的红牌（提醒勿放回发卡筐，无提示音） */
+  faultReturnTags?: readonly ReturnedFaultTag[];
 }) {
   const staysTotal = stays.reduce((n, l) => n + (l.amount ?? 0), 0);
   // 收款前的大字连买单不离场的一起算（店主 2026-12-12：原来只算离场的，看着像没收那几张的钱）
@@ -595,13 +599,14 @@ export function CashierDeskCheckout({
             <Money cents={leaveDone.paid} className="text-[26px] leading-none font-bold" />
           </div>
           <p className="mb-0.5 text-[13px] font-bold text-pine" data-testid="pay-done-tag">
-            手牌 {leaveDone.codes.join('、')} 已收回，可以发给下一位客人
+            {faultReturnTags.length > 0 ? `手牌 ${leaveDone.codes.join('、')} 已收回（含异常牌，请看下方分拣提醒）` : `手牌 ${leaveDone.codes.join('、')} 已收回，可以发给下一位客人`}
           </p>
           <p className="mb-2 text-[12.5px] text-ink-2">
             {leaveDone.payBy
               ? `代付离场：${formatYuan(leaveDone.masterAmount)} 记到 ${leaveDone.masterTagCode ?? ''}，${leaveDone.masterTagCode ?? ''} 结账时一起付`
               : `挂主的 ${formatYuan(leaveDone.masterAmount)} 转给主手牌 ${leaveDone.masterTagCode ?? ''}，最后一起结`}
           </p>
+          <CashierFaultReturnBox key={`leave-${leaveDone.codes.join(',')}`} items={faultReturnTags} />
           <Button variant="primary" size="lg" className="h-14 w-full text-[16px]" onClick={() => nextGuest()}>
             下一位 <Kbd>Enter</Kbd>
           </Button>
@@ -646,6 +651,7 @@ export function CashierDeskCheckout({
               ))}
             </ul>
           )}
+          <CashierFaultReturnBox key={`res-${result.id}`} items={faultReturnTags} />
           <Button variant="primary" size="lg" className="h-14 w-full text-[16px]" onClick={() => nextGuest()}>
             下一位 <Kbd>Enter</Kbd>
           </Button>
