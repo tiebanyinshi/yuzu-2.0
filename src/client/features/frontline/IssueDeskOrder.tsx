@@ -11,7 +11,7 @@ import { LoadFailed } from '../../components/LoadFailed';
 import type { useToast } from '../../components/Toast';
 import { Button, Kbd, Notice, Skeleton } from '../../components/ui';
 import { AskPanel, pressKey, type useAsk } from './deskKit';
-import { areaKey, areaText, byCode, issueTabs, orderCounts, KEY_OFF_TEXT, KEYS, SEXES, type IssueMember, type IssuePlan, type Sex, type View } from './issueDeskModel';
+import { areaKey, areaText, byCode, isCodeText, issueTabs, orderCounts, KEY_OFF_TEXT, KEYS, SEXES, type IssueMember, type IssuePlan, type Sex, type View } from './issueDeskModel';
 import { PendingPanel, type useFrontdeskOp } from '../frontdesk/pending';
 import { ReaderStatusLine, type CardMessage } from '../frontdesk/TagCardInput';
 import { IssueDeskBoard } from './IssueDeskBoard';
@@ -412,9 +412,9 @@ export function IssueDeskInput({
             >
               <span className="text-[14px] font-semibold text-ink-2">{ZONE_LABELS[s].short}</span>
               <span className={cn('num min-w-[44px] text-center text-[26px] leading-none font-bold', !buf[s] && plan[s].codes.length === 0 && 'text-ink-4')}>
-                {buf[s].length >= 3 || /^[A-Za-z]/.test(buf[s]) ? normalizeTagCode(buf[s]) : buf[s] || plan[s].codes.length || 0}
+                {isCodeText(buf[s]) ? normalizeTagCode(buf[s]) : buf[s] || plan[s].codes.length || 0}
               </span>
-              <span className="text-[14px] text-ink-3">{buf[s].length >= 3 || /^[A-Za-z]/.test(buf[s]) ? '牌号' : '位'}</span>
+              <span className="text-[14px] text-ink-3">{isCodeText(buf[s]) ? '牌号' : '位'}</span>
             </button>
           ))}
           {/* 1 米以下儿童（店主 2026-12-17）：平时只这一个小按钮，点开填人数 */}

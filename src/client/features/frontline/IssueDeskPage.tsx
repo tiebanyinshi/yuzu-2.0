@@ -66,6 +66,12 @@ import { useHeldTags, useTagClaims } from './issueDeskHolds';
 import {
   byCode,
   carryMarks,
+  cellCount,
+  dropCode,
+  EMPTY_CELL,
+  eraseCell,
+  isCodeText,
+  missCell,
   SWIPE_GUARD_MS,
   groupMates,
   groupTags,
@@ -78,7 +84,10 @@ import {
   MAX_GUESTS,
   planTags,
   SEXES,
+  tagIntoCells,
+  typeCell,
   type AskTagFn,
+  type CountCell,
   type IssueMember,
   type Sex,
   type TagAskKind,
@@ -88,7 +97,7 @@ import { createDigitHold } from './roomDeskModel';
 import { useAskHold } from './deskDigitPick';
 import { assignCats, catRoom, catTally, cycleTagCat, EMPTY_CATS, setAllCat, setCatCount, type CatState } from './issueDeskCats';
 import { handlePendingGuest } from './guestHandle';
-import { faultSwipeAction, lockerFaultLabel, nextBufAfterManualAdd, resolveFaultTagDecision } from './issueDeskFault';
+import { faultSwipeAction, lockerFaultLabel, resolveFaultTagDecision } from './issueDeskFault';
 import { TagServicePendingBox } from './tagServicePending';
 import { useVisitOp } from './visitOps';
 import { CASHIER_OPS, PendingPanel, useFrontdeskOp, type FrontdeskOpType } from '../frontdesk/pending';
@@ -252,7 +261,8 @@ export function IssueDeskPage() {
 
   // ── 这一单：男、女各敲了什么（1–2 位是人数，3 位以上当牌号）、想要哪个区、手点 / 手输进来的牌 ──
   const [focus, setFocus] = useState<Sex>('male');
-  const [buf, setBuf] = useState<Record<Sex, string>>({ male: '', female: '' });
+  const [cells, setCells] = useState<Record<Sex, CountCell>>({ male: EMPTY_CELL, female: EMPTY_CELL });
+  const buf: Record<Sex, string> = { male: cells.male.text, female: cells.female.text };
   const [pref, setPref] = useState<Record<Sex, string | null>>({ male: null, female: null });
   const [manual, setManual] = useState<Record<Sex, string[]>>({ male: [], female: [] });
   const manualRef = useRef(manual);
@@ -285,13 +295,11 @@ export function IssueDeskPage() {
   const [join, setJoin] = useState<null | { visitId: number; lead: string }>(null);
   const [cancelling, setCancelling] = useState(false);
 
-  const typedCount = (s: Sex) => (/^\d{1,2}$/.test(buf[s]) ? Number(buf[s]) : 0);
+  const typedCount = (s: Sex) => cellCount(cells[s]);
   /** 这一边要几张牌：男 / 女格里的人数（1 米以下儿童不占牌） */
   const countFor = (s: Sex) => typedCount(s);
   // 敲满三位、或者以字母开头（A8001、V12 这种带字母的牌号）就当牌号
-  const codeMode = buf[focus].length >= 3 || /^[A-Za-z]/.test(buf[focus]);
-  /** 这一格写的是手动进单的张数（敲牌号、点牌进单以后页面自己写的人数）：再敲字母是下一张牌号（#820） */
-  const shownManualCount = (s: Sex) => manual[s].length > 0 && buf[s] === String(manual[s].length);
+  const codeMode = isCodeText(buf[focus]);
   const op = useFrontdeskOp<CheckinResult>({ type: 'checkin', visitId: null, staffName: session.staff.displayName, pick: (found) => ('checkin' in found ? found.checkin : null) });
   // 先占住（防并发 BK19，issueDeskHolds.ts）：别处正在发的牌不自动分
   const held = useHeldTags(countFor('male') + countFor('female') + manual.male.length + manual.female.length > 0, op.locked, () => board.refetch());
@@ -348,7 +356,7 @@ export function IssueDeskPage() {
   const defaultTicket = (ticketTypes.data ?? []).find((t) => t.isDefault && t.active)?.id;
 
   const clear = (say?: boolean) => {
-    setBuf({ male: '', female: '' });
+    setCells({ male: EMPTY_CELL, female: EMPTY_CELL });
     setPref({ male: null, female: null });
     setManual({ male: [], female: [] });
     setFocus('male');
@@ -845,7 +853,7 @@ export function IssueDeskPage() {
     setCatSt({ counts: {}, pinned: keep });
     setCatMode(false);
     setManual(rest);
-    setBuf(left.buf);
+    setCells(left.cells);
     // 记在已发出去的牌上的儿童已经登记了；记在没发的牌上的留下，接着发时再记
     setSmall(kidsLeftAfterPartial(hosts, got));
     setPref({ male: null, female: null });
@@ -891,7 +899,7 @@ export function IssueDeskPage() {
       const i = groups.findIndex((g) => g.tags.some((x) => x.code === code));
       if (!serving && i >= 0) {
         setGroupCur(i);
-        setBuf({ male: '', female: '' });
+        setCells({ male: EMPTY_CELL, female: EMPTY_CELL });
         setTodoOpen(false);
         setCardId(t.visit.id);
         return true;
@@ -929,7 +937,7 @@ export function IssueDeskPage() {
           const cur = manualRef.current[s];
           if (!cur.includes(c)) {
             setManual((m) => (m[s].includes(c) ? m : { ...m, [s]: [...m[s], c] }));
-            setBuf((b) => nextBufAfterManualAdd(b, s, cur.length + 1));
+            setCells((c) => tagIntoCells(c, focus, s, cur.length + 1));
           }
           setFocus(s);
         },
@@ -940,8 +948,7 @@ export function IssueDeskPage() {
     }
     const next = [...manual[s], code];
     setManual({ ...manual, [s]: next });
-    if (next.length > countFor(s)) setBuf((b) => ({ ...b, [s]: String(next.length) }));
-    else setBuf((b) => ({ ...b, [focus]: b[focus].length >= 3 ? '' : b[focus] }));
+    setCells((c) => tagIntoCells(c, focus, s, next.length));
     setFocus(s);
     return true;
   };
@@ -959,10 +966,7 @@ export function IssueDeskPage() {
   };
   const type = (ch: string) => {
     op.clearError();
-    setBuf((b) => {
-      const v = (b[focus] + ch).slice(0, 6);
-      return { ...b, [focus]: v };
-    });
+    setCells((c) => ({ ...c, [focus]: typeCell(c[focus], ch) }));
   };
 
   // 全页按键（照 demo）：数字输人数；Tab 换男 / 女；← → 换区；Enter 发牌；Esc 清空；F7 切视图；没在接待时 ↑↓ 选右边的组
@@ -1063,17 +1067,15 @@ export function IssueDeskPage() {
       if (/^[0-9]$/.test(e.key)) {
         e.preventDefault();
         type(e.key);
-      } else if (/^[a-zA-Z]$/.test(e.key) && (codeMode || buf[focus] === '' || shownManualCount(focus))) {
+      } else if (/^[a-zA-Z]$/.test(e.key)) {
         e.preventDefault();
-        // 格子里是进单以后写的人数：先清掉再收，字母开头的当成新的牌号（原来字母被丢、数字接在人数后面，#820）；进单的牌不动，人数照张数算
-        if (!codeMode) setBuf((b) => ({ ...b, [focus]: '' }));
         type(e.key.toUpperCase());
       } else if (e.key === 'Backspace') {
         e.preventDefault();
-        setBuf((b) => ({ ...b, [focus]: b[focus].slice(0, -1) }));
+        setCells((c) => ({ ...c, [focus]: eraseCell(c[focus]) }));
       } else if (e.key === 'Tab') {
         e.preventDefault();
-        if (codeMode) setBuf((b) => ({ ...b, [focus]: '' }));
+        setCells((c) => ({ ...c, [focus]: dropCode(c[focus]) }));
         // Tab / Shift+Tab：男 → 女 → 儿童 →「按类型分人数」→ 男
         const seq: (Sex | 'kid' | 'cat')[] = ['male', 'female', 'kid', ...(typeCats.length > 1 ? (['cat'] as const) : [])];
         const at = inCat ? 'cat' : kidMode ? 'kid' : focus;
@@ -1110,8 +1112,10 @@ export function IssueDeskPage() {
         setGroupCur((c) => Math.max(0, Math.min(groups.length - 1, c + (e.key === 'ArrowDown' ? 1 : -1))));
       } else if (e.key === 'Enter') {
         e.preventDefault();
-        if (codeMode) void sense(buf[focus]);
-        else void issue();
+        if (codeMode) {
+          const tried = buf[focus];
+          void sense(tried).then((ok) => !ok && setCells((c) => ({ ...c, [focus]: missCell(c[focus], tried) })));
+        } else void issue();
       } else if (e.key === 'Escape') {
         if (op.locked) return;
         if (serving || buf.male || buf.female) clear(true);
@@ -1163,9 +1167,10 @@ export function IssueDeskPage() {
   };
   const inTool = tool?.kind === 'find' || tool?.kind === 'lock';
   // 一个读卡器：男 / 女数量框里滴卡只记张数、接待单列出牌号（就是 sense：按刷到的牌的分区记男或女、顶替自动分的牌）
-  useDeskCardSwipe<{ buf: Record<Sex, string>; small: VisitKids; catSt: CatState; askText: string }>({
-    // 授权框、换牌框（里面有柚子现成的刷卡框）、自检、手牌待处理开着时不收
-    active: !vipAuth && !ticketAuth && !riskAuth && !swapDlg && (!tool || inTool),
+  useDeskCardSwipe<{ cells: Record<Sex, CountCell>; small: VisitKids; catSt: CatState; askText: string }>({
+    // 授权框、换牌框（里面有柚子现成的刷卡框）、自检、手牌待处理开着时不收；要刷会员卡、扫会员码的那一问（swipe: 'off'）也不收，
+    // 卡号、会员码照常打进那一问的框里（原来当手牌读掉，「会员」这一步怎么刷都写「刷卡没有读」；同收银台、桌台）
+    active: !vipAuth && !ticketAuth && !riskAuth && !swapDlg && (!tool || inTool) && kit.ask?.swipe !== 'off',
     paused: op.locked
       ? '这一单正在发牌（或在等结果），刷卡没有读；处理完再刷'
       : kit.ask && !tagAskNow() && !faultAskRef.current
@@ -1185,10 +1190,10 @@ export function IssueDeskPage() {
       if (f.tag.zone !== 'male' && f.tag.zone !== 'female') return `手牌 ${f.tag.code} 是${ZONE_LABELS[f.tag.zone].title}牌，这一页只发男宾、女宾的牌`;
       return null;
     },
-    snapshot: () => ({ buf, small, catSt, askText: kit.text }),
+    snapshot: () => ({ cells, small, catSt, askText: kit.text }),
     restore: (x) => {
       askHold.forget();
-      setBuf(x.buf);
+      setCells(x.cells);
       setSmall(x.small);
       setCatSt(x.catSt);
       if (kit.ask && kit.text !== x.askText && !/^[1-9]$/.test(x.askText)) kit.onInput(x.askText);

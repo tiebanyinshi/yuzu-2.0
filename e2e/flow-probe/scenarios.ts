@@ -420,7 +420,8 @@ export const SCENARIOS: Scenario[] = [
           .first()
           .click(),
       );
-      await c.step('最上面一单点「处理」', () => p.getByRole('button', { name: '处理' }).first().click());
+      // 按整个名字找：左栏上方还有一个「客人待处理 N」的筛选（2026-12-27 起），名字里也带「处理」
+      await c.step('最上面一单点「处理」', () => p.getByRole('button', { name: '处理', exact: true }).first().click());
       await c.step('点「退款 / 反结账」', () => p.getByRole('button', { name: '退款 / 反结账' }).click());
       await c.step('点「反结账」', () => p.getByRole('button', { name: '反结账', exact: true }).click());
       await c.step('填原因、确认', async () => {
@@ -460,7 +461,8 @@ export const SCENARIOS: Scenario[] = [
           .first()
           .click(),
       );
-      await c.step('最上面一单点「处理」', () => p.getByRole('button', { name: '处理' }).first().click());
+      // 按整个名字找：左栏上方还有一个「客人待处理 N」的筛选（2026-12-27 起），名字里也带「处理」
+      await c.step('最上面一单点「处理」', () => p.getByRole('button', { name: '处理', exact: true }).first().click());
       await c.step('点「退款 / 反结账」', () => p.getByRole('button', { name: '退款 / 反结账' }).click());
       await c.step('点「部分退款（开退款单）」', () => p.getByRole('button', { name: /部分退款/ }).click());
       await c.step('勾「柚子气泡水」', () =>
@@ -1291,8 +1293,9 @@ export const SCENARIOS: Scenario[] = [
       });
       await c.checkFits('ERP 库存');
       await c.step('点「部门领料」', () => p.getByText('部门领料', { exact: true }).first().click());
-      await c.step('领料部门点「餐饮」，填领料人', async () => {
-        await p.getByRole('main').getByText('餐饮', { exact: true }).first().click();
+      await c.step('领料部门点「餐饮部」，填领料人', async () => {
+        // 迁移 1152 起部门照组织架构叫「餐饮部」，原来的「餐饮」并了进去
+        await p.getByRole('main').getByText('餐饮部', { exact: true }).first().click();
         await p.getByLabel('领料人').fill('厨房阿明');
       });
       await c.step('「添加物料」敲「卷纸」回车', async () => {

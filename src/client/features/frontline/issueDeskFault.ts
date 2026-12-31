@@ -61,14 +61,6 @@ export function faultSwipeAction(activeFaultCode: string | null, swipedCode: str
   return activeFaultCode === swipedCode ? 'same' : 'switch';
 }
 
-/** 应急确认加入某张故障牌后，计算底部男女数量格的新文本（避免在 React state updater 内嵌套 setState） */
-export function nextBufAfterManualAdd<B extends Record<string, string>>(buf: B, sex: keyof B & string, nextManualCount: number): B {
-  const raw = buf[sex] ?? '';
-  const curCnt = /^\d{1,2}$/.test(raw) ? Number(raw) : 0;
-  if (nextManualCount > curCnt) return { ...buf, [sex]: String(nextManualCount) };
-  return raw.length >= 3 ? { ...buf, [sex]: '' } : buf;
-}
-
 /** 处理发卡台故障手牌下方问句的异步决议（拒收 / 标为维修中带 R14 结果待确认 / 应急加入本单） */
 export async function resolveFaultTagDecision(opts: {
   tag: BoardTag;

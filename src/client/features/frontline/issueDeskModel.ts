@@ -82,6 +82,39 @@ export type AvoidTags = ReadonlyMap<string, 1 | 2>;
 const NO_AVOID: AvoidTags = new Map();
 
 /**
+ * 男 / 女格：人数和牌号共用一格（满三位、或字母开头就是牌号）。原来一律接在后面：8001 进单后格子写着 1，接着敲 8002 成了「18002」；
+ * 进单 1 张后敲 3 成了 13 位（真按回车就发 13 张）。VIP 柜整号都是数字，一单发两张必踩
+ */
+export interface CountCell {
+  text: string;
+  /** 敲牌号以前这一格定下的几位：牌进单以后还是这么多位，不够的页面接着分 */
+  kept: number;
+  /** 几位已经定下（牌进了单）、或这个牌号没找到：再敲一个字从头算，不接在后面 */
+  settled: boolean;
+}
+export const EMPTY_CELL: CountCell = { text: '', kept: 0, settled: false };
+export const isCodeText = (text: string): boolean => text.length >= 3 || /^[A-Za-z]/.test(text);
+/** 这一格要几位；正在敲牌号时是敲牌号以前定下的 */
+export const cellCount = (c: CountCell): number => (/^\d{1,2}$/.test(c.text) ? Number(c.text) : isCodeText(c.text) ? c.kept : 0);
+const countCell = (n: number): CountCell => (n ? { text: String(n), kept: 0, settled: true } : EMPTY_CELL);
+/** 敲一个字：定下的几位、没找到的牌号从头算；人数里没有字母，敲字母就是开始敲牌号 */
+export const typeCell = (c: CountCell, ch: string): CountCell =>
+  c.settled || (!/^\d$/.test(ch) && !isCodeText(c.text)) ? { text: ch, kept: cellCount(c), settled: false } : { text: (c.text + ch).slice(0, 6), kept: c.kept, settled: false };
+/** 退格；刚开始敲的牌号删没了就回到原来的几位 */
+export const eraseCell = (c: CountCell): CountCell => (isCodeText(c.text) && c.text.length === 1 ? countCell(c.kept) : { ...c, text: c.text.slice(0, -1), settled: false });
+/** 不敲这个牌号了（换格、这张牌进了另一格）：回到敲牌号以前的几位 */
+export const dropCode = (c: CountCell): CountCell => (isCodeText(c.text) ? countCell(c.kept) : c);
+/** 手动进单到第 n 张：几位不少于 n */
+export const tagIntoCell = (c: CountCell, n: number): CountCell => countCell(Math.max(cellCount(c), n));
+/** 一张牌进了 s 那一格（手动第 n 张）；敲在 focus 这一格里的牌号用完了，一起收掉（女宾的牌敲在男宾格里，原来一直留在男宾格） */
+export const tagIntoCells = (cells: Record<Sex, CountCell>, focus: Sex, s: Sex, n: number): Record<Sex, CountCell> => {
+  const next = { ...cells, [focus]: dropCode(cells[focus]) };
+  return { ...next, [s]: tagIntoCell(next[s], n) };
+};
+/** 敲的牌号没找到、不能发：留在格子里看得到，再敲就是下一个（tried 是那时敲的，已经改了的不动） */
+export const missCell = (c: CountCell, tried: string): CountCell => (c.text === tried ? { ...c, settled: true } : c);
+
+/**
  * 分牌（照 demo）：手点 / 手输的牌先占位；其余先找一个能一次放下的区（想要的区优先，再按推荐顺序），放不下就接着往下一个区分。
  * 别处正在发的排在最后：只有别的空牌都用完了才分到（发之前会问要不要接手），不会因为别处开着接待单就说空牌不够
  */
@@ -135,8 +168,7 @@ export const carryMarks = <T>(of: Record<string, T>, moved: ReadonlyMap<string, 
  */
 export function leftAfterPartial(plan: IssuePlan, got: ReadonlySet<string>) {
   const manual: Record<Sex, string[]> = { male: plan.male.codes.filter((c) => !got.has(c)), female: plan.female.codes.filter((c) => !got.has(c)) };
-  const str = (n: number) => (n ? String(n) : '');
-  return { manual, buf: { male: str(manual.male.length), female: str(manual.female.length) } };
+  return { manual, cells: { male: countCell(manual.male.length), female: countCell(manual.female.length) } };
 }
 
 /**

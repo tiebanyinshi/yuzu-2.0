@@ -105,6 +105,19 @@ test('编辑技师「能做的项目」：只列要技师的项目，按单个�
     // 不带 skillItemIds（如改备注/旧调用）：保留已有单品技能
     expect((await put('42', { note: '改备注保留技能' })).status).toBe(200);
     expect((await mine('42')).skillItems.map((x) => x.id).sort((a, b) => a - b)).toEqual([swedish, foot].sort((a, b) => a - b));
+    // 升级时还开着的旧页面（8.5.301）：整类全勾的只放 skills、零散勾的放 skillItemIds。只改备注保存，整类的技能不能丢（试营业前排查）
+    expect((await put('42', { skills: ['SPA'], skillItemIds: [foot], note: '会英语' })).status).toBe(200);
+    expect((await mine('42')).skillItems.map((x) => x.id).sort((a, b) => a - b)).toEqual([swedish, oil, foot].sort((a, b) => a - b));
+    expect((await put('42', { skills: ['SPA', '足疗'], skillItemIds: [] })).status).toBe(200);
+    expect((await mine('42')).skillItems).toHaveLength(3);
+    // 旧页面上的分类名已经改名：照项目改名前的记录认；认不出的拒绝，不悄悄丢掉
+    await ctx.sql`INSERT INTO service_item_spec_history (item_id, category, duration_minutes) VALUES (${swedish}, 'SPA身体', 60), (${oil}, 'SPA身体', 60)`;
+    expect((await put('42', { skills: ['SPA身体'], skillItemIds: [foot] })).status).toBe(200);
+    expect((await mine('42')).skillItems).toHaveLength(3);
+    const gone = await put('42', { skills: ['早就没有的分类'], skillItemIds: [] });
+    expect(gone.status).toBe(400);
+    expect(gone.body.error.message).toContain('可做的分类「早就没有的分类」已经改名或不在了，请刷新页面');
+    expect((await put('42', { skillItemIds: [swedish, foot] })).status).toBe(200);
     // 清空单品且 allItems = false：0 项可做（不再隐式等于全能）
     expect((await put('42', { allItems: false, skillItemIds: [] })).status).toBe(200);
     expect(await mine('42')).toMatchObject({ allItems: false, skills: [], skillItems: [] });

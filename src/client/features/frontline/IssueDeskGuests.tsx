@@ -372,7 +372,8 @@ export function guestCardActs({ kit, askTag, toast, navigate, board, tags, cats,
             ? `${c} 已经在店里用着`
             : tagBlockedText(target);
     if (problem || !target) return toast({ tone: 'error', title: '这张牌换不了', body: problem ?? '' });
-    if (target.kind === 'vip' && (x.memberGrade?.lockerLevel ?? 0) < (target.vipLevel ?? 0)) {
+    // 「VIP 柜只给会员等级够的用」没开（默认）时谁都能用，照普通柜往下问；开着才要授权（与换牌框、发牌同一条）
+    if (board.data?.rules.vipMemberOnly && target.kind === 'vip' && (x.memberGrade?.lockerLevel ?? 0) < (target.vipLevel ?? 0)) {
       toast({ tone: 'info', title: `${c} 是 VIP 柜，这位客人的档级不够`, body: '要值班经理授权，在换牌框里办' });
       return setSwapDlg(true);
     }

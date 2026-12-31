@@ -155,25 +155,59 @@ export async function loadSkillOptions(db: Db): Promise<TechSkillGroup[]> {
 }
 
 /**
+ * 旧页面勾的整类（skills）展开成这一类现在在用的单品。升级时还开着的旧页面用的可能是改名以前的分类名（足浴包房、SPA身体）：
+ * 现在没有这个分类的，照项目改名前的记录认；还认不出的整笔拒绝，请刷新页面，不悄悄丢掉
+ */
+async function expandLegacySkills(db: Db, skills: string[]): Promise<number[]> {
+  if (skills.length === 0) return [];
+  const rows = await db<{ id: number; category: string; oldNames: string[] }[]>`
+    SELECT i.id::int AS id, coalesce(g.name, nullif(btrim(i.category), ''), '其他') AS category,
+      ARRAY(SELECT DISTINCT btrim(h.category) FROM service_item_spec_history h WHERE h.item_id = i.id) AS old_names
+    FROM service_items i
+    LEFT JOIN item_room_groups g ON g.id = i.room_group_id
+    WHERE i.active AND i.technician_required AND i.dish_deleted_at IS NULL
+    ORDER BY i.id`;
+  const now = new Set(rows.map((r) => r.category));
+  const out = new Set<number>();
+  for (const s of skills) {
+    const hits = now.has(s) ? rows.filter((r) => r.category === s) : rows.filter((r) => r.oldNames.includes(s));
+    if (hits.length === 0) throw badRequest(`可做的分类「${s}」已经改名或不在了，请刷新页面后重新勾选`, { field: 'skillItemIds' });
+    for (const r of hits) out.add(r.id);
+  }
+  return [...out];
+}
+
+/**
  * 保存前核对技师可做单品（MC1）：
- *   · 纯单品落库，绝不按 skills 折叠整类；若旧调用方传了非空 skills 且未传 skillItemIds，则展开当前在用同分类单品 ID；
+ *   · 纯单品落库，绝不按 skills 折叠整类；旧调用方传了非空 skills 的，展开当前在用同分类单品 ID；
+ *   · 旧页面（8.5.301 以前）两样都带：整类全勾的只放 skills、零散勾的放 skillItemIds。单品里一项都没有的那几类就是整类勾的，照样展开，
+ *     不然升级时还开着的旧页面随手一保存（只改备注），整类的技能全没了、之后派不了钟（试营业前排查，2026-12-31）；
  *   · 编辑保存时自动保留该技师名下当前处于「已停用」状态的 skill_item_ids（不因季节性/临时停用再启用而悄悄丢技能）；
  *   · 上限 MAX_TECH_SKILL_ITEMS（500）。
  */
 async function resolveSkillItemIds(db: Db, opts: { submittedIds?: number[]; legacySkills?: string[]; existingRawIds?: number[] }): Promise<number[]> {
+  const legacy = opts.legacySkills ?? [];
   let base: number[];
   if (opts.submittedIds !== undefined) {
     base = [...new Set(opts.submittedIds)];
+    const covered = new Set<string>();
     if (base.length > 0) {
-      const rows = await db<{ id: number; technicianRequired: boolean }[]>`
-        SELECT id::int AS id, technician_required FROM service_items WHERE id IN ${db(base)}`;
+      const rows = await db<{ id: number; technicianRequired: boolean; category: string }[]>`
+        SELECT i.id::int AS id, i.technician_required, coalesce(g.name, nullif(btrim(i.category), ''), '其他') AS category
+        FROM service_items i LEFT JOIN item_room_groups g ON g.id = i.room_group_id WHERE i.id IN ${db(base)}`;
       const found = new Map(rows.map((r) => [r.id, r]));
       for (const id of base) {
         if (!found.get(id)?.technicianRequired) {
           throw badRequest('能做的项目里有已经不在、或不需要技师的项目，请刷新页面后重新勾选', { field: 'skillItemIds' });
         }
+        covered.add(found.get(id)!.category);
       }
     }
+    const whole = await expandLegacySkills(
+      db,
+      legacy.filter((s) => !covered.has(s)),
+    );
+    base = [...new Set([...base, ...whole])];
     // 编辑保存保护（MC1）：自动保留该技师名下当前已停用项目的技能 ID
     if (opts.existingRawIds && opts.existingRawIds.length > 0) {
       const inactive = await db<{ id: number }[]>`
@@ -183,17 +217,8 @@ async function resolveSkillItemIds(db: Db, opts: { submittedIds?: number[]; lega
       for (const r of inactive) merged.add(r.id);
       base = [...merged];
     }
-  } else if (opts.legacySkills && opts.legacySkills.length > 0) {
-    const expanded = await db<{ id: number }[]>`
-      SELECT i.id::int AS id
-      FROM service_items i
-      LEFT JOIN item_room_groups g ON g.id = i.room_group_id
-      WHERE i.active AND i.technician_required AND i.dish_deleted_at IS NULL
-        AND coalesce(g.name, nullif(btrim(i.category), ''), '其他') = ANY(${opts.legacySkills}::text[])
-      ORDER BY i.id`;
-    base = [...new Set([...(opts.existingRawIds ?? []), ...expanded.map((r) => r.id)])];
   } else {
-    base = [...new Set(opts.existingRawIds ?? [])];
+    base = [...new Set([...(opts.existingRawIds ?? []), ...(await expandLegacySkills(db, legacy))])];
   }
   if (base.length > MAX_TECH_SKILL_ITEMS) {
     throw unprocessable('TECH_SKILL_LIMIT', `单品技能最多配置 ${MAX_TECH_SKILL_ITEMS} 个项目`);

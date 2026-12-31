@@ -5,7 +5,8 @@ import type { LockerSyncItemView } from '@shared/lockers';
 import { ApiError } from '../src/client/lib/api';
 import type { LockerDeskPending } from '../src/client/features/frontline/lockerDeskPending';
 import { sendTagServiceOp, settleTagServicePending } from '../src/client/features/frontline/tagServicePending';
-import { buildFaultTagAsk, faultRepairNote, faultSwipeAction, lockerFaultLabel, nextBufAfterManualAdd } from '../src/client/features/frontline/issueDeskFault';
+import { buildFaultTagAsk, faultRepairNote, faultSwipeAction, lockerFaultLabel } from '../src/client/features/frontline/issueDeskFault';
+import { EMPTY_CELL, tagIntoCells } from '../src/client/features/frontline/issueDeskModel';
 import { returnedFaultTagsOf } from '../src/client/features/frontline/cashierDeskLockerFault';
 import { buildOffShelfGroups, buildRecoveredList, classifyTriageScan, formatOffShelfChecklist, resolveHardwareFault } from '../src/client/features/frontline/lockerDeskTriageModel';
 
@@ -79,10 +80,11 @@ describe('发卡台故障手牌下方问句拦截（issueDeskFault）', () => {
   });
 
   it('应急加入手牌后正确更新男女数量格文本且清除三位数牌号输入', () => {
-    expect(nextBufAfterManualAdd({ male: '0', female: '' }, 'male', 1)).toEqual({ male: '1', female: '' });
-    expect(nextBufAfterManualAdd({ male: '3', female: '' }, 'male', 1)).toEqual({ male: '3', female: '' });
-    expect(nextBufAfterManualAdd({ male: '8110', female: '' }, 'male', 1)).toEqual({ male: '1', female: '' });
-    expect(nextBufAfterManualAdd({ male: 'A81', female: '' }, 'male', 0)).toEqual({ male: '', female: '' });
+    const male = (text: string, n: number) => tagIntoCells({ male: { text, kept: 0, settled: false }, female: EMPTY_CELL }, 'male', 'male', n);
+    expect(male('0', 1)).toMatchObject({ male: { text: '1' }, female: { text: '' } });
+    expect(male('3', 1)).toMatchObject({ male: { text: '3' }, female: { text: '' } });
+    expect(male('8110', 1)).toMatchObject({ male: { text: '1' }, female: { text: '' } });
+    expect(male('A81', 0)).toMatchObject({ male: { text: '' }, female: { text: '' } });
   });
 });
 
