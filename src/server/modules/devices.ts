@@ -538,10 +538,29 @@ const probing = new Map<number, Promise<unknown>>();
 /** 长期离线的网口设备（且无待补打单据）在连续探测失败后按指数退避（最大 30 秒），避免每 2 秒超时风暴耗尽连接槽与日志 */
 const OFFLINE_BACKOFF_MAX_MS = 30_000;
 const offlineProbeBackoff = new Map<number, { version: number; host: string; port: number; streak: number; lastAtMs: number; nextAtMs: number }>();
+/** 曾正常回过实时状态字节（DLE EOT / TSPL）的网口打印机（如爱普生 TM-T83III）：后续若只连不回，说明缺纸/卡纸阻塞而非在线 */
+const statusCapable = new Map<number, { version: number; host: string; port: number }>();
+/** 支持状态回包的打印机连续「TCP 连上但 0 状态字节回复」次数（2 次确认即判缺纸阻塞，避开刚切完长单的单次抖动） */
+const silentStallStreak = new Map<number, { version: number; host: string; port: number; count: number }>();
+const SILENT_STALL_THRESHOLD = 2;
 
-/** 清空离线网口设备的探测退避缓存（测试或重新加载配置时用） */
+const sameEndpoint = (rec: { version: number; host: string; port: number } | undefined, d: { version: number; host: string | null; port: number | null }) =>
+  Boolean(rec && d.host && d.port && rec.version === d.version && rec.host === d.host && rec.port === d.port);
+
+const isStatusCapable = (d: { id: number; version: number; host: string | null; port: number | null }) => sameEndpoint(statusCapable.get(d.id), d);
+
+function bumpSilentStall(d: { id: number; version: number; host: string; port: number }): number {
+  const prev = silentStallStreak.get(d.id);
+  const count = sameEndpoint(prev, d) ? prev!.count + 1 : 1;
+  silentStallStreak.set(d.id, { version: d.version, host: d.host, port: d.port, count });
+  return count;
+}
+
+/** 清空离线网口设备的探测退避与状态回包能力缓存（测试或重新加载配置时用） */
 export function resetOfflineProbeBackoff(): void {
   offlineProbeBackoff.clear();
+  statusCapable.clear();
+  silentStallStreak.clear();
 }
 
 /** 同机影子服、演练服可通过 PRINTER_NETWORK_DISABLED=true 一键隔离网口物理打印机，防止与正式服并发抢连同一台单连接小票机 */
@@ -596,6 +615,8 @@ export async function checkDevicesOnce(deps: Pick<Deps, 'sql'>, now = new Date()
         if (localPrint) return;
         if (!d.host || !d.port) {
           offlineProbeBackoff.delete(d.id);
+          statusCapable.delete(d.id);
+          silentStallStreak.delete(d.id);
           if (d.status !== 'unknown' || d.statusCode !== 'DEVICE_NOT_CONFIGURED') await recordStatus(sql, d.id, 'unknown', 'DEVICE_NOT_CONFIGURED', { seen: false, now, expectVersion: d.version });
           return;
         }
@@ -614,8 +635,22 @@ export async function checkDevicesOnce(deps: Pick<Deps, 'sql'>, now = new Date()
           const r = await pending;
           if (r.reachable) {
             offlineProbeBackoff.delete(d.id);
-            await recordStatus(sql, d.id, r.code ? 'error' : 'online', r.code, { seen: true, now: new Date(), expectVersion: d.version });
+            if (mode !== 'connect' && r.statusReplied) {
+              statusCapable.set(d.id, { version: d.version, host: d.host, port: d.port });
+              silentStallStreak.delete(d.id);
+              await recordStatus(sql, d.id, r.code ? 'error' : 'online', r.code, { seen: true, now: new Date(), expectVersion: d.version });
+            } else if (mode !== 'connect' && !r.statusReplied && isStatusCapable(d)) {
+              // 平时会正常回状态码的打印机（如爱普生 TM-T83III）此刻只连不回：缺纸或卡纸停机，不再误判在线；
+              // 连续 2 轮无回复立即标缺纸故障，触发缺纸回补并让新单进等恢复队列
+              const streak = bumpSilentStall({ id: d.id, version: d.version, host: d.host, port: d.port });
+              if (streak >= SILENT_STALL_THRESHOLD) {
+                await recordStatus(sql, d.id, 'error', 'DEVICE_PAPER_OUT', { seen: true, now: new Date(), expectVersion: d.version });
+              }
+            } else {
+              await recordStatus(sql, d.id, r.code ? 'error' : 'online', r.code, { seen: true, now: new Date(), expectVersion: d.version });
+            }
           } else {
+            silentStallStreak.delete(d.id);
             if (d.status === 'offline' && !d.hasPendingJob) {
               const prevStreak = backoff && backoff.version === d.version && backoff.host === d.host && backoff.port === d.port ? backoff.streak : 0;
               const streak = prevStreak + 1;
@@ -842,6 +877,38 @@ export async function buildDeviceJobBytes(
 
 async function sendJob(deps: Deps, jobId: number, job: { kind: DeviceJobKind; payload: Buffer | null; firstWaitedAt: Date | null }, device: Device) {
   const { sql } = deps;
+  const probeMode = device.kind === 'label_printer' && device.options.labelLanguage !== 'escpos' ? 'tspl' : 'escpos';
+  // 对支持状态回包的网口打印机，发业务单据前先做一次实时状态核对（健康机约 30ms）：
+  // 缺纸/开盖/无回复时绝不盲目塞进打印机内存缓冲，直接安全退回「等打印机恢复」队列，装纸后按顺序补打不漏单、不堆积重打
+  const capable = Boolean(device.host && device.port) && isStatusCapable(device);
+  if (capable && job.payload && isDocJobKind(job.kind)) {
+    let pre = await probe({ host: device.host!, port: device.port! }, probeMode);
+    if (pre.reachable && !pre.code && !pre.statusReplied) {
+      const streak = bumpSilentStall({ id: device.id, version: device.version, host: device.host!, port: device.port! });
+      if (streak < SILENT_STALL_THRESHOLD) {
+        // 刚切完长单可能有短暂占线：间隔 250ms 复探一次，仍无状态回复即确认缺纸/卡纸停机，避免反复入队退回
+        await new Promise((r) => setTimeout(r, 250));
+        pre = await probe({ host: device.host!, port: device.port! }, probeMode);
+      }
+    }
+    if (!pre.reachable) {
+      await toWaiting(sql, jobId, pre.code ?? 'DEVICE_OFFLINE', 1);
+      return;
+    }
+    if (pre.code) {
+      silentStallStreak.delete(device.id);
+      await recordStatus(sql, device.id, 'error', pre.code, { seen: true, expectVersion: device.version });
+      await toWaiting(sql, jobId, pre.code, 1);
+      return;
+    }
+    if (!pre.statusReplied) {
+      bumpSilentStall({ id: device.id, version: device.version, host: device.host!, port: device.port! });
+      await recordStatus(sql, device.id, 'error', 'DEVICE_PAPER_OUT', { seen: true, expectVersion: device.version });
+      await toWaiting(sql, jobId, 'DEVICE_PAPER_OUT', 1);
+      return;
+    }
+    silentStallStreak.delete(device.id);
+  }
   const data = await buildDeviceJobBytes(deps, jobId, job, device);
   const res =
     device.host && device.port
@@ -857,7 +924,20 @@ async function sendJob(deps: Deps, jobId: number, job: { kind: DeviceJobKind; pa
            error_message = ${res.ok ? null : (res.errorMessage ?? '').slice(0, 300) || DEVICE_ERROR_LABELS[res.errorCode ?? 'DEVICE_TIMEOUT']}, finished_at = now()
     WHERE id = ${jobId} AND status = 'sending'`;
   // 打成了就是联系上了（打印时心跳跳过这台）；发送期间设备被改了的不记（按领取时的设置）
-  if (res.ok) await recordStatus(sql, device.id, 'online', null, { seen: true, expectVersion: device.version });
+  if (res.ok) {
+    await recordStatus(sql, device.id, 'online', null, { seen: true, expectVersion: device.version });
+  } else if (capable && res.errorCode === 'DEVICE_INTERRUPTED') {
+    // 发了一半超时中断后立即复探一次状态：若此时已缺纸/离线，立刻把设备标故障或离线，
+    // 防止 2 秒后厨房单的自动重打趁着没换好纸白白消耗掉唯一一次自动补打机会（改为落入 waiting 等装纸后必打）
+    const after = await probe({ host: device.host!, port: device.port! }, probeMode, 800);
+    if (!after.reachable) {
+      await recordStatus(sql, device.id, 'offline', after.code ?? 'DEVICE_OFFLINE', { seen: false, expectVersion: device.version });
+    } else if (after.code) {
+      await recordStatus(sql, device.id, 'error', after.code, { seen: true, expectVersion: device.version });
+    } else if (!after.statusReplied) {
+      await recordStatus(sql, device.id, 'error', 'DEVICE_PAPER_OUT', { seen: true, expectVersion: device.version });
+    }
+  }
 }
 
 /** 应用启动时：重启前还在发送的记失败（不自动重发，可能已打出一半），还在排队的网口任务接着打；WebUSB 排队任务留给浏览器拉取 */

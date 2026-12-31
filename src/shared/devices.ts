@@ -124,8 +124,8 @@ export const PROBE_TIMEOUT_MS = 1_500;
 /** 打印任务每次连接与发送的限时、没开始发就连不上时的重试次数 */
 export const JOB_ATTEMPT_TIMEOUT_MS = 5_000;
 export const JOB_RETRIES = 2;
-/** 发完之后等打印机正常关连接（收完）的限时：对方复位、出错或到时没关的记「中断」，不重发 */
-export const JOB_CONFIRM_TIMEOUT_MS = 10_000;
+/** 发完之后等打印机正常关连接（收完）的限时：留足长总单与连续出单耗时，避免误判中断导致重复补打 */
+export const JOB_CONFIRM_TIMEOUT_MS = 15_000;
 /** 开着页面的终端替桥上报的间隔 */
 export const BRIDGE_REPORT_INTERVAL_MS = 2_000;
 /** 终端设备服务（桥）默认的本机端口 */

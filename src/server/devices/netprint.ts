@@ -8,7 +8,7 @@
 import net from 'node:net';
 import type { DeviceErrorCode } from '@shared/devices';
 import { JOB_ATTEMPT_TIMEOUT_MS, JOB_CONFIRM_TIMEOUT_MS, JOB_RETRIES, PROBE_TIMEOUT_MS } from '@shared/devices';
-import { parseEscPosStatus, parseTsplStatus, STATUS_QUERY, TSPL_STATUS_QUERY } from './escpos';
+import { hasValidEscPosStatus, parseEscPosStatus, parseTsplStatus, STATUS_QUERY, TSPL_STATUS_QUERY } from './escpos';
 
 export interface Endpoint {
   host: string;
@@ -35,6 +35,13 @@ class DeviceIoError extends Error {
   }
 }
 
+/** 异常超时/中止时优先发 TCP RST 立刻释放下游中继与打印机连接槽，防止僵尸半开连接滞留重打 */
+function abortSocket(socket: net.Socket) {
+  if (socket.destroyed) return;
+  if (typeof socket.resetAndDestroy === 'function') socket.resetAndDestroy();
+  else socket.destroy();
+}
+
 /**
  * 一次连接发完数据：连上后写入、半关闭，等打印机收完关连接。
  * 打印机正常关连接（对方 FIN、没有错误）才算打出；写完之后对方复位、出错，或 confirmMs 内没关的，记「中断」（不重发）。
@@ -51,7 +58,8 @@ function sendOnce(ep: Endpoint, data: Buffer, timeoutMs: number, confirmMs: numb
       if (settled) return;
       settled = true;
       clearTimeout(timer);
-      socket.destroy();
+      if (error) abortSocket(socket);
+      else socket.destroy();
       if (error) reject(error);
       else resolve();
     };
@@ -115,10 +123,12 @@ export interface ProbeResult {
   reachable: boolean;
   /** 连上时：缺纸、开盖、故障（null 为正常或详情未知）；连不上时：连接的错误码 */
   code: DeviceErrorCode | null;
+  /** 本次探测是否收到了合法的打印机实时状态字节（DLE EOT / TSPL）；仅连上但 0 回复时为 false */
+  statusReplied: boolean;
 }
 
 /**
- * 心跳：连上后发实时状态查询，等回复（最多 timeoutMs）；连上但不回的按在线、详情未知。
+ * 心跳：连上后发实时状态查询，等回复（最多 timeoutMs）；连上但不回的按在线、详情未知（并标明 statusReplied=false 供上层识别原本会回状态的机型缺纸阻塞）。
  * mode：escpos 发 DLE EOT 1/2/4；tspl 发 ESC ! ?；connect 只看能不能连上（打印服务器）。
  */
 export function probe(ep: Endpoint, mode: 'escpos' | 'tspl' | 'connect', timeoutMs = PROBE_TIMEOUT_MS): Promise<ProbeResult> {
@@ -128,29 +138,47 @@ export function probe(ep: Endpoint, mode: 'escpos' | 'tspl' | 'connect', timeout
     const chunks: Buffer[] = [];
     const socket = net.connect({ host: ep.host, port: ep.port });
     socket.setNoDelay(true);
-    const finish = (r: ProbeResult) => {
+    const finish = (r: ProbeResult, abort = false) => {
       if (settled) return;
       settled = true;
       clearTimeout(timer);
-      socket.destroy();
+      if (abort) abortSocket(socket);
+      else socket.destroy();
       resolve(r);
     };
     const expected = mode === 'escpos' ? 3 : 1;
-    const parse = () => {
+    const statusOf = () => {
       const reply = Buffer.concat(chunks);
-      return mode === 'escpos' ? parseEscPosStatus(reply) : mode === 'tspl' ? parseTsplStatus(reply) : null;
+      const code = mode === 'escpos' ? parseEscPosStatus(reply) : mode === 'tspl' ? parseTsplStatus(reply) : null;
+      const statusReplied = mode === 'escpos' ? hasValidEscPosStatus(reply) : mode === 'tspl' ? reply.length >= 1 : false;
+      return { code, statusReplied };
     };
-    const timer = setTimeout(() => finish(connected ? { reachable: true, code: parse() } : { reachable: false, code: 'DEVICE_TIMEOUT' }), timeoutMs);
+    const timer = setTimeout(() => {
+      if (!connected) return finish({ reachable: false, code: 'DEVICE_TIMEOUT', statusReplied: false }, true);
+      const { code, statusReplied } = statusOf();
+      finish({ reachable: true, code, statusReplied }, true);
+    }, timeoutMs);
     socket.on('connect', () => {
       connected = true;
-      if (mode === 'connect') return finish({ reachable: true, code: null });
+      if (mode === 'connect') return finish({ reachable: true, code: null, statusReplied: false });
       socket.write(mode === 'escpos' ? STATUS_QUERY : TSPL_STATUS_QUERY);
     });
     socket.on('data', (chunk) => {
       chunks.push(chunk);
-      if (Buffer.concat(chunks).length >= expected) finish({ reachable: true, code: parse() });
+      if (Buffer.concat(chunks).length >= expected) {
+        const { code, statusReplied } = statusOf();
+        finish({ reachable: true, code, statusReplied });
+      }
     });
-    socket.on('error', (err) => finish(connected ? { reachable: true, code: parse() } : { reachable: false, code: errorCodeOf(err) }));
-    socket.on('close', () => finish(connected ? { reachable: true, code: parse() } : { reachable: false, code: 'DEVICE_REFUSED' }));
+    socket.on('error', (err) => {
+      if (!connected) return finish({ reachable: false, code: errorCodeOf(err), statusReplied: false });
+      const { code, statusReplied } = statusOf();
+      finish({ reachable: true, code, statusReplied });
+    });
+    socket.on('close', () => {
+      if (!connected) return finish({ reachable: false, code: 'DEVICE_REFUSED', statusReplied: false });
+      const { code, statusReplied } = statusOf();
+      finish({ reachable: true, code, statusReplied });
+    });
   });
 }
