@@ -256,6 +256,9 @@ export const BAR_NOTE_WORDS: readonly string[] = ['去冰', '少冰', '少糖', 
 export const addonsForCups = <T extends { quantity: number }>(addons: readonly T[], n: number, fit: number): T[] =>
   addons.map((x) => ({ ...x, quantity: n > 0 ? Math.round((x.quantity * fit) / n) : 0 }));
 
+/** 单里几杯：小料跟着它那杯饮品走，不另算（下单键、换人、Esc 问的、提交时写的都用它；原来下单键把小料也算成杯数，试营业前排查 2026-12-31） */
+export const cupsOf = (cart: readonly { quantity: number; addonOf?: string }[]): number => cart.reduce((n, l) => (l.addonOf ? n : n + l.quantity), 0);
+
 /** 改一杯的杯数：吧台的加料是按杯算的（选规格时每杯几份 × 杯数），挂在这一杯上的加料跟着按杯数改，至少留 1 份（Codex 审查 e758adc） */
 export function withCups<T extends { key: string; quantity: number; addonOf?: string }>(cart: readonly T[], key: string, cups: number): T[] {
   const from = cart.find((x) => x.key === key)?.quantity ?? 0;

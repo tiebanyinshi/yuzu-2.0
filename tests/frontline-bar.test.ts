@@ -8,6 +8,7 @@ import {
   advancePlan,
   barTickets,
   cupRows,
+  cupsOf,
   orderTail,
   parsePickupNo,
   tableNamed,
@@ -170,6 +171,12 @@ test('敲的正好是一张桌的桌名认桌，别的照旧认取餐号', async
     expect(ticketMatches(other!, 'A012', 12, tables)).toBe(true);
     expect(ticketMatches(mine!, 'A001', null, tables)).toBe(false);
   });
+});
+
+// 试营业前排查（2026-12-31，bar-5）：下单键、换人、Esc 问的把小料也算成了杯数（一杯奶茶配一份椰果写「下单 2 杯」），杯贴、出品只有一杯
+test('单里几杯：小料跟着饮品走，不另算', () => {
+  expect(cupsOf([])).toBe(0);
+  expect(cupsOf([{ quantity: 2 }, { quantity: 2, addonOf: 'a' }, { quantity: 4, addonOf: 'a' }, { quantity: 1 }])).toBe(3);
 });
 
 test('限量压了杯数，加料跟着缩（Codex 审查 ed038fe）', async ({ step }) => {

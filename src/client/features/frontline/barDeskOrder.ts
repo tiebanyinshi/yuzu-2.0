@@ -23,7 +23,7 @@ import { useFrontdeskOp } from '../frontdesk/pending';
 import { methodOptionsOf, swappableOf } from '../dining/DishOptionsDialog';
 import { orderExtras, useOrderOutlets } from '../dining/OrderExtras';
 import { useDiningMenu, useTablesBoard } from '../dining/queries';
-import { addonsForCups, BAR_NOTE_WORDS, BAR_OUTLET_LABELS, BAR_OUTLETS, isBarOutlet, normTag, tableNamed, withCups, type BarOutlet, type TableNames } from './barDeskModel';
+import { addonsForCups, BAR_NOTE_WORDS, BAR_OUTLET_LABELS, BAR_OUTLETS, cupsOf, isBarOutlet, normTag, tableNamed, withCups, type BarOutlet, type TableNames } from './barDeskModel';
 import { addonSteps, guestAt, guestByTag, methodSteps, orderNosBefore, pendingOf, receiptOf, splitDrinks, toggleOpt, whichTarget, type FoundTarget } from './dishOrderKit';
 import { cartNames, FLAG_LABELS, FLAGS, type Flag } from './orderDeskCart';
 import type { Picking, Step } from './orderDeskPick';
@@ -105,7 +105,7 @@ export function useBarOrder(o: { kit: ReturnType<typeof useAsk>; outlet: BarOutl
 
   const lines = cart.map((l) => ({ ...l, dish: dishOf(l.dishId) }));
   const total = lines.reduce((sum, l) => sum + unitOf(l, l.dish) * l.quantity, 0);
-  const count = cart.reduce((sum, l) => sum + l.quantity, 0);
+  const count = cupsOf(cart);
 
   const submitted = useRef<Submission | null>(null);
   const op = useFrontdeskOp<OrderResult>({
@@ -359,7 +359,7 @@ export function useBarOrder(o: { kit: ReturnType<typeof useAsk>; outlet: BarOutl
       ...(l.note ? { note: l.note } : {}),
     }));
     const before = await orderNosBefore(t);
-    const cups = cart.filter((l) => !l.addonOf).reduce((n, l) => n + l.quantity, 0);
+    const cups = cupsOf(cart);
     const detail = cartNames(cart, (id) => dishOf(id)?.name);
     const done = await op.submit((key) => {
       submitted.current = { key, before, sent };
@@ -396,7 +396,7 @@ export function useBarOrder(o: { kit: ReturnType<typeof useAsk>; outlet: BarOutl
       check: '请在制作屏上核对',
     });
     const outlets = BAR_OUTLETS.filter((x) => submission.sent.some((l) => dishOf(l.dishId)?.outlet === x));
-    const cups = submission.sent.filter((l) => !l.addonOf).reduce((n, l) => n + l.quantity, 0);
+    const cups = cupsOf(submission.sent);
     o.onPlaced({ who: whoOf(t), outlets, orderNo: order?.orderNo ?? null, pickupNo: order?.pickup?.no ?? null, cups, amount: op.pending?.amount ?? total, marks });
     setCart([]);
     setOrderNote('');
