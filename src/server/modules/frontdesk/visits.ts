@@ -986,8 +986,18 @@ export async function getBoard(db: Db): Promise<FrontdeskBoard> {
   };
 }
 
+export interface GetVisitOptions {
+  /** 是否查操作记录（批量取中栏连续账单 includeHistory=0 时跳过 9 组仅拼历史的查询，显著加速大团读取） */
+  includeHistory?: boolean;
+  nowIso?: string;
+  today?: string;
+  guestRules?: Awaited<ReturnType<typeof loadGuestRules>>;
+  groupCache?: Map<number, VisitDetail['group']>;
+}
+
 /** 来访详情。timezone 是门店时区（算门店当前营业日：在店客人的门票按它推算会员的浴票延迟，与结账核对一致） */
-export async function getVisit(db: Db, id: number, timezone: string): Promise<VisitDetail> {
+export async function getVisit(db: Db, id: number, timezone: string, opts: GetVisitOptions = {}): Promise<VisitDetail> {
+  const includeHistory = opts.includeHistory !== false;
   const [v] = await db<
     {
       id: number;
@@ -1090,192 +1100,205 @@ export async function getVisit(db: Db, id: number, timezone: string): Promise<Vi
 
   let group: VisitDetail['group'] = null;
   if (v.groupId) {
-    const [g] = await db<{ id: number; groupNo: string; status: 'open' | 'closed' }[]>`
-      SELECT id, group_no, status FROM visit_groups WHERE id = ${v.groupId}`;
-    const mates = await db<NonNullable<VisitDetail['group']>['mates']>`
-      SELECT v.id AS visit_id, v.visit_no, t.code AS tag_code, v.zone, v.status, m.name AS member_name, v.guest_label,
-             b.amount_cents, b.line_count, v.checked_in_at,
-             (SELECT p.id FROM visits p WHERE p.id = v.pay_by_visit_id AND p.status = 'open' AND v.status = 'open') AS pay_by_visit_id,
-             -- CX79（店主 2026-12-12）：收银台勾了主手牌时，把已办团员离场的自动算进这次结账、没勾还在店的写出来
-             (g.master_visit_id IS NOT NULL AND g.master_visit_id = v.id) AS master, (v.team_left_at IS NOT NULL) AS team_left
-      FROM visits v JOIN hand_tags t ON t.id = v.tag_id JOIN bills b ON b.id = v.bill_id LEFT JOIN members m ON m.id = v.member_id
-      JOIN visit_groups g ON g.id = v.group_id
-      WHERE v.group_id = ${v.groupId} ORDER BY v.id`;
-    group = {
-      ...g!,
-      mates,
-      openAmountCents: mates.filter((m) => m.status === 'open').reduce((s, m) => s + m.amountCents, 0),
-    };
+    if (opts.groupCache?.has(v.groupId)) {
+      group = opts.groupCache.get(v.groupId)!;
+    } else {
+      const [g] = await db<{ id: number; groupNo: string; status: 'open' | 'closed' }[]>`
+        SELECT id, group_no, status FROM visit_groups WHERE id = ${v.groupId}`;
+      const mates = await db<NonNullable<VisitDetail['group']>['mates']>`
+        SELECT v.id AS visit_id, v.visit_no, t.code AS tag_code, v.zone, v.status, m.name AS member_name, v.guest_label,
+               b.amount_cents, b.line_count, v.checked_in_at,
+               (SELECT p.id FROM visits p WHERE p.id = v.pay_by_visit_id AND p.status = 'open' AND v.status = 'open') AS pay_by_visit_id,
+               -- CX79（店主 2026-12-12）：收银台勾了主手牌时，把已办团员离场的自动算进这次结账、没勾还在店的写出来
+               (g.master_visit_id IS NOT NULL AND g.master_visit_id = v.id) AS master, (v.team_left_at IS NOT NULL) AS team_left
+        FROM visits v JOIN hand_tags t ON t.id = v.tag_id JOIN bills b ON b.id = v.bill_id LEFT JOIN members m ON m.id = v.member_id
+        JOIN visit_groups g ON g.id = v.group_id
+        WHERE v.group_id = ${v.groupId} ORDER BY v.id`;
+      group = {
+        ...g!,
+        mates,
+        openAmountCents: mates.filter((m) => m.status === 'open').reduce((s, m) => s + m.amountCents, 0),
+      };
+      opts.groupCache?.set(v.groupId, group);
+    }
   }
 
-  const history: VisitHistoryEvent[] = [
-    {
+  // 异常处置（8.1.15）：详情里始终返回 incidents
+  const incidents = await visitIncidents(db, id);
+  const guestRules = opts.guestRules ?? (await loadGuestRules(db));
+  type VisitCheckoutRow = {
+    id: number;
+    checkoutNo: string;
+    status: 'completed' | 'voided';
+    createdAt: string;
+    operatorName: string;
+    voidedAt: string | null;
+    voidedByName: string | null;
+    voidReason: string | null;
+    amount: number;
+  };
+  const checkouts = includeHistory
+    ? await db<VisitCheckoutRow[]>`
+        SELECT c.id, c.checkout_no, c.status, c.created_at, s.display_name AS operator_name, c.voided_at, vs.display_name AS voided_by_name, c.void_reason, cb.amount
+        FROM checkout_bills cb JOIN checkouts c ON c.id = cb.checkout_id JOIN staff s ON s.id = c.operator_id LEFT JOIN staff vs ON vs.id = c.voided_by
+        WHERE cb.bill_id = ${v.billId} ORDER BY c.id`
+    : await db<VisitCheckoutRow[]>`
+        SELECT c.id, c.checkout_no, c.status, c.created_at, '' AS operator_name, c.voided_at, NULL AS voided_by_name, c.void_reason, cb.amount
+        FROM checkout_bills cb JOIN checkouts c ON c.id = cb.checkout_id
+        WHERE cb.bill_id = ${v.billId} ORDER BY c.id DESC LIMIT 1`;
+
+  const history: VisitHistoryEvent[] = [];
+  if (includeHistory) {
+    history.push({
       at: v.checkedInAt,
       kind: 'checkin',
       text: `开牌 · ${ZONE_LABELS[v.zone].title}${v.vipOverrideByName ? `（VIP 柜由${v.vipOverrideByName}当场授权）` : ''}${
         v.riskApprovedByName ? `（上次未结离店，由${v.riskApprovedByName}当场授权放行：${v.riskReason}）` : ''
       }${backfill ? `（${backfillText(backfill)}）` : ''}`,
       operatorName: v.checkedInByName,
-    },
-  ];
-  const swaps = await db<{ createdAt: string; fromCode: string; toCode: string; reason: string; oldTagLocked: boolean; operatorName: string; overrideByName: string | null }[]>`
-    SELECT c.created_at, f.code AS from_code, t.code AS to_code, c.reason, c.old_tag_locked, s.display_name AS operator_name,
-           os.display_name AS override_by_name
-    FROM visit_tag_changes c JOIN hand_tags f ON f.id = c.from_tag_id JOIN hand_tags t ON t.id = c.to_tag_id
-    JOIN staff s ON s.id = c.operator_id LEFT JOIN staff os ON os.id = c.vip_override_by
-    WHERE c.visit_id = ${id} ORDER BY c.id`;
-  for (const s of swaps) {
-    history.push({
-      at: s.createdAt,
-      kind: 'swap',
-      text: `换牌 ${s.fromCode} → ${s.toCode}（${s.reason}${s.oldTagLocked ? `，${s.fromCode} 已锁定` : ''}${s.overrideByName ? `，VIP 柜由${s.overrideByName}当场授权` : ''}）`,
-      operatorName: s.operatorName,
     });
-  }
-  const groupEvents = await db<{ createdAt: string; action: 'join' | 'leave'; groupNo: string; operatorName: string }[]>`
-    SELECT e.created_at, e.action, g.group_no, s.display_name AS operator_name
-    FROM visit_group_events e JOIN visit_groups g ON g.id = e.group_id JOIN staff s ON s.id = e.operator_id
-    WHERE e.visit_id = ${id} ORDER BY e.id`;
-  for (const e of groupEvents) {
-    history.push({ at: e.createdAt, kind: e.action, text: `${e.action === 'join' ? '加入' : '退出'}同行组 ${e.groupNo}`, operatorName: e.operatorName });
-  }
-  for (const l of lines) {
-    history.push({
-      at: l.postedAt,
-      kind: 'post',
-      text: `挂账 ${l.name} × ${l.quantity}（${formatYuan(l.amount)}${l.technician ? `，${technicianText(l.technician)}` : ''}${l.backfill ? `，${backfillText(l.backfill)}` : ''}）`,
-      operatorName: l.postedByName,
-    });
-    if (l.status === 'voided') {
-      history.push({ at: l.voidedAt!, kind: 'void', text: `作废 ${l.name} × ${l.quantity}（${l.voidReason}）`, operatorName: l.voidedByName ?? '' });
+    const swaps = await db<{ createdAt: string; fromCode: string; toCode: string; reason: string; oldTagLocked: boolean; operatorName: string; overrideByName: string | null }[]>`
+      SELECT c.created_at, f.code AS from_code, t.code AS to_code, c.reason, c.old_tag_locked, s.display_name AS operator_name,
+             os.display_name AS override_by_name
+      FROM visit_tag_changes c JOIN hand_tags f ON f.id = c.from_tag_id JOIN hand_tags t ON t.id = c.to_tag_id
+      JOIN staff s ON s.id = c.operator_id LEFT JOIN staff os ON os.id = c.vip_override_by
+      WHERE c.visit_id = ${id} ORDER BY c.id`;
+    for (const s of swaps) {
+      history.push({
+        at: s.createdAt,
+        kind: 'swap',
+        text: `换牌 ${s.fromCode} → ${s.toCode}（${s.reason}${s.oldTagLocked ? `，${s.fromCode} 已锁定` : ''}${s.overrideByName ? `，VIP 柜由${s.overrideByName}当场授权` : ''}）`,
+        operatorName: s.operatorName,
+      });
     }
-  }
-  // 8.2.1：单项打折（含撤下的）与手牌押金的收、退也进经办记录
-  const discountEvents = await db<
-    {
-      createdAt: string;
-      name: string;
-      listAmount: number;
-      finalAmount: number;
-      rate: number | null;
-      byName: string;
-      approvedByName: string | null;
-      revokedAt: string | null;
-      revokedByName: string | null;
-      revokeReason: string | null;
-      lineId: number;
-      staffId: number;
-      status: 'active' | 'revoked';
-      tier: string;
-    }[]
-  >`
-    SELECT d.created_at, l.name, d.list_amount, d.final_amount, d.rate, s.display_name AS by_name, a.display_name AS approved_by_name,
-           d.revoked_at, r.display_name AS revoked_by_name, d.revoke_reason, d.line_id, d.staff_id, d.status, d.tier
-    FROM bill_line_discounts d JOIN bill_lines l ON l.id = d.line_id JOIN staff s ON s.id = d.staff_id
-    LEFT JOIN staff a ON a.id = d.approved_by LEFT JOIN staff r ON r.id = d.revoked_by
-    WHERE d.bill_id = ${v.billId} ORDER BY d.id`;
-  for (const d of discountEvents) {
-    const how = d.rate !== null ? rateLabel(Number(d.rate)) : '改价';
-    history.push({
-      at: d.createdAt,
-      kind: 'discount',
-      text: `单项打折 ${d.name}（${how}，${formatYuan(Number(d.listAmount))} → ${formatYuan(Number(d.finalAmount))}${d.approvedByName ? `，${d.approvedByName}授权` : ''}）`,
-      operatorName: d.byName,
-      // 8.3.30 I17：结账前本人能在操作记录里撤（按明细撤下折扣）；系统自动打的（含餐、水吧赠饮）不在这里撤
-      undo:
-        d.tier === 'auto'
-          ? undefined
-          : {
-              target: 'line_discount',
-              id: Number(d.lineId),
-              operatorId: Number(d.staffId),
-              revocable: d.status === 'active' && v.status === 'open',
-              why: d.status !== 'active' ? '已撤下' : v.status !== 'open' ? '已结账，要改走反结账或退款单' : '',
-            },
-    });
-    if (d.revokedAt) history.push({ at: d.revokedAt, kind: 'discount', text: `撤下 ${d.name} 的单项折扣（${d.revokeReason}）`, operatorName: d.revokedByName ?? '' });
-  }
-  for (const d of deposits) {
-    const what = d.kind === 'current_bill_prepay' ? '收预付当前消费' : d.kind === 'group_master_prepay' ? '收团队主牌预付' : '收押金';
-    history.push({
-      at: d.createdAt,
-      kind: 'deposit',
-      text: `${what} ${d.depositNo} ${formatYuan(d.amount)}（${TAG_DEPOSIT_METHOD_LABELS[d.method]}，${d.reason}${d.payerNote ? `，${d.payerNote}` : ''}）`,
-      operatorName: d.staffName,
-    });
-    if (d.status === 'refunded' && d.refundedAt) {
-      history.push({ at: d.refundedAt, kind: 'deposit', text: `${TAG_DEPOSIT_REFUND_LABELS[d.refundKind ?? 'manual']} ${d.depositNo} ${formatYuan(d.amount)}`, operatorName: d.refundedByName ?? '' });
+    const groupEvents = await db<{ createdAt: string; action: 'join' | 'leave'; groupNo: string; operatorName: string }[]>`
+      SELECT e.created_at, e.action, g.group_no, s.display_name AS operator_name
+      FROM visit_group_events e JOIN visit_groups g ON g.id = e.group_id JOIN staff s ON s.id = e.operator_id
+      WHERE e.visit_id = ${id} ORDER BY e.id`;
+    for (const e of groupEvents) {
+      history.push({ at: e.createdAt, kind: e.action, text: `${e.action === 'join' ? '加入' : '退出'}同行组 ${e.groupNo}`, operatorName: e.operatorName });
     }
+    for (const l of lines) {
+      history.push({
+        at: l.postedAt,
+        kind: 'post',
+        text: `挂账 ${l.name} × ${l.quantity}（${formatYuan(l.amount)}${l.technician ? `，${technicianText(l.technician)}` : ''}${l.backfill ? `，${backfillText(l.backfill)}` : ''}）`,
+        operatorName: l.postedByName,
+      });
+      if (l.status === 'voided') {
+        history.push({ at: l.voidedAt!, kind: 'void', text: `作废 ${l.name} × ${l.quantity}（${l.voidReason}）`, operatorName: l.voidedByName ?? '' });
+      }
+    }
+    // 8.2.1：单项打折（含撤下的）与手牌押金的收、退也进经办记录
+    const discountEvents = await db<
+      {
+        createdAt: string;
+        name: string;
+        listAmount: number;
+        finalAmount: number;
+        rate: number | null;
+        byName: string;
+        approvedByName: string | null;
+        revokedAt: string | null;
+        revokedByName: string | null;
+        revokeReason: string | null;
+        lineId: number;
+        staffId: number;
+        status: 'active' | 'revoked';
+        tier: string;
+      }[]
+    >`
+      SELECT d.created_at, l.name, d.list_amount, d.final_amount, d.rate, s.display_name AS by_name, a.display_name AS approved_by_name,
+             d.revoked_at, r.display_name AS revoked_by_name, d.revoke_reason, d.line_id, d.staff_id, d.status, d.tier
+      FROM bill_line_discounts d JOIN bill_lines l ON l.id = d.line_id JOIN staff s ON s.id = d.staff_id
+      LEFT JOIN staff a ON a.id = d.approved_by LEFT JOIN staff r ON r.id = d.revoked_by
+      WHERE d.bill_id = ${v.billId} ORDER BY d.id`;
+    for (const d of discountEvents) {
+      const how = d.rate !== null ? rateLabel(Number(d.rate)) : '改价';
+      history.push({
+        at: d.createdAt,
+        kind: 'discount',
+        text: `单项打折 ${d.name}（${how}，${formatYuan(Number(d.listAmount))} → ${formatYuan(Number(d.finalAmount))}${d.approvedByName ? `，${d.approvedByName}授权` : ''}）`,
+        operatorName: d.byName,
+        // 8.3.30 I17：结账前本人能在操作记录里撤（按明细撤下折扣）；系统自动打的（含餐、水吧赠饮）不在这里撤
+        undo:
+          d.tier === 'auto'
+            ? undefined
+            : {
+                target: 'line_discount',
+                id: Number(d.lineId),
+                operatorId: Number(d.staffId),
+                revocable: d.status === 'active' && v.status === 'open',
+                why: d.status !== 'active' ? '已撤下' : v.status !== 'open' ? '已结账，要改走反结账或退款单' : '',
+              },
+      });
+      if (d.revokedAt) history.push({ at: d.revokedAt, kind: 'discount', text: `撤下 ${d.name} 的单项折扣（${d.revokeReason}）`, operatorName: d.revokedByName ?? '' });
+    }
+    for (const d of deposits) {
+      const what = d.kind === 'current_bill_prepay' ? '收预付当前消费' : d.kind === 'group_master_prepay' ? '收团队主牌预付' : '收押金';
+      history.push({
+        at: d.createdAt,
+        kind: 'deposit',
+        text: `${what} ${d.depositNo} ${formatYuan(d.amount)}（${TAG_DEPOSIT_METHOD_LABELS[d.method]}，${d.reason}${d.payerNote ? `，${d.payerNote}` : ''}）`,
+        operatorName: d.staffName,
+      });
+      if (d.status === 'refunded' && d.refundedAt) {
+        history.push({
+          at: d.refundedAt,
+          kind: 'deposit',
+          text: `${TAG_DEPOSIT_REFUND_LABELS[d.refundKind ?? 'manual']} ${d.depositNo} ${formatYuan(d.amount)}`,
+          operatorName: d.refundedByName ?? '',
+        });
+      }
+    }
+    const ticketChanges = await db<{ createdAt: string; fromName: string | null; toName: string; operatorName: string }[]>`
+      SELECT c.created_at, f.name AS from_name, t.name AS to_name, s.display_name AS operator_name
+      FROM visit_ticket_changes c LEFT JOIN ticket_types f ON f.id = c.from_type_id JOIN ticket_types t ON t.id = c.to_type_id
+      JOIN staff s ON s.id = c.operator_id WHERE c.visit_id = ${id} ORDER BY c.id`;
+    for (const c of ticketChanges) {
+      history.push({ at: c.createdAt, kind: 'ticket', text: c.fromName ? `改票种 ${c.fromName} → ${c.toName}` : `选定票种 ${c.toName}`, operatorName: c.operatorName });
+    }
+    for (const c of checkouts) {
+      history.push({ at: c.createdAt, kind: 'close', text: `结账 ${c.checkoutNo}（${formatYuan(c.amount)}）`, operatorName: c.operatorName });
+      if (c.voidedAt) history.push({ at: c.voidedAt, kind: 'reopen', text: `反结账 ${c.checkoutNo}（${c.voidReason}），恢复在店`, operatorName: c.voidedByName ?? '' });
+    }
+    if (v.closedAt && v.status === 'cancelled') {
+      history.push({ at: v.closedAt, kind: 'close', text: `撤销来访（${v.closeReason}）`, operatorName: v.closedByName ?? '' });
+    }
+    for (const i of incidents) history.push({ at: i.createdAt, kind: 'incident', text: incidentText(i), operatorName: i.createdByName });
+    // 客人待处理的处理记录（店主 2026-12-27）：一次一条；这一次一并写上处理结果的那几条异常不再各列一遍
+    const handlings = await visitHandlings(db, id);
+    for (const h of handlings) history.push({ at: h.at, kind: 'incident', text: `客人待处理 · ${h.auto ? h.note : `已处理：${h.note}`}（${h.reasons.join('；')}）`, operatorName: h.byName });
+    const covered = new Set(handlings.flatMap((h) => h.incidentIds));
+    for (const e of await visitIncidentEvents(db, id)) {
+      if (e.action === 'resolve' && covered.has(Number(e.incidentId))) continue;
+      history.push({
+        at: e.createdAt,
+        kind: 'incident',
+        text: e.action === 'assign' ? `异常 · ${INCIDENT_KIND_LABELS[e.kind]}指给${e.assigneeName ?? ''}` : `异常 · ${INCIDENT_KIND_LABELS[e.kind]}处理结果：${e.note}`,
+        operatorName: e.operatorName,
+      });
+    }
+    // 改客人类别（8.2.3）
+    for (const c of await categoryChanges(db, id)) {
+      history.push({ at: c.createdAt, kind: 'guest', text: `客人类别 ${categoryOf(c.fromCategory, guestRules)} → ${categoryOf(c.toCategory, guestRules)}`, operatorName: c.operatorName });
+    }
+    // 8.3.27 I03：退款单、收银申请、锁牌外出、结账锁单（visit-history-extra.ts）
+    history.push(...(await extraHistory(db, id, v.billId, timezone)));
+    // 1 米以下儿童（店主 2026-12-17）：登记、加、减
+    history.push(...(await kidHistory(db, id)));
+    history.sort((a, b) => (a.at < b.at ? -1 : a.at > b.at ? 1 : 0));
   }
-  const ticketChanges = await db<{ createdAt: string; fromName: string | null; toName: string; operatorName: string }[]>`
-    SELECT c.created_at, f.name AS from_name, t.name AS to_name, s.display_name AS operator_name
-    FROM visit_ticket_changes c LEFT JOIN ticket_types f ON f.id = c.from_type_id JOIN ticket_types t ON t.id = c.to_type_id
-    JOIN staff s ON s.id = c.operator_id WHERE c.visit_id = ${id} ORDER BY c.id`;
-  for (const c of ticketChanges) {
-    history.push({ at: c.createdAt, kind: 'ticket', text: c.fromName ? `改票种 ${c.fromName} → ${c.toName}` : `选定票种 ${c.toName}`, operatorName: c.operatorName });
-  }
-  // 结账与反结账（反结账后来访恢复在店，可能再次结账）
-  const checkouts = await db<
-    {
-      id: number;
-      checkoutNo: string;
-      status: 'completed' | 'voided';
-      createdAt: string;
-      operatorName: string;
-      voidedAt: string | null;
-      voidedByName: string | null;
-      voidReason: string | null;
-      amount: number;
-    }[]
-  >`
-    SELECT c.id, c.checkout_no, c.status, c.created_at, s.display_name AS operator_name, c.voided_at, vs.display_name AS voided_by_name,
-           c.void_reason, cb.amount
-    FROM checkout_bills cb JOIN checkouts c ON c.id = cb.checkout_id JOIN staff s ON s.id = c.operator_id
-    LEFT JOIN staff vs ON vs.id = c.voided_by
-    WHERE cb.bill_id = ${v.billId} ORDER BY c.id`;
-  for (const c of checkouts) {
-    history.push({ at: c.createdAt, kind: 'close', text: `结账 ${c.checkoutNo}（${formatYuan(c.amount)}）`, operatorName: c.operatorName });
-    if (c.voidedAt) history.push({ at: c.voidedAt, kind: 'reopen', text: `反结账 ${c.checkoutNo}（${c.voidReason}），恢复在店`, operatorName: c.voidedByName ?? '' });
-  }
-  if (v.closedAt && v.status === 'cancelled') {
-    history.push({ at: v.closedAt, kind: 'close', text: `撤销来访（${v.closeReason}）`, operatorName: v.closedByName ?? '' });
-  }
-  // 异常处置（8.1.15）：提醒、加收、上报、外出、返回、未结离店，与待办的指派、处理结果
-  const incidents = await visitIncidents(db, id);
-  for (const i of incidents) history.push({ at: i.createdAt, kind: 'incident', text: incidentText(i), operatorName: i.createdByName });
-  // 客人待处理的处理记录（店主 2026-12-27）：一次一条；这一次一并写上处理结果的那几条异常不再各列一遍
-  const handlings = await visitHandlings(db, id);
-  for (const h of handlings) history.push({ at: h.at, kind: 'incident', text: `客人待处理 · ${h.auto ? h.note : `已处理：${h.note}`}（${h.reasons.join('；')}）`, operatorName: h.byName });
-  const covered = new Set(handlings.flatMap((h) => h.incidentIds));
-  for (const e of await visitIncidentEvents(db, id)) {
-    if (e.action === 'resolve' && covered.has(Number(e.incidentId))) continue;
-    history.push({
-      at: e.createdAt,
-      kind: 'incident',
-      text: e.action === 'assign' ? `异常 · ${INCIDENT_KIND_LABELS[e.kind]}指给${e.assigneeName ?? ''}` : `异常 · ${INCIDENT_KIND_LABELS[e.kind]}处理结果：${e.note}`,
-      operatorName: e.operatorName,
-    });
-  }
-  // 改客人类别（8.2.3）
-  const guestRules = await loadGuestRules(db);
-  for (const c of await categoryChanges(db, id)) {
-    history.push({ at: c.createdAt, kind: 'guest', text: `客人类别 ${categoryOf(c.fromCategory, guestRules)} → ${categoryOf(c.toCategory, guestRules)}`, operatorName: c.operatorName });
-  }
-  // 8.3.27 I03：退款单、收银申请、锁牌外出、结账锁单（visit-history-extra.ts）
-  history.push(...(await extraHistory(db, id, v.billId, timezone)));
-  // 1 米以下儿童（店主 2026-12-17）：登记、加、减
-  history.push(...(await kidHistory(db, id)));
-  history.sort((a, b) => (a.at < b.at ? -1 : a.at > b.at ? 1 : 0));
 
-  const [now] = await db<{ now: string }[]>`SELECT now() AS now`;
-  const today = businessDateOf(new Date(now!.now), timezone, (await loadSettings(db)).businessDayStartHour);
+  const nowIso = opts.nowIso ?? (await db<{ now: string }[]>`SELECT now() AS now`)[0]!.now;
+  const today = opts.today ?? businessDateOf(new Date(nowIso), timezone, (await loadSettings(db)).businessDayStartHour);
   const lastCheckout = checkouts.at(-1);
   // 收银台改版 ⑦：谁挂的会员、消费密码状态、代付（member-attach-read.ts）
   const { payPin, ...memberExtras } = await visitMemberExtras(db, timezone, v);
   // 储值按每笔充值分批的（docs/WALLET_LOTS.md）：带上各批余额，收押金、预付从储值扣时按批预览；没启用时不带
   const lots = member && v.status === 'open' ? await previewLots(db, timezone, member.id) : null;
   // 2026-12-27 收银台优惠权限重构：在店手牌带上统一人工优惠总额池，供单项打折/赠送、门票打折/改价/赠送实时校验与提示（R36）
-  const manualDiscountPool = v.status === 'open' ? (await computeVisitDiscountPool(db, timezone, [v.id], new Date(now!.now))).pool : undefined;
+  const manualDiscountPool = v.status === 'open' ? (await computeVisitDiscountPool(db, timezone, [v.id], new Date(nowIso))).pool : undefined;
   return {
     id: v.id,
     visitNo: v.visitNo,
@@ -1311,7 +1334,7 @@ export async function getVisit(db: Db, id: number, timezone: string): Promise<Vi
     remarks: await visitRemarks(db, v.id, v.groupId),
     guest: await guestProfile(db, v, guestRules),
     // 8.3.32 门票打折：在店的客人带上门票上有效的那条（按此刻的门票算）
-    ticket: await withTicketDiscount(db, v.id, v.status === 'open', await visitTicket(db, v.id, v.closedAt ? new Date(v.closedAt) : new Date(now!.now), today, timezone)),
+    ticket: await withTicketDiscount(db, v.id, v.status === 'open', await visitTicket(db, v.id, v.closedAt ? new Date(v.closedAt) : new Date(nowIso), today, timezone)),
     checkout: lastCheckout ? { id: lastCheckout.id, checkoutNo: lastCheckout.checkoutNo, status: lastCheckout.status } : null,
     bill: { id: v.billId, billNo: v.billNo, status: v.billStatus, amountCents: v.amountCents, lineCount: v.lineCount, discountCents },
     lines,
@@ -1325,7 +1348,7 @@ export async function getVisit(db: Db, id: number, timezone: string): Promise<Vi
     kids: await kidsOfVisit(db, v.id),
     history,
     ...(manualDiscountPool ? { manualDiscountPool } : {}),
-    serverTime: now!.now,
+    serverTime: nowIso,
   };
 }
 

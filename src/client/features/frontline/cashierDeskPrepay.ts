@@ -16,6 +16,7 @@ import type { WalletAuth } from '@shared/wallet-proof';
 import { api, errorMessage } from '../../lib/api';
 import { formatTime } from '../../lib/utils';
 import type { useToast } from '../../components/Toast';
+import { fetchPrepayQuote, fetchPrepayQuotes } from '../frontdesk/queries';
 import { payConflictsOf, takenText } from '../pay/payConflict';
 import type { Ask } from './cashierDeskModel';
 
@@ -100,19 +101,23 @@ export async function askPrepay(o: {
   let q: PrepayQuote;
   try {
     // 几张一起预付：服务端按这几张一起结账算一次（会员折扣一张结账单只用一种、抹零与整单调整按整单，Codex #306），
-    // 再减去这几张押着的全部预付（记在一张上的预付要抵到别的手牌，不然再按 F8 会把同一笔消费又收一遍）
-    q = await api.get<PrepayQuote>(`/api/frontdesk/visits/${x.id}/prepay-quote${also.length ? `?also=${also.map((m) => m.id).join(',')}` : ''}`);
+    // 再减去这几张押着的全部预付（记在一张上的预付要抵到别的手牌，不然再按 F8 会把同一笔消费又收一遍）；大团自动走 POST
+    q = await fetchPrepayQuote(
+      x.id,
+      also.map((m) => m.id),
+    );
   } catch (e) {
     toast({ tone: 'error', title: '此刻应收没取回来', body: errorMessage(e) });
     return null;
   }
   const due = q.currentDueCents;
-  // CX58：几张一起付的，按各张自己此刻的应收拆（各取一次，不带 also）；取不回来就不收（不能记错到哪张）
+  // CX58：几张一起付的，按各张自己此刻的应收拆；多张走单个批量 POST 避免大团并发风暴；取不回来就不收（不能记错到哪张）
   let shares: { visitId: number; code: string; weight: number }[] = [];
   if (also.length) {
     try {
-      const qs = await Promise.all([x.id, ...also.map((m) => m.id)].map((id) => api.get<PrepayQuote>(`/api/frontdesk/visits/${id}/prepay-quote`)));
-      shares = [{ id: x.id, code: x.tag.code }, ...also].map((m, i) => ({ visitId: m.id, code: m.code, weight: qs[i]!.currentDueCents }));
+      const qs = await fetchPrepayQuotes([x.id, ...also.map((m) => m.id)]);
+      const dueById = new Map(qs.map((item) => [item.visitId, item.currentDueCents]));
+      shares = [{ id: x.id, code: x.tag.code }, ...also].map((m) => ({ visitId: m.id, code: m.code, weight: dueById.get(m.id) ?? 0 }));
     } catch (e) {
       toast({ tone: 'error', title: '各张手牌此刻的应收没取回来，拆不了', body: errorMessage(e) });
       return null;

@@ -1,5 +1,7 @@
 // 收银台「锁牌外出」（8.2.7，docs/V8227_AWAY_LOCK.md）：在店客人外出时锁住他的手牌，最多 4 小时；锁之前先收预售（一张手牌押金，结账时抵扣）。前后端共用。
 
+import { MAX_GROUP_CHECKOUT_VISITS } from './frontdesk';
+
 /** 限时锁牌最长几小时（店主 2026-11-27：不超过四个小时）；8.3.28 起另有「不限时外出」（I05，只能人工解锁或结账时解锁；店主 2026-12-04 CQ2：不做逾期提醒，8.3.45 去掉） */
 export const AWAY_LOCK_MAX_HOURS = 4;
 /** 「锁到 20:30」或「不限时」（8.3.28 起 lockUntil 可以为 null = 不限时外出） */
@@ -15,8 +17,8 @@ export type AwayLockReleaseKind = 'return' | 'expired' | 'checkout';
 /** 手牌放在哪（收银台改版 CX35：放在前台，锁的时候填、打在保管条上）：最多几个字；直接回车时用的默认值 */
 export const AWAY_KEEP_AT_MAX = 32;
 export const AWAY_KEEP_AT_DEFAULT = '前台';
-/** 几个人一起外出（CX32）一次最多几张手牌（与几张一起付的预付同一个上限） */
-export const AWAY_BATCH_MAX = 30;
+/** 几个人一起外出（CX32）一次最多几张手牌（与收银台大团上限对齐） */
+export const AWAY_BATCH_MAX = MAX_GROUP_CHECKOUT_VISITS;
 
 /**
  * 限时外出到点了没有（CX34）：到点不自动解锁，通知值班经理（AW9 起标红，原来变橙）；返回过了几分钟（没到点、不限时为 null）

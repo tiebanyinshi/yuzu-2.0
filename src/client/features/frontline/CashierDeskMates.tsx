@@ -4,15 +4,20 @@
  * 一组几张手牌时，中栏一张接一张往下排：每张一个区块（区块头吸顶：牌号、这次结不结、会员、本牌小计），下面是门票和明细；
  * 当前手牌（焦点）照原来的样子画、能 ↑↓ 选行和就地操作，别的手牌的行点一下就切过去并选中那一行。Tab / Shift+Tab 照旧换焦点，
  * 中栏滚到那一张。会员条：总可用储值（已扣到期赠金、加回这张手牌押着的储值押金）、今天的储值额度，首屏写明够不够这一单。
+ *
+ * 大团支持（店主 2026-12-31）：
+ *   · 超过 30 人的同行组按每批 ≤ 30 张自动分片（全局并发 ≤ 2），优先加载焦点所在批次；
+ *   · > 90 人的超大团只自动加载焦点邻域批次，其余批次以紧凑按需条占位，滚入视口或点「加载这一批」再取，防卡顿；
+ *   · 任意批次加载失败时明确提示失败原因并提供「重试」按钮，不再永远停在「正在取这张手牌的明细…」。
  */
-import { useEffect, useRef, type ReactNode } from 'react';
+import { useCallback, useEffect, useMemo, useRef, useState, type ReactNode } from 'react';
 import type { VisitBatchItem, VisitDetail } from '@shared/frontdesk';
 import { billReasons, type PendingReason } from '@shared/guest-pending';
 import { formatYuan } from '@shared/money';
 import { pickedTicketName, ticketExtraLines, ticketExtraOf, ticketPassSuffix } from '@shared/ticket-pick';
 import { cn, formatRecent } from '../../lib/utils';
 import { Money } from '../../components/Money';
-import { useGuestRules, useVisitsBatch } from '../frontdesk/queries';
+import { useGuestRules, useVisitsBatch, type VisitBatchChunkState } from '../frontdesk/queries';
 import { TICKET_LINE, type Mate } from './cashierDeskModel';
 import { memberPayState } from './cashierDeskPay';
 import { MATE_CHOICE_LABELS } from './cashierDeskTeam';
@@ -173,28 +178,97 @@ export function AmountPending() {
   return <span className="mo-shimmer inline-block h-4 w-14 rounded-md bg-paper-3/70 align-middle" title="正在算这张牌的金额" data-pending="1" />;
 }
 
+/** 超大团（> 90 张）视口外未加载批次的紧凑按需占位条：滚近自动解锁加载，也支持手动点「加载这一批」 */
+function LazyBatchBar({ chunkIndex, items, onLoad }: { chunkIndex: number; items: readonly Mate[]; onLoad: (idx: number) => void }) {
+  const ref = useRef<HTMLDivElement | null>(null);
+  useEffect(() => {
+    const el = ref.current;
+    if (!el || typeof IntersectionObserver === 'undefined') return;
+    const io = new IntersectionObserver(
+      (entries) => {
+        if (entries.some((e) => e.isIntersecting)) {
+          onLoad(chunkIndex);
+          io.disconnect();
+        }
+      },
+      { rootMargin: '320px 0px' },
+    );
+    io.observe(el);
+    return () => io.disconnect();
+  }, [chunkIndex, onLoad]);
+
+  const first = items[0]?.tagCode ?? '';
+  const last = items[items.length - 1]?.tagCode ?? '';
+  const range = items.length > 1 && first !== last ? `${first}–${last}` : first;
+  return (
+    <div ref={ref} className="flex flex-wrap items-center justify-between gap-2 border-y border-line bg-paper-2/70 px-5 py-2.5 text-[12.5px] text-ink-2" data-testid={`mate-batch-idle-${chunkIndex}`}>
+      <span>
+        手牌 <span className="num font-semibold text-ink">{range}</span>（共 <span className="num font-semibold text-ink">{items.length}</span> 张），滚到这里或点击加载明细
+      </span>
+      <button
+        type="button"
+        onClick={() => onLoad(chunkIndex)}
+        className="tap relative rounded-full border border-line-strong bg-paper px-3 py-1 text-[12px] font-semibold text-pine hover:bg-pine-tint"
+        data-testid={`mate-batch-load-${chunkIndex}`}
+      >
+        加载这一批
+      </button>
+    </div>
+  );
+}
+
 function MateBlock({
   d,
+  chunk,
   mate,
   on,
   stay,
   amount,
   marks,
   onPick,
+  onLoadChunk,
 }: {
   d: VisitBatchItem | undefined;
+  chunk: VisitBatchChunkState | undefined;
   mate: Mate;
   on: boolean;
   stay: boolean;
   amount: number | null | undefined;
   marks: string[];
   onPick: (lineId: number | null) => void;
+  onLoadChunk: (idx: number) => void;
 }) {
   return (
     <div className={cn(!on && !stay && 'opacity-70')} data-testid={`mate-block-${mate.tagCode}`} data-checked={on}>
       <BlockHead marks={marks} d={d} mate={mate} on={on} stay={stay} amount={amount} focused={false} onClick={() => onPick(null)} />
       {!d ? (
-        <p className="px-5 py-2 text-[12.5px] text-ink-3">正在取这张手牌的明细…</p>
+        chunk?.status === 'error' ? (
+          <div className="flex flex-wrap items-center justify-between gap-2 bg-clay-soft/40 px-5 py-2 text-[12.5px] text-clay" data-testid={`mate-error-${mate.tagCode}`}>
+            <span>明细读取失败：{chunk.errorMessage ?? '网络或服务端异常'}</span>
+            <button
+              type="button"
+              onClick={chunk.retry}
+              className="tap relative rounded-full border border-clay/40 bg-paper px-2.5 py-0.5 text-[12px] font-semibold text-clay hover:bg-clay-soft"
+              data-testid={`mate-retry-${mate.tagCode}`}
+            >
+              重试
+            </button>
+          </div>
+        ) : chunk?.status === 'idle' ? (
+          <div className="flex flex-wrap items-center justify-between gap-2 px-5 py-2 text-[12.5px] text-ink-3" data-testid={`mate-idle-${mate.tagCode}`}>
+            <span>未加载这张手牌的明细</span>
+            <button
+              type="button"
+              onClick={() => onLoadChunk(chunk.index)}
+              className="tap relative rounded-full border border-line-strong bg-paper px-2.5 py-0.5 text-[12px] font-semibold text-pine hover:bg-pine-tint"
+              data-testid={`mate-load-${mate.tagCode}`}
+            >
+              加载明细
+            </button>
+          </div>
+        ) : (
+          <p className="px-5 py-2 text-[12.5px] text-ink-3">正在取这张手牌的明细…</p>
+        )
       ) : (
         <>
           {d.member && d.memberAvailable && (
@@ -218,7 +292,7 @@ function MateBlock({
             </button>
           )}
           {ticketExtraLines(d.ticket).map((x) => (
-            <div key={x.kind} className="flex w-full items-center gap-3 border-b border-line px-5 py-2 text-[13.5px]">
+            <div key={x.kind} className="flex w-full items-center gap-3 border-b border-line px-5 py-2 text-left text-[13.5px]">
               <span className="min-w-0 flex-1 truncate">{x.name}</span>
               <Money cents={x.amount} className="w-[104px] shrink-0 justify-end" />
             </div>
@@ -252,9 +326,24 @@ function MateBlock({
 export function useMateStream(v: VisitDetail | null, open: boolean, mates: Mate[], s: MateStream, pickLine: (id: number) => void, now: number) {
   const rules = useGuestRules();
   const marksOf = (d: VisitDetail | undefined) => (d ? [...new Set(billReasons(d, now, rules).map((x) => x.short))] : []);
-  const ids = mates.map((m) => m.visitId);
-  const batch = useVisitsBatch(ids, !!v && open);
-  const byId = new Map((batch.data ?? []).map((d) => [d.id, d]));
+  const ids = useMemo(() => mates.map((m) => m.visitId), [mates]);
+  const idsSig = ids.join(',');
+  const [unlocked, setUnlocked] = useState<{ sig: string; chunks: Set<number> }>({ sig: '', chunks: new Set() });
+  const unlockedChunks = useMemo(() => (unlocked.sig === idsSig ? unlocked.chunks : new Set<number>()), [unlocked, idsSig]);
+  const unlockChunk = useCallback(
+    (idx: number) => {
+      setUnlocked((prev) => {
+        const base = prev.sig === idsSig ? prev.chunks : new Set<number>();
+        if (base.has(idx)) return prev;
+        const next = new Set(base);
+        next.add(idx);
+        return { sig: idsSig, chunks: next };
+      });
+    },
+    [idsSig],
+  );
+  const pinnedIds = useMemo(() => new Set(mates.filter((m) => m.merged).map((m) => m.visitId)), [mates]);
+  const batch = useVisitsBatch(ids, !!v && open, { focusId: v?.id ?? null, lazy: true, unlockedChunks, pinnedIds });
   const headEl = useRef<HTMLButtonElement | null>(null);
   const multi = !!v && open && mates.length > 1;
   // Tab / Shift+Tab 换了焦点：中栏滚到那一张（I22）
@@ -262,24 +351,47 @@ export function useMateStream(v: VisitDetail | null, open: boolean, mates: Mate[
     if (multi) headEl.current?.scrollIntoView?.({ behavior: 'smooth', block: 'nearest' });
   }, [multi, v?.id]);
   const at = v ? mates.findIndex((m) => m.visitId === v.id) : -1;
-  const block = (m: Mate): ReactNode => (
-    <MateBlock
-      key={m.visitId}
-      d={byId.get(m.visitId)}
-      marks={marksOf(byId.get(m.visitId))}
-      mate={m}
-      on={s.payIds.includes(m.visitId)}
-      stay={!!s.stayIds?.includes(m.visitId)}
-      amount={s.nowAmount?.(m.visitId)}
-      onPick={(lineId) => {
-        s.select(m.visitId);
-        if (lineId !== null) pickLine(lineId);
-      }}
-    />
-  );
+
+  const renderSlice = (slice: readonly Mate[]): ReactNode[] => {
+    const out: ReactNode[] = [];
+    for (let i = 0; i < slice.length; i += 1) {
+      const m = slice[i]!;
+      const chunkIdx = batch.chunkOfId.get(m.visitId);
+      const chunk = chunkIdx === undefined ? undefined : batch.chunkStates[chunkIdx];
+      // 超大团未加载批次：合并为一条紧凑的按需加载占位条，避免提前渲染几百个空手牌区块造成 DOM 卡顿
+      if (chunk && chunk.status === 'idle' && !batch.byId.has(m.visitId)) {
+        const grouped: Mate[] = [m];
+        while (i + 1 < slice.length && batch.chunkOfId.get(slice[i + 1]!.visitId) === chunkIdx && !batch.byId.has(slice[i + 1]!.visitId)) {
+          grouped.push(slice[++i]!);
+        }
+        out.push(<LazyBatchBar key={`idle-${chunkIdx}-${grouped[0]!.visitId}`} chunkIndex={chunkIdx!} items={grouped} onLoad={unlockChunk} />);
+        continue;
+      }
+      const d = batch.byId.get(m.visitId);
+      out.push(
+        <MateBlock
+          key={m.visitId}
+          d={d}
+          chunk={chunk}
+          marks={marksOf(d)}
+          mate={m}
+          on={s.payIds.includes(m.visitId)}
+          stay={!!s.stayIds?.includes(m.visitId)}
+          amount={s.nowAmount?.(m.visitId)}
+          onLoadChunk={unlockChunk}
+          onPick={(lineId) => {
+            s.select(m.visitId);
+            if (lineId !== null) pickLine(lineId);
+          }}
+        />,
+      );
+    }
+    return out;
+  };
+
   const me = v ? mates[at] : undefined;
   return {
-    before: multi && at > 0 ? mates.slice(0, at).map(block) : null,
+    before: multi && at > 0 ? renderSlice(mates.slice(0, at)) : null,
     head:
       multi && v && me ? (
         <BlockHead
@@ -296,7 +408,7 @@ export function useMateStream(v: VisitDetail | null, open: boolean, mates: Mate[
           }}
         />
       ) : null,
-    after: multi && at >= 0 ? mates.slice(at + 1).map(block) : null,
-    mine: v ? byId.get(v.id) : undefined,
+    after: multi && at >= 0 ? renderSlice(mates.slice(at + 1)) : null,
+    mine: v ? batch.byId.get(v.id) : undefined,
   };
 }

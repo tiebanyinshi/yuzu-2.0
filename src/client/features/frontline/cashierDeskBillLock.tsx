@@ -43,6 +43,7 @@ export function useBillLock(o: {
   const batch = useVisitsBatch(
     o.mates.map((m) => m.visitId),
     !!o.v && o.open,
+    { focusId: o.v?.id ?? null, lazy: true },
   );
   /** 这张手牌锁着没有：焦点手牌看它自己的详情（定时取），别的看批量详情 */
   const lockOf = (id: number) => (id === o.v?.id ? o.v.billLock : batch.data?.find((d) => d.id === id)?.billLock) ?? null;

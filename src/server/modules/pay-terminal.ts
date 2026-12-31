@@ -43,13 +43,13 @@ import { assertNotFenced, fenceKey } from '../lib/fences';
 import { hashRequest } from '../lib/idempotency';
 import { randomInt } from 'node:crypto';
 import { setTxTimeouts } from '../lib/tx';
-import { idParam, parse } from '../lib/validate';
+import { idParam, LARGE_GROUP_BODY_LIMIT, parse } from '../lib/validate';
 import { assertNoPayConflict, lockPayTarget } from './pay-conflict';
 import { lockPaymentShift, lockRefundShift, openDrawerShifts, openShiftOf } from './shifts';
 import type { RefundShiftOptions } from '@shared/checkout';
 import { loadSettings } from './settings';
 import { businessDateOf } from '@shared/business-date';
-import { DEFAULT_FRONTDESK_RULES } from '@shared/frontdesk';
+import { DEFAULT_FRONTDESK_RULES, MAX_GROUP_CHECKOUT_VISITS } from '@shared/frontdesk';
 import { settingRow } from '../lib/store-settings';
 
 export { unsettledPayOfShift } from './pay-shift-summary';
@@ -218,7 +218,7 @@ const StartInput = z.object({
   /** 付款码：只在这一次调用支付方时用，不存、不记 */
   authCode: z.string('请扫客人的付款码').trim().regex(AUTH_CODE_PATTERN, '付款码不对（16–24 位数字），请重新扫'),
   /** 收银台改版 CX54：结账扫的是为哪几张手牌（来访）或哪几桌（开台）收的；入账时要结其中的。不带时不进入请求摘要（不限） */
-  visitIds: z.array(z.number().int().positive()).min(1).max(30, '一次最多合并 30 张手牌').optional(),
+  visitIds: z.array(z.number().int().positive()).min(1).max(MAX_GROUP_CHECKOUT_VISITS, `一次最多合并 ${MAX_GROUP_CHECKOUT_VISITS} 张手牌`).optional(),
   tableSessionIds: z.array(z.number().int().positive()).min(1).max(10, '一次最多合并 10 桌').optional(),
   /** 防并发 BK3：页面上已经记进这次收款的几笔（分几笔收）；别的到账没入账的都拦。只用来核对，不进请求摘要 */
   attachedTxIds: z.array(z.number().int().positive()).max(20).optional(),
@@ -938,7 +938,7 @@ export function registerPayTerminalRoutes(app: FastifyInstance, deps: Deps) {
   const { sql } = deps;
   const payers = guardAny('frontdesk.checkout', 'recharge.create');
   app.get('/api/pay/terminal/status', { preHandler: payers }, async () => payTerminalStatus(deps));
-  app.post('/api/pay/terminal', { preHandler: payers }, async (req, reply) => {
+  app.post('/api/pay/terminal', { preHandler: payers, bodyLimit: LARGE_GROUP_BODY_LIMIT }, async (req, reply) => {
     const r = await startPay(deps, req.body, req.actor, req.ip);
     reply.code(r.replayed ? 200 : 201);
     return r.tx;

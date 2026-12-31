@@ -1,6 +1,8 @@
 // 正在操作标签（防并发第二期 BK12、BK13，店主 2026-12-22 原则「其他主要靠提醒」）：谁正在给哪张手牌（哪一桌）结账、加单，别处打开时先看得到。
 // 只提醒、不锁：标签取不到、关掉了，结账和下单照常，提交时原来的排队与核对照旧兜底。
 
+import { MAX_GROUP_CHECKOUT_VISITS } from './frontdesk';
+
 /** settle 结账、add 加单、plan 安排项目（房态、项目安排、泡池）；view 只是打开着这张账单（BK28），浅灰写着、从不弹窗 */
 export const DESK_ACTIONS = ['settle', 'add', 'plan', 'view'] as const;
 export type DeskAction = (typeof DESK_ACTIONS)[number];
@@ -11,9 +13,9 @@ export const PRESENCE_PING_MS = 10_000;
 export const PRESENCE_EXPIRE_MS = 45_000;
 export const PRESENCE_IDLE_MS = 180_000;
 export const MAX_DEVICE_NAME = 12;
-/** 一次报到最多几件事、一件事最多几张手牌（几桌） */
+/** 一次报到最多几件事、一件事最多几张手牌（几桌，对齐大团收银上限） */
 export const MAX_PRESENCE_ITEMS = 6;
-export const MAX_PRESENCE_TARGETS = 60;
+export const MAX_PRESENCE_TARGETS = MAX_GROUP_CHECKOUT_VISITS;
 
 /** 别处正在做的一件事 */
 export interface DeskPresence {

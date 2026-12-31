@@ -27,7 +27,7 @@ import { writeAudit } from '../../lib/audit';
 import { ctxOf, type Deps, type OpContext } from '../../lib/context';
 import { conflict, forbidden, unprocessable } from '../../lib/errors';
 import { currentStoreId } from '../../lib/store-context';
-import { parse } from '../../lib/validate';
+import { LARGE_GROUP_BODY_LIMIT, parse } from '../../lib/validate';
 import { claimPrepayScans } from '../pay-terminal';
 import { lockPaymentShift, openShiftOf } from '../shifts';
 import { AwayKeepAt, AwayMinutes, lockDepositOf, lockPrepaysOf, NO_PREPAY_REASON } from './away-lock';
@@ -281,5 +281,7 @@ export function registerAwayRoutes(app: FastifyInstance, deps: Deps) {
   // 外出清单（CX31）：收银台右上角「外出清单」，在中栏列出
   app.get('/api/frontdesk/away-locks', { preHandler: guard('frontdesk.read') }, async () => readSnapshot(deps.sql, (tx) => listAwayLocks(tx)));
   // 几个人一起外出（CX32）：返回编号记在的那张（几张里 id 最小的）
-  app.post('/api/frontdesk/away-locks/batch', { preHandler: guard('frontdesk.operate') }, async (req) => getVisit(deps.sql, await awayLockBatch(deps, req.body, ctxOf(req)), deps.config.timezone));
+  app.post('/api/frontdesk/away-locks/batch', { preHandler: guard('frontdesk.operate'), bodyLimit: LARGE_GROUP_BODY_LIMIT }, async (req) =>
+    getVisit(deps.sql, await awayLockBatch(deps, req.body, ctxOf(req)), deps.config.timezone),
+  );
 }

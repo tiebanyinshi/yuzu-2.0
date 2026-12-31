@@ -6,7 +6,7 @@ import { can } from '@shared/permissions';
 import { guard, guardAny } from '../../auth/guard';
 import { MAX_OVERTIME_HOURLY_CENTS, VOID_PERMISSIONS } from '@shared/frontdesk-v8117';
 import { readSnapshot, type Tx } from '../../db';
-import { CABINET_PARITIES, MAX_BATCH_VISITS, MAX_CHECKIN_GUESTS, type FrontdeskRules } from '@shared/frontdesk';
+import { CABINET_PARITIES, MAX_BATCH_VISITS, MAX_CHECKIN_GUESTS, MAX_GROUP_CHECKOUT_VISITS, type FrontdeskRules } from '@shared/frontdesk';
 import { INVOICE_QR_BASE_URL, INVOICE_QR_BASE_URL_MAX } from '@shared/sales-invoices';
 import { productWrite } from '../product-library-hook';
 import { getVisitsBatch } from './visits-batch';
@@ -22,7 +22,7 @@ import { MAX_MASSAGE_GIFT_EVERY, massageGiftBareOptions, type MassageGiftRules }
 import { checkoutDaySummary } from '../settlement';
 import type { Deps } from '../../lib/context';
 import { badRequest, forbidden, notFound } from '../../lib/errors';
-import { idParam, parse } from '../../lib/validate';
+import { CHECKOUT_BODY_LIMIT, idParam, LARGE_GROUP_BODY_LIMIT, parse } from '../../lib/validate';
 import { checkBackfillAt } from './backfill';
 import { conflictStats } from './conflict-stats';
 import { deskPresence } from './desk-presence';
@@ -37,7 +37,7 @@ import { createAdjustment, revokeAdjustment } from './bill-adjustments';
 import { downgradeTicket, revokeTicketDowngrade } from './ticket-downgrade';
 import { holdGroupBuy, removeGroupBuyHold } from './group-buy-holds';
 import { discountTicket, revokeTicketDiscount } from './ticket-line-discount';
-import { prepayQuote } from './prepay';
+import { prepayQuote, prepayQuotesBatch } from './prepay';
 import { resolveReadableDate } from '../ledger';
 import { withInvoiceMarks } from '../sales-invoice-sources';
 import { currentStoreId } from '../../lib/store-context';
@@ -286,7 +286,7 @@ export function registerFrontdeskRoutes(app: FastifyInstance, deps: Deps) {
 
   // 正在操作标签与先占住（防并发 BK12、BK19）：页面开着时每 10 秒（看房态、发牌的每 3 秒）报到一次，回别处正在做的、占着的。
   // 不写库，只有页面自己报的几个编号；能看手牌、点单、看房态的岗位都能报
-  app.post('/api/frontdesk/presence', { preHandler: guardAny(...PRESENCE_ROLES) }, async (req) => deskPresence(sql, ctxOf(req), parse(PresenceInput, req.body)));
+  app.post('/api/frontdesk/presence', { preHandler: guardAny(...PRESENCE_ROLES), bodyLimit: LARGE_GROUP_BODY_LIMIT }, async (req) => deskPresence(sql, ctxOf(req), parse(PresenceInput, req.body)));
 
   // 收银台中栏连续账单（8.3.26 I22）：一次取同组几张手牌的详情（按入参顺序），带会员此刻能用的储值（I14 / I15）；
   // includeHistory=0 时不给操作记录（切到「操作记录」页签再按单张取）
@@ -388,14 +388,14 @@ export function registerFrontdeskRoutes(app: FastifyInstance, deps: Deps) {
     return revokeLineDiscount(deps, id, req.body, ctxOf(req));
   });
   // 店主 2026-12-15 需求 2：免房费（已达过夜标准）——这间房客人的按摩到了今日过夜标准，房费那一行记一条收 0 的折扣
-  app.post('/api/frontdesk/room-fees/waive', { preHandler: guard('frontdesk.checkout') }, async (req) => waiveRoomFee(deps, req.body, ctxOf(req)));
+  app.post('/api/frontdesk/room-fees/waive', { preHandler: guard('frontdesk.checkout'), bodyLimit: LARGE_GROUP_BODY_LIMIT }, async (req) => waiveRoomFee(deps, req.body, ctxOf(req)));
   // 手牌押金（8.2.1）：收、一键退；两个台都能办
   app.post('/api/frontdesk/visits/:id/deposits', { preHandler: guard('frontdesk.operate') }, async (req) => {
     const { id } = parse(idParam, req.params);
     return collectDeposit(deps, id, req.body, ctxOf(req));
   });
   // 收银台改版 CX58：几张手牌一起付的一笔预付按张拆开记
-  app.post('/api/frontdesk/deposits/split', { preHandler: guard('frontdesk.operate') }, async (req) => collectSplitDeposits(deps, req.body, ctxOf(req)));
+  app.post('/api/frontdesk/deposits/split', { preHandler: guard('frontdesk.operate'), bodyLimit: LARGE_GROUP_BODY_LIMIT }, async (req) => collectSplitDeposits(deps, req.body, ctxOf(req)));
   app.post('/api/frontdesk/deposits/:id/refund', { preHandler: guard('frontdesk.operate') }, async (req) => {
     const { id } = parse(idParam, req.params);
     return refundDeposit(deps, id, req.body, ctxOf(req));
@@ -407,12 +407,32 @@ export function registerFrontdeskRoutes(app: FastifyInstance, deps: Deps) {
       .string()
       .optional()
       .transform((s) => (s ? s.split(',').map(Number) : []))
-      .pipe(z.array(z.number().int().positive('手牌编号不正确')).max(29, '一次最多合并 30 张手牌')),
+      .pipe(z.array(z.number().int().positive('手牌编号不正确')).max(MAX_GROUP_CHECKOUT_VISITS - 1, `一次最多合并 ${MAX_GROUP_CHECKOUT_VISITS} 张手牌`)),
+  });
+  const PrepayAlsoBody = z.object({
+    also: z
+      .array(z.number().int().positive('手牌编号不正确'))
+      .max(MAX_GROUP_CHECKOUT_VISITS - 1, `一次最多合并 ${MAX_GROUP_CHECKOUT_VISITS} 张手牌`)
+      .default([]),
+  });
+  const PrepayQuotesBody = z.object({
+    visitIds: z.array(z.number().int().positive('手牌编号不正确')).min(1, '请选择手牌').max(MAX_GROUP_CHECKOUT_VISITS, `一次最多 ${MAX_GROUP_CHECKOUT_VISITS} 张手牌`),
   });
   app.get('/api/frontdesk/visits/:id/prepay-quote', { preHandler: guard('frontdesk.read') }, async (req) => {
     const { id } = parse(idParam, req.params);
     const { also } = parse(PrepayAlso, req.query);
     return prepayQuote(deps, id, new Date(), undefined, also);
+  });
+  // 大团（> 30 张）走 POST 规避 GET URL 长度上限
+  app.post('/api/frontdesk/visits/:id/prepay-quote', { preHandler: guard('frontdesk.read'), bodyLimit: LARGE_GROUP_BODY_LIMIT }, async (req) => {
+    const { id } = parse(idParam, req.params);
+    const { also } = parse(PrepayAlsoBody, req.body ?? {});
+    return prepayQuote(deps, id, new Date(), undefined, also);
+  });
+  // 批量取多张手牌各自的预付建议金额（F2 批量外出、F8 拆单、买单不离场一次取完，避免并发风暴触发 429/503）
+  app.post('/api/frontdesk/prepay-quotes', { preHandler: guard('frontdesk.read'), bodyLimit: LARGE_GROUP_BODY_LIMIT }, async (req) => {
+    const { visitIds } = parse(PrepayQuotesBody, req.body ?? {});
+    return { quotes: await prepayQuotesBatch(deps, visitIds, new Date()) };
   });
   // 锁牌外出（8.2.7）：先收预售再锁（限时最多 4 小时；8.3.28 起可以不限时、当前消费 ¥0 可以不收）、客人回来解锁；在收银台办
   app.post('/api/frontdesk/visits/:id/away-lock', { preHandler: guard('frontdesk.operate') }, async (req) => {
@@ -424,10 +444,16 @@ export function registerFrontdeskRoutes(app: FastifyInstance, deps: Deps) {
     return getVisit(sql, await awayUnlockVisit(deps, id, req.body, ctxOf(req)), deps.config.timezone);
   });
   // 结账锁单（8.3.27 I04）：客人核对过预打单后锁住这次要结的几张手牌，锁着不能挂账、转单、作废、打折、改票种；结账自动解开
-  app.post('/api/frontdesk/visits/bill-lock', { preHandler: guard('frontdesk.checkout') }, async (req) => getVisit(sql, await lockBills(deps, req.body, ctxOf(req)), deps.config.timezone));
-  app.post('/api/frontdesk/visits/bill-unlock', { preHandler: guard('frontdesk.checkout') }, async (req) => getVisit(sql, await unlockBills(deps, req.body, ctxOf(req)), deps.config.timezone));
+  app.post('/api/frontdesk/visits/bill-lock', { preHandler: guard('frontdesk.checkout'), bodyLimit: LARGE_GROUP_BODY_LIMIT }, async (req) =>
+    getVisit(sql, await lockBills(deps, req.body, ctxOf(req)), deps.config.timezone),
+  );
+  app.post('/api/frontdesk/visits/bill-unlock', { preHandler: guard('frontdesk.checkout'), bodyLimit: LARGE_GROUP_BODY_LIMIT }, async (req) =>
+    getVisit(sql, await unlockBills(deps, req.body, ctxOf(req)), deps.config.timezone),
+  );
   // 整单调整（8.3.30 I17）：记（当场授权）、撤销（本人或有更正权限的人）；都返回挂的那张手牌的详情
-  app.post('/api/frontdesk/bill-adjustments', { preHandler: guard('frontdesk.checkout') }, async (req) => getVisit(sql, await createAdjustment(deps, req.body, ctxOf(req)), deps.config.timezone));
+  app.post('/api/frontdesk/bill-adjustments', { preHandler: guard('frontdesk.checkout'), bodyLimit: LARGE_GROUP_BODY_LIMIT }, async (req) =>
+    getVisit(sql, await createAdjustment(deps, req.body, ctxOf(req)), deps.config.timezone),
+  );
   app.post('/api/frontdesk/bill-adjustments/:id/revoke', { preHandler: guard('frontdesk.checkout') }, async (req) => {
     const { id } = parse(idParam, req.params);
     return getVisit(sql, await revokeAdjustment(deps, id, req.body, ctxOf(req)), deps.config.timezone);
@@ -491,7 +517,12 @@ export function registerFrontdeskRoutes(app: FastifyInstance, deps: Deps) {
     ids: z
       .string('请选择手牌')
       .transform((s) => s.split(',').map(Number))
-      .pipe(z.array(z.number().int().positive('手牌编号不正确')).min(1).max(30, '一次最多合并 30 张手牌')),
+      .pipe(z.array(z.number().int().positive('手牌编号不正确')).min(1).max(MAX_GROUP_CHECKOUT_VISITS, `一次最多合并 ${MAX_GROUP_CHECKOUT_VISITS} 张手牌`)),
+  });
+  const PreviewBody = z.object({
+    visitIds: z.array(z.number().int().positive('手牌编号不正确')).min(1, '请选择手牌').max(MAX_GROUP_CHECKOUT_VISITS, `一次最多合并 ${MAX_GROUP_CHECKOUT_VISITS} 张手牌`),
+    at: z.iso.datetime({ offset: true, message: '实际时间格式不正确' }).optional(),
+    massageGift: z.union([z.boolean(), z.enum(['on', 'off'])]).optional(),
   });
   // at：补录纸质单时按实际离店时间计价（需要补录权限，时间范围与补录相同）；massageGift=off：收银员点了「不用按摩礼遇」（AY7）
   app.get('/api/frontdesk/checkout-preview', { preHandler: guard('frontdesk.read') }, async (req) => {
@@ -502,14 +533,22 @@ export function registerFrontdeskRoutes(app: FastifyInstance, deps: Deps) {
     // 5e-4a（JG45）：补录的不算「退房并结账」（补录不能同时退房）
     return previewCheckout(deps, ids, at ? checkBackfillAt(new Date(at), req.actor) : undefined, undefined, { massageGift: massageGift !== 'off', roomCheckout: !at });
   });
+  // 大团（> 30 张）核对走 POST，彻底规避浏览器与反代 GET URL 长度上限
+  app.post('/api/frontdesk/checkout-preview', { preHandler: guard('frontdesk.read'), bodyLimit: LARGE_GROUP_BODY_LIMIT }, async (req) => {
+    const { visitIds, at, massageGift } = parse(PreviewBody, req.body ?? {});
+    return previewCheckout(deps, visitIds, at ? checkBackfillAt(new Date(at), req.actor) : undefined, undefined, {
+      massageGift: massageGift !== false && massageGift !== 'off',
+      roomCheckout: !at,
+    });
+  });
 
-  app.post('/api/frontdesk/checkouts', { preHandler: guard('frontdesk.checkout') }, async (req) => checkout(deps, req.body as CheckoutInputData, ctxOf(req)));
+  app.post('/api/frontdesk/checkouts', { preHandler: guard('frontdesk.checkout'), bodyLimit: CHECKOUT_BODY_LIMIT }, async (req) => checkout(deps, req.body as CheckoutInputData, ctxOf(req)));
 
   // 结账时输入券码核对（v0.7.20）：手牌结账按所选手牌（含此刻的门票），桌台结账按所选的桌；能不能用、能抵多少
-  app.post('/api/frontdesk/checkout-coupon', { preHandler: guard('frontdesk.checkout') }, async (req) => {
+  app.post('/api/frontdesk/checkout-coupon', { preHandler: guard('frontdesk.checkout'), bodyLimit: LARGE_GROUP_BODY_LIMIT }, async (req) => {
     const input = parse(
       z.object({
-        visitIds: z.array(z.number().int().positive()).max(30).default([]),
+        visitIds: z.array(z.number().int().positive()).max(MAX_GROUP_CHECKOUT_VISITS, `一次最多合并 ${MAX_GROUP_CHECKOUT_VISITS} 张手牌`).default([]),
         tableSessionIds: z.array(z.number().int().positive()).max(30).default([]),
         code: z.string('请填写券码').max(40, '券码不正确'),
         // 按摩礼遇（AY7）：收银员点了「不用按摩礼遇」时为 false，减过礼遇的门票才能用券

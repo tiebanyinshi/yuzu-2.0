@@ -3,6 +3,7 @@
 import { COUPON_CODE_PATTERN, COUPON_PLATFORMS, normalizeCouponCode } from '@shared/checkout';
 import { MAX_COUNT_CARD_USES } from '@shared/count-cards';
 import { COMPANY_REASONS, MAX_COMPANY_NOTE } from '@shared/dining-v8224';
+import { MAX_CHECKOUT_PAYMENTS, MAX_CHECKOUT_UNSTARTED_SESSIONS, MAX_GROUP_CHECKOUT_VISITS } from '@shared/frontdesk';
 import { PAYMENT_METHODS } from '@shared/labels';
 import { TAG_DEPOSIT_SAFE_MAX_CENTS } from '@shared/tag-deposit';
 import { z } from 'zod';
@@ -141,18 +142,18 @@ export const Payment = z.union(
 
 export const CheckoutInput = z.object({
   clientKey: z.uuid('缺少有效的操作编号，请刷新页面后重试'),
-  visitIds: z.array(z.number().int().positive()).min(1, '请选择要结账的手牌').max(30, '一次最多合并 30 张手牌'),
+  visitIds: z.array(z.number().int().positive()).min(1, '请选择要结账的手牌').max(MAX_GROUP_CHECKOUT_VISITS, `一次最多合并 ${MAX_GROUP_CHECKOUT_VISITS} 张手牌`),
   /** 还没有选票种的客人（Batch 3 之前开的牌）在结账时补选 */
   tickets: z
     .array(z.object({ visitId: z.number().int().positive(), ticketTypeId: z.number().int().positive() }))
-    .max(30)
+    .max(MAX_GROUP_CHECKOUT_VISITS)
     .default([]),
   /** 员工确认时看到的应收合计（含门票）；与服务端此刻计算的不一致时拒绝 */
   expectedTotal: checkoutCents('应收合计'),
-  /** 新收的最多 10 笔；押着的押金、预付一笔抵扣一行，团员先付了走的团一起结时可以有几十行，另算（11 位以上先走的团原来结不了账，#976） */
+  /** 新收的最多 10 笔；押着的押金、预付一笔抵扣一行，大团（最多 500 人）一起结时可以有上千行，另算 */
   payments: z
     .array(Payment)
-    .max(130, '收款和押金、预付抵扣一次最多 130 笔')
+    .max(MAX_CHECKOUT_PAYMENTS, `收款和押金、预付抵扣一次最多 ${MAX_CHECKOUT_PAYMENTS} 笔`)
     .refine((list) => list.filter((p) => !('depositNo' in p && p.depositNo)).length <= 10, '收款最多 10 笔')
     .default([]),
   /** 收银台改版 CX52：页面看到的多扫金额（收款里扫码到账的比要收的多出来的），与服务端算的一致才结，多出的原路退回。平时不带（不进请求摘要） */
@@ -167,8 +168,8 @@ export const CheckoutInput = z.object({
    * ——以前直接按已做完记账、照常收钱、算技师钟数，客人没做的项目也收了
    */
   // 不带时不补默认值：操作编号的摘要按解析后的请求算，补了空数组会让升级前发出、回复丢了的同一笔重提对不上（Codex 审查 f260ca3）
-  // 上限按合并结账的规模（一次最多 30 张手牌，每位客人挂几个钟也够）：不让合法的团体结账因为钟单多被拒（Codex 审查 7e7a584）
-  confirmUnstarted: z.array(z.string().trim().min(1).max(32)).max(600).optional(),
+  // 上限按合并结账的大团规模（一次最多 MAX_GROUP_CHECKOUT_VISITS 张手牌，每位客人挂多个钟也够）：不让合法的团体结账因为钟单多被拒（Codex 审查 7e7a584）
+  confirmUnstarted: z.array(z.string().trim().min(1).max(32)).max(MAX_CHECKOUT_UNSTARTED_SESSIONS).optional(),
   /**
    * 单项打折（8.2.1）：员工确认时看到的单项折扣合计；与服务端此刻算的不一致时拒绝（PRICE_CHANGED）。
    * 收款合计 = 应收合计 − 单项折扣。不带时不核对（升级前发出的请求，摘要不变）
@@ -186,7 +187,7 @@ export const CheckoutInput = z.object({
   stays: z
     .array(z.object({ visitId: z.number().int().positive(), amount: positiveCheckoutCents('买单不离场的金额') }))
     .min(1)
-    .max(30, '一次最多 30 张手牌买单不离场')
+    .max(MAX_GROUP_CHECKOUT_VISITS, `一次最多 ${MAX_GROUP_CHECKOUT_VISITS} 张手牌买单不离场`)
     .optional(),
   /**
    * 收银台「退房并结账」（5e-4a，JG45）：还住着客房的手牌一步退房、结账——每张入住单与收银员看到的要补房费（与前台退房同一个算法）。
@@ -195,7 +196,7 @@ export const CheckoutInput = z.object({
   roomCheckouts: z
     .array(z.object({ stayId: z.number().int().positive(), expectedDue: cents('要补的房费') }))
     .min(1)
-    .max(30, '一次最多 30 间客房')
+    .max(MAX_GROUP_CHECKOUT_VISITS, `一次最多 ${MAX_GROUP_CHECKOUT_VISITS} 间客房`)
     .refine((list) => new Set(list.map((r) => r.stayId)).size === list.length, '同一张入住单只能退一次')
     .optional(),
   /**
@@ -205,7 +206,7 @@ export const CheckoutInput = z.object({
   usageCheckouts: z
     .array(z.object({ usageId: z.number().int().positive(), expectedFee: cents('结束要收的房费') }))
     .min(1)
-    .max(30, '一次最多 30 间')
+    .max(MAX_GROUP_CHECKOUT_VISITS, `一次最多 ${MAX_GROUP_CHECKOUT_VISITS} 间`)
     .refine((list) => new Set(list.map((r) => r.usageId)).size === list.length, '同一张使用单只能结束一次')
     .optional(),
   /** CX13：这次抵扣的押金 / 预付是别人付的、多出的当面退现金时，写一句退给了谁（记在审计与结账单备注上）。不带时不进请求摘要 */
@@ -217,7 +218,7 @@ export const CheckoutInput = z.object({
   depositRefundRefs: z
     .array(z.object({ depositNo: z.string().trim().min(1).max(32), ref: z.string().trim().max(64, '退款参考号最多 64 字') }))
     .min(1)
-    .max(30)
+    .max(MAX_CHECKOUT_PAYMENTS)
     .optional(),
 });
 export type CheckoutInputData = z.input<typeof CheckoutInput>;

@@ -16,7 +16,7 @@ import { formatYuan } from '@shared/money';
 import { can } from '@shared/permissions';
 import { GRANT_APPROVER_PERMISSION } from '@shared/grants';
 import { isPosRef } from '@shared/checkout';
-import { normalizeTagCode } from '@shared/frontdesk';
+import { MAX_GROUP_CHECKOUT_VISITS, normalizeTagCode } from '@shared/frontdesk';
 import {
   countsAtCheckout,
   DEPOSIT_REFUND_REF_REQUIRED,
@@ -105,7 +105,7 @@ export const SplitDepositInput = z
         }),
       )
       .min(2, '至少两张手牌才拆')
-      .max(30, '一次最多 30 张手牌'),
+      .max(MAX_GROUP_CHECKOUT_VISITS, `一次最多 ${MAX_GROUP_CHECKOUT_VISITS} 张手牌`),
   })
   .refine((v) => new Set(v.items.map((i) => i.visitId)).size === v.items.length, '同一张手牌只能写一次');
 
