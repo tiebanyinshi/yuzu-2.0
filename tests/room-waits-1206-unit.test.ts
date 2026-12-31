@@ -1,16 +1,17 @@
 // 1206-05 项目配可用房型与房间号、排队等房（店主 2026-12-06；docs/ROOM_WAITS.md）：秒级，不要数据库。
 // 拦的是：没配的项目被限了房、配了房型的项目在别的房型里也列出来（推荐与服务端判断不一致）；
 // 空出来的房间没按排队先后留（后排的先拿到、一间房留给两位、一位留两间）；后台整类勾的存成一间间（以后新加的房间不算）；
-// 「排队等房」页漏了按小时收的足浴包房（kroom-9）、页面与票据把技师的资深档写成菜品的「优选」（kroom-6）——试营业前排查 2026-12-31。
+// 「排队等房」页漏了按小时收的足浴包房（kroom-9）、页面与票据把技师的资深档写成菜品的「优选」（kroom-6）；
+// 没归到房型的房说成去「项目与房间」调（upgrade-4，那里没有这一列）——试营业前排查 2026-12-31。
 
 import { readdirSync, readFileSync } from 'node:fs';
 import { expect } from 'vitest';
 import { test } from './steps';
-import { waitableCategories } from '../src/client/features/frontline/roomDeskModel';
+import { notFitText, waitableCategories } from '../src/client/features/frontline/roomDeskModel';
 import { roomOpenDesignFields, roomWaitDesignFields, roomWaitHeldDesignFields } from '../src/client/features/print/printDesignFields';
 import type { RoomCard } from '../src/shared/room-center';
 import type { RoomOpenPrintRoom, RoomWaitPrintData } from '../src/shared/room-print';
-import { categoryIdOfKey, itemFitsRoom, itemRoomLimited, pickedRooms, planHolds, roomsFromPicked, waitText, type ItemRoomOptions } from '../src/shared/room-waits';
+import { categoryIdOfKey, itemFitsRoom, itemNotFitText, itemRoomLimited, pickedRooms, planHolds, roomsFromPicked, waitText, type ItemRoomOptions } from '../src/shared/room-waits';
 
 const SPA = 1;
 const FOOT = 2;
@@ -200,5 +201,25 @@ test('技师项目的档次在排队等房页、开房单、排队与留房凭�
     ].filter((f) => /\.tsx?$/.test(f));
     expect(files.length).toBeGreaterThan(50);
     expect(files.filter((f) => readFileSync(f, 'utf8').includes('PRICE_TIER_LABELS'))).toEqual([]);
+  });
+});
+
+test('没归到房型的房间一个项目都做不了：说先归进一个房型，不说去「项目与房间」调', async ({ step }) => {
+  const foot = { name: '足部疗愈', category: '足疗', technicianRequired: true, roomCategoryIds: [], roomSpaceIds: [], roomGroupId: 5, roomGroup: '足疗', roomGroupVenueScope: 'room' as const };
+  const none = { spaceId: 9, categoryId: null, itemCategories: [], itemCategoryIds: [] };
+  await step('服务端那一句（带得出别的能做的房型也一样，先说这间房自己的事）', () => {
+    for (const allowed of [undefined, ['足浴包房']]) {
+      const text = itemNotFitText(foot, 'Z302', none, allowed);
+      expect(text).toContain('Z302 还没归到房型');
+      expect(text).toContain('归进一个房型');
+      expect(text).not.toContain('项目与房间');
+    }
+  });
+  await step('页面那一句同一套字；归了房型的、浴区项目、限定了房间的照旧', () => {
+    const card = { code: 'Z302', name: null, categoryKey: 'other', businessType: '中医', itemCategories: [], itemCategoryIds: [] } as unknown as RoomCard;
+    expect(notFitText(foot, card)).toBe(itemNotFitText(foot, 'Z302', none));
+    expect(notFitText(foot, { ...card, categoryKey: 'c7' })).toContain('不做这一类');
+    expect(itemNotFitText({ ...foot, roomGroupVenueScope: 'pool_bath' }, 'Z302', none)).toContain('只能在浴区做');
+    expect(itemNotFitText({ ...foot, roomSpaceIds: [1] }, 'Z302', none)).toContain('只在配好的房型、房间里做');
   });
 });

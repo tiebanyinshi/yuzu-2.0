@@ -319,9 +319,21 @@ export const itemsForRoom = <T extends ItemFit>(items: readonly T[], r: FitRoom 
 /** 这个项目不在这间做时说的那一句（MC2：不再读价目表支持房型；可附本店矩阵允许房型列表） */
 export const notFitText = (
   item: ItemFit & { name: string },
-  r: Pick<RoomCard, 'code' | 'name'> & Partial<Pick<RoomCard, 'businessType' | 'itemCategories' | 'itemCategoryIds'>>,
+  r: Pick<RoomCard, 'code' | 'name'> & Partial<Pick<RoomCard, 'businessType' | 'itemCategories' | 'itemCategoryIds' | 'categoryKey'>>,
   allowedRoomNames?: readonly string[],
-) => itemNotFitText(item, roomName(r), { businessType: r.businessType, itemCategories: r.itemCategories ?? null, itemCategoryIds: r.itemCategoryIds }, allowedRoomNames);
+) =>
+  itemNotFitText(
+    item,
+    roomName(r),
+    {
+      businessType: r.businessType,
+      itemCategories: r.itemCategories ?? null,
+      itemCategoryIds: r.itemCategoryIds,
+      // 没归到房型的说归进房型那一句（categoryKey 不是 c<编号>）
+      categoryId: r.categoryKey === undefined ? undefined : categoryIdOfKey(r.categoryKey),
+    },
+    allowedRoomNames,
+  );
 /**
  * 「排队等房」页列的房型：康美养生的、里面有能安排技师的房间的（试营业前排查，2026-12-31）。照房间认，不照房型的种类认——
  * 按小时收的足浴包房在价格表里的种类是开单即占用（party），房间照样做足浴，原来按种类只列技师服务房、休息大厅，这一类排不了；

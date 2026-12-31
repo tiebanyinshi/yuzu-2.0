@@ -127,14 +127,25 @@ export const roomFitLevel = (i: ItemFit, r: RoomSlot): RoomFitLevel => {
 /** 表上一格的意思（后台、页面提示同一套字） */
 export const ROOM_FIT_LABELS: Record<RoomFitLevel, string> = { preferred: '首选', ok: '能做', no: '不能做' };
 
-/** 不能做时说的那一句（MC2：不再读价目表支持房型；浴区拦截直指场所属性，房型拦截可带本店矩阵允许的房型名列表） */
-export const itemNotFitText = (i: ItemFit & { name: string }, roomLabel: string, _r?: Pick<RoomSlot, 'businessType' | 'itemCategories' | 'itemCategoryIds'>, allowedRoomNames?: readonly string[]) => {
+/**
+ * 不能做时说的那一句（MC2：不再读价目表支持房型；浴区拦截直指场所属性，房型拦截可带本店矩阵允许的房型名列表）。
+ * 没归到任何房型的房间（r.categoryId 为 null）一个项目都做不了，「项目与房间」里也没有它的一列：先说归进一个房型（试营业前排查，2026-12-31）
+ */
+export const itemNotFitText = (
+  i: ItemFit & { name: string },
+  roomLabel: string,
+  r?: Pick<RoomSlot, 'businessType' | 'itemCategories' | 'itemCategoryIds'> & Partial<Pick<RoomSlot, 'categoryId'>>,
+  allowedRoomNames?: readonly string[],
+) => {
   if (isBathVenueItem(i)) {
     const scopeText = i.roomGroupVenueScope === 'pool_bath' ? '泡池助浴' : i.roomGroupVenueScope === 'bath_care' ? '浴区护理' : '仅浴区';
     return `「${i.name}」是${scopeText}项目，只能在浴区做，不能安排到房间 ${roomLabel}`;
   }
   if (itemRoomLimited(i)) {
     return `「${i.name}」只在配好的房型、房间里做，${roomLabel} 不在里面：请换一间（项目的可用房间在后台「房间 → 项目与房间」里配）`;
+  }
+  if (r?.categoryId === null) {
+    return `「${i.name}」安排不进 ${roomLabel}：${roomLabel} 还没归到房型，一个项目都做不了，先在后台「房间」里把它归进一个房型（在「还没归到房型」下面点它）`;
   }
   if (allowedRoomNames && allowedRoomNames.length > 0) {
     return `「${i.name}」是「${roomGroupOf(i) || '未分类'}」的项目，${roomLabel} 不做这一类；门店矩阵允许房型：${allowedRoomNames.join('、')}（可在后台「房间 → 项目与房间」调整）`;
