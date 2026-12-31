@@ -4,8 +4,11 @@
 import { randomUUID } from 'node:crypto';
 import { expect, test, type APIRequestContext, type Page, type Request } from '@playwright/test';
 import type { ShiftRecord } from '../src/shared/checkout';
+import { DEFAULT_OUTLET_GROUPS, type DiningAdmin } from '../src/shared/dining';
 import type { FrontdeskBoard } from '../src/shared/frontdesk';
 import { getJson } from './api';
+import { closeOrderTable, ensureOrderTable, orderAtTable } from './dining-table';
+import { ensureDish, offDish } from './dish-fixture';
 import { refreshOnReturn } from './refresh-on-return';
 import { loginToMain as login } from './portal';
 import { closeShiftAtExpected } from './shift';
@@ -259,6 +262,57 @@ async function cashSale(req: APIRequestContext) {
   expect(paid.ok(), await paid.text()).toBe(true);
   return (await paid.json()) as { id: number; totalAmount: number };
 }
+
+// 试营业前排查（2026-12-31，din5-1）：没开班就从桌台结账，光标要先落在备用金框里。原来停在弹窗外框上，敲的 500 哪也没进、回车没反应，班开不成
+test('没开班时从桌台结账：光标就在备用金框，敲完回车开班，接着收得了款', async ({ page, playwright, baseURL }, info) => {
+  test.skip(info.project.name !== '门店电脑', '会开台、开班、收款，只在门店电脑尺寸执行一次');
+  const TABLE = 'E2E开班桌';
+  const owner = await playwright.request.newContext({ baseURL });
+  expect((await owner.post('/api/auth/login', { data: { username: 'linlan', password: PASSWORD } })).ok()).toBe(true);
+  await login(page, 'zhangjl');
+  const dish = { name: 'E2E开班汤面', category: 'E2E 开班', price: 3000 };
+  let dishId = 0;
+  // 结完账的桌待清台：不清掉，同一个库再跑一次开不了台
+  const clearTable = async () => {
+    const t = ((await (await owner.get('/api/dining/tables')).json()) as { tables: { id: number; name: string; state: string }[] }).tables.find((x) => x.name === TABLE);
+    if (t?.state === 'dirty') expect((await owner.post(`/api/dining/tables/${t.id}/clear`, { data: { clientKey: randomUUID() } })).ok()).toBe(true);
+  };
+  try {
+    await offShift(page.request);
+    await clearTable();
+    const admin = (await (await owner.get('/api/admin/dining')).json()) as DiningAdmin;
+    const station = admin.stations.find((x) => x.active)!;
+    dishId = await ensureDish(owner, { ...dish, stationId: station.id, slot: `restaurant:${admin.rules.outletGroups.restaurant[0] ?? DEFAULT_OUTLET_GROUPS.restaurant[0]}` });
+    const table = await ensureOrderTable(owner, TABLE);
+    await orderAtTable(owner, table.sessionId, [{ itemId: dishId, quantity: 1 }], dish.price);
+
+    await page.goto('/crm/dining/tables');
+    await page.getByTestId(`tables-tile-${TABLE}`).click();
+    await page.keyboard.press('F8');
+    const ask = page.getByTestId('ask-panel');
+    await ask.getByRole('button', { name: /^1\s*结账/ }).click();
+    await ask.getByRole('button', { name: /打开柚子的结账面板/ }).click();
+    const dialog = page.getByRole('dialog', { name: '桌台结账' });
+    await expect(dialog.getByTestId('shift-opening-cash')).toBeFocused();
+    // 照店员的做法直接敲，不点格子
+    await page.keyboard.type('500', { delay: 120 });
+    await page.keyboard.press('Enter');
+    await expect(dialog.getByTestId('shift-opening-cash')).toHaveCount(0);
+    expect((await getJson<{ shift: ShiftRecord | null }>(page, '/api/shifts/current')).shift?.openingCash).toBe(50000);
+    await dialog.getByTestId('pay-add-cash').click();
+    await dialog.getByTestId('checkout-submit').click();
+    await expect(page.getByRole('dialog', { name: /已结清/ })).toBeVisible();
+    await page.getByTestId('checkout-finish').click();
+  } finally {
+    await closeOrderTable(owner, TABLE);
+    await clearTable();
+    if (dishId) await offDish(owner, dishId);
+    const t = ((await (await owner.get('/api/admin/dining/tables')).json()) as { tables: { id: number; name: string; area: string; seats: number }[] }).tables.find((x) => x.name === TABLE);
+    if (t) await owner.put(`/api/admin/dining/tables/${t.id}`, { data: { name: t.name, area: t.area, seats: t.seats, active: false } });
+    await offShift(page.request);
+    await owner.dispose();
+  }
+});
 
 // 试营业前排查（2026-12-31）：当班的人和值班经理交班时会卡住的几处，走一遍。值班经理 zhangjl 全程不开班。
 //   · 收银申请：批反结账时选现金从哪个钱箱退，默认原收款那个班——原来要批准人先开班，钱却记到他自己班上；

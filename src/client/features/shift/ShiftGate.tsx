@@ -276,6 +276,8 @@ export function StartShiftForm({
           // 敲完备用金回车就开班：哪个页面上的这一块都一样（原来只有收银台结账这一处，front3-3）
           if (e.key !== 'Enter' || e.nativeEvent.isComposing) return;
           e.preventDefault();
+          // 打开这一块的那个回车还没松手：不算，不然框还空着就按 ¥0 开班了（din5-1）
+          if (e.repeat) return;
           const did = cashEnter({ code: step.code, before: beforeSwipe.current, value: e.currentTarget.value });
           if (did.kind === 'start') return void (canStart && !busy && start());
           setCash('');
