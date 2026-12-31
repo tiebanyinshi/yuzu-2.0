@@ -1026,7 +1026,9 @@ export function useArrange(c: ArrangeCtx) {
         {
           k: '手牌',
           // 第二份文档需求 7：手牌号、姓名、性别、联系方式只在这一行写一次（下面的客人信息不再重复）
-          v: [order.guest.tagCode, order.guest.guest, order.guest.profile.gender, order.guest.profile.phone ?? '没有联系方式', order.guest.memberGradeLabel].filter(Boolean).join(' · '),
+          v: [order.guest.tagCode, order.guest.guest, order.guest.profile.gender, order.guest.profile.hidden ? null : (order.guest.profile.phone ?? '没有联系方式'), order.guest.memberGradeLabel]
+            .filter(Boolean)
+            .join(' · '),
           ok: true,
           // 店主 2026-12-10：手牌、入场与客人的消费、备注合成一块放在最上面（另一个底色），和下面的安排分开
           head: true,
