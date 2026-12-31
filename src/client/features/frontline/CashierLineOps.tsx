@@ -8,7 +8,7 @@
  * 店主 2026-12-15 需求 2：房态中心按时间记的房费那一行不给赠送、打折、改价，换成「免房费（已达过夜标准）」——服务端按这间房客人的按摩合计
  * 与今日过夜标准核对，到了才免（POST /api/frontdesk/room-fees/waive），没到说差多少。
  */
-import { useEffect, useRef, useState } from 'react';
+import { useEffect, useLayoutEffect, useRef, useState } from 'react';
 import { ShieldCheck } from 'lucide-react';
 import { DEFAULT_FRONTDESK_RULES, type BillLine, type FrontdeskBoardRules, type VisitDetail } from '@shared/frontdesk';
 import {
@@ -31,7 +31,7 @@ import { OVERNIGHT_WAIVE_LABEL } from '@shared/room-overnight';
 import { api, ApiError, errorMessage, isRejected } from '../../lib/api';
 import { useCan, useReasons, useSession } from '../../lib/session';
 import { serverNowMs, useServerNow } from '../../lib/serverClock';
-import { cn, formatTime } from '../../lib/utils';
+import { cn, formatTime, isTypingTarget } from '../../lib/utils';
 import { AuthorizeDialog } from '../../components/AuthorizeDialog';
 import { Button, Input, Kbd, Notice } from '../../components/ui';
 import { PendingPanel } from '../frontdesk/pending';
@@ -53,6 +53,20 @@ export function curLineOf<L extends Pick<BillLine, 'id' | 'status'>>(lines: read
   return lines.slice(i + 1).find(active) ?? lines.slice(0, i).reverse().find(active) ?? null;
 }
 
+type Box = Pick<Node, 'contains'>;
+
+/**
+ * 「单项操作」此刻接不接键盘。页面正在问一句、上面盖着别的框（covers 是此刻开着的框，装着它自己的那个不算）、光标在别的输入框里：
+ * 一个键都不接。它自己的子步骤（打几折、改成多少、原因）照旧；勾选框不算在打字（同收银台的全页按键）。
+ * 试营业前排查，2026-12-31：点中一项以后按 F8 问「收多少」、转项问「转到哪张」，敲的数字全进了这里，把面赠送了、把价改了
+ */
+export function lineOpTakesKeys(strip: Box | null, target: EventTarget | null, covers: Iterable<Box>, asking: boolean): boolean {
+  if (!strip || asking) return false;
+  for (const box of covers) if (!box.contains(strip as Node)) return false;
+  const typing = isTypingTarget(target) && (target as HTMLInputElement).type !== 'checkbox';
+  return !typing || strip.contains(target as Node);
+}
+
 const OP_LABELS: Record<LineOp, string> = { free: '赠送', rate: '打折', price: '改价', void: '退项', restore: '恢复原价', waive: '免房费' };
 
 export function LineOpStrip({
@@ -61,6 +75,7 @@ export function LineOpStrip({
   rules,
   start,
   picker,
+  asking = false,
   onClose,
   onDone,
 }: {
@@ -74,6 +89,8 @@ export function LineOpStrip({
    * ——拦下的字和读卡器的回车都到不了这里（见下面按键监听的说明）。不给就自己建一个
    */
   picker?: DeferredPick;
+  /** 页面正在就地问一句、或开着「全部功能」：这一条收起来，问完不再自己弹出来 */
+  asking?: boolean;
   onClose: () => void;
   onDone: (v: VisitDetail, message: string) => void;
 }) {
@@ -92,6 +109,7 @@ export function LineOpStrip({
   const [voidError, setVoidError] = useState('');
   /** 餐饮的菜超过小额又不是自己能退的：服务端回 VOID_NEEDS_GRANT 后弹「退菜」当场授权 */
   const [voidAuth, setVoidAuth] = useState(false);
+  const box = useRef<HTMLDivElement>(null);
   const numRef = useRef<HTMLInputElement>(null);
   const reasonRef = useRef<HTMLInputElement>(null);
   /** 数字键选操作 / 原因先等一下再选：读卡器打卡号时前几个字会先到这里（cashierDeskModel 的 PICK_DELAY_MS） */
@@ -157,6 +175,12 @@ export function LineOpStrip({
     (kind === 'restore' || kind === 'waive' ? true : kind === 'void' ? reasonOk : discounting ? finalAmount !== null && !problem && (kind !== 'free' || reasonOk) : false);
   const scope: LineDiscountScope | null = discounting && finalAmount !== null ? { lineId: line.id, name: line.name, listAmount: list, finalAmount, reason: reason.trim() } : null;
   const reasons = kind === 'void' ? voidReasons : discountReasons;
+
+  // 正在提交的不收：成了自己收，没成的要看得见为什么（这时键盘照样归那一问）
+  useLayoutEffect(() => {
+    if (asking && !busy) onClose();
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [asking]);
 
   const pick = (k: LineOp) => {
     if (op.locked) return;
@@ -244,6 +268,8 @@ export function LineOpStrip({
   useEffect(() => {
     const onKey = (e: KeyboardEvent) => {
       if (e.metaKey || e.ctrlKey || e.altKey || authOpen || voidAuth) return;
+      // 不接的时候连「等一下再选」也不动：页面那一问用的是同一个，回车要留给它
+      if (!lineOpTakesKeys(box.current, e.target, document.querySelectorAll('[role="dialog"], [data-add-desk]'), asking)) return;
       const deferred = later.current!;
       // 数字键等着选的时候：回车马上选（这一下回车不再确认），别的键作废（多半是读卡器在打卡号）
       if (e.key === 'Enter' && deferred.flush()) {
@@ -292,7 +318,7 @@ export function LineOpStrip({
   });
 
   return (
-    <div className="border-b border-line bg-paper-2 px-5 py-3" data-line-op data-testid="line-op">
+    <div ref={box} className="border-b border-line bg-paper-2 px-5 py-3" data-line-op={busy ? 'busy' : ''} data-testid="line-op">
       <div className="flex flex-wrap items-center gap-2">
         <span className="text-[12.5px] font-bold text-ink-2">单项操作 · {line.name}</span>
         {ops.map((k, i) => (

@@ -490,9 +490,8 @@ export function CashierDeskPage() {
     setLineOp({ id: curLine.id, start });
   };
   const runCmd = (id: string) => {
-    setCmd('');
-    setQ('');
-    setMoreOpen(false);
+    void (setCmd(''), setQ(''), setMoreOpen(false));
+    if (!document.querySelector('[data-line-op="busy"]')) setLineOp(null); // 去办别的就把单项操作收起来：等问句出来的那一下，敲的数字也不进它（试营业前排查，2026-12-31）
     const c = CMDS.find((x) => x.id === id);
     if (!c) return;
     if (id === 'layout') {
@@ -890,8 +889,8 @@ export function CashierDeskPage() {
         }
         return;
       }
-      // 单项操作展开时按键归它
-      if (document.querySelector('[data-line-op]')) return;
+      // 单项操作展开时按键归它（「全部功能」盖在上面时不归它，Esc 先关全部功能）
+      if (!moreOpen && document.querySelector('[data-line-op]')) return;
       // 勾选框不算在打字：勾完手牌接着敲键盘照样管用
       const typing = isTypingTarget(e.target) && (e.target as HTMLInputElement).type !== 'checkbox';
       if ((e.metaKey || e.ctrlKey) && e.key.toLowerCase() === 'a' && !typing && (gate.opening || (v && open && mates.length > 1 && !paying && !result))) {
@@ -1325,7 +1324,7 @@ export function CashierDeskPage() {
           onTicket={() => v && void cmdTicket(v)}
           lineOp={lineOp}
           setLineOp={setLineOp}
-          linePick={askPick.current!}
+          lineKeys={{ picker: askPick.current!, asking: !!ask || moreOpen }}
           activeReduce={activeReduce}
           setReduce={adjust.setReduce}
           autoDiscount={autoDiscount}

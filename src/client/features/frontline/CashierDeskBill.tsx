@@ -176,7 +176,7 @@ export function CashierDeskBill({
   onTicket,
   lineOp,
   setLineOp,
-  linePick,
+  lineKeys,
   activeReduce,
   setReduce,
   autoDiscount,
@@ -267,8 +267,8 @@ export function CashierDeskBill({
   onTicket: () => void;
   lineOp: { id: number; start: LineOp | null } | null;
   setLineOp: (x: { id: number; start: LineOp | null } | null) => void;
-  /** 单项操作数字键「等一下再选」用页面的那一个（读卡器在打时页面能作废，见 LineOpStrip 的 picker） */
-  linePick: DeferredPick;
+  /** 单项操作的按键：数字键「等一下再选」用页面的那一个（读卡器在打时页面能作废）；页面正在问一句、开着「全部功能」时收起来（见 LineOpStrip） */
+  lineKeys: { picker: DeferredPick; asking: boolean };
   activeReduce: StagedReduce | null;
   /** 记一条整单调整（要授权）；null = 撤销现在这一条（8.3.30） */
   setReduce: (x: ReduceDraft | null) => void;
@@ -912,7 +912,7 @@ export function CashierDeskBill({
                       line={l}
                       rules={board.data?.rules}
                       start={lineOp.start}
-                      picker={linePick}
+                      {...lineKeys}
                       onClose={() => setLineOp(null)}
                       onDone={(x, message) => {
                         setLineOp(null);
