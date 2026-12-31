@@ -81,7 +81,7 @@ test.describe('按摩及助浴项目分类统一收口（MC1–MC5）', () => {
         await expect(root).toBeVisible();
         await root.getByTestId('price-catalog-add').click();
         await page.getByTestId('price-entry-sheet').selectOption('massage');
-        await page.getByTestId('price-entry-section').selectOption(roomGroupName);
+        await page.getByTestId('price-entry-section').selectOption({ label: roomGroupName });
         await page.getByTestId('price-entry-name').fill(newItemName);
         await page.getByTestId('price-entry-price').fill('398');
         await expect(page.getByTestId('price-entry-aux')).toBeVisible();

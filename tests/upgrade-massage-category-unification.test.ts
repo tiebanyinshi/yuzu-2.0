@@ -72,6 +72,14 @@ describe('迁移 1194、1195 · 按摩及助浴项目分类统一收口（升级
     const [rcFoot] = await sql<{ id: number }[]>`
       INSERT INTO room_categories (store_id, name, source, business_types, sort_order)
       VALUES (1, '足浴包房', 'service', ARRAY['足浴']::text[], 2) RETURNING id::int AS id`;
+    // 同步造一个没有任何 store_settings(room_center_rules) 行的分店，验证 Codex P1：未建独立配置行的分店也要按本店房型显式落定矩阵
+    const [branchStore] = await sql<{ id: number }[]>`
+      INSERT INTO stores (code, name, entity_id)
+      SELECT 'B1194', '分店1194', entity_id FROM stores WHERE id = 1
+      RETURNING id::int AS id`;
+    const [rcBranchFoot] = await sql<{ id: number }[]>`
+      INSERT INTO room_categories (store_id, name, source, business_types, sort_order)
+      VALUES (${branchStore!.id}, '分店足浴包房', 'service', ARRAY['足浴']::text[], 1) RETURNING id::int AS id`;
     await sql`
       INSERT INTO settings (key, value, updated_by)
       VALUES (
@@ -178,6 +186,13 @@ describe('迁移 1194、1195 · 按摩及助浴项目分类统一收口（升级
     expect(itemCategoryIds[String(rcFoot!.id)]).toEqual(expect.arrayContaining([gLobby, gFootRoom]));
     expect(itemCategoryIds[String(rcFoot!.id)]).not.toContain(gBath);
     expect(itemCategoryIds[String(rcFoot!.id)]).not.toContain(gCare);
+    // 无独立 room_center_rules 行的分店也已在 store_settings 中显式落定其房型列（不含浴区）
+    const [branchRcRule] = await sql<{ value: Record<string, unknown> }[]>`
+      SELECT value FROM store_settings WHERE store_id = ${branchStore!.id} AND key = 'room_center_rules'`;
+    const branchIds = ((branchRcRule?.value?.itemCategoryIds ?? {}) as Record<string, number[]>)[String(rcBranchFoot!.id)];
+    expect(branchIds).toEqual(expect.arrayContaining([gLobby, gFootRoom]));
+    expect(branchIds).not.toContain(gBath);
+    expect(branchIds).not.toContain(gCare);
 
     const [gmRule] = await sql<{ value: { roomGroupIds?: number[]; loungeGroupIds?: number[] } }[]>`SELECT value FROM settings WHERE key = 'guest_massage_config'`;
     expect(gmRule!.value.roomGroupIds).toEqual(expect.arrayContaining([gSpa, gFootRoom, gTcm]));

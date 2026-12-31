@@ -23,6 +23,7 @@ import type { SpaceLedger } from '../src/shared/spaces';
 import { ensureDish } from './dish-fixture';
 import { clickNav, navItem } from './nav';
 import { afterPasswordChange, loginThroughPortal as login } from './portal';
+import { allowCategoryInRoomMatrix } from './room-matrix-helper';
 import { ensureShift } from './shift';
 
 const ROOM = 'Q398';
@@ -65,12 +66,14 @@ async function prepare(owner: Page) {
     await send(owner, 'put', `/api/admin/room-categories/spaces/${spaceId}/order-outlets`, { outlets: ['restaurant', 'water', 'fruit'] });
   }
   const itemId = await ensureItem(owner, ITEM);
-  type AdminTech = { id: number; techNo: string; name: string; gender: string; grade: string; kind: string; active: boolean };
+  await allowCategoryInRoomMatrix(owner.request, ITEM.category, ['足浴', 'SPA']);
+  type AdminTech = { id: number; techNo: string; name: string; gender: string; grade: string; kind: string; allItems?: boolean; active: boolean };
   const admin = await getJson<{ rules: { enabled: boolean }; technicians: AdminTech[] }>(owner, '/api/admin/technicians');
   if (!admin.rules.enabled) await send(owner, 'put', '/api/admin/technicians/rules', { enabled: true });
   const old = admin.technicians.find((x) => x.techNo === TECH.techNo);
-  if (!old) await send(owner, 'post', '/api/admin/technicians', { ...TECH, gender: 'female', grade: 'professional' });
-  else if (!old.active) await send(owner, 'put', `/api/admin/technicians/${old.id}`, { name: old.name, gender: old.gender, grade: old.grade, kind: old.kind, active: true });
+  if (!old) await send(owner, 'post', '/api/admin/technicians', { ...TECH, gender: 'female', grade: 'professional', allItems: true });
+  else if (!old.active || !old.allItems)
+    await send(owner, 'put', `/api/admin/technicians/${old.id}`, { name: old.name, gender: old.gender, grade: old.grade, kind: old.kind, allItems: true, active: true });
   const clock = await getJson<{ technicians: { id: number; techNo: string; state: string }[] }>(owner, '/api/clockroom');
   const tech = clock.technicians.find((c) => c.techNo === TECH.techNo)!;
   if (tech.state !== 'on') await send(owner, 'post', `/api/clockroom/technicians/${tech.id}/state`, { action: 'sign_in' });
@@ -436,7 +439,8 @@ test.describe('康美部开房、在房间里点单（店主 2026-12-15）', () 
     const visitId = (await getJson<{ tags: BoardTag[] }>(owner, '/api/frontdesk/board')).tags.find((t) => t.code === tag)!.visit!.id;
     type AdminTech = { id: number; name: string; gender: string; grade: string; kind: string; note: string };
     const tech = (await getJson<{ technicians: AdminTech[] }>(owner, '/api/admin/technicians')).technicians.find((t) => t.id === techId)!;
-    const setTechNote = (note: string) => send(owner, 'put', `/api/admin/technicians/${techId}`, { name: tech.name, gender: tech.gender, grade: tech.grade, kind: tech.kind, active: true, note });
+    const setTechNote = (note: string) =>
+      send(owner, 'put', `/api/admin/technicians/${techId}`, { name: tech.name, gender: tech.gender, grade: tech.grade, kind: tech.kind, allItems: true, active: true, note });
     let km: Awaited<ReturnType<typeof kangmeiPage>> | null = null;
     try {
       await send(owner, 'post', `/api/frontdesk/visits/${visitId}/remarks`, { clientKey: randomUUID(), scope: 'single', tag: '偏好', note: REMARK });

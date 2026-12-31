@@ -25,13 +25,13 @@ async function owner() {
 }
 // 「零点菜品去菜品管理改」点过去要餐饮功能开着（用完照原样还回去）
 const test = diningTest();
-let matrix: { categoryId: number; categories: string[] | null; preferred: string[] }[] = [];
+let matrix: { categoryId: number; categories: string[]; preferred: string[] }[] = [];
 test.beforeAll(async () => {
   const api = await owner();
   const now = (await (await api.get('/api/admin/room-categories')).json()) as RoomCategoriesAdmin;
   matrix = now.categories
     .filter((c) => c.active && (c.source === 'service' || c.source === 'hall'))
-    .map((c) => ({ categoryId: c.id, categories: now.itemCategories[String(c.id)] ?? null, preferred: now.itemPreferred[String(c.id)] ?? [] }));
+    .map((c) => ({ categoryId: c.id, categories: now.itemCategories[String(c.id)] ?? [], preferred: now.itemPreferred[String(c.id)] ?? [] }));
   await api.dispose();
 });
 test.afterAll(async () => {

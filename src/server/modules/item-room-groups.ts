@@ -435,12 +435,13 @@ async function updateGroup(deps: Deps, id: number, raw: unknown, ctx: OpContext)
           }
         }
       }
-      // 同步 service_items.catalog_key（让价目表导出/再导入保持对接不断）
+      // 同步 service_items.catalog_key（让价目表导出/再导入保持对接不断；避免与已有同键托管行撞唯一索引）
       if (affected.length) {
         await tx`
           UPDATE service_items i SET catalog_key = l.entry_key, updated_at = clock_timestamp()
           FROM price_catalog_links l
-          WHERE l.store_id = ${DEFAULT_STORE_ID} AND l.item_id = i.id AND i.id IN ${tx(affected.map((x) => x.id))} AND i.catalog_key IS DISTINCT FROM l.entry_key`;
+          WHERE l.store_id = ${DEFAULT_STORE_ID} AND l.item_id = i.id AND i.id IN ${tx(affected.map((x) => x.id))} AND i.catalog_key IS DISTINCT FROM l.entry_key
+            AND NOT EXISTS (SELECT 1 FROM service_items x WHERE x.catalog_managed AND x.catalog_key = l.entry_key AND x.id <> i.id)`;
       }
     }
 
@@ -565,7 +566,10 @@ async function assignItems(deps: Deps, raw: unknown, ctx: OpContext) {
           WHERE store_id = ${l.storeId} AND entry_key = ${l.entryKey}
             AND NOT EXISTS (SELECT 1 FROM price_catalog_links WHERE store_id = ${l.storeId} AND entry_key = ${newKey})`;
         if (l.storeId === DEFAULT_STORE_ID) {
-          await tx`UPDATE service_items SET catalog_key = ${newKey} WHERE id = ${l.itemId}`;
+          await tx`
+            UPDATE service_items SET catalog_key = ${newKey}
+            WHERE id = ${l.itemId}
+              AND NOT EXISTS (SELECT 1 FROM service_items x WHERE x.catalog_managed AND x.catalog_key = ${newKey} AND x.id <> ${l.itemId})`;
         }
         if (hit.itemCode) {
           await tx`

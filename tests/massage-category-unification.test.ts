@@ -385,7 +385,43 @@ describe('按摩及助浴项目分类统一收口 · 设计稿第 8 节 7 项验
     expect((await api(ctx.app, ctx.clerk, 'POST', `/api/clockroom/sessions/${sessPre!.id}/finish`, {})).status).toBe(200);
     await payInCash(ctx, [vNew.id]);
 
-    // 验收 3：把「验收新品秘境SPA」从 SPA 调到 SPA头疗
+    // 验收 3：价目表托管项禁止绕过直接通过 PUT /api/items/:id 篡改 roomGroupId；独立技师项经 PUT /api/items/:id 换类须先写 spec_history
+    const blockedManagedMove = await api(ctx.app, ctx.owner, 'PUT', `/api/items/${newItemId}`, {
+      name: newItem.name,
+      category: newItem.category,
+      roomGroupId: headGroupId,
+      durationMinutes: 60,
+      technicianRequired: true,
+      prices: { professional: 70000, premium: 80000 },
+      active: true,
+    });
+    expect(blockedManagedMove.status).toBe(409);
+
+    const standalone = await api<{ items: { id: number; name: string; roomGroupId: number | null }[] }>(ctx.app, ctx.owner, 'POST', '/api/items', {
+      name: '独立技师换类留档项目',
+      category: 'SPA',
+      roomGroupId: spaGroupId,
+      durationMinutes: 60,
+      technicianRequired: true,
+      price: 38000,
+    });
+    expect(standalone.status, JSON.stringify(standalone.body)).toBe(200);
+    const standaloneId = standalone.body.items.find((x) => x.name === '独立技师换类留档项目')!.id;
+    const standaloneMoved = await api(ctx.app, ctx.owner, 'PUT', `/api/items/${standaloneId}`, {
+      name: '独立技师换类留档项目',
+      category: 'SPA头疗',
+      roomGroupId: headGroupId,
+      durationMinutes: 60,
+      technicianRequired: true,
+      price: 38000,
+      active: true,
+    });
+    expect(standaloneMoved.status, JSON.stringify(standaloneMoved.body)).toBe(200);
+    const specRows = await ctx.sql<{ category: string; roomGroupId: number | null }[]>`
+      SELECT category, room_group_id::int AS room_group_id FROM service_item_spec_history WHERE item_id = ${standaloneId}`;
+    expect(specRows.some((s) => s.category === 'SPA' && s.roomGroupId === spaGroupId)).toBe(true);
+
+    // 把「验收新品秘境SPA」从 SPA 调到 SPA头疗（走唯一归类接口）
     const moved = await api<ItemRoomGroupsAdmin>(ctx.app, ctx.owner, 'PUT', `${GROUPS_URL}/items`, {
       itemIds: [newItemId],
       groupId: headGroupId,

@@ -178,8 +178,8 @@ export async function writeItem(tx: Tx, id: number | null, i: Omit<ItemData, 'ti
       RETURNING id`;
     itemId = row!.id;
   } else {
-    const [cur] = await tx<{ technicianRequired: boolean; roomGroupId: number | null }[]>`
-      SELECT technician_required, room_group_id::int AS room_group_id FROM service_items WHERE id = ${itemId}`;
+    const [cur] = await tx<{ technicianRequired: boolean; category: string; durationMinutes: number | null; roomGroupId: number | null }[]>`
+      SELECT technician_required, category, duration_minutes, room_group_id::int AS room_group_id FROM service_items WHERE id = ${itemId}`;
     if (!cur) throw notFound('项目不存在');
     const nextTech = i.technicianRequired ?? cur.technicianRequired;
     let nextRoomGroupId = i.roomGroupId === undefined ? cur.roomGroupId : i.roomGroupId;
@@ -188,6 +188,12 @@ export async function writeItem(tx: Tx, id: number | null, i: Omit<ItemData, 'ti
       const resolved = await resolveItemRoomGroup(tx, { category: i.category, roomGroupId: nextRoomGroupId }, true);
       nextRoomGroupId = resolved.roomGroupId;
       nextCategory = resolved.category;
+    }
+    // 保护已生效单据的历史提成与规格归属：技师项目变更分类、分类 ID 或时长前，先向 service_item_spec_history 追加只读旧快照
+    if (cur.technicianRequired && (cur.category !== nextCategory || cur.durationMinutes !== i.durationMinutes || cur.roomGroupId !== nextRoomGroupId)) {
+      await tx`
+        INSERT INTO service_item_spec_history (item_id, category, duration_minutes, room_group_id, until_at)
+        VALUES (${itemId}, ${cur.category}, ${cur.durationMinutes}, ${cur.roomGroupId}, now())`;
     }
     const rows = await tx`
       UPDATE service_items SET name = ${i.name}, category = ${nextCategory}, price = ${price}, duration_minutes = ${i.durationMinutes},
@@ -230,8 +236,8 @@ export async function updateItemTx(tx: Tx, id: number, i: ItemData, by: { staffI
   if (i.active && (i.technicianRequired !== false || (i.roomGroupId !== undefined && i.roomGroupId !== null))) await lockGroups(tx);
   await tx`SELECT id FROM service_items WHERE id = ${id} FOR UPDATE`;
   // 价目表第四批：对接了「全品类价目表」的项目改价拒绝（别的字段照常能改）
-  const [cur] = await tx<{ prices: TierPrice[]; name: string; category: string; durationMinutes: number | null; gender: string | null; catalogCode: string | null }[]>`
-    SELECT ${pricesColumn(tx, { base: true })} AS prices, i.name, i.category, i.duration_minutes, i.gender, i.catalog_code FROM service_items i WHERE i.id = ${id}`;
+  const [cur] = await tx<{ prices: TierPrice[]; name: string; category: string; roomGroupId: number | null; durationMinutes: number | null; gender: string | null; catalogCode: string | null }[]>`
+    SELECT ${pricesColumn(tx, { base: true })} AS prices, i.name, i.category, i.room_group_id::int AS room_group_id, i.duration_minutes, i.gender, i.catalog_code FROM service_items i WHERE i.id = ${id}`;
   // FT-02：编号对接了价目表的以价目表为准
   if (cur && i.code !== undefined && (i.code ?? null) !== (cur.catalogCode ?? null)) {
     await assertNotPriceLinked(tx, [id], { what: '编号', managedOnly: true });
@@ -240,7 +246,10 @@ export async function updateItemTx(tx: Tx, id: number, i: ItemData, by: { staffI
   await assertItemRooms(tx, i, id);
   if (cur && !samePrices(cur.prices, i.tiers)) await assertNotPriceLinked(tx, [id]);
   // 8.1.34：对接了的项目，名称、分类、时长、性别限定也以价目表为准（力道、精油、说明、排序、停用照常能改）
-  if (cur && (cur.name !== i.name || cur.category !== i.category || cur.durationMinutes !== i.durationMinutes || cur.gender !== i.gender)) {
+  if (
+    cur &&
+    (cur.name !== i.name || cur.category !== i.category || (i.roomGroupId !== undefined && i.roomGroupId !== cur.roomGroupId) || cur.durationMinutes !== i.durationMinutes || cur.gender !== i.gender)
+  ) {
     await assertNotPriceLinked(tx, [id], { what: '名称、分类、时长与性别限定', managedOnly: true });
   }
   // 菜品的改价进改价记录（8.1.15 菜品管理）：这道是菜品、价格有变化的，每一档记一条

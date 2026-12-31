@@ -26,16 +26,30 @@ test.describe('技师项目正式表下线与项目分类快捷键并入（MC5�
     // 3. 分类数字快捷键 1–9 已并入「项目分类」页每个分类的设置弹窗
     await page.goto('/admin/catalog/groups');
     await expect(page.getByTestId('item-groups')).toBeVisible();
-    const groupsAdmin = (await (await page.request.get('/api/admin/item-room-groups')).json()) as ItemRoomGroupsAdmin;
-    expect(groupsAdmin.groups.length).toBeGreaterThan(0);
-    const first = groupsAdmin.groups[0]!;
-    await page.getByTestId(`item-group-edit-${first.name}`).click();
-    const hotkey = page.getByTestId('item-group-edit-hotkey');
-    await expect(hotkey).toBeVisible();
-    await expect(page.getByTestId('item-group-save')).toBeDisabled();
-    const nextKey = first.hotkey === '9' ? '8' : '9';
-    await hotkey.selectOption(nextKey);
-    await expect(page.getByTestId('item-group-save')).toBeEnabled();
-    await page.keyboard.press('Escape');
+    let groupsAdmin = (await (await page.request.get('/api/admin/item-room-groups')).json()) as ItemRoomGroupsAdmin;
+    let tempGroupId: number | null = null;
+    try {
+      if (groupsAdmin.groups.length === 0) {
+        const tempName = `E2E快捷键${String(Date.now()).slice(-4)}`;
+        const created = await page.request.post('/api/admin/item-room-groups', { data: { name: tempName, venueScope: 'room' } });
+        expect(created.ok(), await created.text()).toBe(true);
+        groupsAdmin = (await created.json()) as ItemRoomGroupsAdmin;
+        tempGroupId = groupsAdmin.groups.find((g) => g.name === tempName)?.id ?? null;
+        await page.reload();
+        await expect(page.getByTestId('item-groups')).toBeVisible();
+      }
+      expect(groupsAdmin.groups.length).toBeGreaterThan(0);
+      const first = groupsAdmin.groups[0]!;
+      await page.getByTestId(`item-group-edit-${first.name}`).click();
+      const hotkey = page.getByTestId('item-group-edit-hotkey');
+      await expect(hotkey).toBeVisible();
+      await expect(page.getByTestId('item-group-save')).toBeDisabled();
+      const nextKey = first.hotkey === '9' ? '8' : '9';
+      await hotkey.selectOption(nextKey);
+      await expect(page.getByTestId('item-group-save')).toBeEnabled();
+      await page.keyboard.press('Escape');
+    } finally {
+      if (tempGroupId !== null) await page.request.post(`/api/admin/item-room-groups/${tempGroupId}/delete`, { data: {} });
+    }
   });
 });

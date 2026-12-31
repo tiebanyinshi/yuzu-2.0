@@ -84,6 +84,10 @@ DECLARE
   v_room_gnames text[];
   v_lounge_gnames text[];
   v_coupon_ids bigint[];
+  v_store_row jsonb;
+  v_global_row jsonb;
+  v_has_store_row boolean;
+  v_has_global_row boolean;
 BEGIN
   -- Step 2.1（必须在改 service_items.category 之前）：技师技能无损迁移
   UPDATE technicians
@@ -357,13 +361,20 @@ BEGIN
   FROM item_room_groups
   WHERE venue_scope = 'room';
 
-  -- 处理全公司 settings（1 号店）及各分店 store_settings 的 room_center_rules
-  FOR v_rec IN
-    SELECT 1::bigint AS store_id, 'settings'::text AS tbl, value FROM settings WHERE key = 'room_center_rules' AND jsonb_typeof(value) = 'object'
-    UNION ALL
-    SELECT store_id, 'store_settings'::text AS tbl, value FROM store_settings WHERE key = 'room_center_rules' AND jsonb_typeof(value) = 'object'
-  LOOP
-    v_rule_val := v_rec.value;
+  -- 逐店处理 room_center_rules（覆盖未曾保存过独立配置行、沿用默认或继承全公司配置的分店与总店）
+  SELECT value INTO v_global_row FROM settings WHERE key = 'room_center_rules' AND jsonb_typeof(value) = 'object';
+  v_has_global_row := v_global_row IS NOT NULL;
+
+  FOR v_rec IN SELECT id AS store_id FROM stores ORDER BY id LOOP
+    SELECT value INTO v_store_row FROM store_settings WHERE store_id = v_rec.store_id AND key = 'room_center_rules' AND jsonb_typeof(value) = 'object';
+    v_has_store_row := v_store_row IS NOT NULL;
+
+    -- 未存过 room_center_rules 且尚无任何房厅项目分类的全新空库直接跳过，不写多余设置行
+    IF NOT v_has_store_row AND NOT (v_rec.store_id = 1 AND v_has_global_row) AND cardinality(v_all_room_ids) = 0 THEN
+      CONTINUE;
+    END IF;
+
+    v_rule_val := COALESCE(v_store_row, v_global_row, '{}'::jsonb);
     v_ic := COALESCE(v_rule_val->'itemCategories', '{}'::jsonb);
     v_ip := COALESCE(v_rule_val->'itemPreferred', '{}'::jsonb);
     IF jsonb_typeof(v_ic) <> 'object' THEN v_ic := '{}'::jsonb; END IF;
@@ -374,7 +385,7 @@ BEGIN
     v_ic_names := '{}'::jsonb;
     v_ip_names := '{}'::jsonb;
 
-    -- ① 转换已有列（只留 venue_scope = 'room'，并映射 足浴包房→包房足浴）
+    -- ① 转换已有列（只留 venue_scope = 'room'，并映射 足浴包房→包房足浴；若分店继承自总店，保留属于本店的列键）
     FOR v_col_key IN SELECT key FROM jsonb_object_keys(v_ic) AS key LOOP
       IF jsonb_typeof(v_ic->v_col_key) = 'array' THEN
         SELECT COALESCE(array_agg(g.id ORDER BY g.sort_order, g.id), '{}'::bigint[]),
@@ -394,15 +405,17 @@ BEGIN
     -- ② 对本店在用、应进矩阵但此前未显式配置的列（原「不限」/「照价目表」），显式落定合理 room 分类（绝不包含浴区）
     IF cardinality(v_all_room_ids) > 0 THEN
       FOR v_col IN
-        SELECT id, name, source, business_types
-        FROM room_categories
-        WHERE store_id = v_rec.store_id AND active AND deleted_at IS NULL
+        SELECT c.id, c.name, c.source, c.business_types
+        FROM room_categories c
+        LEFT JOIN room_groups rg ON rg.id = c.group_id AND rg.active AND rg.deleted_at IS NULL
+        WHERE c.store_id = v_rec.store_id AND c.active AND c.deleted_at IS NULL
           AND (
-            source IN ('service', 'hall')
+            c.source IN ('service', 'hall')
+            OR COALESCE(rg.dispatch_technician, false)
             OR (
-              source = 'party'
+              c.source = 'party'
               AND EXISTS (
-                SELECT 1 FROM unnest(business_types) bt
+                SELECT 1 FROM unnest(c.business_types) bt
                 WHERE bt ~ '(足浴|轰趴|派对|按摩|SPA|头疗|踩背)'
               )
             )
@@ -485,10 +498,18 @@ BEGIN
     v_rule_val := v_rule_val
       || jsonb_build_object('itemCategoryIds', v_ic_ids, 'itemPreferredIds', v_ip_ids, 'itemCategories', v_ic_names, 'itemPreferred', v_ip_names);
 
-    IF v_rec.tbl = 'settings' THEN
-      UPDATE settings SET value = v_rule_val, updated_at = clock_timestamp() WHERE key = 'room_center_rules';
-    ELSE
+    IF v_has_store_row THEN
       UPDATE store_settings SET value = v_rule_val, updated_at = clock_timestamp() WHERE store_id = v_rec.store_id AND key = 'room_center_rules';
+    ELSIF v_rec.store_id = 1 THEN
+      IF v_has_global_row OR v_ic_ids <> '{}'::jsonb THEN
+        INSERT INTO settings (key, value, updated_at)
+        VALUES ('room_center_rules', v_rule_val, clock_timestamp())
+        ON CONFLICT (key) DO UPDATE SET value = EXCLUDED.value, updated_at = EXCLUDED.updated_at;
+      END IF;
+    ELSIF v_ic_ids <> '{}'::jsonb THEN
+      INSERT INTO store_settings (store_id, key, value, updated_at)
+      VALUES (v_rec.store_id, 'room_center_rules', v_rule_val, clock_timestamp())
+      ON CONFLICT (store_id, key) DO UPDATE SET value = EXCLUDED.value, updated_at = EXCLUDED.updated_at;
     END IF;
   END LOOP;
 

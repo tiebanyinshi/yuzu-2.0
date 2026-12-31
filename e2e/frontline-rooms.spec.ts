@@ -56,6 +56,7 @@ import { expectFits } from './fits';
 import { clickNav } from './nav';
 import { passPortal, loginToMain as login } from './portal';
 import { dropPriceRow, makePriceRow, priceTag, setNewRoomFee } from './price-room';
+import { allowCategoryInRoomMatrix } from './room-matrix-helper';
 import { logoutByApi } from './session';
 
 // 用例里先给技师上牌、再派钟：跑到一半碰上营业日切换就算「今天还没上牌」（#925），每条用例跑的时候把切换点挪开
@@ -159,14 +160,15 @@ async function ensureItem(page: Page, def: { name: string }): Promise<number> {
 /** 专用项目、专用技师（上牌）、技师功能与到房核对打开；返回专用项目的编号 */
 async function ensureService(page: Page): Promise<number> {
   const itemId = await ensureItem(page, ITEM);
-  type AdminTech = { id: number; techNo: string; name: string; gender: string; grade: string; kind: string; active: boolean };
+  await allowCategoryInRoomMatrix(page.request, ITEM.category, ['SPA']);
+  type AdminTech = { id: number; techNo: string; name: string; gender: string; grade: string; kind: string; allItems?: boolean; active: boolean };
   const admin = await getJson<{ rules: { enabled: boolean }; technicians: AdminTech[] }>(page, '/api/admin/technicians');
   if (!admin.rules.enabled) await send(page, 'put', '/api/admin/technicians/rules', { enabled: true });
   const old = admin.technicians.find((x) => x.techNo === TECH.techNo);
-  if (!old) await send(page, 'post', '/api/admin/technicians', { ...TECH, gender: 'female', grade: 'professional' });
+  if (!old) await send(page, 'post', '/api/admin/technicians', { ...TECH, gender: 'female', grade: 'professional', allItems: true });
   // R96 与 frontline-clockroom 共用（那边收尾时停用、改成专业技师）：停用了、等级不对的照这里要的改回来
-  else if (!old.active || old.grade !== 'professional' || old.kind !== '')
-    await send(page, 'put', `/api/admin/technicians/${old.id}`, { name: old.name, gender: old.gender, grade: 'professional', kind: '', active: true });
+  else if (!old.active || old.grade !== 'professional' || old.kind !== '' || !old.allItems)
+    await send(page, 'put', `/api/admin/technicians/${old.id}`, { name: old.name, gender: old.gender, grade: 'professional', kind: '', allItems: true, active: true });
   const clock = await getJson<{ technicians: { id: number; techNo: string; state: string }[] }>(page, '/api/clockroom');
   const t = clock.technicians.find((c) => c.techNo === TECH.techNo)!;
   if (t.state !== 'on') await send(page, 'post', `/api/clockroom/technicians/${t.id}/state`, { action: 'sign_in' });
@@ -1921,10 +1923,11 @@ test.describe('前端线 · 房态（新版）· CRM 房态流程优化 P01（�
     }
     const ids = PAIR.map((c) => ledger.spaces.find((x) => x.code === c)!.id);
     await ensureService(page);
-    const admin = await getJson<{ technicians: { id: number; techNo: string; active: boolean; name: string; gender: string }[] }>(page, '/api/admin/technicians');
+    const admin = await getJson<{ technicians: { id: number; techNo: string; active: boolean; allItems?: boolean; name: string; gender: string }[] }>(page, '/api/admin/technicians');
     const t2 = admin.technicians.find((x) => x.techNo === TECH2.techNo);
-    if (!t2) await send(page, 'post', '/api/admin/technicians', { ...TECH2, gender: 'female', grade: 'professional' });
-    else if (!t2.active) await send(page, 'put', `/api/admin/technicians/${t2.id}`, { name: t2.name, gender: t2.gender, grade: 'professional', kind: '', active: true });
+    if (!t2) await send(page, 'post', '/api/admin/technicians', { ...TECH2, gender: 'female', grade: 'professional', allItems: true });
+    else if (!t2.active || !t2.allItems)
+      await send(page, 'put', `/api/admin/technicians/${t2.id}`, { name: t2.name, gender: t2.gender, grade: 'professional', kind: '', allItems: true, active: true });
     const clock = await getJson<{ technicians: { id: number; techNo: string; state: string }[] }>(page, '/api/clockroom');
     const c2 = clock.technicians.find((x) => x.techNo === TECH2.techNo)!;
     if (c2.state !== 'on') await send(page, 'post', `/api/clockroom/technicians/${c2.id}/state`, { action: 'sign_in' });

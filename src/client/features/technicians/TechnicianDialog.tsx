@@ -306,17 +306,18 @@ export function TechnicianDialog({
             }
           >
             <div className="space-y-2.5">
-              <Segmented
-                ariaLabel="技能配置方式"
-                value={allItems ? 'all' : 'picked'}
-                onChange={(v) => setAllItems(v === 'all')}
-                className="w-full"
-                data-testid="technician-all-items"
-                options={[
-                  { value: 'picked', label: '按勾选单品（推荐）' },
-                  { value: 'all', label: '全能（全店需技师项目都可做）' },
-                ]}
-              />
+              <div data-testid="technician-all-items">
+                <Segmented
+                  ariaLabel="技能配置方式"
+                  value={allItems ? 'all' : 'picked'}
+                  onChange={(v) => setAllItems(v === 'all')}
+                  className="w-full"
+                  options={[
+                    { value: 'picked', label: '按勾选单品' },
+                    { value: 'all', label: '全能（全店可做）' },
+                  ]}
+                />
+              </div>
               {!allItems && (
                 <>
                   {picked.size === 0 && (

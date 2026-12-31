@@ -438,6 +438,7 @@ function EntryList({ setId, setActive, entries, initialSheet }: { setId: number;
           setActive={setActive}
           entry={editing === 'new' ? null : editing}
           linkedItem={editing === 'new' ? null : linkedItemFor(editing)}
+          auxState={editing === 'new' ? 'ready' : links.isError || catalog.isError ? 'error' : links.isSuccess && catalog.isSuccess ? 'ready' : 'loading'}
           defaultSheet={sheet === 'all' || sheet === 'store' ? 'massage' : sheet}
           onClose={() => setEditing(null)}
           onUncertain={() => {

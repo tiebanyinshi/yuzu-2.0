@@ -2,7 +2,7 @@
 // 校验与服务端同一份（priceEntryProblems）：边填边提示，有问题不能保存。价格按元填，存整数分；
 // 「待定价」两个价格都空着（不存 0），服务费按百分比填。改价可以写原因，留痕记经办人、时间、旧价 → 新价。
 
-import { useState } from 'react';
+import { useEffect, useState } from 'react';
 import { useQuery } from '@tanstack/react-query';
 import { CLOCK_KIND_LABELS, CLOCK_KINDS, STRENGTH_LABELS, STRENGTHS, type ClockKind, type Strength } from '@shared/catalog';
 import { MAX_PREP_MINUTES } from '@shared/clockroom';
@@ -239,6 +239,7 @@ export function PriceEntryDialog({
   setActive = false,
   entry,
   linkedItem = null,
+  auxState = 'ready',
   defaultSheet,
   onClose,
   onSaved,
@@ -249,6 +250,8 @@ export function PriceEntryDialog({
   setActive?: boolean;
   entry: PriceCatalogEntry | null;
   linkedItem?: ServiceItem | null;
+  /** 关联收银项目辅助属性加载状态：未就绪或失败时严禁用默认值覆盖既有配置（如 no_service_fee） */
+  auxState?: 'ready' | 'loading' | 'error';
   defaultSheet: PriceSheet;
   onClose: () => void;
   onSaved: (e: PriceCatalogEntry) => void;
@@ -261,11 +264,31 @@ export function PriceEntryDialog({
   const defaultGroup = itemGroups[0] ?? null;
   const [base, setBase] = useState(() => entry ?? blankEntry(defaultSheet, defaultGroup));
   const [form, setForm] = useState(() => formOf(base, linkedItem));
+  const [auxDirty, setAuxDirty] = useState(false);
+  const [auxHydrated, setAuxHydrated] = useState(() => !entry || auxState === 'ready');
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
   /** 服务端说这份价目表里已经有同名的（CY4）：弹框列出来，确认后带 confirmSameName 再提交 */
   const [sameName, setSameName] = useState<PriceSameNameItem[] | null>(null);
   const set = <K extends keyof Form>(k: K, v: Form[K]) => setForm((f) => ({ ...f, [k]: v }));
+  const setAux = <K extends 'clockKind' | 'prepMinutes' | 'strength' | 'essentialOil' | 'heatTherapy' | 'popular' | 'noServiceFee'>(k: K, v: Form[K]) => {
+    setAuxDirty(true);
+    setForm((f) => ({ ...f, [k]: v }));
+  };
+  useEffect(() => {
+    if (!entry || auxState !== 'ready' || auxHydrated || auxDirty) return;
+    setForm((f) => ({
+      ...f,
+      clockKind: linkedItem?.clockKind ?? 'none',
+      prepMinutes: linkedItem?.prepMinutes ? String(linkedItem.prepMinutes) : '',
+      strength: linkedItem?.strength ?? 'none',
+      essentialOil: linkedItem?.essentialOil ?? false,
+      heatTherapy: linkedItem?.heatTherapy ?? false,
+      popular: linkedItem?.popular ?? false,
+      noServiceFee: linkedItem?.noServiceFee ?? false,
+    }));
+    setAuxHydrated(true);
+  }, [entry, auxState, linkedItem, auxHydrated, auxDirty]);
   // 若新建时项目分类列表异步回来，自动对齐默认分类 ID
   const resolvedGroupId = form.roomGroupId ?? (form.sheet === 'massage' ? (itemGroups.find((g) => g.name === form.section)?.id ?? defaultGroup?.id ?? null) : null);
   const resolvedSection = form.sheet === 'massage' && resolvedGroupId !== null ? (itemGroups.find((g) => g.id === resolvedGroupId)?.name ?? form.section) : form.section;
@@ -273,6 +296,7 @@ export function PriceEntryDialog({
   const { entry: next, aux, problems } = entryOf(base, effectiveForm);
   const creating = !entry;
   const isFee = form.kind === 'service_fee';
+  const sendAux = setActive && aux && (creating || (auxState === 'ready' && auxHydrated && auxDirty));
   const save = async (confirmSameName = false) => {
     setBusy(true);
     setError(null);
@@ -282,7 +306,7 @@ export function PriceEntryDialog({
       const key = uuid();
       const body = {
         ...next,
-        ...(setActive && aux ? { aux } : {}),
+        ...(sendAux ? { aux } : {}),
         reason: form.reason.trim(),
         opKey: key,
         ...(creating && confirmSameName ? { confirmSameName: true } : {}),
@@ -498,49 +522,62 @@ export function PriceEntryDialog({
             {setActive && (
               <details className="rounded-lg border border-line bg-paper/60 p-3 sm:col-span-2" data-testid="price-entry-aux">
                 <summary className="cursor-pointer text-[13px] font-semibold text-ink-2">项目辅助属性（钟型、力道、精油、热疗、泡池准备、服务费）</summary>
-                <div className="mt-3 grid gap-3 sm:grid-cols-2">
-                  <Field label="钟型" hint="留空按时长与单双钟分界自动判断">
-                    <Segmented
-                      value={form.clockKind}
-                      onChange={(v) => set('clockKind', v)}
-                      ariaLabel="钟型"
-                      options={[{ value: 'none' as const, label: '自动' }, ...CLOCK_KINDS.map((k) => ({ value: k, label: CLOCK_KIND_LABELS[k] }))]}
-                    />
-                  </Field>
-                  <Field label="泡池准备（分钟）" htmlFor="pe-prep" hint="选填，留空按区域默认">
-                    <Input id="pe-prep" inputMode="numeric" value={form.prepMinutes} onChange={(e) => set('prepMinutes', e.target.value.replace(/[^\d]/g, ''))} className="num" placeholder="默认" />
-                  </Field>
-                  <Field label="力道标签" className="sm:col-span-2">
-                    <Segmented
-                      value={form.strength}
-                      onChange={(v) => set('strength', v)}
-                      ariaLabel="力道"
-                      options={[{ value: 'none' as const, label: '不标注' }, ...STRENGTHS.map((v) => ({ value: v, label: STRENGTH_LABELS[v] }))]}
-                    />
-                  </Field>
-                  <div className="flex flex-wrap gap-2 sm:col-span-2">
-                    {(
-                      [
-                        ['精油', form.essentialOil, (v: boolean) => set('essentialOil', v)],
-                        ['热疗', form.heatTherapy, (v: boolean) => set('heatTherapy', v)],
-                        ['超人气', form.popular, (v: boolean) => set('popular', v)],
-                        ['不收服务费', form.noServiceFee, (v: boolean) => set('noServiceFee', v)],
-                      ] as const
-                    ).map(([label, on, setOn]) => (
-                      <button
-                        key={label}
-                        type="button"
-                        role="switch"
-                        aria-checked={on}
-                        onClick={() => setOn(!on)}
-                        className={cn('tap relative h-9 rounded-full border px-3.5 text-[13px] font-semibold', on ? 'border-pine bg-pine-tint text-pine' : 'border-line bg-card text-ink-2')}
-                      >
-                        {on ? '✓ ' : ''}
-                        {label}
-                      </button>
-                    ))}
+                {!creating && auxState !== 'ready' ? (
+                  <p className="mt-2 text-[12.5px] text-ink-3">
+                    {auxState === 'loading' ? '正在读取该项目当前的辅助属性，请稍候…（直接保存价目不会改动原辅助属性）' : '辅助属性暂未加载，直接保存价目不会改动原辅助属性。'}
+                  </p>
+                ) : (
+                  <div className="mt-3 grid gap-3 sm:grid-cols-2">
+                    <Field label="钟型" hint="留空按时长与单双钟分界自动判断">
+                      <Segmented
+                        value={form.clockKind}
+                        onChange={(v) => setAux('clockKind', v)}
+                        ariaLabel="钟型"
+                        options={[{ value: 'none' as const, label: '自动' }, ...CLOCK_KINDS.map((k) => ({ value: k, label: CLOCK_KIND_LABELS[k] }))]}
+                      />
+                    </Field>
+                    <Field label="泡池准备（分钟）" htmlFor="pe-prep" hint="选填，留空按区域默认">
+                      <Input
+                        id="pe-prep"
+                        inputMode="numeric"
+                        value={form.prepMinutes}
+                        onChange={(e) => setAux('prepMinutes', e.target.value.replace(/[^\d]/g, ''))}
+                        className="num"
+                        placeholder="默认"
+                      />
+                    </Field>
+                    <Field label="力道标签" className="sm:col-span-2">
+                      <Segmented
+                        value={form.strength}
+                        onChange={(v) => setAux('strength', v)}
+                        ariaLabel="力道"
+                        options={[{ value: 'none' as const, label: '不标注' }, ...STRENGTHS.map((v) => ({ value: v, label: STRENGTH_LABELS[v] }))]}
+                      />
+                    </Field>
+                    <div className="flex flex-wrap gap-2 sm:col-span-2">
+                      {(
+                        [
+                          ['精油', form.essentialOil, (v: boolean) => setAux('essentialOil', v)],
+                          ['热疗', form.heatTherapy, (v: boolean) => setAux('heatTherapy', v)],
+                          ['超人气', form.popular, (v: boolean) => setAux('popular', v)],
+                          ['不收服务费', form.noServiceFee, (v: boolean) => setAux('noServiceFee', v)],
+                        ] as const
+                      ).map(([label, on, setOn]) => (
+                        <button
+                          key={label}
+                          type="button"
+                          role="switch"
+                          aria-checked={on}
+                          onClick={() => setOn(!on)}
+                          className={cn('tap relative h-9 rounded-full border px-3.5 text-[13px] font-semibold', on ? 'border-pine bg-pine-tint text-pine' : 'border-line bg-card text-ink-2')}
+                        >
+                          {on ? '✓ ' : ''}
+                          {label}
+                        </button>
+                      ))}
+                    </div>
                   </div>
-                </div>
+                )}
               </details>
             )}
           </>

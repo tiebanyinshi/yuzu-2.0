@@ -101,8 +101,25 @@ test.describe('全品类价目表支持房型导入与康美部特殊跨房型�
       await send(page, 'post', '/api/admin/spaces/imports', { kind: 'spaces', fileName: 'e2e-override-rooms.csv', csv, encoding: 'UTF-8', clientKey: randomUUID() });
     }
     let roomsAdminNow = await getJson<RoomCategoriesAdmin>(page, '/api/admin/room-categories');
+    let origSharedMassageCat: { id: number; name: string; source: string; businessTypes: string[]; sortOrder: number } | null = null;
+    let createdHeadCatId: number | null = null;
     if (!roomsAdminNow.categories.some((c) => c.active && c.businessTypes.includes('中医'))) {
       roomsAdminNow = await send<RoomCategoriesAdmin>(page, 'post', '/api/admin/room-categories', { name: '中医房', source: 'service', businessTypes: ['中医'], active: true });
+    }
+    const massageCat = roomsAdminNow.categories.find((c) => c.active && c.businessTypes.includes('按摩'));
+    const headCat = roomsAdminNow.categories.find((c) => c.active && c.businessTypes.includes('头疗'));
+    if (massageCat && headCat && massageCat.id === headCat.id) {
+      origSharedMassageCat = { id: massageCat.id, name: massageCat.name, source: massageCat.source, businessTypes: [...massageCat.businessTypes], sortOrder: massageCat.sortOrder };
+      roomsAdminNow = await send<RoomCategoriesAdmin>(page, 'put', `/api/admin/room-categories/${massageCat.id}`, {
+        name: massageCat.name,
+        source: massageCat.source,
+        businessTypes: massageCat.businessTypes.filter((x) => x !== '头疗'),
+        sortOrder: massageCat.sortOrder,
+        active: true,
+        version: massageCat.version,
+      });
+      roomsAdminNow = await send<RoomCategoriesAdmin>(page, 'post', '/api/admin/room-categories', { name: '头疗房', source: 'service', businessTypes: ['头疗'], active: true });
+      createdHeadCatId = roomsAdminNow.categories.find((c) => c.active && c.businessTypes.includes('头疗'))!.id;
     }
     const catByBt = (bt: string) => roomsAdminNow.categories.find((c) => c.active && c.businessTypes.includes(bt))!.id;
     await send(page, 'put', '/api/admin/room-item-matrix', {
@@ -240,6 +257,31 @@ test.describe('全品类价目表支持房型导入与康美部特殊跨房型�
         const afterOv = await getJson<{ active: { id: number } | null; previous: { id: number } | null }>(page, '/api/admin/price-catalog');
         if (afterOv.active && afterOv.previous) {
           await page.request.post('/api/admin/price-catalog/rollback', { data: { activeId: afterOv.active.id, reason: 'E2E 用完恢复原价目表', opKey: randomUUID() } });
+        }
+      }
+      if (createdHeadCatId !== null) {
+        const curAdmin = await getJson<RoomCategoriesAdmin>(page, '/api/admin/room-categories');
+        const head = curAdmin.categories.find((c) => c.id === createdHeadCatId);
+        if (head?.active) {
+          await page.request.put(`/api/admin/room-categories/${head.id}`, {
+            data: { name: head.name, source: head.source, businessTypes: head.businessTypes, sortOrder: head.sortOrder, active: false, version: head.version },
+          });
+        }
+      }
+      if (origSharedMassageCat) {
+        const curAdmin = await getJson<RoomCategoriesAdmin>(page, '/api/admin/room-categories');
+        const cur = curAdmin.categories.find((c) => c.id === origSharedMassageCat!.id);
+        if (cur) {
+          await page.request.put(`/api/admin/room-categories/${cur.id}`, {
+            data: {
+              name: origSharedMassageCat.name,
+              source: origSharedMassageCat.source,
+              businessTypes: origSharedMassageCat.businessTypes,
+              sortOrder: origSharedMassageCat.sortOrder,
+              active: true,
+              version: cur.version,
+            },
+          });
         }
       }
       if (savedMatrixBackup.length > 0) {

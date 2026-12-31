@@ -15,6 +15,10 @@ export const CLOCK_KINDS = ['single', 'double'] as const;
 export type ClockKind = (typeof CLOCK_KINDS)[number];
 export const CLOCK_KIND_LABELS: Record<ClockKind, string> = { single: '单钟', double: '双钟' };
 
+/** 三档场所属性（MC2）：room 房厅可排房 / pool_bath 泡池助浴 / bath_care 浴区护理 */
+export const ITEM_VENUE_SCOPES = ['room', 'pool_bath', 'bath_care'] as const;
+export type ItemVenueScope = (typeof ITEM_VENUE_SCOPES)[number];
+
 /**
  * 半个项目的价格（分）：双钟项目加单钟（半个项目）按客人这一档价格的一半，四舍五入到整分、至少 1 分。
  * 加钟入账（clockroom.ts quoteExtension）与商品库的半价编码（-4 专业加单钟、-5 资深加单钟）用的是这同一个算法

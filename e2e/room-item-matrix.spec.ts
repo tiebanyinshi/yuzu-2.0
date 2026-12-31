@@ -21,7 +21,7 @@ async function call<T>(page: Page, method: 'get' | 'post' | 'put', url: string, 
 }
 
 /** 有生效的全品类价目表时，「项目与房间」只列价目表里的技师项目（XF7）；这里把合成测试项目挂进价目表，返回清理函数 */
-async function registerInActivePriceList(page: Page, itemId: number, name: string, section: '康疗' | '大堂按摩' = '康疗'): Promise<() => Promise<void>> {
+async function registerInActivePriceList(page: Page, itemId: number, name: string, section = '康疗'): Promise<() => Promise<void>> {
   const ov = await call<PriceCatalogOverview>(page, 'get', '/api/admin/price-catalog');
   if (!ov.active) return async () => {};
   const setId = ov.active.id;
@@ -60,7 +60,7 @@ test('项目与房间：设首选、不能做，保存；单个项目单独设�
   const name = `E2E项目${s}`;
   const made = await call<Catalog>(page, 'post', '/api/items', { name, category: cat, durationMinutes: 60, technicianRequired: true, price: 9900 });
   const itemId = made.items.find((i) => i.name === name)!.id;
-  const unlinkPrice = await registerInActivePriceList(page, itemId, name);
+  const unlinkPrice = await registerInActivePriceList(page, itemId, name, cat);
   const floorId = (await call<SpaceLedger>(page, 'get', '/api/admin/spaces')).floors.find((f) => f.active)!.id;
   const spaces: number[] = [];
   const made2: number[] = [];
@@ -188,7 +188,7 @@ test('项目与房间：轰趴房也进表，显式三态（默认不能做）�
   const name = `E2E项目${s}`;
   const made = await call<Catalog>(page, 'post', '/api/items', { name, category: cat, durationMinutes: 60, technicianRequired: true, price: 9900 });
   const itemId = made.items.find((i) => i.name === name)!.id;
-  const unlinkPrice = await registerInActivePriceList(page, itemId, name, '大堂按摩');
+  const unlinkPrice = await registerInActivePriceList(page, itemId, name, cat);
   const party = `E2E轰趴${s}`;
   const d0 = await call<RoomCategoriesAdmin>(page, 'post', '/api/admin/room-categories', {
     name: party,

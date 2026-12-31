@@ -2,18 +2,16 @@
 // 全公司一份，以 id 为唯一主键；下游（房间矩阵、对客双 APK、各店按分钟提成、券适用分类、前台点单 Tab 与快捷键、按摩礼遇、商品库归类）一律按 id 关联，改名零断链。
 // 每次改名或项目换分类同事务刷新 service_items.category / catalog_category_name 只读镜像列，零侵入兼容小程序线、预约、旧报表与加钟规则。
 
-import { MAX_ITEM_CATEGORY_LENGTH, MAX_ROOM_ITEM_CATEGORIES } from './room-center-rules';
+import { ITEM_VENUE_SCOPES, type ItemVenueScope } from './catalog';
 
-/** 项目分类最多几个（与一个房型最多勾几类一致） */
-export const MAX_ITEM_ROOM_GROUPS = MAX_ROOM_ITEM_CATEGORIES;
+export { ITEM_VENUE_SCOPES, type ItemVenueScope };
+
+/** 项目分类最多几个（与房间矩阵单个房型最多勾几类一致，保持无重度上游依赖） */
+export const MAX_ITEM_ROOM_GROUPS = 40;
 /** 项目分类名称最长几个字 */
-export const MAX_ITEM_ROOM_GROUP_NAME = MAX_ITEM_CATEGORY_LENGTH;
+export const MAX_ITEM_ROOM_GROUP_NAME = 20;
 /** 一次最多给几个项目改项目分类 */
 export const MAX_ITEM_ROOM_GROUP_ASSIGN = 200;
-
-/** 三档场所属性（MC2）：room 房厅可排房 / pool_bath 泡池助浴 / bath_care 浴区护理 */
-export const ITEM_VENUE_SCOPES = ['room', 'pool_bath', 'bath_care'] as const;
-export type ItemVenueScope = (typeof ITEM_VENUE_SCOPES)[number];
 
 export const ITEM_VENUE_SCOPE_LABELS: Record<ItemVenueScope, string> = {
   room: '房厅可排房',

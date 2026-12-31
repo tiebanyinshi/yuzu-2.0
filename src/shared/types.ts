@@ -3,7 +3,7 @@
 import type { Dictionaries } from './custom-fields';
 import type { BusinessHours } from './business-date';
 import type { RechargeSpendBase, SpendQuota } from './spend-quota';
-import type { CategoryHotkeys, ClockKind, PriceTier, Strength, TierPrice } from './catalog';
+import type { CategoryHotkeys, ClockKind, ItemVenueScope, PriceTier, Strength, TierPrice } from './catalog';
 import type { CashDrawer, CheckoutMethod, CouponPlatform, ShiftMode } from './checkout';
 import type { DeductionRule, WalletBalance } from './deduction';
 import type { InstanceKind } from './instance';
@@ -222,7 +222,7 @@ export interface ServiceItem {
   /** 按摩项目分类（店主 2026-12-31 统一收口 MC1–MC5，迁移 1022 / 1194）：唯一主表 item_room_groups 的 ID、名称及场所属性 */
   roomGroupId?: number | null;
   roomGroup?: string | null;
-  roomGroupVenueScope?: import('./item-room-groups').ItemVenueScope | null;
+  roomGroupVenueScope?: ItemVenueScope | null;
   roomGroupSortOrder?: number | null;
   roomGroupHotkey?: string | null;
   roomGroupGuestDisplayName?: string | null;
