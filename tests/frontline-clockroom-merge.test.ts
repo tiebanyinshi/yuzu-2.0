@@ -153,7 +153,10 @@ test('预约到店带入派钟（同旧版钟房 ?booking=）', async ({ step })
 
 // ── 第二组 ──
 
-type T = Pick<BoardTechnician, 'techNo' | 'active' | 'suspendedAt' | 'suspendedReason' | 'state' | 'busy' | 'approvedLeave' | 'todayClocks' | 'kind' | 'skills'> & { id: number; waiting?: number };
+type T = Pick<BoardTechnician, 'techNo' | 'active' | 'suspendedAt' | 'suspendedReason' | 'state' | 'busy' | 'approvedLeave' | 'todayClocks' | 'kind' | 'allItems' | 'skills' | 'skillItems'> & {
+  id: number;
+  waiting?: number;
+};
 const tech = (p: Partial<T> = {}): T => ({
   id: 1,
   techNo: '08',
@@ -165,7 +168,9 @@ const tech = (p: Partial<T> = {}): T => ({
   approvedLeave: null,
   todayClocks: 0,
   kind: '',
+  allItems: p.allItems ?? p.skillItems === undefined,
   skills: [],
+  skillItems: [],
   ...p,
 });
 const serving = { sessionId: 9, status: 'serving' as const };
@@ -264,17 +269,25 @@ test('休假自填原因与选不选「休完自动上牌」（同旧版钟房�
   });
 });
 
-describe('按项目分类与多个工种叠加筛、按状态排（同旧版钟房的筛选与排序）', () => {
-  const foot = tech({ id: 1, kind: '足疗', skills: ['足疗'] });
-  const spa = tech({ id: 2, kind: '按摩', skills: ['按摩', '推拿'] });
-  const all = tech({ id: 3, kind: ' ', skills: [] });
+describe('按项目分类与多个工种叠加筛、按状态排（MC1 按纯单品归类与显式全能标记）', () => {
+  const foot = tech({ id: 1, kind: '足疗', allItems: false, skillItems: [{ id: 1, name: '足疗基础', category: '足疗' }] });
+  const spa = tech({
+    id: 2,
+    kind: '按摩',
+    allItems: false,
+    skillItems: [
+      { id: 2, name: '精油按摩', category: '按摩' },
+      { id: 3, name: '经络推拿', category: '推拿' },
+    ],
+  });
+  const all = tech({ id: 3, kind: ' ', allItems: true, skillItems: [] });
   test('多选工种、切换选择与状态排序', async ({ step }) => {
     await step('工种可以多选（选中的任一种就算）；没填工种的算「未分工种」', () => {
       expect([foot, spa, all].filter((t) => inScope(t, { kinds: ['足疗', '按摩'], categories: [] })).map((t) => t.id)).toEqual([1, 2]);
       expect([foot, spa, all].filter((t) => inScope(t, { kinds: ['未分工种'], categories: [] })).map((t) => t.id)).toEqual([3]);
       expect([foot, spa, all].filter((t) => inScope(t, { kinds: [], categories: [] })).map((t) => t.id)).toEqual([1, 2, 3]);
     });
-    await step('项目分类可以多选（会做其中任一类）；没设可做分类的算全部都做；与工种叠加（都要满足）', () => {
+    await step('项目分类可以多选（会做其中任一类单品）；全能技师全部匹配；与工种叠加（都要满足）', () => {
       expect([foot, spa, all].filter((t) => inScope(t, { kinds: [], categories: ['推拿'] })).map((t) => t.id)).toEqual([2, 3]);
       expect([foot, spa, all].filter((t) => inScope(t, { kinds: [], categories: ['足疗', '推拿'] })).map((t) => t.id)).toEqual([1, 2, 3]);
       expect([foot, spa, all].filter((t) => inScope(t, { kinds: ['足疗'], categories: ['推拿'] })).map((t) => t.id)).toEqual([]);

@@ -8,13 +8,12 @@
  * 店主 2026-12-12（第 43 节）：点一下「自动排房」，按人数与空闲房间排（autoArrange）：一起来的几位尽量排进一间放得下的、最小的空房。
  * 店主 2026-12-12（第 45 节）：自动排房按项目排房型——前面一排房型勾选（没动过时按项目自动勾：头疗项目勾头疗房），只排进勾的那几类。
  */
-import { massageScopeLabel, massageSection } from '@shared/massage-rooms';
 import { itemCategoryKey, itemCategoryTabs, matchesItemSearch, type PriceTier } from '@shared/catalog';
 import type { BoardTechnician } from '@shared/clockroom';
 import { normalizeTagCode } from '@shared/frontdesk';
 import type { ImageRef } from '@shared/requests';
 import { isLobbyBusinessType, type RoomCard, type RoomGuestBooking, type RoomGuestLookup } from '@shared/room-center';
-import type { RoomWaitView } from '@shared/room-waits';
+import { isBathVenueItem, type RoomWaitView } from '@shared/room-waits';
 import { bookingCallType } from '@shared/tech-bookings';
 import { gradeTier, type CallType, type TechnicianRules } from '@shared/technicians';
 import type { ServiceItem } from '@shared/types';
@@ -295,7 +294,8 @@ export function overrideRoomPicks(
   others: readonly (string | null)[],
   o: RoomPickOpts = {},
 ): RoomPick[] {
-  if (!item) return [];
+  // MC2 场所属性隔离：浴区项目（泡池助浴 / 浴区护理）严禁跨房型二次确认强行进房
+  if (!item || isBathVenueItem(item)) return [];
   return env.rooms
     .filter((r) => isServiceRoom(r) && r.department === 'kangmei' && r.kind !== 'hotel' && !fitsItem(item, r))
     .map((room) => {
@@ -305,11 +305,29 @@ export function overrideRoomPicks(
     });
 }
 
-/** 特殊情况安排到不支持房型时的提醒正文（选房二次确认与手敲房号二次确认共用） */
-export function overrideRoomFitText(item: ServiceItem, room: Pick<RoomCard, 'code' | 'name' | 'businessType'>): string {
-  const sec = massageSection(item);
-  const scope = sec ? massageScopeLabel(sec, item.massageRoomTypes) : '项目支持房型';
-  return `「${item.name}」价目表支持房型为「${scope}」，${roomName(room)}（${room.businessType}）不在支持房型内。特殊情况下硬性安排请再次确认。`;
+/** 特殊情况安排到不支持房型时的提醒正文（MC2：直接读本店房间矩阵该分类的允许房型，不再读价目表支持房型） */
+export function overrideRoomFitText(
+  item: ServiceItem,
+  room: Pick<RoomCard, 'code' | 'name' | 'businessType'>,
+  rooms?: readonly RoomCard[],
+  categories?: readonly { key: string; name: string }[],
+): string {
+  const groupLabel = item.roomGroup || item.category || '该项目分类';
+  const catNameByKey = categories ? new Map(categories.map((c) => [c.key, c.name])) : null;
+  const allowed = rooms
+    ? [
+        ...new Set(
+          rooms
+            .filter((r) => isServiceRoom(r) && fitsItem(item, r))
+            .map((r) => catNameByKey?.get(r.categoryKey) ?? r.businessType)
+            .filter(Boolean),
+        ),
+      ]
+    : [];
+  if (allowed.length > 0) {
+    return `「${item.name}」（${groupLabel}）本店「项目与房间」矩阵允许的房型为「${allowed.join('、')}」，${roomName(room)}（${room.businessType}）不在允许范围内。特殊情况下硬性安排请再次确认。`;
+  }
+  return `「${item.name}」（${groupLabel}）在「项目与房间」矩阵中未配置允许在 ${roomName(room)}（${room.businessType}）进行。特殊情况下硬性安排请再次确认。`;
 }
 
 function roomBlock(r: RoomCard, item: ServiceItem | null, mates: number, env: Pick<ArrangeEnv, 'now' | 'capacityCheck' | 'defaultMinutes'>, o: RoomPickOpts, ignoreItemFit = false): string | null {
@@ -611,7 +629,7 @@ export function itemRoomTypes(item: ServiceItem | null, choices: readonly Pick<A
   // 店主 2026-12-15（FJ35）：后台「房间 → 项目与房间」设了首选的，就是首选的那几类
   const preferred = preferredRoomTypes(item, keys, rooms);
   if (preferred.size > 0) return preferred;
-  if (massageSection(item)) return new Set(rooms.filter((r) => keys.has(r.categoryKey) && fitsItem(item, r)).map((r) => r.categoryKey));
+  if (item.technicianRequired) return new Set(rooms.filter((r) => keys.has(r.categoryKey) && fitsItem(item, r)).map((r) => r.categoryKey));
   if (item.roomCategoryIds.length > 0 || item.roomSpaceIds.length > 0) {
     const byType = item.roomCategoryIds.map((id) => `c${id}`);
     const byRoom = rooms.filter((r) => r.spaceId !== null && item.roomSpaceIds.includes(r.spaceId)).map((r) => r.categoryKey);
@@ -736,7 +754,7 @@ export function autoArrange(
               const scope = scopes.get(t.id)?.scope;
               // 手动勾选时，未对接价格表的项目仍优先排进名称对上的房型。
               const item = itemOf(t);
-              const eligible = targets.length > 1 && scope?.prefer && !scope.confirm && !(item && massageSection(item)) ? first : all;
+              const eligible = targets.length > 1 && scope?.prefer && !scope.confirm && !(item && item.technicianRequired) ? first : all;
               return eligible.get(t.id)!.has(r.key);
             }),
         )
@@ -869,6 +887,7 @@ export function planArrange(rows: readonly ArrangeRow[], env: ArrangeEnv): { pla
     if (!isServiceRoom(room) || room.department !== 'kangmei') return say(row, `${roomName(room)} 不是康美部的技师房，不能在这里安排`);
     const needsOverride = !fitsItem(item, room);
     if (needsOverride) {
+      if (isBathVenueItem(item)) return say(row, `「${item.name}」为浴区项目，不能安排到房间 ${roomName(room)}`);
       if (r.autoRoom) return say(row, '自动排房不能跨房型安排：请清掉房号重新自动排房，或手动选房并二次确认');
       if (!env.canOverrideRoomFit || !r.overrideRoomFit) {
         return say(row, `「${item.name}」不在 ${roomName(room)} 做，请换一间${env.canOverrideRoomFit ? '（特殊情况请重新选房并二次确认）' : ''}`);

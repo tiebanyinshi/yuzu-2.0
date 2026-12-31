@@ -71,7 +71,7 @@ import { productWrite } from './product-library-hook';
 import { monthDayTime, readBookings } from './bookings';
 import { openCleanTasks, registerCleanRoutes } from './room-clean';
 import { findGuestPendingBookings } from './room-center-bookings';
-import { itemCategoryOptions } from './item-room-groups';
+import { itemRoomGroupOptions } from './item-room-groups';
 import { saveRoomItemCategoriesRules, saveRoomItemMatrixRules } from './room-center-item-matrix';
 import { loadOpenReminders, registerReminderRoutes } from './room-reminders';
 import { businessDate, FRONTDESK_OP_PERMISSIONS } from './frontdesk/common';
@@ -127,8 +127,11 @@ import { EXTEND_MODE_LABELS, plannedEndIso, type ExtendMode } from '@shared/cloc
 
 async function loadCategories(db: Db): Promise<RoomCategory[]> {
   const rows = await db<(Omit<RoomCategory, 'department'> & { crmModule: string })[]>`
-    SELECT id, name, source, business_types, sort_order, active, version, order_outlets, code_prefix, group_name, crm_module, hotel_room_type_id FROM room_categories
-    WHERE store_id = ${currentStoreId()} AND deleted_at IS NULL ORDER BY sort_order, id`;
+    SELECT c.id, c.name, c.source, c.business_types, c.sort_order, c.active, c.version, c.order_outlets, c.code_prefix, c.group_name, c.crm_module, c.hotel_room_type_id,
+           coalesce(g.dispatch_technician, false) AS group_dispatch
+    FROM room_categories c
+    LEFT JOIN room_groups g ON g.id = c.group_id AND g.active AND g.deleted_at IS NULL
+    WHERE c.store_id = ${currentStoreId()} AND c.deleted_at IS NULL ORDER BY c.sort_order, c.id`;
   return rows.map(({ crmModule, ...c }) => ({
     ...c,
     hotelRoomTypeId: c.hotelRoomTypeId === null ? null : Number(c.hotelRoomTypeId),
@@ -155,8 +158,7 @@ export async function roomCategoriesAdmin(db: Db): Promise<RoomCategoriesAdmin> 
     SELECT id, coalesce(bed_no, code) AS code, code AS space_code, bed_no, display_name, business_type, room_category_id, order_outlets FROM spaces
     WHERE active AND store_id = ${currentStoreId()} AND business_type <> ${ROOM_BUSINESS_TYPE} ORDER BY business_type, coalesce(bed_no, code)`;
   // 每个房型有几间、在哪个板块（店主 2026-12-10：后台按板块、大类列房型；按房号直接指定的房间也算上）
-  const rules = await loadRoomCenterRules(db);
-  const usageRules = await loadUsageRules(db);
+  const [rules, usageRules, itemRoomGroups] = await Promise.all([loadRoomCenterRules(db), loadUsageRules(db), itemRoomGroupOptions(db)]);
   const tableTypes = usageRules.leisureTypes ?? [];
   // 台位（PS5、台球……）不是房间：与房态看板一样不算进任何房型的间数，后台树上列在「休闲娱乐 → 台位」下（店主 2026-12-10 第二次）
   const isTable = (businessType: string) => tableTypes.includes(businessType);
@@ -212,9 +214,30 @@ export async function roomCategoriesAdmin(db: Db): Promise<RoomCategoriesAdmin> 
     }),
     leisureTypes: rules.leisure.businessTypes,
     tableTypes,
-    itemCategories: rules.itemCategories,
-    itemPreferred: rules.itemPreferred,
-    itemCategoryOptions: await itemCategoryOptions(db),
+    ...(() => {
+      // 由唯一 ID 动态映射当前最新名称，改名后各店矩阵即时显示新名（改名零锁 settings / store_settings）；仅房厅分类进矩阵（MC2）
+      const byId = new Map(itemRoomGroups.map((g) => [g.id, g]));
+      const roomOnlyGroups = itemRoomGroups.filter((g) => g.venueScope === 'room');
+      const roomOnlyNames = roomOnlyGroups.map((g) => g.name);
+      const resolvedCategories: Record<string, string[]> = { ...rules.itemCategories };
+      for (const [k, ids] of Object.entries(rules.itemCategoryIds)) {
+        resolvedCategories[k] = ids.map((id) => byId.get(id)?.name).filter((n): n is string => Boolean(n));
+      }
+      const resolvedPreferred: Record<string, string[]> = { ...rules.itemPreferred };
+      for (const [k, ids] of Object.entries(rules.itemPreferredIds)) {
+        const names = ids.map((id) => byId.get(id)?.name).filter((n): n is string => Boolean(n));
+        if (names.length > 0) resolvedPreferred[k] = names;
+        else delete resolvedPreferred[k];
+      }
+      return {
+        itemCategoryIds: rules.itemCategoryIds,
+        itemPreferredIds: rules.itemPreferredIds,
+        itemRoomGroups: roomOnlyGroups,
+        itemCategories: resolvedCategories,
+        itemPreferred: resolvedPreferred,
+        itemCategoryOptions: roomOnlyNames,
+      };
+    })(),
     feePlans: await loadFeePlans(db),
     hotel,
   };
@@ -700,7 +723,9 @@ export async function roomCenterBoard(deps: Deps, actor: Actor): Promise<RoomCen
       department: 'kangmei',
       orders: sumOrders(r.stay ? [r.stay.visitId] : []),
       orderOutlets: effectiveOrderSwitches(hotelCat?.orderOutlets ?? null, r.spaceId === null ? null : (spaceSwitches.get(r.spaceId) ?? null), ROOM_BUSINESS_TYPE),
-      itemCategories: null,
+      itemCategoryIds: [],
+      preferredCategoryIds: [],
+      itemCategories: [],
       preferredCategories: [],
     });
   }

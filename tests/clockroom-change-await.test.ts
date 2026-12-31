@@ -10,7 +10,7 @@ import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import type { RoomCheckoutPreview } from '../src/shared/room-center';
 import { api, setup, type TestContext, errCode } from './helpers';
 import { checkinTag, seqTag, addItem, addTechnician } from './desk-kit';
-import { roomKit, importSpaces } from './room-kit';
+import { allowAllRoomMatrix, roomKit, importSpaces } from './room-kit';
 
 let ctx: TestContext;
 let massage = 0;
@@ -67,6 +67,7 @@ beforeAll(async () => {
   await ctx.sql`
     INSERT INTO price_catalog_entries (set_id, sheet, kind, name, price_mode, price_cents, duration_minutes, extra_price_cents, extra_minutes, cap_cents, room_numbers, sort_order)
     VALUES (${set!.id}, 'room', 'room_type', '足浴房', 'single', 39900, 120, 19900, 60, 99900, ${['F812']}, 1)`;
+  await allowAllRoomMatrix(ctx);
 });
 afterAll(async () => ctx.close());
 

@@ -53,6 +53,7 @@ interface UnsettledFinishedLine {
   extension: boolean;
   star: number | null;
   category: string | null;
+  roomGroupId?: number | null;
   duration: number | null;
   plannedMinutes: number | null;
   startedAt: Date | string | null;
@@ -182,6 +183,7 @@ export async function technicianPerformance(db: Db, from: string, to: string, cl
       const r = rowOf(Number(u.technicianId));
       const c = lineCommission(currentRules, {
         itemId: u.itemId === null ? null : Number(u.itemId),
+        roomGroupId: u.roomGroupId ?? null,
         tier: u.tier,
         quantity: u.quantity,
         amount: u.amount,

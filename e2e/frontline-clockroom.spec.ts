@@ -180,6 +180,7 @@ function fakeTech(id: number, techNo: string, p: Partial<BoardTechnician>): Boar
     name: `E2E 假技师${techNo}`,
     gender: 'male',
     grade: 'professional',
+    allItems: p.allItems ?? ((p.skillItems?.length ?? 0) === 0 && (p.skills?.length ?? 0) === 0),
     skills: [],
     skillItems: [],
     active: true,
@@ -573,14 +574,24 @@ const G2 = { footKind: 'E2E足疗工', spaKind: 'E2E按摩工', footCat: 'E2E足
 /** X95 号暂离开始的时刻（页面按门店时区写成「HH:MM 起」） */
 const AWAY_SINCE = '2026-12-04T04:30:00.000Z';
 const g2Techs = (): BoardTechnician[] => [
-  fakeTech(990008, 'X98', { kind: G2.footKind, skills: [G2.footCat], position: 1, todayClocks: 3 }),
-  fakeTech(990004, 'X94', { kind: G2.footKind, skills: [G2.footCat], position: 2 }),
+  fakeTech(990008, 'X98', { kind: G2.footKind, allItems: false, skills: [G2.footCat], skillItems: [{ id: 9901, name: G2.footCat, category: G2.footCat }], position: 1, todayClocks: 3 }),
+  fakeTech(990004, 'X94', { kind: G2.footKind, allItems: false, skills: [G2.footCat], skillItems: [{ id: 9901, name: G2.footCat, category: G2.footCat }], position: 2 }),
   // 8.3.44（钟房接口第 7 项）：暂离带回来排第几位、原因、几点开始的
-  fakeTech(990005, 'X95', { kind: G2.spaKind, skills: [G2.spaCat], state: 'rest', position: null, away: { position: 2, reason: '用餐', since: AWAY_SINCE } }),
-  fakeTech(990006, 'X96', { kind: G2.spaKind, skills: [G2.spaCat], state: 'leave', position: null }),
+  fakeTech(990005, 'X95', {
+    kind: G2.spaKind,
+    allItems: false,
+    skills: [G2.spaCat],
+    skillItems: [{ id: 9902, name: G2.spaCat, category: G2.spaCat }],
+    state: 'rest',
+    position: null,
+    away: { position: 2, reason: '用餐', since: AWAY_SINCE },
+  }),
+  fakeTech(990006, 'X96', { kind: G2.spaKind, allItems: false, skills: [G2.spaCat], skillItems: [{ id: 9902, name: G2.spaCat, category: G2.spaCat }], state: 'leave', position: null }),
   fakeTech(990007, 'X97', {
     kind: G2.footKind,
+    allItems: false,
     skills: [G2.footCat],
+    skillItems: [{ id: 9901, name: G2.footCat, category: G2.footCat }],
     state: 'leave',
     position: null,
     approvedLeave: { id: 990400, fromDate: '2026-12-01', toDate: '2026-12-09', leaveType: 'annual' },
@@ -847,7 +858,7 @@ async function r97Reset(page: Page, t: BoardTechnician) {
 
 const CLOCK_ITEM = { name: 'E2E前端线钟房足疗', category: 'E2E前端线', price: 8800, durationMinutes: 60, technicianRequired: true };
 const CLOCK_TECH = { techNo: 'R96', name: 'E2E 前端线钟房乙', gender: 'male' as const };
-type AdminTech = { id: number; techNo: string; name: string; gender: 'male' | 'female'; grade: string; kind: string; active: boolean };
+type AdminTech = { id: number; techNo: string; name: string; gender: 'male' | 'female'; grade: string; kind: string; allItems?: boolean; active: boolean };
 type Items = { items: { id: number; name: string; active: boolean }[] };
 
 async function send<T = unknown>(page: Page, method: 'post' | 'put', url: string, data?: unknown): Promise<T> {
@@ -860,9 +871,9 @@ async function send<T = unknown>(page: Page, method: 'post' | 'put', url: string
 async function dispatchSetUp(page: Page) {
   const admin = await getJson<{ technicians: AdminTech[] }>(page, '/api/admin/technicians');
   const old = admin.technicians.find((x) => x.techNo === CLOCK_TECH.techNo);
-  const body = { name: CLOCK_TECH.name, gender: CLOCK_TECH.gender, grade: 'professional', kind: '', active: true };
+  const body = { name: CLOCK_TECH.name, gender: CLOCK_TECH.gender, grade: 'professional', kind: '', allItems: true, active: true };
   if (!old) await send(page, 'post', '/api/admin/technicians', { ...body, techNo: CLOCK_TECH.techNo });
-  else if (!old.active || old.kind !== '' || old.grade !== 'professional') await send(page, 'put', `/api/admin/technicians/${old.id}`, body);
+  else if (!old.active || old.kind !== '' || old.grade !== 'professional' || !old.allItems) await send(page, 'put', `/api/admin/technicians/${old.id}`, body);
   const t = (await getJson<ClockroomBoard>(page, '/api/clockroom')).technicians.find((x) => x.techNo === CLOCK_TECH.techNo)!;
   if (t.state !== 'on') await send(page, 'post', `/api/clockroom/technicians/${t.id}/state`, { action: t.state === 'rest' ? 'back' : 'sign_in' });
   const found = (await getJson<Items>(page, '/api/catalog?all=1')).items.find((i) => i.name === CLOCK_ITEM.name);

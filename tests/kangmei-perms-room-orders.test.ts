@@ -14,7 +14,7 @@ import { test } from './steps';
 import type { RoomCenterBoard } from '../src/shared/room-center';
 import type { RoomCenterRules } from '../src/shared/room-center-rules';
 import { api, login, mapItems, PASSWORD, setup, type TestContext } from './helpers';
-import { roomKit, importSpaces } from './room-kit';
+import { allowAllRoomMatrix, roomKit, importSpaces } from './room-kit';
 import { addItem, addTechnician } from './desk-kit';
 
 let ctx: TestContext;
@@ -132,6 +132,7 @@ beforeAll(async () => {
   kmStaff = await login(ctx.app, 'km_staff_1033');
   kmLead = await login(ctx.app, 'km_lead_1033');
   expect(cats.categories.length).toBeGreaterThan(0);
+  await allowAllRoomMatrix(ctx);
 });
 
 afterAll(async () => ctx.close());

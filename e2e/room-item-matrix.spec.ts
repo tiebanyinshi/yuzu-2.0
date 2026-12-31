@@ -21,7 +21,7 @@ async function call<T>(page: Page, method: 'get' | 'post' | 'put', url: string, 
 }
 
 /** 有生效的全品类价目表时，「项目与房间」只列价目表里的技师项目（XF7）；这里把合成测试项目挂进价目表，返回清理函数 */
-async function registerInActivePriceList(page: Page, itemId: number, name: string, section: '康疗' | '大堂按摩' = '康疗'): Promise<() => Promise<void>> {
+async function registerInActivePriceList(page: Page, itemId: number, name: string, section = '康疗'): Promise<() => Promise<void>> {
   const ov = await call<PriceCatalogOverview>(page, 'get', '/api/admin/price-catalog');
   if (!ov.active) return async () => {};
   const setId = ov.active.id;
@@ -60,7 +60,7 @@ test('项目与房间：设首选、不能做，保存；单个项目单独设�
   const name = `E2E项目${s}`;
   const made = await call<Catalog>(page, 'post', '/api/items', { name, category: cat, durationMinutes: 60, technicianRequired: true, price: 9900 });
   const itemId = made.items.find((i) => i.name === name)!.id;
-  const unlinkPrice = await registerInActivePriceList(page, itemId, name);
+  const unlinkPrice = await registerInActivePriceList(page, itemId, name, cat);
   const floorId = (await call<SpaceLedger>(page, 'get', '/api/admin/spaces')).floors.find((f) => f.active)!.id;
   const spaces: number[] = [];
   const made2: number[] = [];
@@ -103,19 +103,25 @@ test('项目与房间：设首选、不能做，保存；单个项目单独设�
     await expect(page.getByTestId('subnav-items')).toHaveAttribute('aria-current', 'page');
     const cellA = card.getByTestId(`rim-cell-${a.name}-${cat}`);
     const cellB = card.getByTestId(`rim-cell-${b.name}-${cat}`);
-    await expect(cellA).toHaveValue('ok');
+    // MC4 显式三态：新增房型默认每格「不能做」（no），不再有「不限 / 照价目表」隐式状态
+    await expect(cellA).toHaveValue('no');
+    await expect(cellB).toHaveValue('no');
     await expect(card.getByTestId('rim-save')).toBeDisabled();
     await cellA.selectOption('preferred');
-    await cellB.selectOption('no');
+    await cellB.selectOption('ok');
     await expect(card.getByTestId('rim-save')).toContainText('2 列');
     await card.getByTestId('rim-save').click();
     await expect(page.getByText('项目与房间已保存（2 列）')).toBeVisible();
     await expect(card.getByTestId('rim-save')).toBeDisabled();
     const saved = await call<RoomCategoriesAdmin>(page, 'get', '/api/admin/room-categories');
     expect(saved.itemPreferred[String(a.id)]).toContain(cat);
-    expect(saved.itemCategories[String(b.id)] ?? []).not.toContain(cat);
-    // 原来不限的房型改「不能做」以后别的类照旧能做
-    for (const other of before.itemCategoryOptions.filter((x) => x !== cat)) expect(saved.itemCategories[String(b.id)] ?? [other]).toContain(other);
+    expect(saved.itemCategories[String(b.id)] ?? []).toContain(cat);
+    // 乙改回「不能做」保存后从乙的允许列表移除
+    await cellB.selectOption('no');
+    await card.getByTestId('rim-save').click();
+    await expect(card.getByTestId('rim-save')).toBeDisabled();
+    const afterOff = await call<RoomCategoriesAdmin>(page, 'get', '/api/admin/room-categories');
+    expect(afterOff.itemCategories[String(b.id)] ?? []).not.toContain(cat);
 
     // 点开这一行：单个项目跟分类；单独设到房型甲，再改回跟分类
     await card.getByTestId(`rim-expand-${cat}`).click();
@@ -142,8 +148,8 @@ test('项目与房间：设首选、不能做，保存；单个项目单独设�
     await expect(page).toHaveURL(/\/admin\/rooms\/items$/);
   } finally {
     await unlinkPrice();
-    // 还原：两个房型改回不限、没有首选；项目、房间、房型停用（不删）
-    await call(page, 'put', '/api/admin/room-item-matrix', { types: made2.map((id) => ({ categoryId: id, categories: null, preferred: [] })) });
+    // 还原：两个房型显式清空（[]）、没有首选；项目、房间、房型停用（不删）
+    await call(page, 'put', '/api/admin/room-item-matrix', { types: made2.map((id) => ({ categoryId: id, categories: [], preferred: [] })) });
     const cur = (await call<Catalog>(page, 'get', '/api/catalog?all=1')).items.find((i) => i.id === itemId)!;
     await call(page, 'put', `/api/items/${itemId}`, { name: cur.name, category: cur.category, durationMinutes: 60, technicianRequired: true, price: 9900, active: false });
     const l = await call<SpaceLedger>(page, 'get', '/api/admin/spaces');
@@ -173,9 +179,8 @@ test('项目与房间：设首选、不能做，保存；单个项目单独设�
   }
 });
 
-// 店主 2026-12-18「轰趴房要能做很多其他项目」（RF136，docs/CRM_ROOM_FLOW.md 第 72 节）：轰趴房（开单即占用、业态带派对）也进表，
-// 没设过写「照价目表」、照实显示；改一格保存以后照表；「改回照价目表」再存回去。做完还原，项目、房型停用。
-test('项目与房间：轰趴房也进表，没设照价目表，改一格照表、能改回', async ({ page }, info) => {
+// 店主 2026-12-18 + MC4（2026-12-31）：轰趴房（开单即占用、业态带派对）同样以显式三态进表，默认「不能做」，显式勾「能做」保存生效，改回「不能做」清空。
+test('项目与房间：轰趴房也进表，显式三态（默认不能做），改一格照表、能改回', async ({ page }, info) => {
   test.skip(info.project.name !== '门店电脑', '会改房型能做的项目（做完还原），只在门店电脑尺寸跑一次');
   await login(page, 'linlan');
   const s = String(Date.now()).slice(-5);
@@ -183,7 +188,7 @@ test('项目与房间：轰趴房也进表，没设照价目表，改一格照�
   const name = `E2E项目${s}`;
   const made = await call<Catalog>(page, 'post', '/api/items', { name, category: cat, durationMinutes: 60, technicianRequired: true, price: 9900 });
   const itemId = made.items.find((i) => i.name === name)!.id;
-  const unlinkPrice = await registerInActivePriceList(page, itemId, name, '大堂按摩');
+  const unlinkPrice = await registerInActivePriceList(page, itemId, name, cat);
   const party = `E2E轰趴${s}`;
   const d0 = await call<RoomCategoriesAdmin>(page, 'post', '/api/admin/room-categories', {
     name: party,
@@ -198,27 +203,23 @@ test('项目与房间：轰趴房也进表，没设照价目表，改一格照�
     await page.goto('/admin/rooms/items');
     const card = page.getByTestId('room-item-matrix');
     await expect(card.getByTestId(`rim-col-${party}`)).toBeVisible();
-    await expect(card.getByTestId(`rim-col-price-${party}`)).toHaveText('照价目表');
-    // 不在价目表里的技师项目照原来能进轰趴房
-    const cell = card.getByTestId(`rim-cell-${party}-${cat}`);
-    await expect(cell).toHaveValue('ok');
-    await cell.selectOption('no');
     await expect(card.getByTestId(`rim-col-price-${party}`)).toHaveCount(0);
+    // MC4：新增轰趴房默认每格「不能做」，勾「能做」保存后生效，改回「不能做」清空
+    const cell = card.getByTestId(`rim-cell-${party}-${cat}`);
+    await expect(cell).toHaveValue('no');
+    await cell.selectOption('ok');
     await card.getByTestId('rim-save').click();
     await expect(page.getByText('项目与房间已保存（1 列）')).toBeVisible();
     const saved = await call<RoomCategoriesAdmin>(page, 'get', '/api/admin/room-categories');
-    expect(saved.itemCategories[String(partyId)]).toBeDefined();
-    expect(saved.itemCategories[String(partyId)]).not.toContain(cat);
-    await expect(cell).toHaveValue('no');
-    await card.getByTestId(`rim-col-any-${party}`).click();
-    await expect(card.getByTestId(`rim-col-price-${party}`)).toHaveText('照价目表');
+    expect(saved.itemCategories[String(partyId)]).toContain(cat);
+    await expect(cell).toHaveValue('ok');
+    await cell.selectOption('no');
     await card.getByTestId('rim-save').click();
-    // 上一次保存的「已保存（1 列）」提示可能还在，不按提示认：存完按钮变回不能点，库里这一列回到没设
     await expect(card.getByTestId('rim-save')).toBeDisabled();
-    await expect.poll(async () => (await call<RoomCategoriesAdmin>(page, 'get', '/api/admin/room-categories')).itemCategories[String(partyId)]).toBeUndefined();
+    await expect.poll(async () => (await call<RoomCategoriesAdmin>(page, 'get', '/api/admin/room-categories')).itemCategories[String(partyId)] ?? []).not.toContain(cat);
   } finally {
     await unlinkPrice();
-    await call(page, 'put', '/api/admin/room-item-matrix', { types: [{ categoryId: partyId, categories: null, preferred: [] }] });
+    await call(page, 'put', '/api/admin/room-item-matrix', { types: [{ categoryId: partyId, categories: [], preferred: [] }] });
     const cur = (await call<Catalog>(page, 'get', '/api/catalog?all=1')).items.find((i) => i.id === itemId)!;
     await call(page, 'put', `/api/items/${itemId}`, { name: cur.name, category: cur.category, durationMinutes: 60, technicianRequired: true, price: 9900, active: false });
     const c = (await call<RoomCategoriesAdmin>(page, 'get', '/api/admin/room-categories')).categories.find((x) => x.id === partyId)!;

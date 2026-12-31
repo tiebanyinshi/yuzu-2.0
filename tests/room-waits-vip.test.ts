@@ -82,7 +82,7 @@ beforeAll(async () => {
     ['81', '合成技师81'],
     ['82', '合成技师82'],
   ] as const) {
-    const t = await api(ctx.app, ctx.owner, 'POST', '/api/admin/technicians', { techNo: no, name, gender: 'female', grade: 'professional' });
+    const t = await api(ctx.app, ctx.owner, 'POST', '/api/admin/technicians', { techNo: no, name, gender: 'female', grade: 'professional', allItems: true });
     expect(t.status).toBe(200);
   }
   const clock = (await api(ctx.app, ctx.clerk, 'GET', '/api/clockroom')).body as { technicians: { id: number; techNo: string }[] };

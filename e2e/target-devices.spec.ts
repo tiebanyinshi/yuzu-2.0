@@ -458,6 +458,7 @@ const tech = (id: number, techNo: string, name: string, extra: Partial<BoardTech
   name,
   gender: 'female',
   grade: 'professional',
+  allItems: extra.allItems ?? (extra.skillItems?.length ?? 0) === 0,
   skills: [],
   skillItems: [],
   active: true,

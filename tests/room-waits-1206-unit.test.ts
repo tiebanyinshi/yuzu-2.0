@@ -15,9 +15,10 @@ const spaOnly = { roomCategoryIds: [SPA], roomSpaceIds: [], ...kind };
 const room12 = { roomCategoryIds: [], roomSpaceIds: [12], ...kind };
 
 test('项目能不能在这间房做', async ({ step }) => {
-  await step('没配的哪间都能；配了房型的只在这一类；配了房间的只在这几间；两样都配取并集；没归到房型的房间只认单独勾的', () => {
+  await step('MC4 显式矩阵：未配置（null）默认不能做；配了房型/房间白名单的按白名单；没配白名单的按矩阵允许分类', () => {
     expect(itemRoomLimited(any)).toBe(false);
-    expect(itemFitsRoom(any, { spaceId: 99, categoryId: null, itemCategories: null })).toBe(true);
+    expect(itemFitsRoom(any, { spaceId: 99, categoryId: null, itemCategories: null })).toBe(false);
+    expect(itemFitsRoom(any, { spaceId: 99, categoryId: null, itemCategories: ['康疗'] })).toBe(true);
     expect(itemFitsRoom(spaOnly, { spaceId: 10, categoryId: SPA, itemCategories: null })).toBe(true);
     expect(itemFitsRoom(spaOnly, { spaceId: 11, categoryId: FOOT, itemCategories: null })).toBe(false);
     expect(itemFitsRoom(spaOnly, { spaceId: 12, categoryId: null, itemCategories: null })).toBe(false);
@@ -31,9 +32,9 @@ test('项目能不能在这间房做', async ({ step }) => {
 
 test('空出来的房间按排队先后留', async ({ step }) => {
   const free = [
-    { spaceId: 10, categoryId: SPA, itemCategories: null },
-    { spaceId: 11, categoryId: FOOT, itemCategories: null },
-    { spaceId: 12, categoryId: null, itemCategories: null },
+    { spaceId: 10, categoryId: SPA, itemCategories: ['康疗'] },
+    { spaceId: 11, categoryId: FOOT, itemCategories: ['康疗'] },
+    { spaceId: 12, categoryId: null, itemCategories: ['康疗'] },
   ];
 
   await step('排在前面的先挑、挑能做的第一间；一间房只留一位、一位只留一间；没有能做的就接着排', () => {

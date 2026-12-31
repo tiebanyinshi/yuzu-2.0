@@ -20,6 +20,7 @@ import { sweepShiftEnds } from '../src/server/modules/technician-shift-end';
 import { pinBusinessDayAwayFromNow } from './business-day-pin';
 import { api, login, PASSWORD, setup, type TestContext } from './helpers';
 import { checkinTag, seqTag, payInCash, addTechnician } from './desk-kit';
+import { allowAllRoomMatrix } from './room-kit';
 
 let ctx: TestContext;
 let spa = 0;
@@ -416,6 +417,7 @@ test('技师邀约与康美开单扩钟闭环（店主 2026-12-16 确认按推�
     clientKey: randomUUID(),
   });
   expect(imp.status, JSON.stringify(imp.body)).toBe(201);
+  await allowAllRoomMatrix(ctx);
   const ledger = (await api<SpaceLedger>(ctx.app, ctx.owner, 'GET', '/api/admin/spaces')).body;
   const s901 = ledger.spaces.find((s) => s.code === 'S301')!.id;
   const s902 = ledger.spaces.find((s) => s.code === 'S302')!.id;

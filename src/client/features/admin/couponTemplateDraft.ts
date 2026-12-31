@@ -15,6 +15,7 @@ export interface Draft {
   threshold: string;
   scope: CouponScope;
   scopeCategories: string[];
+  scopeCategoryIds: number[];
   scopeItems: number[];
   exchangeTarget: 'item' | 'ticket';
   /** 兑换券：兑换的项目；买一赠一：赠的项目（空 = 同买的项目） */
@@ -53,6 +54,7 @@ type TemplateBody = Pick<
   | 'threshold'
   | 'scope'
   | 'scopeCategories'
+  | 'scopeCategoryIds'
   | 'scopeItems'
   | 'exchangeItemId'
   | 'exchangeTicketTypeId'
@@ -107,6 +109,7 @@ export function draftOf(t: CouponTemplate | null, today: string, copy = false): 
       threshold: '',
       scope: 'all',
       scopeCategories: [],
+      scopeCategoryIds: [],
       scopeItems: [],
       exchangeTarget: 'item',
       exchangeItemId: null,
@@ -140,6 +143,7 @@ export function draftOf(t: CouponTemplate | null, today: string, copy = false): 
     threshold: t.threshold ? centsToInput(t.threshold) : '',
     scope: t.scope,
     scopeCategories: [...t.scopeCategories],
+    scopeCategoryIds: [...(t.scopeCategoryIds ?? [])],
     scopeItems: [...t.scopeItems],
     exchangeTarget: t.exchangeTicketTypeId !== null ? 'ticket' : 'item',
     // 买一赠一赠同一个项目时显示「同买的项目」
@@ -189,6 +193,7 @@ export function buildBody(d: Draft, lockedTemplate: CouponTemplate | null = null
     threshold: threshold ?? 0,
     scope: itemBound ? 'all' : d.scope,
     scopeCategories: !itemBound && d.scope === 'categories' ? d.scopeCategories : [],
+    scopeCategoryIds: !itemBound && d.scope === 'categories' ? d.scopeCategoryIds : [],
     scopeItems: !itemBound && d.scope === 'items' ? d.scopeItems : [],
     exchangeItemId: (exchange && d.exchangeTarget === 'item') || bogo ? d.exchangeItemId : null,
     exchangeTicketTypeId: exchange && d.exchangeTarget === 'ticket' ? d.exchangeTicketTypeId : null,
@@ -226,8 +231,8 @@ export function buildBody(d: Draft, lockedTemplate: CouponTemplate | null = null
     [giftOut && d.giftMaterialId === null, '请选择赠品出库的物料'],
     [giftOut && giftQtyMilli === null, '每份出库数量请填大于 0 的数（最多三位小数）'],
     [giftOut && d.giftWarehouseId === null, '请选择赠品从哪个仓出库'],
-    [!itemBound && d.scope === 'categories' && d.scopeCategories.length === 0, '请选择适用的部门'],
-    [!itemBound && d.scope === 'categories' && d.scopeCategories.length > 30, '指定部门最多选 30 个'],
+    [!itemBound && d.scope === 'categories' && d.scopeCategories.length === 0 && d.scopeCategoryIds.length === 0, '请选择适用的部门或项目分类'],
+    [!itemBound && d.scope === 'categories' && d.scopeCategories.length + d.scopeCategoryIds.length > 30, '指定部门与项目分类最多选 30 个'],
     [!itemBound && d.scope === 'items' && d.scopeItems.length === 0, '请选择适用的项目'],
     [!itemBound && d.scope === 'items' && d.scopeItems.length > 100, '指定项目最多选 100 个'],
     [d.validity === 'fixed' && (!ISO_DATE.test(d.validFrom) || !ISO_DATE.test(d.validTo)), '请填写有效期的起止日期'],

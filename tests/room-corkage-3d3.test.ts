@@ -17,7 +17,7 @@ import type { ServiceItem } from '../src/shared/types';
 import { pinBusinessDayAwayFromNow } from './business-day-pin';
 import { api, setup, type TestContext } from './helpers';
 import { checkinTag, seqTag, checkoutPreview, frontdeskChecksOk, addTechnician, chargeVisit } from './desk-kit';
-import { roomKit, importSpaces } from './room-kit';
+import { allowAllRoomMatrix, roomKit, importSpaces } from './room-kit';
 
 let ctx: TestContext;
 let foot = 0;
@@ -88,6 +88,7 @@ beforeAll(async () => {
   const cats = ((await api(ctx.app, ctx.owner, 'GET', '/api/admin/room-categories')).body as RoomCategoriesAdmin).categories;
   catId = cats.find((c) => c.active && c.businessTypes.includes('足浴'))!.id;
   await plan({});
+  await allowAllRoomMatrix(ctx);
 });
 afterAll(async () => ctx?.close());
 

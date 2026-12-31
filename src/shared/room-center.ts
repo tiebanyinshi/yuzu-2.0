@@ -144,6 +144,8 @@ export interface RoomCategory {
   department: RoomDepartment | null;
   /** 客房这一类的房型挂的客房房型（迁移 692，第 2 批 2e）：「新房费计价」打开以前这个房型下的客房按它收；别的种类、没选为 null */
   hotelRoomTypeId: number | null;
+  /** 价格表房间类型组头是否显式开启「开房派技师」（JG57）；开启的组允许配置「项目与房间」矩阵 */
+  groupDispatch?: boolean;
 }
 
 export interface RoomCategoriesAdmin {
@@ -180,13 +182,19 @@ export interface RoomCategoriesAdmin {
   leisureTypes: string[];
   /** 台位的业态（店主 2026-12-10：PS5、台球、乒乓球这些，休闲娱乐页「台位」里开台；后台「开单即占用」里选进台位的）：不是房间，不归房型、不进「还没归到房型」 */
   tableTypes: string[];
-  /** 店主 2026-12-15 需求 4：房型能做的项目分类（键是房型编号）；没设的房型不限 */
+  /** 按唯一项目分类 ID 存的房型可做列表（MC2 / MC3 / MC4，键是房型编号）；未配默认空（不能做） */
+  itemCategoryIds: Record<string, number[]>;
+  /** 按唯一项目分类 ID 存的房型首选列表（键是房型编号，必为 itemCategoryIds 对应列的子集） */
+  itemPreferredIds: Record<string, number[]>;
+  /** 唯一项目分类完整选项（按 sortOrder 排好，含 venueScope / guestDisplayName / hotkey 等） */
+  itemRoomGroups: import('./item-room-groups').ItemRoomGroupOption[];
+  /** 旧版按名称存的矩阵镜像（兼容历史读取） */
   itemCategories: Record<string, string[]>;
-  /** 店主 2026-12-15（FJ35）：房型首选的项目分类（键是房型编号）；首选的一定也能做 */
+  /** 旧版按名称存的首选镜像 */
   itemPreferred: Record<string, string[]>;
   /** 店主 2026-12-15 第 2 批：每个房型的收费方案（迁移 688）；没设的房型不在里面，价格总览里标「未定价」 */
   feePlans: RoomFeePlanView[];
-  /** 能勾的项目分类：在用、要技师的收银项目的分类（按项目的排序） */
+  /** 能勾的项目分类名列表（与 itemRoomGroups 中 venueScope === 'room' 对应） */
   itemCategoryOptions: string[];
   /** 客房（第 2 批 2e）：客房房型、客房房间归哪个房型、对不上的与还没建房间的空间 */
   hotel: HotelLinkAdmin;
@@ -407,9 +415,13 @@ export interface RoomCard {
   wormhole: { stay: { id: number; tagCode: string; gender: 'male' | 'female'; fee: number; openedAt: string } | null } | null;
   /** 并房：一起的几间（含自己；第一间是主房）；没并房为空 */
   merged: { spaceId: number; code: string }[];
-  /** 店主 2026-12-15 需求 4：这间房的房型能做的项目分类（后台「房间 → 房型与房价」设的）；没设、不限的为 null */
+  /** 房型能做的唯一项目分类 ID 列表（MC2 / MC4，空数组 = 均不能做） */
+  itemCategoryIds?: number[] | null;
+  /** 房型首选的唯一项目分类 ID 列表 */
+  preferredCategoryIds?: number[];
+  /** 旧版按名称存的房型能做项目分类镜像 */
   itemCategories: string[] | null;
-  /** 店主 2026-12-15（FJ35）：这间房的房型首选的项目分类（「房间 → 项目与房间」设的）；没设为空 */
+  /** 旧版按名称存的房型首选项目分类镜像 */
   preferredCategories: string[];
   /** 卡片上的四样：客人、技师、从什么时候起算已用时长、金额（没人用为 null） */
   guestText: string | null;

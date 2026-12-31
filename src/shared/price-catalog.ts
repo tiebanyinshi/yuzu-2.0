@@ -2,7 +2,6 @@
 // 《汤崎宝安全品类价目表 1119》六张表录成一份价目表数据集。价格以分存整数；三种价格形态——双价（专业价 / 资深价）、
 // 单价、无价格（待定价或免费，空值不存 0、页面不显示「0 元」）；服务费按比例存。时长一律分钟。
 
-import { massageScopeLabel, scopeProblem } from './massage-rooms';
 import type { LeisureSyncResult } from './leisure';
 import type { PriceImportRoomSyncPreview, PriceRoomSyncResult } from './price-room-sync';
 
@@ -53,7 +52,6 @@ export const PRICE_EXPECTED_COUNTS: Record<Exclude<PriceSheet, 'massage'>, numbe
 export const MASSAGE_SECTIONS = ['康疗', 'SPA', '中医', '面护', '头疗房', '大堂按摩', '加项', '助浴', '护理'] as const;
 /** 按摩及助浴全部可用板块（兼容旧表 9 板块与新版细分的康养、康美、头疗、足疗、采耳、小项） */
 export const MASSAGE_ALL_SECTIONS = ['康养', '康美', '康疗', 'SPA', '中医', '面护', '头疗', '头疗房', '足疗', '采耳', '大堂按摩', '小项', '加项', '助浴', '护理'] as const;
-export const isMassageSection = (section: string): boolean => (MASSAGE_ALL_SECTIONS as readonly string[]).includes(section);
 
 export type PriceKind = 'ticket' | 'night_ticket' | 'meal_ticket' | 'service_fee' | 'play_pass' | 'entertainment' | 'room_type' | 'party_room' | 'dining_room' | 'massage';
 
@@ -81,6 +79,16 @@ export interface PriceVariant {
   note?: string;
 }
 
+export interface MassageItemAux {
+  clockKind: 'single' | 'double' | null;
+  prepMinutes: number | null;
+  strength: 'light' | 'medium' | 'strong' | null;
+  essentialOil: boolean;
+  heatTherapy: boolean;
+  popular: boolean;
+  noServiceFee: boolean;
+}
+
 export interface PriceCatalogEntry {
   id?: number;
   /** 版本号（第三批）：改价、停用带着读到的版本，别人先改了就拒绝；导入预览里的条目没有 */
@@ -88,6 +96,12 @@ export interface PriceCatalogEntry {
   sheet: PriceSheet;
   kind: PriceKind;
   section: string;
+  /** 按摩及助浴条目归属的唯一项目分类 ID（item_room_groups.id，MC3）；section 保留作导出与历史兼容镜像 */
+  roomGroupId?: number | null;
+  /** 生效中按摩条目关联的收银项目 ID（MC1 新建后顺手勾技师 / MC5 辅助属性保存用） */
+  linkedItemId?: number | null;
+  /** MC5：并入全品类价目表按摩编辑弹窗的辅助属性（只读/写入关联收银项目，不落 price_catalog_entries） */
+  aux?: MassageItemAux | null;
   category: string;
   code: string;
   /**
@@ -237,10 +251,16 @@ export function priceCounts(entries: Pick<PriceCatalogEntry, 'sheet' | 'kind' | 
   const live = entries.filter((e) => e.active && e.kind !== 'service_fee' && !priceKindMoved(e.kind));
   const counts = PRICE_SHEETS.map((sheet) => {
     const mine = live.filter((e) => e.sheet === sheet);
-    // 按摩及助浴导进来几项就是几项（店主 2026-12-26，PC43）：只列各板块几项，不和固定的项数比
+    // 按摩及助浴导进来几项就是几项（店主 2026-12-26，PC43；MC3 支持任意自定义唯一分类名）
     if (sheet === 'massage') {
-      const parts = MASSAGE_ALL_SECTIONS.map((s) => ({ name: s, n: mine.filter((e) => e.section === s).length })).filter((p) => p.n > 0);
-      return { sheet, name: PRICE_SHEET_NAMES[sheet], expected: mine.length, actual: mine.length, parts: parts.map((p) => ({ name: p.name, expected: p.n, actual: p.n })) };
+      const bySec = new Map<string, number>();
+      for (const s of MASSAGE_ALL_SECTIONS) bySec.set(s, 0);
+      for (const e of mine) {
+        const s = e.section || '未分类';
+        bySec.set(s, (bySec.get(s) ?? 0) + 1);
+      }
+      const parts = [...bySec].filter(([, n]) => n > 0).map(([name, n]) => ({ name, expected: n, actual: n }));
+      return { sheet, name: PRICE_SHEET_NAMES[sheet], expected: mine.length, actual: mine.length, parts };
     }
     return { sheet, name: PRICE_SHEET_NAMES[sheet], expected: PRICE_EXPECTED_COUNTS[sheet], actual: mine.length, parts: [] };
   });
@@ -291,7 +311,6 @@ export function entryFacts(e: PriceCatalogEntry, yuan: (cents: number) => string
   if (e.unitsCount !== null) facts.push(e.sheet === 'entertainment' ? `${e.unitsCount} 台` : `${e.unitsCount} 间`);
   if (e.roomNumbers.length) facts.push(e.roomNumbers.length > 4 ? `${e.roomNumbers[0]}–${e.roomNumbers[e.roomNumbers.length - 1]}（${e.roomNumbers.length} 个）` : e.roomNumbers.join('、'));
   if (e.venues.length) facts.push(e.venues.map((v) => PRICE_VENUE_LABELS[v]).join(' / '));
-  if (e.sheet === 'massage' && !['助浴', '护理'].includes(e.section)) facts.push(`${e.massageRoomTypes ? '支持房型' : '按板块'} · ${massageScopeLabel(e.section, e.massageRoomTypes)}`);
   if (e.gender) facts.push(`适用 ${PRICE_GENDER_LABELS[e.gender]}`);
   return facts;
 }
@@ -451,10 +470,8 @@ export function priceEntryProblems(e: PriceCatalogEntry): string[] {
   len(e.highlight, 400, '项目亮点');
   if (KIND_SHEET[e.kind] !== e.sheet) out.push(`「${PRICE_KIND_LABELS[e.kind]}」不属于${PRICE_SHEET_NAMES[e.sheet]}`);
   if (priceKindMoved(e.kind)) out.push(PRICE_MOVED_HINT);
-  const roomProblem = scopeProblem(e.section, e.massageRoomTypes);
-  if (e.massageRoomTypes && e.sheet !== 'massage') out.push('仅按摩及助浴可以指定支持房型');
-  if (roomProblem) out.push(roomProblem);
-  if (e.sheet === 'massage' && !isMassageSection(e.section)) out.push(`板块不存在：要是 ${MASSAGE_ALL_SECTIONS.join('、')} 之一`);
+  // MC2 / MC3：按摩及助浴不再限制在写死的板块名单，亦不再校验支持房型（排房唯一由房间矩阵管）
+  if (e.sheet === 'massage' && !e.section.trim() && !(e.roomGroupId && e.roomGroupId > 0)) out.push('请选择项目分类');
   if ((e.kind === 'service_fee') !== (e.priceMode === 'rate')) out.push(e.kind === 'service_fee' ? '服务费按比例填' : '只有服务费按比例填');
   if (e.priceMode === 'rate' && (e.rateBp === null || !Number.isInteger(e.rateBp) || e.rateBp < 1 || e.rateBp > 10000)) out.push('比例要在 0.01% 到 100% 之间');
   if (e.priceMode === 'dual' && (e.priceCents === null || e.price2Cents === null)) out.push('双价要填专业价和资深价');
@@ -564,7 +581,6 @@ export function priceChangeLines(before: PriceCatalogEntry | null, after: PriceC
     时段: windowText(e.windowStart, e.windowEnd),
     [e.sheet === 'entertainment' ? '台位' : '间数']: e.unitsCount === null ? '' : String(e.unitsCount),
     房号: e.roomNumbers.join(' '),
-    支持房型: e.sheet === 'massage' ? massageScopeLabel(e.section, e.massageRoomTypes) : '',
     适用房型: e.venues.map((v) => PRICE_VENUE_LABELS[v]).join(' / '),
     适用性别: e.gender ? PRICE_GENDER_LABELS[e.gender] : '',
     能否下单: e.orderable ? '可下单' : '不可下单',
@@ -631,7 +647,9 @@ export function priceCategoryOf(e: Pick<PriceCatalogEntry, 'sheet' | 'kind' | 's
       };
       const hit = extra[e.section];
       if (hit) return { code: hit[0], name: e.section, group: PRICE_SHEET_NAMES.massage, sort: sheetSort + hit[1] };
-      return { code: 'massage.99', name: e.section || '其他', group: PRICE_SHEET_NAMES.massage, sort: sheetSort + 99 };
+      const custom = e.section.trim();
+      if (custom) return { code: `massage.u.${custom.slice(0, 20)}`, name: custom, group: PRICE_SHEET_NAMES.massage, sort: sheetSort + 50 };
+      return { code: 'massage.99', name: '其他', group: PRICE_SHEET_NAMES.massage, sort: sheetSort + 99 };
     }
   }
 }

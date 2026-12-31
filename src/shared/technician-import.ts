@@ -24,6 +24,8 @@ export interface TechnicianImportRow {
   heightCm: number | null;
   weightKg: number | null;
   star: number | null;
+  /** MC1：选填「可做项目分类」，按唯一分类名展开当前在用项目 ID 写入 skill_item_ids */
+  skillCategories?: string[];
 }
 
 /** 网页导入（8.2.2）：性别可以不写，解析出来是 null，新建时再要 */
@@ -48,10 +50,11 @@ const COLUMNS: Record<string, string[]> = {
   height: ['身高', 'height'],
   weight: ['体重', 'weight'],
   star: ['星级', '技师星级', 'star'],
+  skillCategories: ['可做项目分类', '项目分类', '可做分类', 'skill_categories'],
 };
 
 /** 模板下载与页面上的「认得的表头」用 */
-export const TECHNICIAN_IMPORT_HEADERS = ['工号', '姓名', '花名', '性别', '电话', '组别', '身高（厘米）', '体重（公斤）', '星级', '技师等级', '入职日期'] as const;
+export const TECHNICIAN_IMPORT_HEADERS = ['工号', '姓名', '花名', '性别', '电话', '组别', '身高（厘米）', '体重（公斤）', '星级', '技师等级', '入职日期', '可做项目分类'] as const;
 
 const CN_NUM: Record<string, number> = { 一: 1, 二: 2, 两: 2, 三: 3, 四: 4, 五: 5, 六: 6, 七: 7, 八: 8, 九: 9, 十: 10 };
 
@@ -192,6 +195,17 @@ function parseTable(table: string[][], opts: { gradeMap?: Record<string, TechGra
     if (weightKg === undefined) problems.push(`体重「${at(r, 'weight')}」应为 30–200 公斤（写「斤」的按一半算）`);
     const star = parseStar(at(r, 'star'));
     if (star === undefined) problems.push(`星级「${at(r, 'star')}」应为 1–10（如 3、3星、三星）`);
+    const rawCats = at(r, 'skillCategories');
+    const skillCategories = rawCats
+      ? [
+          ...new Set(
+            rawCats
+              .split(/[,，、;；/]/)
+              .map((s) => s.trim())
+              .filter(Boolean),
+          ),
+        ]
+      : [];
     if (problems.length) {
       errors.push({ line, message: problems.join('；') });
       continue;
@@ -210,6 +224,7 @@ function parseTable(table: string[][], opts: { gradeMap?: Record<string, TechGra
       heightCm: heightCm ?? null,
       weightKg: weightKg ?? null,
       star: star ?? null,
+      ...(skillCategories.length > 0 ? { skillCategories } : {}),
     });
   }
   if (rows.length + errors.length > TECHNICIAN_IMPORT_MAX_ROWS) {

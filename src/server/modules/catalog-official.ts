@@ -27,7 +27,7 @@ import { parse } from '../lib/validate';
 import { productWrite } from './product-library-hook';
 import { writeItem } from './catalog';
 import { setTxTimeouts } from './frontdesk';
-import { assertChoices, assertMassageListed, entriesOf, lockServiceItems, lockStoreCatalog, massageState, runRoomsSync, sectionOf, syncCatalogItems, type MassageState } from './price-catalog';
+import { assertChoices, assertMassageListed, ensureMassageGroups, entriesOf, lockServiceItems, lockStoreCatalog, massageState, sectionOf, syncCatalogItems, type MassageState } from './price-catalog';
 
 const APPLIED_KEY = 'catalog_official_applied';
 type Applied = { clientKey: string; planHash: string; at: string; staffId: number; staffName: string; updated: number; created: number; stopped?: number; categories?: Record<string, string> };
@@ -194,8 +194,10 @@ export async function applyOfficialPlan(deps: Pick<Deps, 'sql'>, raw: unknown, c
     const set = await activeSet(tx);
     if (set) {
       await tx`SELECT id FROM price_catalog_sets WHERE id = ${set.id} FOR UPDATE`;
+      const setEntries = await entriesOf(tx, set.id);
+      await ensureMassageGroups(tx, setEntries);
       await lockServiceItems(tx);
-      const state = await massageState(tx, await entriesOf(tx, set.id));
+      const state = await massageState(tx, setEntries);
       if (planHashOf(priceRows(state)) !== input.planHash) throw stale();
       assertMassageListed(state.plan);
       assertChoices(state.plan, input.itemCategories ?? {});
@@ -281,11 +283,7 @@ export function registerCatalogOfficialRoutes(app: FastifyInstance, deps: Deps) 
   app.get('/api/admin/catalog/official', { preHandler: guard('catalog.manage') }, async () => officialPlan(deps.sql));
   app.post('/api/admin/catalog/official', { preHandler: guard('catalog.manage'), ...productWrite(deps, '套用技师项目正式表') }, async (req) => {
     const ctx = ctxOf(req);
-    const { result, made } = await applyOfficialPlan(deps, req.body, ctx);
-    // 新建的归到按摩项目分类、项目与房间：没做成不影响已经套用的，留痕、亮提示、能重新同步（sync-run.ts）
-    if (made?.keys.length) {
-      await runInStore(DEFAULT_STORE_ID, () => runRoomsSync(deps, ctx, '套用技师项目正式表', { setId: made.setId, onlyEntryKeys: made.keys, opKey: parse(ApplyInput, req.body).clientKey }));
-    }
+    const { result } = await applyOfficialPlan(deps, req.body, ctx);
     return result;
   });
 }

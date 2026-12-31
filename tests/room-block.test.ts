@@ -13,7 +13,7 @@ import { settleRoomWaits } from '../src/server/modules/room-waits';
 import { createStaff } from '../src/server/modules/staff';
 import { api, login, PASSWORD, setup, type TestContext, errCode } from './helpers';
 import { checkinTag, seqTag, addItem, addTechnician } from './desk-kit';
-import { roomKit, importSpaces } from './room-kit';
+import { roomKit, importSpaces, allowAllRoomMatrix } from './room-kit';
 
 let ctx: TestContext;
 let manager: string; // 客户经理：看不了房态中心，也不能改房态
@@ -82,6 +82,7 @@ beforeAll(async () => {
   // 技师到房核对手牌默认开；这里测的是开房即上钟的流程，先关掉（与 room-center.test.ts 一样）。清洁完成以后还要查房（待查）
   const rc = (await api(ctx.app, ctx.owner, 'GET', '/api/admin/room-center-rules')).body;
   expect((await api(ctx.app, ctx.owner, 'PUT', '/api/admin/room-center-rules', { ...rc, tagCheck: false, inspectStep: true })).status).toBe(200);
+  await allowAllRoomMatrix(ctx);
 });
 afterAll(async () => ctx?.close());
 

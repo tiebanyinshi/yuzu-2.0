@@ -10,7 +10,7 @@ import { afterAll, beforeAll, expect } from 'vitest';
 import { test } from './steps';
 import { api, setup, type TestContext } from './helpers';
 import { checkinTag, seqTag, addItem, addTechnician } from './desk-kit';
-import { importSpaces } from './room-kit';
+import { allowAllRoomMatrix, importSpaces } from './room-kit';
 
 let ctx: TestContext;
 let spa = 0;
@@ -67,6 +67,7 @@ beforeAll(async () => {
   expect((await api(ctx.app, ctx.owner, 'PUT', '/api/admin/technicians/rules', { enabled: true })).status).toBe(200);
   const rc = (await api(ctx.app, ctx.owner, 'GET', '/api/admin/room-center-rules')).body;
   expect((await api(ctx.app, ctx.owner, 'PUT', '/api/admin/room-center-rules', { ...rc, tagCheck: false })).status).toBe(200);
+  await allowAllRoomMatrix(ctx);
 });
 afterAll(async () => ctx.close());
 

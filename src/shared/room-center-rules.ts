@@ -92,14 +92,15 @@ export interface RoomCenterRules {
    */
   inspectStep: boolean;
   /**
-   * 店主 2026-12-15 需求 4：房型能做哪几类康美项目（键是房型编号，值是收银项目的分类）。休息大厅只做大堂的局部项目、足浴房做大堂项目加足浴类……
-   * 没设的房型不限（升级前一样）；设了空的一样都不做。项目自己配了可用房型、房间的照项目的（docs/CRM_ROOM_FLOW.md 第 54 节，待确认 RF81）
+   * 房型能做哪几类按摩项目（MC2 / MC3 / MC4，店主 2026-12-31）：键是房型编号，值是唯一项目分类 ID（item_room_groups.id）数组。
+   * 取消「不限 / 照价目表」隐式状态：未配置的房型列或新增分类默认「不能做」。
    */
+  itemCategoryIds: Record<string, number[]>;
+  /** 房型首选的项目分类（键是房型编号，值是唯一项目分类 ID 数组；必为 itemCategoryIds 对应列的子集） */
+  itemPreferredIds: Record<string, number[]>;
+  /** 旧版按分类名存的矩阵镜像（兼容历史读取与审计展示） */
   itemCategories: Record<string, string[]>;
-  /**
-   * 店主 2026-12-15（FJ24、FJ35，docs/ROOM_BILLING_1215.md 第 5 节）：「房间 → 项目与房间」里每个房型「首选」的项目分类（键是房型编号）。
-   * 首选的一定也能做（没设能做的房型不限，首选照样记）；自动排房、先选项目时首选的房型排前面，首选都满了推能做的、前台确认才排进去
-   */
+  /** 旧版按分类名存的首选镜像 */
   itemPreferred: Record<string, string[]>;
   /**
    * 店主 2026-12-15 需求 2：今日过夜标准（分）。退房、收银台结账时把这间房客人的按摩（照按摩礼遇的口径，打折、改价以后的）加起来，
@@ -148,6 +149,8 @@ export const DEFAULT_ROOM_CENTER_RULES: RoomCenterRules = {
   autoExcluded: [],
   roomPrice: { enabled: true, graceMinutes: 10 },
   inspectStep: true,
+  itemCategoryIds: {},
+  itemPreferredIds: {},
   itemCategories: {},
   itemPreferred: {},
   overnightStandard: 0,
@@ -197,6 +200,8 @@ export function normalizeRoomCenterRules(raw: unknown): RoomCenterRules {
       graceMinutes: num(r.roomPrice?.graceMinutes, DEFAULT_ROOM_CENTER_RULES.roomPrice.graceMinutes),
     },
     inspectStep: typeof r.inspectStep === 'boolean' ? r.inspectStep : DEFAULT_ROOM_CENTER_RULES.inspectStep,
+    itemCategoryIds: normalizeItemCategoryIds(r.itemCategoryIds),
+    itemPreferredIds: preferredIdsWithin(normalizeItemCategoryIds(r.itemPreferredIds), normalizeItemCategoryIds(r.itemCategoryIds)),
     itemCategories: normalizeItemCategories(r.itemCategories),
     itemPreferred: preferredWithin(normalizeItemCategories(r.itemPreferred), normalizeItemCategories(r.itemCategories)),
     overnightStandard:
@@ -256,7 +261,39 @@ export const MAX_ROOM_ITEM_CATEGORIES = 40;
 export const MAX_ITEM_CATEGORY_LENGTH = 20;
 export const MAX_ROOM_ITEM_CATEGORY_ROOMS = 100;
 
-/** 房型能做的项目分类补齐：键是正整数的房型编号，值去空白、去重；别的丢掉 */
+/** 房型能做的项目分类 ID 补齐（MC3 / MC4）：键是正整数房型编号，值是正整数唯一项目分类 ID 数组（去重） */
+export function normalizeItemCategoryIds(raw: unknown): Record<string, number[]> {
+  if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return {};
+  const out: Record<string, number[]> = {};
+  for (const [k, v] of Object.entries(raw as Record<string, unknown>).slice(0, MAX_ROOM_ITEM_CATEGORY_ROOMS)) {
+    if (!/^[1-9]\d{0,17}$/.test(k) || !Array.isArray(v)) continue;
+    const list = v.map((c) => (typeof c === 'number' ? c : typeof c === 'string' && /^[1-9]\d*$/.test(c) ? Number(c) : NaN)).filter((c) => Number.isInteger(c) && c > 0);
+    out[k] = [...new Set(list)].slice(0, MAX_ROOM_ITEM_CATEGORIES);
+  }
+  return out;
+}
+
+/** 首选 ID 只留能做列表里的（MC4：没有「不限」，不在 allowed[k] 里的一律剔除） */
+function preferredIdsWithin(preferred: Record<string, number[]>, allowed: Record<string, number[]>): Record<string, number[]> {
+  const out: Record<string, number[]> = {};
+  for (const [k, list] of Object.entries(preferred)) {
+    const ok = allowed[k];
+    if (!ok || ok.length === 0) continue;
+    const kept = list.filter((id) => ok.includes(id));
+    if (kept.length) out[k] = kept;
+  }
+  return out;
+}
+
+/** 这个房型首选的项目分类 ID；没设或房间没归房型为空 */
+export const itemPreferredIdsOf = (rules: Pick<RoomCenterRules, 'itemPreferredIds'>, categoryId: number | null): number[] =>
+  categoryId === null ? [] : (rules.itemPreferredIds[String(categoryId)] ?? []);
+
+/** 这个房型能做的项目分类 ID（MC4：没设的返回空数组即「不能做」，除非尚处于未迁旧规则只有 itemCategories） */
+export const itemCategoryIdsOf = (rules: Pick<RoomCenterRules, 'itemCategoryIds'>, categoryId: number | null): number[] | null =>
+  categoryId === null ? null : (rules.itemCategoryIds[String(categoryId)] ?? null);
+
+/** 房型能做的项目分类补齐（旧名称镜像）：键是正整数的房型编号，值去空白、去重；别的丢掉 */
 export function normalizeItemCategories(raw: unknown): Record<string, string[]> {
   if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return {};
   const out: Record<string, string[]> = {};

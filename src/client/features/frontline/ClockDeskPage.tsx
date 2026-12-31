@@ -37,7 +37,7 @@ import {
 import { matchesQuery, normalizeQuery } from '@shared/pinyin-initials';
 import { spaceLabel } from '@shared/spaces';
 import { LEAVE_TYPE_LABELS, shiftTimeText, type LeaveType } from '@shared/technician-admin';
-import { CALL_TYPE_LABELS, gradeLabel, skillsLimited, skillsText, type CallType } from '@shared/technicians';
+import { CALL_TYPE_LABELS, gradeLabel, skillsText, type CallType } from '@shared/technicians';
 import { api, errorMessage } from '../../lib/api';
 import { useLivePoll } from '../../lib/livePoll';
 import { useServerNow } from '../../lib/serverClock';
@@ -240,7 +240,7 @@ export function ClockDeskPage() {
     t.name,
     t.nickname,
     kindOf(t),
-    ...(skillsLimited(t) ? [...t.skills, ...t.skillItems.map((x) => x.name)] : ['全部']),
+    ...(t.allItems ? ['全部'] : t.skillItems.map((x) => x.name)),
     TECH_FILTER_LABELS[stateOf(t)],
     genderText(t),
     gradeLabel(t.grade),
@@ -958,7 +958,7 @@ export function ClockDeskPage() {
         </>
       ),
     },
-    { key: 'skills', header: '会做', cellClassName: 'max-w-[180px] truncate text-ink-2', cell: (t) => (skillsLimited(t) ? skillsText(t) : '全部') },
+    { key: 'skills', header: '会做', cellClassName: 'max-w-[180px] truncate text-ink-2', cell: (t) => skillsText(t) },
     { key: 'shift', header: '班次', cellClassName: 'text-ink-2', cell: (t) => (t.restToday ? '今天排休' : (t.shiftToday?.name ?? '—')) },
     {
       key: 'state',
@@ -1224,7 +1224,7 @@ export function ClockDeskPage() {
                   {genderText(sel)} · {gradeLabel(sel.grade)}
                   {sel.rejectStreak ? <span className="font-semibold text-clay"> · {streakText(sel)}</span> : ''}
                 </li>
-                <li>会做：{skillsLimited(sel) ? skillsText(sel) : '全部'}</li>
+                <li>会做：{skillsText(sel)}</li>
                 {sel.startOverdue && (
                   <li className="rounded-md border border-clay/40 bg-clay-soft px-2.5 py-1.5 font-semibold text-clay" data-testid="clock-detail-start-overdue">
                     接单满 10 分钟未在对应终端起钟：{sel.startOverdue.roomLabel ? `${sel.startOverdue.roomLabel} · ` : ''}手牌 {sel.startOverdue.tagCode} · {sel.startOverdue.itemName}

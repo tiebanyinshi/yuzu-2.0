@@ -228,6 +228,7 @@ type BookingQueryRow = Omit<TechMobileBookingItem, 'itemName' | 'itemMinutes' | 
   itemName: string | null;
   itemTier: 'standard' | 'professional' | 'premium' | null;
   category: string | null;
+  roomGroupId: number | null;
   durationMinutes: number | null;
   techConfirmStatus: TechConfirmStatus | null;
 };
@@ -245,7 +246,7 @@ export async function listMyBookings(
   const [rows, comm] = await Promise.all([
     db<BookingQueryRow[]>`
       SELECT b.id, b.booking_no, b.status, b.stage, b.booking_type, b.guest_name, b.tag_code,
-             b.item_id, i.name AS item_name, b.item_tier, i.category, i.duration_minutes,
+             b.item_id, i.name AS item_name, b.item_tier, i.category, i.room_group_id::int AS room_group_id, i.duration_minutes,
              b.starts_at, b.ends_at, b.business_date::text AS business_date, b.note,
              b.tech_confirm_status, b.tech_confirm_pushed_at, b.tech_confirmed_at, b.tech_decline_reason, b.version
       FROM bookings b
@@ -268,7 +269,7 @@ export async function listMyBookings(
   ];
   const priced = itemIds.length ? await loadPricedItems(db, itemIds) : new Map();
 
-  const items: TechMobileBookingItem[] = rows.map(({ itemId, itemTier, category, durationMinutes, ...r }) => {
+  const items: TechMobileBookingItem[] = rows.map(({ itemId, itemTier, category, roomGroupId, durationMinutes, ...r }) => {
     const p = itemId !== null ? priced.get(itemId) : null;
     const tier = itemTier ?? tech.grade;
     const priceCents = p ? (p.prices.find((x: { tier: string; price: number }) => x.tier === tier)?.price ?? p.prices[0]?.price ?? 0) : 0;
@@ -276,6 +277,7 @@ export async function listMyBookings(
     const est = comm
       ? lineCommission(comm.current.rules, {
           itemId,
+          roomGroupId,
           tier,
           quantity: 1,
           amount: priceCents,
@@ -981,6 +983,7 @@ export async function getMyCommission(db: Db, deps: Deps, actor: Actor, tech: Li
         callType: CallType;
         star: number | null;
         category: string | null;
+        roomGroupId?: number | null;
         duration: number | null;
         plannedMinutes: number | null;
         startedAt: string | null;
@@ -1040,6 +1043,7 @@ export async function getMyCommission(db: Db, deps: Deps, actor: Actor, tech: Li
     const mins = unsettledMinutes[idx] ?? null;
     const c = lineCommission(comm.current.rules, {
       itemId: u.itemId === null ? null : Number(u.itemId),
+      roomGroupId: u.roomGroupId ?? null,
       tier: u.tier,
       quantity: u.quantity,
       amount: u.amount,

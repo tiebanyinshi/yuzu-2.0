@@ -372,9 +372,36 @@ export function CommissionCard() {
           name: i.prices.length > 1 ? `${i.name}（${TECH_TIER_LABELS[p.tier]}）` : i.name,
           price: p.price,
           // 按分钟的按项目时长（一钟做满）试算
-          rotation: lineCommission(rules, { itemId: i.id, tier: p.tier, quantity: 1, amount: p.price, callType: 'rotation', category: i.category, minutes: i.durationMinutes }),
-          designated: lineCommission(rules, { itemId: i.id, tier: p.tier, quantity: 1, amount: p.price, callType: 'designated', category: i.category, minutes: i.durationMinutes }),
-          call: lineCommission(rules, { itemId: i.id, tier: p.tier, quantity: 1, amount: p.price, callType: 'call', category: i.category, minutes: i.durationMinutes }),
+          rotation: lineCommission(rules, {
+            itemId: i.id,
+            roomGroupId: i.roomGroupId ?? null,
+            tier: p.tier,
+            quantity: 1,
+            amount: p.price,
+            callType: 'rotation',
+            category: i.category,
+            minutes: i.durationMinutes,
+          }),
+          designated: lineCommission(rules, {
+            itemId: i.id,
+            roomGroupId: i.roomGroupId ?? null,
+            tier: p.tier,
+            quantity: 1,
+            amount: p.price,
+            callType: 'designated',
+            category: i.category,
+            minutes: i.durationMinutes,
+          }),
+          call: lineCommission(rules, {
+            itemId: i.id,
+            roomGroupId: i.roomGroupId ?? null,
+            tier: p.tier,
+            quantity: 1,
+            amount: p.price,
+            callType: 'call',
+            category: i.category,
+            minutes: i.durationMinutes,
+          }),
         })),
       )
     : [];
@@ -408,7 +435,7 @@ export function CommissionCard() {
           <Segmented
             ariaLabel="提成方式"
             value={perMinute ? 'minute' : 'fixed'}
-            onChange={(v) => editable && setPerMinute(v === 'minute' ? toMinuteDraft(tangqiMinutePreset(techItems)) : null)}
+            onChange={(v) => editable && setPerMinute(v === 'minute' ? toMinuteDraft(tangqiMinutePreset(techItems, q.data.itemRoomGroups ?? [])) : null)}
             options={[
               { value: 'minute', label: '按分钟（实际分钟 × 板块单价）', disabled: !editable },
               { value: 'fixed', label: '每钟固定金额（专业 / 资深）', disabled: !editable },
@@ -417,7 +444,7 @@ export function CommissionCard() {
             data-testid="commission-mode"
           />
         </Field>
-        {perMinute && <PerMinuteEditor value={perMinute} onChange={setPerMinute} techItems={techItems} disabled={!editable} />}
+        {perMinute && <PerMinuteEditor value={perMinute} onChange={setPerMinute} techItems={techItems} itemRoomGroups={q.data.itemRoomGroups ?? []} disabled={!editable} />}
         <Field label="扩钟提成（元 / 钟）" hint="如有扩钟情况，在「实际分钟 × 板块单价」（或基础提成）上额外加上此固定金额；实际发放仍需到「技师管理 → 扩钟提成」页面确认金额，填 0 表示不额外加。">
           <Input
             value={callBonus}

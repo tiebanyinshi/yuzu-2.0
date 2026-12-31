@@ -72,6 +72,8 @@ export interface CouponTerms {
   scope: CouponScope;
   /** 指定部门：门票、客房、价目表的分类、其他（手动金额、赔偿等）、未分类（与部门营业额快照同一口径） */
   scopeCategories: string[];
+  /** 按摩及助浴项目分类 ID 列表（item_room_groups.id，MC3：改名不影响核销） */
+  scopeCategoryIds?: number[];
   /** 指定价目项目 */
   scopeItems: number[];
   /** 兑换券：兑换哪个价目项目，或哪个票种（二选一）；买一赠一券：赠的项目（exchangeItemId） */
@@ -144,6 +146,8 @@ export interface CouponLine {
   callType?: 'designated' | 'rotation' | null;
   /** 按价格表收的房费明细（5e-1）是哪个房间类型（价格表的组名，没归组的用房型名）；别的明细为空（JG20：包房房费折扣按它认） */
   roomGroup?: string | null;
+  /** 按摩项目的唯一项目分类 ID（item_room_groups.id，MC3）；非按摩项目为空 */
+  roomGroupId?: number | null;
 }
 
 export type CouponEvaluation = { usable: true; amount: number; lineIds: number[]; base: number } | { usable: false; reason: string; base: number };
@@ -157,8 +161,11 @@ export type CouponEvaluation = { usable: true; amount: number; lineIds: number[]
  */
 export const ROOM_COUPON_COVERS_PRICED_ROOMS = false;
 
-/** 限部门的券认不认这一行：部门对上；房费另见 ROOM_COUPON_COVERS_PRICED_ROOMS。券的部门判断只在这里 */
-export function couponCategoryMatches(categories: readonly string[], l: Pick<CouponLine, 'category' | 'roomGroup'>): boolean {
+/** 限部门的券认不认这一行：按摩项目优先按唯一分类 ID（scopeCategoryIds）核对，兼容未迁老券与非按摩部门按名称核对 */
+export function couponCategoryMatches(categories: readonly string[], l: Pick<CouponLine, 'category' | 'roomGroup' | 'roomGroupId'>, categoryIds?: readonly number[]): boolean {
+  if (l.roomGroupId !== undefined && l.roomGroupId !== null && categoryIds && categoryIds.length > 0) {
+    return categoryIds.includes(l.roomGroupId);
+  }
   if (categories.includes(l.category)) return true;
   return ROOM_COUPON_COVERS_PRICED_ROOMS && !!l.roomGroup && categories.includes('客房');
 }
@@ -175,7 +182,7 @@ export function couponCoversRoomStay(t: Pick<CouponTerms, 'kind' | 'scope' | 'sc
 const inScope = (t: CouponTerms, l: CouponLine) =>
   // 点钟券（8.1.40）：只认客人点名的技师项目
   (!t.designatedOnly || l.callType === 'designated') &&
-  (t.scope === 'all' || (t.scope === 'categories' ? couponCategoryMatches(t.scopeCategories, l) : l.itemId !== null && t.scopeItems.includes(l.itemId)));
+  (t.scope === 'all' || (t.scope === 'categories' ? couponCategoryMatches(t.scopeCategories, l, t.scopeCategoryIds) : l.itemId !== null && t.scopeItems.includes(l.itemId)));
 
 /**
  * 这张券在这些明细上能抵多少（不找零）：
@@ -227,7 +234,10 @@ function evaluateBogo(t: CouponTerms, lines: readonly CouponLine[]): CouponEvalu
 export const discountText = (ratePercent: number) => `${Number((ratePercent / 10).toFixed(1))} 折`;
 
 /** 券的一句话说明：「代金券 ¥50 · 满 ¥200 可用 · 限门票」「8.8 折 · 最多减 ¥30」「兑换 搓澡 1 份」 */
-export function couponTermsText(t: CouponTerms, names: { items?: Record<number, string>; ticketTypes?: Record<number, string> } = {}): string {
+export function couponTermsText(
+  t: CouponTerms,
+  names: { items?: Record<number, string>; ticketTypes?: Record<number, string>; groupNames?: Record<number, string>; nonGroupCategories?: ReadonlySet<string> } = {},
+): string {
   const parts: string[] = [];
   if (t.kind === 'cash') parts.push(`代金券 ${formatYuan(t.faceValue ?? 0)}`);
   else if (t.kind === 'discount') parts.push(discountText(t.ratePercent ?? 100));
@@ -243,7 +253,12 @@ export function couponTermsText(t: CouponTerms, names: { items?: Record<number, 
   const itemBound = t.kind === 'exchange' || t.kind === 'bogo';
   if (!itemBound && t.threshold > 0) parts.push(`满 ${formatYuan(t.threshold)} 可用`);
   if (t.maxOff !== null) parts.push(`${itemBound ? '最多抵' : '最多减'} ${formatYuan(t.maxOff)}`);
-  if (!itemBound && t.scope === 'categories') parts.push(`限${t.scopeCategories.join('、')}`);
+  if (!itemBound && t.scope === 'categories') {
+    const idLabels = (t.scopeCategoryIds ?? []).map((id) => names.groupNames?.[id]).filter((n): n is string => Boolean(n));
+    const extraNonGroup = names.nonGroupCategories ? t.scopeCategories.filter((c) => names.nonGroupCategories!.has(c)) : [];
+    const labels = idLabels.length > 0 ? [...new Set([...idLabels, ...extraNonGroup])] : t.scopeCategories;
+    if (labels.length > 0) parts.push(`限${labels.join('、')}`);
+  }
   if (!itemBound && t.scope === 'items') parts.push(`限 ${t.scopeItems.length} 个项目`);
   const limits = couponLimitText(t);
   if (limits) parts.push(limits);
@@ -375,6 +390,8 @@ export interface CouponBatch {
 export interface CouponMeta {
   /** 可选的部门（与部门营业额快照同一口径） */
   categories: string[];
+  /** 唯一按摩及助浴项目分类（MC3：按 ID 绑定，改名自动同步） */
+  itemRoomGroups?: { id: number; name: string; venueScope: string }[];
   items: { id: number; name: string; category: string; active: boolean }[];
   ticketTypes: { id: number; name: string; active: boolean }[];
   plans: { id: number; name: string; payAmount: number; bonusAmount: number; active: boolean }[];

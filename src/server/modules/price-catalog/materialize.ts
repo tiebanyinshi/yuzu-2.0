@@ -18,8 +18,7 @@ import type { PriceItemHeld } from '@shared/price-item-sync';
 import type { Sql, Tx } from '../../db';
 import { writeAudit } from '../../lib/audit';
 import { currentStoreId, DEFAULT_STORE_ID } from '../../lib/store-context';
-import { applyMassage, entryIndexByKey, genderOf, lockServiceItems, massageState, minutesOf, priceTiersOf, sellable } from './massage-sync';
-import { entriesOf } from './read';
+import { applyMassage, ensureMassageGroups, entryIndexByKey, genderOf, lockServiceItems, massageState, minutesOf, priceTiersOf, sellable } from './massage-sync';
 
 /**
  * 不落库的类型。门票、夜间票（8.1.34，店主 2026-11-24 价目重构）也不建收银项目：门票费由前台结账按「门票」票种（ticket_types）按在店时长算，
@@ -42,12 +41,6 @@ export function itemCategoryOf(e: Pick<PriceCatalogEntry, 'sheet' | 'kind' | 'se
   }
 }
 
-/**
- * 价目表新建的收银项目上，类别跟着这一项走的只有按摩及助浴（类别 = 板块，改板块跟着改）；别的表一张表一个类别，建的时候就定了，不再改。
- * 返回要写的类别，不跟着走的为 null
- */
-export const followedCategoryOf = (e: PriceCatalogEntry): string | null => (e.sheet === 'massage' ? itemCategoryOf(e) : null);
-
 export interface MaterializeResult {
   created: number;
   /** 照价目表改了的技师项目 */
@@ -56,6 +49,8 @@ export interface MaterializeResult {
   stopped: { itemId: number; name: string }[];
   /** 价目表里没有、先不停的（有人在做、有预约，次卡、兑换券没用完） */
   held: PriceItemHeld[];
+  /** 按摩条目 entryKey → 关联收银项目 ID */
+  itemIdByKey: Record<string, number>;
 }
 
 /**
@@ -69,7 +64,7 @@ export async function materializeCatalog(
   opts: { keys?: string[]; staffId: number; categories?: Readonly<Record<string, string>>; fixCategories?: boolean },
 ): Promise<MaterializeResult> {
   const storeId = currentStoreId();
-  const out: MaterializeResult = { created: 0, fitted: [], stopped: [], held: [] };
+  const out: MaterializeResult = { created: 0, fitted: [], stopped: [], held: [], itemIdByKey: {} };
   // 收银项目全公司一份，名称、分类、停用只跟本店（编号 1）的价目表走；第二家店的价目表只写本店价（syncLinkedPrices），
   // 不碰收银项目这一行——否则第二家店切换生效时会按它那份把总店在售的项目停用、改名（测试会话 8.1.32 报告：分店启用后总店的「斯诺克」被停用）
   if (storeId !== DEFAULT_STORE_ID) return out;
@@ -77,7 +72,8 @@ export async function materializeCatalog(
   // 同名的在用项优先（与对比、对接同一个键）
   const byKey = new Map<string, { e: PriceCatalogEntry; c: PriceCategory }>([...entryIndexByKey(entries)].map(([k, i]) => [k, { e: entries[i]!, c: byEntry[i]! }]));
   const wanted = opts.keys ? new Set(opts.keys) : null;
-  // 不是菜的收银项目按 id 升序先锁上（与 syncLinkedPrices、后台价目同一个顺序），锁住以后再算、再逐个改
+  // 严格遵守全局锁序：先补齐缺失的唯一项目分类（item_room_groups），再按 id 升序锁不是菜的收银项目
+  await ensureMassageGroups(tx, entries);
   await lockServiceItems(tx);
   const massage = await applyMassage(tx, await massageState(tx, entries, opts.categories), { wanted, staffId: opts.staffId, choices: opts.categories, fixCategories: opts.fixCategories });
   Object.assign(out, massage);
@@ -99,7 +95,7 @@ export async function materializeCatalog(
     if (itemId !== undefined) {
       // 已对接：补分类；价目表新建的还跟着改名称、时长、停用
       await tx`
-        UPDATE service_items SET catalog_key = ${key}, massage_room_types = ${e.massageRoomTypes ?? null}::text[], catalog_category_code = ${c.code}, catalog_category_name = ${c.name}, catalog_group = ${c.group}, catalog_sort = ${c.sort},
+        UPDATE service_items SET catalog_key = ${key}, catalog_category_code = ${c.code}, catalog_category_name = ${c.name}, catalog_group = ${c.group}, catalog_sort = ${c.sort},
           catalog_code = ${e.code || null}, updated_at = clock_timestamp()
         WHERE id = ${itemId}`;
       await tx`
@@ -117,7 +113,7 @@ export async function materializeCatalog(
     if (id === null && same?.length === 1 && !usedItems.has(same[0]!) && entriesByName.get(nameKey(e.name)) === 1) {
       id = same[0]!;
       await tx`
-        UPDATE service_items SET catalog_key = ${key}, massage_room_types = ${e.massageRoomTypes ?? null}::text[], catalog_category_code = ${c.code}, catalog_category_name = ${c.name}, catalog_group = ${c.group}, catalog_sort = ${c.sort},
+        UPDATE service_items SET catalog_key = ${key}, catalog_category_code = ${c.code}, catalog_category_name = ${c.name}, catalog_group = ${c.group}, catalog_sort = ${c.sort},
           catalog_code = ${e.code || null}, updated_at = clock_timestamp()
         WHERE id = ${id}`;
     }
@@ -133,7 +129,6 @@ export async function materializeCatalog(
           gender: genderOf(e),
           technician_required: false,
           catalog_key: key,
-          massage_room_types: e.massageRoomTypes ?? null,
           catalog_managed: true,
           catalog_category_code: c.code,
           catalog_category_name: c.name,
@@ -161,44 +156,40 @@ export async function materializeCatalog(
   return out;
 }
 
-/** 类别没跟上板块的：价目表新建、还对接着本店生效中价目表的收银项目，类别与那一项的板块不一样（只读，不加锁） */
+/** 类别没跟上唯一项目分类（MC3）的收银项目：room_group_id 非空但只读镜像 category 与 item_room_groups.name 不一致 */
 async function staleItemCategories(db: Sql | Tx): Promise<{ itemId: number; name: string; from: string; to: string }[]> {
-  const [active] = await db<{ id: number }[]>`SELECT id FROM price_catalog_sets WHERE store_id = ${DEFAULT_STORE_ID} AND status = 'active'`;
-  if (!active) return [];
-  const entries = await entriesOf(db, Number(active.id));
-  const index = entryIndexByKey(entries);
-  const links = await db<{ entryKey: string; itemId: number; name: string; category: string }[]>`
-    SELECT l.entry_key, l.item_id, i.name, i.category FROM price_catalog_links l JOIN service_items i ON i.id = l.item_id
-    WHERE l.store_id = ${DEFAULT_STORE_ID} AND i.catalog_managed AND NOT i.catalog_category_kept AND i.dish_deleted_at IS NULL ORDER BY l.item_id`;
-  const out: { itemId: number; name: string; from: string; to: string }[] = [];
-  for (const l of links) {
-    const i = index.get(l.entryKey);
-    const to = i === undefined ? null : followedCategoryOf(entries[i]!);
-    if (to !== null && l.category !== to) out.push({ itemId: Number(l.itemId), name: l.name, from: l.category, to });
-  }
-  return out;
+  const rows = await db<{ itemId: number; name: string; from: string; to: string }[]>`
+    SELECT i.id::int AS item_id, i.name, btrim(i.category) AS from, g.name AS to
+    FROM service_items i
+    JOIN item_room_groups g ON g.id = i.room_group_id
+    WHERE i.dish_deleted_at IS NULL AND btrim(i.category) <> g.name
+    ORDER BY i.id`;
+  return rows;
 }
 
 /**
- * 存量对齐（应用启动时，迁移之后；对齐过的不再动）：以前改了按摩及助浴的板块、收银项目的类别没跟上的（「房间 → 项目与房间」里还列在原来那一类），
- * 按本店生效中的价目表改成板块。先不加锁对一遍，没有要改的就结束；有才开事务：门店价目表的咨询锁（与导入、切换、回滚同一把）
- * → 生效中的那份价目表一行（FOR SHARE，与单条修改的 FOR UPDATE 互斥）→ 在锁里再对一遍 → 要改的收银项目 id 升序 FOR NO KEY UPDATE → 只改还不一样的
- * → 审计一条（经办人为空）。只看本店（编号 1）：收银项目全公司一份，类别只跟本店的价目表走。返回改了几个
+ * 存量对齐（应用启动时，迁移之后；对齐过的不再动）：若存在已绑定唯一项目分类但只读镜像 category 未对齐的项目，
+ * 先写 service_item_spec_history 再对齐 category 与 catalog_category_name。返回改了几个
  */
 export async function alignPriceItemCategories(sql: Sql, log: (msg: string) => void = () => {}): Promise<number> {
   if ((await staleItemCategories(sql)).length === 0) return 0;
   const changed = await sql.begin(async (tx) => {
     await tx`SELECT pg_advisory_xact_lock(hashtextextended(${`price_catalog:${DEFAULT_STORE_ID}`}, 0))`;
-    const [active] = await tx<{ id: number }[]>`SELECT id FROM price_catalog_sets WHERE store_id = ${DEFAULT_STORE_ID} AND status = 'active' FOR SHARE`;
-    if (!active) return [];
     const stale = await staleItemCategories(tx);
     if (stale.length === 0) return [];
     const ids = stale.map((s) => s.itemId).sort((a, b) => a - b);
     await tx`SELECT id FROM service_items WHERE id IN ${tx(ids)} ORDER BY id FOR NO KEY UPDATE`;
+    await tx`
+      INSERT INTO service_item_spec_history (item_id, category, duration_minutes, until_at, room_group_id)
+      SELECT id, btrim(category), duration_minutes, clock_timestamp(), room_group_id
+      FROM service_items WHERE id IN ${tx(ids)} AND technician_required`;
     const done = await tx<{ id: number }[]>`
-      UPDATE service_items i SET category = v.category, updated_at = clock_timestamp()
+      UPDATE service_items i
+      SET category = v.category,
+          catalog_category_name = CASE WHEN i.catalog_category_code LIKE 'massage.%' THEN v.category ELSE i.catalog_category_name END,
+          updated_at = clock_timestamp()
       FROM unnest(${stale.map((s) => s.itemId)}::bigint[], ${stale.map((s) => s.from)}::text[], ${stale.map((s) => s.to)}::text[]) AS v(id, before, category)
-      WHERE i.id = v.id AND i.catalog_managed AND i.category = v.before
+      WHERE i.id = v.id AND btrim(i.category) = v.before
       RETURNING i.id`;
     const doneIds = new Set(done.map((d) => Number(d.id)));
     const items = stale.filter((s) => doneIds.has(s.itemId));
@@ -207,12 +198,11 @@ export async function alignPriceItemCategories(sql: Sql, log: (msg: string) => v
       storeId: DEFAULT_STORE_ID,
       staffId: null,
       action: 'price_catalog',
-      targetType: 'price_catalog_set',
-      targetId: String(active.id),
-      detail: { action: 'align_item_categories', label: `升级对齐：${items.length} 个收银项目的类别改成价目表里的板块`, items },
+      targetType: 'service_items',
+      detail: { action: 'align_item_categories', label: `升级对齐：${items.length} 个收银项目的类别镜像与唯一项目分类对齐`, items },
     });
     return items;
   });
-  if (changed.length) log(`价目表收银项目类别：${changed.length} 个改成板块（${changed.map((c) => `「${c.name}」${c.from} → ${c.to}`).join('、')}）`);
+  if (changed.length) log(`价目表收银项目类别：${changed.length} 个与唯一项目分类对齐（${changed.map((c) => `「${c.name}」${c.from} → ${c.to}`).join('、')}）`);
   return changed.length;
 }

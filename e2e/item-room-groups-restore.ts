@@ -60,23 +60,54 @@ const bodyOf = (i: ServiceItem) => ({
   active: true,
 });
 
-/** 改回 before 那时的样子：改过归类的项目改回、新加的分类清空后删掉、改过的名字与先后改回；最后核对分类一个不多、一个不少 */
+/** 改回 before 那时的样子：改过归类的项目改回、临时分类里的项目先迁回或停用后再删掉临时分类、改过的名字/元数据与先后改回；最后核对分类一个不多、一个不少 */
 async function restore(before: ItemRoomGroupsAdmin) {
   const { call, dispose } = await ownerApi();
   try {
     let now = await call('get', URL);
     const kept = new Set(before.groups.map((g) => g.id));
+    const fallbackGroupId = before.groups[0]?.id ?? null;
     const was = itemGroups(before);
-    const moves = new Map<number | null, number[]>();
+    const moves = new Map<number, number[]>();
+    const toDeactivate: number[] = [];
     for (const [id, groupId] of itemGroups(now)) {
-      const to = was.has(id) ? was.get(id)! : groupId !== null && !kept.has(groupId) ? null : groupId;
-      if (to !== groupId) moves.set(to, [...(moves.get(to) ?? []), id]);
+      const target = was.has(id) ? was.get(id)! : groupId !== null && !kept.has(groupId) ? fallbackGroupId : groupId;
+      if (target !== null && target !== groupId) moves.set(target, [...(moves.get(target) ?? []), id]);
+      if (!was.has(id) && groupId !== null && !kept.has(groupId)) toDeactivate.push(id);
     }
     for (const [groupId, itemIds] of moves) now = await call('put', `${URL}/items`, { itemIds, groupId });
-    for (const g of now.groups.filter((x) => !kept.has(x.id))) now = await call('post', `${URL}/${g.id}/delete`, {});
+    if (toDeactivate.length) {
+      const allItems = (await call<Catalog>('get', '/api/catalog?all=1')).items;
+      for (const id of toDeactivate) {
+        const item = allItems.find((x) => x.id === id);
+        if (item?.active && !item.catalogManaged) await call('put', `/api/items/${id}`, { ...bodyOf(item), active: false });
+      }
+      now = await call('get', URL);
+    }
+    for (const g of now.groups.filter((x) => !kept.has(x.id))) {
+      if (g.items === 0) now = await call('post', `${URL}/${g.id}/delete`, {});
+    }
     for (const g of before.groups) {
       const cur = now.groups.find((x) => x.id === g.id);
-      if (cur && cur.name !== g.name) now = await call('put', `${URL}/${g.id}`, { name: g.name, from: cur.name });
+      if (
+        cur &&
+        (cur.name !== g.name ||
+          cur.venueScope !== g.venueScope ||
+          cur.guestDisplayName !== g.guestDisplayName ||
+          cur.giftEligible !== g.giftEligible ||
+          cur.hotkey !== g.hotkey ||
+          cur.productCategoryCode !== g.productCategoryCode)
+      ) {
+        now = await call('put', `${URL}/${g.id}`, {
+          name: g.name,
+          from: cur.name,
+          venueScope: g.venueScope,
+          guestDisplayName: g.guestDisplayName,
+          giftEligible: g.giftEligible,
+          hotkey: g.hotkey,
+          productCategoryCode: g.productCategoryCode,
+        });
+      }
     }
     if (now.groups.map((g) => g.id).join() !== before.groups.map((g) => g.id).join()) now = await call('put', `${URL}/order`, { ids: before.groups.map((g) => g.id) });
     expect(groupsOf(now), '用例留下了按摩项目分类').toEqual(groupsOf(before));

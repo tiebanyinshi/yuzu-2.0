@@ -72,7 +72,8 @@ export function TechnicianDialog({
   const [extraKinds, setExtraKinds] = useState<string[]>([]);
   const [gender, setGender] = useState<'male' | 'female'>('female');
   const [grade, setGrade] = useState<PriceTier>('professional');
-  // 能做的项目：勾上的项目编号（一个都不勾 = 全部都能做）
+  // MC1：显式全能开关（false = 仅勾选单品可做，空 = 0 项；true = 全店在用需技师项目都能做）
+  const [allItems, setAllItems] = useState(false);
   const [picked, setPicked] = useState<ReadonlySet<number>>(new Set());
   const [hiredOn, setHiredOn] = useState('');
   const [note, setNote] = useState('');
@@ -99,6 +100,7 @@ export function TechnicianDialog({
     setExtraKinds(existing?.extraKinds ?? []);
     setGender(existing?.gender ?? 'female');
     setGrade(existing?.grade ?? 'professional');
+    setAllItems(existing?.allItems ?? false);
     setPicked(new Set(pickedSkillIds(existing, skillOptions)));
     setHiredOn(existing?.hiredOn ?? '');
     setNote(existing?.note ?? '');
@@ -165,7 +167,8 @@ export function TechnicianDialog({
       extraKinds: extraPicked,
       gender,
       grade,
-      ...skillsFromPicked(picked, skillOptions),
+      allItems,
+      ...(allItems ? { skills: [], skillItemIds: [] } : skillsFromPicked(picked, skillOptions)),
       hiredOn: hiredOn || null,
       note: note.trim(),
       active,
@@ -290,11 +293,42 @@ export function TechnicianDialog({
         {listed && (
           <Field
             label="能做的项目"
-            hint={`${picked.size ? `只安排勾上的 ${picked.size} 个项目；一类全勾了的，这一类以后新加的项目也算` : '不勾选 = 全部需要技师的项目都能做'}${
-              cantDo.length ? `。灰掉的 ${cantDo.length} 项没有${TECH_TIER_LABELS[grade]}档价格，${TECH_TIER_LABELS[grade]}技师派不到（要做先改等级）` : ''
-            }`}
+            hint={
+              allItems
+                ? `全能技师：全店在用且需要技师的项目都可安排（后续新上架项目也会自动可做）${
+                    cantDo.length ? `。灰掉的 ${cantDo.length} 项没有${TECH_TIER_LABELS[grade]}档价格，${TECH_TIER_LABELS[grade]}技师派不到` : ''
+                  }`
+                : `${
+                    picked.size
+                      ? `已勾选 ${picked.size} 个单品（纯单品保存，后续同分类新上架项目不会自动开通；停用中的历史项目会自动保留）`
+                      : '当前未勾选任何项目（0 项可做）：未配置技能前无法被派钟，可点分类右侧「全选本类」快捷勾选'
+                  }${cantDo.length ? `。灰掉的 ${cantDo.length} 项没有${TECH_TIER_LABELS[grade]}档价格，${TECH_TIER_LABELS[grade]}技师派不到（要做先改等级）` : ''}`
+            }
           >
-            <SkillPicker groups={skillOptions} picked={picked} onChange={setPicked} grade={grade} tierByGrade={tierByGrade} />
+            <div className="space-y-2.5">
+              <div data-testid="technician-all-items">
+                <Segmented
+                  ariaLabel="技能配置方式"
+                  value={allItems ? 'all' : 'picked'}
+                  onChange={(v) => setAllItems(v === 'all')}
+                  className="w-full"
+                  options={[
+                    { value: 'picked', label: '按勾选单品' },
+                    { value: 'all', label: '全能（全店可做）' },
+                  ]}
+                />
+              </div>
+              {!allItems && (
+                <>
+                  {picked.size === 0 && (
+                    <Notice tone="warning" title="尚未勾选可做项目（0 项）" className="text-[12.5px]">
+                      保存后该技师默认 0 项可做，不会被误派钟；请按分类勾选单品或切换上方「全能」开关。
+                    </Notice>
+                  )}
+                  <SkillPicker groups={skillOptions} picked={picked} onChange={setPicked} grade={grade} tierByGrade={tierByGrade} />
+                </>
+              )}
+            </div>
           </Field>
         )}
         <div className="grid grid-cols-1 gap-4 sm:grid-cols-[minmax(0,1fr)_120px]">

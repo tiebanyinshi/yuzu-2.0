@@ -7,25 +7,30 @@
 import { useMemo, useState } from 'react';
 import { useQuery, useQueryClient } from '@tanstack/react-query';
 import { Plus, Search } from 'lucide-react';
+import { CATEGORY_HOTKEYS } from '@shared/catalog';
 import {
+  inferGroupDefaults,
+  ITEM_VENUE_SCOPE_HINTS,
+  ITEM_VENUE_SCOPE_LABELS,
+  ITEM_VENUE_SCOPES,
   MAX_ITEM_ROOM_GROUP_ASSIGN,
   MAX_ITEM_ROOM_GROUP_NAME,
   MAX_ITEM_ROOM_GROUPS,
+  PRODUCT_MASSAGE_CATEGORIES,
   type ItemRoomGroup,
   type ItemRoomGroupItem,
   type ItemRoomGroupOutsideItem,
   type ItemRoomGroupsAdmin,
+  type ItemVenueScope,
 } from '@shared/item-room-groups';
-import { ROOM_SYNC_KINDS } from '@shared/price-sync';
 import { api, errorMessage, isRejected } from '../../lib/api';
 import { useCan } from '../../lib/session';
 import { cn, formatDate } from '../../lib/utils';
 import { invalidateDomain } from '../../lib/queryDomains';
 import { LoadFailed } from '../../components/LoadFailed';
 import { Dialog } from '../../components/Overlay';
-import { PriceSyncNotice } from '../../components/PriceSyncNotice';
-import { Badge, Button, Card, Field, Input, Notice, SectionTitle, Select, Skeleton } from '../../components/ui';
-import { DialogActions, NameInput, OrderButtons, optionList } from './formParts';
+import { Badge, Button, Card, Field, Input, Notice, SectionTitle, Segmented, Select, Skeleton } from '../../components/ui';
+import { DialogActions, NameInput, OnOffSwitch, OrderButtons, optionList } from './formParts';
 import { useSaving, useTaggedSaving } from './useSaving';
 import { swapped } from './listOps';
 
@@ -65,24 +70,32 @@ const groupLabel = (groups: readonly ItemRoomGroup[], item: ItemRoomGroupItem) =
 
 export function ItemRoomGroupsPane() {
   const can = useCan();
-  const editable = can('settings.manage');
+  const canManageGroups = can('settings.manage');
+  const canAssignItems = can('catalog.manage') || canManageGroups;
   const q = useItemRoomGroups();
-  if (q.isError) return <LoadFailed title="按摩项目分类没取回来" onRetry={() => void q.refetch()} retrying={q.isFetching} testId="item-groups-failed" />;
+  if (q.isError) return <LoadFailed title="项目分类没取回来" onRetry={() => void q.refetch()} retrying={q.isFetching} testId="item-groups-failed" />;
   if (!q.data) return <Skeleton className="h-64" />;
   return (
     <div className="space-y-4" data-testid="item-groups">
-      <PriceSyncNotice kinds={ROOM_SYNC_KINDS} />
-      <GroupsCard data={q.data} editable={editable} />
-      <ItemsCard data={q.data} editable={editable} />
+      <GroupsCard data={q.data} editable={canManageGroups} />
+      <ItemsCard data={q.data} editable={canAssignItems} />
       {q.data.priceList && q.data.outside.length > 0 && <OutsideCard data={q.data} />}
     </div>
   );
 }
 
+const VENUE_BADGE_TONE: Record<ItemVenueScope, 'pine' | 'lake' | 'neutral'> = {
+  room: 'pine',
+  pool_bath: 'lake',
+  bath_care: 'neutral',
+};
+
 function GroupsCard({ data, editable }: { data: ItemRoomGroupsAdmin; editable: boolean }) {
   const refresh = useRefreshAfterSave();
   const failure = useFailureText();
   const [name, setName] = useState('');
+  const [venueScope, setVenueScope] = useState<ItemVenueScope>('room');
+  const [scopeTouched, setScopeTouched] = useState(false);
   const { busy, error, setError, run } = useTaggedSaving<string>((e) => failure(e));
   const [editing, setEditing] = useState<ItemRoomGroup | null>(null);
   const { groups, items } = data;
@@ -91,8 +104,15 @@ function GroupsCard({ data, editable }: { data: ItemRoomGroupsAdmin; editable: b
   const send = (tag: string, call: () => Promise<ItemRoomGroupsAdmin>) => run(tag, async () => refresh(await call()));
   const add = () => {
     const n = name.trim();
-    if (!n) return setError('请填项目分类名称，例如「SPA身体」「足疗采耳」');
-    void send('add', () => api.post<ItemRoomGroupsAdmin>(URL, { name: n })).then((ok) => ok && setName(''));
+    if (!n) return setError('请填项目分类名称，例如「SPA」「包房足浴」「泡池助浴」');
+    const effScope = scopeTouched ? venueScope : inferGroupDefaults(n).venueScope;
+    void send('add', () => api.post<ItemRoomGroupsAdmin>(URL, { name: n, venueScope: effScope })).then((ok) => {
+      if (ok) {
+        setName('');
+        setVenueScope('room');
+        setScopeTouched(false);
+      }
+    });
   };
   const move = (i: number, d: -1 | 1) => {
     const ids = swapped(groups, i, d).map((g) => g.id);
@@ -101,10 +121,10 @@ function GroupsCard({ data, editable }: { data: ItemRoomGroupsAdmin; editable: b
 
   return (
     <Card className="p-5">
-      <SectionTitle>按摩项目分类</SectionTitle>
+      <SectionTitle>项目分类（唯一主源）</SectionTitle>
       <p className="mt-1 text-[12.5px] text-ink-3">
-        这里的名字和先后就是「房间 → 项目与房间」那张表的行：每个要技师的项目归到一类，房型能做哪几类、首选哪几类在那张表里配。改名时那张表里这一行的设置跟着走。
-        只管排房：提成、券的适用分类、部门营业额、数字快捷键照旧按「消费项目」里的分类。{!editable && '改要「系统设置」权限。'}
+        全公司按摩及助浴项目共用这一套分类：全品类价目表、房间排房矩阵、技师技能分组、前台点单 Tab 与快捷键（1–9）、对客按摩双 APK、各店按分钟提成、券适用分类与按摩礼遇均按分类编号联动，改名零断链。
+        场所属性控制排房与浴区隔离：仅「房厅可排房」进入房间矩阵与房态，「泡池助浴」进入泡池工作台，「浴区护理」仅在浴区服务不进房。{!editable && '新增、改名或改属性需要「系统设置」权限。'}
       </p>
       {editable && (
         <div className="mt-3 flex flex-wrap items-end gap-2">
@@ -120,11 +140,26 @@ function GroupsCard({ data, editable }: { data: ItemRoomGroupsAdmin; editable: b
               max={MAX_ITEM_ROOM_GROUP_NAME}
               onChange={(v) => {
                 setName(v);
+                if (!scopeTouched) setVenueScope(inferGroupDefaults(v).venueScope);
                 if (error) setError(null);
               }}
               onEnter={add}
               testId="item-group-name"
             />
+          </Field>
+          <Field label="场所属性" htmlFor="item-group-venue-new" className="min-w-[10rem]">
+            <Select
+              id="item-group-venue-new"
+              value={venueScope}
+              onChange={(e) => {
+                setVenueScope(e.target.value as ItemVenueScope);
+                setScopeTouched(true);
+              }}
+              className="h-10"
+              data-testid="item-group-venue-new"
+            >
+              {optionList(ITEM_VENUE_SCOPES, (s) => [s, ITEM_VENUE_SCOPE_LABELS[s]])}
+            </Select>
           </Field>
           <Button
             icon={<Plus className="size-4" />}
@@ -140,20 +175,26 @@ function GroupsCard({ data, editable }: { data: ItemRoomGroupsAdmin; editable: b
       {!editable && error && <p className="mt-2 text-[13px] text-clay">{error}</p>}
       {groups.length === 0 ? (
         <p className="mt-4 rounded-lg border border-dashed border-line-strong px-4 py-6 text-center text-[13px] text-ink-3">
-          还没有项目分类。项目都照「消费项目」里的分类排房；{editable ? '在上面加一个，再在下面把项目归进去。' : '要加请找有「系统设置」权限的人。'}
+          还没有项目分类。{editable ? '在上面加一个，再在下面把项目归进去。' : '要加请找有「系统设置」权限的人。'}
         </p>
       ) : (
         <ul className="mt-4 divide-y divide-line/70 rounded-lg border border-line">
           {groups.map((g, i) => (
-            <li key={g.id} className="flex items-center gap-2 px-3 py-2" data-testid={`item-group-${g.name}`}>
+            <li key={g.id} className="flex flex-wrap items-center gap-2 px-3 py-2.5" data-testid={`item-group-${g.name}`}>
               {editable && <OrderButtons name={g.name} index={i} count={groups.length} disabled={busy !== null} onMove={(d) => move(i, d)} />}
-              <span className="flex min-w-0 flex-1 flex-wrap items-center gap-x-3 gap-y-0.5">
+              <span className="flex min-w-0 flex-1 flex-wrap items-center gap-x-2.5 gap-y-1">
                 <span className="min-w-0 text-[14.5px] font-bold [overflow-wrap:anywhere]">{g.name}</span>
-                <span className="text-[12.5px] whitespace-nowrap text-ink-3">{g.items ? `${g.items} 个项目` : '还没有项目'}</span>
+                <Badge tone={VENUE_BADGE_TONE[g.venueScope]}>{ITEM_VENUE_SCOPE_LABELS[g.venueScope]}</Badge>
+                {g.hotkey && <Badge tone="neutral">快捷键 {g.hotkey}</Badge>}
+                {g.guestDisplayName && <span className="text-[12px] text-ink-2">对客显示：{g.guestDisplayName}</span>}
+                {!g.giftEligible && <Badge tone="ember">不计入按摩礼遇</Badge>}
+                <span className="text-[12px] whitespace-nowrap text-ink-3">
+                  {g.items ? `${g.items} 个项目` : '还没有项目'} · 类目 {g.productCategoryCode}
+                </span>
               </span>
               {editable && (
                 <Button size="sm" variant="ghost" className="shrink-0" disabled={busy !== null} onClick={() => setEditing(g)} data-testid={`item-group-edit-${g.name}`}>
-                  改名或删除
+                  设置或删除
                 </Button>
               )}
             </li>
@@ -162,34 +203,68 @@ function GroupsCard({ data, editable }: { data: ItemRoomGroupsAdmin; editable: b
       )}
       {unassigned > 0 && (
         <p className="mt-3 text-[12.5px] text-ink-3" data-testid="item-groups-unassigned">
-          还有 {unassigned} 个项目没归类，照「消费项目」里的分类排房（在「项目与房间」里按那个分类单列一行）。
+          还有 {unassigned} 个项目尚未绑定分类，请在下方为它们指定项目分类。
         </p>
       )}
-      <GroupDialog target={editing} onClose={() => setEditing(null)} />
+      <GroupDialog target={editing} allGroups={groups} onClose={() => setEditing(null)} />
     </Card>
   );
 }
 
-function GroupDialog({ target, onClose }: { target: ItemRoomGroup | null; onClose: () => void }) {
+function GroupDialog({ target, allGroups, onClose }: { target: ItemRoomGroup | null; allGroups: readonly ItemRoomGroup[]; onClose: () => void }) {
   const refresh = useRefreshAfterSave();
   const failure = useFailureText();
   const [name, setName] = useState('');
+  const [venueScope, setVenueScope] = useState<ItemVenueScope>('room');
+  const [guestDisplayName, setGuestDisplayName] = useState('');
+  const [giftEligible, setGiftEligible] = useState(true);
+  const [hotkey, setHotkey] = useState('');
+  const [productCategoryCode, setProductCategoryCode] = useState('AM-99');
   const [confirmDelete, setConfirmDelete] = useState(false);
   const { busy, error, setError, run } = useTaggedSaving<'save' | 'delete'>((e) => failure(e));
   const [opened, setOpened] = useState<ItemRoomGroup | null>(null);
   if (target !== opened) {
     setOpened(target);
     setName(target?.name ?? '');
+    setVenueScope(target?.venueScope ?? 'room');
+    setGuestDisplayName(target?.guestDisplayName ?? '');
+    setGiftEligible(target?.giftEligible ?? true);
+    setHotkey(target?.hotkey ?? '');
+    setProductCategoryCode(target?.productCategoryCode ?? 'AM-99');
     setConfirmDelete(false);
     setError(null);
   }
   if (!target) return null;
   const n = name.trim();
+  const gd = guestDisplayName.trim();
+  const hk = hotkey || null;
+  const unchanged =
+    n === target.name &&
+    venueScope === target.venueScope &&
+    (gd || null) === (target.guestDisplayName ?? null) &&
+    giftEligible === target.giftEligible &&
+    hk === (target.hotkey ?? null) &&
+    productCategoryCode === target.productCategoryCode;
+
+  const takenHotkeys = new Map(allGroups.filter((g) => g.id !== target.id && g.hotkey).map((g) => [g.hotkey!, g.name]));
+  const switchingToBath = target.venueScope === 'room' && venueScope !== 'room';
 
   const call = async (what: 'save' | 'delete') => {
     if (what === 'save' && !n) return setError('请填项目分类名称');
     await run(what, async () => {
-      refresh(what === 'save' ? await api.put<ItemRoomGroupsAdmin>(`${URL}/${target.id}`, { name: n, from: target.name }) : await api.post<ItemRoomGroupsAdmin>(`${URL}/${target.id}/delete`, {}));
+      refresh(
+        what === 'save'
+          ? await api.put<ItemRoomGroupsAdmin>(`${URL}/${target.id}`, {
+              name: n,
+              from: target.name,
+              venueScope,
+              guestDisplayName: gd || null,
+              giftEligible,
+              hotkey: hk,
+              productCategoryCode,
+            })
+          : await api.post<ItemRoomGroupsAdmin>(`${URL}/${target.id}/delete`, {}),
+      );
       onClose();
     });
   };
@@ -198,15 +273,16 @@ function GroupDialog({ target, onClose }: { target: ItemRoomGroup | null; onClos
     <Dialog
       open
       onClose={busy ? () => {} : onClose}
-      title={`项目分类「${target.name}」`}
+      width="max-w-lg"
+      title={`项目分类设置 · 「${target.name}」`}
       footer={
         <DialogActions
           busy={busy === 'save'}
           onCancel={onClose}
           onConfirm={() => void call('save')}
           cancelDisabled={busy !== null}
-          label="保存名称"
-          disabled={n === target.name || busy === 'delete'}
+          label="保存设置"
+          disabled={unchanged || busy === 'delete'}
           testId="item-group-save"
         >
           {target.items === 0 &&
@@ -224,14 +300,64 @@ function GroupDialog({ target, onClose }: { target: ItemRoomGroup | null; onClos
     >
       <div className="space-y-4">
         <Field
-          label="名称"
+          label="分类名称"
           htmlFor="item-group-edit-name"
-          hint={n && n !== target.name ? '「项目与房间」里这一行的首选 / 能做跟着改名；归在这一类的项目不用重新归' : `最多 ${MAX_ITEM_ROOM_GROUP_NAME} 字`}
+          hint={n && n !== target.name ? '改名后全系统（价目表、房间矩阵、技师分组、前台点单、对客屏、提成、券）按编号自动联动，无需手工补改' : `最多 ${MAX_ITEM_ROOM_GROUP_NAME} 字`}
         >
           <Input id="item-group-edit-name" value={name} maxLength={MAX_ITEM_ROOM_GROUP_NAME} onChange={(e) => setName(e.target.value)} data-autofocus data-testid="item-group-edit-name" />
         </Field>
+        <Field label="场所属性" hint={ITEM_VENUE_SCOPE_HINTS[venueScope]}>
+          <Segmented<ItemVenueScope>
+            ariaLabel="场所属性"
+            value={venueScope}
+            onChange={setVenueScope}
+            options={ITEM_VENUE_SCOPES.map((s) => ({ value: s, label: ITEM_VENUE_SCOPE_LABELS[s] }))}
+            data-testid="item-group-edit-venue"
+          />
+          {switchingToBath && <p className="mt-1.5 text-[12.5px] text-ember">从「房厅可排房」切为浴区后，系统会自动将该分类从各店房间矩阵与对客按摩平板移出，以后不能再排进房。</p>}
+        </Field>
+        <div className="grid gap-4 sm:grid-cols-2">
+          <Field label="对客展示名（选填）" htmlFor="item-group-guest-name" hint="对客按摩平板展示名，留空用分类名称（如 中医 → 中式理疗）">
+            <Input
+              id="item-group-guest-name"
+              value={guestDisplayName}
+              maxLength={MAX_ITEM_ROOM_GROUP_NAME}
+              placeholder={n || '留空同分类名'}
+              onChange={(e) => setGuestDisplayName(e.target.value)}
+              data-testid="item-group-edit-guest-name"
+            />
+          </Field>
+          <Field label="前台点单快捷键（1–9）" htmlFor="item-group-hotkey" hint="前台点单与房态页按数字键直切本类">
+            <Select id="item-group-hotkey" value={hotkey} onChange={(e) => setHotkey(e.target.value)} className="h-10" data-testid="item-group-edit-hotkey">
+              <option value="">不设快捷键</option>
+              {CATEGORY_HOTKEYS.map((k) => {
+                const owner = takenHotkeys.get(k);
+                return (
+                  <option key={k} value={k} disabled={!!owner}>
+                    数字键 {k}
+                    {owner ? `（已占：${owner}）` : ''}
+                  </option>
+                );
+              })}
+            </Select>
+          </Field>
+        </div>
+        <div className="grid gap-4 sm:grid-cols-2">
+          <Field label="计入按摩礼遇 / 过夜门槛" hint="关闭后本类项目不计入按摩礼遇和过夜免房门槛">
+            <OnOffSwitch ariaLabel="计入按摩礼遇" value={giftEligible} onChange={setGiftEligible} on="计入" off="不计入" />
+          </Field>
+          <Field label="商品库归档类目" htmlFor="item-group-prod-code" hint="本类新建项目自动归入该类目（不改已有 SKU）">
+            <Select id="item-group-prod-code" value={productCategoryCode} onChange={(e) => setProductCategoryCode(e.target.value)} className="h-10" data-testid="item-group-edit-prod-code">
+              {PRODUCT_MASSAGE_CATEGORIES.map((c) => (
+                <option key={c.code} value={c.code}>
+                  {c.label}
+                </option>
+              ))}
+            </Select>
+          </Field>
+        </div>
         {target.items > 0 && <p className="text-[12.5px] text-ink-3">这一类里还有 {target.items} 个项目，不能删；先在下面把它们归到别的项目分类。</p>}
-        {confirmDelete && <p className="text-[13px] text-clay">删掉以后「项目与房间」里没有项目再照这个名字排房的，这一行的设置一起去掉。再点「确认删掉」。</p>}
+        {confirmDelete && <p className="text-[13px] text-clay">删掉以后系统会自动清理各店房间矩阵与对客屏中这一类的配置。再点「确认删掉」。</p>}
         {error && (
           <p className="text-[13px] text-clay" role="alert" data-testid="item-group-dialog-error">
             {error}
@@ -264,11 +390,14 @@ function ItemsCard({ data, editable }: { data: ItemRoomGroupsAdmin; editable: bo
   const pickedShown = picked.filter((id) => items.some((i) => i.id === id));
   const allShownPicked = shown.length > 0 && shown.every((i) => pickedShown.includes(i.id));
 
-  const assign = (tag: string, itemIds: number[], value: string) =>
-    run(tag, async () => {
-      refresh(await api.put<ItemRoomGroupsAdmin>(`${URL}/items`, { itemIds, groupId: value === NONE ? null : Number(value) }));
+  const assign = (tag: string, itemIds: number[], value: string) => {
+    const groupId = Number(value);
+    if (!Number.isInteger(groupId) || groupId <= 0) return;
+    return run(tag, async () => {
+      refresh(await api.put<ItemRoomGroupsAdmin>(`${URL}/items`, { itemIds, groupId }));
       if (tag === 'bulk') setPicked([]);
     });
+  };
   const toggle = (id: number, on: boolean) => setPicked((p) => (on ? [...new Set([...p, id])] : p.filter((x) => x !== id)));
   const toggleShown = (on: boolean) => setPicked((p) => (on ? [...new Set([...p, ...shown.map((i) => i.id)])] : p.filter((id) => !shown.some((i) => i.id === id))));
   const bulk = () => {
@@ -299,7 +428,7 @@ function ItemsCard({ data, editable }: { data: ItemRoomGroupsAdmin; editable: bo
       </SectionTitle>
       <p className="mt-1 text-[12.5px] text-ink-3">
         {data.priceList ? `只列全品类价目表「${data.priceList.title}」里（按摩及助浴价格）在用、要技师的项目。` : '全品类价目表还没有生效，先列出全部在用、要技师的项目。'}
-        选了马上生效，只管以后新安排的，已经在做的不动；「不归类」的照「消费项目」里的分类排房。项目还配了单独的房型、房间的，照项目自己配的（在「项目与房间」里点开那一类看）。
+        把项目调整到其他分类后，排房与提成板块从此刻起按新分类生效；改类前已挂单提成自动保留旧规则，技师技能不会丢失。单个项目如设了例外房间，可在「房间 → 项目与房间」点开对应分类查看。
       </p>
       {error && <Notice tone="error" className="mt-3" title={error} data-testid="item-groups-error" />}
       {editable && pickedShown.length > 0 && (
@@ -308,7 +437,6 @@ function ItemsCard({ data, editable }: { data: ItemRoomGroupsAdmin; editable: bo
           <Select fullWidth={false} value={target} onChange={(e) => setTarget(e.target.value)} aria-label="归到哪个项目分类" className="h-9 min-w-40" data-testid="item-groups-bulk-target">
             <option value="">归到…</option>
             {optionList(groups, (g) => [String(g.id), g.name])}
-            <option value={NONE}>不归类（照原来的分类）</option>
           </Select>
           <Button size="sm" loading={busy === 'bulk'} disabled={busy !== null && busy !== 'bulk'} onClick={bulk} data-testid="item-groups-bulk-apply">
             归过去
@@ -373,8 +501,8 @@ function ItemsCard({ data, editable }: { data: ItemRoomGroupsAdmin; editable: bo
                         className={cn('h-9 min-w-40', busy === `item:${i.id}` && 'opacity-60')}
                         data-testid={`item-groups-select-${i.name}`}
                       >
+                        {i.groupId === null && <option value={NONE}>请选择项目分类…</option>}
                         {optionList(groups, (g) => [String(g.id), g.name])}
-                        <option value={NONE}>不归类（照「{i.category || '没分类'}」）</option>
                       </Select>
                     ) : (
                       <span className="text-[13px] font-semibold">{current ?? `照「${i.category || '没分类'}」`}</span>

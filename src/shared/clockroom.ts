@@ -7,6 +7,7 @@
 //   · 提成按项目售价的比例（默认 40%），点钟每钟另加 ¥10；可以按项目改成每钟固定金额（按价格档）。
 
 import { CLOCK_KIND_LABELS, halfClockCents, PRICE_TIERS, type ClockKind, type PriceTier } from './catalog';
+import type { ItemRoomGroupOption } from './item-room-groups';
 import type { CallType, Technician, TechnicianBookingHint, TechnicianRules } from './technicians';
 import { spaceLabel } from './spaces';
 import type { ClockroomAlerts } from './clockroom-alerts';
@@ -707,10 +708,12 @@ export interface MinuteBoard {
   premium: number;
 }
 
-/** 按分钟的规则：几个板块；项目按分类整类归板块，个别项目单独归（优先于分类） */
+/** 按分钟的规则：几个板块；项目按唯一分类 ID（优先）或旧分类名归板块，个别项目单独归（最高优先） */
 export interface PerMinuteRules {
   boards: MinuteBoard[];
-  /** 项目分类 → 板块 key */
+  /** 唯一项目分类 ID（String(roomGroupId)）→ 板块 key（MC3 主关联键，改名不断链） */
+  categoryIds?: Record<string, string>;
+  /** 项目分类名 → 板块 key（兼容历史规则版本回放） */
   categories: Record<string, string>;
   /** 项目编号 → 板块 key */
   items: Record<string, string>;
@@ -756,9 +759,12 @@ export const MAX_MINUTE_BOARDS = 12;
 
 const yuan2 = (cents: number) => `¥${(cents / 100).toFixed(2)}`;
 
-/** 这个项目归哪个板块：单独归的优先，其次按分类；没归的为 null */
-export function minuteBoardOf(rules: PerMinuteRules, item: { itemId: number | null; category: string | null }): MinuteBoard | null {
-  const key = (item.itemId !== null ? rules.items[String(item.itemId)] : undefined) ?? (item.category ? rules.categories[item.category] : undefined);
+/** 这个项目归哪个板块：单品例外优先 → 唯一分类 ID（categoryIds）→ 旧分类名（categories）；没归的为 null */
+export function minuteBoardOf(rules: PerMinuteRules, item: { itemId: number | null; roomGroupId?: number | null; category: string | null }): MinuteBoard | null {
+  const key =
+    (item.itemId !== null ? rules.items[String(item.itemId)] : undefined) ??
+    (item.roomGroupId !== undefined && item.roomGroupId !== null ? rules.categoryIds?.[String(item.roomGroupId)] : undefined) ??
+    (item.category ? rules.categories[item.category] : undefined);
   return key ? (rules.boards.find((b) => b.key === key) ?? null) : null;
 }
 
@@ -792,6 +798,7 @@ export function lineCommission(
   rules: CommissionRules,
   line: {
     itemId: number | null;
+    roomGroupId?: number | null;
     tier: PriceTier | null;
     quantity: number;
     amount: number;
@@ -805,7 +812,7 @@ export function lineCommission(
   if (rules.perMinute) {
     const callPer = v2 && line.callType === 'call' && (rules.callBonus ?? 0) > 0 ? rules.callBonus! : 0;
     const callBonus = callPer * line.quantity;
-    const board = minuteBoardOf(rules.perMinute, { itemId: line.itemId, category: line.category ?? null });
+    const board = minuteBoardOf(rules.perMinute, { itemId: line.itemId, roomGroupId: line.roomGroupId ?? null, category: line.category ?? null });
     if (board && line.minutes !== null && line.minutes !== undefined) {
       const rate = minuteRateOf(board, line.tier);
       const base = Math.round(line.minutes * rate);
@@ -883,6 +890,7 @@ export const TANGQI_MINUTE_BOARDS: MinuteBoard[] = [
 const TANGQI_CATEGORIES: Record<string, string> = {
   SPA身体: 'spa',
   SPA面护: 'spa',
+  SPA头疗: 'spa',
   头疗: 'spa',
   中医: 'spa',
   中医师: 'spa',
@@ -891,7 +899,15 @@ const TANGQI_CATEGORIES: Record<string, string> = {
   康美: 'care',
   足部疗愈: 'care',
   伊索足浴: 'care',
+  包房足浴: 'care',
+  足浴包房: 'care',
+  大堂按摩: 'care',
+  加项: 'care',
+  小项: 'care',
   助浴: 'bath',
+  泡池助浴: 'bath',
+  助浴护理: 'bath',
+  护理: 'bath',
   SPA: 'spa',
   面护: 'spa',
   头疗房: 'spa',
@@ -901,23 +917,42 @@ const TANGQI_CATEGORIES: Record<string, string> = {
 };
 const TANGQI_CARE_ITEMS = ['腿部经络疏通', '精致修脚'];
 
-export function tangqiMinutePreset(items: readonly { id: number; name: string; category: string; technicianRequired: boolean }[]): PerMinuteRules {
+export function tangqiMinutePreset(
+  items: readonly { id: number; name: string; category: string; roomGroupId?: number | null; technicianRequired: boolean }[],
+  groups: readonly { id: number; name: string }[] = [],
+): PerMinuteRules {
   const categories: Record<string, string> = {};
+  const categoryIds: Record<string, string> = {};
   const present = new Set(items.filter((i) => i.technicianRequired).map((i) => i.category));
   for (const [c, b] of Object.entries(TANGQI_CATEGORIES)) if (present.has(c)) categories[c] = b;
+  for (const g of groups) {
+    const b = TANGQI_CATEGORIES[g.name];
+    if (b) {
+      categoryIds[String(g.id)] = b;
+      categories[g.name] = b;
+    }
+  }
+  for (const i of items) {
+    if (!i.technicianRequired || i.roomGroupId == null) continue;
+    const b = TANGQI_CATEGORIES[i.category];
+    if (b) categoryIds[String(i.roomGroupId)] = b;
+  }
   const own: Record<string, string> = {};
   for (const i of items) {
     if (!i.technicianRequired) continue;
     const name = i.name.trim();
     const board = name.includes('坐洗') ? 'bath' : TANGQI_CARE_ITEMS.includes(name) ? 'care' : null;
-    if (board && categories[i.category] !== board) own[String(i.id)] = board;
+    const inherited = (i.roomGroupId != null ? categoryIds[String(i.roomGroupId)] : undefined) ?? categories[i.category];
+    if (board && inherited !== board) own[String(i.id)] = board;
   }
-  return { boards: TANGQI_MINUTE_BOARDS.map((b) => ({ ...b })), categories, items: own };
+  return { boards: TANGQI_MINUTE_BOARDS.map((b) => ({ ...b })), categoryIds, categories, items: own };
 }
 
 /** 需要技师、在用、却没归板块的项目（后台列出来，TK5） */
-export const unboardedItems = <T extends { id: number; category: string; technicianRequired: boolean; active: boolean }>(rules: PerMinuteRules, items: readonly T[]): T[] =>
-  items.filter((i) => i.technicianRequired && i.active && !minuteBoardOf(rules, { itemId: i.id, category: i.category }));
+export const unboardedItems = <T extends { id: number; category: string; roomGroupId?: number | null; technicianRequired: boolean; active: boolean }>(
+  rules: PerMinuteRules,
+  items: readonly T[],
+): T[] => items.filter((i) => i.technicianRequired && i.active && !minuteBoardOf(rules, { itemId: i.id, roomGroupId: i.roomGroupId ?? null, category: i.category }));
 
 export const describeCommissionBase = (b: CommissionBase) =>
   b.kind === 'percent'
@@ -941,6 +976,8 @@ export interface CommissionVersion {
 export interface CommissionSettings {
   current: CommissionVersion;
   history: CommissionVersion[];
+  /** 全公司唯一按摩项目分类清单（MC3：按分钟提成按分类 ID 映射） */
+  itemRoomGroups?: ItemRoomGroupOption[];
 }
 
 /** 扩钟提成的一条（12.08，后台「技师 → 扩钟提成」）：按分钟的版本里结账了的扩钟明细 */

@@ -14,7 +14,7 @@ import { currentGuestOfSpace, leftRegsDrop, leftRegSql } from '../src/server/mod
 import { createStaff } from '../src/server/modules/staff';
 import { api, login, PASSWORD, setup, type TestContext } from './helpers';
 import { checkinTag, seqTag, addItem, addTechnician } from './desk-kit';
-import { roomKit, importSpaces } from './room-kit';
+import { allowAllRoomMatrix, roomKit, importSpaces } from './room-kit';
 
 let ctx: TestContext;
 /** 旧职责的康美部账户 */
@@ -60,6 +60,7 @@ beforeAll(async () => {
   for (const no of Object.keys(tech)) expect((await api(ctx.app, ctx.clerk, 'POST', `/api/clockroom/technicians/${tech[no]}/state`, { action: 'sign_in' })).status).toBe(200);
   // 开房即上钟（到房核对另见 room-center-v8237.test.ts）；核定人数照默认开着
   await rules({ tagCheck: false });
+  await allowAllRoomMatrix(ctx);
   await createStaff(ctx.sql, { username: 'pkm', displayName: '康美小吴', role: 'backoffice', duties: ['kangmei'], password: PASSWORD, mustChangePassword: false });
   km = await login(ctx.app, 'pkm');
 });

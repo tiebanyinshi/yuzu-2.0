@@ -8,6 +8,7 @@ import { test } from './steps';
 import type { VisitDetail } from '@shared/frontdesk';
 import type { GroupPackage, TeamPendingItem } from '@shared/group-reception';
 import { api, setup, type TestContext, errCode as code } from './helpers';
+import { allowAllRoomMatrix } from './room-kit';
 import { checkoutPreview, arriveTeam, teamSplit, addItem, addTechnician } from './desk-kit';
 
 let ctx: TestContext;
@@ -311,6 +312,7 @@ describe('房态中心的房费与放行预付', () => {
       roomFees: [{ businessType: 'SPA', enabled: true, feeItemId: feeItem, minMinutes: 60, stepMinutes: 30, capCents: 0 }],
     });
     expect(put.status, JSON.stringify(put.body)).toBe(200);
+    await allowAllRoomMatrix(ctx);
     const on = (action: string) => `/api/room-center/rooms/${space}/${action}`;
     const room = async () =>
       ((await api(ctx.app, ctx.clerk, 'GET', '/api/room-center')).body as { rooms: { code: string; version: number; guests: { sessions: { id: number }[] }[] }[] }).rooms.find(

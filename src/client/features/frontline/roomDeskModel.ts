@@ -2,14 +2,13 @@
  * 前端线第二波：房态新版（RoomDeskPage）用到的、不带界面的小工具。
  * 规矩都是柚子现有的（看板字段见 src/shared/room-center.ts），这里只做页面上的挑选与写法。
  */
-import { categoryIdOfKey, itemFitsRoom, itemNotFitText, roomFitLevel, type ItemFit, type RoomWaitView } from '@shared/room-waits';
+import { categoryIdOfKey, isBathVenueItem, itemFitsRoom, itemNotFitText, roomFitLevel, type ItemFit, type RoomWaitView } from '@shared/room-waits';
 import { tierPrice, type PriceTier } from '@shared/catalog';
 import type { BoardTechnician } from '@shared/clockroom';
 import { TAG_CODE_PATTERN, normalizeTagCode } from '@shared/frontdesk';
 import type { TagCardFound } from '@shared/frontdesk-risk';
 import { formatYuan } from '@shared/money';
 import type { Permission } from '@shared/permissions';
-import { ROOM_SERVICE_EXCLUDED_CATEGORIES } from '@shared/price-catalog';
 import {
   FEE_REVOKE_MINUTES,
   hostsTechnicians,
@@ -292,11 +291,13 @@ export const canHostByHand = (r: RoomCard) => canHost(r) || byHandOnly(r);
 /** 占用的房间为什么不能用（店主 2026-12-18） */
 export const blockedText = (r: Pick<RoomCard, 'blocked'>) => `占用中${r.blocked?.reason ? `（${r.blocked.reason}）` : ''}：取消占用以后才能用`;
 
-type FitRoom = Pick<RoomCard, 'spaceId' | 'categoryKey' | 'itemCategories'> & Partial<Pick<RoomCard, 'preferredCategories' | 'businessType'>>;
+type FitRoom = Pick<RoomCard, 'spaceId' | 'categoryKey' | 'itemCategories'> & Partial<Pick<RoomCard, 'preferredCategories' | 'itemCategoryIds' | 'preferredCategoryIds' | 'businessType'>>;
 const slotOf = (r: FitRoom & { spaceId: number }) => ({
   spaceId: r.spaceId,
   businessType: r.businessType,
   categoryId: categoryIdOfKey(r.categoryKey),
+  itemCategoryIds: r.itemCategoryIds,
+  preferredCategoryIds: r.preferredCategoryIds,
   itemCategories: r.itemCategories ?? null,
   preferredCategories: r.preferredCategories ?? [],
 });
@@ -305,15 +306,18 @@ const slotOf = (r: FitRoom & { spaceId: number }) => ({
 export const prefersItem = (item: ItemFit | null, r: FitRoom) => !!item && r.spaceId !== null && roomFitLevel(item, slotOf({ ...r, spaceId: r.spaceId })) === 'preferred';
 
 /**
- * 这个项目能不能在这间房做（与服务端同一个判断）：项目配了可用房型、房间的只在这些房间做（1206-05）；
- * 没配的照房型能做的项目分类（店主 2026-12-15 需求 4：休息大厅只做大堂的局部项目……）
+ * 这个项目能不能在这间房做（与服务端同一个判断，MC2 / MC4 排房单一闸门）：
+ * 1) 浴区项目一律不可进房；2) 人工单项白名单；3) 门店「房间 → 项目与房间」矩阵（按唯一分类 ID 优先）
  */
 export const fitsItem = (item: ItemFit | null, r: FitRoom) => !item || r.spaceId === null || itemFitsRoom(item, slotOf({ ...r, spaceId: r.spaceId }));
 /** 先选了房间：项目列表只列这间能做的（需求 4：不能安排的项目不出现） */
 export const itemsForRoom = <T extends ItemFit>(items: readonly T[], r: FitRoom | null): T[] => (r ? items.filter((i) => fitsItem(i, r)) : [...items]);
-/** 这个项目不在这间做时说的那一句（与服务端拒绝同一句；轰趴房那一列设过的说照表，RF136） */
-export const notFitText = (item: ItemFit & { name: string }, r: Pick<RoomCard, 'code' | 'name'> & Partial<Pick<RoomCard, 'businessType' | 'itemCategories'>>) =>
-  itemNotFitText(item, roomName(r), { businessType: r.businessType, itemCategories: r.itemCategories ?? null });
+/** 这个项目不在这间做时说的那一句（MC2：不再读价目表支持房型；可附本店矩阵允许房型列表） */
+export const notFitText = (
+  item: ItemFit & { name: string },
+  r: Pick<RoomCard, 'code' | 'name'> & Partial<Pick<RoomCard, 'businessType' | 'itemCategories' | 'itemCategoryIds'>>,
+  allowedRoomNames?: readonly string[],
+) => itemNotFitText(item, roomName(r), { businessType: r.businessType, itemCategories: r.itemCategories ?? null, itemCategoryIds: r.itemCategoryIds }, allowedRoomNames);
 /** 排队等房的「结果待确认」查回到了（1206-05）：只说排上了，看板上读得到排在第几位 */
 export const waitFound = () => true as const;
 /** 这间房留给了哪位排队等房的客人（1206-05）；没留为 null */
@@ -395,9 +399,9 @@ export function priceFor(item: ServiceItem, tech: BoardTechnician | null, rules:
   return { tier, unit: tierPrice(item.prices, tier), sendTier: byGrade && !dual ? undefined : tier };
 }
 
-/** 能在房间里登记的项目：要技师、在用、合这位客人的性别；浴区的助浴、护理不在房间里做（照柚子登记框，PC22） */
+/** 能在房间里登记的项目（MC2）：要技师、在用、合这位客人的性别，且场所属性为 room（排除泡池助浴与浴区护理） */
 export const roomItemsFor = (items: readonly ServiceItem[], zone: RoomGuestLookup['zone'] | null) =>
-  items.filter((i) => i.active && i.technicianRequired && (!i.gender || !zone || i.gender === zone) && !ROOM_SERVICE_EXCLUDED_CATEGORIES.includes(i.catalogCategory?.code ?? ''));
+  items.filter((i) => i.active && i.technicianRequired && (!i.gender || !zone || i.gender === zone) && !isBathVenueItem(i));
 
 /** 价目表来的项目各档的叫法（照柚子登记框的 DUAL_LABELS：专业价、资深价）；别的项目照收银项目的档次名 */
 export const TIER_PRICE_LABELS: Record<PriceTier, string> = { standard: '标准价', professional: '专业价', premium: '资深价' };

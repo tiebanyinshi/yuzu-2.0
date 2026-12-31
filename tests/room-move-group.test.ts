@@ -13,6 +13,7 @@ import { DEFAULT_STORE_TIMEZONE } from '../src/shared/business-date';
 import { sweepRoomWaits } from '../src/server/modules/room-waits';
 import { api, setup, type TestContext, errCode } from './helpers';
 import { roomFeeKit } from './room-fee-kit';
+import { allowAllRoomMatrix } from './room-kit';
 
 let ctx: TestContext;
 let foot = 0;
@@ -259,7 +260,8 @@ test('同一个房间类型里换房型（5e-2c）', async ({ step }) => {
     await selfCheck();
   });
   await step('项目与房间按房间类型读（第 8 节第 9 条）：组里第一行设的就是这一组的；组里别的行原来设得不一样的也照它', async () => {
-    const items = (v: Record<number, string[]>) => ctx.sql`UPDATE settings SET value = jsonb_set(value, '{itemCategories}', ${ctx.sql.json(v as never)}) WHERE key = 'room_center_rules'`;
+    const items = (v: Record<number, string[]>) =>
+      ctx.sql`UPDATE settings SET value = jsonb_set(value - 'itemCategoryIds', '{itemCategories}', ${ctx.sql.json(v as never)}) WHERE key = 'room_center_rules'`;
     // 小包（组里第一行）能做足疗；大包原来单独设成只做 SPA（升级前留下的不一样）
     await items({ [cat.small!]: ['足疗'], [cat.big!]: ['SPA'] });
     const [g] = await enter();
@@ -286,7 +288,7 @@ test('同一个房间类型里换房型（5e-2c）', async ({ step }) => {
       expectedVersion: (await room('F353')).version,
     });
     expect([r.status, errCode(r)]).toEqual([422, 'ROOM_NOT_FOR_ITEM']);
-    await items({});
+    await allowAllRoomMatrix(ctx);
   });
 
   await step('自动排房默认全参与（店主 2026-12-19）：按小时、只卖套餐的房默认照样留给排队的客人；后台批量设为不参加自动排房后跳过它们、留给按摩后计时的房', async () => {

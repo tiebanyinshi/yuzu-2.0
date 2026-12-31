@@ -14,12 +14,12 @@ const fit = (category: string, p: Partial<ItemFit> = {}): ItemFit => ({ category
 
 describe('一格：首选 / 能做 / 不能做', () => {
   const slot = (p: Partial<RoomSlot> = {}): RoomSlot => ({ spaceId: 1, categoryId: 3, itemCategories: ['足部疗愈', '大堂按摩'], preferredCategories: ['足部疗愈'], ...p });
-  it('首选的分类是首选；能做没首选的是能做；做不了的是不能做；没设的房型不限、照样能做', () => {
+  it('首选的分类是首选；能做没首选的是能做；做不了的是不能做；未配矩阵默认不能做（MC4）', () => {
     expect(roomFitLevel(fit('足部疗愈'), slot())).toBe('preferred');
     expect(roomFitLevel(fit(' 足部疗愈 '), slot())).toBe('preferred');
     expect(roomFitLevel(fit('大堂按摩'), slot())).toBe('ok');
     expect(roomFitLevel(fit('SPA身体'), slot())).toBe('no');
-    expect(roomFitLevel(fit('SPA身体'), slot({ itemCategories: null, preferredCategories: undefined }))).toBe('ok');
+    expect(roomFitLevel(fit('SPA身体'), slot({ itemCategories: null, preferredCategories: undefined }))).toBe('no');
   });
   it('项目自己配了房间的照项目的：不在里面的就算房型首选这一类也不能做；不要技师的不算首选', () => {
     expect(roomFitLevel(fit('足部疗愈', { roomSpaceIds: [9] }), slot())).toBe('no');
@@ -38,8 +38,8 @@ describe('一格：首选 / 能做 / 不能做', () => {
 
 describe('排队留房：先留首选的房型', () => {
   it('能做的、首选的都空着：留首选的；首选的给了排在前面的那位，后面的留能做的', () => {
-    const ok: RoomSlot = { spaceId: 1, categoryId: 4, itemCategories: null };
-    const best: RoomSlot = { spaceId: 2, categoryId: 3, itemCategories: null, preferredCategories: ['足部疗愈'] };
+    const ok: RoomSlot = { spaceId: 1, categoryId: 4, itemCategories: ['足部疗愈'] };
+    const best: RoomSlot = { spaceId: 2, categoryId: 3, itemCategories: ['足部疗愈'], preferredCategories: ['足部疗愈'] };
     expect(planHolds([{ id: 10, rooms: fit('足部疗愈') }], [ok, best])).toEqual([[10, 2]]);
     expect(
       planHolds(
@@ -55,10 +55,10 @@ describe('排队留房：先留首选的房型', () => {
     ]);
   });
   it('房间价格表 5e-2c（第 5 节）：同一级里核定人数小的先排（人数刚好的优先），一样的照房号；没设人数的排在后面', () => {
-    const r = (spaceId: number, capacity: number | null): RoomSlot => ({ spaceId, categoryId: 3, itemCategories: null, preferredCategories: ['足部疗愈'], capacity });
+    const r = (spaceId: number, capacity: number | null): RoomSlot => ({ spaceId, categoryId: 3, itemCategories: ['足部疗愈'], preferredCategories: ['足部疗愈'], capacity });
     expect(planHolds([{ id: 10, rooms: fit('足部疗愈') }], [r(1, null), r(2, 4), r(3, 2), r(4, 2)])).toEqual([[10, 3]]);
     // 首选的再大也先于能做的小房
-    const small: RoomSlot = { spaceId: 5, categoryId: 4, itemCategories: null, capacity: 1 };
+    const small: RoomSlot = { spaceId: 5, categoryId: 4, itemCategories: ['足部疗愈'], capacity: 1 };
     expect(planHolds([{ id: 10, rooms: fit('足部疗愈') }], [small, r(2, 4)])).toEqual([[10, 2]]);
   });
 });
@@ -96,7 +96,7 @@ const room = (code: string, categoryKey: string, p: Partial<RoomCard> = {}) =>
     capacity: 1,
     guests: [],
     booking: null,
-    itemCategories: null,
+    itemCategories: ['足部疗愈'],
     preferredCategories: categoryKey === 'c3' ? ['足部疗愈'] : [],
     ...p,
   }) as unknown as RoomCard;

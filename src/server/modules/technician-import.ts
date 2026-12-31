@@ -64,11 +64,19 @@ export async function importTechnicians(sql: Sql, rows: TechnicianImportRow[], o
         INSERT INTO technician_groups (store_id, name, sort_order, created_by) VALUES (${storeId}, ${name}, ${Math.min(9999, start + i + 1)}, ${opts.staffId}) RETURNING id`;
       groups.set(gk(name), Number(g!.id));
     }
+    const itemGroups = await tx<{ id: number; name: string }[]>`SELECT id::int AS id, name FROM item_room_groups`;
+    const groupByName = new Map(itemGroups.map((g) => [g.name, g.id]));
+    const itemRows = await tx<{ id: number; roomGroupId: number }[]>`
+      SELECT id::int AS id, room_group_id::int AS room_group_id
+      FROM service_items WHERE active AND technician_required AND dish_deleted_at IS NULL AND room_group_id IS NOT NULL ORDER BY id`;
+    const itemsByGroup = new Map<number, number[]>();
+    for (const it of itemRows) itemsByGroup.set(it.roomGroupId, [...(itemsByGroup.get(it.roomGroupId) ?? []), it.id]);
     for (const r of fresh) {
+      const skillItemIds = [...new Set((r.skillCategories ?? []).flatMap((c) => itemsByGroup.get(groupByName.get(c) ?? -1) ?? []))];
       await tx`
-        INSERT INTO technicians (store_id, tech_no, name, gender, grade, skills, active, sort_order, note, created_by, nickname, kind, hired_on, group_id,
+        INSERT INTO technicians (store_id, tech_no, name, gender, grade, all_items, skills, skill_item_ids, active, sort_order, note, created_by, nickname, kind, hired_on, group_id,
                                  phone, height_cm, weight_kg, star, listed)
-        VALUES (${storeId}, ${r.techNo}, ${r.name}, ${r.gender}, ${r.grade}, '{}'::text[], true, 0, '', ${opts.staffId}, ${r.nickname}, '', ${r.hiredOn},
+        VALUES (${storeId}, ${r.techNo}, ${r.name}, ${r.gender}, ${r.grade}, false, '{}'::text[], ${skillItemIds}::bigint[], true, 0, '', ${opts.staffId}, ${r.nickname}, '', ${r.hiredOn},
                 ${r.group ? (groups.get(gk(r.group)) ?? null) : null}, ${r.phone ?? ''}, ${r.heightCm ?? null}, ${r.weightKg ?? null}, ${r.star ?? null}, true)`;
     }
     await writeAudit(tx, {

@@ -4,7 +4,6 @@
 // 把页面上改过的价目按同一个格式写回去：导出的文件原样再导入，条目不丢、不重复（tests/price-catalog-sheets.test.ts 逐项核对）。
 // 写法与 parse.ts 的读法一一对应：「39/2h」「加钟/19.9」「399/2H起开」「超时199/H」「999封顶」「6小时：999」「S301-S339」……
 
-import { massageTypeLabel } from '@shared/massage-rooms';
 import { PRICE_SHEETS, PRICE_SHEET_NAMES, STORED_VALUE_SHEET_NAME, type PriceCatalogEntry, type PriceSheet } from '@shared/price-catalog';
 import type { WbCell, WbSheet } from '../../lib/xlsx';
 import { STORE_LINKED_KIND_LABELS, type StoreLinkedRow } from '@shared/price-store-linked';
@@ -116,8 +115,8 @@ function entertainmentRows(entries: PriceCatalogEntry[]): Cell[][] {
 
 // ───────────────────────── 按摩及助浴价格 ─────────────────────────
 
-/** 《价目表 1119》十二列：核心定位、思路系统不存（导入不读），导出空着 */
-const MASSAGE_HEAD = ['板块分类', '编号', '项目名称', '类型', '时长', '专业价', '资深价', '核心针对人群', '服务操作内容', '项目亮点', '核心定位', '思路', '支持房型'];
+/** 《价目表 1119》十二列：核心定位、思路系统不存（导入不读），导出空着；MC2 取消「支持房型」列（排房规则唯一在房间矩阵维护） */
+const MASSAGE_HEAD = ['板块分类', '编号', '项目名称', '类型', '时长', '专业价', '资深价', '核心针对人群', '服务操作内容', '项目亮点', '核心定位', '思路'];
 const VENUE_TEXT = { room: '房间', lobby: '大堂', bath: '浴区' } as const;
 
 function massageRows(entries: PriceCatalogEntry[]): Cell[][] {
@@ -149,7 +148,6 @@ function massageRows(entries: PriceCatalogEntry[]): Cell[][] {
       e.highlight,
       '',
       '',
-      e.massageRoomTypes?.map(massageTypeLabel).join('、') ?? '',
       code(e),
     ];
   });
@@ -186,7 +184,7 @@ export function priceSheet(sheet: PriceSheet, entries: PriceCatalogEntry[], stor
       merges: [`A1:${colEnd(h.length)}1`],
     };
   }
-  return { name, widths: [10, 6, 22, 10, 8, 8, 8, 30, 30, 30, 16, 20, 30, 12], rows: [head(withCode(MASSAGE_HEAD)), ...massageRows(entries).map((r) => row(cut(r)))] };
+  return { name, widths: [10, 6, 22, 10, 8, 8, 8, 30, 30, 30, 16, 20, 12], rows: [head(withCode(MASSAGE_HEAD)), ...massageRows(entries).map((r) => row(cut(r)))] };
 }
 
 /** 整份（几张表 + 储值政策那一句），与《价目表 1119》同一个格式；template 见 priceSheet */

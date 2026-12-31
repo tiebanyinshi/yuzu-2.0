@@ -3,7 +3,6 @@
 // 表里的写法照门店的原表认：「399/2H起开」「超时199/H」「999封顶过夜」「加钟/19.9」「7：30--10：00」「80min / 80分钟 / 80'」……
 // 合并单元格（门票、餐票、菜品分类、按摩板块）先把左上角的值填满整个合并区域再逐行读。
 
-import { LOBBY_ROOM_TYPE, parseMassageTypes } from '@shared/massage-rooms';
 import {
   PRICE_DISH_MOVED_HINT,
   PRICE_DISH_SHEET_NAME,
@@ -11,8 +10,6 @@ import {
   PRICE_ROOM_SHEET_NAME,
   priceEntryProblems,
   priceNameKey,
-  MASSAGE_ALL_SECTIONS,
-  isMassageSection,
   PRICE_MOVED_HINT,
   PRICE_ROOM_NUMBERS_MAX,
   PRICE_SHEET_NAMES,
@@ -429,6 +426,7 @@ function massageSheet(g: Grid, ctx: Ctx): PriceCatalogEntry[] {
   const out: PriceCatalogEntry[] = [];
   const seen = new Map<string, number>();
   let section = '';
+  let warnedLegacyRoomTypes = false;
   for (const r of rowsOf(g).filter((r) => r > head.row)) {
     const name = oneLine(at(g, r, col('项目名称')));
     const sec = oneLine(at(g, r, col('板块分类')));
@@ -440,7 +438,9 @@ function massageSheet(g: Grid, ctx: Ctx): PriceCatalogEntry[] {
       continue;
     }
     const code = oneLine(at(g, r, col('编号')));
-    if (!isMassageSection(section)) ctx.error(S, r, '板块分类', `板块「${section || '（空）'}」不存在（${MASSAGE_ALL_SECTIONS.join('、')}）`);
+    // MC3：接受任意非空唯一项目分类名称（1–20 字），不再限制在旧固定板块清单
+    if (!section) ctx.error(S, r, '板块分类', '板块分类为空（请填项目分类名称）');
+    else if (section.length > 20) ctx.error(S, r, '板块分类', `板块分类「${section}」超过 20 个字`);
     const durText = at(g, r, col('时长'));
     const minutes = durText ? minutesOf(durText) : null;
     if (durText && minutes === null) ctx.error(S, r, '时长', `时长格式不支持：「${oneLine(durText)}」（写 60min、60分钟、60'，在 1 到 2880 分钟之间）`);
@@ -466,16 +466,13 @@ function massageSheet(g: Grid, ctx: Ctx): PriceCatalogEntry[] {
     seen.set(key, r);
     const base = blank(S, 'massage', name, r, out.length + 1);
     const venue = at(g, r, col('类型'));
+    // MC2：旧模板含「支持房型」列时跳过并温和提示一次，排房规则唯一在「房间 → 项目与房间」矩阵维护
     const specified = at(g, r, col('支持房型'));
-    const legacy = venue
-      .split(/[、,，;；/／|+]+/)
-      .filter((w) => !['房间', '浴区'].includes(w.trim()))
-      .join('、');
-    const { types, problem } = parseMassageTypes(section, specified || legacy);
-    if (problem) ctx.error(S, r, specified ? '支持房型' : '类型', problem);
-    const venues = venuesOf(`${venue} ${specified}`);
-    if (types?.includes(LOBBY_ROOM_TYPE) && !venues.includes('lobby')) venues.push('lobby');
-    if (types?.some((t) => t !== LOBBY_ROOM_TYPE) && !venues.includes('room')) venues.unshift('room');
+    if (specified && !warnedLegacyRoomTypes) {
+      warnedLegacyRoomTypes = true;
+      ctx.warn(S, head.row, '支持房型', '「支持房型」列已停用，本次导入已自动忽略；排房规则请在「房间 → 项目与房间」矩阵维护');
+    }
+    const venues = venuesOf(venue);
     out.push({
       ...base,
       ...(p1 !== null && p2 !== null ? { priceMode: 'dual' as const, priceCents: p1, price2Cents: p2 } : p1 !== null ? { priceMode: 'single' as const, priceCents: p1, price2Cents: null } : {}),
@@ -483,7 +480,6 @@ function massageSheet(g: Grid, ctx: Ctx): PriceCatalogEntry[] {
       code,
       durationMinutes: minutes,
       venues,
-      ...(types && !problem ? { massageRoomTypes: types } : {}),
       gender,
       unit: '次',
       // 不预先截断：超过长度上限的由最后的共享校验报出是哪一行（不悄悄丢掉后半段）

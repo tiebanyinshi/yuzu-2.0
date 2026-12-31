@@ -86,7 +86,10 @@ const admin: RoomCategoriesAdmin = {
   tableTypes: ['台球', '足球'],
   itemCategories: {},
   itemPreferred: {},
+  itemCategoryIds: {},
+  itemPreferredIds: {},
   itemCategoryOptions: [],
+  itemRoomGroups: [],
   feePlans: [],
   hotel: EMPTY_HOTEL_LINK,
 };

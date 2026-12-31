@@ -22,6 +22,7 @@ import { createStaff } from '../src/server/modules/staff';
 import { buildStaffMpApp } from '../src/server/modules/staffmp';
 import { sweepMobileDispatchTimeouts } from '../src/server/modules/clockroom-mobile-timeout';
 import { api, login, PASSWORD, setup, type TestContext } from './helpers';
+import { allowAllRoomMatrix } from './room-kit';
 
 let ctx: TestContext;
 let staffApp: FastifyInstance;
@@ -106,7 +107,7 @@ describe('员工小程序端口 · 技师手机端入口与白名单隔离', () 
 
     const itemRes = await api(ctx.app, ctx.owner, 'POST', '/api/items', { technicianRequired: true, name: '芳香理疗', category: 'SPA身体', durationMinutes: 60, price: 29800 });
     const itemId = itemRes.body.items.find((i: { name: string }) => i.name === '芳香理疗').id as number;
-    const tRes = await api(ctx.app, ctx.owner, 'POST', '/api/admin/technicians', { techNo: '88', name: '保健技师乙', gender: 'female', grade: 'professional', kind: 'SPA' });
+    const tRes = await api(ctx.app, ctx.owner, 'POST', '/api/admin/technicians', { techNo: '88', name: '保健技师乙', gender: 'female', grade: 'professional', kind: 'SPA', allItems: true });
     const techId = tRes.body.technicians.find((t: { techNo: string }) => t.techNo === '88').id as number;
     expect((await api(ctx.app, ctx.owner, 'PUT', `/api/admin/tech-mobile/links/${techId}`, { staffId: techStaffId })).status).toBe(200);
 
@@ -180,8 +181,9 @@ describe('员工小程序端口 · 技师手机端入口与白名单隔离', () 
     const spaceId = ledger.spaces.find((s) => s.code === 'S311')!.id;
     const itemRes = await api(ctx.app, ctx.owner, 'POST', '/api/items', { technicianRequired: true, name: '舒缓推拿', category: 'SPA身体', durationMinutes: 60, price: 26800 });
     const itemId = itemRes.body.items.find((i: { name: string }) => i.name === '舒缓推拿').id as number;
-    const tRes = await api(ctx.app, ctx.owner, 'POST', '/api/admin/technicians', { techNo: '89', name: '保健技师丙', gender: 'female', grade: 'professional', kind: 'SPA' });
+    const tRes = await api(ctx.app, ctx.owner, 'POST', '/api/admin/technicians', { techNo: '89', name: '保健技师丙', gender: 'female', grade: 'professional', kind: 'SPA', allItems: true });
     const techId = tRes.body.technicians.find((t: { techNo: string }) => t.techNo === '89').id as number;
+    await allowAllRoomMatrix(ctx);
     expect((await api(ctx.app, ctx.owner, 'PUT', `/api/admin/tech-mobile/links/${techId}`, { staffId: techStaffId })).status).toBe(200);
     expect((await api(ctx.app, ctx.clerk, 'POST', `/api/clockroom/technicians/${techId}/state`, { action: 'sign_in' })).status).toBe(200);
     // 开启开房派单 5 分钟占屏接钟开关

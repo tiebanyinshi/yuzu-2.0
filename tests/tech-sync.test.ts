@@ -25,7 +25,7 @@ import { loadSettings } from '../src/server/modules/settings';
 import { createStaff } from '../src/server/modules/staff';
 import { api, login, PASSWORD, setup, type TestContext } from './helpers';
 import { checkinTag, seqTag, addItem } from './desk-kit';
-import { importSpaces } from './room-kit';
+import { allowAllRoomMatrix, importSpaces } from './room-kit';
 
 let ctx: TestContext;
 let spaceId: Record<string, number> = {};
@@ -103,8 +103,8 @@ beforeAll(async () => {
   // 两名保健部技师 + 绑定 WCP 员工账号 + 绑定手机设备
   tech1StaffId = await createStaff(ctx.sql, { username: 'synctech1', displayName: '林晚晴', role: 'clerk', position: 'wellness.staff', password: PASSWORD, mustChangePassword: false });
   tech2StaffId = await createStaff(ctx.sql, { username: 'synctech2', displayName: '沈知夏', role: 'clerk', position: 'wellness.staff', password: PASSWORD, mustChangePassword: false });
-  const t1 = await api(ctx.app, ctx.owner, 'POST', '/api/admin/technicians', { techNo: '11', name: '林晚晴', gender: 'female', grade: 'professional', kind: 'SPA' });
-  const t2 = await api(ctx.app, ctx.owner, 'POST', '/api/admin/technicians', { techNo: '12', name: '沈知夏', gender: 'female', grade: 'premium', kind: 'SPA' });
+  const t1 = await api(ctx.app, ctx.owner, 'POST', '/api/admin/technicians', { techNo: '11', name: '林晚晴', gender: 'female', grade: 'professional', kind: 'SPA', allItems: true });
+  const t2 = await api(ctx.app, ctx.owner, 'POST', '/api/admin/technicians', { techNo: '12', name: '沈知夏', gender: 'female', grade: 'premium', kind: 'SPA', allItems: true });
   tech1Id = t1.body.technicians.find((t: { techNo: string }) => t.techNo === '11').id;
   tech2Id = t2.body.technicians.find((t: { techNo: string }) => t.techNo === '12').id;
   expect((await api(ctx.app, ctx.owner, 'PUT', `/api/admin/tech-mobile/links/${tech1Id}`, { staffId: tech1StaffId })).status).toBe(200);
@@ -128,6 +128,7 @@ beforeAll(async () => {
   // 校验库里写入的设备摘要
   const [rtRow] = await ctx.sql<{ deviceHash: string }[]>`SELECT device_hash FROM room_terminals WHERE space_id = ${spaceId.S301!} AND active`;
   expect(rtRow?.deviceHash).toBe(createHash('sha256').update(RT_KEY).digest('hex'));
+  await allowAllRoomMatrix(ctx);
 }, 90_000);
 
 afterAll(async () => {

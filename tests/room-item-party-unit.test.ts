@@ -42,29 +42,28 @@ describe('哪些房型进「项目与房间」', () => {
   });
 
   it('服务端能存的房型种类加上开单即占用的', () => {
-    expect(['service', 'hall', 'party'].every(itemsColumnSource)).toBe(true);
+    expect(['service', 'hall', 'party'].every((s) => itemsColumnSource(s))).toBe(true);
     expect(itemsColumnSource('hotel')).toBe(false);
     expect(itemsColumnSource('wormhole')).toBe(false);
   });
 });
 
-describe('轰趴房能做哪些项目', () => {
-  it('没设过照价目表（RF124）：只进大堂按摩，康疗、SPA 进不了', () => {
+describe('轰趴房能做哪些项目（MC2 / MC4 单一矩阵闸门）', () => {
+  it('未配矩阵默认全部不能做（不再暗地退回价目表或大堂特判）', () => {
     const r = room('轰趴房', null);
     expect(partyRoomByTable(r)).toBe(false);
-    expect(itemFitsRoom(lobby, r)).toBe(true);
+    expect(itemFitsRoom(lobby, r)).toBe(false);
     expect(itemFitsRoom(kangliao, r)).toBe(false);
     expect(itemFitsRoom(spa, r)).toBe(false);
-    expect(itemNotFitText({ ...kangliao, name: '全身推拿' }, 'P01', r)).toContain('价目表支持');
+    expect(itemNotFitText({ ...kangliao, name: '全身推拿' }, 'P01', r)).toContain('不做这一类');
   });
 
-  it('设过照表：勾了的能做（价目表不再管），没勾的连大堂按摩也不能做', () => {
+  it('设过照表：勾了的能做，没勾的连大堂按摩也不能做', () => {
     const r = room('轰趴房', ['康疗', 'SPA']);
     expect(partyRoomByTable(r)).toBe(true);
     expect(itemFitsRoom(kangliao, r)).toBe(true);
     expect(itemFitsRoom(spa, r)).toBe(true);
     expect(itemFitsRoom(lobby, r)).toBe(false);
-    // 拒绝时说表，不说价目表
     const text = itemNotFitText({ ...lobby, name: '肩颈放松' }, 'P01', r);
     expect(text).toContain('「大堂按摩」的项目');
     expect(text).not.toContain('价目表支持');
@@ -86,33 +85,34 @@ describe('轰趴房能做哪些项目', () => {
     expect(itemFitsRoom({ ...kangliao, technicianRequired: false, catalogCategory: null }, room('轰趴房', []))).toBe(true);
   });
 
-  it('助浴、护理照旧只在浴区：表上勾了、项目自己配了这间也不进，说法照价目表', () => {
-    const bath = priced('助浴', '助浴');
-    const care = priced('护理', '护理');
+  it('助浴、护理仅在浴区（MC2）：表上勾了、项目自己配了这间也不进', () => {
+    const bath: ItemFit = { ...priced('助浴', '助浴'), roomGroupVenueScope: 'pool_bath' };
+    const care: ItemFit = { ...priced('护理', '护理'), roomGroupVenueScope: 'bath_care' };
     const r = room('轰趴房', ['助浴', '护理', '康疗']);
     expect(itemFitsRoom(bath, r)).toBe(false);
     expect(itemFitsRoom(care, r)).toBe(false);
     expect(itemFitsRoom({ ...bath, roomSpaceIds: [9] }, r)).toBe(false);
-    expect(itemNotFitText({ ...bath, name: '搓澡' }, 'P01', r)).toContain('价目表支持');
+    expect(itemNotFitText({ ...bath, name: '搓澡' }, 'P01', r)).toContain('只能在浴区做');
     expect(itemFitsRoom(kangliao, r)).toBe(true);
   });
 });
 
-describe('普通房照旧：价目表先管，表只收窄', () => {
-  it('按摩房表上写 SPA 能做、价目表没回写的进不了；大堂按摩没设照旧通用，设过照表（#868）', () => {
+describe('普通房同样统一走「项目与房间」显式矩阵（MC2 / MC4）', () => {
+  it('表上勾了 SPA、康疗就都能做；未配（null）与空列表均不做，不再存在价目表双重闸门或大堂暗规则', () => {
     const r = room('按摩', ['SPA', '康疗']);
     expect(partyRoomByTable(r)).toBe(false);
-    expect(itemFitsRoom(spa, r)).toBe(false);
+    expect(itemFitsRoom(spa, r)).toBe(true);
     expect(itemFitsRoom(kangliao, r)).toBe(true);
-    expect(itemFitsRoom(lobby, room('按摩', null))).toBe(true);
+    expect(itemFitsRoom(lobby, room('按摩', null))).toBe(false);
     expect(itemFitsRoom(lobby, room('按摩', []))).toBe(false);
-    expect(itemNotFitText({ ...spa, name: '精油 SPA' }, 'A101', r)).toContain('价目表支持');
+    expect(itemNotFitText({ ...spa, name: '精油 SPA' }, 'A101', room('按摩', ['康疗']))).toContain('不做这一类');
   });
 
-  it('按小时收的足浴包房（业态「足浴」）：加项、大堂按摩能进，表能收窄加项', () => {
+  it('按小时收的足浴包房（业态「足浴」）：照矩阵显式配置生效', () => {
     const addon = priced('加项', '加项');
-    expect(itemFitsRoom(addon, room('足浴', null))).toBe(true);
+    expect(itemFitsRoom(addon, room('足浴', null))).toBe(false);
+    expect(itemFitsRoom(addon, room('足浴', ['加项', '大堂按摩']))).toBe(true);
     expect(itemFitsRoom(addon, room('足浴', ['足疗']))).toBe(false);
-    expect(itemFitsRoom(kangliao, room('足浴', ['康疗']))).toBe(false);
+    expect(itemFitsRoom(kangliao, room('足浴', ['康疗']))).toBe(true);
   });
 });

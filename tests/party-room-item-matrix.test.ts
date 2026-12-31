@@ -30,7 +30,7 @@ const SPACES_CSV = ['楼层,区域字母,编码,业态,容量(人),建议显示�
 
 const enter = () => checkinTag(ctx, seqTag('F', ++tagNo), { zone: 'female' });
 const register = (code: string, itemId: number, tagCode: string, technicianId: number) => registerRoom(code, { itemId, tagCode, technicianId, expectedTotal: 19800, join: true });
-const matrix = (types: { categoryId: number; categories: string[] | null; preferred: string[] }[]) => api<RoomCategoriesAdmin>(ctx.app, ctx.owner, 'PUT', '/api/admin/room-item-matrix', { types });
+const matrix = (types: { categoryId: number; categories: string[]; preferred: string[] }[]) => api<RoomCategoriesAdmin>(ctx.app, ctx.owner, 'PUT', '/api/admin/room-item-matrix', { types });
 const regsIn = async (code: string) => {
   const [n] = await ctx.sql<{ n: number }[]>`SELECT count(*)::int AS n FROM room_registrations WHERE space_id = ${spaceId[code]!}`;
   return n!.n;
@@ -64,19 +64,16 @@ beforeAll(async () => {
 });
 afterAll(async () => ctx?.close());
 
-test('轰趴房能做哪些项目照「项目与房间」（店主 2026-12-18，RF136）', async ({ step }) => {
+test('轰趴房与技师房均唯一照「项目与房间」显式矩阵（MC2 / MC4，RF136）', async ({ step }) => {
   const opener = await enter();
-  await step('开了房、表上没设：照价目表（RF124），大堂按摩能登记，康疗拒绝并说价目表', async () => {
+  await step('开了房、表上未勾选任何分类（MC4 默认不能做）：大堂按摩与康疗均拒绝，不靠隐式特判放行', async () => {
     expect((await api(ctx.app, ctx.clerk, 'POST', on('P201', 'usage'), { clientKey: randomUUID(), tagCode: opener.tagCode, guests: 4, note: '' })).status).toBe(200);
     const a = await enter();
-    const ok = await register('P201', item.lobby, a.tagCode, tech['01']!);
-    expect(ok.status, JSON.stringify(ok.body)).toBe(200);
-    await freeTechs();
-    const b = await enter();
     const before = await regsIn('P201');
-    const no = await register('P201', item.kangliao, b.tagCode, tech['02']!);
-    expect(no.status, JSON.stringify(no.body)).toBe(422);
-    expect(no.body.error).toMatchObject({ code: 'ROOM_NOT_FOR_ITEM', message: expect.stringContaining('价目表支持') });
+    const noLobby = await register('P201', item.lobby, a.tagCode, tech['01']!);
+    expect([noLobby.status, noLobby.body.error?.code]).toEqual([422, 'ROOM_NOT_FOR_ITEM']);
+    const noKang = await register('P201', item.kangliao, a.tagCode, tech['02']!);
+    expect([noKang.status, noKang.body.error?.code]).toEqual([422, 'ROOM_NOT_FOR_ITEM']);
     expect(await regsIn('P201')).toBe(before);
   });
   await step('客房照旧不设；轰趴房能存', async () => {
@@ -86,7 +83,7 @@ test('轰趴房能做哪些项目照「项目与房间」（店主 2026-12-18，
     expect(r.status, JSON.stringify(r.body)).toBe(200);
     expect(r.body.itemCategories[String(partyRoom)]).toEqual(['康疗', 'SPA']);
   });
-  await step('设过照表：康疗、SPA 能登记（价目表不再管轰趴房），没勾的大堂按摩拒绝并说表', async () => {
+  await step('设过照表：康疗、SPA 能登记，没勾的大堂按摩拒绝', async () => {
     await freeTechs();
     const c = await enter();
     const ok = await register('P201', item.kangliao, c.tagCode, tech['03']!);
@@ -102,11 +99,10 @@ test('轰趴房能做哪些项目照「项目与房间」（店主 2026-12-18，
     expect(no.status, JSON.stringify(no.body)).toBe(422);
     expect(no.body.error.code).toBe('ROOM_NOT_FOR_ITEM');
     expect(no.body.error.message).toContain('「大堂按摩」的项目');
-    expect(no.body.error.message).not.toContain('价目表支持');
     expect(await regsIn('P201')).toBe(before);
   });
-  await step('改回没设：又照价目表，康疗拒绝、大堂按摩能登记', async () => {
-    expect((await matrix([{ categoryId: partyRoom, categories: null, preferred: [] }])).status).toBe(200);
+  await step('改成只勾大堂按摩：康疗拒绝、大堂按摩能登记', async () => {
+    expect((await matrix([{ categoryId: partyRoom, categories: ['大堂按摩'], preferred: [] }])).status).toBe(200);
     await freeTechs();
     const f = await enter();
     const no = await register('P201', item.kangliao, f.tagCode, tech['02']!);
@@ -114,12 +110,11 @@ test('轰趴房能做哪些项目照「项目与房间」（店主 2026-12-18，
     const ok = await register('P201', item.lobby, f.tagCode, tech['02']!);
     expect(ok.status, JSON.stringify(ok.body)).toBe(200);
   });
-  await step('技师服务的房间照旧：SPA 房表上写了康疗也越不过价目表', async () => {
-    expect((await matrix([{ categoryId: spaRoom, categories: ['康疗', 'SPA'], preferred: [] }])).status).toBe(200);
+  await step('MC2 单闸门：SPA 房表上勾了康疗就直接能做（不再被价目表二次拦）', async () => {
+    expect((await matrix([{ categoryId: spaRoom, categories: ['康疗', 'SPA'], preferred: ['SPA'] }])).status).toBe(200);
     await freeTechs();
     const g = await enter();
-    const no = await register('S201', item.kangliao, g.tagCode, tech['03']!);
-    expect(no.status, JSON.stringify(no.body)).toBe(422);
-    expect(no.body.error).toMatchObject({ code: 'ROOM_NOT_FOR_ITEM', message: expect.stringContaining('价目表支持') });
+    const ok = await register('S201', item.kangliao, g.tagCode, tech['03']!);
+    expect(ok.status, JSON.stringify(ok.body)).toBe(200);
   });
 });

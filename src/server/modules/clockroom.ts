@@ -865,6 +865,8 @@ export async function setSessionSpaceTx(
   ctx: OpContext,
   /** 一起记进审计的（超员放行：谁放的、原因） */
   note: Record<string, unknown> = {},
+  /** 锁完目标技师房并确认其为可售技师房之后再做只读项目适房核对，避免非技师房/停用房被误报 ROOM_NOT_FOR_ITEM */
+  afterLockSpace?: () => Promise<void>,
 ) {
   const { spaceId, expectedVersion } = input;
   const at = ctx.at ?? new Date();
@@ -878,6 +880,7 @@ export async function setSessionSpaceTx(
   if (s.spaceId === spaceId) return;
   if (s.spaceVersion !== expectedVersion) throw conflict('SESSION_SPACE_STALE', `钟单 ${s.sessionNo} 的房间刚被改过，请刷新后再选`);
   const to = spaceId === null ? null : await lockServiceSpace(tx, spaceId);
+  if (spaceId !== null && afterLockSpace) await afterLockSpace();
   const [from] = s.spaceId === null ? [] : await tx<{ code: string; displayName: string }[]>`SELECT code, display_name FROM spaces WHERE id = ${s.spaceId}`;
   await tx`UPDATE technician_sessions SET space_id = ${spaceId}, space_version = space_version + 1 WHERE id = ${s.id}`;
   // 8.1.37：换房间也进审计（以前只记在钟房日志里，审计查不到）

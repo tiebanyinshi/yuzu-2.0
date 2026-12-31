@@ -13,7 +13,7 @@ import type { RoomCenterBoard } from '../src/shared/room-center';
 import type { RoomOpenPrintData, RoomOvernightPrintData, RoomUsagePrintData, RoomWaitPrintData } from '../src/shared/room-print';
 import { api, login, setup, type TestContext } from './helpers';
 import { checkinTag, seqTag, addItem } from './desk-kit';
-import { roomKit, importSpaces } from './room-kit';
+import { allowAllRoomMatrix, roomKit, importSpaces } from './room-kit';
 
 let ctx: TestContext;
 let kangmeiToken = '';
@@ -55,7 +55,7 @@ beforeAll(async () => {
   });
 
   expect((await api(ctx.app, ctx.owner, 'PUT', '/api/admin/technicians/rules', { enabled: true })).status).toBe(200);
-  const tRes = await api(ctx.app, ctx.owner, 'POST', '/api/admin/technicians', { techNo: '91', name: '合成技师91', gender: 'female', grade: 'professional' });
+  const tRes = await api(ctx.app, ctx.owner, 'POST', '/api/admin/technicians', { techNo: '91', name: '合成技师91', gender: 'female', grade: 'professional', allItems: true });
   expect(tRes.status).toBe(200);
   const boardRes = await api<{ technicians: { id: number; techNo: string }[] }>(ctx.app, ctx.clerk, 'GET', '/api/clockroom');
   tech1Id = boardRes.body.technicians.find((t) => t.techNo === '91')!.id;
@@ -63,6 +63,7 @@ beforeAll(async () => {
 
   kangmeiToken = await createStaff('km_printer', 'kangmei.staff');
   diningToken = await createStaff('dining_noprint', 'dining.staff');
+  await allowAllRoomMatrix(ctx);
 });
 
 afterAll(async () => {

@@ -143,7 +143,7 @@ test.describe('提前知道别处在做什么（防并发 BK28–BK31）', () =>
     const itemId = (await items())!.id;
     type Tech = { id: number; techNo: string };
     const techOf = async () => (await call<{ technicians: Tech[] }>(page, 'get', '/api/admin/technicians')).technicians.find((t) => t.techNo === TECH.techNo);
-    const body = { name: TECH.name, gender: 'female', grade: 'professional' };
+    const body = { name: TECH.name, gender: 'female', grade: 'professional', allItems: true };
     const had = await techOf();
     await (had ? call(page, 'put', `/api/admin/technicians/${had.id}`, { ...body, kind: '', active: true }) : call(page, 'post', '/api/admin/technicians', { ...body, techNo: TECH.techNo }));
     const technicianId = (await techOf())!.id;

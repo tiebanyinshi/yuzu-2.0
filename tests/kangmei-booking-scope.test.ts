@@ -14,6 +14,7 @@ import type { SpaceLedger } from '../src/shared/spaces';
 import { createStaff } from '../src/server/modules/staff';
 import { pinBusinessDayAwayFromNow } from './business-day-pin';
 import { api, login, PASSWORD, setup, type TestContext } from './helpers';
+import { allowAllRoomMatrix } from './room-kit';
 import { test } from './steps';
 
 let ctx: TestContext;
@@ -92,7 +93,7 @@ beforeAll(async () => {
   const item = await api(ctx.app, ctx.owner, 'POST', '/api/items', { name: '合成全身康疗', category: '康疗', durationMinutes: 90, technicianRequired: true, price: 98000 });
   massage = item.body.items.find((i: { name: string }) => i.name === '合成全身康疗').id;
   for (const no of ['01', '02', '03']) {
-    const r = await api(ctx.app, ctx.owner, 'POST', '/api/admin/technicians', { techNo: no, name: `合成技师${no}`, gender: 'female', grade: 'professional' });
+    const r = await api(ctx.app, ctx.owner, 'POST', '/api/admin/technicians', { techNo: no, name: `合成技师${no}`, gender: 'female', grade: 'professional', allItems: true });
     tech[no] = r.body.technicians.find((x: { techNo: string }) => x.techNo === no).id;
   }
   expect((await api(ctx.app, ctx.owner, 'PUT', '/api/admin/technicians/rules', { enabled: true })).status).toBe(200);
@@ -103,6 +104,7 @@ beforeAll(async () => {
   expect(made.status, JSON.stringify(made.body)).toBe(201);
   await ctx.sql`UPDATE staff SET must_change_password = false WHERE username = ${USERNAME}`;
   km = await login(ctx.app, USERNAME);
+  await allowAllRoomMatrix(ctx);
 });
 afterAll(async () => ctx.close());
 

@@ -12,7 +12,7 @@ import { locationChecks } from '../src/server/modules/locations';
 import { createStaff } from '../src/server/modules/staff';
 import { api, login, PASSWORD, setup, type TestContext, expectAllOk } from './helpers';
 import { checkinTag, seqTag, payInCash, addItem, addTechnician } from './desk-kit';
-import { importSpaces, spaceFields } from './room-kit';
+import { allowAllRoomMatrix, importSpaces, spaceFields } from './room-kit';
 
 let ctx: TestContext;
 let manager: string; // 客户经理：没有「看实时位置」
@@ -121,6 +121,7 @@ beforeAll(async () => {
     expect(r.status, JSON.stringify(r.body)).toBe(200);
     room[code] = r.body.rooms.find((x: { roomNo: string }) => x.roomNo === code).id;
   }
+  await allowAllRoomMatrix(ctx);
 });
 afterAll(async () => ctx.close());
 

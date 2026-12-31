@@ -12,7 +12,8 @@
 
 import { CLOCK_KIND_LABELS, type ClockKind } from '@shared/catalog';
 import { itemClockCategory } from '@shared/clockroom';
-import { priceCategoriesOf, priceNameKey, PRICE_NOT_ITEM_KINDS, type PriceCatalogEntry, type PriceCategory } from '@shared/price-catalog';
+import { inferGroupDefaults, MAX_ITEM_ROOM_GROUPS } from '@shared/item-room-groups';
+import { priceCategoriesOf, priceCategoryOf, priceNameKey, PRICE_NOT_ITEM_KINDS, type PriceCatalogEntry, type PriceCategory } from '@shared/price-catalog';
 import type { PriceItemChoice, PriceItemHeld, PriceItemPlan } from '@shared/price-item-sync';
 import { officialNameKey } from '@shared/tangqi-items';
 import type { Db, Sql, Tx } from '../../db';
@@ -24,6 +25,7 @@ import { currentStoreId, DEFAULT_STORE_ID, runInStore } from '../../lib/store-co
 import { withTx } from '../../lib/tx';
 import { loadClockroomRules } from '../clockroom';
 import { wakeGuestMassageCatalogWatchers } from '../guest-massage-live';
+import { lockGroups } from '../item-room-groups';
 import { businessDay } from '../settings';
 import { usageItemIds } from './audit';
 import { entriesOf } from './read';
@@ -53,6 +55,7 @@ interface ItemRow {
   id: number;
   name: string;
   category: string;
+  roomGroupId: number | null;
   durationMinutes: number | null;
   clockKind: 'single' | 'double' | null;
   gender: 'male' | 'female' | null;
@@ -70,6 +73,7 @@ interface ItemRow {
 interface ItemPatch {
   name?: string;
   category?: string;
+  roomGroupId?: number | null;
   categoryKept?: boolean;
   durationMinutes?: number | null;
   clockKind?: null;
@@ -82,6 +86,12 @@ export interface MassageRow {
   key: string;
   e: PriceCatalogEntry;
   c: PriceCategory;
+  /** 目标唯一项目分类 ID（item_room_groups.id） */
+  roomGroupId: number | null;
+  /** 目标唯一项目分类名 */
+  roomGroupName: string;
+  /** 目标排序值（3000 + sort_order） */
+  roomGroupSort: number;
   /** 对上的收银项目；null 是系统里没有 */
   item: ItemRow | null;
   /** 已经对接着；没对接、要对上的（原来没对接，或对在旧的名称键上）看 relink */
@@ -97,9 +107,8 @@ export interface MassageRow {
   clock: ClockKind | null;
   /** 要改的几样，写成「时长 60 分钟 → 80 分钟」这样 */
   changes: string[];
-  /** 新建、换板块时分类认不准：从这几个里选一个 */
+  /** 唯一分类体系（MC3）不再出现同板块多分类认不准，保留字段兼容旧接口 */
   choose: string[] | null;
-  /** 以前从价目表新建的，分类和同板块的老项目对不上（只列出来，点套用才改）：该是哪几个里的一个 */
   misfit: string[] | null;
   note: string;
 }
@@ -159,10 +168,44 @@ async function itemHolds(db: Db | Tx, ids: readonly number[]): Promise<Map<numbe
 }
 
 const itemRows = (db: Db | Tx) => db<ItemRow[]>`
-  SELECT id::int AS id, name, btrim(category) AS category, duration_minutes, clock_kind, gender, technician_required, catalog_managed, catalog_category_kept AS category_kept,
+  SELECT id::int AS id, name, btrim(category) AS category, room_group_id::int AS room_group_id, duration_minutes, clock_kind, gender, technician_required, catalog_managed, catalog_category_kept AS category_kept,
     catalog_key, CASE WHEN catalog_category_code LIKE 'massage.%' THEN catalog_category_name END AS section_name, active, catalog_stop_at AS stop_at, extract(epoch FROM updated_at)::float8 AS updated_sec
   FROM service_items
   WHERE dish_deleted_at IS NULL AND (station_id IS NULL OR technician_required) ORDER BY id`;
+
+/**
+ * 同步按摩项目之前，先补齐价目表里提到的尚未建档的唯一项目分类（MC3）。
+ * 必须在 lockServiceItems 之前调用，严格遵守全局锁序：price_catalog_sets → item_room_groups → service_items
+ */
+export async function ensureMassageGroups(tx: Tx, entries: readonly PriceCatalogEntry[]): Promise<void> {
+  const needed = new Set<string>();
+  for (const e of entries) {
+    if (e.sheet === 'massage' && sellable(e) && !e.roomGroupId) {
+      const sec = sectionOf(e).trim();
+      if (sec) needed.add(sec);
+    }
+  }
+  if (!needed.size) return;
+  const existing = new Set((await tx<{ name: string }[]>`SELECT name FROM item_room_groups`).map((g) => g.name));
+  const missing = [...needed].filter((n) => !existing.has(n));
+  if (!missing.length) return;
+  await lockGroups(tx);
+  const current = await tx<{ name: string; sortOrder: number }[]>`SELECT name, sort_order FROM item_room_groups ORDER BY sort_order, id`;
+  const curSet = new Set(current.map((g) => g.name));
+  let sort = current.reduce((m, g) => Math.max(m, g.sortOrder), 0);
+  let total = current.length;
+  for (const name of missing) {
+    if (curSet.has(name) || total >= MAX_ITEM_ROOM_GROUPS) continue;
+    const def = inferGroupDefaults(name);
+    sort += 1;
+    total += 1;
+    await tx`
+      INSERT INTO item_room_groups (name, sort_order, venue_scope, guest_display_name, gift_eligible, product_category_code)
+      VALUES (${name}, ${sort}, ${def.venueScope}, ${def.guestDisplayName}, ${def.giftEligible}, ${def.productCategoryCode})
+      ON CONFLICT (name) DO NOTHING`;
+    curSet.add(name);
+  }
+}
 
 /**
  * 不是菜的收银项目按 id 升序先锁上（与后台价目、同步价格同一个顺序），再算、再改。同一个事务里要先单独锁某一个的（对接收银项目），
@@ -172,28 +215,46 @@ export const lockServiceItems = (tx: Tx, also: number | null = null) => tx`
   SELECT id FROM service_items WHERE (dish_deleted_at IS NULL AND (station_id IS NULL OR technician_required)) OR id = ${also}::bigint ORDER BY id FOR NO KEY UPDATE`;
 
 /** 按这份价目表算要做什么（只读；写的时候调用方先锁再调）。只给本店（编号 1）用：收银项目全公司一份，只跟本店的价目表走 */
-export async function massageState(db: Db | Tx, entries: PriceCatalogEntry[], choices: Readonly<Record<string, string>> = {}): Promise<MassageState> {
+export async function massageState(db: Db | Tx, entries: PriceCatalogEntry[], _choices: Readonly<Record<string, string>> = {}): Promise<MassageState> {
   const { byEntry } = priceCategoriesOf(entries);
   const index = entryIndexByKey(entries);
   const list = [...index].map(([key, i]) => ({ key, e: entries[i]!, c: byEntry[i]! }));
   const items = new Map((await itemRows(db)).map((i) => [i.id, i]));
+  const groups = await db<{ id: number; name: string; sortOrder: number }[]>`SELECT id::int AS id, name, sort_order FROM item_room_groups ORDER BY sort_order, id`;
+  const groupById = new Map(groups.map((g) => [g.id, g]));
+  const groupByName = new Map(groups.map((g) => [g.name, g]));
   const links = new Map(
     (await db<{ entryKey: string; itemId: number }[]>`SELECT entry_key, item_id::int AS item_id FROM price_catalog_links WHERE store_id = ${DEFAULT_STORE_ID}`).map((l) => [l.entryKey, l.itemId]),
   );
+  // MC3：item_code 优先匹配既有收银项目（基于 price_item_codes × price_catalog_links，改分类名或项目换类后再导入/回滚绝不新建替代项、不丢技师技能）
+  const itemByCode = new Map<string, number>();
+  for (const r of await db<{ itemCode: string; itemId: number }[]>`
+    SELECT DISTINCT c.item_code, l.item_id::int AS item_id
+    FROM price_item_codes c
+    JOIN price_catalog_links l ON l.store_id = c.store_id AND l.entry_key = c.entry_key
+    WHERE c.store_id = ${DEFAULT_STORE_ID} AND c.sheet = 'massage'`) {
+    if (!itemByCode.has(r.itemCode)) itemByCode.set(r.itemCode, r.itemId);
+  }
+
   const { singleClockMaxMinutes } = await runInStore(DEFAULT_STORE_ID, () => loadClockroomRules(db));
   const liveKeys = new Set(list.filter((x) => x.e.active).map((x) => x.key));
   // 已经对在一个在用项上的，不再给别的项
   const taken = new Set([...links].filter(([k]) => liveKeys.has(k)).map(([, id]) => id));
   const linkedOnce = new Set([...links].filter(([k]) => k.startsWith('massage|')).map(([, id]) => id));
   const sameName = new Map<string, number>();
-  for (const { e } of list) if (e.active) sameName.set(officialNameKey(e.name), (sameName.get(officialNameKey(e.name)) ?? 0) + 1);
+  for (const { e } of list) if (e.active && e.sheet === 'massage') sameName.set(officialNameKey(e.name), (sameName.get(officialNameKey(e.name)) ?? 0) + 1);
   const byName = new Map<string, ItemRow[]>();
   for (const i of items.values()) {
     if (i.catalogManaged && !i.technicianRequired) continue;
     byName.set(officialNameKey(i.name), [...(byName.get(officialNameKey(i.name)) ?? []), i]);
   }
-  /** 没对接的一项对哪个收银项目：以前按这个键建过的 → 同名在用的（恰好一个，几个里只有一个对接过的取它）→ 同名停用着的（对接过的、最近改过的优先） */
+  /** 没对接的一项对哪个收银项目：item_code 优先（MC3）→ 以前按这个键建过的 → 同名在用的 → 同名停用着的 */
   const findItem = (key: string, e: PriceCatalogEntry): ItemRow | null => {
+    if (e.itemCode) {
+      const byCodeId = itemByCode.get(e.itemCode);
+      const byCodeItem = byCodeId !== undefined ? items.get(byCodeId) : undefined;
+      if (byCodeItem && !taken.has(byCodeItem.id)) return byCodeItem;
+    }
     const mine = [...items.values()].find((i) => i.catalogManaged && i.catalogKey === key && !taken.has(i.id));
     if (mine) return mine;
     const name = officialNameKey(e.name);
@@ -209,50 +270,38 @@ export async function massageState(db: Db | Tx, entries: PriceCatalogEntry[], ch
     off.sort((a, b) => Number(linkedOnce.has(b.id)) - Number(linkedOnce.has(a.id)) || b.updatedSec - a.updatedSec || b.id - a.id);
     return off[0] ?? null;
   };
-  // 先把每一项对上谁定下来，再看同板块的老项目用什么分类。在用的先认：停用行还留着旧对接时，项目归同名的在用项，
-  // 不能因为停用行排在前面，就把刚对上的又列进要停的
   const matched = list
     .filter((x) => x.e.sheet === 'massage')
     .sort((a, b) => Number(b.e.active) - Number(a.e.active))
     .map((x) => {
       const linked = links.has(x.key) ? (items.get(links.get(x.key)!) ?? null) : null;
-      // 对接的那个已经让给别的在用项的（停用行留着旧对接）不算
       if (linked && (x.e.active || !taken.has(linked.id))) return { ...x, item: linked, linked: true, relink: false };
-      // 待定价的只认出是哪个（不当成价目表里没有）、不对接：对接了价格就锁在价目表里，那边又还没有价
       const found = x.e.active ? findItem(x.key, x.e) : null;
       if (found) taken.add(found.id);
       return { ...x, item: found, linked: false, relink: found !== null && sellable(x.e) };
     });
-  const siblings = new Map<string, Map<string, number>>();
-  for (const { e, item } of matched) {
-    if (!item || !e.active || !item.category || (item.catalogManaged && !item.categoryKept)) continue;
-    const m = siblings.get(sectionOf(e)) ?? siblings.set(sectionOf(e), new Map()).get(sectionOf(e))!;
-    m.set(item.category, (m.get(item.category) ?? 0) + 1);
-  }
-  const usedBy = (section: string) => [...(siblings.get(section) ?? [])].sort((a, b) => b[1] - a[1] || a[0].localeCompare(b[0], 'zh')).map(([c]) => c);
-  /** 新建、换了板块的分类：同板块老项目只用一个分类的照它，没有老项目的用板块名，用着几个的看选了哪个 */
-  const categoryFor = (key: string, section: string): { category: string; kept: boolean; choose: string[] | null } => {
-    const used = usedBy(section);
-    if (used.length === 0) return { category: section, kept: false, choose: null };
-    if (used.length === 1) return { category: used[0]!, kept: used[0] !== section, choose: null };
-    const picked = choices[key];
-    if (picked !== undefined && used.includes(picked)) return { category: picked, kept: true, choose: null };
-    return { category: section, kept: false, choose: used };
-  };
 
   const clockOf = (m: number | null): ClockKind | null => (m === null ? null : itemClockCategory(m, singleClockMaxMinutes));
   const gone: { item: ItemRow; key: string | null }[] = [];
   const rows: MassageRow[] = [];
-  for (const { key, e, c, item, linked, relink } of matched) {
+  for (const { key, e, item, linked, relink } of matched) {
+    const targetGroup = (e.roomGroupId != null ? groupById.get(e.roomGroupId) : undefined) ?? groupByName.get(sectionOf(e)) ?? null;
+    const roomGroupId = targetGroup?.id ?? null;
+    const roomGroupName = targetGroup?.name ?? sectionOf(e);
+    const targetCat = priceCategoryOf({ sheet: 'massage', kind: 'massage', section: roomGroupName, category: '', name: '' });
+    const roomGroupSort = targetGroup ? 3000 + targetGroup.sortOrder : targetCat.sort;
     const base = {
       key,
       e,
-      c,
+      c: targetCat,
+      roomGroupId,
+      roomGroupName,
+      roomGroupSort,
       item,
       linked,
       relink,
       patch: {} as ItemPatch,
-      category: item?.category ?? '',
+      category: roomGroupName,
       categoryKept: false,
       clock: clockOf(minutesOf(e)),
       changes: [] as string[],
@@ -266,16 +315,12 @@ export async function massageState(db: Db | Tx, entries: PriceCatalogEntry[], ch
       if (e.active) rows.push({ ...base, action: 'none', note: pending ? '价目表里待定价，写上价格再同步' : '价目表里写了不可下单' });
       continue;
     }
-    const section = sectionOf(e);
     if (!item) {
-      const cat = categoryFor(key, section);
-      rows.push({ ...base, action: 'create', category: cat.category, categoryKept: cat.kept, choose: cat.choose, changes: [cat.choose ? '新建' : `新建（分类 ${cat.category}）`] });
+      rows.push({ ...base, action: 'create', category: roomGroupName, changes: [`新建（分类 ${roomGroupName}）`] });
       continue;
     }
     const patch: ItemPatch = {};
     const changes: string[] = [];
-    let choose: string[] | null = null;
-    let misfit: string[] | null = null;
     if (!item.active) {
       patch.active = true;
       changes.push('停用 → 在用');
@@ -297,24 +342,19 @@ export async function massageState(db: Db | Tx, entries: PriceCatalogEntry[], ch
       patch.clockKind = null;
       changes.push(`钟型 ${CLOCK_KIND_LABELS[item.clockKind]} → ${CLOCK_KIND_LABELS[clockOf(minutes)!]}`);
     }
-    if (item.catalogManaged) {
-      if (genderOf(e) !== item.gender) {
-        patch.gender = genderOf(e);
-        changes.push('适用宾客照价目表');
-      }
-      const moved = item.sectionName !== null && item.sectionName !== c.name;
-      const used = usedBy(section);
-      if (moved || (used.length === 0 && !item.categoryKept)) {
-        const cat = categoryFor(key, section);
-        choose = cat.choose;
-        if (cat.category !== item.category) {
-          patch.category = cat.category;
-          if (!choose) changes.push(`分类 ${item.category || '没填'} → ${cat.category}`);
-        }
-        if (cat.kept !== item.categoryKept) patch.categoryKept = cat.kept;
-      } else if (!item.categoryKept && !used.includes(item.category)) misfit = used;
+    if (item.catalogManaged && genderOf(e) !== item.gender) {
+      patch.gender = genderOf(e);
+      changes.push('适用宾客照价目表');
     }
-    rows.push({ ...base, action: 'sync', patch, clock: item.clockKind && !('clockKind' in patch) ? item.clockKind : clockOf(minutes), changes, choose, misfit });
+    // MC3：收银项目的唯一分类 ID 与只读镜像 category 严格对齐目标 item_room_groups
+    if (roomGroupId !== null && item.roomGroupId !== roomGroupId) {
+      patch.roomGroupId = roomGroupId;
+    }
+    if (item.category !== roomGroupName) {
+      patch.category = roomGroupName;
+      changes.push(`分类 ${item.category || '没填'} → ${roomGroupName}`);
+    }
+    rows.push({ ...base, action: 'sync', patch, clock: item.clockKind && !('clockKind' in patch) ? item.clockKind : clockOf(minutes), changes });
   }
 
   // 系统有、价目表没有的：在用、要技师、没对在价目表在用项上的；开单即占用规则里当房费、开台费用的不算
@@ -369,25 +409,26 @@ export interface MassageApplied {
   fitted: { itemId: number; name: string; changes: string[] }[];
   stopped: { itemId: number; name: string }[];
   held: PriceItemHeld[];
+  /** 每个处理到的 entryKey → 关联收银项目 ID */
+  itemIdByKey: Record<string, number>;
 }
 
-/** 时长、分类要改的先记下原来的样子（要技师的才有提成） */
+/** 时长、分类要改的先记下原来的样子（要技师的才有提成；MC3 同步记 room_group_id） */
 async function keepSpec(tx: Tx, itemId: number) {
   await tx`
-    INSERT INTO service_item_spec_history (item_id, category, duration_minutes, until_at)
-    SELECT id, category, duration_minutes, clock_timestamp() FROM service_items WHERE id = ${itemId} AND technician_required`;
+    INSERT INTO service_item_spec_history (item_id, category, duration_minutes, until_at, room_group_id)
+    SELECT id, btrim(category), duration_minutes, clock_timestamp(), room_group_id FROM service_items WHERE id = ${itemId} AND technician_required`;
 }
 
 /**
- * 写：调用方已经锁好价目表与收银项目，state 是锁住以后算的。wanted 给了只处理这几项（改生效中的一项）；
- * fixCategories 为真时，以前从价目表新建、分类和同板块老项目对不上的也改过来（只在「技师项目正式表」里点套用时）
+ * 写：调用方已经锁好价目表、项目分类与收银项目，state 是锁住以后算的。wanted 给了只处理这几项（改生效中的一项）
  */
 export async function applyMassage(
   tx: Tx,
   state: MassageState,
   opts: { wanted: ReadonlySet<string> | null; staffId: number; choices?: Readonly<Record<string, string>>; fixCategories?: boolean },
 ): Promise<MassageApplied> {
-  const out: MassageApplied = { created: 0, fitted: [], stopped: [], held: [] };
+  const out: MassageApplied = { created: 0, fitted: [], stopped: [], held: [], itemIdByKey: {} };
   const link = async (key: string, itemId: number) => {
     await tx`DELETE FROM price_catalog_links WHERE store_id = ${DEFAULT_STORE_ID} AND (item_id = ${itemId} OR entry_key = ${key})`;
     await tx`INSERT INTO price_catalog_links (store_id, entry_key, item_id, created_by) VALUES (${DEFAULT_STORE_ID}, ${key}, ${itemId}, ${opts.staffId})`;
@@ -398,20 +439,12 @@ export async function applyMassage(
     const item = r.item!;
     const patch: ItemPatch = { ...r.patch };
     const changes = [...r.changes];
-    if (opts.fixCategories && r.misfit) {
-      const picked = r.misfit.length === 1 ? r.misfit[0]! : opts.choices?.[r.key];
-      if (picked !== undefined && r.misfit.includes(picked)) {
-        patch.category = picked;
-        patch.categoryKept = true;
-        changes.push(`分类 ${item.category || '没填'} → ${picked}`);
-      }
-    }
-    if (patch.category !== undefined || patch.durationMinutes !== undefined) await keepSpec(tx, item.id);
+    if (patch.category !== undefined || patch.roomGroupId !== undefined || patch.durationMinutes !== undefined) await keepSpec(tx, item.id);
     await tx`
       UPDATE service_items SET ${tx({
         ...(patch.name === undefined ? {} : { name: patch.name }),
         ...(patch.category === undefined ? {} : { category: patch.category }),
-        ...(patch.categoryKept === undefined ? {} : { catalog_category_kept: patch.categoryKept }),
+        ...(patch.roomGroupId === undefined ? {} : { room_group_id: patch.roomGroupId }),
         ...(patch.durationMinutes === undefined ? {} : { duration_minutes: patch.durationMinutes }),
         ...(patch.clockKind === undefined ? {} : { clock_kind: null }),
         ...(patch.gender === undefined ? {} : { gender: patch.gender }),
@@ -419,14 +452,17 @@ export async function applyMassage(
         ...(patch.active ? { active: true } : {}),
         ...(r.action === 'sync' ? { catalog_stop_at: null } : {}),
         catalog_key: r.key,
-        massage_room_types: r.e.massageRoomTypes ?? null,
         catalog_category_code: r.c.code,
-        catalog_category_name: r.c.name,
+        catalog_category_name: r.roomGroupName,
         catalog_group: r.c.group,
-        catalog_sort: r.c.sort,
+        catalog_sort: r.roomGroupSort,
         catalog_code: r.e.code || null,
       } as never)}, updated_at = clock_timestamp() WHERE id = ${item.id}`;
+    if (r.e.id && r.roomGroupId !== null && r.e.roomGroupId !== r.roomGroupId) {
+      await tx`UPDATE price_catalog_entries SET room_group_id = ${r.roomGroupId} WHERE id = ${r.e.id}`;
+    }
     if (r.relink) await link(r.key, item.id);
+    out.itemIdByKey[r.key] = item.id;
     if (changes.length) out.fitted.push({ itemId: item.id, name: r.e.name, changes });
   }
   for (const r of rows.filter((x) => x.action === 'create')) {
@@ -434,27 +470,31 @@ export async function applyMassage(
     const [row] = await tx<{ id: number }[]>`
       INSERT INTO service_items ${tx({
         name: e.name,
-        category: r.category,
-        catalog_category_kept: r.categoryKept,
+        category: r.roomGroupName,
+        room_group_id: r.roomGroupId,
+        catalog_category_kept: false,
         price: e.priceCents!,
         active: true,
-        sort_order: c.sort,
+        sort_order: r.roomGroupSort,
         duration_minutes: minutesOf(e),
         gender: genderOf(e),
         technician_required: true,
         catalog_key: r.key,
-        massage_room_types: e.massageRoomTypes ?? null,
         catalog_managed: true,
         catalog_category_code: c.code,
-        catalog_category_name: c.name,
+        catalog_category_name: r.roomGroupName,
         catalog_group: c.group,
-        catalog_sort: c.sort,
+        catalog_sort: r.roomGroupSort,
         catalog_code: e.code || null,
       } as never)}
       RETURNING id::int AS id`;
     // 价格档先占上（收银项目必须有价），随后 syncLinkedPrices 照价目表写一遍
     for (const [tier, price] of priceTiersOf(e)) await tx`INSERT INTO service_item_prices (item_id, tier, price) VALUES (${row!.id}, ${tier}, ${price})`;
+    if (e.id && r.roomGroupId !== null && e.roomGroupId !== r.roomGroupId) {
+      await tx`UPDATE price_catalog_entries SET room_group_id = ${r.roomGroupId} WHERE id = ${e.id}`;
+    }
     await link(r.key, row!.id);
+    out.itemIdByKey[r.key] = row!.id;
     out.created += 1;
   }
   // 价目表里没有的：能停的停，占着的记下、等每分钟的任务再看

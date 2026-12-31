@@ -9,7 +9,7 @@ import { loginToMain as login } from './portal';
 import { logoutByApi } from './session';
 
 const ITEM = 'E2E 技师足疗';
-const TECH = { techNo: 'E8', name: 'E2E 小林', gender: 'female', grade: 'professional' } as const;
+const TECH = { techNo: 'E8', name: 'E2E 小林', gender: 'female', grade: 'professional', allItems: true } as const;
 
 async function relogin(page: Page, username: string) {
   await logoutByApi(page);
@@ -22,7 +22,7 @@ async function send(page: Page, method: 'post' | 'put', url: string, data?: unkn
   return res;
 }
 
-type Tech = { id: number; techNo: string; name: string; gender: string; grade: string; skills: string[]; active: boolean };
+type Tech = { id: number; techNo: string; name: string; gender: string; grade: string; allItems?: boolean; skills: string[]; active: boolean };
 
 test.describe('v0.7.28 预约', () => {
   test.skip(({ viewport }) => (viewport?.width ?? 0) < 1280, '会建预约的流程只在门店电脑尺寸执行一次');
@@ -41,8 +41,8 @@ test.describe('v0.7.28 预约', () => {
     const roster = (await getJson<{ technicians: Tech[] }>(page, '/api/admin/technicians')).technicians;
     const old = roster.find((x) => x.techNo === TECH.techNo);
     if (!old) await send(page, 'post', '/api/admin/technicians', TECH);
-    else if (!old.active || old.grade !== TECH.grade || old.skills.length > 0)
-      await send(page, 'put', `/api/admin/technicians/${old.id}`, { name: old.name, gender: old.gender, grade: TECH.grade, skills: [], active: true });
+    else if (!old.active || old.grade !== TECH.grade || !old.allItems)
+      await send(page, 'put', `/api/admin/technicians/${old.id}`, { name: old.name, gender: old.gender, grade: TECH.grade, allItems: true, active: true });
     const tech = (await getJson<{ technicians: Tech[] }>(page, '/api/admin/technicians')).technicians.find((x) => x.techNo === TECH.techNo)!;
 
     // 后台「预约」：规则卡片（待确认的默认值）
