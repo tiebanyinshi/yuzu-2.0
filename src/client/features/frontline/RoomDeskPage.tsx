@@ -77,7 +77,7 @@ import { DEPARTMENT_LABELS, RoomFilterBars, useRoomFilters } from './RoomDeskFil
 import type { RoomDepartment } from '@shared/room-center-rules';
 import { OpErrorNotice } from './roomDeskConflicts';
 import { GuestProfileBox } from './roomDeskGuest';
-import { parseDateRange, parseResume, resumeRoomOf, roomsByGuestName, tabElsewhere, type ResumeAt } from './roomDeskMerge';
+import { historyWhy, parseDateRange, parseResume, resumeRoomOf, roomsByGuestName, tabElsewhere, type ResumeAt } from './roomDeskMerge';
 import { invalidateBookingQueries, openTechBookingInDesk, OrderBookingBanner, useRoomBookingParam } from './roomDeskBooking';
 import { useHotelOps } from './roomDeskHotel';
 import { useSidePanel } from './roomDeskSidePanel';
@@ -841,7 +841,10 @@ export function RoomDeskPage({ dept = 'kangmei' }: { dept?: RoomDepartment }) {
     if (cmd === 'zx') return extras.goods(sel);
     if (cmd === 'kp') return extras.corkage(sel);
     if (cmd === 'bd') return extras.backfill(sel);
-    if (cmd === 'ls') return void setShowHist((x) => !x);
+    if (cmd === 'ls') {
+      const why = historyWhy(sel, !!board?.statusOnly);
+      return why ? no(`${roomName(sel)}的房间历史看不了`, why) : void setShowHist((x) => !x);
+    }
     if (cmd === 'dj') return sel.status === 'in_use' ? void setShowOrders((x) => !x) : no(`${roomName(sel)}现在没有客人`, '点单记录看的是房里现在的客人');
     if (cmd === 'cd') return sel.status === 'in_use' ? orderVoid.voidLine(sel) : no(`${roomName(sel)}现在没有客人`, '撤的是房里现在的客人点的');
     if (cmd === 'cf') return sel.usage ? hotel.cancelUsage(sel) : ops.revoke(sel);
@@ -1163,8 +1166,8 @@ export function RoomDeskPage({ dept = 'kangmei' }: { dept?: RoomDepartment }) {
         {
           key: 'ls',
           name: showHist ? (sel.hotel ? '收起客房详情' : '收起历史') : sel.hotel ? '客房详情' : '房间历史',
-          on: !!sel.hotel || sel.spaceId !== null,
-          why: '这间没有房间历史',
+          on: historyWhy(sel, !!board?.statusOnly) === null,
+          why: historyWhy(sel, !!board?.statusOnly) ?? '',
           run: () => void runCommand('ls'),
         },
         { key: 'cx', name: '房态记录', on: true, why: '', run: () => void runCommand('cx') },

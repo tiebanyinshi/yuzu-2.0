@@ -13,6 +13,7 @@ import type { Permission } from '../src/shared/permissions';
 import { MAX_USAGE_GUESTS } from '../src/shared/usages';
 import { HOUSEKEEPING_LABELS, MAX_STAY_GUESTS, type RoomBoardRoom } from '../src/shared/rooms';
 import {
+  historyWhy,
   ALL_TABS,
   RESUME_TYPES,
   START_AGO_CHOICES,
@@ -396,5 +397,18 @@ test('客房详情换日子（照旧版房间详情，R-21）', async ({ step: c
     expect(parseDateRange('2026-12-01 2026-12-04', today)).toEqual({ error: '结束日期不能晚于今天' });
     expect(parseDateRange('2026-09-03 2026-12-03', today)).toEqual({ from: '2026-09-03', to: '2026-12-03' });
     expect(parseDateRange('2026-09-02 2026-12-03', today)).toEqual({ error: '一次最多查 92 天' });
+  });
+});
+
+// 试营业前排查 2026-12-31（kroom-2）：康美部的账户「房间历史」亮着，点了必 403，页面写「没取到，稍后再输 ls」
+describe('房间历史看不看得了', () => {
+  test('康美部的账户先说看不了、去哪看；别的账户、客房详情照旧', async ({ step: checkStep }) => {
+    const room = { hotel: null, spaceId: 18 } as Pick<RoomCard, 'hotel' | 'spaceId'>;
+    await checkStep('康美部（看板 statusOnly）：不给点，写清楚看「房态记录」', () => expect(historyWhy(room, true)).toContain('房态记录'));
+    await checkStep('别的账户照旧能看；没有空间的写没有', () => {
+      expect(historyWhy(room, false)).toBeNull();
+      expect(historyWhy({ ...room, spaceId: null }, false)).toBe('这间没有房间历史');
+    });
+    await checkStep('客房那一键是客房详情，照旧能点', () => expect(historyWhy({ hotel: { id: 1 }, spaceId: null } as unknown as Pick<RoomCard, 'hotel' | 'spaceId'>, true)).toBeNull());
   });
 });

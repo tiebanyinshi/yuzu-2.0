@@ -65,6 +65,13 @@ export const canVoidOrder = (o: Pick<RoomOrderView, 'outlet'>, can: (p: Permissi
 export const voidableLines = (h: Pick<RoomOrderHistory, 'orders'>, can: (p: Permission) => boolean): { o: RoomOrderView; l: RoomOrderLineView }[] =>
   h.orders.filter((o) => o.visitOpen && canVoidOrder(o, can)).flatMap((o) => o.lines.filter((l) => l.status === 'posted').map((l) => ({ o, l })));
 
+/**
+ * 「房间历史」（输 ls）为什么看不了（能看为 null）：康美部的账户（看板 statusOnly，FT-13）服务端不给（里面有客人、项目、技师），
+ * 原来按钮照样亮着、点了才报 403「没取到」（试营业前排查，2026-12-31）。客房那一键看的是客房详情，照旧
+ */
+export const historyWhy = (r: Pick<RoomCard, 'hotel' | 'spaceId'>, statusOnly: boolean): string | null =>
+  r.hotel ? null : r.spaceId === null ? '这间没有房间历史' : statusOnly ? '康美部的账户不看房间历史（带客人、项目和技师）；排房、下单、清扫的经过看「房态记录」' : null;
+
 // ── 地址上的筛选（R-13）：照柚子旧版房态（8.3.23 删了）认的那几样 ──
 
 /** 「全部」页签 */
