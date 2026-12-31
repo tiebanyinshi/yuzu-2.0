@@ -267,4 +267,25 @@ test('柜锁桥没接、中途接上、断开都走得下去', async ({ step }) 
     expect(again.attempted + again.remaining).toBe(5);
     expect(again.succeeded + (await sweep())).toBe(5);
   });
+
+  await step('手机柜驱动拿掉以后：还预留着的手牌放回来能发；人工暂停的不动', async () => {
+    const note = '正在自动释放手机柜 P012（系统：放成了或确定没放成就恢复）';
+    await ctx.sql`UPDATE hand_tags SET service_status = 'paused', service_note = ${note} WHERE code = 'B8106'`;
+    await ctx.sql`UPDATE hand_tags SET service_status = 'paused', service_note = '柜门坏了' WHERE code = 'B8107'`;
+    expect(await sweepReturnedPhoneLockers({ sql: ctx.sql, config: bareConfig })).toBe(0);
+    const rows = await ctx.sql<
+      { code: string; serviceStatus: string; serviceNote: string | null }[]
+    >`SELECT code, service_status, service_note FROM hand_tags WHERE code IN ('B8106', 'B8107') ORDER BY code`;
+    expect([...rows]).toEqual([
+      { code: 'B8106', serviceStatus: 'normal', serviceNote: null },
+      { code: 'B8107', serviceStatus: 'paused', serviceNote: '柜门坏了' },
+    ]);
+    const logs = await ctx.sql<{ detail: Record<string, unknown> }[]>`SELECT detail FROM audit_logs WHERE action = 'locker_select_released' AND target_id = ${id('B8106')}`;
+    expect(logs).toHaveLength(1);
+    expect(logs[0]!.detail).toMatchObject({ auto: true, no: 'P012', code: 'B8106', ok: false });
+    // 再跑一遍不重复写
+    await sweepReturnedPhoneLockers({ sql: ctx.sql, config: bareConfig });
+    expect(await ctx.sql`SELECT 1 FROM audit_logs WHERE action = 'locker_select_released' AND target_id = ${id('B8106')}`).toHaveLength(1);
+    await cancel(ctx.app, await enter(ctx.app, 'B8106'));
+  });
 });
