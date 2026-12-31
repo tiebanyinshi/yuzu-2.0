@@ -2005,7 +2005,19 @@ test.describe('前端线 · 收银台（新版）· 押金单号与已退押金�
       await settleNow(page);
       // 结不成，写去哪改；换成 1 小时前离店，光标还停在时间框里，照提示按回车就结（cash4-1）
       await expect(page.getByTestId('pay-dock')).toContainText('改好时间，再按回车');
+      // 改完马上按、新的应收还在路上（网慢时）：结清按钮灰着，这一下不结、写明再按一次；应收回来了再按就结
+      let counted = () => {};
+      const slow = new Promise<void>((r) => (counted = r));
+      await page.route('**/api/frontdesk/checkout-preview?*', async (route) => {
+        await slow;
+        await route.continue();
+      });
       await bar.getByTestId('backfill-at').fill(localAt(new Date(base - H)));
+      await expect(page.getByTestId('pay-go')).toBeDisabled();
+      await bar.getByTestId('backfill-at').press('Enter');
+      await expect(page.getByTestId('pay-note')).toContainText('刚才账在重新算，还没结');
+      counted();
+      await expect(page.getByTestId('settle-summary')).toHaveAttribute('data-ripe', 'true');
       await bar.getByTestId('backfill-at').press('Enter');
       await expect(page.getByTestId('checkout-done')).toContainText('已结清', { timeout: 30_000 });
       // 结账单按纸质单 1 小时前离店记营业日：营业日切换后一小时内跑，它记在上一个营业日，所以今天、上一天两天都查

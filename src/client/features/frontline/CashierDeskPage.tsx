@@ -82,7 +82,7 @@ import { CashierDeskAwayRecords } from './CashierDeskAwayList';
 import { deskSearchHandlers } from './cashierDeskSearch';
 import { keptCents, payEscOf, useHeldStore, usePayHeld } from './cashierDeskHeld';
 import { autoFocusField } from '../../lib/keysMode';
-import { retryFromBackfill, usePayEntry, usePayMore } from './cashierDeskPayNote';
+import { RECOUNT_NOTE, retryFromBackfill, usePayEntry, usePayMore } from './cashierDeskPayNote';
 import { useOpErrorToast, useVisitOp } from './visitOps';
 
 export function CashierDeskPage() {
@@ -334,6 +334,7 @@ export function CashierDeskPage() {
   };
   useCashierDeskResume({ selectedId, v, open, ticked: opened, paying, startPay, setRecordsId }); // 带着 resume 过来（cashierDeskResume.ts）
   const submit = async () => {
+    if (paying && !awayPlan && preview.isFetching) return setPayNote(RECOUNT_NOTE);
     if (!ready || (!p && !awayPlan)) return void notifyOverPaid(paying ? pay.remaining : null, toast);
     // 核对清单里还要确认的（没上钟的钟单、找零特别大多半敲错了一位）：回车一项项确认，就写在核对清单里（SY 第二批，cashierDeskPreSettle.ts）
     const check = checks.find((c) => !c.ok);
@@ -1454,7 +1455,7 @@ export function CashierDeskPage() {
           payStep={payStep}
           payGo={payGo}
           payEsc={payEsc}
-          reviewing={settle.reviewing && (settle.ripe ? 'ripe' : 'wait')}
+          reviewing={settle.reviewing && (settle.ripe && !preview.isPlaceholderData ? 'ripe' : 'wait')} // 改了补录时间、新的应收还没回来：按钮先灰着
           depositOffset={depositOffset}
           depositLabel={depositWord(offsetDeposits)}
           showRows={showRows}
