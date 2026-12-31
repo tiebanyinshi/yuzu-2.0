@@ -5,6 +5,7 @@ import { randomUUID } from 'node:crypto';
 import { afterAll, beforeAll, expect } from 'vitest';
 import { test } from './steps';
 import type { DiningLedger, DiningMenu, DiningReceipt, KitchenBoard, TableSessionDetail } from '../src/shared/dining';
+import { pinBusinessDayAwayFromNow } from './business-day-pin';
 import { addItem, checkinTag, seqTag } from './desk-kit';
 import { api, errCode, expectAllOk, mapItems, setup, type TestContext } from './helpers';
 
@@ -48,6 +49,7 @@ const without = async (remove: string[], run: () => Promise<void>) => {
 
 beforeAll(async () => {
   ctx = await setup();
+  await pinBusinessDayAwayFromNow(ctx);
   today = (await api(ctx.app, ctx.clerk, 'GET', '/api/business-day')).body.today;
   for (const [name, outlet] of [
     ['热菜', 'restaurant'],
