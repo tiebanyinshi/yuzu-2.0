@@ -73,6 +73,7 @@ import {
   opensUsageRoom,
   partyNotOpen,
   partyOpen,
+  pickAwaiting,
   priceFor,
   askRepairUntil,
   roomName,
@@ -362,7 +363,7 @@ export function useRoomOps(c: RoomOpsCtx) {
     if (!it) return no(`「${pend.itemName}」在价目表里找不到了`, '项目在后台停用了，排不了技师：退房（F6）或撤房（cf）以后换个项目重新登记');
     const dualTier = isDual(it) ? (pend.tier ?? 'professional') : null;
     await withTech(
-      () => askTech(`排技师 · 手牌 ${g.tagCode} · ${pend.itemName}`, it, dualTier, null, true),
+      () => askTech(`排技师 · ${roomName(r)} · 手牌 ${g.tagCode} · ${pend.itemName}`, it, dualTier, null, true),
       async (pick) => {
         const p = priceFor(it, pick.tech, rules, pend.tier);
         if (p.unit === null) return no('这个项目没有这一档价格', '换一位别的等级的技师，或请后台在价目表里补上这一档的价格');
@@ -388,8 +389,8 @@ export function useRoomOps(c: RoomOpsCtx) {
       },
     );
   };
-  /** F9：按《康美养生 VIP 优先服务方案 V1.0》（2:1 实际插队 + 20 分钟手动优先保护）给排最前且有空闲技师的候排补排 */
-  const assignNext = async () => {
+  /** F9：选中的房（sel）里有候排客人先排这间；没有的按《康美养生 VIP 优先服务方案 V1.0》（2:1 实际插队 + 20 分钟手动优先保护）给排最前且有空闲技师的候排补排 */
+  const assignNext = async (sel: Room | null = null) => {
     const vq = c.board?.vipQueue ?? { enabled: true, byGrade: true };
     const ordered = predictPriorityOrder(
       c.rooms.flatMap((r) =>
@@ -407,7 +408,7 @@ export function useRoomOps(c: RoomOpsCtx) {
     );
     const all = ordered.map((s) => s.entry);
     if (!all.length) return no('没有候排的客人', '没有空闲技师时，登记回车会问要不要先开房候排');
-    const ready = all.find(({ g }) => {
+    const ready = pickAwaiting(all, sel?.key, ({ g }) => {
       const it = itemOf(g.pending!.itemId);
       return !!it && rotationQueue(c.techs, it, rules, isDual(it) ? (g.pending!.tier ?? 'professional') : null).length > 0;
     });

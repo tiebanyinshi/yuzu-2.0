@@ -419,7 +419,8 @@ export function RoomDetailBox({
                 )}
               </span>
               <span className={cn('block', waited >= 30 && 'font-semibold text-clay')}>
-                候排：已等 {waited} 分钟，{keyed('有空闲技师按 F9 或回车排技师', '有空闲技师点「排技师」')}
+                候排：已等 {waited} 分钟，
+                {keyed('有空闲技师按 F9 或回车排技师', awaitingOf(room).length === room.guests.length ? '有空闲技师点「排技师」' : '有空闲技师点「排候排的技师」')}
               </span>
               {!g.vip && !g.priorityProtected && onProtectAwait && (
                 <span className="mt-1 flex items-center gap-2">

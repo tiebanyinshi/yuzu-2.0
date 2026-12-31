@@ -331,6 +331,14 @@ export const sessionsOf = (r: RoomCard): GuestSession[] => r.guests.flatMap((g) 
 export const openSessionsOf = (r: RoomCard): GuestSession[] => sessionsOf(r).filter((x) => x.s.status !== 'done');
 /** 候排的客人（先开房、还没排技师） */
 export const awaitingOf = (r: RoomCard) => r.guests.filter((g) => !!g.pending && g.registrationId !== null);
+/**
+ * F9「排候排的技师」排哪一位：选中的房里有候排客人的先排这间（现在排不上也停在这间，能当场点钟；不跳去别的房间，试营业前排查，2026-12-31）；
+ * 没选中候排的照全店的先后（ordered：VIP 优先服务）挑第一位现在排得上的，都排不上为 null
+ */
+export function pickAwaiting<T extends { r: RoomCard }>(ordered: readonly T[], selKey: string | undefined, ready: (x: T) => boolean): T | null {
+  const here = ordered.filter((x) => x.r.key === selKey);
+  return here.find(ready) ?? here[0] ?? ordered.find(ready) ?? null;
+}
 
 /** 已经过了几分钟 */
 export const minutesSince = (iso: string, now: number) => Math.max(0, Math.floor((now - new Date(iso).getTime()) / 60_000));

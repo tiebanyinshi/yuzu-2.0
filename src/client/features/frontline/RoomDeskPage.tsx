@@ -887,7 +887,8 @@ export function RoomDeskPage({ dept = 'kangmei' }: { dept?: RoomDepartment }) {
     if (main[r.status]) return keeps(r) ? main[r.status]! : null;
     if (r.status === 'in_use' && r.usage && !opensLikeTable(r) && can('room.operate')) return (r.usage.perPerson ?? !!r.usage.people) ? '加人 / 移出' : '登记客人 / 主手牌';
     const aw = r.status === 'in_use' ? awaitingOf(r) : [];
-    return aw.length && aw.length === r.guests.length && dispatcher ? '排技师' : ops.opensHere(r) ? keyed('开房（回车）', '开房') : null;
+    // 补排技师有「房内项目操作」就能做（服务端 roomSessionGuard 同一项）：康美部没有钟房派钟，以前 iPad 上没有这个按钮（试营业前排查，2026-12-31）
+    return aw.length && aw.length === r.guests.length && roomActions ? '排技师' : ops.opensHere(r) ? keyed('开房（回车）', '开房') : null;
   };
   const enter = async () => {
     if (kit.ask) return kit.enter();
@@ -1005,7 +1006,7 @@ export function RoomDeskPage({ dept = 'kangmei' }: { dept?: RoomDepartment }) {
         const k = ROOM_KEYS.find((x) => x.key === e.key);
         if (!k) return no('这个键在房态页没有用', ROOM_KEYS.map((x) => `${x.key} ${x.name}`).join('　'));
         if (e.key === 'F12') return f.turnStatus();
-        if (e.key === 'F9') return void ops.assignNext();
+        if (e.key === 'F9') return void ops.assignNext(order ? null : sel);
         if (order) return arrange.fkey(e.key);
         if (k.st === 'wait') return no(`「${k.name}」暂未开放`);
         if (!sel) return no('先选中一间房', '方向键选，或敲房号回车');

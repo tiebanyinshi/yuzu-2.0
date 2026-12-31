@@ -3,6 +3,7 @@
 //   · 换项目换成双价项目：接着做的按他的等级计价，另派的照客人原来那一档；以前一律按专业价提交，资深技师的必拒；
 //   · 钟房按预约派钟：双价项目按派给的这位的等级取价；
 //   · 价格不跟技师等级走（tierByGrade 关）、只有一个价的照旧。
+// 排候排的技师（kroom-7）：选中的房里有候排客人先排这间的，以前排出来的是别的房间的客人。
 import { createElement as h } from 'react';
 import { renderToStaticMarkup } from 'react-dom/server';
 import { afterEach, describe, expect, it, vi } from 'vitest';
@@ -74,7 +75,7 @@ interface Asked {
   options?: { label: string; sub?: string; value: string }[];
 }
 /** 跑起页面上的那一套操作：问的话按顺序答，提交的请求收下来 */
-function ops(o: { rules?: TechnicianRules; techs?: BoardTechnician[]; items?: ServiceItem[]; answers: string[] }) {
+function ops(o: { rules?: TechnicianRules; techs?: BoardTechnician[]; items?: ServiceItem[]; rooms?: RoomCard[]; answers: string[] }) {
   const asked: Asked[] = [];
   const sent: { url: string; body: Record<string, unknown> }[] = [];
   const refused: string[] = [];
@@ -91,7 +92,7 @@ function ops(o: { rules?: TechnicianRules; techs?: BoardTechnician[]; items?: Se
     fail: (title: string) => void refused.push(title),
     holds: { tech: { text: () => undefined, named: () => [], waitOk: () => Promise.resolve(true), run: async (_p: unknown, fn: () => Promise<unknown>) => void (await fn()) } },
     board: { limits: { swapTechMinutes: 15, revokeMinutes: 15, freeAfterClockOffMinutes: 0 }, tagCheck: true },
-    rooms: [],
+    rooms: o.rooms ?? [],
     techs: o.techs ?? techs(),
     clock: { rules: { skipNeedsReason: true, defaultMinutes: 60 }, techRules: o.rules ?? byGrade },
     itemsFor: () => o.items ?? [FOOT, FACE, TIERED, PLAIN],
@@ -179,6 +180,54 @@ describe('换项目换成双价项目：按哪一档计价', () => {
     expect(changeTierOf(TIERED, null, 'premium', byGrade)).toBeNull();
     // 没定档的分档老项目：各等级都能做、按自己的等级计价（与以前一样）
     expect(cantServe(idleTech(81, { grade: 'premium' }), TIERED, byGrade, null)).toBeNull();
+  });
+});
+
+describe('排候排的技师（F9 / 操作里的按钮）', () => {
+  const waiting = (reg: number, tag: string, item: ServiceItem, since: string, more: Partial<RoomGuestView> = {}) =>
+    ({
+      registrationId: reg,
+      visitId: reg,
+      tagCode: tag,
+      guest: tag,
+      sessions: [],
+      queued: [],
+      since,
+      vip: false,
+      priorityProtected: false,
+      pending: { itemId: item.id, itemName: item.name, tier: 'professional', quantity: 1 },
+      ...more,
+    }) as unknown as RoomGuestView;
+  const room = (code: string, guests: RoomGuestView[]) => arrangeRoom(code, 2, { status: 'in_use', guests });
+  // H302 的客人是 VIP、等得最久：全店的先后排在最前
+  const other = room('H302', [waiting(1, 'A8062', FOOT, '2026-12-31T08:00:00Z', { vip: true })]);
+  const mine = room('F301', [waiting(2, 'A6006', FOOT, '2026-12-31T10:00:00Z'), waiting(3, 'A6007', FOOT, '2026-12-31T09:00:00Z')]);
+
+  it('选中的房里有候排客人：先排这间的（等得久的在前），标题写明哪一间；不跳去别的房间', async () => {
+    const p = ops({ rooms: [other, mine], answers: ['rotation'] });
+    await p.api.assignNext(mine);
+    expect(p.asked[0]!.title).toContain('F301');
+    expect(p.asked[0]!.title).toContain('手牌 A6007');
+    expect(p.sent).toEqual([
+      { url: '/api/room-center/rooms/301/assign', body: expect.objectContaining({ registrationId: 3, technicianId: 82, tier: 'professional' }) as unknown as Record<string, unknown> },
+    ]);
+  });
+
+  it('这间的现在没有空闲、会做的：也停在这间，能点在钟上的（点钟等钟）', async () => {
+    const busy = techs().map((t) => ({ ...t, busy: { status: 'serving' } as unknown as BoardTechnician['busy'] }));
+    const p = ops({ techs: busy, rooms: [other, mine], answers: ['#84'] });
+    await p.api.assignNext(mine);
+    expect(p.asked[0]!.options![0]!.sub).toBe('现在没有空闲、会做的');
+    expect(p.sent[0]!.body).toMatchObject({ registrationId: 3, technicianId: 84, callType: 'designated' });
+  });
+
+  it('没选中、或选中的房里没有候排：照旧按全店的先后（VIP 优先）', async () => {
+    for (const sel of [null, room('F302', [])]) {
+      const p = ops({ rooms: [mine, other], answers: ['rotation'] });
+      await p.api.assignNext(sel);
+      expect(p.asked[0]!.title).toContain('手牌 A8062');
+      expect(p.sent[0]!.url).toBe('/api/room-center/rooms/302/assign');
+    }
   });
 });
 
