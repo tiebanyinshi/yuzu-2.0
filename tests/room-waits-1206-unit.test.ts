@@ -1,12 +1,15 @@
 // 1206-05 项目配可用房型与房间号、排队等房（店主 2026-12-06；docs/ROOM_WAITS.md）：秒级，不要数据库。
 // 拦的是：没配的项目被限了房、配了房型的项目在别的房型里也列出来（推荐与服务端判断不一致）；
 // 空出来的房间没按排队先后留（后排的先拿到、一间房留给两位、一位留两间）；后台整类勾的存成一间间（以后新加的房间不算）；
-// 「排队等房」页漏了按小时收的足浴包房（kroom-9）——试营业前排查 2026-12-31。
+// 「排队等房」页漏了按小时收的足浴包房（kroom-9）、页面与票据把技师的资深档写成菜品的「优选」（kroom-6）——试营业前排查 2026-12-31。
 
+import { readdirSync, readFileSync } from 'node:fs';
 import { expect } from 'vitest';
 import { test } from './steps';
 import { waitableCategories } from '../src/client/features/frontline/roomDeskModel';
+import { roomOpenDesignFields, roomWaitDesignFields, roomWaitHeldDesignFields } from '../src/client/features/print/printDesignFields';
 import type { RoomCard } from '../src/shared/room-center';
+import type { RoomOpenPrintRoom, RoomWaitPrintData } from '../src/shared/room-print';
 import { categoryIdOfKey, itemFitsRoom, itemRoomLimited, pickedRooms, planHolds, roomsFromPicked, waitText, type ItemRoomOptions } from '../src/shared/room-waits';
 
 const SPA = 1;
@@ -117,5 +120,85 @@ test('「排队等房」页列哪些房型：照里面有没有能安排技师�
   });
   await step('有人排着的照列：房间停用、改了种类以后也看得到、取消得了', () => {
     expect(waitableCategories(cats, rooms, [{ targetCategoryId: 6 }, { targetCategoryId: null }]).map((c) => c.id)).toEqual([1, 2, 3, 6]);
+  });
+});
+
+test('技师项目的档次在排队等房页、开房单、排队与留房凭条上都叫「资深」，不叫菜品的「优选」', async ({ step }) => {
+  const at = '2026-12-31T06:00:00.000Z';
+  await step('自定义版式的开房单、排队凭条、到号通知单', () => {
+    const wait: RoomWaitPrintData = {
+      id: 1,
+      waitNo: 'W1',
+      status: 'waiting',
+      position: 1,
+      queueTotal: 1,
+      visitId: 1,
+      tagCode: 'A8060',
+      guestName: null,
+      memberGradeLabel: null,
+      targetCategoryId: 15,
+      targetCategoryName: '四人足浴包房',
+      itemName: '伊索足浴',
+      tier: 'premium',
+      vip: false,
+      priorityProtected: false,
+      vipEnabled: true,
+      createdAt: at,
+      heldAt: at,
+      waitedMinutes: 0,
+      createdByName: '合成店员',
+      heldRoom: { spaceId: 30, code: 'F301', name: 'F301', floor: '3', categoryName: '四人足浴包房' },
+      serverTime: at,
+    };
+    const guest = {
+      visitId: 1,
+      tagCode: 'A8060',
+      guestName: null,
+      memberGradeLabel: null,
+      kind: 'normal',
+      note: '',
+      sellerNo: '',
+      sellerName: '',
+      overnight: false,
+      vip: false,
+      priorityProtected: false,
+    };
+    const room = {
+      spaceId: 30,
+      code: 'F301',
+      name: 'F301',
+      floor: '3',
+      categoryName: '四人足浴包房',
+      businessType: '足浴',
+      capacity: 4,
+      docNo: 'D1',
+      openedAt: at,
+      sellerText: '合成店员',
+      totalAmount: null,
+      guests: [
+        {
+          ...guest,
+          sessions: [{ id: 1, itemName: '伊索足浴', tier: 'premium', clocks: 1, callType: 'rotation', techNo: '811', techName: '', needsTagCheck: false, status: 'waiting', amount: null }],
+          pending: null,
+        },
+        { ...guest, sessions: [], pending: { itemName: '伊索足浴', tier: 'premium', quantity: 1 } },
+      ],
+    } as unknown as RoomOpenPrintRoom;
+    const opts = { storeName: '合成店', tz: 'Asia/Shanghai' };
+    for (const paper of [roomWaitDesignFields(wait, opts), roomWaitHeldDesignFields({ ...wait, status: 'held' }, opts), roomOpenDesignFields(room, { ...opts, hidePrice: true })]) {
+      const text = JSON.stringify(paper);
+      expect(text).toContain('资深');
+      expect(text).not.toContain('优选');
+    }
+  });
+  await step('前台各工位的页面与内置版式的康美票据不直接用菜品那张档次表（要用 TECH_TIER_LABELS 或 tierLabelsOf）', () => {
+    const files = [
+      ...readdirSync('src/client/features/frontline').map((f) => `src/client/features/frontline/${f}`),
+      ...readdirSync('src/client/features/print')
+        .filter((f) => f.startsWith('Room') || f === 'printDesignFields.ts')
+        .map((f) => `src/client/features/print/${f}`),
+    ].filter((f) => /\.tsx?$/.test(f));
+    expect(files.length).toBeGreaterThan(50);
+    expect(files.filter((f) => readFileSync(f, 'utf8').includes('PRICE_TIER_LABELS'))).toEqual([]);
   });
 });

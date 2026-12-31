@@ -5,10 +5,9 @@ import { useMemo } from 'react';
 import { useParams } from 'react-router';
 import { useQuery } from '@tanstack/react-query';
 import { clockTextOf, stampTextOf } from '@shared/business-date';
-import { PRICE_TIER_LABELS } from '@shared/catalog';
 import type { PrintLayout } from '@shared/print-design';
 import type { RoomOpenPrintData, RoomOpenPrintRoom } from '@shared/room-print';
-import { CALL_TYPE_LABELS } from '@shared/technicians';
+import { CALL_TYPE_LABELS, TECH_TIER_LABELS } from '@shared/technicians';
 import { api, errorMessage } from '../../lib/api';
 import { useSession } from '../../lib/session';
 import { cn } from '../../lib/utils';
@@ -83,7 +82,7 @@ function RoomOpenSlip({
                 <div className="flex items-baseline justify-between gap-2 text-[12px] leading-[1.35] font-bold">
                   <span className="min-w-0">
                     {s.itemName}
-                    {s.tier && s.tier !== 'standard' ? `（${PRICE_TIER_LABELS[s.tier]}）` : ''}
+                    {s.tier && s.tier !== 'standard' ? `（${TECH_TIER_LABELS[s.tier]}）` : ''}
                   </span>
                   <span className="num shrink-0">×{s.clocks}</span>
                 </div>
@@ -106,7 +105,7 @@ function RoomOpenSlip({
                 <div className="flex items-baseline justify-between gap-2 text-[12px] leading-[1.35] font-bold">
                   <span className="min-w-0">
                     {g.pending.itemName}
-                    {g.pending.tier && g.pending.tier !== 'standard' ? `（${PRICE_TIER_LABELS[g.pending.tier]}）` : ''}
+                    {g.pending.tier && g.pending.tier !== 'standard' ? `（${TECH_TIER_LABELS[g.pending.tier]}）` : ''}
                   </span>
                   <span className="num shrink-0">×{g.pending.quantity}</span>
                 </div>

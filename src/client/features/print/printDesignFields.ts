@@ -5,7 +5,6 @@
 
 import { useQuery } from '@tanstack/react-query';
 import { clockTextOf, stampTextOf } from '@shared/business-date';
-import { PRICE_TIER_LABELS } from '@shared/catalog';
 import { CHECKOUT_METHOD_LABELS, type CheckoutMethod, type CheckoutPreview, type RefundDetail, type ShiftRecord, type ShiftSummary } from '@shared/checkout';
 import { PAYMENT_METHOD_LABELS } from '@shared/labels';
 import { formatYuan } from '@shared/money';
@@ -16,7 +15,7 @@ import { rectangles } from '@shared/print-painter';
 import { previewPayable } from '@shared/checkout-payable';
 import type { RoomOpenPrintRoom, RoomOvernightPrintData, RoomUsagePrintData, RoomWaitPrintData } from '@shared/room-print';
 import { serviceFeeText } from '@shared/table-charges';
-import { CALL_TYPE_LABELS } from '@shared/technicians';
+import { CALL_TYPE_LABELS, TECH_TIER_LABELS } from '@shared/technicians';
 import { ticketExtraLines, ticketPassSuffix } from '@shared/ticket-pick';
 import { api } from '../../lib/api';
 
@@ -225,7 +224,7 @@ export function roomOpenDesignFields(room: RoomOpenPrintRoom, opts: { storeName:
     items.push(`手牌 ${g.tagCode}${tags ? ` [${tags}]` : ''}\t${g.guestName || '在店客人'}`);
     let emittedGuest = false;
     for (const s of g.sessions) {
-      const tier = s.tier && s.tier !== 'standard' ? `（${PRICE_TIER_LABELS[s.tier]}）` : '';
+      const tier = s.tier && s.tier !== 'standard' ? `（${TECH_TIER_LABELS[s.tier]}）` : '';
       const status = s.needsTagCheck ? '待核牌计时' : s.status === 'serving' ? '服务中' : s.status === 'done' ? '已下钟' : '待上钟';
       items.push(`${s.itemName}${tier} ×${s.clocks}\t${showPrice && s.amount !== null ? formatYuan(s.amount) : CALL_TYPE_LABELS[s.callType]}`);
       items.push(`技师 ${s.techNo}${s.techName ? ` ${s.techName}` : ''}\t${status}`);
@@ -238,7 +237,7 @@ export function roomOpenDesignFields(room: RoomOpenPrintRoom, opts: { storeName:
       emittedGuest = true;
     }
     if (g.pending) {
-      const tier = g.pending.tier && g.pending.tier !== 'standard' ? `（${PRICE_TIER_LABELS[g.pending.tier]}）` : '';
+      const tier = g.pending.tier && g.pending.tier !== 'standard' ? `（${TECH_TIER_LABELS[g.pending.tier]}）` : '';
       items.push(`${g.pending.itemName}${tier} ×${g.pending.quantity}\t候排待派`);
       rows.push({
         item_guest: emittedGuest ? '' : guestLine,
@@ -320,7 +319,7 @@ export function roomUsageDesignFields(d: RoomUsagePrintData, opts: { storeName: 
 }
 
 export function roomWaitDesignFields(d: RoomWaitPrintData, opts: { storeName: string; tz: string; instance?: string }): PaperData {
-  const tierText = d.tier && d.tier !== 'standard' ? PRICE_TIER_LABELS[d.tier] : null;
+  const tierText = d.tier && d.tier !== 'standard' ? TECH_TIER_LABELS[d.tier] : null;
   const priorityLabel = d.vip ? 'VIP 2:1 优先' : d.priorityProtected ? '优先保护（满 20 分钟）' : '普通队列';
   const guestInfo = [d.vip ? 'VIP 优先' : d.priorityProtected ? '优先保护' : '', d.guestName, d.memberGradeLabel].filter(Boolean).join(' · ') || '在店客人';
   return {
@@ -351,7 +350,7 @@ export function roomWaitDesignFields(d: RoomWaitPrintData, opts: { storeName: st
 }
 
 export function roomWaitHeldDesignFields(d: RoomWaitPrintData, opts: { storeName: string; tz: string; instance?: string }): PaperData {
-  const tierText = d.tier && d.tier !== 'standard' ? PRICE_TIER_LABELS[d.tier] : null;
+  const tierText = d.tier && d.tier !== 'standard' ? TECH_TIER_LABELS[d.tier] : null;
   const roomSpec = [d.heldRoom?.floor ? `${d.heldRoom.floor}F` : '', d.heldRoom?.categoryName ?? d.targetCategoryName, '仅限本手牌'].filter(Boolean).join(' · ');
   const guestInfo = [d.vip ? 'VIP 优先' : d.priorityProtected ? '优先保护' : '', d.guestName].filter(Boolean).join(' · ') || '在店客人';
   return {

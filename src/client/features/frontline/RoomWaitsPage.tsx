@@ -9,11 +9,12 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { Navigate, useNavigate } from 'react-router';
 import { ArrowLeft, ArrowRight, CheckCircle2, Clock, ShieldCheck, Sparkles, X } from 'lucide-react';
-import { itemDurationText, PRICE_TIER_LABELS, type PriceTier } from '@shared/catalog';
+import { itemDurationText, type PriceTier } from '@shared/catalog';
 import { normalizeTagCode, TAG_CODE_PATTERN } from '@shared/frontdesk';
 import { CARD_UID_PATTERN, normalizeCardUid } from '@shared/frontdesk-risk';
 import type { RoomCard, RoomCenterBoard, RoomGuestLookup } from '@shared/room-center';
 import type { RoomWaitView } from '@shared/room-waits';
+import { TECH_TIER_LABELS } from '@shared/technicians';
 import type { ServiceItem } from '@shared/types';
 import { canJoinPriorityProtection, predictPriorityOrder, PRIORITY_PROTECT_MINUTES, VIP_CUT_IN_LIMIT, waitBucketKey, waitedMinutesAt } from '@shared/vip-priority-queue';
 import { LoadFailed } from '../../components/LoadFailed';
@@ -555,8 +556,8 @@ export function RoomWaitsPage() {
                         onChange={(v) => setTier(v as PriceTier)}
                         ariaLabel="选择项目档次"
                         options={[
-                          { value: 'professional', label: PRICE_TIER_LABELS.professional },
-                          { value: 'premium', label: PRICE_TIER_LABELS.premium },
+                          { value: 'professional', label: TECH_TIER_LABELS.professional },
+                          { value: 'premium', label: TECH_TIER_LABELS.premium },
                         ]}
                       />
                     </div>
