@@ -384,6 +384,12 @@ export interface KitchenItem {
   note: string;
   /** 小程序扫了桌上的码点的菜送到哪张桌（v0.7.28；空为送到客人手里） */
   deliverTo: string;
+  /**
+   * 平板刷手牌开的台（kind = tag）的菜：是哪一次开台的（deliverTo 写的是那张桌现在的桌名，转了台跟着变）；不是的为空。
+   * tableCleared：那次开台已经清了台——客人走了，同一张桌再开的是下一拨（试营业前排查，2026-12-31）
+   */
+  tagSessionId?: number | null;
+  tableCleared?: boolean;
   /** 套餐下单当时含哪几样（8.1.15 菜品管理，每份套餐的份数）；不是套餐为空 */
   parts: DishPart[];
   status: KitchenStatus;
@@ -568,6 +574,8 @@ export interface DiningGuest {
   via?: 'tag' | 'room';
   /** 送到哪间房（8.1.15 块 B3）：按房号找到的是那间房，手牌号、房号都填的是填的房号；没有为空 */
   deliverRoom?: string;
+  /** 这张手牌开着的桌（平板刷手牌开的台）：点单页给他点的菜送到这张桌、账照旧记在手牌上；没开台为空（试营业前排查，2026-12-31） */
+  table?: { sessionId: number; name: string; area: string } | null;
 }
 
 /** 点过、还没上的菜（出品单）：点单页、桌台详情上可以催单、上菜、退菜 */
@@ -741,6 +749,12 @@ export interface TableSessionBrief {
    * tag 平板手牌开的台（电子菜单第 E3 批：菜记在客人手牌上、离店一起结，桌台账单是空的，吃完 F9 清台）
    */
   kind?: 'regular' | 'buffet' | 'tag';
+  /**
+   * 手牌开的台（kind = tag，试营业前排查 2026-12-31）：现在是哪张手牌、客人是不是已经结账离店（离店了只能清台）；
+   * 这种台的 amount、lineCount、pendingDishes 数的是这一桌记在手牌上的菜（桌台账单是空的）
+   */
+  tagCode?: string;
+  tagLeft?: boolean;
 }
 
 export interface TablesBoard {
@@ -783,8 +797,8 @@ export interface TableSessionDetail {
   parkReason?: string | null;
   /** 餐厅第 4 批：转挂账的是哪一种——park 转挂账 / close 包房结单（客人还要加菜先撤销结单） */
   parkKind?: 'park' | 'close';
-  /** 餐厅第 3 批：buffet 自助桌（菜不收钱、吃完清台不经收银），regular 收费台 */
-  kind?: 'regular' | 'buffet';
+  /** 餐厅第 3 批：buffet 自助桌（菜不收钱、吃完清台不经收银），regular 收费台；tag 平板刷手牌开的台（明细是这一桌记在手牌账单上的菜，桌台账单是空的） */
+  kind?: 'regular' | 'buffet' | 'tag';
 }
 
 /** 桌台结账前核对（只读） */

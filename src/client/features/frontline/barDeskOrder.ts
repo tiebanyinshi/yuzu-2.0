@@ -382,7 +382,14 @@ export function useBarOrder(o: { kit: ReturnType<typeof useAsk>; outlet: BarOutl
           }
         : {
             url: '/api/dining/orders',
-            body: { clientKey: key, visitId: t.g.visitId, lines: orderLines, expectedTotal: total, ...orderExtras(t.g, orderNote) },
+            body: {
+              clientKey: key,
+              visitId: t.g.visitId,
+              lines: orderLines,
+              expectedTotal: total,
+              ...(t.byTable && t.g.table ? { tagTable: t.g.table.sessionId } : {}),
+              ...orderExtras(t.g, orderNote),
+            },
             tagCodes: [t.g.tagCode],
             summary: `吧台点饮 ${cups} 杯（手牌 ${t.g.tagCode}）`,
             detail,

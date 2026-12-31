@@ -82,7 +82,8 @@ type SessionRow = { id: number; tableId: number; kind: string; guests: number; o
 /**
  * 手牌在这张桌下过单、客人还在店（12 小时内的单；桌名照下单时写的，不分大小写与首尾空格）。
  * 下单以后这张桌清过台（有开台撤了或结了）的不算：那是上一拨客人的单。不然清了台、客人回去泡澡还在店，
- * 这张桌又认回「用餐中」，下一拨客人开不了（店主 2026-12-15「清台不方便」）
+ * 这张桌又认回「用餐中」，下一拨客人开不了（店主 2026-12-15「清台不方便」）。
+ * 下单以后这张手牌的开台从这张桌转走了的也不算：客人在新桌上，旧桌空出来了（试营业前排查，2026-12-31）
  */
 async function taggedOrders(db: Db): Promise<TaggedRow[]> {
   const store = currentStoreId();
@@ -95,6 +96,9 @@ async function taggedOrders(db: Db): Promise<TaggedRow[]> {
        AND NOT EXISTS (
          SELECT 1 FROM table_sessions s JOIN dining_tables d ON d.id = s.table_id
           WHERE d.store_id = ${store} AND lower(btrim(d.name)) = lower(btrim(o.table_name)) AND s.status <> 'open' AND s.closed_at >= o.created_at)
+       AND NOT EXISTS (
+         SELECT 1 FROM table_session_moves mv JOIN table_sessions s ON s.id = mv.session_id JOIN dining_tables d ON d.id = mv.from_table_id
+          WHERE s.visit_id = o.visit_id AND s.kind = 'tag' AND lower(btrim(d.name)) = lower(btrim(o.table_name)) AND mv.created_at >= o.created_at)
      ORDER BY o.created_at, o.id`;
 }
 

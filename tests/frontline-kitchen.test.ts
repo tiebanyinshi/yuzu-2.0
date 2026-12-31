@@ -19,6 +19,7 @@ import {
   stuckList,
   undoPlan,
   whereOf,
+  placeOf,
   type DeskRow,
   type UndoStep,
 } from '../src/client/features/frontline/kitchenDeskModel';
@@ -228,6 +229,10 @@ test('换档口、筛、送到哪里', async ({ step: checkStep }) => {
     expect(whereOf({ tableName: 'A1', tagCode: null })).toBe('桌 A1');
     expect(whereOf({ tableName: null, tagCode: 'A8001', deliverRoom: '302' })).toBe('房 302');
     expect(whereOf({ tableName: null, tagCode: 'A8001' })).toBe('手牌 A8001');
+    // 手牌点的菜送到桌的：厨房要看得到桌号（和厨房单一样写「A05 桌 · 手牌」）；送房的只写房号
+    expect(placeOf({ tableName: null, tagCode: 'A8001', deliverTo: 'A05' })).toBe('A05 桌 · 手牌 A8001');
+    expect(placeOf({ tableName: null, tagCode: 'A8001', deliverTo: '房 302', deliverRoom: '302' })).toBe('房 302');
+    expect(placeOf({ tableName: 'A1', tagCode: null })).toBe('桌 A1');
   });
 });
 

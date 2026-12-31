@@ -27,6 +27,8 @@ export interface ViewLine {
   p: PendingDish | undefined;
   sessionId: number;
   tableName: string;
+  /** 平板刷手牌开的台：这一行记在客人手牌的账单上，退菜走手牌账单的接口 */
+  onTag: boolean;
   water: boolean;
   /** 挂在这道菜上、还没退的加料（退主菜时照柚子默认一起退） */
   addons: Line[];
@@ -181,7 +183,7 @@ export async function voidFlow(c: FlowCtx, x: ViewLine | undefined, gift = false
   }
   const withAddons = x.addons.length > 0;
   const send = (g?: string) =>
-    api.post<TableSessionDetail>(`/api/dining/tables/lines/${l.id}/void`, {
+    api.post(x.onTag ? `/api/frontdesk/lines/${l.id}/void` : `/api/dining/tables/lines/${l.id}/void`, {
       reason: reason.trim(),
       ...(blame ? { blame } : {}),
       ...(withAddons ? { withAddons: true } : {}),

@@ -33,7 +33,7 @@ import {
 } from '@shared/dining';
 import { pickupLabel } from '@shared/dining-meals';
 import { roomSetGuestsHint } from '@shared/room-sets';
-import { canOrderSlot, MAX_ORDER_NOTE, orderOutletLabel, outletBlockedText, VOID_BLAME_LABELS, VOID_BLAMES, type VoidBlame } from '@shared/dining-v8115';
+import { canOrderSlot, MAX_ORDER_NOTE, orderDrinksOnly, orderOutletLabel, outletBlockedText, VOID_BLAME_LABELS, VOID_BLAMES, type VoidBlame } from '@shared/dining-v8115';
 import { MAX_OPEN_PRICE, parseWeight, weighedAmount, weightText } from '@shared/dish-price-mode';
 import { comboChoice, composeLineNote, methodChoiceProblem, methodsExtra, pickedMethods, type DishSwapChoice } from '@shared/dishes';
 import { windowsText } from '@shared/dining-v8139';
@@ -65,7 +65,7 @@ import { orderExtras, useOrderOutlets } from '../dining/OrderExtras';
 import { useDiningMenu, useTablesBoard } from '../dining/queries';
 import { afterPlaced, orderFound, recoveredOrder, sentFlags, type OrderResult, type Submission } from './placedOrder';
 import { useSubmitLatch } from './submitLatch';
-import { addonSteps, guestAt, guestByTag, methodSteps, orderNosBefore, pendingOf, receiptOf, splitDrinks, toggleOpt, whichTarget } from './dishOrderKit';
+import { addonSteps, guestAt, guestAtTagTable, guestByTag, methodSteps, orderNosBefore, pendingOf, receiptOf, splitDrinks, toggleOpt, whichTarget } from './dishOrderKit';
 import { cartNames, dueOf, dueText, FLAG_LABELS, FLAGS, forgetKeptCart, freeFruit, hasNote, QUICK_NOTES, toggleNote, useKeptCart, type CartLine, type Flag, type Target } from './orderDeskCart';
 import { OrderSheet, sheetRowsOf, STATE_LABELS, type Sheet } from './orderDeskSheet';
 import { PickPanel, type Picking, type Step } from './orderDeskPick';
@@ -73,6 +73,7 @@ import { TeamCard } from './TeamCard';
 import { FloorPicker, MealTabs, roomSetParts, roomSetSmall, useMenuTiers, type MenuTier } from './orderDeskTiers';
 import { cartHold, holdPartsText, sheetHold } from './orderDeskRoomSet';
 import { autoFocusField } from '../../lib/keysMode';
+import { askSeat, isTableDish, lacksSeat, SeatLine, seatOf, whoText } from './orderDeskSeat';
 import { defaultOrderOutlet, orderBackOf, orderOutletOf, roomDishFilter, roomRoute, roomSpotOf, ROOM_SPOT_PARAMS } from './orderDeskRoom';
 
 /** 一次退菜：退哪一行、留几份（只退其中几份时）、责任岗位、原因 */
@@ -148,6 +149,8 @@ export function OrderDeskPage() {
   /** 选的餐段（RS3）；null 为跟着现在这一餐 */
   const [meal, setMeal] = useState<MenuTier | null>(null);
   const [toRoom, setToRoom] = useState(false);
+  /** 平板开着台的客人这一单不送桌（人走开了、自己到吧台取）：记着是哪一次开台，换了人自动不算 */
+  const [offSeat, setOffSeat] = useState<number | null>(null);
   const [groupSum, setGroupSum] = useState<DiningGroupSummary | null>(null);
   const voidReasons = useReasons('voidReasons');
   const [params, setParams] = useSearchParams();
@@ -181,10 +184,17 @@ export function OrderDeskPage() {
   const searching = !!word && !asCode;
   // 楼层（RS1、RS2）与餐段（RS3、RS10）：只管列哪些菜，见 orderDeskTiers.tsx
   const zones = useMemo(() => menu.data?.zones ?? [], [menu.data]);
+  // 送到哪张桌、要不要先选桌（orderDeskSeat.ts）。单里有餐厅的菜一定送桌
+  const seatRules = { tablesOn, drinksOnly: orderDrinksOnly(can), toRoom };
+  const openSeat = seatOf(target, seatRules);
+  const tableDish = cart.map((l) => dishOf(l.dishId)).find(isTableDish) ?? null;
+  const seat = openSeat && (tableDish || openSeat.sessionId !== offSeat) ? openSeat : null;
+  const wantSeat = tableDish && lacksSeat(target, seatRules) ? tableDish : null;
   const tiers = useMenuTiers({
     dishes: listed,
     zones,
     target,
+    seat,
     tables: board.data?.tables,
     outlet: atOutlet,
     mealPeriods: menu.data?.rules.mealPeriods ?? [],
@@ -212,7 +222,7 @@ export function OrderDeskPage() {
   /** 客人要付的（果吧免费供应的那几行是 0）：页面上写它；交给服务端核对的还是折前的 total */
   const due = dueOf(lines, (l) => unitOf(l, l.dish), menu.data?.rules);
   const count = cart.reduce((sum, l) => sum + l.quantity, 0);
-  const who = target ? (target.kind === 'guest' ? (target.room ? `房 ${target.room.code}（手牌 ${target.g.tagCode}）` : `手牌 ${target.g.tagCode}`) : `桌 ${target.name}`) : '';
+  const who = whoText(target, seat);
   /** 房间点单这一单怎么交：水吧、果吧照房态点单（记进这间房的点单），餐饮照点单页挂手牌；混了几处、这间房没开的写原因 */
   const route = spot
     ? roomRoute(
@@ -246,7 +256,7 @@ export function OrderDeskPage() {
   const tablePending = (sid: number) => allPending.some((p) => p.type === 'table_post' && !!p.sessionIds?.includes(sid));
   const openSession = (sid: number) => {
     const x = (board.data?.tables ?? []).find((t) => t.session?.id === sid);
-    return x?.session ? { sessionId: sid, name: x.name, guests: x.session.guests, label: x.session.memberName ?? x.session.guestLabel } : null;
+    return x?.session && x.session.kind !== 'tag' ? { sessionId: sid, name: x.name, guests: x.session.guests, label: x.session.memberName ?? x.session.guestLabel } : null;
   };
   // 离开再回来菜篮还在（orderDeskCart.ts）：取回时核对还是不是那位客人、那一桌还开着
   useKeptCart({
@@ -317,7 +327,7 @@ export function OrderDeskPage() {
         if (!keepText) setText('');
         return false;
       }
-      if (pick === 'empty') setCart([]);
+      if (pick === 'empty') setCart((cartNow.current = [])); // 换完人马上接着加菜的（seatFirst）：别接在清掉的那几道后面
       op.giveUp(); // 刚被拒绝的那一单：菜篮改点给别人了、或不要了，不用再提醒
     }
     setTarget(next);
@@ -344,7 +354,28 @@ export function OrderDeskPage() {
       const t = await find(raw);
       if (!t) return;
       setTarget(t);
-    }
+      if (isTableDish(d) && lacksSeat(t, seatRules)) return seatFirst(d, n, t);
+    } else if (isTableDish(d) && lacksSeat(target, seatRules)) return seatFirst(d, n, target);
+    addNow(d, n);
+  };
+  /** 没开台的手牌点餐厅的菜：就地问桌号，换到那张桌再加这道（n 为 0：单里已经有餐厅的菜，只换桌） */
+  const seatFirst = async (d: MenuDish, n: number, t: Target) => {
+    if (t.kind !== 'guest') return;
+    const to = await askSeat({
+      kit,
+      toast,
+      tables: async () => (await board.refetch()).data?.tables ?? board.data?.tables ?? [],
+      tagCode: t.g.tagCode,
+      dish: d.name,
+      roomNo: t.g.roomNo,
+      hasCart: cartNow.current.length > 0,
+    });
+    if (to === 'desk') return navigate('/crm/dining/tables');
+    if (!to || !(await arrive.current(to))) return;
+    if (n) addNow(d, n);
+    else toast({ tone: 'info', title: `改点给${to.kind === 'table' ? `桌 ${to.name}` : `手牌 ${to.g.tagCode}`}了`, body: '核对一遍再下单' });
+  };
+  const addNow = async (d: MenuDish, n: number) => {
     // 搜菜的字用完就清掉：做法面板、称重时价的问答开着的时候输入框是空的，按 Esc 不加也不会留下刚才搜的字
     setText('');
     if (needsOptions(d)) return setPicking(startPick(d, n));
@@ -697,6 +728,8 @@ export function OrderDeskPage() {
     if (v !== null) setOrderNote(v.trim().slice(0, MAX_ORDER_NOTE));
   };
 
+  // 换人、放回菜篮以后，单里有餐厅的菜、这张手牌又没开台：下单键变成「先选桌」
+  const pickSeat = () => (wantSeat && target ? void seatFirst(wantSeat, 0, target) : undefined);
   const badLine = lines.find((l) => !l.dish || unsellable(l.dish) || !canOrderSlot(can, l.dish));
   const lineProblem = !badLine
     ? null
@@ -728,6 +761,7 @@ export function OrderDeskPage() {
       }))
     );
   const submitNow = async () => {
+    if (wantSeat && !problem) return pickSeat();
     if (problem) return toast({ tone: 'info', title: problem, body: !target ? '感应手牌，或敲手牌号、桌号、房号再回车' : !cart.length ? '敲菜名首字母，回车加入' : undefined });
     const t = target!;
     const sent = splitDrinks(cart, dishOf);
@@ -746,6 +780,7 @@ export function OrderDeskPage() {
     }));
     const before = await orderNosBefore(t);
     const room = t.kind === 'guest' && toRoom && !!t.g.roomNo && !t.g.deliverRoom;
+    const sendTo = room ? { toRoom: true } : seat ? { tagTable: seat.sessionId } : {};
     const detail = cartNames(cart, (id) => dishOf(id)?.name);
     const toSpot = t.kind === 'guest' && t.room && roomOrder ? { ...t.room, tag: t.g.tagCode, visitId: t.g.visitId } : null;
     const done = await op.submit((key) => {
@@ -772,9 +807,9 @@ export function OrderDeskPage() {
             }
           : {
               url: '/api/dining/orders',
-              body: { clientKey: key, visitId: t.g.visitId, lines: orderLines, expectedTotal: total, ...(room ? { toRoom: true } : {}), ...orderExtras(t.g, orderNote) },
+              body: { clientKey: key, visitId: t.g.visitId, lines: orderLines, expectedTotal: total, ...sendTo, ...orderExtras(t.g, orderNote) },
               tagCodes: [room ? `${t.g.tagCode} · 客房 ${t.g.roomNo}` : t.g.tagCode],
-              summary: `点单 ${count} 份（手牌 ${t.g.tagCode}）`,
+              summary: `点单 ${count} 份（手牌 ${t.g.tagCode}${seat ? ` · 桌 ${seat.name}` : ''}）`,
               detail,
               amount: due,
             };
@@ -800,7 +835,7 @@ export function OrderDeskPage() {
     const n = cart.length || submission.sent.length;
     toast({
       tone: order ? 'success' : 'info',
-      title: `已下单 ${n} 道，${t.kind === 'table' ? `记到桌 ${t.name}` : t.room && roomOrder ? `记到房 ${t.room.code}（手牌 ${t.g.tagCode}）` : `挂到手牌 ${t.g.tagCode}`}`,
+      title: `已下单 ${n} 道，${t.kind === 'table' ? `记到桌 ${t.name}` : t.room && roomOrder ? `记到房 ${t.room.code}（手牌 ${t.g.tagCode}）` : `挂到手牌 ${t.g.tagCode}${seat ? ` · 桌 ${seat.name}` : ''}`}`,
       body: [tail, marks].filter(Boolean).join('；') || undefined,
     });
     resetOrder();
@@ -1006,7 +1041,9 @@ export function OrderDeskPage() {
     if (tableId) {
       if (!menu.data || (tablesOn && !board.data)) return; // 桌台数据还没到，等下一轮
       const open = tablesOn ? openSession(tableId) : null;
-      if (open) void arrive.current({ kind: 'table', ...open }, true);
+      const tagged = tablesOn ? board.data?.tables.find((t) => t.session?.id === tableId && t.session.kind === 'tag') : undefined;
+      if (tagged) void guestAtTagTable(tagged, toast).then((t) => t && arrive.current(t, true));
+      else if (open) void arrive.current({ kind: 'table', ...open }, true);
       else if (tablePending(tableId)) recoverTable(tableId);
       else toast({ tone: 'error', title: tablesOn ? '这一桌已经不在用餐中了' : '桌台点单没有开启' });
     } else if (tag || room) {
@@ -1036,7 +1073,9 @@ export function OrderDeskPage() {
           : '敲菜名首字母回车加入（hl 2 = 2 份）；空着回车 = 下单；敲牌号 = 换人';
   const mainText =
     problem ??
-    `下单 ${cart.length} 道 · ${dueText(due)} · ${target!.kind === 'table' ? `记到桌 ${target!.name}` : roomOrder && spot ? `记到房 ${spot.code}（手牌 ${target!.g.tagCode}）` : `挂手牌 ${target!.g.tagCode}`}`;
+    (wantSeat
+      ? `「${wantSeat.name}」是餐厅的菜：先选桌`
+      : `下单 ${cart.length} 道 · ${dueText(due)} · ${target!.kind === 'table' ? `记到桌 ${target!.name}` : roomOrder && spot ? `记到房 ${spot.code}（手牌 ${target!.g.tagCode}）` : seat ? who : `挂手牌 ${target!.g.tagCode}`}`);
 
   const returnHref = spot ? `${spot.back}?rk=${encodeURIComponent(spot.key)}` : backTo;
 
@@ -1274,6 +1313,12 @@ export function OrderDeskPage() {
                 </button>
               )}
               {target.g.deliverRoom && <p className="mt-1.5 text-[12.5px] font-semibold text-pine">送到 {target.g.deliverRoom} 房（出品单写房号）</p>}
+              <SeatLine
+                open={openSeat}
+                seat={seat}
+                lacks={lacksSeat(target, seatRules) && outlets.some((o) => o.key === 'restaurant')}
+                onToggle={() => frozen() || tableDish || setOffSeat(seat ? seat.sessionId : null)}
+              />
             </div>
           )}
           <div className="min-h-0 flex-1 overflow-y-auto px-3 py-2" data-testid="order-lines">

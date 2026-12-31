@@ -142,7 +142,8 @@ export async function moreFlow(
       add('合并结账', '和别的桌一张结账单（敲桌号，一次最多 10 桌）', () => mergeCheckoutFlow(c, t));
     } else add('结账（没有权限）', noCheckoutHint(t.name), () => c.say(`${c.postName}没有结账收款权限`, noCheckoutHint(t.name), t.id, 'error'));
   }
-  if (s && ctx.cur && ctx.cur.line.status === 'active' && ctx.cur.line.discount?.finalAmount !== 0) {
+  // 手牌账单上的菜没有「赠送」（平板开的台）：要送在收银台给这一行打折
+  if (s && !tagged && ctx.cur && ctx.cur.line.status === 'active' && ctx.cur.line.discount?.finalAmount !== 0) {
     // 赠送按出品口核对（同退菜，服务端 assertLineVoidPermission）：没有那个出品口权限的写明原因
     const slot = c.menu?.dishes.find((d) => d.id === ctx.cur!.line.itemId);
     const where = slot && voidBlockedText(slot, c.can) ? DINING_OUTLET_LABELS[slot.outlet] : null;

@@ -5,7 +5,7 @@
 import type { DiningGuest, DiningReceipt, MenuDish, PendingDish, TableSessionDetail, TablesBoard } from '@shared/dining';
 import { ORDER_SWITCH_LABELS, ORDER_SWITCHES, type OrderSwitch } from '@shared/room-orders';
 import { formatYuan } from '@shared/money';
-import { api, errorMessage } from '../../lib/api';
+import { api, ApiError, errorMessage } from '../../lib/api';
 import type { useToast } from '../../components/Toast';
 import { openTableHint } from '../dining/diningTabs';
 import { methodOptionsOf } from '../dining/DishOptionsDialog';
@@ -16,8 +16,8 @@ import type { Step } from './orderDeskPick';
 import { orderNosOf } from './placedOrder';
 
 type Toast = ReturnType<typeof useToast>;
-/** 找到的人：手牌（或按房号找到的客人），或者一张已开台的桌 */
-export type FoundTarget = { kind: 'guest'; g: DiningGuest } | { kind: 'table'; sessionId: number; name: string; guests: number; label: string };
+/** 找到的人：手牌（或按房号找到的客人），或者一张已开台的桌。byTable：按桌号找到的那张手牌（平板刷手牌开的台） */
+export type FoundTarget = { kind: 'guest'; g: DiningGuest; byTable?: true } | { kind: 'table'; sessionId: number; name: string; guests: number; label: string };
 
 /** 按手牌（或房号）找在店的客人 */
 export const guestAt = (tag: string | null, room: string | null) => api.get<DiningGuest>(`/api/dining/guest?${guestParams(tag, room)}`);
@@ -30,6 +30,25 @@ export async function guestByTag(code: string, toast: Toast): Promise<FoundTarge
     toast({ tone: 'error', title: `手牌 ${code} 没找到在店的客人`, body: errorMessage(e) });
     return null;
   }
+}
+
+/**
+ * 平板刷手牌开的台（试营业前排查，2026-12-31）：桌台账单不记菜，敲桌号、从桌台页点「加菜」过来都点到开台的那张手牌上、送到这张桌。
+ * 找到的要还是这一次开台的客人（离店了、牌发给了下一位的不算），不是的弹一句叫人先清台
+ */
+export async function guestAtTagTable(table: TablesBoard['tables'][number], toast: Toast): Promise<FoundTarget | null> {
+  const s = table.session!;
+  try {
+    const g = s.tagCode && !s.tagLeft ? await guestAt(s.tagCode, null) : null;
+    if (g?.table?.sessionId === s.id) return { kind: 'guest', g, byTable: true };
+  } catch (e) {
+    if (!(e instanceof ApiError && e.status === 404)) {
+      toast({ tone: 'error', title: `桌 ${table.name} 的手牌没取到`, body: errorMessage(e) });
+      return null;
+    }
+  }
+  toast({ tone: 'error', title: `桌 ${table.name} 的客人已经结账离店`, body: '不能再点菜：到桌台页按 F9 清台，再给新来的客人开台' });
+  return null;
 }
 
 /** 手牌、桌号、房号各查了一遍，对上了谁：只对上一个直接用，对上几个就地问是哪个，都没对上弹一句；again 是没开台的桌开了台以后回来做什么 */
@@ -45,9 +64,14 @@ async function pickTarget(o: {
   also?: string;
 }): Promise<FoundTarget | null> {
   const { code, byTag, byRoom, table } = o;
-  const found: { label: string; sub: string; t: FoundTarget }[] = [];
+  const found: { label: string; sub: string; t: FoundTarget | (() => Promise<FoundTarget | null>) }[] = [];
+  const take = async (f: (typeof found)[number] | undefined) => (typeof f?.t === 'function' ? f.t() : (f?.t ?? null));
   if (byTag.status === 'fulfilled') found.push({ label: `手牌 ${byTag.value.tagCode}`, sub: byTag.value.guest, t: { kind: 'guest', g: byTag.value } });
-  if (table?.session)
+  // 平板刷手牌开的台：就是那张手牌（刚按手牌找到同一位的不再列一遍）
+  if (table?.session?.kind === 'tag') {
+    if (!(byTag.status === 'fulfilled' && byTag.value.table?.sessionId === table.session.id))
+      found.push({ label: `桌 ${table.name}`, sub: `${table.session.guests} 位 · 平板开台，挂手牌 ${table.session.tagCode ?? ''}`, t: () => guestAtTagTable(table, o.toast) });
+  } else if (table?.session)
     found.push({
       label: `桌 ${table.name}`,
       sub: `${table.session.guests} 位 · 桌台结账`,
@@ -55,10 +79,10 @@ async function pickTarget(o: {
     });
   if (byRoom.status === 'fulfilled' && !(byTag.status === 'fulfilled' && byTag.value.visitId === byRoom.value.visitId))
     found.push({ label: `房 ${code}`, sub: `${byRoom.value.guest} · 手牌 ${byRoom.value.tagCode}`, t: { kind: 'guest', g: byRoom.value } });
-  if (found.length === 1) return found[0]!.t;
+  if (found.length === 1) return take(found[0]);
   if (found.length > 1) {
     const pick = await o.kit.askFor({ title: '点给谁', prompt: `「${code}」对上 ${found.length} 个，是哪一个？`, options: found.map((f, i) => ({ label: f.label, sub: f.sub, value: String(i) })) });
-    return pick === null ? null : (found[Number(pick)]?.t ?? null);
+    return pick === null ? null : take(found[Number(pick)]);
   }
   const also = o.also ? `；${o.also}` : '';
   if (table && !table.session) o.toast({ tone: 'error', title: `桌 ${table.name} 还没开台`, body: `${openTableHint(o.kit.session, o.again)}${also}` });

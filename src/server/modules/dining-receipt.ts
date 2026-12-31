@@ -24,6 +24,7 @@ import { parse } from '../lib/validate';
 import { guardAny } from '../auth/guard';
 import { currentStoreId } from '../lib/store-context';
 import { loadDiningRules } from './dining';
+import { tagTableLineIds } from './tag-tables';
 
 const ReceiptQuery = z
   .object({
@@ -85,6 +86,8 @@ export async function diningReceipt(db: Db, q: { session?: number; visit?: numbe
     if (!head) throw notFound('这位客人的来访记录不存在');
   }
 
+  // 平板刷手牌开的台：桌台账单是空的，点菜单列这一桌记在手牌上的菜（试营业前排查，2026-12-31）
+  const tagLines = q.session !== undefined ? await tagTableLineIds(db, q.session) : [];
   const rows = await db<LineRow[]>`
     SELECT l.id AS bill_line_id, l.name, l.quantity,
            CASE WHEN EXISTS (SELECT 1 FROM bill_line_discounts d WHERE d.line_id = l.id AND d.status = 'active' AND d.rule = 'buffet' AND d.reason = '免费水果')
@@ -97,7 +100,7 @@ export async function diningReceipt(db: Db, q: { session?: number; visit?: numbe
     FROM bill_lines l JOIN staff p ON p.id = l.posted_by
     LEFT JOIN service_items si ON si.id = l.item_id LEFT JOIN kitchen_stations ks ON ks.id = si.station_id
     LEFT JOIN kitchen_items k ON k.bill_line_id = l.id
-    WHERE l.bill_id = ${head.billId} AND l.source = 'dining'
+    WHERE (l.bill_id = ${head.billId} ${tagLines.length ? db`OR l.id IN ${db(tagLines)}` : db``}) AND l.source = 'dining'
     ORDER BY l.posted_at, l.id`;
 
   // 每次下单一段：同一张出品单号；没有出品单的按同一次挂账（操作编号），再没有就一条一段

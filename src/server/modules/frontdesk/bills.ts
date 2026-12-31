@@ -137,6 +137,11 @@ export interface PostOptions {
    */
   toRoom?: (tx: Tx) => Promise<string>;
   /**
+   * 送到这张手牌开着的桌（平板刷手牌开的台，试营业前排查 2026-12-31）：出品单写哪张桌，与平板自己下单同一个口径；账照旧只记在手牌上。
+   * sessionId 是点单页提交上来的那次开台，算进摘要；没带、单里有餐厅的菜自动带上的不算。桌名在来访锁住以后才查（刚转了台写新桌名）
+   */
+  toTable?: { sessionId?: number; name: (tx: Tx) => Promise<string> };
+  /**
    * 发卡台「加项目」（8.1.17 BW-3，docs/FRONTDESK_V8117.md 第 3 节）：进厨房的菜按出品口的下单权限逐行核对（与点单页同一个函数 assertOrderOutlets），
    * 不进厨房的项目不受影响。点单页在事务外已经核对过；钟房、渠道入口、平板点餐不带
    */
@@ -208,6 +213,7 @@ export async function postCharges(deps: Deps, visitId: number, raw: PostInputDat
     ...(spaceId === undefined ? {} : { spaceId }),
     ...(bookingId === undefined ? {} : { bookingId }),
     ...(options.toRoom ? { toRoom: true } : {}),
+    ...(options.toTable?.sessionId ? { tagTable: options.toTable.sessionId } : {}),
   });
   // 补录纸质单：明细按纸质单上的实际时间登记（营业日按实际时间归属）；带出单员的是补单（8.2.3），只有挂账能补单
   const backfill = resolveBackfill(input.backfill, ctx.actor, undefined, 'charges');
@@ -249,7 +255,7 @@ export async function postChargesTx(tx: Tx, deps: Deps, visitId: number, input: 
     SELECT id, status, amount_cents, line_count FROM bills WHERE id = ${visit.billId} FOR UPDATE`;
   if (bill!.status !== 'open') throw conflict('BILL_CLOSED', '账单已结束，不能再挂账');
   // 送到客房：来访锁住以后才查住哪间（读入住单不加锁）；没在住的在这里拒绝
-  const deliverTo = meta.deliverTo ?? (options.toRoom ? await options.toRoom(tx) : undefined);
+  const deliverTo = meta.deliverTo ?? (options.toRoom ? await options.toRoom(tx) : await options.toTable?.name(tx));
   // 项目价格以服务端为准，按所选价格档计价；只限某一性别的项目（如私汤木桶浴仅女宾）按客人分区核对
   const items = await loadPricedItems(
     tx,

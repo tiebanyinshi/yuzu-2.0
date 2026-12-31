@@ -75,8 +75,9 @@ export function TableTile({
     else if (st === 'late') {
       late = true;
       line2 = `待催 ${w} 分钟 · 待上 ${s.pendingDishes}`;
-    } else if (tagged) line2 = '菜记在手牌上 · 吃完 F9 清台';
+    } else if (s.tagLeft) line2 = '客人已结账离店 · F9 清台';
     else if (s.lineCount === 0) line2 = '回车加菜';
+    else if (tagged) line2 = s.pendingDishes ? `待上 ${s.pendingDishes} · ${formatYuan(s.amount)} 记手牌` : `上齐了 · ${formatYuan(s.amount)} 记手牌`;
     // 自助桌的菜不收钱：不写消费，上齐了提示吃完清台
     else if (buffet) line2 = s.pendingDishes ? `待上 ${s.pendingDishes}` : '上齐了 · 吃完 F9 清台';
     else line2 = s.pendingDishes ? `待上 ${s.pendingDishes} · ${formatYuan(s.amount)}` : `上齐了 · ${formatYuan(s.amount)}`;

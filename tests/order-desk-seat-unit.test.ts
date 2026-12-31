@@ -1,0 +1,81 @@
+// 点单页：这一单送到哪张桌、餐厅的菜要不要先选桌、厨房收不到纸单的提醒（试营业前排查，2026-12-31）的纯逻辑：
+//   · 平板刷手牌开的台：选了那张手牌就认得他坐哪桌（原来桌台页叫去点单页、点单页又叫去桌台页，两边互相推）；
+//   · 没开台的手牌点餐厅的菜要先选桌（SM17）；送客房、房间点单、只点酒水的岗位（issue #1230）不用；
+//   · 厨房屏停用、档口没绑打印机：点单页、厨房出品的注意项写出来，桌台页那一道写「厨房没收到纸单」。
+import { expect } from 'vitest';
+import { test } from './steps';
+import type { DiningGuest, PendingDish, TablesBoard } from '../src/shared/dining';
+import type { BillLine } from '../src/shared/frontdesk';
+import { kitchenAttentionItems, noPaperText, type KitchenNoPaper } from '../src/shared/kitchen-print';
+import { noPaperDishes } from '../src/client/features/dining/NoPaperNotice';
+import type { Target } from '../src/client/features/frontline/orderDeskCart';
+import { isTableDish, lacksSeat, seatOf, tableNamed, whoText } from '../src/client/features/frontline/orderDeskSeat';
+import { lineState } from '../src/client/features/frontline/tableDeskModel';
+
+const A05 = { sessionId: 7, name: 'A05', area: '散桌' };
+const guest = (g: Partial<DiningGuest> = {}, room?: { key: string; code: string }): Target =>
+  ({ kind: 'guest', g: { visitId: 1, tagCode: 'A8061', zone: 'male', guest: '散客', checkedInAt: '', pending: [], roomNo: null, table: null, ...g }, ...(room ? { room } : {}) }) as unknown as Target;
+const rules = { tablesOn: true, drinksOnly: false, toRoom: false };
+
+test('这一单送到哪张桌', async ({ step }) => {
+  await step('手牌名下有平板开着的台：送到那张桌，不用再选；「点给谁」写上桌号', () => {
+    const t = guest({ table: A05 });
+    expect(seatOf(t, rules)).toEqual(A05);
+    expect(lacksSeat(t, rules)).toBe(false);
+    expect(whoText(t, A05)).toBe('手牌 A8061 · 桌 A05');
+    expect(whoText(t, null)).toBe('手牌 A8061');
+  });
+  await step('没开台的手牌点餐厅的菜要先选桌；水吧、果吧的不用', () => {
+    expect(seatOf(guest(), rules)).toBeNull();
+    expect(lacksSeat(guest(), rules)).toBe(true);
+    expect(isTableDish({ outlet: 'restaurant' })).toBe(true);
+    expect(isTableDish({ outlet: 'water' })).toBe(false);
+    expect(isTableDish(null)).toBe(false);
+  });
+  await step('点给桌、送到客房、房间点单、只点酒水的岗位、桌台没开：都不用选桌', () => {
+    const table: Target = { kind: 'table', sessionId: 9, name: 'A01', guests: 2, label: '' };
+    expect(lacksSeat(null, rules)).toBe(false);
+    expect(lacksSeat(table, rules)).toBe(false);
+    expect(whoText(table, null)).toBe('桌 A01');
+    expect(lacksSeat(guest({ roomNo: '301' }), { ...rules, toRoom: true })).toBe(false);
+    expect(lacksSeat(guest({ roomNo: '301' }), rules)).toBe(true);
+    expect(lacksSeat(guest({}, { key: 'r12', code: 'H605' }), rules)).toBe(false);
+    expect(whoText(guest({}, { key: 'r12', code: 'H605' }), null)).toBe('房 H605（手牌 A8061）');
+    expect(lacksSeat(guest(), { ...rules, drinksOnly: true })).toBe(false);
+    expect(lacksSeat(guest(), { ...rules, tablesOn: false })).toBe(false);
+  });
+  await step('敲桌号：大小写、少写 0 都认；对得上两张的不猜；没有的为空', () => {
+    const tables = ['A05', 'A10', 'V1', 'B01', 'B1'].map((name) => ({ name })) as unknown as TablesBoard['tables'];
+    expect(tableNamed('a5', tables)?.name).toBe('A05');
+    expect(tableNamed(' v1 ', tables)?.name).toBe('V1');
+    expect(tableNamed('A1', tables)).toBeNull();
+    expect(tableNamed('b1', tables)?.name).toBe('B1');
+    expect(tableNamed('B001', tables)).toBeNull();
+  });
+});
+
+test('厨房收不到纸单写在哪', async ({ step }) => {
+  const info: KitchenNoPaper = { local: false, stations: [{ id: 3, name: '热菜档' }] };
+  const dish = (name: string, outlet: 'restaurant' | 'water', stationId: number, stationName: string) => ({ dish: { name, outlet, stationId, stationName } });
+  await step('这一单里只点出收不到的那几道；水吧的照吧台屏做，不算', () => {
+    const lines = [dish('沙姜炒鸡', 'restaurant', 3, '热菜档'), dish('牛肉面', 'restaurant', 4, '面点档'), dish('柠檬水', 'water', 3, '热菜档'), { dish: null }];
+    expect(noPaperDishes(info, lines)).toBe('沙姜炒鸡（热菜档）');
+    expect(noPaperDishes(null, lines)).toBeNull();
+    expect(noPaperDishes(info, lines.slice(1))).toBeNull();
+  });
+  await step('写清楚怎么改：没绑打印机的去绑、本机打印的改成网口打印；注意项各一条，不和「本机打印」重复', () => {
+    expect(noPaperText(info)).toMatchObject({ title: '厨房收不到纸单：热菜档', body: expect.stringContaining('没绑出单打印机') });
+    expect(noPaperText({ ...info, local: true }).body).toContain('改成网口打印');
+    const alerts = { localMode: false, printers: [], tickets: [], targets: [] };
+    expect(kitchenAttentionItems({ ...alerts, noPaper: info }).map((x) => [x.key, x.kind, x.stations])).toEqual([['no_paper', 'no_printer', ['热菜档']]]);
+    expect(kitchenAttentionItems({ ...alerts, localMode: true, noPaper: { ...info, local: true } }).map((x) => [x.key, x.kind])).toEqual([['no_paper', 'local_mode']]);
+    expect(kitchenAttentionItems({ ...alerts, noPaper: null })).toEqual([]);
+  });
+  await step('桌台页那一道：系统记了「已出餐」、其实没有纸单的，写「厨房没收到纸单」；上过几份的照旧', () => {
+    const line = { id: 1, status: 'active', amount: 8800 } as unknown as BillLine;
+    const p = { status: 'done', quantity: 2, servedQty: 0, createdAt: new Date(0).toISOString(), paper: true, noTicket: true } as unknown as PendingDish;
+    expect(lineState(line, p, false, 0, 15)).toEqual({ text: '厨房没收到纸单', tone: 'late' });
+    expect(lineState(line, { ...p, noTicket: undefined }, false, 0, 15)).toEqual({ text: '已出餐，待上', tone: 'done' });
+    expect(lineState(line, { ...p, servedQty: 1 }, false, 0, 15).text).toBe('已上 1/2');
+  });
+});

@@ -76,6 +76,7 @@ import type { ComboPartPlan, KitchenFlags } from './dish-lines';
 import { pendingAddonsColumn } from './dish-addon-void';
 import { pendingPartsColumn, releaseHeldParts, servedWithHeldParts } from './part-hold';
 import { madeInKitchen, markPaper, onPaper, paperKitchen, paperKitchenDone, type DishRaw } from './kitchen-screen';
+import { openTagTableOf, tagTableJoin } from './tag-tables';
 import { dishLimitChanges } from './dining-limit-log';
 import { loadSettings } from './settings';
 import { assertStationPrinter, barMasterConfig, kitchenPrintAlerts, kitchenPrinterOptions, registerKitchenChanges, registerKitchenTickets, saveBarMasterConfig } from './kitchen-print';
@@ -510,7 +511,8 @@ export async function kitchenDishes(db: Db, today: string, clock?: DiningClock):
 const ITEM_COLUMNS = (db: Db) => db`
   k.id, k.bill_line_id, k.order_no, k.visit_id, h.code AS tag_code, v.zone, k.table_session_id, dt.name AS table_name,
   coalesce(m.name, nullif(v.guest_label, ''), tm.name, nullif(ts.guest_label, ''), '散客') AS guest, k.item_id, bl.name,
-  k.quantity, k.note, k.deliver_to, k.parts, k.status, k.station_id, s.name AS station_name, k.rush_count, k.created_at, k.started_at, k.done_at, k.served_at,
+  k.quantity, k.note, coalesce(tg.name, k.deliver_to) AS deliver_to, tg.id AS tag_session_id, coalesce(tg.status <> 'open', false) AS table_cleared,
+  k.parts, k.status, k.station_id, s.name AS station_name, k.rush_count, k.created_at, k.started_at, k.done_at, k.served_at,
   p.display_name AS posted_by_name, coalesce(v.status, ts.status) <> 'open' AS visit_closed, k.order_note, k.deliver_room,
   k.hold, k.urgent, k.takeaway, k.served_qty, k.cancelled_at, pt.pickup_no,
   (SELECT count(*)::int FROM pickup_calls pc WHERE pc.pickup_ticket_id = pt.id) AS pickup_calls,
@@ -523,6 +525,7 @@ const ITEM_FROM = (db: Db) => db`
   LEFT JOIN table_sessions ts ON ts.id = k.table_session_id LEFT JOIN dining_tables dt ON dt.id = ts.table_id
   LEFT JOIN members tm ON tm.id = ts.member_id
   LEFT JOIN pickup_tickets pt ON pt.order_no = k.order_no
+  ${tagTableJoin(db)}
   JOIN staff p ON p.id = k.created_by`;
 
 /** 出品单查出来的菜品信息（点单分类没设的按分类、档口推断，见 diningSlotOf） */
@@ -700,6 +703,7 @@ export async function diningGuestOf(db: Db, visitId: number): Promise<DiningGues
     checkedInAt: v.checkedInAt,
     pending,
     roomNo: await openRoomOf(db, v.visitId),
+    table: await openTagTableOf(db, v.visitId),
   };
 }
 
@@ -1211,9 +1215,13 @@ export function registerDiningRoutes(app: FastifyInstance, deps: Deps) {
           return `客房 ${roomNo}`;
         }
       : order.toRoom;
-    const { toRoom: _toRoom, ...rest } = req.body as Record<string, unknown>;
+    const { toRoom: _toRoom, tagTable: _tagTable, ...rest } = req.body as Record<string, unknown>;
     // 点单页只能点进厨房的菜（其他项目、手动金额请到前台登记）
-    await postCharges(deps, visitId, { ...rest, customLines: [] } as never, ctxOf(req), { dining: { onlyKitchen: true }, ...(toRoom ? { toRoom } : {}) });
+    await postCharges(deps, visitId, { ...rest, customLines: [] } as never, ctxOf(req), {
+      dining: { onlyKitchen: true },
+      ...(toRoom ? { toRoom } : {}),
+      ...(order.toTable ? { toTable: order.toTable } : {}),
+    });
     return diningGuestOf(sql, body.visitId);
   });
 

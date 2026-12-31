@@ -219,6 +219,7 @@ export function TableDeskPage() {
               p: d.pending.find((p) => p.billLineId === l.id),
               sessionId: d.id,
               tableName: d.tableName,
+              onTag: d.kind === 'tag',
               water: dishes?.find((x) => x.id === l.itemId)?.outlet === 'water',
               addons: d.lines.filter((a) => a.addonOf === l.id && a.status === 'active'),
             })),
@@ -594,12 +595,18 @@ export function TableDeskPage() {
     if (!t.session || parkedNo('加菜')) return;
     if (!can('dining.order')) return no('加菜要「餐饮点单」权限');
     if (tablesOff) return no('桌台点单已下架：不能加菜', '开着的桌照常看、结账、退菜');
+    if (t.session.tagLeft) return no(`${t.name} 的客人（手牌 ${t.session.tagCode ?? ''}）已经结账离店`, '不能再加菜：按 F9 清台，再给新来的客人开台');
     navigate(`${FRONTLINE_PATHS.order}?table=${t.session.id}`);
   };
 
   /** 敲进来的：桌号（空桌开台、在用的选中），或手牌号（找它当主牌的那桌；同组的牌按前台看板的同行组找主牌那桌） */
   const canGroup = can('frontdesk.read');
   const findTag = async (code: string) => {
+    const seat = tables.find((x) => x.session?.tagCode === code);
+    if (seat) {
+      locate(seat);
+      return no(`手牌 ${code} 在 ${seat.name}（平板开台）`, '按回车加菜：菜记在这张手牌上');
+    }
     const t = tableOfTag(tables, code);
     if (t) {
       locate(t);
@@ -1071,7 +1078,7 @@ export function TableDeskPage() {
             s.kind === 'buffet'
               ? '自助桌：菜不收钱、不结账，吃完 F9 清台'
               : s.kind === 'tag'
-                ? '平板开的台：菜记在客人手牌上、离店时在前台一起结，这里不结账，吃完 F9 清台'
+                ? `平板开的台：菜记在${s.tagCode ? `手牌 ${s.tagCode}` : '客人手牌'} 上、离店时在前台一起结，这里不结账，吃完 F9 清台${s.tagLeft ? '（客人已经结账离店：不能再加菜）' : ''}`
                 : mainTag
                   ? `主牌 ${mainTag}${canGroup ? '（同组的牌刷卡也认这桌）' : ''}`
                   : payModeOf(sel.area) === 'bill'

@@ -49,7 +49,10 @@ export function whereOf(x: { tableName: string | null; tagCode: string | null; d
   if (x.deliverTo) return x.deliverTo.startsWith('客房') ? x.deliverTo : `${x.deliverTo} 桌`;
   return '散客';
 }
-export const rowWhere = (r: DeskRow) => (r.kind === 'item' ? whereOf(r.k) : `${whereOf(r.p)} · 套餐「${r.p.comboName}」`);
+/** 厨房看的「送到哪」：手牌点的菜送到桌的（平板、点单页），桌号写在前面，和厨房单上印的一样（试营业前排查，2026-12-31） */
+export const placeOf = (x: Parameters<typeof whereOf>[0]): string =>
+  x.tableName === null && x.tagCode && x.deliverTo && !x.deliverRoom ? `${whereOf({ ...x, tagCode: null })} · 手牌 ${x.tagCode}` : whereOf(x);
+export const rowWhere = (r: DeskRow) => (r.kind === 'item' ? placeOf(r.k) : `${placeOf(r.p)} · 套餐「${r.p.comboName}」`);
 
 /** 水吧、果吧的饮品（需求方第 9 条 A：不在档口屏，用吧台页）；手工的临时项目没有点单分类，算后厨 */
 export const isBarItem = (k: Pick<KitchenItem, 'outlet'>) => k.outlet === 'water' || k.outlet === 'fruit';
@@ -208,9 +211,11 @@ export interface PassCell {
 
 const cellOf = (k: KitchenItem): { key: string; label: string; group: CellGroup } => {
   if (k.tableSessionId !== null) return { key: `t${k.tableSessionId}`, label: `桌 ${k.tableName ?? k.tableSessionId}`, group: 'table' };
+  // 平板刷手牌开的台：按那次开台一格，和桌台开台的一样写桌号（转了台跟着变）
+  if (k.tagSessionId) return { key: `t${k.tagSessionId}`, label: `桌 ${k.deliverTo}`, group: 'table' };
   if (k.deliverRoom) return { key: `r${k.deliverRoom}`, label: `房 ${k.deliverRoom}`, group: 'room' };
   if (k.visitId !== null) return { key: `v${k.visitId}`, label: `手牌 ${k.tagCode ?? k.visitId}`, group: 'tag' };
-  return { key: `o${k.orderNo}`, label: whereOf(k), group: 'other' };
+  return { key: `o${k.orderNo}`, label: placeOf(k), group: 'other' };
 };
 
 const GROUP_ORDER: CellGroup[] = ['table', 'room', 'tag', 'other'];
@@ -290,11 +295,11 @@ export function stuckList(board: KitchenBoard, now: number): Stuck[] {
     if (k.status === 'done' && board.rules.trackServed && k.doneAt) {
       if (k.paper) continue;
       const m = kitchenElapsed(k.doneAt, now);
-      if (m >= PASS_STUCK_MINUTES) out.push({ key: `d${k.id}`, text: `${whereOf(k)} ${k.name} ×${k.quantity}`, sub: `做好 ${m} 分钟还没上（压在传菜口）· ${k.stationName}` });
+      if (m >= PASS_STUCK_MINUTES) out.push({ key: `d${k.id}`, text: `${placeOf(k)} ${k.name} ×${k.quantity}`, sub: `做好 ${m} 分钟还没上（压在传菜口）· ${k.stationName}` });
     } else if ((k.status === 'queued' || k.status === 'cooking') && !k.hold) {
       const m = kitchenElapsed(k.createdAt, now);
       if (m >= board.rules.warnMinutes)
-        out.push({ key: `w${k.id}`, text: `${whereOf(k)} ${k.name} ×${k.quantity}`, sub: `下单 ${m} 分钟还没做好（${k.status === 'cooking' ? '在做' : '没开始'}）· ${k.stationName}` });
+        out.push({ key: `w${k.id}`, text: `${placeOf(k)} ${k.name} ×${k.quantity}`, sub: `下单 ${m} 分钟还没做好（${k.status === 'cooking' ? '在做' : '没开始'}）· ${k.stationName}` });
     }
   }
   return out;

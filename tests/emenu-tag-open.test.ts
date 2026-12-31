@@ -11,10 +11,11 @@
 import { randomUUID } from 'node:crypto';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import { test } from './steps';
-import type { DiningZonesAdmin } from '../src/shared/dining';
+import type { DiningGuest, DiningZonesAdmin, KitchenBoard, TablesBoard, TableSessionDetail } from '../src/shared/dining';
 import { MEAL_PERIOD_KEYS } from '../src/shared/dining-meals';
 import type { EmenuAdmin } from '../src/shared/emenu';
 import type { EmenuMenuAdmin, TabletTables } from '../src/shared/emenu-menus';
+import { kitchenTicketDoc } from '../src/server/modules/kitchen-print';
 import { createStaff } from '../src/server/modules/staff';
 import { api, login, mapItems, PASSWORD, setup, type TestContext, errCode as code } from './helpers';
 
@@ -440,5 +441,142 @@ test('选桌页清自助桌、清台记成桌台记录（店主 2026-12-16 MU41�
     expect(ev).toEqual([{ kind: 'clear', sessionId: s.id }]);
     const look = await api(ctx.app, ctx.clerk, 'GET', `/api/frontdesk/ops/${key}`);
     expect(look.body).toMatchObject({ found: true, type: 'table_state', action: { tableId: table.A2, kind: 'clear' } });
+  });
+});
+
+/**
+ * 试营业前排查（2026-12-31）：平板刷手牌开的台，点单页给这张手牌点餐厅的菜要能点、带上这张桌；转了台没上的菜跟着换桌号。
+ * 原来桌台页叫去点单页点、点单页又说要选桌台，两边互相推；转台以后菜还写着旧桌号，桌台页永远「待点菜 ¥0」
+ */
+describe('手牌开的台在点单页、桌台页、厨房屏上对得上（试营业前排查）', () => {
+  const guest = async (tag: string) => (await api<DiningGuest>(ctx.app, ctx.clerk, 'GET', `/api/dining/guest?tag=${tag}`)).body;
+  const deskOrder = (tag: string, names: string[], more: Record<string, unknown> = {}) =>
+    api(ctx.app, ctx.clerk, 'POST', '/api/dining/orders', {
+      clientKey: randomUUID(),
+      visitId: visit[tag],
+      lines: names.map((n) => ({ itemId: item[n], quantity: 1 })),
+      expectedTotal: names.reduce((sum, n) => sum + price[n]!, 0),
+      ...more,
+    });
+  const price: Record<string, number> = { 小炒肉: 5800, 柠檬茶: 1800 };
+  const tile = async (name: string) => (await api<TablesBoard>(ctx.app, ctx.clerk, 'GET', '/api/dining/tables')).body.tables.find((t) => t.name === name)!;
+  const dishesOf = async (tag: string) => (await api<KitchenBoard>(ctx.app, ctx.clerk, 'GET', '/api/kitchen')).body.items.filter((k) => k.tagCode === tag);
+  const detail = async (id: number) => (await api<TableSessionDetail>(ctx.app, ctx.clerk, 'GET', `/api/dining/tables/sessions/${id}`)).body;
+
+  beforeAll(async () => {
+    for (const name of ['D1', 'D2', 'D3']) {
+      const r = await api(ctx.app, ctx.owner, 'POST', '/api/admin/dining/tables', { name, area: '大厅', seats: 4 });
+      expect(r.status, JSON.stringify(r.body)).toBe(200);
+      table[name] = r.body.tables.find((t: { name: string }) => t.name === name).id;
+    }
+    const st = await api(ctx.app, ctx.owner, 'POST', '/api/admin/dining/stations', { name: '水吧' });
+    const water = st.body.stations.find((s: { name: string }) => s.name === '水吧').id;
+    const c = await api(ctx.app, ctx.owner, 'POST', '/api/items', { name: '柠檬茶', category: '饮品', price: 1800 });
+    item['柠檬茶'] = c.body.items.find((i: { name: string }) => i.name === '柠檬茶').id;
+    await mapItems(ctx, [{ id: item['柠檬茶']!, stationId: water, slot: 'water:手作饮料' }]);
+    expect((await api(ctx.app, ctx.owner, 'POST', '/api/frontdesk/tags/batch', { prefix: 'S', from: 4, to: 6, width: 3, zone: 'male' })).status).toBe(200);
+    for (const tag of ['S004', 'S005', 'S006']) {
+      const r = await api(ctx.app, ctx.clerk, 'POST', '/api/frontdesk/checkins', { clientKey: randomUUID(), guests: [{ tagCode: tag, zone: 'male' }] });
+      expect(r.status, JSON.stringify(r.body)).toBe(201);
+      visit[tag] = r.body.visits[0].id;
+    }
+  });
+
+  it('点单页给这张手牌点：带上开着的那张桌，菜记在手牌上、出品单写哪张桌，桌台页看得到点了什么', async () => {
+    expect((await open('D1', { tag: 'S004' })).status).toBe(200);
+    const s = await sessionOf('D1');
+    // 点单页找到这位客人时就知道他坐哪张桌
+    expect((await guest('S004')).table).toMatchObject({ sessionId: s.id, name: 'D1', area: '大厅' });
+    expect((await guest('S005')).table ?? null).toBeNull();
+    const key = randomUUID();
+    const r = await deskOrder('S004', ['小炒肉', '柠檬茶'], { clientKey: key, tagTable: s.id });
+    expect(r.status, JSON.stringify(r.body)).toBe(200);
+    // 账只挂在这张手牌上，桌台账单还是空的
+    const [b] = await ctx.sql<{ lineCount: number; amountCents: number }[]>`SELECT b.line_count, b.amount_cents FROM bills b JOIN visits v ON v.bill_id = b.id WHERE v.id = ${visit.S004!}`;
+    expect(b).toMatchObject({ lineCount: 2, amountCents: 7600 });
+    expect((await ctx.sql`SELECT line_count FROM bills WHERE id = ${s.billId}`)[0]!.lineCount).toBe(0);
+    const made = await dishesOf('S004');
+    expect(made.map((k) => [k.name, k.deliverTo, k.tagSessionId]).sort()).toEqual([
+      ['小炒肉', 'D1', s.id],
+      ['柠檬茶', 'D1', s.id],
+    ]);
+    // 桌台页：这张桌点了 2 道、¥58（柠檬茶是入场送的那一杯，不收钱），不再是「待点菜 ¥0」
+    expect((await tile('D1')).session).toMatchObject({ kind: 'tag', tagCode: 'S004', lineCount: 2, amount: 5800, pendingDishes: 2 });
+    const d = await detail(s.id);
+    expect(d.lines.map((l) => l.name).sort()).toEqual(['小炒肉', '柠檬茶']);
+    expect(d.pending.map((p) => p.name).sort()).toEqual(['小炒肉', '柠檬茶']);
+    expect(d.amount).toBe(5800);
+    // 原样重提拿回第一次的结果，不多记
+    expect((await deskOrder('S004', ['小炒肉', '柠檬茶'], { clientKey: key, tagTable: s.id })).status).toBe(200);
+    expect(await dishesOf('S004')).toHaveLength(2);
+  });
+
+  it('没带桌的老页面：单里有餐厅的菜照样带上这张桌；只点饮品的还是自己来取；没开台的手牌照旧要选桌；拿别人的开台来点拒绝', async () => {
+    expect((await deskOrder('S004', ['小炒肉'])).status).toBe(200);
+    expect((await dishesOf('S004')).filter((k) => k.name === '小炒肉').map((k) => k.deliverTo)).toEqual(['D1', 'D1']);
+    expect((await deskOrder('S004', ['柠檬茶'])).status).toBe(200);
+    expect(
+      (await dishesOf('S004'))
+        .filter((k) => k.name === '柠檬茶')
+        .map((k) => k.deliverTo)
+        .sort(),
+    ).toEqual(['', 'D1']);
+    const s = await sessionOf('D1');
+    expect(code(await deskOrder('S005', ['小炒肉']))).toBe('TABLE_REQUIRED');
+    expect(code(await deskOrder('S005', ['小炒肉'], { tagTable: s.id }))).toBe('TAG_TABLE_CHANGED');
+    expect(await dishesOf('S005')).toEqual([]);
+  });
+
+  it('转台：没上的菜跟着换桌号（厨房屏、厨房单、桌台页），平板选桌页旧桌空出来；拿着旧桌号的平板再下的单也写新桌', async () => {
+    const s = await sessionOf('D1');
+    expect((await tagOrder('D1', 'S004')).status).toBe(200);
+    const moved = await api<TableSessionDetail>(ctx.app, ctx.clerk, 'POST', `/api/dining/tables/sessions/${s.id}/move`, { toTableId: table.D2, reason: '客人要靠窗' });
+    expect(moved.status, JSON.stringify(moved.body)).toBe(200);
+    expect(moved.body.lines).toHaveLength(4);
+    const at = (await dishesOf('S004')).filter((k) => k.deliverTo);
+    expect([...new Set(at.map((k) => k.deliverTo))]).toEqual(['D2']);
+    expect((await tile('D2')).session).toMatchObject({ kind: 'tag', lineCount: 4, pendingDishes: 4 });
+    expect((await tile('D1')).session).toBeNull();
+    const [o] = await ctx.sql<
+      { orderNo: string; stationId: number }[]
+    >`SELECT order_no, station_id FROM kitchen_items WHERE visit_id = ${visit.S004!} AND item_id = ${item['小炒肉']!} ORDER BY id LIMIT 1`;
+    const doc = await kitchenTicketDoc(
+      ctx.sql,
+      {
+        storeId: 1,
+        orderNo: o!.orderNo,
+        kind: 'station',
+        route: 'station',
+        stationId: Number(o!.stationId),
+        stationName: '中厨',
+        stationIds: null,
+        itemId: null,
+        kitchenItemId: null,
+        area: null,
+        changeKind: null,
+        changeLines: null,
+        changeNote: null,
+        createdAt: new Date(),
+      },
+      'manual',
+    );
+    expect(doc!.where).toBe('D2 桌 · 手牌 S004');
+    const b = await board();
+    expect(b.D1).toMatchObject({ state: 'free', tags: [] });
+    expect(b.D2).toMatchObject({ state: 'dining', tags: ['··04'] });
+    // 客人手里那台平板还写着旧桌号：再下的单也算这一桌的
+    expect((await tagOrder('D1', 'S004')).status).toBe(200);
+    expect((await tile('D2')).session).toMatchObject({ lineCount: 5 });
+  });
+
+  it('清了台以后：上一拨的菜不算到下一拨头上；拿着清掉的那次开台来点拒绝', async () => {
+    const old = (await sessionOf('D2')).id;
+    expect((await clear('D2')).status).toBe(200);
+    expect(code(await deskOrder('S004', ['小炒肉'], { tagTable: old }))).toBe('TAG_TABLE_CHANGED');
+    expect(code(await deskOrder('S004', ['小炒肉']))).toBe('TABLE_REQUIRED');
+    expect((await open('D2', { tag: 'S006' })).status).toBe(200);
+    expect((await tile('D2')).session).toMatchObject({ tagCode: 'S006', lineCount: 0, amount: 0, pendingDishes: 0 });
+    // 厨房屏、上菜页认得出是上一拨的：开台号不同、那次已经清了
+    expect((await dishesOf('S004')).filter((k) => k.deliverTo).every((k) => k.tagSessionId === old && k.tableCleared === true)).toBe(true);
   });
 });
