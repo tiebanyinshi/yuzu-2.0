@@ -88,6 +88,7 @@ import { createDigitHold } from './roomDeskModel';
 import { useAskHold } from './deskDigitPick';
 import { assignCats, catRoom, catTally, cycleTagCat, EMPTY_CATS, setAllCat, setCatCount, type CatState } from './issueDeskCats';
 import { handlePendingGuest } from './guestHandle';
+import { buildFaultTagAsk, faultRepairNote, faultSwipeAction, lockerFaultLabel, nextBufAfterManualAdd } from './issueDeskFault';
 import { useVisitOp } from './visitOps';
 import { CASHIER_OPS, PendingPanel, useFrontdeskOp, type FrontdeskOpType } from '../frontdesk/pending';
 import { stayMinutes, useBoard, useGuestRules, useRefreshFrontdesk, useServerNow, useTicketTypes, useVisit } from '../frontdesk/queries';
@@ -192,6 +193,10 @@ export function IssueDeskPage() {
   const [orderSeq, setOrderSeq] = useState(0);
   /** sense 上一次为什么没收下（滴卡时写进读卡器状态那一行） */
   const senseWhy = useRef<CardMessage | null>(null);
+  /** 故障手牌下方确认问句状态：支持直接刷下一张好牌自动放弃当前红牌并无缝读新牌 */
+  const [faultAskCode, setFaultAskCode] = useState<string | null>(null);
+  const faultAskRef = useRef<string | null>(null);
+  const faultAskSeq = useRef(0);
   const navigate = useNavigate();
   const swapReasons = useReasons('swapReasons');
   const remarkTags = useReasons('remarkTags');
@@ -249,6 +254,8 @@ export function IssueDeskPage() {
   const [buf, setBuf] = useState<Record<Sex, string>>({ male: '', female: '' });
   const [pref, setPref] = useState<Record<Sex, string | null>>({ male: null, female: null });
   const [manual, setManual] = useState<Record<Sex, string[]>>({ male: [], female: [] });
+  const manualRef = useRef(manual);
+  manualRef.current = manual;
   const [view, setView] = useState<View>('areas');
   const [areaTab, setAreaTab] = useState<string | null>(null);
   const [groupCur, setGroupCur] = useState(2);
@@ -895,18 +902,59 @@ export function IssueDeskPage() {
     if (t.zone !== 'male' && t.zone !== 'female') return no({ tone: 'error', title: `${code} 是${ZONE_LABELS[t.zone].title}的牌`, body: '这一页只发男宾、女宾的牌' });
     const s: Sex = t.zone;
     if (manual[s].includes(code)) return no({ tone: 'info', title: `${code} 已经在这一单里了` });
+    if (t.lockerFault) {
+      const fault = t.lockerFault;
+      const faultName = lockerFaultLabel(fault);
+      const seq = ++faultAskSeq.current;
+      faultAskRef.current = code;
+      setFaultAskCode(code);
+      senseWhy.current = { tone: 'warn', text: `${code} 当前${faultName}，请按下方提示处理或直接刷下一张好牌` };
+      // 不阻塞 sense / useDeskCardSwipe 串行队列：员工看到下方红框问句后可直接顺手刷下一张好牌自动换牌
+      void (async () => {
+        let decision: string | null = null;
+        try {
+          decision = await kit.askFor(buildFaultTagAsk(t, can('frontdesk.tags')));
+        } finally {
+          if (faultAskSeq.current === seq) {
+            faultAskRef.current = null;
+            setFaultAskCode(null);
+          }
+        }
+        if (faultAskSeq.current !== seq) return;
+        if (decision === 'repair') {
+          try {
+            await api.post(`/api/frontdesk/tags/${t.id}/service`, { status: 'repair', note: faultRepairNote(fault) });
+            refresh();
+            setSwipeMsg({ tone: 'warn', text: `已拒收 ${code} 并标为维修中，请抽出放入待修盒后换牌` });
+            toast({ tone: 'info', title: `已拒收 ${code} 并标为维修中`, body: '请把这张手牌抽出放入待修盒，换一张好牌再刷' });
+          } catch (e) {
+            const m = `${errorMessage(e)}；请先放入待修盒并换一张好牌`;
+            setSwipeMsg({ tone: 'error', text: `${code} 已拒收，但标为维修中失败：${m}` });
+            toast({ tone: 'error', title: `${code} 已拒收，但标为维修中失败`, body: m });
+          }
+          return;
+        }
+        if (decision !== 'force') {
+          setSwipeMsg({ tone: 'warn', text: `已拒收 ${code}（${faultName}），请抽出放入待修盒并换一张好牌` });
+          return;
+        }
+        const cur = manualRef.current[s];
+        if (!cur.includes(code)) {
+          const next = [...cur, code];
+          setManual((m) => (m[s].includes(code) ? m : { ...m, [s]: [...m[s], code] }));
+          setBuf((b) => nextBufAfterManualAdd(b, s, next.length));
+        }
+        setFocus(s);
+        setSwipeMsg({ tone: 'ok', text: `${code}（${faultName}）已按应急加入本单` });
+        toast({ tone: 'info', title: `${code}（${faultName}）已按应急加入本单`, body: '发给客人前请确认柜锁可开或安排工作人员协助' });
+      })();
+      return false;
+    }
     const next = [...manual[s], code];
     setManual({ ...manual, [s]: next });
     if (next.length > countFor(s)) setBuf((b) => ({ ...b, [s]: String(next.length) }));
     else setBuf((b) => ({ ...b, [focus]: b[focus].length >= 3 ? '' : b[focus] }));
     setFocus(s);
-    if (t.lockerFault) {
-      toast({
-        tone: 'info',
-        title: `${code} 当前${t.lockerFault === 'comm_fault' ? '锁离线' : '锁具异常'}（已手动加入本单）`,
-        body: '自动分牌已默认跳过离线/异常柜；发放前建议先在柜况页核对锁体',
-      });
-    }
     return true;
   };
   const rotate = (delta: number) => {
@@ -1130,13 +1178,17 @@ export function IssueDeskPage() {
   useDeskCardSwipe<{ buf: Record<Sex, string>; small: VisitKids; catSt: CatState; askText: string }>({
     // 授权框、换牌框（里面有柚子现成的刷卡框）、自检、手牌待处理开着时不收
     active: !vipAuth && !ticketAuth && !riskAuth && !swapDlg && (!tool || inTool),
-    paused: op.locked ? '这一单正在发牌（或在等结果），刷卡没有读；处理完再刷' : kit.ask && !tagAskNow() ? `正在「${kit.ask.title}」这一步，刷卡没有读；先回车或 Esc 结束这一步` : null,
-    opKey: tagAskNow() ? `ask:${kit.ask?.title}:${kit.ask?.prompt}` : inTool ? `tool:${tool?.kind}` : `order:${orderSeq}`,
+    paused: op.locked
+      ? '这一单正在发牌（或在等结果），刷卡没有读；处理完再刷'
+      : kit.ask && !tagAskNow() && !faultAskRef.current
+        ? `正在「${kit.ask.title}」这一步，刷卡没有读；先回车或 Esc 结束这一步`
+        : null,
+    opKey: faultAskCode ? `fault:${faultAskCode}` : tagAskNow() ? `ask:${kit.ask?.title}:${kit.ask?.prompt}` : inTool ? `tool:${tool?.kind}` : `order:${orderSeq}`,
     isTagCode: (c) => tags.some((t) => t.code === c),
     // 同一张接待单里刷过的（已在单里的）不再读
-    isDuplicate: (c) => !kit.ask && !inTool && (manual.male.includes(c) || manual.female.includes(c)),
+    isDuplicate: (c) => (!kit.ask || !!faultAskRef.current) && !inTool && (manual.male.includes(c) || manual.female.includes(c)),
     check: (f) => {
-      if (kit.ask || inTool) return null;
+      if ((kit.ask && !faultAskRef.current) || inTool) return null;
       // 接待单空着时刷一张在店的牌：等于敲在店牌号，打开客人卡
       if (f.state === 'in_use' && !serving) return null;
       const p = cardProblem(f, null, (z) => ZONE_LABELS[z].title);
@@ -1155,7 +1207,19 @@ export function IssueDeskPage() {
     },
     accept: (t) => defaultSwipeTarget(t) || (t instanceof Element && !!t.closest(TOOL_INPUTS)),
     onTag: async (hit) => {
-      if (kit.ask) return swipeIntoAsk(hit);
+      const faultAct = faultSwipeAction(faultAskRef.current, hit.code);
+      if (faultAct === 'same') {
+        onSwipeMessage({ tone: 'warn', text: `${hit.code} 仍是故障牌：请换下一张好牌，或按下方选项处理` });
+        return false;
+      }
+      if (faultAct === 'switch') {
+        faultAskSeq.current += 1;
+        faultAskRef.current = null;
+        setFaultAskCode(null);
+        kit.done('skip');
+      } else if (kit.ask) {
+        return swipeIntoAsk(hit);
+      }
       if (inTool) return swipeIntoTool(hit);
       const ok = await sense(hit.code);
       setSwipeMsg(ok ? { tone: 'ok', text: `刷到 ${hit.code}` } : (senseWhy.current ?? null));
@@ -1280,6 +1344,7 @@ export function IssueDeskPage() {
           onAskInput={askHold.onInput}
           onAskKey={askHold.onInputKey}
           swipeMsg={swipeMsg}
+          askAlert={Boolean(faultAskCode)}
         />
 
         <div className="w-full min-w-0 lg:w-[520px]" data-testid="issue-order" aria-label="接待单">
