@@ -1,4 +1,4 @@
-import { useState } from 'react';
+import { useEffect, useRef, useState } from 'react';
 import { REVENUE_REFRESH_MS, useBusinessToday } from '../../lib/revenue';
 import { useCheckoutDaySummary } from '../frontdesk/queries';
 import { useQuery, useQueryClient } from '@tanstack/react-query';
@@ -12,7 +12,8 @@ import { parseYuan } from '@shared/money';
 import { api, errorMessage } from '../../lib/api';
 import { useCan, useSession } from '../../lib/session';
 import { formatYuan } from '@shared/money';
-import { cn, formatDateTime, formatTime } from '../../lib/utils';
+import { cn, formatDateTime, formatRecent, formatTime } from '../../lib/utils';
+import { serverNowMs } from '../../lib/serverClock';
 import { PageHeader } from '../../components/AppShell';
 import { Dialog } from '../../components/Overlay';
 import { LoadFailed } from '../../components/LoadFailed';
@@ -47,6 +48,14 @@ export function ShiftPage() {
   const list = useQuery({ queryKey: shiftKeys.list(today), queryFn: () => api.get<ShiftRecord[]>(`/api/shifts?date=${today}`), refetchInterval: REVENUE_REFRESH_MS });
   const summary = useCheckoutDaySummary(today, can('frontdesk.read'), true);
   const shift = current.data?.shift ?? null;
+  // 刚交完的班（试营业前排查，2026-12-31）：交完上面的交班表就换成了开班表单，打印交班表的入口留在这里
+  const [closed, setClosed] = useState<ShiftRecord | null>(null);
+  // 「收起」以后那一块就没了：键盘焦点落到清单上，不掉回页面开头
+  const listBox = useRef<HTMLUListElement>(null);
+  const hideClosed = () => {
+    listBox.current?.focus();
+    setClosed(null);
+  };
   return (
     <>
       <PageHeader title="交班" subtitle={`营业日 ${today} · ${session.staff.displayName} · 每 15 秒自动刷新`} />
@@ -59,14 +68,16 @@ export function ShiftPage() {
             </Notice>
           )}
           {shift && current.isError && <LoadFailed title="当前班次刷新失败" onRetry={() => void current.refetch()} retrying={current.isFetching} />}
-          {current.isPending ? <Skeleton className="h-48" /> : shift ? <OpenShift key={shift.id} shift={shift} /> : <StartShiftForm current={current} />}
+          {/* key 带上是哪一块：刚交完、清单还没刷新时，两块是同一个班次，只用班次号会重复，「已交班」就会画成两份 */}
+          {closed && <ClosedShift key={`closed-${closed.id}`} s={closed} onHide={hideClosed} />}
+          {current.isPending ? <Skeleton className="h-48" /> : shift ? <OpenShift key={`open-${shift.id}`} shift={shift} onClosed={setClosed} /> : <StartShiftForm current={current} />}
           <Card className="p-5">
             <SectionTitle>今天的班次</SectionTitle>
             {list.isPending && <Skeleton className="mt-3 h-24" />}
             {list.isError && <LoadFailed className="mt-3" title="今天的班次加载失败" onRetry={() => void list.refetch()} retrying={list.isFetching} />}
             {list.isSuccess && list.data.length === 0 && <EmptyState art="calm" title="今天还没有班次" description="开班后，交班表会记在这里。" />}
             {!!list.data?.length && (
-              <ul className="mt-3 divide-y divide-line rounded-lg border border-line" data-testid="shift-list">
+              <ul ref={listBox} tabIndex={-1} className="mt-3 divide-y divide-line rounded-lg border border-line outline-none" data-testid="shift-list">
                 {list.data.map((s) => (
                   <ShiftRow key={s.id} s={s} />
                 ))}
@@ -96,7 +107,46 @@ function MembersLine({ shift }: { shift: ShiftRecord }) {
   );
 }
 
-function OpenShift({ shift }: { shift: ShiftRecord }) {
+/** 按钱箱交班的写钱箱名，按人交班的写开班的人 */
+const shiftOwner = (s: ShiftRecord) => s.drawerName ?? s.staffName;
+
+/** 刚交完的班：结论和打印交班表。交完焦点停在这一块，接着按 Tab 就到打印 */
+function ClosedShift({ s, onHide }: { s: ShiftRecord; onHide: () => void }) {
+  const box = useRef<HTMLDivElement>(null);
+  useEffect(() => box.current?.focus(), []);
+  const differences = shiftCashDifferences(s);
+  return (
+    <Card className="p-5" data-testid="shift-closed">
+      <div ref={box} tabIndex={-1} className="outline-none">
+        <SectionTitle
+          aside={
+            <Button size="sm" variant="ghost" onClick={onHide} data-testid="shift-closed-hide">
+              收起
+            </Button>
+          }
+        >
+          <span className="flex items-center gap-2">
+            <ClipboardCheck className="size-4 text-pine" /> 已交班 · {s.shiftNo} · {shiftOwner(s)}
+          </span>
+        </SectionTitle>
+        <p className="mt-2 text-[14px] text-ink-2">
+          应有现金 <Money cents={s.expectedCash!} /> · 实点 <Money cents={s.countedCash!} />
+          {s.expectedHkd !== null && ` · 港元应有 ${formatHkd(s.expectedHkd)} · 实点 ${formatHkd(s.countedHkd ?? 0)}`} ·{' '}
+          <span className={cn('font-bold', differences.length ? 'text-clay' : 'text-pine')}>{differences.length ? differences.join('，') : '现金一致'}</span>
+        </p>
+        <div className="mt-3 flex flex-wrap items-center gap-2">
+          <PrintButton path={`/print/shift/${s.id}`} testId="shift-closed-print">
+            打印交班表
+          </PrintButton>
+          <NetPrintButton doc={{ type: 'shift', id: s.id }} docName="交班表" testId="shift-closed-netprint" />
+          <span className="text-[12.5px] text-ink-3">以后在下面「今天的班次」里点开这个班也能打。</span>
+        </div>
+      </div>
+    </Card>
+  );
+}
+
+function OpenShift({ shift, onClosed }: { shift: ShiftRecord; onClosed: (s: ShiftRecord) => void }) {
   const qc = useQueryClient();
   const toast = useToast();
   const [leaving, setLeaving] = useState(false);
@@ -165,6 +215,7 @@ function OpenShift({ shift }: { shift: ShiftRecord }) {
       });
       const differences = shiftCashDifferences(s);
       toast({ tone: 'success', title: `已交班 ${s.shiftNo}`, body: differences.length ? `${differences.join('，')}，已记入交班表` : '现金与应有一致' });
+      onClosed(s);
       void qc.invalidateQueries({ queryKey: shiftKeys.all });
     } catch (e) {
       setError(errorMessage(e));
@@ -604,7 +655,8 @@ function ShiftRow({ s }: { s: ShiftRecord }) {
         <span className="num font-bold">{s.shiftNo}</span>
         <span className="text-[13px] font-semibold text-ink-2">{s.drawerName ? `${s.drawerName}（${[...new Set(s.members.map((m) => m.staffName))].join('、')}）` : s.staffName}</span>
         <span className="text-[12.5px] text-ink-3">
-          {formatTime(s.startedAt)} – {s.endedAt ? formatTime(s.endedAt) : '当班中'}
+          {/* 夜班跨营业日的也列在这里（昨晚开、今早交），隔天的带上日期 */}
+          {formatRecent(s.startedAt, serverNowMs())} – {s.endedAt ? formatRecent(s.endedAt, serverNowMs()) : '当班中'}
         </span>
         <span className="flex-1" />
         {s.status === 'open' ? (

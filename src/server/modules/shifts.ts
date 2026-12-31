@@ -29,10 +29,10 @@
 
 import type { FastifyInstance } from 'fastify';
 import { z } from 'zod';
-import { businessDateOf, ISO_DATE } from '@shared/business-date';
+import { businessDateOf, businessDayStart, ISO_DATE } from '@shared/business-date';
 import { CASH_DRAWER_KEY, type DrawerBoard, type RefundShiftOptions, type ShiftMember, type ShiftRecord, type ShiftSummary } from '@shared/checkout';
 import { DEFAULT_FRONTDESK_RULES } from '@shared/frontdesk';
-import type { PaymentMethod } from '@shared/labels';
+import { shiftDate, type PaymentMethod } from '@shared/labels';
 import { can } from '@shared/permissions';
 import { isUniqueViolation, type Db, type Tx } from '../db';
 import { guard } from '../auth/guard';
@@ -655,9 +655,15 @@ export async function currentShift(db: Db, staffId: number): Promise<ShiftRecord
   return id ? getShift(db, id) : null;
 }
 
-export async function listShifts(db: Db, date: string): Promise<ShiftRecord[]> {
+/**
+ * 某个营业日的班次：那天开的，加上之前开的、还没交的。closedIn（那个营业日的起止）带了的再加上那天交的（2026-12-31）：
+ * 夜班昨晚开、今早交，只按开班那天列的话一交完就从「今天的班次」里消失，当班的人打不了交班表。对账只数那天开的，不带
+ */
+export async function listShifts(db: Db, date: string, closedIn?: { from: Date; to: Date }): Promise<ShiftRecord[]> {
+  const closedThatDay = closedIn ? db`OR (ended_at >= ${closedIn.from} AND ended_at < ${closedIn.to})` : db``;
   const rows = await db<{ id: number }[]>`
-    SELECT id FROM shifts WHERE (business_date = ${date} OR (status = 'open' AND business_date < ${date})) AND store_id = ${currentStoreId()} ORDER BY started_at DESC`;
+    SELECT id FROM shifts WHERE (business_date = ${date} OR (status = 'open' AND business_date < ${date}) ${closedThatDay})
+      AND store_id = ${currentStoreId()} ORDER BY started_at DESC`;
   return Promise.all(rows.map((r) => getShift(db, r.id)));
 }
 
@@ -921,7 +927,10 @@ export function registerShiftRoutes(app: FastifyInstance, deps: Deps) {
 
   app.get('/api/shifts', { preHandler: guard('ledger.readToday') }, async (req) => {
     const { date } = parse(z.object({ date: z.string().regex(ISO_DATE, '日期格式应为 YYYY-MM-DD').optional() }), req.query ?? {});
-    const list = await listShifts(sql, await resolveReadableDate(deps, req, date));
+    const day = await resolveReadableDate(deps, req, date);
+    const { businessDayStartHour } = await loadSettings(sql);
+    const startOf = (d: string) => businessDayStart(d, deps.config.timezone, businessDayStartHour);
+    const list = await listShifts(sql, day, { from: startOf(day), to: startOf(shiftDate(day, 1)) });
     // 别人的班次（备用金、实点现金、长短款）与单个班次同一规则：只给能看历史营业日的岗位（默认值班经理及以上）；
     // 按钱箱交班时在上面待过的人也能看
     return Promise.all(list.filter((s) => canSeeShift(req.actor, s)).map((s) => blindView(sql, req.actor, s)));
