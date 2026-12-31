@@ -37,6 +37,7 @@ import {
   byTechNo,
   canDo,
   cantServe,
+  chargeableRoom,
   dispatchable,
   dualTierOf,
   itemsForRoom,
@@ -117,7 +118,7 @@ export function useRoomExtras(c: ExtrasCtx) {
     });
     return who.find((g) => String(g.visitId) === v) ?? null;
   };
-  const noGuests = (r: Room) => r.status !== 'in_use' || (!r.guests.length && !r.usage);
+  const noGuests = (r: Room) => !chargeableRoom(r);
   /** 选好的挂到这位客人的手牌（零售 / 杂项、开瓶费走同一个接口）；被拒绝的把选好的留着，下一次接着用 */
   const postGoods = async (
     what: string,

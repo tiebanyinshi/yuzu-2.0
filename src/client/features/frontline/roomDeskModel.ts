@@ -266,6 +266,11 @@ export function roomChargeTargets(r: Pick<RoomCard, 'usage' | 'guests' | 'hotel'
   return out;
 }
 /**
+ * 零售 / 杂项、开瓶费能不能点：房里得有客人。开着使用单的房（棋牌房、轰趴房）客人写在使用单上、不在 guests 里（店主 2026-12-20 定能挂主手牌，
+ * 服务端早就收），只看 guests 的话按钮一直是灰的（试营业前排查，2026-12-31）
+ */
+export const chargeableRoom = (r: Pick<RoomCard, 'status' | 'usage' | 'guests'>): boolean => r.status === 'in_use' && (r.guests.length > 0 || !!r.usage);
+/**
  * 休息大厅分区（第几排）那一行数的床位（店主 2026-12-11「只显示在康美养生里的休息大厅模块」，docs/CRM_ROOM_FLOW.md 第 31 节）：
  * 只在选了一个房型页签（allTabs = 「全部」页签时没有）、里面有休息大厅床位时有；没有床位的页签不出分区那一行、不按分区筛
  */

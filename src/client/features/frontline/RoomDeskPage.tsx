@@ -107,6 +107,7 @@ import {
   canHost,
   canHostByHand,
   canKeepRooms,
+  chargeableRoom,
   enterEndsUsageDirectly,
   feeActionsOf,
   HOTEL_NO_ITEMS,
@@ -1160,8 +1161,8 @@ export function RoomDeskPage({ dept = 'kangmei' }: { dept?: RoomDepartment }) {
         { key: 'dd', name: '点单', on: sel.status === 'in_use' && sel.orderOutlets.length > 0, why: '有客人、开了点单的房间才能点', run: () => void runCommand('dd') },
         { key: 'dj', name: showOrders ? '收起点单记录' : '点单记录', on: sel.status === 'in_use', why: '有客人的房间才有点单记录', run: () => void runCommand('dj') },
         { key: 'cd', name: '撤点单', on: sel.status === 'in_use' && !!sel.orders, why: '房里现在的客人还没点过单', run: () => void runCommand('cd') },
-        { key: 'zx', name: '零售 / 杂项', on: sel.status === 'in_use' && sel.guests.length > 0 && canRoomGoods, why: '房里有客人才能挂', run: () => void runCommand('zx') },
-        ...(sel.corkage ? [{ key: 'kp', name: '开瓶费', on: sel.status === 'in_use' && sel.guests.length > 0 && canRoomGoods, why: '房里有客人才能挂', run: () => void runCommand('kp') }] : []),
+        { key: 'zx', name: '零售 / 杂项', on: chargeableRoom(sel) && canRoomGoods, why: '房里有客人才能挂', run: () => void runCommand('zx') },
+        ...(sel.corkage ? [{ key: 'kp', name: '开瓶费', on: chargeableRoom(sel) && canRoomGoods, why: '房里有客人才能挂', run: () => void runCommand('kp') }] : []),
         { key: 'bd', name: '补单', on: isServiceRoom(sel) && canRoomBackfill, why: '技师房、有「房内项目操作」或「按实际时间补录纸质单」权限才能补', run: () => void runCommand('bd') },
         {
           key: 'ls',
