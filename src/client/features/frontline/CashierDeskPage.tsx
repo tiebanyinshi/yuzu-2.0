@@ -1415,6 +1415,7 @@ export function CashierDeskPage() {
           startPay={payKey}
           result={result}
           doneChange={completed?.change ?? null}
+          doneCashBack={completed?.cashBack}
           doneOffset={completed?.offset ?? 0}
           doneSplit={completed?.split}
           fetching={gate.opening}

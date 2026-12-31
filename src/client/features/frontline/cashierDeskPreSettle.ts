@@ -39,6 +39,24 @@ export function depositReturnLines(deposits: readonly TagDeposit[] | undefined, 
   ];
 }
 
+type Held = Pick<TagDeposit, 'depositNo' | 'amount' | 'method' | 'status' | 'payerNote'>;
+const cashOver = (d: Held, offsets: ReadonlyMap<string, number>) => (d.status === 'held' && d.method === 'cash' ? Math.max(0, d.amount - (offsets.get(d.depositNo) ?? 0)) : 0);
+
+/**
+ * 这次结清要从钱箱里当面退给客人多少现金：现金收的押金、预付比应收多出来的（客人自己付的、别人付的都算）。原路退的、退回原卡的不算。
+ * 账上照记退（交班应有现金少这一笔），屏幕上原来不写，收银员不知道要递钱出去（试营业前排查，2026-12-31）
+ */
+export const cashBackOf = (deposits: readonly Held[] | undefined, offsets: ReadonlyMap<string, number>): number => (deposits ?? []).reduce((n, d) => n + cashOver(d, offsets), 0);
+
+/** 核对清单里写的：客人自己付的现金多出来的（别人付的那几笔另有一行，写着退给了谁） */
+export function ownCashBackLine(deposits: readonly Held[] | undefined, offsets: ReadonlyMap<string, number>): { label: string; value: string }[] {
+  const own = cashBackOf(
+    deposits?.filter((d) => !d.payerNote),
+    offsets,
+  );
+  return own > 0 ? [{ label: `多出的预付 ${formatYuan(own)}`, value: '当面退现金给客人' }] : [];
+}
+
 /**
  * 多出的押金、预付怎么退：on = 普通结账（外出收预付、团员结账不抵押金）。ask 在出核对清单之前调：要问的问完返回并进结账请求的几项，
  * 问了没答（Esc、没写）返回 null、不出核对清单；答过、收款没改的不再问。lines 写进核对清单
@@ -50,7 +68,7 @@ export function useDepositAnswer(o: { on: boolean; deposits: readonly TagDeposit
   const [ans, setAns] = useState<{ key: string; body: DepositReturns } | null>(null);
   const cur = need && ans?.key === key ? ans.body : null;
   return {
-    lines: cur ? depositReturnLines(o.deposits, offsets, cur) : [],
+    lines: o.on ? [...ownCashBackLine(o.deposits, offsets), ...(cur ? depositReturnLines(o.deposits, offsets, cur) : [])] : [],
     ask: async (): Promise<DepositReturns | null> => {
       if (!need) return {};
       if (cur) return cur;

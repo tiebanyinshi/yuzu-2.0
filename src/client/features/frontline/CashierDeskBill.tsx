@@ -59,6 +59,7 @@ import { BillLockStrip } from './cashierDeskBillLock';
 import { CashierTrail, type ReduceDraft } from './cashierDeskAdjust';
 import { couponNote } from './cashierDeskGroupBuy';
 import { heldNote, openPrepayReceipt, prepaidNote } from './cashierDeskPrepay';
+import { cashBackOf } from './cashierDeskPreSettle';
 import { DeskPresenceNote } from '../frontdesk/DeskPresence';
 import { GroupMark } from '../frontdesk/parts';
 import { PaymentsSection, type PayMember, type usePayRows, type WalletHint } from '../frontdesk/payments';
@@ -85,13 +86,14 @@ export type CheckoutSnapshot = {
 export function checkoutCompletion(detail: CheckoutDetail, source: CheckoutSnapshot | null) {
   const ids = detail.bills.map((b) => b.visitId);
   if (!source || detail.status !== 'completed' || detail.totalAmount !== source.expectedTotal || ids.length !== source.visitIds.length || !source.visitIds.every((id) => ids.includes(id))) {
-    return { detail, ids, change: null, offset: 0, split: null, invoice: [], stayIds: [] };
+    return { detail, ids, change: null, cashBack: 0, offset: 0, split: null, invoice: [], stayIds: [] };
   }
   const { change, offsetBy, stayLines, deposits, mates, stayIds } = source;
   return {
     detail,
     ids,
     change,
+    cashBack: cashBackOf(deposits, offsetBy),
     offset: [...offsetBy.values()].reduce((n, a) => n + a, 0),
     split: doneSplitOf(detail, offsetBy, stayLines, mates, stayIds),
     invoice: checkoutInvoice(detail, stayLines, deposits),

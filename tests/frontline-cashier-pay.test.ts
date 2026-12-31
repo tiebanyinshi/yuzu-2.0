@@ -13,7 +13,7 @@ import { deskStatus } from '../src/client/features/frontline/CashierDeskStatus';
 import { CMDS, cmdHit, LOCKED_CMDS, morePayOptions, payAltKey, payChannelShift, payMethodsOf, payRowName, type PayStep } from '../src/client/features/frontline/cashierDeskModel';
 import { askTakesText, deskFieldLabel, deskHint } from '../src/client/features/frontline/cashierDeskPayField';
 import { accountAsk, askOnAccount, matchAccount } from '../src/client/features/frontline/cashierDeskOnAccount';
-import { depositOffsetsOf, depositReturnLines, reviewChecksOf } from '../src/client/features/frontline/cashierDeskPreSettle';
+import { cashBackOf, depositOffsetsOf, depositReturnLines, ownCashBackLine, reviewChecksOf } from '../src/client/features/frontline/cashierDeskPreSettle';
 import { confirmWaive, isWaiveWord, leaveForPerk, PERK_CMDS, payFixOf } from '../src/client/features/frontline/cashierDeskPerks';
 import { seedPresets, seedPresetsFor, WAIVE_REASON_MAX, waiveRowReason } from '../src/client/features/frontline/cashierDeskPay';
 import { keptCents, type HeldStore } from '../src/client/features/frontline/cashierDeskHeld';
@@ -511,6 +511,34 @@ test('结清之前问完（depositOffsetsOf、depositReturnLines、reviewChecksO
     const lines = depositReturnLines(deposits, offsets, { depositRefundRefs: [{ depositNo: 'D1', ref: 'R12345' }], depositReturnNote: '退给 A8075 本人' });
     expect(lines.at(-1)).toEqual({ label: '多出的预付 ¥30.00', value: '当面退现金 · 退给 A8075 本人' });
     expect(lines[0]!.value).toBe('原路退回 · 参考号 R12345');
+  });
+  await checkStep('客人自己付的现金预付比应收多：写要当面退多少现金（账上照记退，屏幕上原来一个字没写，钱箱会多出这笔）', () => {
+    const held = { status: 'held', paidByOther: false } as const;
+    const deposits = [
+      { ...held, depositNo: 'D1', amount: 60_000, method: 'cash' },
+      { ...held, depositNo: 'D2', amount: 8_000, method: 'cash', payerNote: '由 A8075 先付' },
+      { ...held, depositNo: 'D3', amount: 10_000, method: 'wechat', recordedManually: true },
+      { ...held, depositNo: 'D4', amount: 9_000, method: 'wallet' },
+      { ...held, status: 'refunded', depositNo: 'D5', amount: 5_000, method: 'cash' },
+    ] as never;
+    const offsets = new Map([
+      ['D1', 49_900],
+      ['D2', 5_000],
+      ['D3', 6_000],
+    ]);
+    // 微信的原路退、储值退回原卡、退过的都不从钱箱拿；别人付的那笔另有一行写退给谁
+    expect(cashBackOf(deposits, offsets)).toBe(10_100 + 3_000);
+    expect(ownCashBackLine(deposits, offsets)).toEqual([{ label: '多出的预付 ¥101.00', value: '当面退现金给客人' }]);
+    expect(
+      cashBackOf(
+        deposits,
+        new Map([
+          ['D1', 60_000],
+          ['D2', 8_000],
+        ]),
+      ),
+    ).toBe(0);
+    expect(ownCashBackLine(undefined, new Map())).toEqual([]);
   });
   await checkStep('还要确认的：没上钟的钟单（普通结账才有）、找零特别大；确认过的打勾，钟单或找零变了重新确认', () => {
     const base = { waitingNos: ['S1', 'S2'], unstartedOk: '', plain: true, change: 0, due: 10000, bigLimit: 50000, okMarks: {} };
