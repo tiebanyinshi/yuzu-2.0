@@ -5,6 +5,8 @@ import { useTemplate } from './test-db-mode';
 // @ts-expect-error CLI 只需 Node 内置模块
 import { pgArgs } from '../scripts/workspace/pg-client.mjs';
 // @ts-expect-error CLI 只需 Node 内置模块
+import { allocate } from '../scripts/workspace/dispatch.mjs';
+// @ts-expect-error CLI 只需 Node 内置模块
 import { compareHandoff, officialOrigin } from '../scripts/workspace/source.mjs';
 // @ts-expect-error CLI 只需 Node 内置模块
 import { originOf, probe } from '../scripts/workspace/probe.mjs';
@@ -12,6 +14,33 @@ import { originOf, probe } from '../scripts/workspace/probe.mjs';
 import { labArgs, labBatches, localEndpoint, localPort, sharedWorkers } from '../scripts/workspace/lab.mjs';
 
 describe('跨机器交接', () => {
+  it('按已占用范围、合并结果和优先级分工，夜间只接一项明确委托', () => {
+    const task = (id: string, path: string, after: string[] = []) => ({ id, paths: [path], night: true, after });
+    const tasks = [
+      task('done', 'tests/old.test.ts'),
+      task('busy', 'tests/open.test.ts'),
+      task('tree', 'tests/hold'),
+      task('waiting', 'tests/next.test.ts', ['busy']),
+      task('money', 'src/shared/money.ts'),
+      { ...task('day', 'tests/day.test.ts'), night: false },
+      task('first', 'tests/Sale.test.ts', ['done']),
+      task('overlap', 'tests/sale.test.ts'),
+      task('other', 'tests/other.test.ts'),
+      task('owner', 'tests/open.test.ts'),
+    ];
+    const facts = {
+      occupied: [{ path: 'tests/hold/item.test.ts', owner: '#8' }],
+      states: new Map([
+        ['done', { state: 'merged' }],
+        ['owner', { state: 'active' }],
+      ]),
+    };
+    const ready = (night: boolean) => allocate(tasks, { ...facts, night }).flatMap((t: { state: string; id: string }) => (t.state === 'ready' ? [t.id] : []));
+    expect(ready(false)).toEqual(['money', 'day', 'first', 'other']);
+    expect(ready(true)).toEqual(['first']);
+    expect(() => allocate([task('bad', 'docs/../file')], facts)).toThrow('路径');
+    expect(() => allocate([task('loop', 'tests/cycle.test.ts', ['loop'])], facts)).toThrow('依赖顺序');
+  });
   const fact = { schema: 1, repository: 'tiebanyinshi/yuzu-2.0', head: 'a'.repeat(40), base: 'b'.repeat(40), files: ['a.ts'], tree: 'tree', lockSha256: 'lock' };
   test('源码交接、版本核对与官方来源', async ({ step }) => {
     await step('交接不依赖 JSON 字段先后，也不接受额外字段或遗漏', () => {
