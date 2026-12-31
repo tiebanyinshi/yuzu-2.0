@@ -1,4 +1,4 @@
-import type { ShiftRecord } from './checkout';
+import type { ShiftRecord, ShiftSummary } from './checkout';
 import { formatHkd } from './cashier-v8230';
 import { formatYuan } from './money';
 
@@ -20,4 +20,32 @@ export function shiftCashConclusion(s: ShiftRecord) {
   if (s.status !== 'closed' || s.countedCash === null || s.expectedCash === null) return [];
   const differences = shiftCashDifferences(s);
   return differences.length ? differences : ['账实相符'];
+}
+
+/**
+ * 这个班到此刻的现金进出（试营业前排查，2026-12-31）：钱箱每进一笔、出一笔现金，这一串就变；扫码、刷卡、储值、团购不动钱箱，不变。
+ * 盲点交班报实点时把它一起记下，之后再比一次，对不上就是报过以后又有现金进出，那次实点不作数（src/server/modules/shift-blind.ts）。
+ * 进和出分开记笔数与金额：收一笔、退一笔正好相抵的，应有现金没变，钱箱里的钱也动过了。末尾带上应有现金：以后新加的现金项目忘了写进来也认得出。
+ */
+export function shiftCashMark(m: ShiftSummary): string {
+  const cash = (rows: readonly { method: string; count?: number; amount: number }[] | undefined) => {
+    const r = rows?.find((x) => x.method === 'cash');
+    return r ? [Number(r.count ?? 0), Number(r.amount)] : [0, 0];
+  };
+  return JSON.stringify([
+    cash(m.checkoutByMethod),
+    cash(m.recharges.byMethod),
+    [m.voids.filter((v) => v.cashRefund).length, ...cash(m.refunds?.byMethod)],
+    cash(m.deposits?.received),
+    cash(m.deposits?.refunded),
+    cash(m.refundSlips?.byMethod),
+    cash(m.memberRefunds?.byMethod),
+    cash(m.countCards?.sales.byMethod),
+    cash(m.countCards?.refunds.byMethod),
+    cash(m.cardDeposits?.received),
+    cash(m.cardDeposits?.refunded),
+    [Number(m.hkd?.count ?? 0), Number(m.hkd?.expected ?? 0)],
+    [Number(m.scanRefunds?.count ?? 0), Number(m.scanRefunds?.total ?? 0)],
+    m.cash.expected,
+  ]);
 }

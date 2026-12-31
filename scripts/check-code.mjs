@@ -19,6 +19,7 @@
 //      时区名 Asia/Shanghai 只写在 src/shared/business-date.ts（DEFAULT_STORE_TIMEZONE）；不写死 +08:00 去拼时刻；
 //      日期、钟点写成文字只走 business-date 的 zonedText 等几个函数：别处不新建 Intl.DateTimeFormat，不对时刻用 toLocaleString /
 //      toLocaleDateString / toLocaleTimeString（没写 timeZone 的按设备、进程的时区；写了的每次新建一份 Intl 对象，几千行的导出会占住整个门店系统）；
+//      不把日子和钟点拼成一串直接 new Date(`${日子}T${几点}:00`)（按设备时区）；页面核对授权过没过期用 serverNowMs()，不用 Date.now()；
 //      服务端的 SQL 不用 current_date / now()::date / localtimestamp（数据库会话的时区：正式库随容器是门店时区，CI 是 UTC），传门店的日子进去。
 //  10. 会滚动的内容区（页面里的 <main>、外壳的 data-testid="app-content"，样式里有 overflow-auto / overflow-y-auto）自己做定位参照：同一串样式里带
 //      relative / absolute / sticky / fixed / @container（不带屏宽前缀）。没带的，里面没有定位参照的 sr-only 标题、隐藏输入框以整页为准，
@@ -229,6 +230,10 @@ const ZONE_LITERAL = /['"`]Asia\/Shanghai['"`]/;
 const FIXED_OFFSET = /(?:new Date|Date\.parse)\([^;]*\+08:?00/;
 const DATE_FORMATTER = /\bIntl\.DateTimeFormat\(|\.toLocale(?:Date|Time)?String\(/g;
 const DATE_OPTION = /\b(?:timeZone|dateStyle|timeStyle|hour12|hourCycle|weekday|era|year|month|day|hour|minute|second)\b/;
+// 日子和钟点拼成一串直接 new Date、没带 Z 也没带时差：按这台设备的时区（技师预约、团体预约，2026-12-31 试营业前排查）
+const WALL_CLOCK_STRING = /new Date\(`\$\{[^}`]+\}T[^`]*(?<!Z)`\)/;
+// 页面拿本机的钟核对授权过没过期：电脑的钟快几分钟，刚批下来的授权就当成过期（同上）
+const DEVICE_CLOCK_EXPIRY = /expiresAt\b.*\bDate\.now\(\)|\bDate\.now\(\).*\bexpiresAt\b/;
 const SQL_SESSION_DATE = /\bcurrent_date\b|\bCURRENT_DATE\b|\bnow\(\)\s*::\s*date\b|\blocaltimestamp\b|\bLOCALTIMESTAMP\b/;
 export const STORE_TIME_HOME = 'src/shared/business-date.ts';
 export function storeTimeProblems(rel, code) {
@@ -247,6 +252,9 @@ export function storeTimeProblems(rel, code) {
         `写死了时区名：${server ? '服务端用 config.timezone（深处用 lib/dates 的 storeTimeZone()）' : '页面用 lib/utils 的 displayTimeZone()'}，缺省值是 @shared/business-date 的 DEFAULT_STORE_TIMEZONE`,
       );
     if (FIXED_OFFSET.test(text)) add(`写死 +08:00 拼时刻：门店时区的「某天几点」用 zonedTime（页面 lib/storeTime 的 parseStoreWall / storeTimeAt）`);
+    if (WALL_CLOCK_STRING.test(text) && !FIXED_OFFSET.test(text))
+      add(`日子和钟点拼成一串直接 new Date，按${server ? '服务器进程' : '这台设备'}的时区算：${server ? '用 @shared/business-date 的 zonedTime' : '用 lib/storeTime 的 parseStoreWall / storeTimeAt'}`);
+    if (rel.startsWith('src/client/') && DEVICE_CLOCK_EXPIRY.test(text)) add('拿本机的钟比过期时间（电脑的钟不准就误判）：用 lib/serverClock 的 serverNowMs()');
     if (rel.startsWith('src/server/') && SQL_SESSION_DATE.test(text))
       add('SQL 里的 current_date / now()::date 按数据库会话的时区（正式库是门店时区、CI 是 UTC）：传门店的日子进去，${todayIn(config.timezone)}::date，或写 AT TIME ZONE ${config.timezone}');
   });

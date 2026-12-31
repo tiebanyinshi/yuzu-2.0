@@ -4,6 +4,7 @@
 //      页头能跳去另外两页新版，没有「旧版」按钮、-old 跳回原地址；没有前台权限的账号进不去；
 //   ② 只读的操作：敲人数页面自动分牌、Tab 换女宾、Esc 清空（没有发牌）；F3 快记就地问一句、Esc 退回；F5 有预约、F6 验券还没有接口，
 //      提示「暂未开放」；F7 切手牌 / 区域视图；敲一张在店的牌号，右下就地打开客人卡；
+//      连着敲两张纯数字的牌号、再敲人数都从头算；F4 会员那一问刷会员卡认得出人（试营业前排查，2026-12-31；后一条建一位会员、发一张卡）；
 //   ③ 完整流程（会发牌，只在宽度 ≥ 1280 的项目里跑）：敲牌号进接待单 → F2 填称呼 → Enter 发牌 → 右边多出这一组 → F8 客人卡 → Delete 取消，手牌回到空闲；
 //      一单 14 位点「发牌」只提交一次、14 张同一组（店主 2026-12-16 取消一次 12 张的限制），走完撤销；
 //      要当场授权的牌超过 12 张时先提示分两单发、不开授权框（手牌板的回话改成合成的 VIP 柜，不授权、不发牌）；
@@ -19,6 +20,7 @@ import { getJson } from './api';
 import { swipe } from './card-reader';
 import { expectFits } from './fits';
 import { loginToMain as login } from './portal';
+import { ensureShift } from './shift';
 
 const PASSWORD = 'yuzu2026';
 // 8.3.21 起新版换到原地址（docs/FRONTLINE_MERGE.md），8.3.23 起旧版删了
@@ -175,6 +177,65 @@ test.describe('前端线 · 发卡台（新版）', () => {
     await page.keyboard.press('Escape');
     await expect(page.getByText('已清空这一单，没有发牌')).toBeVisible();
     await expect(page.getByTestId('issue-order')).toContainText('接待单是空的');
+  });
+
+  test('同一格连着敲两张纯数字的牌号（VIP 柜）、再敲人数：每次都从头算，不接在页面写的人数后面；Esc 清空，没有发牌', async ({ page }) => {
+    await login(page, 'linlan');
+    // 从空着的 VIP 柜 3/8 处挑两张，只进接待单、不发牌
+    const free = uniqueByDigits((await boardOf(page)).tags)
+      .filter((t) => t.zone === 'male' && t.kind === 'vip' && t.active && !t.locked && t.serviceStatus === 'normal' && !t.visit && /^\d{3,6}$/.test(t.code))
+      .map((t) => t.code)
+      .sort();
+    const at = Math.floor((free.length * 3) / 8);
+    const [first, second] = [free[at], free[at + 1]];
+    test.skip(!first || !second, '库里没有两张空闲、纯数字的男宾 VIP 柜');
+    await openDesk(page);
+
+    for (const [n, code] of [first!, second!].entries()) {
+      await page.keyboard.type(code, { delay: 160 });
+      // 第二张原来接在「1」后面：8001 进单后敲 8002 成了「没有牌号 18002」（试营业前排查 issue-1）
+      await expect(page.getByTestId('issue-hint')).toContainText(`回车找这张手牌：${code}`);
+      await page.keyboard.press('Enter');
+      await expect(page.getByTestId(`order-tag-${code}`)).toBeVisible();
+      await expect(page.getByTestId('count-male')).toContainText(String(n + 1));
+    }
+    // 接着敲人数：3 位（两张敲的加页面补的一张），不是 23 位
+    await page.keyboard.press('3');
+    await expect(page.getByTestId('issue-go')).toContainText('发牌 3 张');
+    expect(await orderCodes(page)).toEqual(expect.arrayContaining([first!, second!]));
+
+    await page.keyboard.press('Escape');
+    await expect(page.getByText('已清空这一单，没有发牌')).toBeVisible();
+    await expect(page.getByTestId('issue-order')).toContainText('接待单是空的');
+  });
+
+  test('F4 会员那一问刷会员卡：读卡器打的卡号进这一问、认出会员记在这张牌上，不当成手牌读掉', async ({ page }, info) => {
+    test.skip(info.project.name !== '门店电脑', '要建会员、发实体卡，只在门店电脑尺寸跑一次');
+    await login(page, 'linlan');
+    await ensureShift(page);
+    const run = Date.now().toString(36).toUpperCase().slice(-6);
+    const made = await page.request.post('/api/members', { data: { name: `E2E 发牌刷卡 ${run}`, phone: `198${String(Date.now()).slice(-8)}` } });
+    expect(made.ok(), await made.text()).toBe(true);
+    const member = (await made.json()) as { id: number };
+    const cardNo = `F${run}01`;
+    await page.goto(`/crm?m=${member.id}`);
+    await page.getByTestId('member-cards').getByTestId('member-card-issue-open').click();
+    await page.getByTestId('member-card-no').fill(cardNo);
+    await page.getByTestId('member-card-no').press('Enter');
+    await expect(page.getByTestId('member-cards').getByTestId(`member-card-${cardNo}`)).toHaveAttribute('data-status', 'active');
+
+    await openDesk(page);
+    await page.keyboard.press('1');
+    await expect(page.locator('[data-testid^="order-tag-"]')).toHaveCount(1);
+    await page.keyboard.press('F4');
+    const ask = page.getByTestId('ask-panel');
+    await expect(ask).toContainText('请客人刷会员卡或扫小程序会员码');
+    // 原来键盘式读卡器在这一问里一律写「刷卡没有读」，会员发牌记不上（试营业前排查 issue-5）
+    await swipe(page, cardNo, 8);
+    await expect(ask).toHaveCount(0);
+    await expect(page.getByTestId('issue-order')).toContainText(`E2E 发牌刷卡 ${run}`);
+    await page.keyboard.press('Escape');
+    await expect(page.getByText('已清空这一单，没有发牌')).toBeVisible();
   });
 
   test('不用先点鼠标，直接敲人数：页面自动分牌；Tab 到女宾再敲；Esc 清空这一单，没有发牌', async ({ page }) => {
@@ -480,6 +541,33 @@ test.describe('前端线 · 发卡台（新版）· 发牌', () => {
       const res = await page.request.get('/api/frontdesk/board');
       const left = res.ok() ? ((await res.json()) as { tags: BoardTag[] }).tags.find((t) => t.code === code)?.visit : null;
       if (left && left.guestLabel === GUEST) await page.request.post(`/api/frontdesk/visits/${left.id}/cancel`, { data: { reason: 'E2E：前端线发卡台收尾' } });
+    }
+  });
+
+  // 冷打开时选中的一直是从上往下第 3 组：F3 空着回车、F8、+ 加人、Delete 取消都落在它身上，发过一单才回到第 1 组（试营业前排查，2026-12-31）
+  test('刚打开（还没发过牌）：右边选中的是最新发的那一组，F3 空着回车、F8 都是它', async ({ page }) => {
+    await login(page, 'linlan');
+    const visits: number[] = [];
+    let last = '';
+    try {
+      for (let i = 0; i < 3; i++) {
+        last = freeTag((await boardOf(page)).tags)!;
+        const res = await page.request.post('/api/frontdesk/checkins', { data: { clientKey: randomUUID(), guests: [{ tagCode: last, zone: 'male' }] } });
+        expect(res.status(), await res.text()).toBe(201);
+        visits.push(((await res.json()) as { visits: { id: number }[] }).visits[0]!.id);
+      }
+      await openDesk(page);
+      const rows = page.getByTestId('issue-groups').locator('button[aria-pressed]');
+      await expect(rows.first()).toHaveAttribute('data-testid', `group-${last}`);
+      await expect(rows.first()).toHaveAttribute('aria-pressed', 'true');
+      await expect(page.getByTestId('issue-groups').locator('button[aria-pressed="true"]')).toHaveCount(1);
+      await page.keyboard.press('F3');
+      await expect(page.getByTestId('ask-panel')).toContainText(`空着回车 = ${last}`);
+      await page.keyboard.press('Escape');
+      await page.keyboard.press('F8');
+      await expect(page.getByTestId('guest-card')).toContainText(last);
+    } finally {
+      for (const id of visits) await page.request.post(`/api/frontdesk/visits/${id}/cancel`, { data: { reason: 'E2E：前端线发卡台收尾' } });
     }
   });
 

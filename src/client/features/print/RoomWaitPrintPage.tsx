@@ -5,8 +5,8 @@
 import { useParams } from 'react-router';
 import { useQuery } from '@tanstack/react-query';
 import { clockTextOf, stampTextOf } from '@shared/business-date';
-import { PRICE_TIER_LABELS } from '@shared/catalog';
 import type { RoomWaitPrintData } from '@shared/room-print';
+import { TECH_TIER_LABELS } from '@shared/technicians';
 import { api, errorMessage } from '../../lib/api';
 import { useSession } from '../../lib/session';
 import { PaperCanvas } from '../print-design/PaperCanvas';
@@ -29,7 +29,7 @@ export function RoomWaitPrintPage() {
   const d = q.data;
   const held = d?.status === 'held';
   const design = usePublishedPrintDesign(held ? 'room_wait_held' : 'room_wait', !!d);
-  const tierText = d?.tier && d.tier !== 'standard' ? PRICE_TIER_LABELS[d.tier] : null;
+  const tierText = d?.tier && d.tier !== 'standard' ? TECH_TIER_LABELS[d.tier] : null;
   const priorityLabel = d?.vip ? 'VIP 2:1 优先' : d?.priorityProtected ? '优先保护（满 20 分钟）' : '普通队列';
 
   const heldNative = d && (

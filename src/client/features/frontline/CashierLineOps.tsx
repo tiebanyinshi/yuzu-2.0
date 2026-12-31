@@ -30,7 +30,7 @@ import { formatYuan, parseYuan } from '@shared/money';
 import { OVERNIGHT_WAIVE_LABEL } from '@shared/room-overnight';
 import { api, ApiError, errorMessage, isRejected } from '../../lib/api';
 import { useCan, useReasons, useSession } from '../../lib/session';
-import { useServerNow } from '../../lib/serverClock';
+import { serverNowMs, useServerNow } from '../../lib/serverClock';
 import { cn, formatTime } from '../../lib/utils';
 import { AuthorizeDialog } from '../../components/AuthorizeDialog';
 import { Button, Input, Kbd, Notice } from '../../components/ui';
@@ -147,7 +147,7 @@ export function LineOpStrip({
               ? `本单累计人工优惠 ${formatYuan(nextTotalCents)} 超过了可人工优惠原价总额 ${formatYuan(pool.baseCents)}`
               : null;
   const needsGrant = discounting && finalAmount !== null && !problem && !withinTierCap(tier, policy, pool.baseCents, nextTotalCents);
-  const grantOk = !needsGrant || (!!grant && grant.scope.lineId === line.id && grant.scope.finalAmount === finalAmount && new Date(grant.expiresAt).getTime() > Date.now());
+  const grantOk = !needsGrant || (!!grant && grant.scope.lineId === line.id && grant.scope.finalAmount === finalAmount && new Date(grant.expiresAt).getTime() > serverNowMs());
   const reasonOk = reason.trim().length >= 2;
   const busy = op.busy || voiding;
   const ready =

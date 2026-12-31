@@ -18,6 +18,7 @@ import { discountGrantFits, sortedVisitIds } from '@shared/grants';
 import { formatYuan } from '@shared/money';
 import { api, errorMessage } from '../../lib/api';
 import { useCan, useSession } from '../../lib/session';
+import { serverNowMs } from '../../lib/serverClock';
 import { cn, formatTime } from '../../lib/utils';
 import { useResetOnOpen } from '../../lib/useResetOnOpen';
 import { Money } from '../../components/Money';
@@ -125,7 +126,7 @@ export function TableCheckoutDialog({
     open,
     total,
     members: p?.members ?? null,
-    grantFits: (grant, cents) => discountGrantFits(grant, [], cents, Date.now(), sessionIds),
+    grantFits: (grant, cents) => discountGrantFits(grant, [], cents, serverNowMs(), sessionIds),
     backfill: false,
     scopeName: '桌台',
     locked,

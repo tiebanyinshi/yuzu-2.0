@@ -9,11 +9,12 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { Navigate, useNavigate } from 'react-router';
 import { ArrowLeft, ArrowRight, CheckCircle2, Clock, ShieldCheck, Sparkles, X } from 'lucide-react';
-import { itemDurationText, PRICE_TIER_LABELS, type PriceTier } from '@shared/catalog';
+import { itemDurationText, type PriceTier } from '@shared/catalog';
 import { normalizeTagCode, TAG_CODE_PATTERN } from '@shared/frontdesk';
 import { CARD_UID_PATTERN, normalizeCardUid } from '@shared/frontdesk-risk';
-import type { RoomCard, RoomCategoryView, RoomCenterBoard, RoomGuestLookup } from '@shared/room-center';
+import type { RoomCard, RoomCenterBoard, RoomGuestLookup } from '@shared/room-center';
 import type { RoomWaitView } from '@shared/room-waits';
+import { TECH_TIER_LABELS } from '@shared/technicians';
 import type { ServiceItem } from '@shared/types';
 import { canJoinPriorityProtection, predictPriorityOrder, PRIORITY_PROTECT_MINUTES, VIP_CUT_IN_LIMIT, waitBucketKey, waitedMinutesAt } from '@shared/vip-priority-queue';
 import { LoadFailed } from '../../components/LoadFailed';
@@ -34,7 +35,7 @@ import { lookupCard } from '../frontdesk/TagCardInput';
 import { useDeskCardSwipe } from './deskCard';
 import { canSeeRooms } from '../../components/storeNav';
 import { FRONTLINE_PATHS } from './frontlinePaths';
-import { canHost, fitsItem, isDual, prefersItem, roomItemsFor, roomName, waitFound } from './roomDeskModel';
+import { canHost, fitsItem, isDual, prefersItem, roomItemsFor, roomName, waitableCategories, waitFound } from './roomDeskModel';
 import { useRefreshRoomCenter, useRoomCenter } from './roomQueries';
 import { WaitPendings } from './RoomDeskWaits';
 
@@ -70,15 +71,8 @@ export function RoomWaitsPage() {
   const autoExcluded = useMemo(() => new Set(board?.autoExcluded ?? []), [board?.autoExcluded]);
   const heldSpaceIds = useMemo(() => new Set(waits.filter((w) => w.status === 'held' && w.heldSpaceId !== null).map((w) => w.heldSpaceId!)), [waits]);
 
-  /** 康美养生支持排队等房的房型（技师服务房与休息大厅） */
-  const waitCategories = useMemo<(RoomCategoryView & { id: number })[]>(
-    () =>
-      (board?.categories ?? []).filter(
-        (c): c is RoomCategoryView & { id: number } =>
-          c.id !== null && c.department === 'kangmei' && (c.source === 'service' || c.source === 'hall') && (c.counts.total > 0 || waits.some((w) => w.targetCategoryId === c.id)),
-      ),
-    [board?.categories, waits],
-  );
+  /** 能排队等房的房型：里面有能安排技师的房间的（按小时收的足浴包房也算） */
+  const waitCategories = useMemo(() => waitableCategories(board?.categories ?? [], rooms, waits), [board?.categories, rooms, waits]);
 
   /** 窄屏切换：排队列表 / 新增排队 */
   const [mobilePane, setMobilePane] = useState<'list' | 'form'>('list');
@@ -562,8 +556,8 @@ export function RoomWaitsPage() {
                         onChange={(v) => setTier(v as PriceTier)}
                         ariaLabel="选择项目档次"
                         options={[
-                          { value: 'professional', label: PRICE_TIER_LABELS.professional },
-                          { value: 'premium', label: PRICE_TIER_LABELS.premium },
+                          { value: 'professional', label: TECH_TIER_LABELS.professional },
+                          { value: 'premium', label: TECH_TIER_LABELS.premium },
                         ]}
                       />
                     </div>

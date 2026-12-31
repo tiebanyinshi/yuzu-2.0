@@ -6,18 +6,24 @@
 //   · 双向对账：支持接收泰格主动推送（POST /api/lockers/bridge/cabinet-status）以及定时/手动拉取远端运行状态与芯片号。
 
 import { z } from 'zod';
-import { isPlaceholderTag, type TagKind, type TagZone } from '@shared/frontdesk';
+import { isPlaceholderTag, type BoardTag, type TagKind, type TagZone } from '@shared/frontdesk';
 import { CARD_UID_PATTERN, normalizeCardUid } from '@shared/frontdesk-risk';
 import {
   computeLockerSyncIssues,
   isLockerNeedsCleaning,
+  LOCKER_CARRY_SOURCES,
+  LOCKER_DIRTY_CARRY,
+  LOCKER_DIRTY_SOURCES,
+  LOCKER_REMOTE_FRESH_MINUTES,
   LOCKER_REMOTE_HAND_STATUSES,
   LOCKER_REMOTE_MODES,
   LOCKER_REMOTE_RUN_STATUSES,
   LOCKER_REMOTE_SELL_STATUSES,
+  parseLockerSource,
   type LockerClothesMeta,
   type LockerClothesMode,
   type LockerModeResult,
+  type LockerRetryResult,
   type LockerRemoteHandStatus,
   type LockerRemoteMode,
   type LockerRemoteRunStatus,
@@ -29,7 +35,7 @@ import {
   type LockerSyncSummary,
 } from '@shared/lockers';
 import type { AppConfig } from '../config';
-import { isUniqueViolation, type Sql, type Tx } from '../db';
+import { isUniqueViolation, type Db, type Sql, type Tx } from '../db';
 import { lockerControllerFor, type LockerController } from '../devices/locker-controller';
 import { writeAudit } from '../lib/audit';
 import type { OpContext } from '../lib/context';
@@ -79,8 +85,18 @@ async function withDispatchSlot<T>(fn: () => Promise<T>): Promise<T> {
 const RETRY_BASE_SECONDS = 15;
 const RETRY_MAX_SECONDS = 300;
 const AUTO_RECONCILE_INTERVAL_MS = 5 * 60_000;
-const SWEEP_RETRY_LIMIT = 10;
+/**
+ * 每分钟补发限的是总时长，不是个数（试营业前排查，2026-12-31）：原来一轮最多 10 个，桥断过一阵、300 人在店时要补半小时，
+ * 客人拿着手牌开不了柜。桥不回话试一个就停，照旧不拖长共享的每分钟任务
+ */
 const SWEEP_BUDGET_MS = 5_000;
+/**
+ * 柜况页「一键重试」一次最多花多久：桥不回话时一笔要等约 11 秒（下发 5 秒超时 + 回查 5 秒超时），页面 15 秒就当失败，
+ * 所以试到不回话就停，前面最多补 3 秒；剩下的每分钟任务接着补
+ */
+export const MANUAL_RETRY_BUDGET_MS = 3_000;
+/** 花满预算时补了这么多个以上：桥是快的、只是积压多，照样对账；没到这么多就是桥慢，这一轮不对账 */
+const SWEEP_FAST_BRIDGE = 10;
 
 function backoffSeconds(retryCount: number): number {
   return Math.min(RETRY_MAX_SECONDS, RETRY_BASE_SECONDS * 2 ** Math.min(Math.max(0, retryCount - 1), 5));
@@ -116,6 +132,38 @@ function canSyncForStore(config: AppConfig, storeId: number, controller: LockerC
   return storeId === config.lockers.storeId && controller.info.canSync;
 }
 
+/** 当前这家店接着泰格衣柜同步没有（没接桥、桥不带 sync、接的是别的店都不算）：没接着时库里留着的旧柜况不作数 */
+export const lockerSyncLive = (config: AppConfig): boolean => canSyncForStore(config, currentStoreId(), lockerControllerFor(config.lockers));
+
+/**
+ * 锁好坏还算不算数（SQL 片段，s 是 locker_sync_states 的别名）：接着桥、而且是最近几分钟报的才算，别的一律当不知道。
+ * 手牌板与柜况总览用同一条，不会一处说能发、一处说离线（试营业前排查，2026-12-31）
+ */
+export const liveRunStatusSql = (db: Db, live: boolean) => db`
+  CASE WHEN ${live}::boolean AND s.remote_reported_at > now() - make_interval(mins => ${LOCKER_REMOTE_FRESH_MINUTES}::int) THEN s.remote_run_status END`;
+
+type LockerMarks = Pick<BoardTag, 'lockerFault' | 'needsCleaning'>;
+/** 手牌板查出来的一行：带柜锁两列——liveRunStatusSql 的状态、这张柜目标状态的来源（lockerMarksOf 换成页面要的两样） */
+export type LockerBoardRow = Omit<BoardTag, 'visit' | keyof LockerMarks> & { lockerRunStatus: string | null; lockerSource: string | null };
+/**
+ * 发卡台自动分牌要看的两样：锁离线、锁异常（锁异常的跳过）；上一位用过还没打扫的（只读，排在打扫过的后面，取到时提示一句）。
+ * 没接桥、15 分钟没再报的状态不算数：不然网关掉线、桥拆掉以后整店一直「离线」，一张都分不出
+ */
+export const lockerMarksOf = (r: Pick<LockerBoardRow, 'lockerRunStatus' | 'lockerSource'> & { visitId: number | null }): LockerMarks => ({
+  lockerFault: r.lockerRunStatus === 'comm_fault' || r.lockerRunStatus === 'lock_fault' ? r.lockerRunStatus : null,
+  needsCleaning: isLockerNeedsCleaning({ inStore: r.visitId !== null, desiredSource: r.lockerSource }),
+});
+
+/**
+ * 写新来源时留住「还没打扫」的记号（SQL 片段，用在 ON CONFLICT DO UPDATE 里）：上一位走了还没打扫，又手动同步、又发牌再撤销，
+ * 来源换成新的，待打扫不能跟着没了（试营业前排查，2026-12-31；写法见 shared/lockers.ts 的 LOCKER_DIRTY_CARRY）
+ */
+const carrySourceSql = (db: Db) => db`
+  CASE WHEN EXCLUDED.desired_source = ANY(${[...LOCKER_CARRY_SOURCES]}::text[])
+        AND (right(locker_sync_states.desired_source, length(${LOCKER_DIRTY_CARRY}::text)) = ${LOCKER_DIRTY_CARRY}::text
+             OR locker_sync_states.desired_source = ANY(${[...LOCKER_DIRTY_SOURCES]}::text[]))
+       THEN EXCLUDED.desired_source || ${LOCKER_DIRTY_CARRY}::text ELSE EXCLUDED.desired_source END`;
+
 /** 在给定事务内原子推进单柜目标状态与版本号（按调用方事务提交先后严格定序，防并发换客乱序） */
 async function upsertDesiredModeTx(tx: Tx, storeId: number, tagId: number, tagCode: string, mode: LockerClothesMode, source: LockerSyncSource, reason: string): Promise<number> {
   const [row] = await tx<{ desiredSeq: string }[]>`
@@ -131,7 +179,7 @@ async function upsertDesiredModeTx(tx: Tx, storeId: number, tagId: number, tagCo
       tag_code = EXCLUDED.tag_code,
       desired_mode = EXCLUDED.desired_mode,
       desired_seq = locker_sync_states.desired_seq + 1,
-      desired_source = EXCLUDED.desired_source,
+      desired_source = ${carrySourceSql(tx)},
       desired_reason = EXCLUDED.desired_reason,
       desired_at = now(),
       sync_status = 'pending',
@@ -141,6 +189,38 @@ async function upsertDesiredModeTx(tx: Tx, storeId: number, tagId: number, tagCo
       updated_at = now()
     RETURNING desired_seq`;
   return Number(row!.desiredSeq);
+}
+
+/**
+ * 没接桥时客人用过的柜照样要打扫（试营业前排查，2026-12-31）：只记「待打扫」，没有锁要动、不排下发。
+ * 以前接过桥、锁还停在进场的（或那次没收到回话的）留成待同步，桥回来以后关上
+ */
+async function markDirtyTx(tx: Tx, storeId: number, tagId: number, tagCode: string, source: LockerSyncSource, reason: string): Promise<void> {
+  await tx`
+    INSERT INTO locker_sync_states (
+      tag_id, store_id, tag_code, desired_mode, desired_seq, desired_source, desired_reason, desired_at,
+      sync_status, retry_count, updated_at
+    ) VALUES (
+      ${tagId}, ${storeId}, ${tagCode}, 'free', 0, ${source}, ${reason}, now(),
+      'idle', 0, now()
+    )
+    ON CONFLICT (tag_id) DO UPDATE SET
+      store_id = EXCLUDED.store_id,
+      tag_code = EXCLUDED.tag_code,
+      desired_mode = EXCLUDED.desired_mode,
+      desired_seq = locker_sync_states.desired_seq + 1,
+      desired_source = EXCLUDED.desired_source,
+      desired_reason = EXCLUDED.desired_reason,
+      desired_at = now(),
+      sync_status = CASE
+        WHEN locker_sync_states.sync_status = 'uncertain' THEN 'pending'
+        WHEN locker_sync_states.applied_mode IS NULL THEN 'idle'
+        WHEN locker_sync_states.applied_mode = 'free' THEN 'synced'
+        ELSE 'pending' END,
+      retry_count = 0,
+      next_retry_at = now(),
+      last_error = NULL,
+      updated_at = now()`;
 }
 
 interface SyncRow {
@@ -153,7 +233,7 @@ interface SyncRow {
   cardUid: string | null;
   desiredMode: LockerClothesMode | null;
   desiredSeq: string;
-  desiredSource: LockerSyncSource | null;
+  desiredSource: string | null;
   desiredReason: string | null;
   appliedMode: LockerClothesMode | null;
   syncStatus: LockerSyncStatus;
@@ -200,7 +280,8 @@ async function drainTagSync(deps: SyncDeps, tagId: number, controller: LockerCon
               next_retry_at = NULL,
               remote_mode = ${mode},
               remote_run_status = COALESCE(remote_run_status, 'ok'),
-              remote_reported_at = now(),
+              -- 开关锁成了不等于重新报过柜况：留着旧的「离线」时不改时刻，不然过期的又当成刚报的
+              remote_reported_at = CASE WHEN remote_run_status IS NULL THEN now() ELSE remote_reported_at END,
               updated_at = now()
           WHERE tag_id = ${tagId} AND desired_seq = ${seenSeq}
           RETURNING tag_id`;
@@ -228,7 +309,7 @@ async function drainTagSync(deps: SyncDeps, tagId: number, controller: LockerCon
       const detail = {
         code: row.code,
         mode,
-        source: row.desiredSource ?? 'manual',
+        source: parseLockerSource(row.desiredSource).source ?? 'manual',
         reason: row.desiredReason ?? '',
         driver: controller.info.driver,
         ok: result.ok,
@@ -250,16 +331,18 @@ async function drainTagSync(deps: SyncDeps, tagId: number, controller: LockerCon
 /**
  * 在前台业务事务内原子落盘目标衣柜模式与 desired_seq（与发牌/换牌/结账/离场/撤销同事务提交，严格按业务提交顺序定序）：
  *   · 按 tag_id 升序写入，始终排在所有业务表锁之后，绝不死锁；
- *   · 事务回滚时一并回滚；事务提交后再调用 dispatchClothesSync 在事务外异步下发硬件。
+ *   · 事务回滚时一并回滚；事务提交后再调用 dispatchClothesSync 在事务外异步下发硬件；
+ *   · 没接桥（或桥接的是别的店）时没有锁要动，客人用过的柜照样标「待打扫」。返回的只有要下发的。
  */
 export async function stageClothesSyncTx(tx: Tx, deps: SyncDeps, tasks: readonly ClothesSyncTask[], controller: LockerController = lockerControllerFor(deps.config.lockers)): Promise<number[]> {
   if (!tasks.length) return [];
   const fallbackStore = currentStoreId();
-  const dedup = new Map<number, ClothesSyncTask & { storeId: number }>();
+  const dedup = new Map<number, ClothesSyncTask & { storeId: number; sync: boolean }>();
   for (const t of tasks) {
     const storeId = t.storeId ?? fallbackStore;
-    if (!canSyncForStore(deps.config, storeId, controller)) continue;
-    dedup.set(t.tagId, { ...t, storeId });
+    const sync = canSyncForStore(deps.config, storeId, controller);
+    if (!sync && !isLockerNeedsCleaning({ inStore: false, desiredSource: t.source })) continue;
+    dedup.set(t.tagId, { ...t, storeId, sync });
   }
   if (!dedup.size) return [];
 
@@ -273,6 +356,10 @@ export async function stageClothesSyncTx(tx: Tx, deps: SyncDeps, tasks: readonly
     const tagId = Number(r.id);
     const task = dedup.get(tagId);
     if (!task || Number(r.storeId) !== task.storeId) continue;
+    if (!task.sync) {
+      await markDirtyTx(tx, task.storeId, tagId, r.code, task.source, task.reason);
+      continue;
+    }
     await upsertDesiredModeTx(tx, task.storeId, tagId, r.code, task.mode, task.source, task.reason);
     staged.push(tagId);
   }
@@ -360,7 +447,7 @@ export async function getClothesSyncOverview(deps: SyncDeps, controller: LockerC
       inStore: boolean;
       desiredMode: LockerClothesMode | null;
       desiredSeq: string | null;
-      desiredSource: LockerSyncSource | null;
+      desiredSource: string | null;
       desiredReason: string | null;
       desiredAt: Date | null;
       appliedMode: LockerClothesMode | null;
@@ -382,7 +469,7 @@ export async function getClothesSyncOverview(deps: SyncDeps, controller: LockerC
            EXISTS (SELECT 1 FROM visits v WHERE v.tag_id = t.id AND v.status = 'open') AS in_store,
            s.desired_mode, s.desired_seq, s.desired_source, s.desired_reason, s.desired_at,
            s.applied_mode, s.sync_status, s.last_attempt_at, s.synced_at, s.last_error, s.retry_count, s.next_retry_at,
-           s.remote_mode, s.remote_run_status, s.remote_sell_status, s.remote_hand_status, s.remote_card_uid, s.remote_reported_at
+           s.remote_mode, ${liveRunStatusSql(deps.sql, enabled)} AS remote_run_status, s.remote_sell_status, s.remote_hand_status, s.remote_card_uid, s.remote_reported_at
     FROM hand_tags t
     LEFT JOIN locker_sync_states s ON s.tag_id = t.id
     WHERE t.store_id = ${storeId} AND t.deleted_at IS NULL AND t.placeholder_of IS NULL
@@ -424,7 +511,7 @@ export async function getClothesSyncOverview(deps: SyncDeps, controller: LockerC
       expectedMode,
       desiredMode: r.desiredMode,
       desiredSeq: Number(r.desiredSeq ?? 0),
-      desiredSource: r.desiredSource,
+      desiredSource: parseLockerSource(r.desiredSource).source,
       desiredReason: r.desiredReason,
       desiredAt: iso(r.desiredAt),
       appliedMode: r.appliedMode,
@@ -613,11 +700,59 @@ async function saveRemoteSnapshots(
           remote_sell_status = COALESCE(EXCLUDED.remote_sell_status, locker_sync_states.remote_sell_status),
           remote_hand_status = COALESCE(EXCLUDED.remote_hand_status, locker_sync_states.remote_hand_status),
           remote_card_uid = CASE WHEN ${Boolean(u.hasCardUid)} THEN ${u.cardUid ?? null} ELSE COALESCE(EXCLUDED.remote_card_uid, locker_sync_states.remote_card_uid) END,
-          remote_reported_at = now(),
+          -- 这一次没带锁好坏的（只报了芯片号、模式）：旧的好坏接着按原来的时刻算
+          remote_reported_at = CASE WHEN EXCLUDED.remote_run_status IS NULL AND locker_sync_states.remote_run_status IS NOT NULL
+            THEN locker_sync_states.remote_reported_at ELSE now() END,
           updated_at = now()`;
     }
   });
   return updates.length;
+}
+
+/**
+ * 在店客人的柜按「在店」补齐期望状态（试营业前排查，2026-12-31）：营业中途才接上桥、桥拆掉那阵发的牌，发牌时没处记「要解锁」，
+ * 接上以后也没有谁再补，客人一直开不了柜。只补这一位进店（或换到这张牌）以后没人动过的：
+ *   · 没有这一行、没有期望状态，或者期望状态是上一位那时留下的 → 改成进场、排进同步；
+ *   · 这一位在店期间人工设过的（消费禁开、同步关锁）、反结账回到在店的（店主：不自动解锁）时刻都更晚，不动。
+ * 补过的就是进场了，再跑一遍一行都不改；不另写审计（下发成功那一条照常记）。
+ * 锁序照「业务表 → locker_sync_states（tag_id 升序）」：手牌取的是外键本来就要取的那把共享锁，只是排在写状态之前；
+ * 前台正在办的牌跳过、下一分钟再补，后台任务不等前台，也不让前台等
+ */
+async function backfillInStoreDesired(sql: Sql, storeId: number): Promise<number> {
+  const rows = await sql`
+    WITH occ AS (
+      SELECT t.id AS tag_id, t.store_id, t.code, o.since
+      FROM visits v
+      JOIN hand_tags t ON t.id = v.tag_id
+      LEFT JOIN locker_sync_states s ON s.tag_id = t.id
+      CROSS JOIN LATERAL (
+        SELECT greatest(v.checked_in_at, (SELECT max(c.created_at) FROM visit_tag_changes c WHERE c.visit_id = v.id AND c.to_tag_id = t.id)) AS since
+      ) o
+      WHERE v.status = 'open' AND t.store_id = ${storeId} AND t.deleted_at IS NULL AND t.placeholder_of IS NULL
+        AND (s.desired_mode IS NULL OR (s.desired_mode <> 'in' AND s.desired_at < o.since))
+      ORDER BY t.id
+      FOR KEY SHARE OF t SKIP LOCKED
+    )
+    INSERT INTO locker_sync_states (
+      tag_id, store_id, tag_code, desired_mode, desired_seq, desired_source, desired_reason, desired_at, sync_status, retry_count, next_retry_at, updated_at
+    )
+    SELECT tag_id, store_id, code, 'in', 1, 'checkin', '客人在店，接上柜锁桥以后补上', now(), 'pending', 0, now(), now() FROM occ ORDER BY tag_id
+    ON CONFLICT (tag_id) DO UPDATE SET
+      desired_mode = EXCLUDED.desired_mode,
+      desired_seq = locker_sync_states.desired_seq + 1,
+      desired_source = ${carrySourceSql(sql)},
+      desired_reason = EXCLUDED.desired_reason,
+      desired_at = now(),
+      sync_status = 'pending',
+      retry_count = 0,
+      next_retry_at = now(),
+      last_error = NULL,
+      updated_at = now()
+    -- 拿到这一行时再核对一遍：前台这一刻刚结账、刚手动设过的不盖掉
+    WHERE locker_sync_states.desired_mode IS NULL
+       OR (locker_sync_states.desired_mode <> 'in' AND locker_sync_states.desired_at < (SELECT occ.since FROM occ WHERE occ.tag_id = EXCLUDED.tag_id))
+    RETURNING tag_id`;
+  return rows.length;
 }
 
 /** 主动向泰格拉取本店衣柜运行状态（可选同时拉取芯片号）并更新对账缓存 */
@@ -689,6 +824,7 @@ export async function reconcileClothesLockers(
     });
   }
   await saveRemoteSnapshots(deps.sql, storeId, updates);
+  await backfillInStoreDesired(deps.sql, storeId);
   const overview = await getClothesSyncOverview(deps, controller);
   if (opts.ctx) {
     await auditOp(deps.sql, opts.ctx, {
@@ -706,19 +842,22 @@ export async function reconcileClothesLockers(
   return overview;
 }
 
-/** 立刻重试本店待同步 / 失败 / 待确认的衣柜（定时任务带时间预算与桥不可达熔断，防拖住共享每分钟任务调度器） */
+/**
+ * 立刻重试本店待同步 / 失败 / 待确认的衣柜。每分钟任务与柜况页「一键重试」都带总时长和「不回话就停」：
+ * 前者不拖住共享的每分钟任务，后者不让页面先等超时。remaining 是这次没轮到的
+ */
 export async function retryFailedClothesSync(
   deps: SyncDeps,
   ctx?: OpContext,
   controller: LockerController = lockerControllerFor(deps.config.lockers),
-  opts: { limit?: number; maxDurationMs?: number; stopOnUncertain?: boolean } = {},
-): Promise<{ attempted: number; succeeded: number; failed: number; bridgeUnavailable: boolean }> {
+  opts: { maxDurationMs?: number; stopOnUncertain?: boolean } = {},
+): Promise<LockerRetryResult> {
   const storeId = currentStoreId();
   if (!canSyncForStore(deps.config, storeId, controller)) {
     if (ctx) throw new AppError(503, 'LOCKER_SYNC_NOT_CONFIGURED', '还没有接泰格衣柜同步能力（LOCKER_CAPABILITIES 需含 sync）');
-    return { attempted: 0, succeeded: 0, failed: 0, bridgeUnavailable: false };
+    return { attempted: 0, succeeded: 0, failed: 0, bridgeUnavailable: false, remaining: 0 };
   }
-  const limit = opts.limit ?? 50;
+  await backfillInStoreDesired(deps.sql, storeId);
   const rows = await deps.sql<{ tagId: string; code: string }[]>`
     SELECT s.tag_id, t.code
     FROM locker_sync_states s
@@ -728,8 +867,8 @@ export async function retryFailedClothesSync(
       AND s.desired_mode IS NOT NULL
       AND s.sync_status IN ('pending', 'failed', 'uncertain')
       AND (${Boolean(ctx)} OR s.next_retry_at IS NULL OR s.next_retry_at <= now())
-    ORDER BY s.updated_at ASC
-    LIMIT ${limit}`;
+    -- 客人在店、等着开柜的先补；空柜关锁晚一会儿不耽误人
+    ORDER BY (s.desired_mode = 'in' AND EXISTS (SELECT 1 FROM visits v WHERE v.tag_id = s.tag_id AND v.status = 'open')) DESC, s.updated_at ASC, s.tag_id`;
   const startedAt = Date.now();
   let attempted = 0;
   let succeeded = 0;
@@ -740,8 +879,10 @@ export async function retryFailedClothesSync(
     async (r) => {
       if (opts.stopOnUncertain && bridgeUnavailable) return;
       if (opts.maxDurationMs !== undefined && attempted > 0 && Date.now() - startedAt >= opts.maxDurationMs) return;
-      attempted += 1;
       const tagId = Number(r.tagId);
+      // 这一柜正在下发（刚发牌、刚结账那一笔还没回来）：不排在它后面再等一遍
+      if (tagChains.has(tagId)) return;
+      attempted += 1;
       let res: LockerModeResult | null = null;
       await enqueueSerial(tagId, async () => {
         res = await drainTagSync(deps, tagId, controller, ctx ?? null);
@@ -756,7 +897,7 @@ export async function retryFailedClothesSync(
     },
     (r) => `衣柜 ${r.code}`,
   );
-  return { attempted, succeeded, failed, bridgeUnavailable };
+  return { attempted, succeeded, failed, bridgeUnavailable, remaining: rows.length - attempted };
 }
 
 const BridgeCabinetStatusBody = z.object({
@@ -841,18 +982,18 @@ export async function recordBridgeCabinetStatus(deps: SyncDeps, rawBody: unknown
 }
 
 /** 每分钟后台定时任务（jobs.ts 调用）：有界时间预算 + 桥不可达快速熔断重试失败同步，并在桥可达时每 5 分钟轻量对账 */
-export async function sweepClothesLockerSync(deps: SyncDeps, now = new Date()): Promise<number> {
+export async function sweepClothesLockerSync(deps: SyncDeps, now = new Date(), budgetMs = SWEEP_BUDGET_MS): Promise<number> {
   const cfg = deps.config.lockers;
   const controller = lockerControllerFor(cfg);
   if (!controller.info.canSync) return 0;
   return runInStore(cfg.storeId, async () => {
     const startedAt = Date.now();
     const r = await retryFailedClothesSync(deps, undefined, controller, {
-      limit: SWEEP_RETRY_LIMIT,
-      maxDurationMs: SWEEP_BUDGET_MS,
+      maxDurationMs: budgetMs,
       stopOnUncertain: true,
     });
-    if (r.bridgeUnavailable || Date.now() - startedAt >= SWEEP_BUDGET_MS) return r.succeeded;
+    if (r.bridgeUnavailable) return r.succeeded;
+    if (Date.now() - startedAt >= budgetMs && r.attempted < SWEEP_FAST_BRIDGE) return r.succeeded;
     let gate = autoReconcileGate.get(deps.config);
     if (!gate) {
       gate = every(AUTO_RECONCILE_INTERVAL_MS);

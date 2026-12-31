@@ -27,7 +27,7 @@ import { ChoosePositionPage } from './features/auth/ChoosePositionPage';
 import { DeskLayout } from './features/frontdesk/desk';
 import { ADMIN_SECTIONS } from '@shared/admin';
 import { adminRoutes, erpBoardAdminRoutes } from './features/admin/AdminPage';
-import { homeIsEmenu, homeIsRoomTerminal } from './lib/landing';
+import { deptStoreHome, homeIsEmenu, homeIsRoomTerminal } from './lib/landing';
 import { useCan, useOptionalSession } from './lib/session';
 import { sectionAllowed, type DeptSection } from '@shared/store-sections';
 import { visibleStoreNav } from './components/storeNav';
@@ -310,7 +310,7 @@ function PurchaseReadGate() {
   return canReadPurchaseOrders(can) ? <Outlet /> : <Navigate to="/erp" replace />;
 }
 
-/** 首页：前台进入会员工作台；只用 ERP 的人（库存、采购、货款职责）直接进 ERP 的第一个模块；只管厨房的岗位进入餐饮，只管客房打扫的进入客房 */
+/** 首页：前台进入会员工作台；娱乐、男女宾、餐饮、出品部进自己部门的门店页；只用 ERP 的人（库存、采购、货款职责）直接进 ERP 的第一个模块；只管厨房的岗位进入餐饮，只管客房打扫的进入客房 */
 function Home() {
   const can = useCan();
   const erp = useErpAccess();
@@ -325,13 +325,17 @@ function Home() {
   if (homeIsRoomTerminal(can)) return <Navigate to="/room-terminal" replace />;
   // 他店查询（v0.7.23）：另一家店的同事只能查会员档阶
   if (can('member.lookup')) return <Navigate to="/crm/lookup" replace />;
+  // 一线部门先落自己部门的门店页（人人都能提采购需求，排在 ERP 后面就都落到「采购需求单」；试营业前排查，2026-12-31）
+  const shownStore = session ? visibleStoreNav(can, session).flatMap((d) => d.items.map((i) => i.to)) : [];
+  const own = deptStoreHome(session?.staff.position, shownStore);
+  if (own) return <Navigate to={own} replace />;
   if (erp.landing) return <Navigate to={erp.landing} replace />;
   // 管家（8.0.12）：后勤岗位加了管家职责的，登录后直接进管家部。排在「点餐平板」「他店查询」「只用 ERP」之后——
   // 原来排在最前面：以后给别的岗位勾上管家部的查看权限，平板、库管、采购登录都会被带到管家部（整改）
   if (can('concierge.read')) return <Navigate to="/crm/concierge" replace />;
   // 店主 2026-12-15（@shared/store-sections）：餐饮、康美养生按部门分——不归自己部门的不落到那一页，落到侧栏里第一个能用的页面
   const inSection = (x: DeptSection) => !session || sectionAllowed(session.staff, x);
-  const firstStore = () => (session ? visibleStoreNav(can, session).flatMap((d) => d.items)[0]?.to : undefined);
+  const firstStore = () => shownStore[0];
   if (dining && (can('dining.kitchen') || can('dining.order'))) {
     if (inSection('dining')) return <Navigate to="/crm/dining" replace />;
     const to = firstStore();

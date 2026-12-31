@@ -35,7 +35,7 @@ import { useRoomHistory } from './roomQueries';
 import { RoomCard } from './RoomCard';
 import { bookingFits, type ResumeAt } from './roomDeskMerge';
 import { bookedWho, capacityText } from './roomDeskCrm';
-import { DIRTY_LATE_MINUTES, awaitingOf, minutesSince, orderVoidTitle, overdueOf, partyLeadActs, roomName, sessionText, sessionsOf, techLabel, type DeskKey, type GuestSession } from './roomDeskModel';
+import { DIRTY_LATE_MINUTES, awaitingOf, minutesSince, orderVoidTitle, overdueOf, partyLeadActs, roomName, sessionText, sessionsOf, techPick, type DeskKey, type GuestSession } from './roomDeskModel';
 import { kindOf, kindPositionOf, queueKindsOf } from './clockDeskModel';
 
 const box = 'rounded-[14px] border border-line bg-card px-4 py-3';
@@ -419,7 +419,8 @@ export function RoomDetailBox({
                 )}
               </span>
               <span className={cn('block', waited >= 30 && 'font-semibold text-clay')}>
-                候排：已等 {waited} 分钟，{keyed('有空闲技师按 F9 或回车排技师', '有空闲技师点「排技师」')}
+                候排：已等 {waited} 分钟，
+                {keyed('有空闲技师按 F9 或回车排技师', awaitingOf(room).length === room.guests.length ? '有空闲技师点「排技师」' : '有空闲技师点「排候排的技师」')}
               </span>
               {!g.vip && !g.priorityProtected && onProtectAwait && (
                 <span className="mt-1 flex items-center gap-2">
@@ -673,7 +674,7 @@ export const TechBox = memo(function TechBox({
                   <li key={t.id} className="flex gap-2">
                     <span className="num w-5 text-ink-3">{kindPositionOf(t, k)}</span>
                     <span className="min-w-0 flex-1 truncate">
-                      {techLabel(t)}
+                      {techPick(t)}
                       {kindOf(t) !== k && <span className="ml-1 text-[12px] text-ink-3">兼</span>}
                       {t.busy && vipSessions?.has(t.busy.sessionId) && (
                         <span className="ml-1 rounded bg-ember-soft px-1 text-[12px] font-bold text-ember-deep" data-testid={`tech-vip-${t.techNo}`}>

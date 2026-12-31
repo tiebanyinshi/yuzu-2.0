@@ -20,6 +20,7 @@ import { AskOption } from './deskKit';
 import { itemDirect, payRowName, type Ask, type Cmd, type Mate, type PayMethod, type PayMethods, type PayNote, type PayStep } from './cashierDeskModel';
 import type { usePayRows } from '../frontdesk/payments';
 import type { useFrontdeskOp } from '../frontdesk/pending';
+import { InvoiceRequestButton } from '../sales-invoices/InvoiceRequest';
 import { collectNowOf, settleDeltaNote } from './cashierDeskPrepay';
 import type { TeamLeavePlan } from '@shared/group-reception';
 import { leaveCollectOf, leaveCouponText, leaveDueNote, leaveMemberText, leavePaidText, leaveRoundOffText, type LeaveDone } from './cashierDeskTeamLeave';
@@ -368,6 +369,7 @@ export function CashierDeskCheckout({
   startPay,
   result,
   doneChange,
+  doneCashBack = 0,
   doneOffset,
   nextGuest,
   cmdUnreturned,
@@ -435,6 +437,8 @@ export function CashierDeskCheckout({
   startPay: () => void;
   result: CheckoutDetail | null;
   doneChange: number | null;
+  /** 现金押金、预付比应收多，要当面退的现金（cashBackOf） */
+  doneCashBack?: number;
   /** CX96：这次结清里押金、预付抵掉的（大字只写这次收的钱） */
   doneOffset: number;
   nextGuest: () => void;
@@ -633,6 +637,13 @@ export function CashierDeskCheckout({
               <Money cents={doneChange} className="text-[26px] leading-none font-bold text-clay" />
             </div>
           )}
+          {/* 现金押金、预付比应收多：和找零一样要递钱出去，写得一样大（试营业前排查，2026-12-31：原来屏幕上没有这一笔） */}
+          {doneCashBack > 0 && (
+            <div className="mb-2 flex items-end justify-between gap-3 rounded-[10px] bg-clay-soft px-3 py-2" data-testid="pay-done-cash-back">
+              <span className="text-[14px] font-bold text-clay">多出的预付，退现金给客人</span>
+              <Money cents={doneCashBack} className="text-[26px] leading-none font-bold text-clay" />
+            </div>
+          )}
           {/* 前台体验 02：一走一留的，大字是这一笔一共收的，下面写怎么分的 */}
           {done && (
             <dl className="mb-2 space-y-0.5 text-[13px] text-ink-2" data-testid="pay-done-split">
@@ -649,6 +660,12 @@ export function CashierDeskCheckout({
               {invoice.map((t) => (
                 <li key={t}>{t}</li>
               ))}
+              {/* 写着「可开发票」就要能当场开（试营业前排查 2026-12-31：原来只有历史账单里的「退款 / 反结账」弹窗才有） */}
+              {invoice.some((t) => t.startsWith('可开发票')) && (
+                <li className="-ml-2">
+                  <InvoiceRequestButton sourceType="checkout" sourceId={result.id} />
+                </li>
+              )}
             </ul>
           )}
           <CashierFaultReturnBox key={`res-${result.id}`} items={faultReturnTags} />

@@ -22,6 +22,7 @@ import { cashierStayDues } from '../rooms';
 import { roomOvernightOf } from '../room-overnight';
 import { loadSettings } from '../settings';
 import { withSpendQuota } from '../spend-quota';
+import { openTableBillsOf } from '../table-tag-bills';
 import { leaveDiscountsOf } from '../team-leave-discounts';
 import { previewLots } from '../wallet-lots';
 import { memberTicketExtensions } from '../ticket-extensions';
@@ -485,6 +486,8 @@ export async function previewCheckout(
       pricedAt: at.toISOString(),
       sessions: await openSessionsOf(tx, ids),
       dishes: await unservedDishesOf(tx, ids),
+      // 这几张牌当主牌的桌上还有多少餐费没结（记在桌上、不在手牌账单里）：收银台结手牌前提醒
+      tables: await openTableBillsOf(tx, ids),
       // 5e-4a（JG45）：门店打开「新房费计价」以后才带能不能一步退房、要补多少；关着照旧（一字不变）
       rooms: (await openRoomsOf(tx, ids)).map((r) => {
         if (!newRoomFee) return r;

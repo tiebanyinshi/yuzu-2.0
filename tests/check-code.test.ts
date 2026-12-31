@@ -346,6 +346,19 @@ describe('门店的日期、钟点按门店时区与门店系统的钟（店主 
       expect(lines('src/server/modules/inventory/docs.ts', '      AND d.doc_date >= ${todayIn(tz)}::date - 60')).toEqual([]);
       expect(lines('src/client/features/x.tsx', "const label = 'current_date';")).toEqual([]);
     });
+    await step('页面里把日子和钟点拼成一串直接 new Date 的拦下（按这台设备的时区，电脑时区不对预约就差几个钟头）；带 Z 的放过', () => {
+      const page = 'src/client/features/bookings/TechBookingDialogs.tsx';
+      expect(lines(page, 'const startsAt = new Date(`${day}T${time}:00`).toISOString();')).toEqual([1]);
+      expect(lines(page, 'return new Date(`${date}T08:30`).getTime();')).toEqual([1]);
+      expect(lines(page, 'const d = new Date(`${date}T00:00:00Z`);')).toEqual([]);
+      expect(lines(page, 'const a = parseStoreWall(`${day}T${time}`);')).toEqual([]);
+    });
+    await step('页面拿本机的钟核对授权过没过期的拦下（电脑快 5 分钟，刚批下来的授权一律当成过期）；用门店系统的钟放过', () => {
+      const page = 'src/client/features/frontline/CashierLineOps.tsx';
+      expect(lines(page, 'const ok = !!grant && new Date(grant.expiresAt).getTime() > Date.now();')).toEqual([1]);
+      expect(lines(page, 'const ok = !!grant && new Date(grant.expiresAt).getTime() > serverNowMs();')).toEqual([]);
+      expect(lines('src/server/auth/grants.ts', 'if (new Date(g.expiresAt).getTime() < Date.now()) throw gone();')).toEqual([]);
+    });
     await step('注释里提到的不算', () => {
       expect(lines('src/server/lib/dates.ts', '// 不用 getHours()、toISOString().slice(0, 10)\n * 写死 +08:00 的 new Date(x + "+08:00") 不行')).toEqual([]);
       expect(lines('src/server/lib/dates.ts', 'const a = 1; // new Date().toISOString().slice(0, 10) 是 UTC 的日子')).toEqual([]);

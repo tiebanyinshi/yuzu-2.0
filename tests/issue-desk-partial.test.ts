@@ -7,7 +7,26 @@ import { expect } from 'vitest';
 import { test } from './steps';
 import type { AreaStatus } from '../src/shared/desk-areas';
 import type { BoardTag } from '../src/shared/frontdesk';
-import { issueTabs, orderCounts, carryMarks, kidHosts, kidsLeftAfterPartial, leftAfterPartial, movedCodes, planTags, type AvoidTags, type Sex } from '../src/client/features/frontline/issueDeskModel';
+import {
+  cellCount,
+  dropCode,
+  EMPTY_CELL,
+  eraseCell,
+  missCell,
+  tagIntoCells,
+  typeCell,
+  type CountCell,
+  issueTabs,
+  orderCounts,
+  carryMarks,
+  kidHosts,
+  kidsLeftAfterPartial,
+  leftAfterPartial,
+  movedCodes,
+  planTags,
+  type AvoidTags,
+  type Sex,
+} from '../src/client/features/frontline/issueDeskModel';
 
 const tag = (code: string, zone: Sex) => ({ code, zone, kind: 'normal', active: true, locked: false, serviceStatus: 'normal', visit: null }) as unknown as BoardTag;
 const TAGS = [...Array.from({ length: 20 }, (_, i) => tag(`A${101 + i}`, 'male')), ...Array.from({ length: 6 }, (_, i) => tag(`B${201 + i}`, 'female'))];
@@ -17,7 +36,6 @@ const NO_PREF = { male: null, female: null };
 const NO_MANUAL = { male: [], female: [] };
 
 const order = (adults: Record<Sex, number>, manual: Record<Sex, string[]> = NO_MANUAL) => planTags(TAGS, AREAS, (s) => adults[s], NO_PREF, manual);
-const num = (s: string) => (s ? Number(s) : 0);
 
 test('leftAfterPartial：只发出去一部分以后留在接待单里的', async ({ step }) => {
   await step('男宾 9 + 女宾 1，第一次发了 8 张男宾和那张女宾：留下 1 张男宾，按留下的重新分正好是那一张', () => {
@@ -25,15 +43,15 @@ test('leftAfterPartial：只发出去一部分以后留在接待单里的', asyn
     const got = new Set([...first.male.codes.slice(0, 8), ...first.female.codes]);
     const left = leftAfterPartial(first, got);
     expect(left.manual).toEqual({ male: [first.male.codes[8]], female: [] });
-    expect(left.buf).toEqual({ male: '1', female: '' });
-    const again = order({ male: num(left.buf.male), female: num(left.buf.female) }, left.manual);
+    expect(left.cells).toMatchObject({ male: { text: '1' }, female: { text: '' } });
+    const again = order({ male: cellCount(left.cells.male), female: cellCount(left.cells.female) }, left.manual);
     expect(again.male.codes).toEqual(left.manual.male);
     expect(again.female.codes).toEqual([]);
   });
   await step('两边都没发完：没发的照原顺序留作手点', () => {
     const first = order({ male: 10, female: 4 });
     const got = new Set(first.male.codes.slice(0, 10).concat(first.female.codes.slice(0, 2)));
-    expect(leftAfterPartial(first, got)).toEqual({ manual: { male: [], female: first.female.codes.slice(2) }, buf: { male: '', female: '2' } });
+    expect(leftAfterPartial(first, got)).toMatchObject({ manual: { male: [], female: first.female.codes.slice(2) }, cells: { male: { text: '' }, female: { text: '2' } } });
   });
 });
 
@@ -139,5 +157,55 @@ test('发卡台展示统计不改变手牌池顺序和分区', async ({ step }) 
       ['', 1],
     ]);
     expect(result.vip).toBe(2);
+  });
+});
+
+// 发卡台男 / 女格：人数和牌号共用一格。原来一律接在后面——VIP 8001 进单后格子写着 1，接着敲 8002 成了「没有牌号 18002」；
+// 进单 1 张后敲 3 成了 13 位，按回车就真发 13 张（试营业前排查，2026-12-31）
+test('男 / 女格：牌进单以后接着敲，从头算', async ({ step }) => {
+  type Cells = Record<Sex, CountCell>;
+  const typeAll = (c: Cells, s: Sex, text: string): Cells => ({ ...c, [s]: [...text].reduce(typeCell, c[s]) });
+  const EMPTY: Cells = { male: EMPTY_CELL, female: EMPTY_CELL };
+  const one = tagIntoCells(typeAll(EMPTY, 'male', '8001'), 'male', 'male', 1);
+
+  await step('8001 进单写 1 位；接着敲 8002、A8060 都是下一张牌号，敲的时候还是 1 位', () => {
+    expect(one.male.text).toBe('1');
+    for (const next of ['8002', 'A8060']) {
+      const typing = typeAll(one, 'male', next);
+      expect(typing.male.text).toBe(next);
+      expect(cellCount(typing.male)).toBe(1);
+      expect(tagIntoCells(typing, 'male', 'male', 2).male.text).toBe('2');
+    }
+  });
+  await step('进单 1 张后敲 3 是一共 3 位，敲 12 是 12 位（原来成了 13、112）', () => {
+    expect(cellCount(typeAll(one, 'male', '3').male)).toBe(3);
+    expect(cellCount(typeAll(one, 'male', '12').male)).toBe(12);
+  });
+  await step('先敲 3 位再敲牌号：牌进单以后还是 3 位，剩下的接着分；敲一半删光、换格都回到 3 位', () => {
+    const three = typeAll(EMPTY, 'male', '3');
+    const typing = typeAll(three, 'male', 'A8060');
+    expect(cellCount(typing.male)).toBe(3);
+    expect(tagIntoCells(typing, 'male', 'male', 1).male.text).toBe('3');
+    expect(cellCount(tagIntoCells(typeAll(tagIntoCells(three, 'male', 'male', 1), 'male', '8002'), 'male', 'male', 2).male)).toBe(3);
+    expect(dropCode(typing.male).text).toBe('3');
+    expect([...'A8060'].reduce(eraseCell, typing.male).text).toBe('3');
+  });
+  await step('没找到的牌号留在格子里看得到，再敲就是下一个；几位不丢', () => {
+    const bad = typeAll(typeAll(EMPTY, 'male', '2'), 'male', 'A9999');
+    const missed = missCell(bad.male, 'A9999');
+    expect(missed.text).toBe('A9999');
+    const again = [...'A8060'].reduce(typeCell, missed);
+    expect(again.text).toBe('A8060');
+    expect(cellCount(again)).toBe(2);
+    expect(missCell(again, 'A9999')).toBe(again);
+  });
+  await step('女宾的牌敲在男宾格里：记到女宾格，男宾格收掉牌号、几位照旧', () => {
+    const cells = tagIntoCells(typeAll(typeAll(EMPTY, 'male', '2'), 'male', 'B6211'), 'male', 'female', 1);
+    expect(cells.male.text).toBe('2');
+    expect(cells.female.text).toBe('1');
+  });
+  await step('人自己敲的人数照旧接在后面（12 位）；退格删到空', () => {
+    expect(typeAll(EMPTY, 'male', '12').male.text).toBe('12');
+    expect(eraseCell(one.male).text).toBe('');
   });
 });

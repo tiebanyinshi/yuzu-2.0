@@ -34,7 +34,7 @@ import {
   type TagZone,
 } from '@shared/frontdesk';
 import { UNLOCK_PERMISSIONS } from '@shared/guest-pending';
-import { lockerState, LOCKER_STATE_LABELS } from '@shared/lockers';
+import { lockerFaultNote, lockerState, LOCKER_STATE_LABELS } from '@shared/lockers';
 import { maskMasterCardUid, MASTER_TAG_OPEN_REASONS, masterTagLabel } from '@shared/master-tags';
 import { api, isRejected, notSentAsRejection } from '../../lib/api';
 import { PENDING_STORAGE_HELP } from '../../lib/pendingStorage';
@@ -93,11 +93,11 @@ import { canResend, lockerDeskPending, ofStore, resendable, useLockerDeskPending
 import { CleanBox, EncoderBox, LockerCard, LockerDetail, PhoneCard, PhoneDetail, RecentBox, RulesBox, STATE_STYLE, TagPendingPanel, TaigeSyncBox, type Act, type Recent } from './lockerDeskSide';
 import { LockerTriagePanel, type TriageTab } from './lockerDeskTriage';
 import { buildOffShelfGroups, buildRecoveredList, classifyTriageScan, type TriageScanEntry } from './lockerDeskTriageModel';
+import { ASK_TAGS, NEED_TAGS } from './tagPoolAccess';
 import { sendTagServiceOp } from './tagServicePending';
 import { autoFocusField } from '../../lib/keysMode';
 
 const exKey = ['frontdesk', 'tag-exceptions'] as const;
-const NEED_TAGS = '要「维护手牌池」权限（店长、值班经理）';
 const sexText = (z: TagZone) => ZONE_LABELS[z].title;
 const IDLE_SORT_PREF = 'yuzu.lockers.idleSort';
 
@@ -453,7 +453,7 @@ function LockerDesk() {
   const actRepair = async (t: BoardTag) => {
     const s = lockerState(t);
     if (s === 'in_use') return no(`${t.code} 在用，客人退牌以后再报修`);
-    if (!canTags) return no(`报修、修好了${NEED_TAGS}`, '请值班经理用自己的账号来做');
+    if (!canTags) return no(`报修、修好了${NEED_TAGS}`, ASK_TAGS);
     if (blocked() || busy) return;
     if (t.serviceStatus === 'repair') {
       const reason = await ra.askReason({ title: `修好了 · ${t.code}`, pre: `报修原因：${t.serviceNote || '没写'}。`, options: REASONS.fixed });
@@ -472,7 +472,7 @@ function LockerDesk() {
     if (s === 'in_use') return no(`${t.code} 在用，客人退牌以后再暂停`);
     if (s === 'inactive') return no(`${t.code} 停用了`, '停用的柜在后台「手牌」启用');
     if (t.serviceStatus === 'repair') return no(`${t.code} 在维修`, '修好了（F3）再暂停');
-    if (!canTags) return no(`暂停、恢复${NEED_TAGS}`, '请值班经理用自己的账号来做');
+    if (!canTags) return no(`暂停、恢复${NEED_TAGS}`, ASK_TAGS);
     if (blocked() || busy) return;
     if (t.serviceStatus === 'paused') {
       const reason = await ra.askReason({ title: `恢复 ${t.code}`, pre: `暂停的原因：${t.serviceNote || '没写'}。`, options: REASONS.resume });
@@ -516,7 +516,7 @@ function LockerDesk() {
     return entry.verdict !== 'unknown';
   };
   const batchMarkRepair = async (targets: readonly BoardTag[], sourceLabel: string) => {
-    if (!canTags) return no(`批量标为待修${NEED_TAGS}`);
+    if (!canTags) return no(`批量标为待修${NEED_TAGS}`, ASK_TAGS);
     if (blocked() || busy || !targets.length) return;
     const ok = await kit.askFor({
       title: `批量标为维修中（${targets.length} 个）`,
@@ -534,7 +534,7 @@ function LockerDesk() {
     try {
       for (const t of targets) {
         const fault = syncByTagId.get(t.id)?.remoteRunStatus ?? t.lockerFault;
-        const note = fault === 'comm_fault' ? '红牌清池：泰格锁离线，已下架待修' : '红牌清池：泰格锁具异常，已下架待修';
+        const note = lockerFaultNote('triage', fault === 'comm_fault' ? 'comm_fault' : 'lock_fault', '已下架待修');
         const res = await sendTagServiceOp({ storeId, staffId, staffName: session.staff.displayName, tagId: t.id, code: t.code, op: 'repair', reason: note });
         if (res.outcome === 'ok') {
           done += 1;
@@ -569,7 +569,7 @@ function LockerDesk() {
     }
   };
   const batchRestoreTags = async (targets: readonly BoardTag[]) => {
-    if (!canTags) return no(`恢复上架${NEED_TAGS}`);
+    if (!canTags) return no(`恢复上架${NEED_TAGS}`, ASK_TAGS);
     if (blocked() || busy || !targets.length) return;
     const ok = await kit.askFor({
       title: `恢复上架（${targets.length} 个）`,
@@ -704,7 +704,7 @@ function LockerDesk() {
       const lockerKind = isPhone ? 'phone' : 'clothes';
       const willHwActuate = isPhone ? !!ctl?.canSelect : !!ctl?.canOpen;
       if (willHwActuate && !canTags) {
-        return no(`触发联网柜锁控制器开柜${NEED_TAGS}`, '请值班经理用自己的账号操作，或在柜锁终端现场刷实体万能卡');
+        return no(`触发联网柜锁控制器开柜${NEED_TAGS}`, `${ASK_TAGS}。或者在柜锁终端现场刷实体万能卡`);
       }
       const inUse = !isPhone && !!sel?.visit;
       if (inUse) {
@@ -828,23 +828,23 @@ function LockerDesk() {
     const busyUse = s === 'in_use' ? '客人在用' : '';
     const acts: Act[] = [
       { key: 'Enter', name: t.locked ? '解锁' : '锁定', why: busyUse || (s === 'inactive' ? '停用了' : t.locked ? (canUnlock ? '' : '要前厅部负责人及以上') : canLock ? '' : '要前台权限') },
-      { key: 'F3', name: t.serviceStatus === 'repair' ? '修好了' : '报修', why: busyUse || (canTags ? '' : '要值班经理及以上') },
+      { key: 'F3', name: t.serviceStatus === 'repair' ? '修好了' : '报修', why: busyUse || (canTags ? '' : NEED_TAGS) },
       {
         key: 'F4',
         name: t.serviceStatus === 'paused' ? '恢复使用' : '暂停使用',
-        why: busyUse || (s === 'inactive' ? '停用了' : t.serviceStatus === 'repair' ? '先修好' : canTags ? '' : '要值班经理及以上'),
+        why: busyUse || (s === 'inactive' ? '停用了' : t.serviceStatus === 'repair' ? '先修好' : canTags ? '' : NEED_TAGS),
       },
       { key: 'F5', name: s === 'in_use' ? '开在用的柜（要再确认）' : '开柜', why: !ctl?.canOpen ? '没接柜锁控制器' : canLockers ? '' : '要柜况与远程开柜权限' },
       { key: 'F7', name: `本区打扫完（${zoneDirtyTags.length}）`, why: !canLockers ? '要柜况权限' : zoneDirtyTags.length === 0 ? '本区无待打扫' : '' },
     ];
     if (ctl?.canCard) {
-      acts.push({ key: 'F10', name: '写卡', why: canTags ? '' : '要值班经理及以上' });
+      acts.push({ key: 'F10', name: '写卡', why: canTags ? '' : NEED_TAGS });
     }
     return acts;
   };
   const phoneActs = (s: NonNullable<typeof selPhone>): Act[] => [
-    { key: 'Enter', name: '释放', why: !canTags ? '要值班经理及以上' : !s.uid ? '空着' : '' },
-    { key: 'F5', name: '远程开（不释放）', why: !ctl?.canSelect ? '没接' : canTags ? '' : '要值班经理及以上' },
+    { key: 'Enter', name: '释放', why: !canTags ? NEED_TAGS : !s.uid ? '空着' : '' },
+    { key: 'F5', name: '远程开（不释放）', why: !ctl?.canSelect ? '没接' : canTags ? '' : NEED_TAGS },
   ];
   /**
    * 点右栏的动作、底下一排键 = 按那个键。右下正在问的时候（写原因、确认开在用的柜、确认写卡、释放手机柜）除了 Esc 一律不派发：

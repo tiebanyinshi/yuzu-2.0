@@ -580,6 +580,8 @@ export interface CheckoutPreview {
   sessions: { sessionNo: string; tagCode: string; techNo: string; techName: string; itemName: string; clocks: number; status: 'waiting' | 'serving' }[];
   /** 还没上的菜（餐饮）：结账时只提醒，不改出品状态；客人没吃到的请先退菜 */
   dishes: { tagCode: string; name: string; quantity: number; status: 'queued' | 'cooking' | 'done' | 'served' | 'cancelled' }[];
+  /** 这几张牌当「主牌」的桌上还没结的餐费（记在桌上、在桌台结，不在手牌账单里）：结账前问清再结；升级前的服务端没有这一项 */
+  tables?: import('./table-main-tag').OpenTableBill[];
   /** 还在住的客房（S7）：要先退房（补齐房费挂到手牌账单、退押金）才能结账 */
   rooms?: {
     stayId: number;
@@ -1013,8 +1015,13 @@ export interface ShiftRecord {
   drawerName: string | null;
   /** 班次上的人（加入、离开的时间） */
   members: ShiftMember[];
-  /** 交班盲点（8.2.30）：看到应有现金之前提交的实点；没提交为 null */
+  /** 交班盲点（8.2.30）：看到应有现金之前提交的实点；没提交、提交以后又有现金进出作废了的为 null */
   blindCount: { countedCash: number; countedHkd: number | null; countedAt: string } | null;
+  /**
+   * 作废的实点（试营业前排查，2026-12-31）：报了实点以后这个班又有现金进出，那次不作数、要重新点；按先后排，没有的不带。
+   * 重新报的时候带上最后一个的 id（recountOf），旧页面原样重提的不会当成重新点。expectedCash 是那次报的时候应有多少，还遮着的不给
+   */
+  blindVoided?: { id: number; countedCash: number; countedHkd: number | null; countedAt: string; countedByName: string; expectedCash?: number }[];
   /**
    * 交班盲点（8.2.30，Codex 审查 06b2eee）：门店开了盲点、还没提交实点时，接口不给当班的人看应有现金——
    * 为 true 时汇总里的金额都记 0（只留笔数、备用金，收过港元的留 hkd.count），页面不显示金额

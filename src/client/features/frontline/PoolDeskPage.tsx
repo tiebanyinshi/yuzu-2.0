@@ -29,6 +29,9 @@
  * 店主 2026-12-15「项目里面只留助浴的项目，其余的不需要」（docs/FRONTLINE_POOL.md 第 9 节）：项目面板只列「助浴」分类（poolMenu），
  * 别的项目在钟房、康美养生下单；二级、派钟、下钟都不变。
  *
+ * 试营业前排查 2026-12-31（docs/FRONTLINE_POOL.md 第 10 节）：类型名不带「男汤」「女汤」的助浴技师单列在队的下面（looseTechs），在做的看得到、能到岗、能下钟；
+ * 没到钟就下钟的先问一句（finishAsk.ts，JB6）。
+ *
  * 版面（二级）：左边几队的页签、空闲 / 在做、规则一句、排位表；右边「刚刚」「选中的师傅」「这一单」「等候」；
  * 底部左是步骤（1 项目 → 2 手牌 → 3 技师 → 4 派钟上钟）、整页唯一的输入框、提示一句和一排键，右是「就地问一句」与「结果待确认」。
  * 接口都是柚子现成的：看板 GET /api/clockroom（10 秒刷新）、认客人 GET /api/pool/guest、认工牌 GET /api/pool/technician、
@@ -69,10 +72,13 @@ import { useWaitingWatch } from './deskPendingFlow';
 import { PendingBox, PendingReopen } from './deskSideParts';
 import { swipePaused } from './deskTagText';
 import { bindCardLookup, bindUidOf, isBadgeCode, POOL_SWIPE_TEXT, poolCardLookup, poolCardProblem, swipeMessageFor } from './poolDeskCard';
+import { confirmEarlyFinish } from './finishAsk';
 import {
   afterDispatchText,
   afterFinishText,
+  bathItemIds,
   JUST_MS,
+  looseTechs,
   needsTier,
   nextStop,
   poolMenu,
@@ -83,6 +89,7 @@ import {
   queueTechs,
   rotationPick,
   ruleText,
+  sideOfKind,
   techNoOf,
 } from './poolDeskModel';
 import { PoolMenu } from './poolDeskMenu';
@@ -139,9 +146,18 @@ export function PoolDeskPage() {
   const stops = poolStops(allQueues).filter((s) => !item?.gender || s.side === item.gender);
   const here: PoolStop = { side, kind: cur?.kind ?? null };
   const rows = useMemo(() => (board && cur ? queueTechs(board.technicians, cur.kind) : []), [board, cur]);
+  // 没分汤的助浴技师（类型名不带「男汤」「女汤」）：单列在队的下面，在做的看得到、点得到、能下钟（试营业前排查，2026-12-31）
+  const bathIds = useMemo(() => bathItemIds(catalog.data?.items ?? []), [catalog.data]);
+  const looseBySide = useMemo(() => {
+    const of = (x: PoolSide) => (board ? looseTechs(board.technicians, board.sessions, bathIds, x) : []);
+    return { male: of('male'), female: of('female') };
+  }, [board, bathIds]);
+  const loose = looseBySide[side];
+  /** 这一边表里的全部（↑↓ 在里面走）：这一队的在前，没分汤的接在后面 */
+  const listed = useMemo(() => [...rows, ...loose], [rows, loose]);
   const [selId, setSelId] = useState<number | null>(null);
   // 选中的可以是别队、别类型的师傅（点钟派给了他、点了「刚刚」）：不在这一队的表里，右栏照样看得到、能下钟
-  const sel = rows.find((t) => t.id === selId) ?? board?.technicians.find((t) => t.id === selId && t.active) ?? rows[0] ?? null;
+  const sel = listed.find((t) => t.id === selId) ?? board?.technicians.find((t) => t.id === selId && t.active) ?? listed[0] ?? null;
   const sessionOf = (t: BoardTechnician) => (t.busy ? (board?.sessions.find((s) => s.id === t.busy!.sessionId) ?? null) : null);
 
   const next = rotationPick(rows, item, tierByGrade);
@@ -175,6 +191,7 @@ export function PoolDeskPage() {
   const op = useFrontdeskOp<ClockroomBoard | true>({
     type: 'bill_post',
     visitId: waiting?.visitId ?? order?.guest?.visitId ?? null,
+    claim: 'panel',
     staffName: session.staff.displayName,
     pick: () => true,
   });
@@ -394,6 +411,8 @@ export function PoolDeskPage() {
     if (!t.busy || !s) return no(`${label(t)} 没有在做的`);
     if (s.status === 'waiting' && s.prepUntil) return arrive(t, s);
     if (s.status === 'waiting') return no(`${label(t)} 的「${s.itemName}」还没上钟（派了没上）：在房间里的到房态上钟；客人不做了到收银台退项`);
+    // 没到钟的先问一句（JB6，finishAsk.ts）：回车既是确定又是下钟，顺手多按一下钟就结束、退不回来
+    if (!(await confirmEarlyFinish(kit, s, serverNowMs(), `手牌 ${s.tagCode}`))) return no(`${label(t)} 没有下钟：还在做，计时没断`, 'warn');
     // 下钟接口没有操作编号（同钟房），不走「结果待确认」：被服务端明确拒绝的写「没下钟」；回话没收到的（断网、超时、服务器出错）可能已经下了，重取看板以表里为准
     try {
       const b = await api.post<ClockroomBoard>(`/api/clockroom/sessions/${s.id}/finish`);
@@ -506,11 +525,13 @@ export function PoolDeskPage() {
     switchTo(to);
     no(`换到 ${stopName(to)}${order?.guest ? `（手上这一单还在：手牌 ${order.guest.tagCode}）` : ''}`, 'ok');
   };
-  /** 选中一位师傅：他是泡池某一队的就换到那一队；别类型的、或手上的项目只限另一边的，只选中，不换队 */
+  /** 选中一位师傅：他是泡池某一队的就换到那一队，没分汤的助浴技师换到列着他的那一边；别类型的、或手上的项目只限另一边的，只选中，不换队 */
   const locate = (t: BoardTechnician) => {
     const q = allQueues.find((x) => x.kind === t.kind.trim());
+    const at: PoolSide | null = looseBySide[side].some((x) => x.id === t.id) ? side : ((['male', 'female'] as const).find((x) => looseBySide[x].some((y) => y.id === t.id)) ?? null);
     setSelId(t.id);
-    if (q && !(item?.gender && item.gender !== q.side)) switchTo(q);
+    const to: PoolStop | null = q ?? (at && at !== side ? { side: at, kind: null } : null);
+    if (to && !(item?.gender && item.gender !== to.side)) switchTo(to);
   };
 
   const enter = async () => {
@@ -572,11 +593,11 @@ export function PoolDeskPage() {
   /** Tab：在「每一边 + 它的队」排平的一串里轮着走（两边各一队时就是男汤 ↔ 女汤；没建类型时也能换边） */
   const turnQueue = (delta: number) => goStop(nextStop(stops, here, delta));
   const moveSel = (delta: number) => {
-    if (!rows.length) return;
-    const i = rows.findIndex((t) => t.id === sel?.id);
-    // 没选中（或选中的不在这一队里）：↓ 从第一位、↑ 从最后一位开始（#146 审查）
-    if (i < 0) return setSelId(rows[delta > 0 ? 0 : rows.length - 1]!.id);
-    setSelId(rows[Math.max(0, Math.min(rows.length - 1, i + delta))]!.id);
+    if (!listed.length) return;
+    const i = listed.findIndex((t) => t.id === sel?.id);
+    // 没选中（或选中的不在这一边的表里）：↓ 从第一位、↑ 从最后一位开始（#146 审查）
+    if (i < 0) return setSelId(listed[delta > 0 ? 0 : listed.length - 1]!.id);
+    setSelId(listed[Math.max(0, Math.min(listed.length - 1, i + delta))]!.id);
   };
 
   // 认刷卡（共用部件 deskCard.ts）：第二步认手牌；手上有单（选了项目）时先认工牌（poolDeskCard.ts 的 lookup），刷到工牌算点钟
@@ -681,8 +702,8 @@ export function PoolDeskPage() {
   const fresh = recent && recent.tone !== 'error' && now - recent.at < JUST_MS ? recent : null;
   /** 排位里空闲、能接轮钟的（没约）：页签旁边的「空闲」与项目面板右上「排位 · 下钟」的数 */
   const idleIn = (list: readonly BoardTechnician[]) => list.filter((t) => t.position !== null && techFilterOf(t) === 'idle' && !t.booking?.locked).length;
-  const freeCount = idleIn(rows);
-  const busyCount = rows.filter((t) => t.busy).length;
+  const freeCount = idleIn(listed);
+  const busyCount = listed.filter((t) => t.busy).length;
   const ready = !!order?.guest && !!item;
   const price = item ? poolPrice(item, null, tierByGrade, order?.tier ?? null) : null;
   const shownNext = item ? next : rotationPick(rows, null, tierByGrade);
@@ -698,7 +719,7 @@ export function PoolDeskPage() {
     { key: 'F9', name: '派等候（暂未开放）', on: false },
     { key: 'Escape', label: 'Esc', name: ready ? '退回刷手牌' : '回项目面板', on: true },
     { key: 'Tab', name: tabTo.side !== side ? `换${POOL_SIDE_LABELS[tabTo.side]}` : '换一队', on: stops.length > 1 },
-    { key: 'ArrowDown', label: '↑↓', name: '选师傅', on: rows.length > 1 },
+    { key: 'ArrowDown', label: '↑↓', name: '选师傅', on: listed.length > 1 },
   ];
   const acts: DeskAct[] = sel
     ? [
@@ -763,7 +784,8 @@ export function PoolDeskPage() {
               <span className="text-[12.5px] font-semibold text-ink-3 max-sm:hidden">排位 · 下钟</span>
               {(['male', 'female'] as const).map((x) => {
                 const mine = allQueues.filter((q) => q.side === x);
-                const idle = board ? mine.reduce((n, q) => n + idleIn(queueTechs(board.technicians, q.kind)), 0) : null;
+                const some = mine.length > 0 || looseBySide[x].length > 0;
+                const idle = board ? mine.reduce((n, q) => n + idleIn(queueTechs(board.technicians, q.kind)), idleIn(looseBySide[x])) : null;
                 return (
                   <button
                     key={x}
@@ -774,8 +796,8 @@ export function PoolDeskPage() {
                   >
                     {POOL_SIDE_LABELS[x]}
                     {idle !== null && (
-                      <span className={cn('text-[12.5px] font-semibold', mine.length ? 'text-pine' : 'text-ink-3')}>
-                        {mine.length ? (
+                      <span className={cn('text-[12.5px] font-semibold', some ? 'text-pine' : 'text-ink-3')}>
+                        {some ? (
                           <>
                             空闲 <b className="num">{idle}</b>
                           </>
@@ -899,7 +921,7 @@ export function PoolDeskPage() {
                     );
                   })}
                 </div>
-                {cur && (
+                {(cur || loose.length > 0) && (
                   <span className="flex flex-wrap items-center gap-1.5 text-[13px]" data-testid="pool-stats">
                     <span className="rounded-full bg-pine-tint px-2.5 py-0.5 font-semibold text-pine">
                       空闲 <b className="num">{freeCount}</b>
@@ -951,13 +973,34 @@ export function PoolDeskPage() {
                     onPick={(t) => (setSelId(t.id), autoFocusField(inputRef.current))}
                   />
                 )}
+                {/* 没分汤的助浴技师：不属于哪一队，在做的也得看得到、能下钟 */}
+                {!boardQ.isError && loose.length > 0 && (
+                  <section className="mt-3" data-testid="pool-loose">
+                    <h2 className="px-2 text-[13px] font-bold sm:px-3">
+                      没分汤的助浴技师 <span className="num">{loose.length}</span> 位
+                    </h2>
+                    <p className="px-2 pb-1 text-[12.5px] text-ink-3 sm:px-3">
+                      类型名不带「男汤」「女汤」，不排轮钟：输工号或刷工牌点钟；选中在做的照样下钟。在做的跟着客人那一边，没在做的按技师男女分。
+                    </p>
+                    <QueueTable
+                      loose
+                      rows={loose}
+                      selId={sel?.id ?? null}
+                      justId={fresh?.techId ?? null}
+                      nextId={null}
+                      sessionOf={sessionOf}
+                      now={now}
+                      onPick={(t) => (setSelId(t.id), autoFocusField(inputRef.current))}
+                    />
+                  </section>
+                )}
               </div>
             </section>
 
             {/* 右：刚刚、选中的师傅、这一单、等候 */}
             <aside className="flex min-h-0 w-full flex-col gap-3 overflow-y-auto lg:w-[clamp(270px,32cqw,400px)] lg:shrink-0" data-testid="pool-side">
               <RecentBox recent={recent} onGo={goRecent} />
-              {sel && <TechBox t={sel} s={sessionOf(sel)} queue={sel.kind.trim() || '没设类型'} isNext={sel.id === shownNext?.id} now={now} acts={acts} />}
+              {sel && <TechBox t={sel} s={sessionOf(sel)} queue={sel.kind.trim() || '没设类型'} isNext={sel.id === shownNext?.id} now={now} acts={acts} loose={sideOfKind(sel.kind) === null} />}
               <OrderBox
                 guest={order?.guest ?? null}
                 side={side}

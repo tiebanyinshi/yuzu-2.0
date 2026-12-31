@@ -291,8 +291,14 @@ export const tagIssuable = (t: Pick<HandTag, 'active' | 'locked' | 'serviceStatu
 /** 泰格衣柜锁硬件异常（供发卡台智能避障跳过离线/锁异常柜） */
 export type BoardTagLockerFault = 'comm_fault' | 'lock_fault';
 
-/** 自动分牌是否可选：除常规可发条件外，自动跳过泰格回报为通讯离线或锁具异常的故障柜（手工点选仍可应急覆写） */
+/**
+ * 好柜：能发、而且锁没报故障。自动分牌先用好柜；好柜不够才轮到只是「离线」的（tagOfflineIssuable，按应急发），
+ * 锁具异常的自动分牌一直不用（手工点选仍可应急覆写）
+ */
 export const tagAutoIssuable = (t: Pick<HandTag, 'active' | 'locked' | 'serviceStatus'> & { visit?: unknown; lockerFault?: BoardTagLockerFault | null }) => tagIssuable(t) && !t.lockerFault;
+
+/** 能发、只是锁报「离线」：泰格网关一掉线整店都报离线，不能因此一张都分不出（试营业前排查，2026-12-31） */
+export const tagOfflineIssuable = (t: Parameters<typeof tagAutoIssuable>[0]) => tagIssuable(t) && t.lockerFault === 'comm_fault';
 
 /** 发不出去的原因（发牌、换牌时提示）；能发的为 null */
 export function tagBlockedText(t: Pick<HandTag, 'code' | 'active' | 'locked' | 'lockReason' | 'serviceStatus' | 'serviceNote'>): string | null {
@@ -437,6 +443,8 @@ export interface BoardTag extends HandTag {
   lastReleasedAt: string | null;
   /** 泰格衣柜锁实时硬件异常（comm_fault 通讯离线 / lock_fault 锁具异常）：发卡台自动选牌跳过故障柜，手工点选提示警告 */
   lockerFault?: BoardTagLockerFault | null;
+  /** 上一位用过、还没打扫（只读，柜况页打扫完点掉）：自动分牌排在打扫过的后面，取到时提示一句，不拦发牌（试营业前排查，2026-12-31） */
+  needsCleaning?: boolean;
 }
 
 export interface BoardVisit {

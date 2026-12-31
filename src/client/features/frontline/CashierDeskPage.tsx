@@ -27,6 +27,7 @@ import { waivedOf } from '@shared/tag-deposit';
 import { depositWord } from './cashierDeskPrepay';
 import { useCatalog } from '../../lib/queries';
 import { useCan, useReasons, useSession } from '../../lib/session';
+import { serverNowMs } from '../../lib/serverClock';
 import { isTypingTarget } from '../../lib/utils';
 import { Money } from '../../components/Money';
 import { useToast } from '../../components/Toast';
@@ -48,7 +49,7 @@ import { CashierDeskCheckout, CashierDeskCommandBar } from './CashierDeskFooter'
 import { returnedFaultTagsOf } from './cashierDeskLockerFault';
 import { askTakesText, type DeskField } from './cashierDeskPayField';
 import { useOnAccountPay } from './cashierDeskOnAccount';
-import { reviewChecksOf, useDepositAnswer } from './cashierDeskPreSettle';
+import { reviewChecksOf, useDepositAnswer, type OkMarks } from './cashierDeskPreSettle';
 import { useCashierDeskPos } from './cashierDeskPos';
 import { stayShortCents } from './cashierDeskPosModel';
 import { CMDS, countCardOf, LOCKED_CMDS, giftMemberOf, itemDirect, lookupInfoOf, payMethodsOf, TICKET_GUARD, TICKET_LINE, type Ask, type Mate, type MidTab, type PayStep } from './cashierDeskModel';
@@ -64,9 +65,9 @@ import { useBillAdjust } from './cashierDeskAdjust';
 import { couponsShown, useGroupBuy } from './cashierDeskGroupBuy';
 import { addPlan, leavePayRows, leaveStayBlock, useLeaveView, useLeftTeamGroups, useTeamLeave } from './cashierDeskTeamLeave';
 import { confirmMerge, useBackfillGuard } from './cashierDeskBackfill';
-import { useCmdSearch, useQuickbar } from './cashierDeskQuickbar';
+import { checkoutCmdStop, useCmdSearch, useQuickbar } from './cashierDeskQuickbar';
 import { deskStatus } from './CashierDeskStatus';
-import { confirmArrived, useSettleAuto, useSettledRefresh, useSettleReview } from './cashierDeskSettle';
+import { confirmArrived, useSettleAuto, useSettledElsewhere, useSettledRefresh, useSettleReview } from './cashierDeskSettle';
 import { useTicketDowngrade } from './cashierDeskTicket';
 import { useWalletPay } from './cashierDeskWalletPay';
 import { useCashierMember, useServerPayBy } from './cashierDeskMember';
@@ -157,7 +158,7 @@ export function CashierDeskPage() {
   const { payM, setPayM, payText, setPayText, payNote, setPayNote } = usePayEntry(paying); // payNote = 按钮上方那一句（SY1，cashierDeskPayNote.ts）
   const [payStep, setPayStep] = useState<null | PayStep>(null);
   const [showRows, setShowRows] = useState(false);
-  const [bigOk, setBigOk] = useState('');
+  const [okMarks, setOkMarks] = useState<OkMarks>({});
   const [moreOpen, setMoreOpen] = useState(false);
   /** 结账中按了一次 Esc：再按一次才放下这一组（需求方 2026-12-01：结账只有这一种固定的退出方式） */
   const [dropArmed, setDropArmed] = useState(false);
@@ -197,7 +198,7 @@ export function CashierDeskPage() {
   const payByMap = useServerPayBy(v, open, mates);
   const codeOf = (id: number) => mates.find((m) => m.visitId === id)?.tagCode ?? '';
   // CX10：滴过的手牌；Tab、点左栏 / 中栏的牌是在组里换焦点（focusMate），不算滴（cashierDeskTeam.ts）
-  const { scanned, markScanned, focus: focusMate } = useScannedTags(selectedId, teamKey, mates, select);
+  const { scanned, opened, markScanned, focus: focusMate } = useScannedTags(selectedId, teamKey, mates, select);
   // CX10：每张三种之一——结账离场 / 买单不离场（原「留下 · 先付到现在」）/ 这次不管（手选的照手选的，没选过的滴过的离场、其余不管）
   const pickMap = useMemo<Record<number, MateChoice>>(() => (picks.key === teamKey ? picks.map : {}), [picks, teamKey]);
   const choiceFor = (id: number) => choiceOf(id, pickMap, scanned, payByMap);
@@ -205,7 +206,7 @@ export function CashierDeskPage() {
   // CX78、CX79：按勾选定走哪条；已办团员离场的跟主手牌（或团里最后在店的几位）自动带上（cashierDeskTeam.ts ticksOf）
   const ticks = useMemo(() => ticksOf(mates, tickedIds), [mates, tickedIds]);
   const payIds = ticks.payIds;
-  const awayRequest = useAwayRequest({ selectedId, teamKey, payIds, open, paying, asking: !!ask });
+  const awayRequest = useAwayRequest({ selectedId, teamKey, payIds, open, paying, asking: !!ask, toast });
   const stayIds = useMemo(() => mates.filter((m) => !m.teamLeft && choiceFor(m.visitId) === 'stay').map((m) => m.visitId), [mates, pickMap, scanned, payByMap]); // 被代付的付钱那张离场时也能（店主 2026-12-16）
   const skipIds = useMemo(() => mates.filter((m) => !payIds.includes(m.visitId)).map((m) => m.visitId), [mates, payIds]);
   // 左栏每张手牌的金额也按此刻计价（含门票）；有没勾的手牌时另取一次全组的
@@ -283,7 +284,7 @@ export function CashierDeskPage() {
     open: paying,
     total: due,
     members: payMembers,
-    grantFits: (grant, cents) => discountGrantFits(grant, visitIds, cents),
+    grantFits: (grant, cents) => discountGrantFits(grant, visitIds, cents, serverNowMs()),
     backfill: backfill.state.active,
     scopeName: '手牌',
     locked: op.locked,
@@ -318,7 +319,7 @@ export function CashierDeskPage() {
     setPayText('');
     setPayStep(null);
     setShowRows(false);
-    setBigOk('');
+    setOkMarks({});
     autoSubmit.current = false;
   };
   const startPay = () => {
@@ -333,12 +334,12 @@ export function CashierDeskPage() {
     setPaying(true);
     window.setTimeout(() => autoFocusField(inputRef.current), 30);
   };
-  useCashierDeskResume({ selectedId, v, open, paying, startPay, setRecordsId }); // 带着 resume 过来（cashierDeskResume.ts）
+  useCashierDeskResume({ selectedId, v, open, ticked: opened, paying, startPay, setRecordsId }); // 带着 resume 过来（cashierDeskResume.ts）
   const submit = async () => {
     if (!ready || (!p && !awayPlan)) return void notifyOverPaid(paying ? pay.remaining : null, toast);
     // 核对清单里还要确认的（没上钟的钟单、找零特别大多半敲错了一位）：回车一项项确认，就写在核对清单里（SY 第二批，cashierDeskPreSettle.ts）
     const check = checks.find((c) => !c.ok);
-    if (check) return void (check.key === 'big' ? setBigOk(check.mark) : setUnstartedOk(check.mark));
+    if (check) return void (check.key === 'unstarted' ? setUnstartedOk(check.mark) : setOkMarks((m) => ({ ...m, [check.key]: check.mark })));
     // AW3：外出收预付收齐了锁牌（cashierDeskAway.ts 的 pay）
     if (awayPlan) return void ((await away.pay(awayPlan, pay.payments(), { change, overScan: pay.overScan, askPins: member.askPins })) && (setPaying(false), setPayText('')));
     if (leavePlan)
@@ -498,7 +499,7 @@ export function CashierDeskPage() {
       return setMoreOpen(true);
     }
     if (id === 'history') return goTab('hist');
-    if (id === 'handover') return navigate('/crm/shift');
+    if (id === 'handover' || id === 'tables') return navigate(id === 'tables' ? '/crm/dining/tables' : '/crm/shift');
     if (id === 'risk') {
       away.showRisk(true);
       setLookup(null);
@@ -514,6 +515,8 @@ export function CashierDeskPage() {
       return backfill.setState({ active: !backfill.state.active, slipNo: '', at: '' });
     }
     if (id === 'gift' && !can('gift.issue')) return toast({ tone: 'error', title: '这个账号没有发放签赠的权限' });
+    const stop = checkoutCmdStop(id, can);
+    if (stop) return toast({ tone: 'error', ...stop });
     if (away.run(id)) return; // 外出清单、取消超时提醒（cashierDeskAway.ts）
     if (!v) return gate.say();
     if (id === 'undo') return goTab('trail');
@@ -1041,13 +1044,8 @@ export function CashierDeskPage() {
   };
   /** 打开的手牌已结账（同旧版账单上的「结账单」）：去历史账单里看那张结账单，能补打、退款 / 反结账 */
   const closedCheckout = v && !open ? v.checkout : null;
-  // 顶部提醒可能先查到并清掉原号。本页只看到手牌已结账时，退出旧核对清单，保留「看结账单」。
-  useLayoutEffect(() => {
-    if (!paying || !closedCheckout || op.locked || (op.state.phase !== 'not_found' && op.state.phase !== 'uncertain')) return;
-    setPaying(false);
-    setPayText('');
-    toast({ tone: 'info', title: '手牌已结账，勿重复收款', body: '请核对本单实收、找零和预付' });
-  }, [paying, closedCheckout, op.locked, op.state.phase, setPayText, toast]);
+  const settledAway = () => (setPaying(false), setPayText(''), toast({ tone: 'info', title: '手牌已结账，勿重复收款', body: '请核对本单实收、找零和预付' }));
+  useSettledElsewhere({ paying, closed: !!closedCheckout, locked: op.locked, phase: op.state.phase, leave: settledAway }); // 另一台先结了、顶部提醒先查到了（cashierDeskSettle.ts）
   const viewCheckout = closedCheckout
     ? () => {
         goTab('hist');
@@ -1064,13 +1062,13 @@ export function CashierDeskPage() {
   const { payWallet, payByMemberCode } = useWalletPay({ ...walletOn, ...walletAsk, ...walletNow, autoSubmit, setPayText, setPayM, setPayStep, note: setPayNote, toast });
   const payScanned = (raw: string) => !op.locked && shiftReady.ready && pay.remaining !== null && !payStep && payByMemberCode(raw); // 收款中扫码盒扫到会员码（读卡那一层交过来的）
   const change = pay.rows.reduce((sum, r, i) => sum + (r.method === 'cash' && r.tendered.trim() ? (cashChange(r, pay.rowCents[i] ?? null, cashRules.hkdRatePpm)?.change ?? 0) : 0), 0);
-  const checks = reviewChecksOf({ waitingNos, unstartedOk, plain: !leavePlan && !awayPlan, change, due: pay.due ?? 0, bigLimit: cashRules.bigChangeCents, bigOk }); // 核对清单里还要确认的
+  const checks = reviewChecksOf({ waitingNos, unstartedOk, plain: !leavePlan && !awayPlan, tables: awayPlan ? [] : p?.tables, change, due: pay.due ?? 0, bigLimit: cashRules.bigChangeCents, okMarks }); // 核对清单里还要确认的
 
   // 命令栏输入框：敲字与输入框里的按键（全页按键在上面那个 effect 里），在 cashierDeskSearch.ts
   const { onSearchChange, onSearchKeyDown } = deskSearchHandlers(
     { ask, askPick, askDone, askEnter, setAskText, setAskCur, paying, payStep, payMs, payIdx, setPayM, setPayText, payGo, payEsc },
     { cmd, setCmd, cmdMatches, setCmdCur, cmdPick, runCmd, itemQ, setItemQ, setItemCur, itemPick, itemMatches, addItem },
-    { q, setQ, setCursor, matches, primary, inStore, tags, boardReady: !!board.data, histRows, v, open, result, addScanned, openTag, setLookup, setRiskOnly, goTab, toast, inputRef },
+    { q, setQ, setCursor, matches, primary, inStore, tags, boardReady: !!board.data, histRows, v, open, result, addScanned, openTag, setLookup, setRiskOnly, goTab, toast, inputRef, navigate },
   );
   const field: DeskField = { inputRef, onChange: onSearchChange, onKeyDown: onSearchKeyDown, value: ask ? askText : paying ? payText : cmd || itemQ || q, ask, paying, payStep, payRemain, payMethod }; // 收款时画在结账区（SY 第二批）
 
@@ -1164,6 +1162,7 @@ export function CashierDeskPage() {
     refreshTeam,
     awayOp,
     cmdAway,
+    want: { id: awayRequest.want, clear: awayRequest.clearWant, selectedId, ticked: opened, shiftLoading: shiftReady.loading, asking: !!ask },
     select,
     setRiskOnly,
   });
@@ -1415,6 +1414,7 @@ export function CashierDeskPage() {
           startPay={payKey}
           result={result}
           doneChange={completed?.change ?? null}
+          doneCashBack={completed?.cashBack}
           doneOffset={completed?.offset ?? 0}
           doneSplit={completed?.split}
           fetching={gate.opening}

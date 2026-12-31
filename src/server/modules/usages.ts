@@ -20,8 +20,10 @@
 import type { FastifyInstance } from 'fastify';
 import { z } from 'zod';
 import { ACTIVE_BOOKING_STATUSES } from '@shared/bookings';
+import { businessDayStart } from '@shared/business-date';
 import { normalizeTagCode, TAG_CODE_PATTERN } from '@shared/frontdesk';
 import type { UsagePricingView } from '@shared/floormap';
+import { shiftDate } from '@shared/labels';
 import { isTechnicianBusinessType, ROOM_BUSINESS_TYPE } from '@shared/spaces';
 import {
   DEFAULT_USAGE_MIN_MINUTES,
@@ -70,6 +72,7 @@ import { assertVisitWritable } from './frontdesk/index';
 import { loadPricedItems } from './pricing';
 import { loadRoomCenterRules, loadStoredRoomCenterRules } from './room-center-fees';
 import { catalogPartyRoomPrices, type LegacyPartyUse } from './room-price';
+import { loadSettings } from './settings';
 import { leisureExclusiveTypesOf, loadPlayPass, zeroForPlayPass } from './play-pass-data';
 import { leaveUsages, locateUsage } from './locations';
 import { ctxOf } from '../lib/context';
@@ -281,7 +284,7 @@ async function partyRoomViews(db: Db, spaceIds: readonly number[], use: LegacyPa
 
 const iso = (v: string | Date | null) => (v === null ? null : new Date(v).toISOString());
 
-async function readUsages(db: Db, where: { id?: number; date?: string; spaceId?: number; openOnly?: boolean; at?: Date }): Promise<UsageDetail[]> {
+async function readUsages(db: Db, where: { id?: number; day?: { date: string; from: Date; to: Date }; spaceId?: number; openOnly?: boolean; at?: Date }): Promise<UsageDetail[]> {
   type Row = Omit<UsageDetail, 'openedAt' | 'closedAt' | 'priced' | 'fee' | 'price'> & {
     snapshot: UsagePriceSnapshot | null;
     tierHours: number | null;
@@ -306,7 +309,7 @@ async function readUsages(db: Db, where: { id?: number; date?: string; spaceId?:
     JOIN staff so ON so.id = u.opened_by LEFT JOIN staff sc ON sc.id = u.closed_by
     LEFT JOIN visits pv ON pv.id = ${payerVisitSql(db)} LEFT JOIN hand_tags ph ON ph.id = pv.tag_id
     WHERE ${where.id !== undefined ? db`u.id = ${where.id}` : db`true`}
-      AND ${where.date !== undefined ? db`u.business_date = ${where.date}` : db`true`}
+      AND ${where.day ? db`u.business_date BETWEEN ${where.day.date}::date - ${LIST_BACK_DAYS}::int AND ${where.day.date}::date AND (u.business_date = ${where.day.date}::date OR (u.closed_at >= ${where.day.from} AND u.closed_at < ${where.day.to}))` : db`true`}
       AND ${where.spaceId !== undefined ? db`u.space_id = ${where.spaceId}` : db`true`}
       AND ${where.openOnly ? db`u.status = 'open'` : db`true`}
       AND u.store_id = ${currentStoreId()}
@@ -433,8 +436,18 @@ export async function usageBoard(db: Db): Promise<UsageBoard> {
   };
 }
 
-/** 某个营业日开的使用单（对账包、页面的当天清单） */
-export const listUsages = (db: Db, date: string, spaceId?: number) => readUsages(db, { date, ...(spaceId ? { spaceId } : {}) });
+/** 找「这一天结束的」时，开单日最多往前翻几天（走开单日的索引，不翻全表；一台开一个月不结束的没有） */
+const LIST_BACK_DAYS = 31;
+
+/**
+ * 一个营业日的使用单：这一天开的，加上这一天结束的。只按开单那天取的话，换日以前开、换日以后才结束的台（05:50 开、06:20 结束），
+ * 休闲娱乐页「今天结束的」里没有，收了多少钱当天看不到（试营业前排查，2026-12-31）；按开单那天查照旧有它
+ */
+export async function listUsages(deps: Pick<Deps, 'sql' | 'config'>, date: string, spaceId?: number): Promise<UsageDetail[]> {
+  const { businessDayStartHour } = await loadSettings(deps.sql);
+  const startOf = (d: string) => businessDayStart(d, deps.config.timezone, businessDayStartHour);
+  return readUsages(deps.sql, { day: { date, from: startOf(date), to: startOf(shiftDate(date, 1)) }, ...(spaceId ? { spaceId } : {}) });
+}
 
 // ───────────────────────── 开单 ─────────────────────────
 
@@ -1355,7 +1368,7 @@ export function registerUsageRoutes(app: FastifyInstance, deps: Deps) {
   const read = guardAny('room.operate', 'room.housekeep', 'frontdesk.checkout');
   app.get('/api/usages', { preHandler: read }, async (req) => {
     const q = parse(ListQuery, req.query);
-    return listUsages(sql, q.date, q.spaceId);
+    return listUsages(deps, q.date, q.spaceId);
   });
   app.get('/api/usages/board', { preHandler: read }, async () => sharedRead(sql, 'usages', () => usageBoard(sql)));
   app.get('/api/usages/:id', { preHandler: read }, async (req) => getUsage(sql, parse(idParam, req.params).id));

@@ -20,7 +20,7 @@
 import { AFTER_DESIGNATED_LABELS, AFTER_ROTATION_LABELS, designatedToEndAt, type BoardSession, type BoardTechnician, type ClockroomRules } from '@shared/clockroom';
 import { tierPrice, type PriceTier } from '@shared/catalog';
 import { POOL_CATEGORY, type PoolSide } from '@shared/pool';
-import { canServe, tierFor, type CallType } from '@shared/technicians';
+import { canServe, servesItem, tierFor, type CallType } from '@shared/technicians';
 import type { ServiceItem } from '@shared/types';
 
 /** 泡池页只列这一类项目（店主 2026-12-15：只留助浴；只有「泡池」权限的服务端也按它核对） */
@@ -66,6 +66,36 @@ export function queueTechs<T extends Pick<BoardTechnician, 'kind' | 'active' | '
   return techs.filter((t) => t.active && t.kind.trim() === kind).sort((a, b) => (a.position ?? 9999) - (b.position ?? 9999) || byTechNo(a.techNo, b.techNo));
 }
 
+/** 类型名里写着这些的就是助浴技师（勾了「全能」、没逐项勾助浴的也认得出来） */
+const BATH_KIND_WORDS = ['助浴', '搓澡', '搓背', '泡池'];
+/** 这张钟单是不是在泡池做的：助浴的项目、没进房间（服务端只给「泡池」权限看的也是这几张，server/modules/pool.ts 的 poolClockBoard） */
+export const isBathSession = (s: Pick<BoardSession, 'space' | 'itemId'>, bathIds: ReadonlySet<number>) => s.space === null && bathIds.has(s.itemId);
+
+/**
+ * 没分汤的助浴技师：类型名不带「男汤」「女汤」，不属于任何一队（试营业前排查，2026-12-31：类型建成「其他」的助浴技师一上钟就从页面上消失，
+ * 准备中的到不了岗、在做的下不了钟，只有记得工号才敲得出来）。单列在队的下面，不并进队里——
+ * 轮钟照旧只按技师类型排（服务端 queueOrderSharing 也是），他们只能点钟；要排轮钟到「技师管理」把类型分成男汤 / 女汤。
+ * 归哪一边：正在泡池做的跟着客人那一边（一定列，不看勾没勾助浴）；没在做的按技师自己的性别，只列会做助浴的。
+ * 全能的（什么项目都能做）只有类型名写着助浴 / 搓澡这样的才列，不然全店技师都挤进来
+ */
+export function looseTechs<T extends Pick<BoardTechnician, 'kind' | 'active' | 'gender' | 'allItems' | 'skillItems' | 'busy' | 'state' | 'techNo'>>(
+  techs: readonly T[],
+  sessions: readonly Pick<BoardSession, 'id' | 'itemId' | 'space' | 'zone'>[],
+  bathIds: ReadonlySet<number>,
+  side: PoolSide,
+): T[] {
+  const rank = (t: T) => (t.busy ? 0 : t.state === 'on' ? 1 : 2);
+  return techs
+    .filter((t) => {
+      if (!t.active || sideOfKind(t.kind) !== null) return false;
+      const s = t.busy ? sessions.find((x) => x.id === t.busy!.sessionId) : undefined;
+      if (s && isBathSession(s, bathIds)) return s.zone === side;
+      const canBath = t.allItems ? BATH_KIND_WORDS.some((w) => t.kind.includes(w)) : [...bathIds].some((id) => servesItem(t, { id }));
+      return canBath && t.gender === side;
+    })
+    .sort((a, b) => rank(a) - rank(b) || byTechNo(a.techNo, b.techNo));
+}
+
 type FreeTech = Pick<BoardTechnician, 'state' | 'busy' | 'suspendedAt' | 'booking'> & Partial<Pick<BoardTechnician, 'listed'>>;
 /** 空闲、能接轮钟：在岗、挂了牌（1205-10）、手上没钟、没停牌、没有到了锁定时间的预约（服务端轮钟也这样排除） */
 export const isFree = (t: FreeTech) => t.state === 'on' && t.listed !== false && !t.busy && !t.suspendedAt && !t.booking?.locked;
@@ -87,8 +117,11 @@ export function rotationPick<T extends Pick<BoardTechnician, 'position' | 'skill
  * 不再写死分类名称「助浴」（改名为「泡池助浴」等照常可用）；老数据尚未带 venueScope 时兜底认「助浴」。
  */
 export function poolMenu(items: readonly ServiceItem[]): ServiceItem[] {
-  return items.filter((i) => i.active && i.technicianRequired && (i.roomGroupVenueScope ? i.roomGroupVenueScope === 'pool_bath' : menuGroupOf(i) === BATH_CATEGORY));
+  return items.filter((i) => i.active && i.technicianRequired && isBathItem(i));
 }
+const isBathItem = (i: ServiceItem) => (i.roomGroupVenueScope ? i.roomGroupVenueScope === 'pool_bath' : menuGroupOf(i) === BATH_CATEGORY);
+/** 助浴的项目编号，认在泡池做的钟用：停用的也算（停用以前派出去的钟照样要下） */
+export const bathItemIds = (items: readonly ServiceItem[]): Set<number> => new Set(items.filter(isBathItem).map((i) => i.id));
 
 /** 这一边能下的项目：项目面板里性别不限或同性别的 */
 export function poolItems(items: readonly ServiceItem[], side: PoolSide): ServiceItem[] {

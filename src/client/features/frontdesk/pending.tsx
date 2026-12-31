@@ -378,10 +378,13 @@ export function pendingFor(
     roomKey?: string | null;
     /** 按地址认（娱乐接待台录新生乐园门票：挂账，页面上没有来访） */
     url?: string | null;
+    /** 按操作编号认：页顶提醒「处理这一笔」，就是那一笔 */
+    opKey?: string | null;
   } = {},
 ) {
   return list.find((p) => {
     if (p.type !== type) return false;
+    if (table.opKey) return p.key === table.opKey;
     if (table.url) return p.url === table.url;
     // 房态点单（回测整改 P08）：按房间认，同一间房上不能另起一笔（只为点单来看房态的账号拿不到来访）
     if (type === 'room_order') return !!table.roomKey && p.url === roomOrderUrl(table.roomKey);
@@ -575,6 +578,13 @@ export function useFrontdeskOp<T>(opts: {
   roomKey?: string | null;
   /** 按地址认（娱乐接待台录新生乐园门票） */
   url?: string | null;
+  /** 按操作编号认（页顶提醒就地处理那一笔） */
+  opKey?: string | null;
+  /**
+   * 什么时候算「这一页在管」（页顶提醒就不再列）：always 是钩子挂着就算；panel 是处理区（PendingPanel）画出来了才算。
+   * 处理区只在某个页签、选中某间房时才画的页面写 panel——原来一打开房态、钟房、泡池，这一笔就从页顶消失，页面上也没画，谁都看不到了
+   */
+  claim?: 'always' | 'panel';
   staffName: string;
   pick: Pick<T>;
   /** 填好的内容还在这一页上（菜篮、加项目的框）：没加上的先由这一页自己写着，离开了、内容没了才列到顶上（BK16）。不给就是只弹一下提示，马上列 */
@@ -594,21 +604,23 @@ export function useFrontdeskOp<T>(opts: {
       technicianId: opts.technicianId,
       roomKey: opts.roomKey,
       url: opts.url,
+      opKey: opts.opKey,
     }) ?? null;
   const [state, setState] = useState<OpState>({ phase: 'idle' });
   const qc = useQueryClient();
   const { pick } = opts;
   const pendingKey = pending?.key;
   const claimedKey = useRef<string | null>(null);
+  const byPanel = opts.claim === 'panel';
   useEffect(() => {
     if (!pendingKey) return;
     claimedKey.current = pendingKey;
-    setClaimed(pendingKey, true);
+    if (!byPanel) setClaimed(pendingKey, true);
     return () => {
       claimedKey.current = null;
-      setClaimed(pendingKey, false);
+      if (!byPanel) setClaimed(pendingKey, false);
     };
-  }, [pendingKey]);
+  }, [pendingKey, byPanel]);
 
   // 没加上的单（防并发 BK16，unplaced.ts）：这一处刚被拒绝、还没加上的那几条
   const unplaced = useRef(new Set<string>());
@@ -832,7 +844,7 @@ export function useFrontdeskOp<T>(opts: {
   const takeBack = useCallback((target: string) => fromOrderPage(target).forEach((k) => unplaced.current.add(k)), []);
   const lastRefused = useCallback(() => refused.current, []);
 
-  return { pending, state, submit, retry, check, abandon, reconcile, clearError, giveUp, takeBack, lastRefused, busy: state.phase === 'busy', locked: !!pending || state.phase === 'busy' };
+  return { pending, state, submit, retry, check, abandon, reconcile, clearError, giveUp, takeBack, lastRefused, byPanel, busy: state.phase === 'busy', locked: !!pending || state.phase === 'busy' };
 }
 
 /** 对话框里的待确认处理区：查回 / 按原内容重新提交 / 确认作废 */
@@ -842,6 +854,13 @@ export function PendingPanel<T>({ op, onResolved }: { op: ReturnType<typeof useF
     const r = await fn();
     if (r) onResolved(r);
   };
+  // 处理区画着的时候由这里管，页顶提醒不重复列；收起来、换到别的页签就还给页顶（claim: 'panel'）
+  const mine = op.byPanel ? p?.key : undefined;
+  useEffect(() => {
+    if (!mine) return;
+    setClaimed(mine, true);
+    return () => setClaimed(mine, false);
+  }, [mine]);
   // 出现待确认记录（刚提交失败、或重新打开对话框）时自动只读查回一次：已生效的直接完成，查不到的继续待确认
   const autoChecked = useRef<string | null>(null);
   useEffect(() => {

@@ -5,7 +5,7 @@ import { test } from './steps';
 import { calendarDateOf, clockTextOf, DEFAULT_STORE_TIMEZONE, isValidTimeZone, offsetTextOf, zonedParts, zonedTime } from '../src/shared/business-date';
 import { loadTimeZone } from '../src/server/lib/dates';
 import { clockSkewText, localClockSkewMs, noteServerTime } from '../src/client/lib/serverClock';
-import { parseStoreWall, storeMinuteOfDay, storeToday, storeWallValue } from '../src/client/lib/storeTime';
+import { bookingStartsAt, parseStoreWall, storeMinuteOfDay, storeToday, storeWallValue } from '../src/client/lib/storeTime';
 import { displayTimeZone, formatClock, formatDate, formatDateTime, formatFullDateTime, formatRecent, formatTime, setDisplayTimeZone } from '../src/client/lib/utils';
 import { TEST_PROCESS_TZ } from './app-only-env';
 
@@ -294,5 +294,14 @@ describe('服务器时钟抗墙钟跳变与高延迟过滤（lib/serverClock、l
     await api.get('/api/canteen-terminal/me');
     // 高延迟 6 秒的不对称样本被丢弃，serverNowMs 仍精准指向 serverBase + 6200（不会被拉慢 3 秒）
     expect(clock.serverNowMs()).toBe(serverBase + 6_200);
+  });
+});
+
+describe('团体预约填的「营业日 + 几点」按门店时区换成时刻（试营业前排查 2026-12-31：原来按这台电脑的时区，电脑时区不对整批差几个钟头）', () => {
+  it('白天的就是当天；营业跨零点的，早于开门的算第二天凌晨；跨年照算', () => {
+    setDisplayTimeZone(SH);
+    expect(bookingStartsAt('2027-01-01', '14:30', '10:00', '02:00')).toBe('2027-01-01T06:30:00.000Z');
+    expect(bookingStartsAt('2026-12-31', '01:00', '10:00', '02:00')).toBe('2026-12-31T17:00:00.000Z');
+    expect(bookingStartsAt('2026-12-31', '08:00', '08:00', '22:00')).toBe('2026-12-31T00:00:00.000Z');
   });
 });

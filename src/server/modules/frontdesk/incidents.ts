@@ -104,10 +104,11 @@ export async function createIncident(deps: Deps, visitId: number, raw: IncidentI
         amount = input.amount;
       }
     } else if (input.kind === 'surcharge') {
-      // 值班经理及以上直接加收；别人要带当场授权（没带的在挂账之前就拒绝，不做无用功）
+      // 值班经理及以上直接加收；别人要带当场授权（没带的在挂账之前就拒绝，不做无用功）。
+      // 发卡台不做当场授权（店主 2026-12-02，docs/FRONTLINE_MERGE.md），拒绝的话就照页面上做得到的说：请有权限的人用自己的账号做
       const direct = can(ctx.actor, 'auth.checkinRisk');
       if (!direct && !input.grantId) {
-        throw unprocessable('SURCHARGE_AUTH_REQUIRED', '超时加收要值班经理、店总或店主当场授权', { visitId: visit.id, amount: input.amount });
+        throw unprocessable('SURCHARGE_AUTH_REQUIRED', '超时加收要前厅部负责人、值班经理及以上用自己的账号做', { visitId: visit.id, amount: input.amount });
       }
       // 走原来的挂账：一条手动金额的明细（来访 → 账单；编号由挂账那一步写下，类型记成 visit_incident）
       const post: PostInputParsed = {

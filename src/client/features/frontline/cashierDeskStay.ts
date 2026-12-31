@@ -6,6 +6,7 @@
  * 已经先付够了的（全额是 0）不带。发票（CX14）：谁付款谁开、离场时开，替别人先付的也算付款人的。
  */
 import { useQuery, useQueryClient } from '@tanstack/react-query';
+import { PAYMENT_METHODS } from '@shared/labels';
 import { formatYuan } from '@shared/money';
 import { checkoutReceivedOf, isPosRef, type CheckoutDetail } from '@shared/checkout';
 import { normalizeTagCode } from '@shared/frontdesk';
@@ -245,10 +246,16 @@ export function invoiceLines(o: { paid: number; stays: readonly { tagCode: strin
   return out;
 }
 
-/** 结清以后这张结账单的发票几行：实收不含优惠类；别人替这几张先付、这次抵掉的（按押金编号对上抵扣行）由付款人开，不算进来 */
+/**
+ * 结清以后这张结账单的发票几行，与服务端能开的同一个口径（sales-invoices.ts：只算现金类收款）：储值在充值时开（CW13）、挂账按对方回款开，
+ * 不算进来，另写一行说清去哪开（试营业前排查：原来把储值也算进「可开发票」，照着申请会被拒）；别人替这几张先付、这次抵掉的
+ * （按押金编号对上抵扣行）由付款人开
+ */
 export function checkoutInvoice(detail: CheckoutDetail, stays: readonly { tagCode: string; amount: number }[], deposits: readonly TagDeposit[] | undefined): string[] {
-  const NOT_PAID = new Set(['discount', 'line_discount', 'member_discount', 'store_coupon', 'count_card', 'coupon', 'company', 'on_account']);
-  const paid = detail.payments.reduce((n, p) => (NOT_PAID.has(p.method) ? n : n + p.amount), 0);
+  const sum = (method: string) => detail.payments.reduce((n, p) => (p.method === method ? n + p.amount : n), 0);
+  const paid = PAYMENT_METHODS.reduce((n, m) => n + sum(m), 0);
+  const [byCard, onAccount] = [sum('wallet'), sum('on_account')];
+  const elsewhere = [...(byCard > 0 ? [`会员储值付的 ${formatYuan(byCard)} 不在这里开：充值时开`] : []), ...(onAccount > 0 ? [`挂账的 ${formatYuan(onAccount)} 不在这里开：对方回款时开`] : [])];
   const paidByOthers = (deposits ?? []).flatMap((d) => {
     if (!d.paidByOther || !d.payerNote) return [];
     const used = Math.min(
@@ -258,5 +265,7 @@ export function checkoutInvoice(detail: CheckoutDetail, stays: readonly { tagCod
     return used > 0 ? [{ payerNote: d.payerNote, amount: used }] : [];
   });
   const others = paidByOthers.reduce((n, d) => n + d.amount, 0);
-  return invoiceLines({ paid: Math.max(0, paid - others), stays, paidByOthers });
+  const lines = invoiceLines({ paid: Math.max(0, paid - others), stays, paidByOthers });
+  // 没有现金类收款、也没有买单不离场的：不写「可开发票 ¥0.00」
+  return [...(elsewhere.length && paid - others <= 0 && !stays.length ? lines.slice(1) : lines), ...elsewhere];
 }

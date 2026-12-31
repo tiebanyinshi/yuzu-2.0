@@ -11,6 +11,7 @@ import type { TagDepositKind } from '@shared/tag-deposit';
 import type { Permission } from '@shared/permissions';
 import type { ServiceItem } from '@shared/types';
 import { pinyinInitials } from '@shared/pinyin-initials';
+import { ticketExtraOf } from '@shared/ticket-pick';
 
 /**
  * 命令（照 demo 收银台的顺序与键位）：带 F 键的默认放在快捷栏上，其余在「更多」和「/」命令里。
@@ -48,6 +49,8 @@ export const CMDS: readonly Cmd[] = [
   { id: 'checks', name: '自检', key: '' },
   { id: 'risk', name: '客人待处理', key: '', alias: ['风险手牌'] },
   { id: 'find', name: '找客人', key: '' },
+  // 2026-12-31 试营业前排查：散桌、包厢的餐费在桌台结，收款岗位的侧栏没有「桌台」；在这里敲桌号回车也到那张桌
+  { id: 'tables', name: '桌台收款', key: '', alias: ['桌台', '餐费', '结桌'] },
   // 店主 2026-12-20 整理命令表：「补录纸质单」名字和「补单」太像、平时用不到，挪出「加东西」，改叫「断网补录」；只有能补录的账号看得到，旧叫法照样敲得到
   { id: 'backfill', name: '断网补录', key: '', alias: ['补录纸质单', '补录', '纸质单'], need: 'frontdesk.backfill' },
   // 店主 2026-12-20：收银台分两个入口（取代 12-16 的「一律只记账」）——「下单」照常出单：菜进出品口、按摩进钟房；
@@ -476,14 +479,19 @@ export function remarkKeyFor(prev: { sig: string; key: string } | null, sig: str
 
 /**
  * 收、退押金之前先说明为什么办不了（同旧版押金框：要「前台挂账」权限，店里要求先开班时要先开班）；能办是 null。
- * 只是事先说明，服务端照样核对
+ * 只是事先说明，服务端照样核对。what：外出（锁牌收预付）也走这一道，说的是「办外出」，不提押金（试营业前排查，2026-12-31）
  */
-export function depositBlock(canOperate: boolean, shift: { required: boolean; loading: boolean; ready: boolean; checkMessage?: string | null }): { title: string; body?: string } | null {
-  if (!canOperate) return { title: '这个账号不能收、退押金', body: '要有「前台挂账」权限的同事办' };
+export function depositBlock(
+  canOperate: boolean,
+  shift: { required: boolean; loading: boolean; ready: boolean; mayOpen?: boolean; checkMessage?: string | null },
+  what = '收、退押金',
+): { title: string; body?: string } | null {
+  if (!canOperate) return { title: `这个账号不能${what}`, body: '要有「前台挂账」权限的同事办' };
   if (!shift.required || shift.ready) return null;
-  if (shift.loading) return { title: '正在查班次，稍等再收、退押金' };
+  if (shift.mayOpen === false) return { title: `这个账号不能${what}`, body: '要当班收银的同事办：请客人带手牌到收银台' };
+  if (shift.loading) return { title: `正在查班次，稍等再${what}` };
   if (shift.checkMessage) return { title: shift.checkMessage, body: '请到交班页重试' };
-  return { title: '还没开班', body: '收、退押金要先开班：按 F12 进收款时在中间开班，或敲 /交班 去交班页开班' };
+  return { title: '还没开班', body: `${what}要先开班：按 F12 进收款时在中间开班，或敲 /交班 去交班页开班` };
 }
 
 /**
@@ -499,3 +507,16 @@ export function lineOpBlock(kind: 'free' | 'rate' | 'price' | 'void' | 'restore'
 
 /** 这个账号能用的命令（命令表里带 need 的要有那个权限） */
 export const cmdsFor = (can: (p: Permission) => boolean): readonly Cmd[] => CMDS.filter((c) => !c.need || can(c.need));
+
+type TicketedVisit = Pick<VisitDetail, 'status' | 'ticket'> & { bill: Pick<VisitDetail['bill'], 'amountCents' | 'discountCents'> };
+/**
+ * 账单上要另画的那一行预估门票：只有在店的手牌才画。结过账的，门票已经记在明细里了——原来照画，同一张门票两行、小计翻倍
+ * （两台收银台开着同一张牌，另一台先结了；直接打开结过账的牌也一样。试营业前排查 2026-12-31）
+ */
+export const billTicketOf = (v: TicketedVisit): VisitDetail['ticket'] => (v.status === 'open' ? v.ticket : null);
+
+/** 这张手牌的小计：明细 + 预估的门票与随票另收的餐费、娱乐费 − 门票折扣 − 单项折扣 */
+export function billSubtotalOf(v: TicketedVisit): number {
+  const t = billTicketOf(v);
+  return v.bill.amountCents + (t ? t.amount + ticketExtraOf(t) - (t.discount?.discount ?? 0) : 0) - (v.bill.discountCents ?? 0);
+}

@@ -115,7 +115,7 @@ export function TechnicianPicker({
           没有会做「{item.name}」的技师：能做的项目、等级在「技师名册」里改
         </p>
       ) : (
-        <div className="grid grid-cols-2 gap-2 sm:grid-cols-3">
+        <div className="grid grid-cols-2 gap-2 @md:grid-cols-3">
           {shown.map((t) => {
             // 下单（8.1.37）：轮钟按排位——没上牌、休息、休假、在钟上（或派了没上）的不能按轮钟选；轮不到的服务端会提示排在前面的是谁。
             // 1205-10：未挂牌的不能派钟。补单记成已做完，不看这些

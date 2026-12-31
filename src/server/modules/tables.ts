@@ -25,6 +25,7 @@ import {
   type TableSessionDetail,
   type TablesAdmin,
   type TablesBoard,
+  type TableSessionBrief,
 } from '@shared/dining';
 import type { BillLine } from '@shared/frontdesk';
 import { formatYuan } from '@shared/money';
@@ -67,6 +68,7 @@ import { MAX_SERVICE_FEE_BP } from '@shared/table-charges';
 import { lockAddonLines, pendingAddonsColumn, voidAddonLines, WithAddonsField } from './dish-addon-void';
 import { pendingPartsColumn, servedWithHeldParts } from './part-hold';
 import { markPaper } from './kitchen-screen';
+import { tagTableLineIds, tagTableStats } from './tag-tables';
 import type { TableState } from '@shared/dining-v8115';
 import { assertRoomTypeUsable, roomTypesOf } from './tables-v8224';
 import { activeBuffetAreas, assertNotBuffet, assertSameKindTable, sessionKindFor, zeroBuffetLines, type SessionKind } from './buffet-tables';
@@ -193,6 +195,12 @@ export async function tablesBoard(db: Db, deps: Deps): Promise<TablesBoard> {
         FROM table_sessions s JOIN bills b ON b.id = s.bill_id JOIN staff st ON st.id = s.opened_by LEFT JOIN members m ON m.id = s.member_id
         WHERE s.id IN ${db(ids)}`
     : [];
+  // 平板刷手牌开的台：桌台账单是空的，点了几道、差几份数这一桌记在手牌上的（试营业前排查，2026-12-31）
+  const tagged = await tagTableStats(
+    db,
+    sessions.filter((s) => s.kind === 'tag').map((s) => Number(s.id)),
+  );
+  const withTagDishes = (s: TableSessionBrief | undefined): TableSessionBrief | null => (s ? { ...s, ...tagged.get(Number(s.id)) } : null);
   return {
     serverTime: now.toISOString(),
     businessDate: await businessDate(db as Tx, deps, now),
@@ -202,7 +210,7 @@ export async function tablesBoard(db: Db, deps: Deps): Promise<TablesBoard> {
       ...t,
       maintenanceUntil: t.maintenanceUntil ? new Date(t.maintenanceUntil).toISOString() : null,
       stateSince: t.stateSince ? new Date(t.stateSince).toISOString() : null,
-      session: sessions.find((s) => s.id === sessionId) ?? null,
+      session: withTagDishes(sessions.find((s) => s.id === sessionId)),
       shared: sharedRows.filter((x) => x.tableId === t.id).map(({ tableId: _t, amount, ...x }) => ({ ...x, amount: Number(amount) })),
     })),
   };
@@ -219,14 +227,18 @@ export async function getTableSession(db: Db, id: number): Promise<TableSessionD
     LEFT JOIN members m ON m.id = s.member_id
     WHERE s.id = ${id} AND s.store_id = ${currentStoreId()}`;
   if (!s) throw notFound('开台记录不存在');
+  // 平板刷手牌开的台：桌台账单是空的，明细、没上的菜是这一桌记在手牌账单上的那几条（试营业前排查，2026-12-31）
+  const tagLines = s.kind === 'tag' ? [0, ...(await tagTableLineIds(db, id))] : null;
+  const [tagBill] = tagLines ? await db<{ billId: number }[]>`SELECT bill_id FROM bill_lines WHERE id IN ${db(tagLines)} LIMIT 1` : [];
+  const billId = tagBill?.billId ?? s.billId;
   const rawLines = await db<BillLine[]>`
     SELECT l.id, l.source, l.item_id, l.tier, l.name, l.unit_price, l.quantity, l.amount, l.status, l.post_key, l.business_date,
            l.posted_by AS posted_by_id, p.display_name AS posted_by_name, l.posted_at, l.void_reason, vs.display_name AS voided_by_name,
            l.voided_at, NULL AS backfill, NULL AS technician, l.session_id, l.addon_of, ${lineSkuCodeSql(db, 'l')} AS sku_code,
            (SELECT json_build_object('status', k.status, 'note', k.note, 'orderNo', k.order_no) FROM kitchen_items k WHERE k.bill_line_id = l.id) AS kitchen
     FROM bill_lines l JOIN staff p ON p.id = l.posted_by LEFT JOIN staff vs ON vs.id = l.voided_by
-    WHERE l.bill_id = ${s.billId} ORDER BY l.id`;
-  const discounts = await lineDiscountInfoOf(db, s.billId);
+    WHERE l.bill_id = ${billId} ${tagLines ? db`AND l.id IN ${db(tagLines)}` : db``} ORDER BY l.id`;
+  const discounts = await lineDiscountInfoOf(db, billId);
   const lines: BillLine[] = rawLines.map((l) => ({ ...l, discount: discounts.get(Number(l.id)) ?? null }));
   // 8.1.17：写账单那一行的名字（多档的带档名）；带上它的加料（退菜时问要不要一起退）
   // 厨房屏停用（菜品 SKU 表第 2 批 2c，SM22）：在厨房做的菜出单就算已出餐，标出来，催菜打「催单」
@@ -238,14 +250,15 @@ export async function getTableSession(db: Db, id: number): Promise<TableSessionD
              l.posted_by, l.posted_at,
              l.addon_of, ${pendingAddonsColumn(db)}, k.hold, k.urgent, k.takeaway, k.served_qty, ${pendingPartsColumn(db)}
       FROM kitchen_items k JOIN bill_lines l ON l.id = k.bill_line_id
-      WHERE k.table_session_id = ${id} AND (k.status IN ('queued', 'cooking', 'done') OR ${servedWithHeldParts(db)}) ORDER BY k.id`,
+      WHERE ${tagLines ? db`k.bill_line_id IN ${db(tagLines)}` : db`k.table_session_id = ${id}`} AND (k.status IN ('queued', 'cooking', 'done') OR ${servedWithHeldParts(db)}) ORDER BY k.id`,
   );
+  const amount = tagLines ? lines.reduce((sum, l) => sum + (l.status === 'active' ? (l.discount?.finalAmount ?? l.amount) : 0), 0) : s.amount;
   const moves = await db<TableSessionDetail['moves']>`
     SELECT ft.name AS from_table, tt.name AS to_table, mv.reason, st.display_name AS operator_name, mv.created_at AS at
     FROM table_session_moves mv JOIN dining_tables ft ON ft.id = mv.from_table_id JOIN dining_tables tt ON tt.id = mv.to_table_id
     JOIN staff st ON st.id = mv.operator_id WHERE mv.session_id = ${id} ORDER BY mv.id`;
   const { memberId, memberNo, memberName, mergedInto, ...rest } = s;
-  return { ...rest, member: memberId ? { id: memberId, memberNo: memberNo!, name: memberName! } : null, lines, pending, moves, ...(await mergeInfoOf(db, s.id, mergedInto)) };
+  return { ...rest, amount, member: memberId ? { id: memberId, memberNo: memberNo!, name: memberName! } : null, lines, pending, moves, ...(await mergeInfoOf(db, s.id, mergedInto)) };
 }
 
 // ───────────────────────── 开台、改人数、转台、撤台 ─────────────────────────
@@ -1113,8 +1126,8 @@ export async function checkoutTables(deps: Deps, raw: unknown, ctx: OpContext): 
     await tx`UPDATE bills SET status = 'settled', closed_at = ${at} WHERE id IN ${tx(billIds)}`;
     await tx`UPDATE table_sessions SET status = 'settled', closed_at = ${at}, closed_by = ${ctx.actor.id} WHERE id IN ${tx(ids)}`;
     // 8.1.15（块 B1）：桌台先待清台（餐饮规则可以关：关了结账后直接可用，与原来一样）。
-    // 餐厅第 4 批：包房结单的单在结单时包房就待清台了，之后清过台、开给下一拨客人的不再标回待清台
-    await markTablesDirty(tx, [...new Set([...locked.values()].filter((s) => s.parkKind !== 'close').map((s) => s.tableId))], at);
+    // 转挂账、包房结单的单早就不占桌了（结单时包房已经标过待清台）：之后清过台、开给下一拨客人的不再标回待清台（试营业前排查，2026-12-31：转挂账的原来漏了）
+    await markTablesDirty(tx, [...new Set([...locked.values()].filter((s) => !s.parkedAt).map((s) => s.tableId))], at);
     await saveKey(tx, key, 'table_checkout', requestHash, checkoutId, ctx.actor.id);
     await auditOp(tx, ctx, {
       action: 'frontdesk_checkout',

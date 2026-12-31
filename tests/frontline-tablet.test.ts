@@ -142,6 +142,67 @@ test('出品单按桌归成一行', async ({ step }) => {
   });
 });
 
+// 试营业前排查（2026-12-31）：原来只按桌名归，上一拨没划掉的菜并进新开的这一拨，新客人一坐下就显示「还差 n 道」
+test('同一张桌换了客人：上一拨没划掉的菜不算新开的这一拨（按开台分）', async ({ step }) => {
+  const names = (rows: ReturnType<typeof buildRows>) => rows.map((r) => [r.label, r.open.map((k) => k.name)]);
+  const old = { status: 'done', doneAt: ago(60), createdAt: ago(60) } as const;
+  await step('桌台开的台：上一拨结了账、又开给下一拨，只列现在这一拨的；转挂账走的（没结账、桌子已经给了别人）也不混进来', () => {
+    const rows = buildRows(
+      [
+        item({ tableName: 'A01', tableSessionId: 8, name: '上一拨的鸡', visitClosed: true, ...old }),
+        item({ tableName: 'A01', tableSessionId: 9, name: '这一拨的面' }),
+        item({ tableName: 'A02', tableSessionId: 5, name: '转挂账的鱼', ...old }),
+      ],
+      [table('A01', { id: 9, guests: 2 }), table('A02', { id: 10, guests: 4 })],
+      NOW,
+      15,
+    );
+    expect(names(rows)).toEqual([
+      ['A01', ['这一拨的面']],
+      ['A02', []],
+    ]);
+    expect(rows[0]!.closedTags).toEqual([]);
+    expect(allStuck(rows)).toEqual([]);
+  });
+  await step('拼台的几拨都坐在这张桌上：都列；桌台看板还没刷新、刚开的台点的菜也照样列', () => {
+    const shared = { ...table('A01', { id: 9, guests: 2 }), shared: [{ id: 7, sessionNo: 'T2', guests: 1, guestLabel: '', amount: 0 }] };
+    expect(names(buildRows([item({ tableName: 'A01', tableSessionId: 7, name: '拼台的粥' })], [shared], NOW, 15))).toEqual([['A01', ['拼台的粥']]]);
+    expect(names(buildRows([item({ tableName: 'A01', tableSessionId: 12, name: '刚开台的面' })], [table('A01', { id: 9, guests: 2 })], NOW, 15))).toEqual([['A01', ['刚开台的面']]]);
+  });
+  await step('平板刷手牌开的台：同一次开台里客人先结了账，没上的照样列、写已结账离店；清了台、开给下一张手牌以后不再算', () => {
+    const chicken = item({ deliverTo: 'A05', tagSessionId: 20, tagCode: 'A8061', name: '手牌的鸡', visitClosed: true, ...old });
+    const [before] = buildRows([chicken], [table('A05', { id: 20, guests: 2 })], NOW, 15);
+    expect(before!.open).toHaveLength(1);
+    expect(before!.closedTags).toEqual(['A8061']);
+    const cleared = { ...chicken, tableCleared: true };
+    expect(names(buildRows([cleared, item({ deliverTo: 'A05', tagSessionId: 21, tagCode: 'A8062', name: '下一位的面' })], [table('A05', { id: 21, guests: 1 })], NOW, 15))).toEqual([
+      ['A05', ['下一位的面']],
+    ]);
+    expect(buildRows([cleared], [table('A05')], NOW, 15)).toEqual([]);
+  });
+  await step('清了台但客人还在店：菜归到他的手牌一行，不并进那张桌', () => {
+    const rows = buildRows([item({ deliverTo: 'A05', tagSessionId: 20, tagCode: 'A8061', name: '还没上的面', tableCleared: true })], [table('A05', { id: 22, guests: 3 })], NOW, 15);
+    expect(names(rows)).toEqual([
+      ['A05', []],
+      ['手牌 A8061', ['还没上的面']],
+    ]);
+  });
+  await step('没记是哪次开台的（坐在桌边用手牌点的）：客人结账走了、桌子后来又开给别人的不算；同一拨的照旧列', () => {
+    const t = [table('A06', { id: 30, guests: 2 })]; // 30 分钟前开的台
+    expect(names(buildRows([item({ deliverTo: 'A06', name: '早走的', visitClosed: true, ...old })], t, NOW, 15))).toEqual([['A06', []]]);
+    expect(names(buildRows([item({ deliverTo: 'A06', name: '刚结账的', visitClosed: true, createdAt: ago(10) })], t, NOW, 15))).toEqual([['A06', ['刚结账的']]]);
+    expect(names(buildRows([item({ deliverTo: 'A06', name: '先点后开台的', ...old })], t, NOW, 15))).toEqual([['A06', ['先点后开台的']]]);
+  });
+  await step('结了账、桌子还没清：没上的照样列；「结账后先待清台」开着、桌子已经清好的不再列', () => {
+    const k = item({ tableName: 'A07', tableSessionId: 40, tagCode: null, name: '没上的汤', visitClosed: true, ...old });
+    const dirty = { ...table('A07'), state: 'dirty' as const };
+    expect(names(buildRows([k], [dirty], NOW, 15, true))).toEqual([['A07', ['没上的汤']]]);
+    expect(buildRows([k], [dirty], NOW, 15, true)[0]).toMatchObject({ paid: true, closedTags: [] });
+    expect(names(buildRows([k], [table('A07')], NOW, 15, false))).toEqual([['A07', ['没上的汤']]]);
+    expect(buildRows([k], [table('A07')], NOW, 15, true)).toEqual([]);
+  });
+});
+
 describe('卡住了（需求方 3 A：按每一步，能用现成数据算的就算）', () => {
   it('待做、制作中按下单 warnMinutes 分钟没出餐；等叫不算', () => {
     expect(stuckOf(item({ createdAt: ago(14) }), NOW, 15)).toBeNull();

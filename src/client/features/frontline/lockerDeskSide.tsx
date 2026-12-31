@@ -8,6 +8,7 @@ import { CABINET_TIER_LABELS, cabinetTierOf, idleMinutesOf, TAG_EXCEPTION_LABELS
 import {
   LOCKER_CLOTHES_MODE_LABELS,
   LOCKER_LOCK_KIND_LABELS,
+  LOCKER_REMOTE_FRESH_MINUTES,
   LOCKER_REMOTE_MODE_LABELS,
   LOCKER_REMOTE_RUN_LABELS,
   LOCKER_STATE_LABELS,
@@ -30,6 +31,7 @@ import { Kbd } from '../../components/ui';
 import { RecentEmpty, RecentText, recentTone, SIDE_BOX } from './deskSideParts';
 import { idleText, phoneStateText, stayText, TAG_OP_LABELS, zoneTitle, zoneKeyOf } from './lockerDeskModel';
 import type { LockerDeskPending } from './lockerDeskPending';
+import { NEED_TAGS } from './tagPoolAccess';
 
 /** 各状态的颜色（柚子的主题色；room-* 四色只给房态用，tests/room-colors.test.ts） */
 export const STATE_STYLE: Record<LockerState, string> = {
@@ -503,7 +505,7 @@ export function EncoderBox({
               className={cn('tap relative mt-1 h-9 rounded-full border px-3 text-[13px] font-semibold', canClear ? 'border-line-strong bg-card' : 'border-line bg-paper-2 text-ink-3')}
               data-testid="locker-card-clear"
             >
-              清卡（写原因）{canClear ? '' : ' · 要「维护手牌池」权限'}
+              清卡（写原因）{canClear ? '' : ` · ${NEED_TAGS}`}
             </button>
           )}
         </dl>
@@ -547,7 +549,9 @@ export function TaigeSyncBox({
 }) {
   const s = overview?.summary;
   const actionable = s ? s.failed + s.pending + s.modeMismatch : 0;
-  const onlineOk = s ? Math.max(0, s.total - s.fault) : 0;
+  // 只数这一刻真的报着正常的：柜况过期（桥连不上）时锁好坏不知道，不能写成全店正常（试营业前排查，2026-12-31）
+  const onlineOk = overview ? overview.items.filter((x) => x.remoteRunStatus === 'ok').length : 0;
+  const stale = !!overview?.enabled && overview.items.some((x) => x.remoteReportedAt) && !overview.items.some((x) => x.remoteRunStatus);
   return (
     <section className={SIDE_BOX} data-testid="locker-taige-sync">
       <div className="flex items-center justify-between gap-2">
@@ -592,6 +596,11 @@ export function TaigeSyncBox({
         </div>
       ) : (
         <p className="mt-1 text-[12.5px] text-ink-3">正在读取泰格衣柜同步状态……</p>
+      )}
+      {stale && (
+        <p className="mt-1.5 text-[12.5px] font-semibold text-yuzu-deep" data-testid="locker-sync-stale">
+          {LOCKER_REMOTE_FRESH_MINUTES} 分钟没收到柜况，柜锁桥可能断了：锁好坏先当不知道，发牌照常
+        </p>
       )}
       <div className="mt-2 flex flex-wrap gap-1.5">
         <button
@@ -724,9 +733,9 @@ export function RulesBox() {
       <ul className="mt-1.5 list-disc space-y-1 pl-4 text-[12.5px] text-ink-2">
         <li>柜号就是手牌号；滴手牌（读卡器）= 找到这张牌的柜。发卡器读卡（F9）是写卡清卡用的，不是找柜。</li>
         <li>在用的柜不能锁、不能报修、不能暂停：先在发卡台给客人换牌并勾「锁定原手牌」。</li>
-        <li>锁定、解锁、报修、修好了、暂停、恢复都写原因；锁定前台能做，别的要值班经理及以上（「维护手牌池」）。</li>
+        <li>锁定、解锁、报修、修好了、暂停、恢复都写原因；锁定前台能做，解锁归前厅部负责人及以上，报修、修好了、暂停、恢复{NEED_TAGS}（店主在后台「岗位权限」里给）。</li>
         <li>柜况页与衣柜远程开柜 / 泰格同步权限面向前厅部（含普通员工）、总经办、技术支持部与总裁；在用的柜开之前再确认一次客人在场。</li>
-        <li>写卡、清卡、释放手机柜仍需值班经理及以上（「维护手牌池」）；锁牌外出不锁衣柜，反结账恢复在店默认不自动解锁。</li>
+        <li>写卡、清卡、远程开与释放手机柜也{NEED_TAGS}；锁牌外出不锁衣柜，反结账恢复在店默认不自动解锁。</li>
         <li>开柜、写卡、清卡没收到回话的不说没成：开柜到柜前看，写卡清卡放卡读一次核对。</li>
         <li>选中任意衣物柜、VIP 柜或手机柜后刷万能卡，可应急开柜并实时记入「万能卡」独立操作日志。</li>
       </ul>

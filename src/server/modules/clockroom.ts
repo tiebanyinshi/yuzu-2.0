@@ -413,7 +413,8 @@ export async function attachSessions(
         const prices = await tx<{ tier: 'standard' | 'professional' | 'premium' }[]>`SELECT tier FROM service_item_prices WHERE item_id = ${l.itemId}`;
         const [cat] = await tx<{ category: string }[]>`SELECT category FROM service_items WHERE id = ${l.itemId}`;
         const itemShape = { id: l.itemId, category: cat!.category, prices: prices.length ? prices : [{ tier: 'standard' as const }] };
-        const fixed = check.fixedTier;
+        // 价格档已经定了的（补派、转钟、排队的钟），或者这一单客人点了档的（SessionLine.tier）：只和做得了这一档的技师比
+        const fixed = check.fixedTier ?? l.tier;
         const excluded = check.excludeId;
         // 8.1.38：只和同工种的比（中医的轮钟不会因为 SPA 队列里有人排在前面而要跳过）。
         // 第 4 批（JF1）：和他有共同工种（主或兼）的都比——兼做足疗的人排在前面、也做得了这个项目，就该先派他（待确认：项目不带工种，按「共同工种 + 做得了这个项目」认）

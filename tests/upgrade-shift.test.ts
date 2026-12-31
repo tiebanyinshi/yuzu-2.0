@@ -200,6 +200,10 @@ beforeAll(async () => {
   await sql`CREATE TABLE room_categories (store_id bigint, source text, business_types text[], active boolean, deleted_at timestamptz)`;
   // 现版本发牌时核对手牌柜是不是暂停使用 / 维修中（260 才有这两列）：写入期间临时加列（都是正常），迁移前删掉
   await sql`ALTER TABLE hand_tags ADD COLUMN service_status text NOT NULL DEFAULT 'normal', ADD COLUMN service_note text`;
+  // 现版本客人离店时给用过的柜标「待打扫」（没接泰格桥也标，试营业前排查 2026-12-31；柜锁状态表 1167、手牌的删除时间 260 才有）：
+  // 写入期间临时加列、建最小的空表，迁移前删掉
+  await sql`ALTER TABLE hand_tags ADD COLUMN deleted_at timestamptz`;
+  await sql`CREATE TABLE locker_sync_states (tag_id bigint PRIMARY KEY, store_id bigint, tag_code text, desired_mode text, desired_seq bigint, desired_source text, desired_reason text, desired_at timestamptz, applied_mode text, sync_status text, last_error text, retry_count integer, next_retry_at timestamptz, updated_at timestamptz)`;
   const deps = { sql, config };
   const as = (id: number, username: string): Actor => ({ id, username, displayName: username, role: username === 'owner' ? 'owner' : 'clerk', duties: [], mustChangePassword: false });
   const cash = (amount: number) => ({ idempotencyKey: randomUUID(), memberId, planId: null, paidAmount: amount, bonusAmount: 0, paymentMethod: 'cash' as const, paymentConfirmed: true as const });
@@ -276,7 +280,8 @@ beforeAll(async () => {
   await sql`ALTER TABLE visit_groups DROP COLUMN group_booking_id`;
   await sql`DROP TABLE tag_deposits`;
   await sql`DROP TABLE bill_supplements`;
-  await sql`ALTER TABLE hand_tags DROP COLUMN service_status, DROP COLUMN service_note`;
+  await sql`ALTER TABLE hand_tags DROP COLUMN service_status, DROP COLUMN service_note, DROP COLUMN deleted_at`;
+  await sql`DROP TABLE locker_sync_states`;
   await sql`DROP TABLE bookings`;
   await sql`DROP TABLE visit_incidents`;
   await sql`DROP TABLE pay_refunds`;

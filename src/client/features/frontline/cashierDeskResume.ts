@@ -8,7 +8,16 @@ import { useEffect } from 'react';
 import { useNavigate, useSearchParams } from 'react-router';
 import { FRONTLINE_PATHS } from './frontlinePaths';
 
-export function useCashierDeskResume(o: { selectedId: number | null; v: { id: number } | null; open: boolean; paying: boolean; startPay: () => void; setRecordsId: (id: number) => void }) {
+export function useCashierDeskResume(o: {
+  selectedId: number | null;
+  v: { id: number } | null;
+  open: boolean;
+  /** 打开的这张勾上了没有（useScannedTags 的 opened） */
+  ticked: boolean;
+  paying: boolean;
+  startPay: () => void;
+  setRecordsId: (id: number) => void;
+}) {
   const [params, setParams] = useSearchParams();
   const navigate = useNavigate();
   const resume = params.get('resume');
@@ -26,11 +35,13 @@ export function useCashierDeskResume(o: { selectedId: number | null; v: { id: nu
     }
     if (resume === 'checkin' || resume === 'visit_incident') return void navigate(`${FRONTLINE_PATHS.frontdesk}?${params}`, { replace: true });
     if (o.selectedId && !o.v) return;
+    // 账已经在手上（刚在发卡台、左栏看过这张）的，打开的这一拍还没勾上：等它勾上再进收款，不然报「一张手牌都没勾」、去处理也用掉了（同发卡台带来的外出，试营业前排查，2026-12-31）
+    if (resume === 'checkout' && o.v && o.open && !o.ticked) return;
     if (resume === 'checkout' && o.v && o.open && !o.paying) o.startPay();
     const next = new URLSearchParams(params);
     next.delete('resume');
     next.delete('c');
     setParams(next, { replace: true });
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [resume, o.selectedId, o.v?.id]);
+  }, [resume, o.selectedId, o.v?.id, o.ticked]);
 }

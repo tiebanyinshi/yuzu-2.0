@@ -10,6 +10,7 @@ import type { useToast } from '../../components/Toast';
 import type { useAskPick } from './cashierDeskCard';
 import type { useCmdSearch } from './cashierDeskQuickbar';
 import type { Ask, MidTab, PayStep, payMethodsOf } from './cashierDeskModel';
+import { goTable } from './cashierDeskTables';
 
 type Set<T> = Dispatch<SetStateAction<T>>;
 type CmdSearch = ReturnType<typeof useCmdSearch>;
@@ -70,12 +71,13 @@ type TagNav = {
   goTab: (k: MidTab) => void;
   toast: ReturnType<typeof useToast>;
   inputRef: RefObject<HTMLInputElement | null>;
+  navigate: (to: string) => unknown;
 };
 
 export function deskSearchHandlers(a: AskPay, b: CmdItem, c: TagNav) {
   const { ask, askPick, askDone, askEnter, setAskText, setAskCur, paying, payStep, payMs, payIdx, setPayM, setPayText, payGo, payEsc } = a;
   const { cmd, setCmd, cmdMatches, setCmdCur, cmdPick, runCmd, itemQ, setItemQ, setItemCur, itemPick, itemMatches, addItem } = b;
-  const { q, setQ, setCursor, matches, primary, inStore, tags, boardReady, histRows, v, open, result, addScanned, openTag, setLookup, setRiskOnly, goTab, toast, inputRef } = c;
+  const { q, setQ, setCursor, matches, primary, inStore, tags, boardReady, histRows, v, open, result, addScanned, openTag, setLookup, setRiskOnly, goTab, toast, inputRef, navigate } = c;
   /** 敲字：就地问一句、收款、「/」命令、项目、牌号，各走各的 */
   const onSearchChange = (e: ChangeEvent<HTMLInputElement>) => {
     if (ask) {
@@ -179,7 +181,7 @@ export function deskSearchHandlers(a: AskPay, b: CmdItem, c: TagNav) {
       if (v && open && !result) {
         const t = primary ?? uniqueTagMatch(inStore, q);
         if (t) addScanned(t);
-        else toast({ tone: 'error', title: `在店的手牌里没有「${q}」`, body: '这一组照旧在结账；放下这组按两次 Esc' });
+        else void goTable(q, { navigate, toast, none: { title: `在店的手牌里没有「${q}」`, body: '这一组照旧在结账；放下这组按两次 Esc' } });
         setQ('');
         return;
       }
@@ -190,7 +192,7 @@ export function deskSearchHandlers(a: AskPay, b: CmdItem, c: TagNav) {
         setQ('');
         goTab('lines');
         inputRef.current?.blur();
-      } else toast({ tone: 'error', title: `没有牌号「${q}」`, body: '在店的、空着的、今天结过账的手牌里都没有' });
+      } else void goTable(q, { navigate, toast, none: { title: `没有牌号「${q}」`, body: '在店的、空着的、今天结过账的手牌里都没有' } });
     } else if ((e.key === 'ArrowDown' || e.key === 'ArrowUp') && !q && v && open) {
       // 结账中输入框空着：↑↓ 选明细（含门票），和焦点不在输入框时一样
       e.preventDefault();

@@ -33,6 +33,7 @@ import { useKeyedSubmit, useSubmit } from '../../lib/useSubmit';
 import { announce } from '../../lib/tabSignal';
 import { sendErpOp } from '../../lib/erpPending';
 import { useCan, useSession } from '../../lib/session';
+import { parseStoreWall } from '../../lib/storeTime';
 import { cn, formatDateTime, formatFullDateTime, uuid } from '../../lib/utils';
 import { ErpPendingPanel } from '../../components/ErpPendingPanel';
 import { Dialog, DialogActions } from '../../components/Overlay';
@@ -1237,7 +1238,7 @@ function PublishDialog({
   const toast = useToast();
   const [note, setNote] = useState('');
   const { busy, submit } = useSubmit((e) => toast({ tone: 'error', title: errorMessage(e) }));
-  // 定时发布（8.1.2，GZ27）：现在生效，或定在以后某个时候（这台电脑的时间）
+  // 定时发布（8.1.2，GZ27）：现在生效，或定在以后某个时候（门店时间）
   const [when, setWhen] = useState<'now' | 'later'>('now');
   const [at, setAt] = useState('');
   const red = issues.filter((i) => i.level === 'error');
@@ -1247,7 +1248,7 @@ function PublishDialog({
       toast({ tone: 'error', title: '写一句改了什么（版本列表里看得到）' });
       return;
     }
-    const effectiveAt = when === 'later' && at ? new Date(at).toISOString() : null;
+    const effectiveAt = when === 'later' ? (parseStoreWall(at)?.toISOString() ?? null) : null;
     if (when === 'later' && !effectiveAt) {
       toast({ tone: 'error', title: '选一个生效的时间' });
       return;

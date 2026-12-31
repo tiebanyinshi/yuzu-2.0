@@ -55,7 +55,15 @@ import { currentStoreId, runInStore } from '../lib/store-context';
 import { withTx } from '../lib/tx';
 import { parse } from '../lib/validate';
 import { businessDate, wakeMasterTagLogWatchers, withMasterCardSyncLock } from './frontdesk/index';
-import { getClothesSyncOverview, reconcileClothesLockers, recordBridgeCabinetStatus, retryFailedClothesSync, syncClothesManual, updateClothesCleaningState } from './locker-sync';
+import {
+  getClothesSyncOverview,
+  MANUAL_RETRY_BUDGET_MS,
+  reconcileClothesLockers,
+  recordBridgeCabinetStatus,
+  retryFailedClothesSync,
+  syncClothesManual,
+  updateClothesCleaningState,
+} from './locker-sync';
 
 const idParam = z.object({ id: z.coerce.number().int().positive() });
 const CleanInput = z.object({ clientKey: z.uuid('缺少操作编号') });
@@ -196,7 +204,9 @@ export function registerLockerRoutes(app: FastifyInstance, deps: Deps, controlle
     return syncClothesManual(deps, id, mode, reason, ctxOf(req), controller);
   });
 
-  app.post('/api/lockers/sync/retry', { preHandler: guard('frontdesk.lockers') }, async (req) => retryFailedClothesSync(deps, ctxOf(req), controller));
+  app.post('/api/lockers/sync/retry', { preHandler: guard('frontdesk.lockers') }, async (req) =>
+    retryFailedClothesSync(deps, ctxOf(req), controller, { maxDurationMs: MANUAL_RETRY_BUDGET_MS, stopOnUncertain: true }),
+  );
 
   app.post('/api/lockers/sync/reconcile', { preHandler: guard('frontdesk.lockers') }, async (req) => {
     const { pullCards } = parse(ReconcileInput, req.body ?? {});
@@ -439,6 +449,38 @@ async function restoreTag(sql: Sql, tagId: number, note: string): Promise<void> 
 }
 
 /**
+ * 手机柜驱动拿掉以后（LOCKER_DRIVER 改回 none，或桥不再带 select）还预留着的手牌：没有谁再来核对，会一直停在「正在自动释放手机柜」
+ * 发不出去（试营业前排查，2026-12-31）。放回「正常」，审计里写明手机柜要到柜前看。
+ * 桥还配着、只是连不上的不算拿掉：预留照旧留着等核对
+ */
+async function dropOrphanReserves(deps: { sql: Sql; config: AppConfig }, driver: string): Promise<void> {
+  const reserved = await deps.sql<{ id: number; code: string; cardUid: string | null; serviceNote: string }[]>`
+    SELECT id, code, card_uid, service_note FROM hand_tags
+    WHERE store_id = ${deps.config.lockers.storeId} AND deleted_at IS NULL AND service_status = 'paused' AND service_note LIKE ${`${RESERVE_NOTE_PREFIX} %`}
+    ORDER BY id`;
+  for (const t of reserved) {
+    const tagId = Number(t.id);
+    await restoreTag(deps.sql, tagId, t.serviceNote);
+    await writeAudit(deps.sql, {
+      staffId: null,
+      action: 'locker_select_released',
+      targetType: 'hand_tag',
+      targetId: tagId,
+      detail: {
+        auto: true,
+        driver,
+        no: reservedNo(t.serviceNote),
+        uid: t.cardUid,
+        code: t.code,
+        reason: '手机柜的锁不再接着门店系统，手牌放回可用；手机柜放没放开请到柜前看',
+        ok: false,
+        uncertain: true,
+      },
+    });
+  }
+}
+
+/**
  * 退牌后自动释放手机柜（docs/LOCKERS_V8149.md 第 7.4 节，GK3；店主 2026-11-28「把开发全部做完」）：不释放的话，
  * 下一位拿到这张手牌的客人能开上一位的手机柜。每分钟列一次手机柜（jobs.ts 调），只看柜锁桥所在那家店（LOCKER_STORE_ID）的手牌：
  *   · 芯片号认得出、只绑了一张没删的手牌；
@@ -449,13 +491,16 @@ async function restoreTag(sql: Sql, tagId: number, note: string): Promise<void> 
  * 当预留（发牌会拒绝暂停的手牌），提交以后才在事务外调柜锁桥。放成了、确定没放成（桥明确拒绝）才恢复；结果待确认、进程中途退出的
  * 预留**一直留着**，不按时间清：之后每一轮先按柜子现在的样子核对——空了或换成认得出的别的手牌就是放成了，恢复；还是这张手牌占着就再放一次。
  * 有人在后台把这张牌改回正常，就不再管它。不拿锁的钟和数据库的钟比先后。LOCKER_AUTO_RELEASE=off 只关掉发起新的自动释放，
- * 已有的预留（包括店长手动释放留下的）照常核对；没接自选柜（select）什么都不做。
+ * 已有的预留（包括店长手动释放留下的）照常核对；没接自选柜（select）只把还预留着的手牌放回来（dropOrphanReserves）。
  * 桥连不上照常抛出（每分钟任务记成出错，下一分钟再试）。返回这一轮确定放成了几个。
  */
 export async function sweepReturnedPhoneLockers(deps: { sql: Sql; config: AppConfig }): Promise<number> {
   const cfg = deps.config.lockers;
   const controller = lockerControllerFor(cfg);
-  if (!controller.info.canSelect) return 0;
+  if (!controller.info.canSelect) {
+    await runInStore(cfg.storeId, () => dropOrphanReserves(deps, controller.info.driver));
+    return 0;
+  }
   return runInStore(cfg.storeId, async () => {
     const all = await controller.selectList();
     const audit = (tagId: number, detail: Record<string, unknown>) =>

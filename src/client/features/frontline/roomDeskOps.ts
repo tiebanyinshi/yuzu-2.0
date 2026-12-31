@@ -55,6 +55,7 @@ import {
   canKeepRooms,
   canMoveIntoOccupiedRoom,
   cantServe,
+  changeTierOf,
   dispatchable,
   dualTierOf,
   FEE_WHY,
@@ -72,11 +73,13 @@ import {
   opensUsageRoom,
   partyNotOpen,
   partyOpen,
+  pickAwaiting,
   priceFor,
   askRepairUntil,
   roomName,
   rotationQueue,
   techLabel,
+  techPick,
   tierAsked,
   tierLabel,
   type GuestSession,
@@ -204,9 +207,9 @@ export function useRoomOps(c: RoomOpsCtx) {
       title,
       prompt: '按数字键选，或敲 #工号；「轮钟」是按排位自动定',
       options: [
-        { label: '轮钟', sub: queue[0] ? `轮到 ${techLabel(queue[0])}` : '现在没有空闲、会做的', value: 'rotation' },
+        { label: '轮钟', sub: queue[0] ? `轮到 ${techPick(queue[0])}` : '现在没有空闲、会做的', value: 'rotation' },
         ...list.slice(0, 8).map((t) => ({
-          label: techLabel(t),
+          label: techPick(t),
           sub: tech.text(t.id) ?? (t.busy ? (t.busy.status === 'serving' ? '在钟上' : '派了还没到房') : t.state === 'rest' ? '暂离' : '空闲'),
           value: String(t.id),
         })),
@@ -361,7 +364,7 @@ export function useRoomOps(c: RoomOpsCtx) {
     if (!it) return no(`「${pend.itemName}」在价目表里找不到了`, '项目在后台停用了，排不了技师：退房（F6）或撤房（cf）以后换个项目重新登记');
     const dualTier = isDual(it) ? (pend.tier ?? 'professional') : null;
     await withTech(
-      () => askTech(`排技师 · 手牌 ${g.tagCode} · ${pend.itemName}`, it, dualTier, null, true),
+      () => askTech(`排技师 · ${roomName(r)} · 手牌 ${g.tagCode} · ${pend.itemName}`, it, dualTier, null, true),
       async (pick) => {
         const p = priceFor(it, pick.tech, rules, pend.tier);
         if (p.unit === null) return no('这个项目没有这一档价格', '换一位别的等级的技师，或请后台在价目表里补上这一档的价格');
@@ -387,8 +390,8 @@ export function useRoomOps(c: RoomOpsCtx) {
       },
     );
   };
-  /** F9：按《康美养生 VIP 优先服务方案 V1.0》（2:1 实际插队 + 20 分钟手动优先保护）给排最前且有空闲技师的候排补排 */
-  const assignNext = async () => {
+  /** F9：选中的房（sel）里有候排客人先排这间；没有的按《康美养生 VIP 优先服务方案 V1.0》（2:1 实际插队 + 20 分钟手动优先保护）给排最前且有空闲技师的候排补排 */
+  const assignNext = async (sel: Room | null = null) => {
     const vq = c.board?.vipQueue ?? { enabled: true, byGrade: true };
     const ordered = predictPriorityOrder(
       c.rooms.flatMap((r) =>
@@ -406,7 +409,7 @@ export function useRoomOps(c: RoomOpsCtx) {
     );
     const all = ordered.map((s) => s.entry);
     if (!all.length) return no('没有候排的客人', '没有空闲技师时，登记回车会问要不要先开房候排');
-    const ready = all.find(({ g }) => {
+    const ready = pickAwaiting(all, sel?.key, ({ g }) => {
       const it = itemOf(g.pending!.itemId);
       return !!it && rotationQueue(c.techs, it, rules, isDual(it) ? (g.pending!.tier ?? 'professional') : null).length > 0;
     });
@@ -645,16 +648,19 @@ export function useRoomOps(c: RoomOpsCtx) {
       const v2 = await kit.askFor({
         title: `改技师 · ${r.itemName}（现在是 ${r.techNo} 号）`,
         prompt: '按数字键选，或敲 #工号',
+        // 与换技师一样只列做得了这一档的（服务端 checkTechnicianForLine 同一个核对；项目停用了、页面上没有的不筛）
         options: [...c.techs]
-          .filter((t) => t.id !== r.technicianId)
+          .filter((t) => t.id !== r.technicianId && canDo(item, rules, r.tier)(t))
           .sort(byTechNo)
           .slice(0, 9)
-          .map((t) => ({ label: techLabel(t), value: String(t.id) })),
+          .map((t) => ({ label: techPick(t), value: String(t.id) })),
         placeholder: '#工号',
       });
       if (v2 === null) return;
       const t = c.techs.find((x) => String(x.id) === v2) ?? c.techs.find((x) => x.techNo.toUpperCase() === v2.replace(/^[#＃jJ]/, '').toUpperCase());
       if (!t || t.id === r.technicianId) return no(t ? '就是现在这位技师' : `没有 ${v2.replace(/^[#＃jJ]/, '')} 号技师`);
+      const why = cantServe(t, item, rules, r.tier);
+      if (why) return no(`${t.techNo} 号${why}`);
       body = { technicianId: t.id };
       total = r.amount;
       what = `${r.techNo} 号 → ${techLabel(t)}`;
@@ -717,8 +723,9 @@ export function useRoomOps(c: RoomOpsCtx) {
     }
     const it = itemOf(x.s.itemId);
     if (!it) return no(`「${x.s.itemName}」不能在房态换技师（项目停用了、不在房态的项目里或不用技师）`, '如需更换技师，请先退这个项目，再重新安排');
+    // 换技师不改价：只列做得了这张钟单那一档的（试营业前排查，2026-12-31：以前没带档，默认的「轮钟」轮到别的档，提交必拒 TECHNICIAN_TIER）
     await withTech(
-      () => askTech(`换技师 · 手牌 ${x.g.tagCode} · ${x.s.itemName}（现在是 ${x.s.techNo} 号 ${x.s.techName}）`, it, null, x.s.technicianId, true),
+      () => askTech(`换技师 · 手牌 ${x.g.tagCode} · ${x.s.itemName}（现在是 ${x.s.techNo} 号 ${x.s.techName}）`, it, x.s.tier ?? null, x.s.technicianId, true),
       async (pick) => {
         const reason = await kit.askFor({ title: `换技师 · ${x.s.techNo} 号 → ${pick.tech.techNo} 号`, prompt: '原因（时限内可以不写，直接回车）', placeholder: '原因（选填）', fallback: '' });
         if (!optReasonOk(reason)) return;
@@ -773,8 +780,10 @@ export function useRoomOps(c: RoomOpsCtx) {
     let tech = me;
     let call: CallType | undefined;
     let awaitTech = false;
-    if (!me || cantServe(me, it, rules, null)) {
-      const q = rotationQueue(c.techs, it, rules, null);
+    const stays = !!me && !cantServe(me, it, rules, null);
+    const tier = changeTierOf(it, stays ? me : null, x.s.tier, rules);
+    if (!stays) {
+      const q = rotationQueue(c.techs, it, rules, tier);
       if (q[0]) {
         tech = q[0];
         call = 'rotation';
@@ -785,11 +794,11 @@ export function useRoomOps(c: RoomOpsCtx) {
         tech = null;
       }
     }
-    const p = priceFor(it, tech, rules, null);
+    const p = priceFor(it, tech, rules, tier);
     if (p.unit === null) return no('这个项目没有这一档价格');
     const reason = await kit.askFor({
       title: `换项目 · ${x.s.itemName} → ${it.name}${toRoom ? `（并换房至 ${roomName(toRoom)}）` : ''}${awaitTech ? ' · 转候排' : ''}`,
-      prompt: `原因（时限内可以不写，直接回车）；${awaitTech ? '先转候排，等钟房后续补排技师' : tech && tech.id !== x.s.technicianId ? `${x.s.techNo} 号不做${it.name}，轮钟另派 ${techLabel(tech)}` : `${x.s.techNo} 号接着做`}`,
+      prompt: `原因（时限内可以不写，直接回车）；${awaitTech ? '先转候排，等钟房后续补排技师' : tech && tech.id !== x.s.technicianId ? `${x.s.techNo} 号不做${it.name}，轮钟另派 ${techLabel(tech)}` : `${x.s.techNo} 号接着做`}${isDual(it) ? `，按${tierLabel(it, p.tier)} ${formatYuan(p.unit)}` : ''}`,
       placeholder: '原因（选填）',
       fallback: '',
     });

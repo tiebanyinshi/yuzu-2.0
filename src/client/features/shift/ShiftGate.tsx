@@ -1,4 +1,4 @@
-import { useState } from 'react';
+import { useEffect, useRef, useState } from 'react';
 import { useQuery, useQueryClient } from '@tanstack/react-query';
 import { ClipboardCheck, X } from 'lucide-react';
 import type { DrawerBoard, ShiftRecord } from '@shared/checkout';
@@ -125,17 +125,20 @@ function readClosed(): string | null {
 /** 这次收款能不能直接办理：规则关闭，或本人已开班 */
 export function useShiftReady(enabled = true) {
   const session = useSession();
+  // 班次的接口都要「看当日流水」。男宾、女宾、娱乐、餐饮、保健部没有这一项，开不了班：不去查（查了是 403，收银台页头一直写「当前班次加载失败 重试」）
+  const mayOpen = useCan()('ledger.readToday');
   const required = session.rules.requireOpenShift;
-  const current = useCurrentShift(enabled && required);
+  const current = useCurrentShift(enabled && required && mayOpen);
   const ready = !required || !!current.data?.shift;
-  const loading = required && current.isPending;
+  const loading = required && mayOpen && current.isPending;
   const failed = !ready && !loading && (current.isError || current.data?.shift !== null);
   return {
     required,
     loading,
     ready,
+    mayOpen,
     current,
-    checkMessage: loading ? '正在查班次' : failed ? '当前班次加载失败' : null,
+    checkMessage: !required || ready ? null : !mayOpen ? '这个账号不开班，不能收款' : loading ? '正在查班次' : failed ? '当前班次加载失败' : null,
     shift: current.data?.shift ?? null,
   };
 }
@@ -148,7 +151,7 @@ export function ShiftStatus({ state, showRetry }: { state: ReturnType<typeof use
   return (
     <>
       {state.checkMessage}
-      {showRetry && !state.loading && (
+      {showRetry && state.mayOpen && !state.loading && (
         <Button size="sm" variant="ghost" loading={state.current.isFetching} onClick={() => void state.current.refetch()}>
           重试
         </Button>
@@ -161,7 +164,19 @@ export function ShiftStatus({ state, showRetry }: { state: ReturnType<typeof use
  * 开班表单（交班页与收款页共用）：按人交班时登记钱箱里的备用金后开班；
  * 按钱箱交班时选钱箱——这个钱箱已经开班就「加入」，还没开班就登记备用金开班。
  */
-export function StartShiftForm({ current, action, compact, onStarted }: { current?: ReturnType<typeof useCurrentShift>; action?: string; compact?: boolean; onStarted?: (s: ShiftRecord) => void }) {
+export function StartShiftForm({
+  current,
+  action,
+  compact,
+  focus,
+  onStarted,
+}: {
+  current?: ReturnType<typeof useCurrentShift>;
+  action?: string;
+  compact?: boolean;
+  focus?: boolean;
+  onStarted?: (s: ShiftRecord) => void;
+}) {
   const session = useSession();
   const qc = useQueryClient();
   const toast = useToast();
@@ -172,6 +187,15 @@ export function StartShiftForm({ current, action, compact, onStarted }: { curren
   const [pick, setPick] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
+  /**
+   * 收银台收款时（focus）：备用金框一出来就拿到光标。原来光标不在这里，接着敲的 500 被当成客人给的现金，班按备用金 0 开了
+   * （试营业前排查 2026-12-31）。只管有键盘的电脑：平板上抢光标会把屏幕键盘顶出来
+   */
+  const cashRef = useRef<HTMLInputElement>(null);
+  const formUp = confirmed && board.isSuccess;
+  useEffect(() => {
+    if (focus && formUp && window.matchMedia('(hover: hover) and (pointer: fine)').matches) cashRef.current?.focus();
+  }, [focus, formUp]);
   // 重查时保留已填的备用金和所选钱箱，不把失败降成按人开班。
   if (current && !confirmed) return <LoadFailed title="当前班次加载失败" onRetry={() => void current.refetch()} retrying={current.isFetching} />;
   if (board.isPending) return <Skeleton className={compact ? 'h-16' : 'h-48'} />;
@@ -222,7 +246,18 @@ export function StartShiftForm({ current, action, compact, onStarted }: { curren
     });
   const cashField = (
     <Field label="备用金（元）" className={compact ? 'w-[160px]' : 'w-[200px]'}>
-      <MoneyInput value={cash} onChange={(e) => setCash(e.target.value)} aria-label="备用金" data-testid="shift-opening-cash" />
+      <MoneyInput
+        ref={cashRef}
+        value={cash}
+        onChange={(e) => setCash(e.target.value)}
+        onKeyDown={(e) => {
+          if (e.key !== 'Enter' || !focus || e.nativeEvent.isComposing) return;
+          e.preventDefault();
+          if (cents !== null && !busy) void start();
+        }}
+        aria-label="备用金"
+        data-testid="shift-opening-cash"
+      />
     </Field>
   );
   const names = (d: (typeof drawers)[number]) => d.shift!.members.map((m) => m.staffName).join('、') || '没有人';
@@ -283,7 +318,7 @@ export function StartShiftForm({ current, action, compact, onStarted }: { curren
   return (
     <div data-testid="shift-gate">
       <Notice tone="warning" icon={<ClipboardCheck className="size-4" />} title={`${action}前要先开班`}>
-        {drawerMode ? '选你所在的钱箱，已有班次就点「加入」。' : '登记钱箱里的备用金后继续办理。'}
+        {drawerMode ? '选你所在的钱箱，已有班次就点「加入」。' : '登记钱箱里的备用金后继续办理。空着按 ¥0 登记。'}
         {form}
       </Notice>
     </div>
@@ -294,10 +329,11 @@ export function StartShiftForm({ current, action, compact, onStarted }: { curren
  * 收款页上的开班提示：规则要求先开班、本人还没有开班时显示；开班后自动消失，员工继续办理。
  * 服务端以 SHIFT_REQUIRED / SHIFT_CLOSED 拒绝时（班次可能刚在别处交班），调用方刷新当前班次，这里随之出现。
  */
-export function ShiftGate({ action }: { action: string }) {
-  const { required, ready, loading, current } = useShiftReady();
+export function ShiftGate({ action, focus }: { action: string; focus?: boolean }) {
+  const { required, ready, loading, current, mayOpen, checkMessage } = useShiftReady();
   if (loading || !required || ready) return null;
-  return <StartShiftForm current={current} compact action={action} />;
+  if (!mayOpen) return <Notice tone="warning" title={checkMessage ?? ''} />;
+  return <StartShiftForm current={current} compact action={action} focus={focus} />;
 }
 
 /** 收款被拒绝是因为没有开班或班次刚交班：刷新当前班次，让页面上的开班提示出现 */

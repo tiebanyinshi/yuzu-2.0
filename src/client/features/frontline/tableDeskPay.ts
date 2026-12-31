@@ -16,16 +16,16 @@ import type { WalletAuth } from '@shared/wallet-proof';
 import { api, errorMessage } from '../../lib/api';
 import { claimDesk } from '../../lib/deskPresence';
 import { formatDateTime } from '../../lib/utils';
-import { chargeLines, couponChoices, pickTables } from './tableDeskBills';
+import { chargeLines, couponChoices, noBillReason, pickTables } from './tableDeskBills';
 import { askReason, askUntil, cancelFlow, canOrder, type FlowCtx } from './tableDeskFlows';
 import { withPins } from './deskMember';
-import { PARK_WHY, payModeOf, POS_REF_RE, REOPEN_WHY, RETURN_WHY, type Tile } from './tableDeskModel';
+import { mainTagOf, noCheckoutHint, PARK_WHY, POS_REF_RE, REOPEN_WHY, RETURN_WHY, type Tile } from './tableDeskModel';
 
 /** pins：储值那几笔客人输的消费密码（CX61）、亮码换的凭证编号，只随这一次请求发出 */
 type Paid = { payments: Record<string, unknown>[]; how: string; pins?: Map<number, WalletAuth> };
 
 const isParked = (c: FlowCtx, sid: number) => c.parked.some((p) => p.id === sid);
-const noCheckout = (c: FlowCtx, t: Tile) => c.say(`${c.postName}没有结账收款权限`, '要收银员或值班经理来结（结账收款权限）', t.id, 'error');
+const noCheckout = (c: FlowCtx, t: Tile) => c.say(`${c.postName}没有结账收款权限`, noCheckoutHint(t.name), t.id, 'error');
 
 /** 现金、POS机、会员储值三样（数字键选） */
 const payOptions = (amount: number, members: readonly CheckoutMember[]) => [
@@ -203,7 +203,7 @@ async function settleTables(c: FlowCtx, t: Tile, extra: readonly number[], onSet
       title: `${title} · ${formatYuan(total)}`,
       prompt: [
         charges + (topUp ? `\n含低消补足 ${formatYuan(short)}` : ''),
-        `${payModeOf(t.area) === 'tag' ? '挂手牌在收银台结暂未开放：这一桌照旧在这里结。' : ''}${pend.length ? `还有 ${pend.length} 道没上（${pend.map((d) => d.name).join('、')}），只提醒不拦。` : ''}选收款方式；组合收款、优惠、免单用最后一项`,
+        `${mainTagOf(s.guestLabel) ? '餐费记在桌上，不在手牌的账里：在这里结。' : ''}${pend.length ? `还有 ${pend.length} 道没上（${pend.map((d) => d.name).join('、')}），只提醒不拦。` : ''}选收款方式；组合收款、优惠、免单用最后一项`,
       ].join('\n'),
       options: [
         { label: '扫码支付', sub: '在柚子的结账面板里扫付款码', value: 'scan' },
@@ -265,8 +265,8 @@ async function settleTables(c: FlowCtx, t: Tile, extra: readonly number[], onSet
 export async function mergeCheckoutFlow(c: FlowCtx, t: Tile) {
   if (!t.session || c.blocked()) return;
   if (!c.can('frontdesk.checkout')) return noCheckout(c, t);
-  const others = c.tables.filter((x) => x.session && x.id !== t.id && payModeOf(x.area) === payModeOf(t.area));
-  if (!others.length) return c.no('没有别的桌可以一起结', `一起结的桌要在用餐、结账方式和 ${t.name} 一样`);
+  const others = c.tables.filter((x) => x.session && x.id !== t.id && !noBillReason(x));
+  if (!others.length) return c.no('没有别的桌可以一起结', '一起结的桌要在用餐');
   let ids: number[] = [];
   const v = await askUntil(
     c,
@@ -275,7 +275,7 @@ export async function mergeCheckoutFlow(c: FlowCtx, t: Tile) {
       prompt: `敲另外几桌的桌号，空格隔开（例如 ${others
         .slice(0, 2)
         .map((x) => x.name)
-        .join(' ')}）；一次最多 ${MAX_TABLES_PER_CHECKOUT} 桌，并台的一组一起带上，结账方式要一样`,
+        .join(' ')}）；一次最多 ${MAX_TABLES_PER_CHECKOUT} 桌，并台的一组一起带上`,
       placeholder: '桌号，空格隔开',
     },
     (x) => {
@@ -344,6 +344,26 @@ export async function roomReopenFlow(c: FlowCtx, t: Tile, sessionId: number) {
  * 返台补低消（要「返台」权限、写原因；照旧版 ReturnTableDialog.tsx）：转挂账的单回到原来的桌（桌要空着）；
  * 待清台的桌上刚结了账、补了低消的，同一笔里反结账那张结账单（收的钱照反结账退回），这时还要「反结账」权限
  */
+type Drawer = NonNullable<ReturnableSession['drawers']>['shifts'][number];
+const drawerName = (x: Drawer) => x.drawerName ?? `${x.staffName}的钱箱`;
+/**
+ * 返台要退现金的：从哪个钱箱退（与反结账一样，店主 2026-10-30 方案 A；原来不问，一律记到经理自己的班次、没开班就办不了）。
+ * 只有一个当班的、或者就是自己收的那一班，不用问；没有当班的钱箱、按了 Esc 为 null
+ */
+async function refundDrawer(c: FlowCtx, t: Tile, s: ReturnableSession): Promise<Drawer | null> {
+  const list = s.drawers?.shifts ?? [];
+  const first = list.find((x) => x.id === s.drawers?.suggested);
+  if (!list.length) return (c.say(`${t.name} 现在没有当班的钱箱`, `要退给客人的现金 ${formatYuan(s.cash)} 得记到当班的交班表里：先开班，再来返台`, t.id, 'error'), null);
+  if (list.length === 1 || (first?.original && first.mine)) return first ?? list[0]!;
+  const options = [...(first ? [first] : []), ...list.filter((x) => x !== first)].map((x) => ({
+    label: drawerName(x),
+    sub: `班次 ${x.shiftNo}${x.original ? ' · 原单收款的班次' : ''}${x.mine ? ' · 你的班次' : ''}`,
+    value: String(x.id),
+  }));
+  const v = await c.kit.askFor({ title: '从哪个钱箱退现金', prompt: `返台要反结账，退给客人现金 ${formatYuan(s.cash)}：从哪个钱箱拿，就记进那个班的交班表`, options });
+  return list.find((x) => String(x.id) === v) ?? null;
+}
+
 export async function returnFlow(c: FlowCtx, t: Tile) {
   if (c.blocked()) return;
   if (!c.can('dining.returnTable')) return c.say(`${c.postName}没有返台权限`, '返台补低消要「返台」权限，请值班经理以上操作', t.id, 'error');
@@ -351,6 +371,8 @@ export async function returnFlow(c: FlowCtx, t: Tile) {
   let sessionId: number;
   let warn = '';
   let checkoutNo = '';
+  let drawer: Drawer | null = null;
+  let cashNote = '';
   if (parked) sessionId = parked.id;
   else {
     if (t.session || t.state !== 'dirty') return c.no(`${t.name} 不用返台`, '转挂账的单、待清台的桌上刚补了低消结账的才能返台');
@@ -364,12 +386,17 @@ export async function returnFlow(c: FlowCtx, t: Tile) {
     if (!r.session) return c.no(`${t.name} 上一次结账没有补低消，不用返台`, '要改结账在「结账记录」里反结账');
     sessionId = r.session.sessionId;
     checkoutNo = r.session.checkoutNo;
-    warn = `结账单 ${checkoutNo}（${formatDateTime(r.session.checkedOutAt)} 结的，补了低消 ${formatYuan(r.session.topUp)}）会反结账：收的钱按反结账退回（现金退给客人、储值撤销）。`;
+    if (r.session.cash > 0) {
+      drawer = await refundDrawer(c, t, r.session);
+      if (!drawer) return;
+      cashNote = `现金 ${formatYuan(r.session.cash)} 从${drawerName(drawer)}退`;
+    }
+    warn = `结账单 ${checkoutNo}（${formatDateTime(r.session.checkedOutAt)} 结的，补了低消 ${formatYuan(r.session.topUp)}）会反结账：收的钱按反结账退回（${cashNote || '现金退给客人'}、储值撤销）。`;
   }
   const reason = await askReason(c, `返台补低消 · ${t.name}`, `${warn}回到桌台继续点，补到低消再结账；写原因`, RETURN_WHY);
   if (reason === null) return;
-  const d = await c.submitReturn(sessionId, t.name, reason.trim().slice(0, 200));
+  const d = await c.submitReturn(sessionId, t.name, reason.trim().slice(0, 200), drawer?.id);
   if (!d) return;
   c.pickBill(d.tableId, { kind: 'shared', sessionId: d.id });
-  c.say(`${t.name} 已返台`, `${checkoutNo ? `结账单 ${checkoutNo} 已反结账；` : ''}回到桌台继续点，补到低消再结账 · 原因：${reason.trim()}`, d.tableId);
+  c.say(`${t.name} 已返台`, `${checkoutNo ? `结账单 ${checkoutNo} 已反结账${cashNote ? `，${cashNote}` : ''}；` : ''}回到桌台继续点，补到低消再结账 · 原因：${reason.trim()}`, d.tableId);
 }

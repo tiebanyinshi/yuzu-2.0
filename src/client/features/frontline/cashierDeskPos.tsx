@@ -11,6 +11,7 @@ import { useQuery, type QueryClient } from '@tanstack/react-query';
 import type { PayPosStatus, PayTxView } from '@shared/integrations';
 import { formatYuan } from '@shared/money';
 import { api, errorMessage, UncertainError } from '../../lib/api';
+import { useCan } from '../../lib/session';
 import { uuid } from '../../lib/utils';
 import type { useToast } from '../../components/Toast';
 import { Button } from '../../components/ui';
@@ -80,7 +81,8 @@ export function useCashierDeskPos({
   /** 普通结账（不是外出收预付、团员离场、补录）才推 */
   on: boolean;
 }) {
-  const status = useQuery({ queryKey: ['pay', 'pos'], queryFn: () => api.get<PayPosStatus>('/api/pay/pos'), staleTime: 60_000 });
+  const mayPay = useCan()('frontdesk.checkout'); // 不能结账的岗位也进得来看账单：不去问 POS（问了是 403）
+  const status = useQuery({ queryKey: ['pay', 'pos'], queryFn: () => api.get<PayPosStatus>('/api/pay/pos'), staleTime: 60_000, enabled: mayPay });
   const [device, setDevice] = useState<string | null>(() => readLocal<string>(DEVICE_KEY));
   const [pos, setPos] = useState<PosState>(IDLE);
   const usable = on && !!status.data?.usable;

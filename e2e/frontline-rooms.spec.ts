@@ -52,6 +52,7 @@ import { solidPng } from '../src/server/modules/legacy/samples';
 import { pinBusinessDayAwayFromNow } from './business-day-pin';
 import { swipe } from './card-reader';
 import { ensureDish, ensureStation, offDish } from './dish-fixture';
+import { confirmEarlyFinish } from './early-finish';
 import { expectFits } from './fits';
 import { clickNav } from './nav';
 import { passPortal, loginToMain as login } from './portal';
@@ -362,8 +363,9 @@ test.describe('前端线 · 房态（新版）', () => {
       await expect(page.getByTestId('room-recent')).toContainText('到房核对通过，开始计时');
       await expect(page.getByTestId('room-detail')).toContainText(/剩 \d+ 分钟/);
 
-      // 下钟、退房（再确认一次）、清洁完成（先待查的再查房完成）
+      // 下钟（没到钟的先问一句）、退房（再确认一次）、清洁完成（先待查的再查房完成）
       await page.keyboard.press('F5');
+      await confirmEarlyFinish(page, 'room-ask');
       await expect(page.getByTestId('room-detail')).toContainText('已下钟');
       await page.keyboard.press('F6');
       await expect(page.getByTestId('room-ask')).toContainText(`退房 · ${ROOM}`);
@@ -436,6 +438,7 @@ test.describe('前端线 · 房态（新版）· 没有房间的钟（QM13）', 
 
       // 排进房间以后就是那间房里的钟：F5 下钟，房间待清，回车清洁完成
       await page.keyboard.press('F5');
+      await confirmEarlyFinish(page, 'room-ask');
       await expect(recent).toContainText(`${TECH.techNo} 号 ${techName}下钟`);
       await expect(page.getByTestId('room-detail-status')).toHaveText('待清');
       await enterClean(page);
@@ -833,6 +836,7 @@ test.describe('前端线 · 房态（新版）· 8.3.23 换到原地址之前补
 
       // 下钟、退房、清洁完成（先待查的再查房完成）
       await page.keyboard.press('F5');
+      await confirmEarlyFinish(page, 'room-ask');
       await expect(detail).toContainText('已下钟');
       await page.keyboard.press('F6');
       await expect(ask).toContainText(`退房 · ${ROOM}`);
@@ -2231,7 +2235,8 @@ test.describe('前端线 · 房态（新版）· CRM 房态流程优化 P01（�
       await expect(page.getByTestId('arrange-seller-1')).toHaveAttribute('placeholder', /不填记 linlan/);
       await page.getByTestId('arrange-seller-2').fill('xiaozhou');
       await page.getByTestId('arrange-del-3').click();
-      await page.getByTestId('arrange-submit').click();
+      // 删完光标不在哪个框里，页脚写着的 Ctrl + Enter 照样管用（试营业前排查 2026-12-31：原来没反应，要改用鼠标）
+      await page.keyboard.press('Control+Enter');
       await expect(page.getByTestId('arrange-review-1')).toContainText(`${TECH.techNo} 号`);
       await expect(page.getByTestId('arrange-review-1')).toContainText('点钟');
       await expect(page.getByTestId('arrange-review-2')).toContainText('轮钟');
@@ -2572,6 +2577,7 @@ test.describe('前端线 · 房态（新版）· CRM 房态流程优化 P01（�
       await expect(ask).toContainText('加项目');
       await page.keyboard.press('Escape');
       await page.keyboard.press('F5');
+      await confirmEarlyFinish(page, 'room-ask');
       await expect(page.getByTestId('room-detail')).toContainText('已下钟');
       expect((await g()).sessions[0]!.status).toBe('done');
       // 全部下钟未退房时无进行中项目：顶部出「安排项目」大按钮，按 F3 拦截提示改点「安排项目」

@@ -14,11 +14,11 @@ import { useCallback, useEffect, useMemo, useRef, useState, type ReactNode } fro
 import type { VisitBatchItem, VisitDetail } from '@shared/frontdesk';
 import { billReasons, type PendingReason } from '@shared/guest-pending';
 import { formatYuan } from '@shared/money';
-import { pickedTicketName, ticketExtraLines, ticketExtraOf, ticketPassSuffix } from '@shared/ticket-pick';
+import { pickedTicketName, ticketExtraLines, ticketPassSuffix } from '@shared/ticket-pick';
 import { cn, formatRecent } from '../../lib/utils';
 import { Money } from '../../components/Money';
 import { useGuestRules, useVisitsBatch, type VisitBatchChunkState } from '../frontdesk/queries';
-import { TICKET_LINE, type Mate } from './cashierDeskModel';
+import { billSubtotalOf, TICKET_LINE, type Mate } from './cashierDeskModel';
 import { memberPayState } from './cashierDeskPay';
 import { MATE_CHOICE_LABELS } from './cashierDeskTeam';
 import { isKid, KidMark, kidTicketNote, SmallKidsMark } from './cashierDeskKid';
@@ -112,7 +112,7 @@ function BlockHead({
   /** 这位客人的待处理（第几张浴票、挂账多、上报、未结离店） */
   marks: string[];
 }) {
-  const subtotal = amount !== undefined ? amount : d ? d.bill.amountCents + (d.ticket?.amount ?? 0) + ticketExtraOf(d.ticket) - (d.bill.discountCents ?? 0) : mate.amountCents;
+  const subtotal = amount !== undefined ? amount : d ? billSubtotalOf(d) : mate.amountCents;
   return (
     <button
       ref={headRef}

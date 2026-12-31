@@ -306,6 +306,25 @@ test('撤下会员（CX66）', async ({ step }) => {
     const items = await sensitive('member_detach');
     expect(items.some((i) => i.description.includes('撤下会员甲') && i.description.includes('刷错卡了') && i.description.includes('挂的人 测试店员'))).toBe(true);
   });
+  await step('只有「发牌、挂账」、没有「结账」的岗位（男宾、女宾、娱乐）也撤得了，没收到结果时自己作废得了；结账的编号照旧作废不了', async () => {
+    const m = await richMember('撤下会员丙', 0);
+    const v = await enter();
+    expect((await bind(v, { via: 'card', cardNo: m.card })).status).toBe(200);
+    await createStaff(ctx.sql, { username: 'bathman', displayName: '男宾小周', role: 'clerk', position: 'male.staff', password: PASSWORD, mustChangePassword: false });
+    const bath = await login(ctx.app, 'bathman');
+    const me = await api(ctx.app, bath, 'GET', '/api/auth/me');
+    expect(me.body.permissions).toContain('frontdesk.operate');
+    expect(me.body.permissions).not.toContain('frontdesk.checkout');
+    const key = randomUUID();
+    const drop = (type: string) => api(ctx.app, bath, 'POST', `/api/frontdesk/ops/${key}/abandon`, { type });
+    expect((await drop('checkout')).status).toBe(403);
+    const gone = await drop('member_detach');
+    expect(gone.status, JSON.stringify(gone.body)).toBe(200);
+    expect(gone.body).toMatchObject({ abandoned: true });
+    // 作废以后，原来那一笔晚到也不生效
+    const late = await api(ctx.app, bath, 'POST', `/api/frontdesk/visits/${v}/member/detach`, { clientKey: key, reason: '刷错卡了' });
+    expect(late.body.error?.code, JSON.stringify(late.body)).toBe('OP_ABANDONED');
+  });
   await step('挂上超过 15 分钟要授权（授权写的原因要对上）；押着储值押金的先退押金', async () => {
     const m = await richMember('撤下会员乙');
     const v = await enter();

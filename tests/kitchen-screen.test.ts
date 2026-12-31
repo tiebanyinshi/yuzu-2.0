@@ -9,7 +9,8 @@
 import { randomUUID } from 'node:crypto';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import { test } from './steps';
-import { DEFAULT_DINING_RULES, type KitchenBoard, type PendingDish } from '../src/shared/dining';
+import { DEFAULT_DINING_RULES, type DiningMenu, type KitchenBoard, type PendingDish } from '../src/shared/dining';
+import { kitchenAttentionItems } from '../src/shared/kitchen-print';
 import { startMockPrinter, type MockPrinter } from '../src/server/devices/mock-printer';
 import { checkDevicesOnce, waitForDeviceJobs } from '../src/server/modules/devices';
 import { dispatchKitchenTickets } from '../src/server/modules/kitchen-print';
@@ -114,7 +115,7 @@ beforeAll(async () => {
     ],
     roomSet: { minGuests: 2, maxGuests: 6 },
   });
-  for (const name of ['A1', 'A2', 'A3', 'A4', 'A5', 'A6', 'A7', 'A8']) {
+  for (const name of ['A1', 'A2', 'A3', 'A4', 'A5', 'A6', 'A7', 'A8', 'A9']) {
     const r = await api(ctx.app, ctx.owner, 'POST', '/api/admin/dining/tables', { name, area: '散桌', seats: 6 });
     expect(r.status, JSON.stringify(r.body)).toBe(200);
     table[name] = r.body.tables.find((t: { name: string }) => t.name === name).id;
@@ -303,6 +304,48 @@ test('厨房屏停用（默认）', async ({ step }) => {
       expect(await pending(session)).toEqual([]);
     } finally {
       await rules({ trackServed: true });
+    }
+  });
+});
+
+describe('厨房收不到纸单要看得到（试营业前排查，2026-12-31）', () => {
+  const noPaper = async () => (await api<DiningMenu>(ctx.app, ctx.clerk, 'GET', '/api/dining/menu')).body.noPaper;
+  const attention = async () => kitchenAttentionItems((await api<KitchenBoard>(ctx.app, ctx.owner, 'GET', '/api/kitchen')).body.print).find((x) => x.key === 'no_paper');
+  const put = async (name: string, body: Record<string, unknown>) => {
+    const r = await api(ctx.app, ctx.owner, 'PUT', `/api/admin/dining/stations/${station[name]}`, { name, sortOrder: 0, active: true, ...body });
+    expect(r.status, JSON.stringify(r.body)).toBe(200);
+  };
+  const printMode = async (mode: 'local' | 'network') => expect((await api(ctx.app, ctx.owner, 'PUT', '/api/settings', { printMode: mode })).status).toBe(200);
+
+  it('没绑打印机的档口：点单页、厨房出品的注意项写出来；下了单的那几道标「厨房没收到纸单」；水吧照屏做的不算', async () => {
+    expect(await noPaper()).toEqual({ local: false, stations: [{ id: station['蒸锅'], name: '蒸锅' }] });
+    expect(await attention()).toMatchObject({ kind: 'no_printer', stations: ['蒸锅'] });
+    const session = await openAndOrder(
+      'A9',
+      ['清蒸鱼', '红烧肉', '鲜橙汁'].map((n) => ({ itemId: dish[n]!, quantity: 1 })),
+    );
+    expect((await itemOf(session, '清蒸鱼')).status).toBe('done');
+    expect((await pending(session)).map((p) => [p.name, !!p.noTicket])).toEqual([
+      ['清蒸鱼', true],
+      ['红烧肉', false],
+      ['鲜橙汁', false],
+    ]);
+  });
+  it('归到绑了打印机的总档口、或启用厨房屏就不用提醒；改成本机打印，厨房的档口都收不到', async () => {
+    try {
+      await put('蒸锅', { parentId: station['中厨'] });
+      expect(await noPaper()).toBeNull();
+      expect(await attention()).toBeUndefined();
+      await printMode('local');
+      expect(await noPaper()).toMatchObject({ local: true, stations: expect.arrayContaining([{ id: station['中厨'], name: '中厨' }]) });
+      expect((await noPaper())!.stations.map((s) => s.name)).not.toContain('水吧');
+      expect(await attention()).toMatchObject({ kind: 'local_mode' });
+      await rules({ kitchenScreen: true });
+      expect(await noPaper()).toBeNull();
+    } finally {
+      await rules({ kitchenScreen: false });
+      await printMode('network');
+      await put('蒸锅', { parentId: null });
     }
   });
 });

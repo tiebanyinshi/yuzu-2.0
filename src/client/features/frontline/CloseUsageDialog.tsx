@@ -12,6 +12,7 @@ import { durationText, pricingText, usageEstimate, usageMinutes, type UsageDetai
 import { formatYuan } from '@shared/money';
 import { api, errorMessage } from '../../lib/api';
 import { useSession } from '../../lib/session';
+import { serverNowMs } from '../../lib/serverClock';
 import { formatTime } from '../../lib/utils';
 import { Dialog } from '../../components/Overlay';
 import { useToast } from '../../components/Toast';
@@ -62,7 +63,7 @@ function CloseUsageDialog({
   const [reason, setReason] = useState('');
   const type = mode === 'end' ? 'usage_end' : 'usage_cancel';
   const op = useUsageOp(type, { usageId: usage.id }, session.staff.displayName);
-  const minutes = usageMinutes({ openedAt: usage.openedAt, closedAt: null }, Date.now());
+  const minutes = usageMinutes({ openedAt: usage.openedAt, closedAt: null }, serverNowMs());
   const catalogFee = usage.catalog ? partyRoomFee(usage.catalog.tiers, minutes, usage.catalog.graceMinutes) : null;
   const ok = mode === 'end' || reason.trim().length >= 2;
 

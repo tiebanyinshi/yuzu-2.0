@@ -14,7 +14,7 @@
 // 这八样另外带页面看到的房态版本号（每次写操作加一），是第二道核对：两个人同时点、带着旧状态重做的，对不上就拒绝。
 
 import { z } from 'zod';
-import { PRICE_TIER_LABELS, PRICE_TIERS, type ClockKind } from '@shared/catalog';
+import { PRICE_TIERS, type ClockKind } from '@shared/catalog';
 import { EXTEND_MODES, quoteExtension } from '@shared/clockroom';
 import { formatYuan } from '@shared/money';
 import { can } from '@shared/permissions';
@@ -536,7 +536,7 @@ export async function finishRegister(
     },
   );
   const line = posted.lines[0]!;
-  const [s] = await tx<{ id: number; sessionNo: string; status: string; technicianId: number; techNo: string; techName: string; tier: keyof typeof PRICE_TIER_LABELS | null }[]>`
+  const [s] = await tx<{ id: number; sessionNo: string; status: string; technicianId: number; techNo: string; techName: string; tier: keyof typeof TECH_TIER_LABELS | null }[]>`
     SELECT s.id, s.session_no, s.status, s.technician_id, t.tech_no, t.name AS tech_name, l.tier
     FROM bill_lines l JOIN technician_sessions s ON s.id = l.session_id JOIN technicians t ON t.id = s.technician_id WHERE l.id = ${line.lineId}`;
   if (!s) throw unprocessable('TECHNICIAN_REQUIRED', `「${line.name}」不是需要技师的项目，不能在房态中心登记（请到发卡台挂账）`);
@@ -576,7 +576,7 @@ export async function finishRegister(
     room: x.label,
     tag: input.tagCode,
     item: line.name,
-    tier: s.tier ? PRICE_TIER_LABELS[s.tier] : null,
+    tier: s.tier ? TECH_TIER_LABELS[s.tier] : null,
     clocks: input.quantity,
     technician: `${techLabel}（${CALL_TYPE_LABELS[input.callType]}）`,
     seller: `${seller.no} ${seller.name}`,

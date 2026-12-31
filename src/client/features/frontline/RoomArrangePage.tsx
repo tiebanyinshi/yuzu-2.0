@@ -533,6 +533,19 @@ export function RoomArrangePage() {
     if (spaces.length > 0) triggerRoomAutoPrint(`/print/room-open/${spaces.join(',')}`, '康美开房单', toast);
   };
 
+  // Ctrl + Enter 一次性出单（选房、选项目、核对的弹窗开着时不接）。听整页的键：用弹窗选完房间、项目以后光标不在哪个框里，
+  // 原来只听这一块里面的，按了没反应、要改用鼠标（试营业前排查 2026-12-31）
+  useEffect(() => {
+    const onKey = (e: KeyboardEvent) => {
+      if (e.key !== 'Enter' || !(e.ctrlKey || e.metaKey) || composing(e)) return;
+      if (picking || confirm || op.busy || op.locked || document.querySelector('[role="dialog"]')) return;
+      e.preventDefault();
+      review();
+    };
+    window.addEventListener('keydown', onKey);
+    return () => window.removeEventListener('keydown', onKey);
+  });
+
   if (boardQ.isError || clockQ.isError || catalog.isError) {
     return (
       <div className="p-4">
@@ -825,17 +838,7 @@ export function RoomArrangePage() {
   };
   const intro = `几位客人一起来：一${unit}一位，刷手牌（填进光标所在的那一${unit}）、选房间、项目、技师，填完一次出单。技师默认轮排：没人空的先开房候排，钟房补排。`;
   return (
-    <div
-      className="flex h-full min-h-0 flex-col"
-      data-testid="room-arrange"
-      data-layout={tablet ? 'cards' : 'columns'}
-      onKeyDown={(e) => {
-        // Ctrl + Enter 一次性出单（选房、选项目、核对的弹窗开着时不接）
-        if (e.key !== 'Enter' || !(e.ctrlKey || e.metaKey) || composing(e) || picking || confirm) return;
-        e.preventDefault();
-        review();
-      }}
-    >
+    <div className="flex h-full min-h-0 flex-col" data-testid="room-arrange" data-layout={tablet ? 'cards' : 'columns'}>
       {canViewGuestMassageOrders(can) && (
         <GuestMassageAlerts
           surface="arrange"

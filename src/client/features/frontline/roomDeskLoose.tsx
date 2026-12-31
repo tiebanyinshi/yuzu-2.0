@@ -15,7 +15,9 @@ import type { ItemFit } from '@shared/room-waits';
 import type { ServiceItem } from '@shared/types';
 import { AuthorizeDialog } from '../../components/AuthorizeDialog';
 import { api, ApiError } from '../../lib/api';
+import { serverNowMs } from '../../lib/serverClock';
 import type { useAsk } from './deskKit';
+import { confirmEarlyFinish } from './finishAsk';
 import type { RoomHolds } from './roomDeskHolds';
 import { sideOfKind } from './poolDeskModel';
 import { askTag, canHostByHand, fitsItem, isServiceRoom, roomName, sessionText, sessionsOf } from './roomDeskModel';
@@ -193,6 +195,8 @@ export function useLooseClocks(c: {
       }
     }
     const start = s.status === 'waiting';
+    // 没到钟的先问一句（JB6，finishAsk.ts）
+    if (!start && !(await confirmEarlyFinish(kit, s, serverNowMs(), `还没选房间 · 手牌 ${s.tagCode}`))) return no(`${s.techNo} 号 ${s.techName}没有下钟`, '还在钟上，计时没断');
     try {
       await api.post(`/api/clockroom/sessions/${s.id}/${start ? 'start' : 'finish'}`);
       refresh();

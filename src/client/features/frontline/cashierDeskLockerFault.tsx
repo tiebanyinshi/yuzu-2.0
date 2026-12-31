@@ -7,10 +7,12 @@ import { useState } from 'react';
 import { useQueryClient } from '@tanstack/react-query';
 import type { CheckoutDetail } from '@shared/checkout';
 import type { BoardTag } from '@shared/frontdesk';
+import { lockerFaultNote } from '@shared/lockers';
 import { useCan, useSession } from '../../lib/session';
 import { fk, useBoard } from '../frontdesk/queries';
 import { lockerFaultLabel, type LockerFaultKind } from './issueDeskFault';
 import { useLockerDeskPending } from './lockerDeskPending';
+import { NEED_TAGS } from './tagPoolAccess';
 import { sendTagServiceOp, TagServicePendingBox } from './tagServicePending';
 import type { LeaveDone } from './cashierDeskTeamLeave';
 
@@ -69,7 +71,7 @@ export function CashierFaultReturnBox({ items }: { items: readonly ReturnedFault
     setBusyId(it.tagId);
     setErr(null);
     try {
-      const note = it.fault === 'comm_fault' ? '收银台离场收牌检测到泰格锁离线，已放入待修盒' : '收银台离场收牌检测到泰格锁具异常，已放入待修盒';
+      const note = lockerFaultNote('cashier', it.fault, '已放入待修盒');
       const res = await sendTagServiceOp({
         storeId: session.store.id,
         staffId: session.staff.id,
@@ -124,6 +126,11 @@ export function CashierFaultReturnBox({ items }: { items: readonly ReturnedFault
           );
         })}
       </ul>
+      {!canTags && (
+        <p className="mt-1 text-ink-2" data-testid="pay-done-repair-no-perm">
+          标为待修{NEED_TAGS}：你只管放进待修盒，请有这项权限的人在「柜况」里标。
+        </p>
+      )}
       {err && <p className="mt-1 text-[12px] font-semibold text-clay">{err}</p>}
       <div className="mt-1.5">
         <TagServicePendingBox

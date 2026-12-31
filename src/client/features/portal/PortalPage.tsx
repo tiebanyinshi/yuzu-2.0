@@ -9,6 +9,7 @@ import { ArrowRight, Building2, CalendarClock, Lock, Palette, Waves, type Lucide
 import { ADMIN_SECTIONS, visibleBoardSections } from '@shared/admin';
 import { versionText } from '@shared/instance';
 import { DUTY_LABELS, ROLE_LABELS } from '@shared/labels';
+import { positionLabel } from '@shared/positions';
 import { LogoMark } from '../../components/Brand';
 import { InstanceBadge } from '../../components/InstanceTag';
 import { StoreSwitcher } from '../../components/StoreSwitcher';
@@ -76,7 +77,8 @@ export function PortalPage() {
   if (homeIsRoomTerminal(can)) return <Navigate to="/room-terminal" replace />;
   // CRM 搬到 /crm 以前发出去的首页链接（/?m=会员、/?resume=……）：带着参数进 CRM 首页（店主 2026-11-24，docs/BOARDS.md 第 8 节）
   if (search || hash) return <Navigate to={`/crm${search}${hash}`} replace />;
-  const roles = [ROLE_LABELS[session.staff.role], ...session.staff.duties.map((d) => DUTY_LABELS[d].title)].join(' · ');
+  // 有岗位的写岗位名：角色名是旧叫法，男宾、娱乐、餐饮、康美部的员工原来都写成「前台店员」「后勤人员」（试营业前排查 2026-12-31）
+  const roles = [positionLabel(session.staff.position) || ROLE_LABELS[session.staff.role], ...session.staff.duties.map((d) => DUTY_LABELS[d].title)].join(' · ');
   return (
     <div className="flex min-h-dvh flex-col bg-paper" data-testid="portal">
       <PortalTopBar />

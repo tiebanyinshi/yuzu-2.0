@@ -10,10 +10,22 @@ import { test } from './steps';
 import { editedRow, type PayRow } from '../src/client/features/frontdesk/payments';
 import { normalizeQuery } from '../src/shared/pinyin-initials';
 import { deskStatus } from '../src/client/features/frontline/CashierDeskStatus';
-import { CMDS, cmdHit, LOCKED_CMDS, morePayOptions, payAltKey, payChannelShift, payMethodsOf, payRowName, type PayStep } from '../src/client/features/frontline/cashierDeskModel';
+import {
+  billSubtotalOf,
+  billTicketOf,
+  CMDS,
+  cmdHit,
+  LOCKED_CMDS,
+  morePayOptions,
+  payAltKey,
+  payChannelShift,
+  payMethodsOf,
+  payRowName,
+  type PayStep,
+} from '../src/client/features/frontline/cashierDeskModel';
 import { askTakesText, deskFieldLabel, deskHint } from '../src/client/features/frontline/cashierDeskPayField';
 import { accountAsk, askOnAccount, matchAccount } from '../src/client/features/frontline/cashierDeskOnAccount';
-import { depositOffsetsOf, depositReturnLines, reviewChecksOf } from '../src/client/features/frontline/cashierDeskPreSettle';
+import { cashBackOf, depositOffsetsOf, depositReturnLines, ownCashBackLine, reviewChecksOf } from '../src/client/features/frontline/cashierDeskPreSettle';
 import { confirmWaive, isWaiveWord, leaveForPerk, PERK_CMDS, payFixOf } from '../src/client/features/frontline/cashierDeskPerks';
 import { seedPresets, seedPresetsFor, WAIVE_REASON_MAX, waiveRowReason } from '../src/client/features/frontline/cashierDeskPay';
 import { keptCents, type HeldStore } from '../src/client/features/frontline/cashierDeskHeld';
@@ -484,6 +496,20 @@ test('挂账就地问（accountAsk、matchAccount、askOnAccount）', async ({ s
   });
 });
 
+test('结过账的手牌：门票已经记在明细里，不再另画预估的那一行、小计不翻倍（两台收银台开着同一张牌，另一台先结了）', () => {
+  const ticket = { amount: 49_900, discount: null, pick: { mealAmount: 0, leisureAmount: 0 } };
+  const at = (status: string, amountCents: number) => ({ status, ticket, bill: { amountCents, discountCents: 0 } }) as never;
+  // 在店：明细还没有门票，预估的那一行算进小计
+  expect(billTicketOf(at('open', 3_800))).toBe(ticket);
+  expect(billSubtotalOf(at('open', 3_800))).toBe(53_700);
+  // 结过账：¥499 已经在明细里了（原来写 ¥998）
+  expect(billTicketOf(at('settled', 49_900))).toBeNull();
+  expect(billSubtotalOf(at('settled', 49_900))).toBe(49_900);
+  // 打过折的门票、单项折扣照旧减
+  const off = { status: 'open', ticket: { ...ticket, discount: { discount: 9_900 } }, bill: { amountCents: 10_000, discountCents: 1_000 } } as never;
+  expect(billSubtotalOf(off)).toBe(10_000 + 49_900 - 9_900 - 1_000);
+});
+
 test('结清之前问完（depositOffsetsOf、depositReturnLines、reviewChecksOf）', async ({ step: checkStep }) => {
   await checkStep('抵掉的押金照结账请求里带 depositNo 的那几笔算', () => {
     const rows = [
@@ -512,8 +538,36 @@ test('结清之前问完（depositOffsetsOf、depositReturnLines、reviewChecksO
     expect(lines.at(-1)).toEqual({ label: '多出的预付 ¥30.00', value: '当面退现金 · 退给 A8075 本人' });
     expect(lines[0]!.value).toBe('原路退回 · 参考号 R12345');
   });
+  await checkStep('客人自己付的现金预付比应收多：写要当面退多少现金（账上照记退，屏幕上原来一个字没写，钱箱会多出这笔）', () => {
+    const held = { status: 'held', paidByOther: false } as const;
+    const deposits = [
+      { ...held, depositNo: 'D1', amount: 60_000, method: 'cash' },
+      { ...held, depositNo: 'D2', amount: 8_000, method: 'cash', payerNote: '由 A8075 先付' },
+      { ...held, depositNo: 'D3', amount: 10_000, method: 'wechat', recordedManually: true },
+      { ...held, depositNo: 'D4', amount: 9_000, method: 'wallet' },
+      { ...held, status: 'refunded', depositNo: 'D5', amount: 5_000, method: 'cash' },
+    ] as never;
+    const offsets = new Map([
+      ['D1', 49_900],
+      ['D2', 5_000],
+      ['D3', 6_000],
+    ]);
+    // 微信的原路退、储值退回原卡、退过的都不从钱箱拿；别人付的那笔另有一行写退给谁
+    expect(cashBackOf(deposits, offsets)).toBe(10_100 + 3_000);
+    expect(ownCashBackLine(deposits, offsets)).toEqual([{ label: '多出的预付 ¥101.00', value: '当面退现金给客人' }]);
+    expect(
+      cashBackOf(
+        deposits,
+        new Map([
+          ['D1', 60_000],
+          ['D2', 8_000],
+        ]),
+      ),
+    ).toBe(0);
+    expect(ownCashBackLine(undefined, new Map())).toEqual([]);
+  });
   await checkStep('还要确认的：没上钟的钟单（普通结账才有）、找零特别大；确认过的打勾，钟单或找零变了重新确认', () => {
-    const base = { waitingNos: ['S1', 'S2'], unstartedOk: '', plain: true, change: 0, due: 10000, bigLimit: 50000, bigOk: '' };
+    const base = { waitingNos: ['S1', 'S2'], unstartedOk: '', plain: true, change: 0, due: 10000, bigLimit: 50000, okMarks: {} };
     expect(reviewChecksOf(base).map((c) => c.key)).toEqual(['unstarted']);
     expect(reviewChecksOf({ ...base, plain: false })).toEqual([]);
     expect(reviewChecksOf({ ...base, unstartedOk: 'S1,S2' })[0]!.ok).toBe(true);
@@ -521,7 +575,20 @@ test('结清之前问完（depositOffsetsOf、depositReturnLines、reviewChecksO
     const big = reviewChecksOf({ ...base, waitingNos: [], change: 60000 });
     expect(big).toHaveLength(1);
     expect(big[0]).toMatchObject({ key: 'big', ok: false, mark: '60000:10000', go: '找零 ¥600.00 没敲错' });
-    expect(reviewChecksOf({ ...base, waitingNos: [], change: 60000, bigOk: '60000:10000' })[0]!.ok).toBe(true);
-    expect(reviewChecksOf({ ...base, waitingNos: [], change: 60000, bigOk: '50000:10000' })[0]!.ok).toBe(false);
+    expect(reviewChecksOf({ ...base, waitingNos: [], change: 60000, okMarks: { big: '60000:10000' } })[0]!.ok).toBe(true);
+    expect(reviewChecksOf({ ...base, waitingNos: [], change: 60000, okMarks: { big: '50000:10000' } })[0]!.ok).toBe(false);
+  });
+  await checkStep('桌上还有餐费没结（这张牌是那桌的主牌）：写桌号、金额，回车确认才结清；又加了菜重新确认', () => {
+    const base = { waitingNos: [], unstartedOk: '', plain: true, change: 0, due: 10000, bigLimit: 50000, okMarks: {} };
+    const a01 = { sessionId: 7, tableId: 1, tableName: 'A01', mergedInto: null, tagCode: 'A8060', amount: 16400, parked: false };
+    const c = reviewChecksOf({ ...base, tables: [a01, { ...a01, sessionId: 9, tableName: 'V1', mergedInto: 'V2', amount: 5000 }] });
+    expect(c).toHaveLength(1);
+    expect(c[0]).toMatchObject({ key: 'table', ok: false, mark: '7:16400,9:5000', go: '餐费另外收，只结手牌' });
+    expect(c[0]!.text).toContain('桌台 A01 的餐费 ¥164.00、桌台 V1（并在 V2） 的餐费 ¥50.00');
+    expect(reviewChecksOf({ ...base, tables: [a01], okMarks: { table: '7:16400' } })[0]!.ok).toBe(true);
+    expect(reviewChecksOf({ ...base, tables: [{ ...a01, amount: 20000 }], okMarks: { table: '7:16400' } })[0]!.ok).toBe(false);
+    // 升级前的服务端没有这一项、桌上没有没结的：不问
+    expect(reviewChecksOf(base)).toEqual([]);
+    expect(reviewChecksOf({ ...base, tables: [] })).toEqual([]);
   });
 });

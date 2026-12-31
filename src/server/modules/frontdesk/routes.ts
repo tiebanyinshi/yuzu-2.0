@@ -48,7 +48,7 @@ import { couponByCode, couponMomentOf, couponLines, withTicketLines } from '../c
 import { previewTableCheckout } from '../tables';
 import { listTicketTypes, saveTicketType, setVisitTicket, type TicketTypeInputData } from './tickets';
 import { frontdeskChecks } from './checks';
-import { businessDate, FRONTDESK_OP_PERMISSIONS, FRONTDESK_OPS, loadFrontdeskRules } from './common';
+import { businessDate, FRONTDESK_OPS, loadFrontdeskRules, mayAbandonOp } from './common';
 import {
   batchCreate,
   deleteHandTag,
@@ -281,7 +281,7 @@ export function registerFrontdeskRoutes(app: FastifyInstance, deps: Deps) {
   // ── 状态板与手牌账单 ──
   // 8.1.15：手牌板带会员的档阶与手上能用的券（发卡台认身份、收银台提醒），同一个只读快照里补
   app.get('/api/frontdesk/board', { preHandler: guard('frontdesk.read') }, async () =>
-    sharedRead(sql, 'frontdesk', () => readSnapshot(sql, async (tx) => withMemberMarks(tx, await getBoard(tx), await businessDate(tx, deps, new Date())))),
+    sharedRead(sql, 'frontdesk', () => readSnapshot(sql, async (tx) => withMemberMarks(tx, await getBoard(tx, deps.config), await businessDate(tx, deps, new Date())))),
   );
 
   // 正在操作标签与先占住（防并发 BK12、BK19）：页面开着时每 10 秒（看房态、发牌的每 3 秒）报到一次，回别处正在做的、占着的。
@@ -321,7 +321,7 @@ export function registerFrontdeskRoutes(app: FastifyInstance, deps: Deps) {
   app.post('/api/frontdesk/ops/:key/abandon', { preHandler: guard() }, async (req) => {
     const { key } = parse(OpKey, req.params);
     const { type } = parse(z.object({ type: z.enum(FRONTDESK_OPS, '缺少原操作的业务类型') }), req.body ?? {});
-    if (!FRONTDESK_OP_PERMISSIONS[type].every((p) => can(req.actor, p))) throw forbidden('作废这笔要有原业务的权限，请由有权限的员工处理');
+    if (!mayAbandonOp(type, (p) => can(req.actor, p))) throw forbidden('作废这笔要有原业务的权限，请由有权限的员工处理');
     return abandonFrontdeskOp(deps, key, type, ctxOf(req));
   });
 

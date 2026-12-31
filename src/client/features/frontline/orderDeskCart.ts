@@ -4,8 +4,9 @@
 //   · 记着的是点给谁（手牌按原来怎么找的再找一次、桌按开台号）、菜篮、整单备注、送到客房；回来时先核对还是不是那位客人、那一桌还在不在用餐中，
 //     对不上的不放回（不会把菜挂到别人头上）；换了账号、过了 4 小时不放回；存不了、读不了只是不记住。
 import { useEffect, useRef } from 'react';
-import type { DiningGuest } from '@shared/dining';
+import type { DiningGuest, MenuDish } from '@shared/dining';
 import type { DishSwapChoice } from '@shared/dishes';
+import { formatYuan } from '@shared/money';
 import { isCustomItem, type CustomItem } from './orderDeskCustom';
 import { isRoomSpot, type RoomSpot } from './orderDeskRoom';
 
@@ -52,6 +53,21 @@ export const cartNames = (cart: readonly Pick<CartLine, 'dishId' | 'quantity' | 
     .filter((l) => !l.addonOf)
     .map((l) => `${nameOf(l.dishId) ?? '一道菜'} ×${l.quantity}`)
     .join('、');
+
+// ───────────── 客人要付多少 ─────────────
+
+/**
+ * 开了「果吧免费供应」，果吧的这一行客人不用付（试营业前排查，2026-12-31）：服务端照售价记账、同一笔里折成 0（dining-meals.ts 的
+ * applyFruitFree，手牌、桌台一样；做法加价一起折，配的小料看它自己的出品口），点菜单、账单上都是 0。原来吧台、点单页的菜篮、合计、下单键写原价
+ */
+export const freeFruit = (d: Pick<MenuDish, 'outlet'> | null, rules: { fruitFree?: boolean } | undefined): boolean => !!rules?.fruitFree && d?.outlet === 'fruit';
+
+/** 这一单客人要付的：免费的那几行算 0。交给服务端核对的合计（expectedTotal）照旧是折前的，不用这个 */
+export const dueOf = <L extends { dish: Pick<MenuDish, 'outlet'> | null; quantity: number }>(lines: readonly L[], unitOf: (l: L) => number, rules: { fruitFree?: boolean } | undefined): number =>
+  lines.reduce((sum, l) => (freeFruit(l.dish, rules) ? sum : sum + unitOf(l) * l.quantity), 0);
+
+/** 下单键、「刚刚」写的金额：全是免费的写明白，不光写 ¥0.00（同房态点单） */
+export const dueText = (due: number): string => (due === 0 ? '免费（¥0.00）' : formatYuan(due));
 
 // ───────────── 离开再回来菜篮还在 ─────────────
 

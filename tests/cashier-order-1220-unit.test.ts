@@ -6,7 +6,7 @@ import { test } from './steps';
 import { normalizeQuery } from '../src/shared/pinyin-initials';
 import { CMDS, cmdHit, cmdsFor } from '../src/client/features/frontline/cashierDeskModel';
 import { CMD_GROUPS, CMD_HINTS } from '../src/client/features/frontline/CashierDeskAllCmds';
-import { savedPins } from '../src/client/features/frontline/cashierDeskQuickbar';
+import { checkoutCmdStop, savedPins } from '../src/client/features/frontline/cashierDeskQuickbar';
 
 const hits = (q: string) => CMDS.filter((c) => cmdHit(c, q, normalizeQuery(q))).map((c) => c.id);
 
@@ -40,6 +40,15 @@ test('收银台的下单与补单命令', async ({ step }) => {
     const clerk = cmdsFor(() => false);
     expect(clerk.some((c) => c.id === 'backfill')).toBe(false);
     expect(clerk).toHaveLength(CMDS.length - 1);
+  });
+
+  await step('没有结账权限的岗位（男宾、女宾、娱乐、餐饮、保健部）从客人卡进收银台：减免、代付、团购券这些一按就说清楚，不等值班经理输完密码才报没权限', () => {
+    const guestPost = (p: string) => p === 'frontdesk.operate' || p === 'frontdesk.read';
+    for (const id of ['discount', 'reduce', 'comp', 'price', 'proxy', 'coupon', 'single', 'leave'])
+      expect(checkoutCmdStop(id, guestPost)?.title).toBe(`这个账号不能办「${CMDS.find((c) => c.id === id)!.name}」`);
+    // 挂账、备注、换手牌、改票种、会员这些照旧能办，F12 有它自己的那一句；有结账权限的一样都不拦
+    for (const id of ['order', 'add', 'note', 'swap', 'ticket', 'member', 'away', 'prepay', 'void', 'checkout']) expect(checkoutCmdStop(id, guestPost)).toBeNull();
+    for (const c of CMDS) expect(checkoutCmdStop(c.id, () => true)).toBeNull();
   });
 
   await step('这台电脑存的快捷栏：买角换成下单、位置不变；没有的命令、重复的去掉；存坏了用默认', () => {

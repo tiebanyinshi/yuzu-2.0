@@ -69,7 +69,7 @@ import { settingRow, type SettingSource } from '../lib/store-settings';
 import { currentStoreId } from '../lib/store-context';
 import { lockOpKey } from '../lib/fences';
 import { sharedRead } from '../lib/shared-read';
-import { DeliverRoomField, findGuestByRoom, findGuestByTag, prepareDiningOrder } from './dining-order-v8115';
+import { closedOutletsOfRoom, DeliverRoomField, findGuestByRoom, findGuestByTag, prepareDiningOrder } from './dining-order-v8115';
 import { CustomDishesField } from './custom-dishes';
 import { comboPartsOf, withDishOptions } from './dish-options';
 import { storeZones } from './dish-zones';
@@ -79,6 +79,8 @@ import type { ComboPartPlan, KitchenFlags } from './dish-lines';
 import { pendingAddonsColumn } from './dish-addon-void';
 import { pendingPartsColumn, releaseHeldParts, servedWithHeldParts } from './part-hold';
 import { madeInKitchen, markPaper, onPaper, paperKitchen, paperKitchenDone, type DishRaw } from './kitchen-screen';
+import { kitchenNoPaper } from './kitchen-no-paper';
+import { openTagTableOf, tagTableJoin } from './tag-tables';
 import { dishLimitChanges } from './dining-limit-log';
 import { loadSettings } from './settings';
 import { assertStationPrinter, barMasterConfig, kitchenPrintAlerts, kitchenPrinterOptions, registerKitchenChanges, registerKitchenTickets, saveBarMasterConfig } from './kitchen-print';
@@ -513,7 +515,8 @@ export async function kitchenDishes(db: Db, today: string, clock?: DiningClock):
 const ITEM_COLUMNS = (db: Db) => db`
   k.id, k.bill_line_id, k.order_no, k.visit_id, h.code AS tag_code, v.zone, k.table_session_id, dt.name AS table_name,
   coalesce(m.name, nullif(v.guest_label, ''), tm.name, nullif(ts.guest_label, ''), '散客') AS guest, k.item_id, bl.name,
-  k.quantity, k.note, k.deliver_to, k.parts, k.status, k.station_id, s.name AS station_name, k.rush_count, k.created_at, k.started_at, k.done_at, k.served_at,
+  k.quantity, k.note, coalesce(tg.name, k.deliver_to) AS deliver_to, tg.id AS tag_session_id, coalesce(tg.status <> 'open', false) AS table_cleared,
+  k.parts, k.status, k.station_id, s.name AS station_name, k.rush_count, k.created_at, k.started_at, k.done_at, k.served_at,
   p.display_name AS posted_by_name, coalesce(v.status, ts.status) <> 'open' AS visit_closed, k.order_note, k.deliver_room,
   k.hold, k.urgent, k.takeaway, k.served_qty, k.cancelled_at, pt.pickup_no,
   (SELECT count(*)::int FROM pickup_calls pc WHERE pc.pickup_ticket_id = pt.id) AS pickup_calls,
@@ -526,6 +529,7 @@ const ITEM_FROM = (db: Db) => db`
   LEFT JOIN table_sessions ts ON ts.id = k.table_session_id LEFT JOIN dining_tables dt ON dt.id = ts.table_id
   LEFT JOIN members tm ON tm.id = ts.member_id
   LEFT JOIN pickup_tickets pt ON pt.order_no = k.order_no
+  ${tagTableJoin(db)}
   JOIN staff p ON p.id = k.created_by`;
 
 /** 出品单查出来的菜品信息（点单分类没设的按分类、档口推断，见 diningSlotOf） */
@@ -613,7 +617,7 @@ export async function kitchenBoard(db: Db, deps: Deps): Promise<KitchenBoard> {
     today: t!,
     parts: parts.filter((p) => p.status === 'queued' || p.status === 'cooking' || (p.status === 'done' && openMain.has(p.kitchenItemId))),
     // 餐厅第 1 批：没打出来的厨房单、档口打印机的问题（厨房屏顶上的横幅）
-    print: await kitchenPrintAlerts(db, now),
+    print: { ...(await kitchenPrintAlerts(db, now)), noPaper: await kitchenNoPaper(db) },
   };
 }
 
@@ -639,6 +643,7 @@ export async function diningMenu(db: Db, deps: Deps): Promise<DiningMenu> {
     businessDate: today,
     dishes: limits.size || sets.size ? dishes.map((d) => ({ ...d, ...extra(d) })) : dishes,
     selfVoidMinutes,
+    noPaper: await kitchenNoPaper(db),
     zones: zones.map((z) => ({ id: z.id, name: z.name, active: z.active })),
     stations: stations.map((s) => ({ id: Number(s.id), name: s.name, outlet: stationOutletOf(s) })),
   };
@@ -710,6 +715,7 @@ export async function diningGuestOf(db: Db, visitId: number): Promise<DiningGues
     checkedInAt: v.checkedInAt,
     pending,
     roomNo: await openRoomOf(db, v.visitId),
+    table: await openTagTableOf(db, v.visitId),
   };
 }
 
@@ -1204,7 +1210,9 @@ export function registerDiningRoutes(app: FastifyInstance, deps: Deps) {
       z.object({ tag: z.string().trim().max(16).optional(), room: DeliverRoomField }).refine((v) => !!v.tag || !!v.room, '请输入手牌号或房号'),
       req.query ?? {},
     );
-    return diningGuestFor(sql, { ...(q.tag ? { tag: q.tag } : {}), ...(q.room ? { room: q.room } : {}) });
+    const g = await diningGuestFor(sql, { ...(q.tag ? { tag: q.tag } : {}), ...(q.room ? { room: q.room } : {}) });
+    const roomClosed = g.deliverRoom ? await closedOutletsOfRoom(sql, req.actor, g.deliverRoom) : [];
+    return roomClosed.length ? { ...g, roomClosed } : g;
   });
 
   // 下单就是挂账（断网后的「结果待确认」按前台的操作编号查回、作废）。8.1.15（块 B3）起按出品口逐行核对「在某个出品口下单」，
@@ -1224,9 +1232,13 @@ export function registerDiningRoutes(app: FastifyInstance, deps: Deps) {
           return `客房 ${roomNo}`;
         }
       : order.toRoom;
-    const { toRoom: _toRoom, ...rest } = req.body as Record<string, unknown>;
+    const { toRoom: _toRoom, tagTable: _tagTable, ...rest } = req.body as Record<string, unknown>;
     // 点单页只能点进厨房的菜与临时项目（其他项目、不进厨房的手动金额请到前台登记）
-    await postCharges(deps, visitId, { ...rest, customLines: customLines ?? [] } as never, ctxOf(req), { dining: { onlyKitchen: true }, ...(toRoom ? { toRoom } : {}) });
+    await postCharges(deps, visitId, { ...rest, customLines: customLines ?? [] } as never, ctxOf(req), {
+      dining: { onlyKitchen: true },
+      ...(toRoom ? { toRoom } : {}),
+      ...(order.toTable ? { toTable: order.toTable } : {}),
+    });
     return diningGuestOf(sql, body.visitId);
   });
 

@@ -65,7 +65,7 @@ import { closeUsagesOfVisits, getUsage } from '../usages';
 import { assertTicketWindow, resolveTicketType, ticketAuthRequired, visitTicket } from './tickets';
 import { lineTechnicianSql } from '../technicians';
 import { loadVipLockerRules } from '../vip-lockers';
-import { dispatchClothesSync, stageClothesSyncTx } from '../locker-sync';
+import { dispatchClothesSync, liveRunStatusSql, lockerMarksOf, lockerSyncLive, stageClothesSyncTx, type LockerBoardRow } from '../locker-sync';
 import { assertVipAllowed, consumeVipShortfalls, memberLockerGrades, vipShortfalls } from './vip';
 import { currentStoreId } from '../../lib/store-context';
 import { debtAckSql, openIncidents, prepaidSql, tagsToRecoverCount, visitHandlings } from './guest-pending-read';
@@ -839,10 +839,11 @@ export async function withMemberMarks(db: Db, board: FrontdeskBoard, date: strin
   };
 }
 
-export async function getBoard(db: Db): Promise<FrontdeskBoard> {
+/** config：看这家店现在接没接柜锁桥（只数人数、不看柜锁的调用方不用给，锁故障一律当不知道） */
+export async function getBoard(db: Db, config?: Deps['config']): Promise<FrontdeskBoard> {
   const guestRules = await loadGuestRules(db);
   const rows = await db<
-    (Omit<FrontdeskBoard['tags'][number], 'visit'> & {
+    (LockerBoardRow & {
       visitId: number | null;
       visitNo: string | null;
       billId: number | null;
@@ -866,7 +867,6 @@ export async function getBoard(db: Db): Promise<FrontdeskBoard> {
       remarkTags: string[] | null;
       guestCategory: string | null;
       lastReleasedAt: Date | null;
-      lockerRunStatus: string | null;
       kidBoys: number | null;
       kidGirls: number | null;
     })[]
@@ -897,10 +897,10 @@ export async function getBoard(db: Db): Promise<FrontdeskBoard> {
            v.guest_category,
            -- 1 米以下儿童（店主 2026-12-17）：记在这张牌上的男童、女童现在几位（visit_kids 的增减相加，索引 visit_kids_visit_id_idx）
            kids.boys AS kid_boys, kids.girls AS kid_girls,
-           -- 泰格衣柜锁实时硬件状态（店主 2026-12-31）：发卡台自动分牌智能跳过离线（comm_fault）/ 锁异常（lock_fault）柜
-           ls.remote_run_status AS locker_run_status
+           -- 柜锁此刻的状态、上一位用过还没打扫（店主 2026-12-31，lockerMarksOf）：发卡台自动分牌的先后
+           ${liveRunStatusSql(db, !!config && lockerSyncLive(config))} AS locker_run_status, s.desired_source AS locker_source
     FROM hand_tags t
-    LEFT JOIN locker_sync_states ls ON ls.tag_id = t.id AND ls.store_id = t.store_id
+    LEFT JOIN locker_sync_states s ON s.tag_id = t.id AND s.store_id = t.store_id
     LEFT JOIN visits v ON v.tag_id = t.id AND v.status = 'open'
     LEFT JOIN visit_tag_locks l ON l.visit_id = v.id AND l.released_at IS NULL
     LEFT JOIN LATERAL (
@@ -926,7 +926,7 @@ export async function getBoard(db: Db): Promise<FrontdeskBoard> {
     serviceNote: r.serviceNote,
     cabinetTier: r.cabinetTier,
     lastReleasedAt: r.lastReleasedAt ? new Date(r.lastReleasedAt).toISOString() : null,
-    lockerFault: r.lockerRunStatus === 'comm_fault' || r.lockerRunStatus === 'lock_fault' ? (r.lockerRunStatus as 'comm_fault' | 'lock_fault') : null,
+    ...lockerMarksOf(r),
     visit: r.visitId
       ? {
           id: r.visitId,

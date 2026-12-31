@@ -223,6 +223,15 @@ export async function feePlansByCategory(db: Db): Promise<Map<number, RoomFeePla
   return new Map((await loadFeePlans(db)).map((p) => [p.categoryId, planOf(p)]));
 }
 
+/**
+ * 勾了「能挂开瓶费」的房型（FJ26，3d-3）：旧收费方案里勾的、价格表「更多设置」里勾的都算。价格表建的行没有旧收费方式（mode 为空），
+ * 不在 feePlansByCategory 里，原来从那里读，轰趴房勾了也挂不上（试营业前排查，2026-12-31）。只读
+ */
+export async function corkageCategories(db: Db): Promise<Set<number>> {
+  const rows = await db<{ categoryId: number }[]>`SELECT category_id FROM room_category_fee_plans WHERE store_id = ${currentStoreId()} AND corkage`;
+  return new Set(rows.map((r) => Number(r.categoryId)));
+}
+
 /** 价格表那一行的收法与营业额项（5e-1）：门店开关「新房费计价」打开以后开始计费的房按它收 */
 export interface CategoryPrice {
   plan: RoomPricePlanFull;

@@ -25,7 +25,7 @@ import { BILL_SOURCE_LABELS, type BillLine, type VisitDetail, type VisitHistoryE
 import { sortedVisitIds } from '@shared/grants';
 import { approverTiersLabel, effectiveDiscountRateText, poolAfterPerkExclusion, rateLabel, resolveDiscountPolicy } from '@shared/line-discount';
 import { ticketDiscountTag } from '@shared/ticket-discount';
-import { pickedTicketName, pickNote, ticketExtraLines, ticketExtraOf, ticketPassSuffix } from '@shared/ticket-pick';
+import { pickedTicketName, pickNote, ticketExtraLines, ticketPassSuffix } from '@shared/ticket-pick';
 import { maskPhone } from '@shared/labels';
 import { technicianText } from '@shared/technicians';
 import { billReasons } from '@shared/guest-pending';
@@ -40,12 +40,25 @@ import type { useToast } from '../../components/Toast';
 import { Button, Kbd, Notice, Skeleton } from '../../components/ui';
 import { NetPrintButton } from '../print/NetPrintButton';
 import { PrintButton } from '../print/PrintButton';
+import { InvoiceRequestButton } from '../sales-invoices/InvoiceRequest';
 import { ShiftGate } from '../shift/ShiftGate';
 import { AddItemsDialog } from '../frontdesk/AddItemsDialog';
 import { BackfillNotice, type useBackfill } from '../frontdesk/backfill';
 import { LineOpStrip, type LineOp } from './CashierLineOps';
 import { DealTag, TeamSelfDue, TeamCard } from './TeamCard';
-import { giftOriginText, TICKET_LINE, type CountCardPick, type DeferredPick, type LookupInfo, type Mate, type MidTab, type StagedCoupon, type StagedReduce } from './cashierDeskModel';
+import {
+  billSubtotalOf,
+  billTicketOf,
+  giftOriginText,
+  TICKET_LINE,
+  type CountCardPick,
+  type DeferredPick,
+  type LookupInfo,
+  type Mate,
+  type MidTab,
+  type StagedCoupon,
+  type StagedReduce,
+} from './cashierDeskModel';
 import { checkoutInvoice, doneSplitOf, type DoneSplit } from './cashierDeskStay';
 import { isKid, KidMark, kidTicketNote, SmallKidsMark } from './cashierDeskKid';
 import { CheckoutReceipt, PerkRow } from '../frontdesk/CheckoutReceipt';
@@ -59,6 +72,7 @@ import { BillLockStrip } from './cashierDeskBillLock';
 import { CashierTrail, type ReduceDraft } from './cashierDeskAdjust';
 import { couponNote } from './cashierDeskGroupBuy';
 import { heldNote, openPrepayReceipt, prepaidNote } from './cashierDeskPrepay';
+import { cashBackOf } from './cashierDeskPreSettle';
 import { DeskPresenceNote } from '../frontdesk/DeskPresence';
 import { GroupMark } from '../frontdesk/parts';
 import { PaymentsSection, type PayMember, type usePayRows, type WalletHint } from '../frontdesk/payments';
@@ -85,13 +99,14 @@ export type CheckoutSnapshot = {
 export function checkoutCompletion(detail: CheckoutDetail, source: CheckoutSnapshot | null) {
   const ids = detail.bills.map((b) => b.visitId);
   if (!source || detail.status !== 'completed' || detail.totalAmount !== source.expectedTotal || ids.length !== source.visitIds.length || !source.visitIds.every((id) => ids.includes(id))) {
-    return { detail, ids, change: null, offset: 0, split: null, invoice: [], stayIds: [] };
+    return { detail, ids, change: null, cashBack: 0, offset: 0, split: null, invoice: [], stayIds: [] };
   }
   const { change, offsetBy, stayLines, deposits, mates, stayIds } = source;
   return {
     detail,
     ids,
     change,
+    cashBack: cashBackOf(deposits, offsetBy),
     offset: [...offsetBy.values()].reduce((n, a) => n + a, 0),
     split: doneSplitOf(detail, offsetBy, stayLines, mates, stayIds),
     invoice: checkoutInvoice(detail, stayLines, deposits),
@@ -286,6 +301,7 @@ export function CashierDeskBill({
   const guestRules = useGuestRules();
   // 团队套餐按成交价收（店主 2026-12-11 TD7）：这张牌在结账核对里的套餐（套餐内抵了哪几行、1 份成交价、保底差额）
   const dv = v ? p?.visits.find((x) => x.visitId === v.id) : undefined;
+  const ticket = v ? billTicketOf(v) : null;
   const dealOf = (lineId: number) => dv?.lines.find((x) => x.id === lineId)?.dealCovered ?? 0;
   const dealTicket = dv?.deal?.covered.some((c) => c.ref === 'ticket' || c.ref.startsWith('pass:')) ?? false;
   if (cover) return cover;
@@ -329,6 +345,7 @@ export function CashierDeskBill({
                 <PrintButton path={`/print/checkout/${histId}`} size="sm" testId="hist-print">
                   补打结账单
                 </PrintButton>
+                <InvoiceRequestButton sourceType="checkout" sourceId={histId} />
                 <Button variant="secondary" size="sm" onClick={() => setRecordsId(histId)} data-testid="hist-refund">
                   退款 / 反结账
                 </Button>
@@ -537,10 +554,15 @@ export function CashierDeskBill({
         </div>
       ) : (
         <>
+          {/* 开班的提示单独一块，不放进下面标了 data-no-swipe 的：光标一上来就在备用金框里，这时滴手牌，卡号会打进备用金、读卡器的回车按那个数开了班 */}
+          {paying && (
+            <div className="shrink-0 border-b border-line px-5 py-3 empty:hidden" data-testid="pay-shift">
+              <ShiftGate action="结账" focus />
+            </div>
+          )}
           {/* 收款明细（团购完整券码、无记名券码、POS 参考号、单号后几位……）要扫码、敲长串：标 data-no-swipe，认刷卡（deskCard）不收这一块的按键 */}
           {paying && (
             <div className="max-h-[55%] shrink-0 space-y-3 overflow-y-auto border-b border-line px-5 py-3 empty:hidden" data-testid="pay-extra" data-no-swipe>
-              <ShiftGate action="结账" />
               <BackfillNotice action="结账" />
               <PayConflictNotice pay={pay} scope={payFor} current={payFor.current} errorCode={op.state.phase === 'error' ? op.state.code : null} canPass={payFor.canPass} />
               <PendingPanel op={op} onResolved={finish} />
@@ -680,7 +702,16 @@ export function CashierDeskBill({
             <TeamCard visitId={v.id} className="mx-5 my-2" />
             {/* 结账前的提醒：钟单、出菜、客房、房间使用单（能就地退房、结束使用、确认没上钟的） */}
             {open && p && (
-              <CashierDeskNotices p={p} unstartedOk={unstartedOk} setUnstartedOk={setUnstartedOk} locked={op.locked} onRoomDone={() => refreshTeam([v.id])} onDialog={setRoomDlg} leaving={leaving} />
+              <CashierDeskNotices
+                p={p}
+                unstartedOk={unstartedOk}
+                setUnstartedOk={setUnstartedOk}
+                locked={op.locked}
+                onRoomDone={() => refreshTeam([v.id])}
+                onDialog={setRoomDlg}
+                leaving={leaving}
+                paying={paying}
+              />
             )}
             {/* 已结的手牌：这张结账单用了的优惠与赠送（柚子原来的那一块，没用就不画） */}
             {!open && v.checkout && (
@@ -726,7 +757,7 @@ export function CashierDeskBill({
                 )}
               </div>
             )}
-            {!v.ticket && open && (
+            {!ticket && open && (
               // 还没选票种（老牌、接待时没选）：也有门票这一行，选中按 → 选票种（改票种从发卡台挪到了这里）
               <button
                 type="button"
@@ -744,7 +775,7 @@ export function CashierDeskBill({
                 <span className="w-[104px] shrink-0 text-right text-[13.5px] text-ink-3">待选</span>
               </button>
             )}
-            {v.ticket && (
+            {ticket && (
               // 门票（照 demo）：能用 ↑↓ 选中；选中再点或按 → 问降一档、打折、赠送、改价、恢复原价或改票种（8.3.31 / 8.3.32）
               <button
                 type="button"
@@ -757,60 +788,60 @@ export function CashierDeskBill({
               >
                 <span className="min-w-0 flex-1">
                   <span className="block truncate text-[14px] font-semibold">
-                    门票 · {pickedTicketName(v.ticket)}
-                    {ticketPassSuffix(v.ticket)}
+                    门票 · {pickedTicketName(ticket)}
+                    {ticketPassSuffix(ticket)}
                     {open && dealTicket && <DealTag testId="bill-ticket-deal" />}
-                    {v.ticket.discount && (
+                    {ticket.discount && (
                       // 门票打折（8.3.32 I16）：赠送 / 几折 / 改价；改价失效（门票价钱变了）标红
                       <span
-                        className={cn('ml-2 rounded-sm px-1 text-[12px] font-bold', v.ticket.discount.stale ? 'bg-ember-soft text-ember-deep' : 'bg-yuzu-soft text-yuzu-deep')}
+                        className={cn('ml-2 rounded-sm px-1 text-[12px] font-bold', ticket.discount.stale ? 'bg-ember-soft text-ember-deep' : 'bg-yuzu-soft text-yuzu-deep')}
                         data-testid="bill-ticket-discount"
                       >
-                        {v.ticket.discount.stale ? '改价已失效' : ticketDiscountTag(v.ticket.discount)}
+                        {ticket.discount.stale ? '改价已失效' : ticketDiscountTag(ticket.discount)}
                       </span>
                     )}
                   </span>
                   <span className="block truncate text-[12px] text-ink-3">
-                    门票 · {v.ticket.tierLabel}
+                    门票 · {ticket.tierLabel}
                     {open && (
                       // 下一次跳档的时刻与金额（同旧版）；反结账后重结的门票按第一次结账的时刻算、不再跳档
                       <span data-testid="bill-ticket-next">
-                        {v.ticket.endAt ? ` · 按第一次结账 ${formatTime(v.ticket.endAt)} 计算` : ` · ${formatTime(v.ticket.nextJumpAt)} 后 ${formatYuan(v.ticket.nextAmount)}`}
+                        {ticket.endAt ? ` · 按第一次结账 ${formatTime(ticket.endAt)} 计算` : ` · ${formatTime(ticket.nextJumpAt)} 后 ${formatYuan(ticket.nextAmount)}`}
                       </span>
                     )}
-                    {v.ticket.extension && <span className="text-lake" data-testid="bill-ticket-extension">{` · 会员浴票延迟 ${minutesText(v.ticket.extension.minutes)}`}</span>}
-                    {!!v.ticket.segmentsDelta && (
+                    {ticket.extension && <span className="text-lake" data-testid="bill-ticket-extension">{` · 会员浴票延迟 ${minutesText(ticket.extension.minutes)}`}</span>}
+                    {!!ticket.segmentsDelta && (
                       // 门票降档（8.3.31 I16）：按在店时长该算几档、降了几档
-                      <span className="font-semibold text-ember" data-testid="bill-ticket-downgrade">{` · 已降 ${-v.ticket.segmentsDelta} 档（按时长 ${v.ticket.rawSegments} 档）`}</span>
+                      <span className="font-semibold text-ember" data-testid="bill-ticket-downgrade">{` · 已降 ${-ticket.segmentsDelta} 档（按时长 ${ticket.rawSegments} 档）`}</span>
                     )}
-                    {v.ticket.discount &&
-                      (v.ticket.discount.stale
-                        ? ` · 按 ${formatYuan(v.ticket.discount.listAmount)} 改的价，门票价钱变了，结账前恢复原价再改`
-                        : ` · ${v.ticket.discount.reason}（${v.ticket.discount.approvedByName ?? v.ticket.discount.byName}）`)}
-                    {v.ticket.pick?.auto ? ' · 按吃了哪几餐、在店多久定票种，结账那一刻为准' : ' · 按在店时长计，结账那一刻为准'}
+                    {ticket.discount &&
+                      (ticket.discount.stale
+                        ? ` · 按 ${formatYuan(ticket.discount.listAmount)} 改的价，门票价钱变了，结账前恢复原价再改`
+                        : ` · ${ticket.discount.reason}（${ticket.discount.approvedByName ?? ticket.discount.byName}）`)}
+                    {ticket.pick?.auto ? ' · 按吃了哪几餐、在店多久定票种，结账那一刻为准' : ' · 按在店时长计，结账那一刻为准'}
                     {ticketSel && canEdit ? ' · → 降一档、打折、赠送、改价、改票种；整单优惠按 F3 / F4' : ''}
                   </span>
-                  {pickNote(v.ticket) && (
+                  {pickNote(ticket) && (
                     // 1206-06 / 07 / 08：现在按哪种票算、为什么（按实际定票种的）
-                    <span className="block truncate text-[12px] text-pine" title={pickNote(v.ticket)!} data-testid="bill-ticket-pick">
-                      {pickNote(v.ticket)}
+                    <span className="block truncate text-[12px] text-pine" title={pickNote(ticket)!} data-testid="bill-ticket-pick">
+                      {pickNote(ticket)}
                     </span>
                   )}
                   {open && isKid(v.guest.category) && (
                     // 前台体验 04：儿童现在按哪种票多少钱算，核实门店条件再调票（不自动免）
                     <span className="block text-[12px] font-semibold text-yuzu-deep" data-testid="bill-kid-ticket">
-                      {kidTicketNote(pickedTicketName(v.ticket), v.ticket.amount - (v.ticket.discount?.discount ?? 0), '按 → 改票种')}
+                      {kidTicketNote(pickedTicketName(ticket), ticket.amount - (ticket.discount?.discount ?? 0), '按 → 改票种')}
                     </span>
                   )}
                 </span>
                 <span className="num w-[44px] shrink-0 text-right text-[13.5px] text-ink-2">×1</span>
                 <span className="flex w-[104px] shrink-0 flex-col items-end">
-                  <Money cents={v.ticket.amount - (v.ticket.discount?.discount ?? 0)} className="text-[14px] font-semibold" />
-                  {!!v.ticket.discount?.discount && <Money cents={v.ticket.amount} className="text-[12px] text-ink-4 line-through" />}
+                  <Money cents={ticket.amount - (ticket.discount?.discount ?? 0)} className="text-[14px] font-semibold" />
+                  {!!ticket.discount?.discount && <Money cents={ticket.amount} className="text-[12px] text-ink-4 line-through" />}
                 </span>
               </button>
             )}
-            {ticketExtraLines(v.ticket).map((x) => (
+            {ticketExtraLines(ticket).map((x) => (
               // 随票餐费（1206-07）、随票娱乐费（2026-12-10，WQ5）：定出来的票不含的那几餐、没有畅玩券又不到券价的娱乐，结账时随门票另记一行；
               // 不能单独改，跟着门票走
               <div key={x.kind} className="flex w-full items-center gap-3 border-b border-line px-5 py-2.5" data-testid={`line-${x.kind}-extra`}>
@@ -1095,14 +1126,10 @@ export function CashierDeskBill({
           {mates.length <= 1 && (
             <div className="flex shrink-0 items-center justify-between gap-3 border-t border-line px-5 py-2.5 text-[12.5px] text-ink-3">
               <span>
-                本手牌 <span className="num">{activeLines.length}</span> 项{v.ticket ? ' + 门票' : ''}
+                本手牌 <span className="num">{activeLines.length}</span> 项{ticket ? ' + 门票' : ''}
               </span>
               <span>
-                小计{' '}
-                <Money
-                  cents={v.bill.amountCents + (v.ticket?.amount ?? 0) + ticketExtraOf(v.ticket) - (v.ticket?.discount?.discount ?? 0) - (v.bill.discountCents ?? 0)}
-                  className="text-[15px] font-bold text-ink"
-                />
+                小计 <Money cents={billSubtotalOf(v)} className="text-[15px] font-bold text-ink" />
               </span>
             </div>
           )}

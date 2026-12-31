@@ -11,11 +11,12 @@ import { LoadFailed } from '../../components/LoadFailed';
 import type { useToast } from '../../components/Toast';
 import { Button, Kbd, Notice, Skeleton } from '../../components/ui';
 import { AskPanel, pressKey, type useAsk } from './deskKit';
-import { areaKey, areaText, byCode, issueTabs, orderCounts, KEY_OFF_TEXT, KEYS, SEXES, type IssueMember, type IssuePlan, type Sex, type View } from './issueDeskModel';
+import { areaKey, areaText, byCode, isCodeText, issueTabs, orderCounts, KEY_OFF_TEXT, KEYS, SEXES, type IssueMember, type IssuePlan, type Sex, type View } from './issueDeskModel';
 import { PendingPanel, type useFrontdeskOp } from '../frontdesk/pending';
 import { ReaderStatusLine, type CardMessage } from '../frontdesk/TagCardInput';
 import { IssueDeskBoard } from './IssueDeskBoard';
 import { KidsOrderBlock, KidsPill, type KidInput } from './IssueDeskKids';
+import { IssueDeskLockerNotes } from './IssueDeskLockerNotes';
 import type { useBoard } from '../frontdesk/queries';
 
 /** 左上：手牌区域（区域 / 手牌两个视图） */
@@ -170,7 +171,7 @@ export function IssueDeskAreas({
                               : a.state === 'busy'
                                 ? 'border-clay-soft bg-clay-soft'
                                 : 'border-line bg-paper-2',
-                          a.state === 'full' && !here && 'opacity-50',
+                          a.state === 'full' && a.offlineFree === 0 && !here && 'opacity-50',
                         )}
                       >
                         <span className="flex items-center justify-between gap-2">
@@ -187,7 +188,7 @@ export function IssueDeskAreas({
                         <span className="mt-1.5 flex items-baseline justify-between gap-2 text-[12px]">
                           <span className="truncate text-ink-2">
                             {areaText(a, now)}
-                            {a.faultFree > 0 ? ` · 避障 ${a.faultFree} 柜` : ''}
+                            {(a.free > 0 ? a.faultFree : a.faultFree - a.offlineFree) > 0 ? ` · 避障 ${a.free > 0 ? a.faultFree : a.faultFree - a.offlineFree} 柜` : ''}
                           </span>
                           <span className="num shrink-0 font-semibold">空 {a.free}</span>
                         </span>
@@ -269,7 +270,7 @@ export function IssueDeskAreas({
                           : blocked
                             ? (tagBlockedText(t) ?? '现在不能发')
                             : faultLabel
-                              ? `泰格${faultLabel === '离线' ? '锁离线' : '锁具异常'}（自动分牌已跳过；点此可应急手动选用）`
+                              ? `泰格${faultLabel === '离线' ? '锁离线（好柜不够才自动分' : '锁具异常（自动分牌已跳过'}；点此可应急手动选用）`
                               : t.kind === 'vip'
                                 ? `VIP 柜（${t.vipLevel ?? ''} 级），自动分牌不分`
                                 : (issuing.get(t.code) ?? '空闲，点一下发这张')
@@ -412,9 +413,9 @@ export function IssueDeskInput({
             >
               <span className="text-[14px] font-semibold text-ink-2">{ZONE_LABELS[s].short}</span>
               <span className={cn('num min-w-[44px] text-center text-[26px] leading-none font-bold', !buf[s] && plan[s].codes.length === 0 && 'text-ink-4')}>
-                {buf[s].length >= 3 || /^[A-Za-z]/.test(buf[s]) ? normalizeTagCode(buf[s]) : buf[s] || plan[s].codes.length || 0}
+                {isCodeText(buf[s]) ? normalizeTagCode(buf[s]) : buf[s] || plan[s].codes.length || 0}
               </span>
-              <span className="text-[14px] text-ink-3">{buf[s].length >= 3 || /^[A-Za-z]/.test(buf[s]) ? '牌号' : '位'}</span>
+              <span className="text-[14px] text-ink-3">{isCodeText(buf[s]) ? '牌号' : '位'}</span>
             </button>
           ))}
           {/* 1 米以下儿童（店主 2026-12-17）：平时只这一个小按钮，点开填人数 */}
@@ -650,6 +651,7 @@ export function IssueDeskOrder({
                 </button>
               ))}
             </div>
+            <IssueDeskLockerNotes sex={s} codes={plan[s].codes} tagByCode={tagByCode} />
           </div>
         ),
       )}

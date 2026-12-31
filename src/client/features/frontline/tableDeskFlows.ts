@@ -27,6 +27,8 @@ export interface ViewLine {
   p: PendingDish | undefined;
   sessionId: number;
   tableName: string;
+  /** 平板刷手牌开的台：这一行记在客人手牌的账单上，退菜走手牌账单的接口 */
+  onTag: boolean;
   water: boolean;
   /** 挂在这道菜上、还没退的加料（退主菜时照柚子默认一起退） */
   addons: Line[];
@@ -57,8 +59,8 @@ export interface FlowCtx {
   submitCheckout: (sessionId: number, body: Record<string, unknown>, summary: string, amount: number, tagCodes: string[], transient?: (body: unknown) => unknown) => Promise<CheckoutDetail | null>;
   /** 收银台改版 CX61：用储值之前问消费密码（没设的回 undefined，不输、锁着的回 null；deskMember.tsx 的 usePinPrompt） */
   askPin?: (memberId: number) => Promise<WalletAuth | null | undefined>;
-  /** 返台补低消（带操作编号，8.3.25）：那次开台、原来那张桌 */
-  submitReturn: (sessionId: number, tableName: string, reason: string) => Promise<TableSessionDetail | null>;
+  /** 返台补低消（带操作编号，8.3.25）：那次开台、原来那张桌；要退现金的带上从哪个钱箱（班次）退 */
+  submitReturn: (sessionId: number, tableName: string, reason: string, refundShiftId?: number) => Promise<TableSessionDetail | null>;
   /** 请经理当场授权（柚子的 AuthorizeDialog，这一页唯一的对话框）：授权了给授权编号，取消为 null */
   askAuth: (request: LineVoidGrantRequest, lines: string[]) => Promise<string | null>;
   /** 打开柚子的桌台结账面板（组合收款、优惠、免单、扫码、先开班） */
@@ -181,7 +183,7 @@ export async function voidFlow(c: FlowCtx, x: ViewLine | undefined, gift = false
   }
   const withAddons = x.addons.length > 0;
   const send = (g?: string) =>
-    api.post<TableSessionDetail>(`/api/dining/tables/lines/${l.id}/void`, {
+    api.post(x.onTag ? `/api/frontdesk/lines/${l.id}/void` : `/api/dining/tables/lines/${l.id}/void`, {
       reason: reason.trim(),
       ...(blame ? { blame } : {}),
       ...(withAddons ? { withAddons: true } : {}),

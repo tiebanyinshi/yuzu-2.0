@@ -10,7 +10,7 @@ import type { LineVoidGrantRequest } from '@shared/grants';
 import { formatYuan } from '@shared/money';
 import type { Permission } from '@shared/permissions';
 import type { RoomCard as Room } from '@shared/room-center';
-import { ROOM_ORDER_OUTLET_LABELS, type RoomOrderHistory, type RoomOrderLineView, type RoomOrderView } from '@shared/room-orders';
+import { ROOM_DINING_HISTORY_DAYS, ROOM_ORDER_OUTLET_LABELS, type RoomOrderHistory, type RoomOrderLineView, type RoomOrderView } from '@shared/room-orders';
 import { api, ApiError, UncertainError } from '../../lib/api';
 import { cn, formatTime } from '../../lib/utils';
 import { AuthorizeDialog } from '../../components/AuthorizeDialog';
@@ -52,7 +52,11 @@ export function useOrderVoid(c: OrderVoidCtx) {
     const list = voidableLines(h, c.can);
     if (!list.length) {
       const paid = h.orders.some((o) => !o.visitOpen && o.lines.some((l) => l.status === 'posted'));
-      c.no(`${roomName(r)}没有能撤的点单`, paid ? '客人已结账，要退请到前台反结账' : '只有客人还在店、还没退的能撤；要「前台挂账」或这个出品口的退菜权限');
+      const dishes = h.dining.some((o) => o.visitOpen && o.lines.some((l) => l.status === 'posted'));
+      c.no(
+        `${roomName(r)}没有能撤的点单`,
+        dishes ? '餐饮的菜是在点单页下的，要退请到「点单」页退' : paid ? '客人已结账，要退请到前台反结账' : '只有客人还在店、还没退的能撤；要「前台挂账」或这个出品口的退菜权限',
+      );
       return null;
     }
     if (list.length === 1) return list[0]!;
@@ -119,7 +123,27 @@ export function useOrderVoid(c: OrderVoidCtx) {
   return { voidLine, dialog };
 }
 
-/** 点单记录（输 dj）：这间房最近的点单，逐行写有没有退、谁退的；能撤的那一行有「撤单」 */
+/** 一样菜：名称、份数、口味备注与金额；退掉的划掉 */
+const DishText = ({ l }: { l: RoomOrderLineView }) => (
+  <>
+    <span className={cn('min-w-0 flex-1', l.status === 'voided' && 'text-ink-4 line-through')}>
+      {l.name} × {l.quantity}
+      {l.note && <span className="ml-1 text-ink-3">（{l.note}）</span>}
+    </span>
+    <Money cents={l.amount} className={cn(l.status === 'voided' && 'text-ink-4')} />
+  </>
+);
+
+/** 退掉的那一行：谁退的、为什么 */
+const VoidNote = ({ l }: { l: RoomOrderLineView }) =>
+  l.status === 'voided' ? (
+    <span className="block text-[12px] text-clay">
+      已退：{l.voidReason}（{l.voidedByName ?? '—'}
+      {l.voidedAt ? ` · ${formatTime(l.voidedAt)}` : ''}）
+    </span>
+  ) : null;
+
+/** 点单记录（输 dj）：这间房最近的点单，逐行写有没有退、谁退的；能撤的那一行有「撤单」。点单页送到这间房的（餐饮）列在后面，只看 */
 export function RoomOrdersBox({ room, can, onVoid, onClose }: { room: Room; can: (p: Permission) => boolean; onVoid: (x: OrderPick) => void; onClose: () => void }) {
   const q = useQuery({ queryKey: historyKey(room.key), queryFn: () => loadHistory(room.key) });
   return (
@@ -155,11 +179,7 @@ export function RoomOrdersBox({ room, can, onVoid, onClose }: { room: Room; can:
                   {o.lines.map((l) => (
                     <li key={l.lineId} data-testid="room-orders-line" data-status={l.status}>
                       <span className="flex items-center gap-2">
-                        <span className={cn('min-w-0 flex-1', l.status === 'voided' && 'text-ink-4 line-through')}>
-                          {l.name} × {l.quantity}
-                          {l.note && <span className="ml-1 text-ink-3">（{l.note}）</span>}
-                        </span>
-                        <Money cents={l.amount} className={cn(l.status === 'voided' && 'text-ink-4')} />
+                        <DishText l={l} />
                         {l.status === 'posted' && o.visitOpen && canVoidOrder(o, can) && (
                           <button
                             type="button"
@@ -171,20 +191,37 @@ export function RoomOrdersBox({ room, can, onVoid, onClose }: { room: Room; can:
                           </button>
                         )}
                       </span>
-                      {l.status === 'voided' && (
-                        <span className="block text-[12px] text-clay">
-                          已退：{l.voidReason}（{l.voidedByName ?? '—'}
-                          {l.voidedAt ? ` · ${formatTime(l.voidedAt)}` : ''}）
-                        </span>
-                      )}
+                      <VoidNote l={l} />
                     </li>
                   ))}
                 </ul>
                 {!o.visitOpen && o.lines.some((l) => l.status === 'posted') && <p className="text-[12px] text-ink-3">客人已结账，要退请到前台反结账</p>}
               </li>
             ))}
-            {!q.data.orders.length && <li className="text-ink-3">这间房还没从房态点过单</li>}
+            {!q.data.orders.length && !q.data.dining.length && <li className="text-ink-3">这间房还没点过单</li>}
             {q.data.truncated && <li className="text-[12px] text-ink-3">只列最近 {q.data.limit} 单</li>}
+            {/* 从房间点餐饮走的是点单页（RF98）：送到这间房的照出品单列在后面，只看不改（试营业前排查，2026-12-31） */}
+            {q.data.dining.length > 0 && <li className="text-[12px] text-ink-3">点单页下的、送到这间房的（最近 {ROOM_DINING_HISTORY_DAYS} 天；要退到「点单」页）</li>}
+            {q.data.dining.map((o) => (
+              <li key={o.orderNo} className="rounded-md bg-paper-2 px-2 py-1.5" data-testid="room-orders-dining">
+                <p className="flex flex-wrap gap-x-2">
+                  <span className="font-semibold text-ink">点单页 · 手牌 {o.tagCode}</span>
+                  <span className="num text-ink-3">{formatTime(o.createdAt)}</span>
+                  <span className="text-ink-3">{o.staffName}</span>
+                  <Money cents={o.total} className="ml-auto font-semibold" />
+                </p>
+                <ul className="mt-0.5 grid gap-0.5">
+                  {o.lines.map((l) => (
+                    <li key={l.lineId} data-status={l.status}>
+                      <span className="flex items-center gap-2">
+                        <DishText l={l} />
+                      </span>
+                      <VoidNote l={l} />
+                    </li>
+                  ))}
+                </ul>
+              </li>
+            ))}
           </ul>
         </>
       )}

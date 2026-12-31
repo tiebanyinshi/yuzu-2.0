@@ -158,6 +158,7 @@ flowchart LR
    - `technicians` 加 `all_items boolean NOT NULL DEFAULT false`。
    - 存量 `skills = '{}' AND skill_item_ids = '{}'` 的在职/离职技师 → 置 `all_items = true`（保持与升级前「全都能做」100% 一致）。
    - 存量 `skills <> '{}'` 的技师 → 在刷新 `service_items.category` **之前**，把 `skills` 命中的旧 `category` 下当前全部在用需技师项目的 `id` 并入 `skill_item_ids`（去重），保证一位技师都不掉技能！
+   - 当时停用、以后重新上架的项目也算（试营业前排查，2026-12-31）：1194 只取了在用的，由 `1199` 按升级前的分类补上；「项目与房间」漏掉的按小时收的足浴包房、轰趴房与填少了的按摩房也由 `1199` 补。
 4. **下游配置迁 `category_id`**：
    - **各店「项目与房间」矩阵**：将 `itemCategories` / `itemPreferred` 的分类名数组转为 `category_id` 数组；对原本「不限（`undefined`）」的房型列（如截图里的 `足浴包房`），按升级前实际运行口径显式落定（排除 `venue_scope !== 'room'` 的浴区分类，避免助浴继续显示「能做」；或保留为仅含当前有效房型并提示店主核对）。
    - **各店按分钟提成规则（最新生效版本）**：补建 `categoryIds: Record<string, boardKey>`，按迁移前的旧 `category` 对应关系把每个 `category_id` 映射到对应提成板块（如 `SPA`、`SPA头疗`、`面护`、`中医` → `spa`；`康疗`、`包房足浴` → `care`；`助浴` → `bath`），确保无项目掉出板块。

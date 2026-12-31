@@ -171,18 +171,31 @@ export function ticketLabel(t: Pick<BarTicket, 'outlet' | 'orderNo'>, pickupNo: 
   return pickupNo ? pickupLabel(pickupNo) : `单 ${orderTail(t.orderNo)}`;
 }
 
-/** 敲的取餐号（A012、a12、012、12）是几号；不像取餐号的为 null */
-export function parsePickupNo(raw: string): number | null {
+export const normTag = (s: string) => toHalfWidth(s).trim().toUpperCase();
+
+/** 门店的桌名；没开桌台点单的是空的，还没取到为 null */
+export type TableNames = readonly { name: string }[] | null;
+/**
+ * 敲的正好是一张桌的桌名（试营业前排查，2026-12-31）：正式桌名就是 A01–A12，取餐号屏上印 A 加三位数（A001）。桌台还没取到时，
+ * A 加一两位数先当桌名，不猜成取餐号——猜错了选中的是别人那一单，再按空格就把它记成已取
+ */
+export function tableNamed(raw: string, tables: TableNames): boolean {
+  const name = normTag(raw);
+  return tables ? tables.some((x) => normTag(x.name) === name) : /^A\d{1,2}$/.test(name);
+}
+
+/** 敲的取餐号（A012、a12、012、12）是几号；不像取餐号的、正好是桌名的为 null */
+export function parsePickupNo(raw: string, tables: TableNames = []): number | null {
+  if (tableNamed(raw, tables)) return null;
   const m = /^A?(\d{1,4})$/i.exec(toHalfWidth(raw).trim());
   return m ? Number(m[1]) || null : null;
 }
 
-export const normTag = (s: string) => toHalfWidth(s).trim().toUpperCase();
-
-/** 敲的字对不对得上这一单：取餐号（A012 / 12）、单号、手牌号、桌号、饮品名（首字母或原文） */
-export function ticketMatches(t: BarTicket, query: string, pickupNo: number | null | undefined): boolean {
+/** 敲的字对不对得上这一单：取餐号（A012 / 12）、单号、手牌号、桌号、饮品名（首字母或原文）；敲的是桌名的只看那一桌（不带上取餐号 A010–A019） */
+export function ticketMatches(t: BarTicket, query: string, pickupNo: number | null | undefined, tables: TableNames = []): boolean {
   const q = normalizeQuery(toHalfWidth(query));
   if (!q) return true;
+  if (tableNamed(query, tables)) return [t.tableName, t.tagCode].some((c) => !!c && normTag(c) === normTag(query));
   const n = parsePickupNo(query);
   if (n !== null && pickupNo === n) return true;
   return matchesQuery(q, [pickupNo ? pickupLabel(pickupNo) : '', orderTail(t.orderNo), t.tagCode ?? '', t.tableName ?? '', ...t.items.map((k) => k.name)]);
@@ -242,6 +255,9 @@ export const BAR_NOTE_WORDS: readonly string[] = ['去冰', '少冰', '少糖', 
 /** 加料是按 n 杯算的（每杯几份 × n）：主饮品被限量压到 fit 杯时，加料跟着按杯数缩（Codex 审查 ed038fe） */
 export const addonsForCups = <T extends { quantity: number }>(addons: readonly T[], n: number, fit: number): T[] =>
   addons.map((x) => ({ ...x, quantity: n > 0 ? Math.round((x.quantity * fit) / n) : 0 }));
+
+/** 单里几杯：小料跟着它那杯饮品走，不另算（下单键、换人、Esc 问的、提交时写的都用它；原来下单键把小料也算成杯数，试营业前排查 2026-12-31） */
+export const cupsOf = (cart: readonly { quantity: number; addonOf?: string }[]): number => cart.reduce((n, l) => (l.addonOf ? n : n + l.quantity), 0);
 
 /** 改一杯的杯数：吧台的加料是按杯算的（选规格时每杯几份 × 杯数），挂在这一杯上的加料跟着按杯数改，至少留 1 份（Codex 审查 e758adc） */
 export function withCups<T extends { key: string; quantity: number; addonOf?: string }>(cart: readonly T[], key: string, cups: number): T[] {

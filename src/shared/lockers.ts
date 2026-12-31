@@ -360,6 +360,20 @@ export const LOCKER_REMOTE_RUN_LABELS: Record<LockerRemoteRunStatus, string> = {
   comm_fault: '通讯故障',
   lock_fault: '锁具异常',
 };
+/**
+ * 泰格柜况几分钟以内报的才算数（试营业前排查，2026-12-31）：桥通着时每 5 分钟拉一次，三次都没报上就当不知道。
+ * 网关掉线、桥拆掉以后库里还留着最后一次的「离线」，照它算的话整店的柜一直发不出去
+ */
+export const LOCKER_REMOTE_FRESH_MINUTES = 15;
+
+/**
+ * 因为锁离线、锁具异常标「维修中」时的说明，都以这几句开头（柜况页红牌清池、发卡台、收银台离场收牌三处写，都从这里拿）。
+ * 锁报正常了，只有这样标的才算「已修好待上架」；门坏、漏水报修的锁一直在线，不能跟着放回去（试营业前排查，2026-12-31）
+ */
+export const LOCKER_FAULT_NOTES = { triage: '红牌清池：泰格锁', issue: '发卡台检测到泰格锁', cashier: '收银台离场收牌检测到泰格锁' } as const;
+export const lockerFaultNote = (from: keyof typeof LOCKER_FAULT_NOTES, fault: Exclude<LockerRemoteRunStatus, 'ok'>, done: string): string =>
+  `${LOCKER_FAULT_NOTES[from]}${fault === 'comm_fault' ? '离线' : '具异常'}，${done}`;
+export const isLockerFaultNote = (note: string | null | undefined): boolean => !!note && Object.values(LOCKER_FAULT_NOTES).some((prefix) => note.startsWith(prefix));
 
 /** 泰格衣柜锁远端售卖状态（sellStatus）：1 未售卖 / 2 已售卖 / 3 禁用 */
 export const LOCKER_REMOTE_SELL_STATUSES = ['unsold', 'sold', 'forbidden'] as const;
@@ -388,9 +402,24 @@ export const LOCKER_SYNC_SOURCE_LABELS: Record<LockerSyncSource, string> = {
 /** 客人实际用过衣柜离场或前台巡场标脏后进入「待打扫」（不依赖泰格实体清洁卡，前台可自主刷新） */
 export const LOCKER_DIRTY_SOURCES = ['checkout', 'team_leave', 'pay_by_leave', 'swap_out', 'dirty'] as const;
 
-export function isLockerNeedsCleaning(input: { inStore: boolean; desiredSource: LockerSyncSource | null }): boolean {
-  if (input.inStore || !input.desiredSource) return false;
-  return (LOCKER_DIRTY_SOURCES as readonly string[]).includes(input.desiredSource);
+/**
+ * 「待打扫」和「最近一次是谁动的锁」记在同一个字段（locker_sync_states.desired_source）：上一位走了还没打扫，又手动同步、又发出去再撤销，
+ * 来源换成新的那一样，后面跟上这个记号，「待打扫」才不会被抹掉（试营业前排查，2026-12-31；不加列）。
+ * 只有「已打扫」把它去掉；读来源一律走 parseLockerSource，接口里给的来源不带记号
+ */
+export const LOCKER_DIRTY_CARRY = ':dirty';
+/** 写这几样来源时，原来还没打扫的要留着记号（别的来源要么本身就是待打扫，要么就是「已打扫」） */
+export const LOCKER_CARRY_SOURCES = ['checkin', 'swap_in', 'cancel', 'manual'] as const satisfies readonly LockerSyncSource[];
+
+export function parseLockerSource(raw: string | null | undefined): { source: LockerSyncSource | null; dirty: boolean } {
+  if (!raw) return { source: null, dirty: false };
+  const carried = raw.endsWith(LOCKER_DIRTY_CARRY);
+  const source = (carried ? raw.slice(0, -LOCKER_DIRTY_CARRY.length) : raw) as LockerSyncSource;
+  return { source, dirty: carried || (LOCKER_DIRTY_SOURCES as readonly string[]).includes(source) };
+}
+
+export function isLockerNeedsCleaning(input: { inStore: boolean; desiredSource: string | null }): boolean {
+  return !input.inStore && parseLockerSource(input.desiredSource).dirty;
 }
 
 /** 传给柜锁桥的衣柜元数据（用于泰格 V4.0 拆分区号、四位编号、性别与可选 qrCode 卡号） */
@@ -471,6 +500,15 @@ export interface LockerSyncSummary {
   modeMismatch: number;
   needsCleaning: number;
   consumptionLocked: number;
+}
+
+/** 一次批量补发的结果（每分钟任务、柜况页「一键重试」）：bridgeUnavailable 试到桥不回话就停了；remaining 这次没轮到的 */
+export interface LockerRetryResult {
+  attempted: number;
+  succeeded: number;
+  failed: number;
+  bridgeUnavailable: boolean;
+  remaining: number;
 }
 
 export interface LockerSyncOverview {

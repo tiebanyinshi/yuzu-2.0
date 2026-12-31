@@ -29,10 +29,10 @@
 
 import type { FastifyInstance } from 'fastify';
 import { z } from 'zod';
-import { businessDateOf, ISO_DATE } from '@shared/business-date';
+import { businessDateOf, businessDayStart, ISO_DATE } from '@shared/business-date';
 import { CASH_DRAWER_KEY, type DrawerBoard, type RefundShiftOptions, type ShiftMember, type ShiftRecord, type ShiftSummary } from '@shared/checkout';
 import { DEFAULT_FRONTDESK_RULES } from '@shared/frontdesk';
-import type { PaymentMethod } from '@shared/labels';
+import { shiftDate, type PaymentMethod } from '@shared/labels';
 import { can } from '@shared/permissions';
 import { isUniqueViolation, type Db, type Tx } from '../db';
 import { guard } from '../auth/guard';
@@ -48,6 +48,7 @@ import { ctxOf } from '../lib/context';
 import { unsettledPayOfShift } from './pay-shift-summary';
 import { currentStoreId } from '../lib/store-context';
 import { settingRow } from '../lib/store-settings';
+import { blindCountsOf, recordBlindCount, type VoidedCount } from './shift-blind';
 
 /**
  * 收款开始处理时经办人所在的班次（不加锁，没有开班时为 null）；入账事务里交给 lockPaymentShift 核对。
@@ -461,7 +462,7 @@ async function shiftSummary(db: Db, s: ShiftScope, to: Date | string): Promise<S
   };
 }
 
-interface ShiftRow extends Omit<ShiftRecord, 'summary' | 'members' | 'blindCount' | 'blind'> {
+interface ShiftRow extends Omit<ShiftRecord, 'summary' | 'members' | 'blindCount' | 'blindVoided' | 'blind'> {
   blindCountedCash: number | null;
   blindCountedHkd: number | null;
   blindCountedAt: Date | null;
@@ -495,10 +496,12 @@ export async function getShift(db: Db, id: number, now = new Date()): Promise<Sh
     WHERE s.id = ${id}`;
   if (!row) throw notFound('班次不存在');
   const { legacyWindow: _legacy, legacyRefund: _legacyRefund, blindCountedCash, blindCountedHkd, blindCountedAt, ...shift } = row;
-  const blindCount = blindCountedAt
+  const first = blindCountedAt
     ? { countedCash: Number(blindCountedCash), countedHkd: blindCountedHkd === null ? null : Number(blindCountedHkd), countedAt: new Date(blindCountedAt).toISOString() }
     : null;
-  return { ...shift, blindCount, summary: row.summary ?? (await shiftSummary(db, row, now)), members: await shiftMembers(db, id) };
+  const summary = row.summary ?? (await shiftSummary(db, row, now));
+  const counts = await blindCountsOf(db, row, first, summary);
+  return { ...shift, blindCount: counts.current, ...(counts.voided.length ? { blindVoided: counts.voided } : {}), summary, members: await shiftMembers(db, id) };
 }
 
 /**
@@ -515,6 +518,8 @@ export async function blindView(db: Db, actor: OpContext['actor'], s: ShiftRecor
     blind: true,
     expectedCash: null,
     expectedHkd: null,
+    // 作废的那几次只留报了多少：当时应有多少加上后来收的，就推得出现在应有多少
+    ...(s.blindVoided ? { blindVoided: s.blindVoided.map(({ expectedCash: _expected, ...v }) => v) } : {}),
     summary: {
       from: m.from,
       to: m.to,
@@ -540,17 +545,18 @@ async function shiftBlindOn(db: Db): Promise<boolean> {
  * 交班盲点（Codex 审查 dcf1966，安全）：调用的人在一个开着、还没提交实点的班次上待过（按人交班是自己的，按钱箱交班是在上面待过的——
  * 离开了也算，Codex 审查 1d6d77e：不然离开钱箱看完日结再加入回来提交实点），
  * 门店开了盲点，又没有「查看历史营业日」（看别人班次的同一项）——当日按收款方式的合计（日结、看板的收款方式）也不给，
- * 不然从门店当日的现金合计就推得出应有现金。提交实点以后照常
+ * 不然从门店当日的现金合计就推得出应有现金。提交实点以后照常；提交以后又有现金进出、实点作废了的（2026-12-31），与没提交一样
  */
 export async function blindRestricted(db: Db, actor: OpContext['actor']): Promise<boolean> {
   if (can(actor, 'ledger.readHistory')) return false;
   if (!(await shiftBlindOn(db))) return false;
-  const [r] = await db<{ id: number }[]>`
-    SELECT s.id FROM shift_members m JOIN shifts s ON s.id = m.shift_id
-    WHERE m.staff_id = ${actor.id} AND s.status = 'open' AND s.store_id = ${currentStoreId()}
-      AND NOT EXISTS (SELECT 1 FROM shift_blind_counts b WHERE b.shift_id = s.id)
-    LIMIT 1`;
-  return !!r;
+  const open = await db<{ id: number; counted: boolean }[]>`
+    SELECT s.id, EXISTS (SELECT 1 FROM shift_blind_counts b WHERE b.shift_id = s.id) AS counted FROM shifts s
+    WHERE s.status = 'open' AND s.store_id = ${currentStoreId()}
+      AND EXISTS (SELECT 1 FROM shift_members m WHERE m.shift_id = s.id AND m.staff_id = ${actor.id})`;
+  if (open.some((s) => !s.counted)) return true;
+  for (const s of open) if (!(await getShift(db, s.id)).blindCount) return true;
+  return false;
 }
 
 export const shiftBlindError = () => conflict('SHIFT_BLIND', '店里开了交班盲点：先在交班页提交实点，再看当日的收款合计');
@@ -570,38 +576,68 @@ const shiftCountedCash = z.number('实点现金必须是数字').int('实点现�
 const BlindCountInput = z.object({
   countedCash: shiftCountedCash,
   countedHkd: z.number('实点港元要精确到港仙').int('实点港元要精确到港仙').min(0, '实点港元不能为负').max(1_000_000_000, '实点港元过大').optional(),
+  /** 重新点的：顶替哪一次作废的实点（ShiftRecord.blindVoided 最后一个的 id） */
+  recountOf: z.number('作废的实点编号不对').int().positive().optional(),
 });
 
+/** 报过实点以后又有现金进出：交班、旧页面重提都要重新点。不带金额——应有现金这时又遮住了 */
+const RECOUNT_FIRST = '上次报的实点作废了：报过以后这个班又收了或退了现金。请把钱箱重新点一遍，再提交实点';
+
 /**
- * 交班盲点：提交实点（只能一次，记在 shift_blind_counts），之后接口才给看应有现金；交班时实点要与这里一致。
- * 锁顺序：班次一行（共享锁，与交班的排他锁串行；与收款的共享锁不互斥）→ 插入实点。同样的实点重提照旧返回班次
+ * 交班盲点：提交实点，之后接口才给看应有现金；交班时实点要与这里一致。提交以后不能改；这个班又有了现金进出的那次作废，
+ * 重新点一遍再报（2026-12-31，存法见 shift-blind.ts）——要写明顶替的是哪一次作废的，断网后原样重提的旧实点不会当成重新点。
+ * 锁顺序：班次一行（共享锁，与交班的排他锁串行；与收款的共享锁不互斥）→ 插入实点（重新报的只写审计，不另加锁）。
+ * 正在入账、还没提交的现金收款这里看不到，它提交以后这次就作废：点钱的时候它多半不在钱箱里。同样的实点重提照旧返回班次
  */
 export async function submitBlindCount(deps: Deps, id: number, raw: unknown, ctx: OpContext): Promise<ShiftRecord> {
   const input = parse(BlindCountInput, raw);
   await deps.sql.begin(async (tx) => {
     await setTxTimeouts(tx);
-    const [s] = await tx<(ShiftScope & { shiftNo: string; status: string; onShift: boolean })[]>`
-      SELECT id, shift_no, staff_id, status, started_at, opening_cash, legacy_window, legacy_refund, drawer_name,
-             EXISTS (SELECT 1 FROM shift_members m WHERE m.shift_id = shifts.id AND m.staff_id = ${ctx.actor.id} AND m.left_at IS NULL) AS on_shift
-      FROM shifts WHERE id = ${id} AND store_id = ${currentStoreId()} FOR SHARE`;
+    const [s] = await tx<ClosingShift[]>`
+      SELECT ${closingShiftColumns(tx, ctx.actor.id)} FROM shifts WHERE id = ${id} AND store_id = ${currentStoreId()} FOR SHARE`;
     if (!s) throw notFound('班次不存在');
     if (s.status !== 'open') throw conflict('SHIFT_CLOSED', `班次 ${s.shiftNo} 已交班`);
     assertCanClose(s, ctx.actor);
-    const summary = await shiftSummary(tx, s, ctx.at ?? new Date());
+    const at = ctx.at ?? new Date();
+    const summary = await shiftSummary(tx, s, at);
     if (summary.hkd && input.countedHkd === undefined) throw badRequest('这个班次收过港元，请填实点港元');
     const countedHkd = summary.hkd ? input.countedHkd! : null;
     const [inserted] = await tx`
       INSERT INTO shift_blind_counts (shift_id, counted_cash, counted_hkd, counted_by, counted_at)
-      VALUES (${s.id}, ${input.countedCash}, ${countedHkd}, ${ctx.actor.id}, ${ctx.at ?? new Date()})
+      VALUES (${s.id}, ${input.countedCash}, ${countedHkd}, ${ctx.actor.id}, ${at})
       ON CONFLICT (shift_id) DO NOTHING RETURNING shift_id`;
-    if (inserted) return;
-    // 两端可同时持有班次共享锁。等唯一键冲突落定后，另起一条查询核对先提交的两种实点。
-    const [same] = await tx`
-      SELECT 1 FROM shift_blind_counts
-      WHERE shift_id = ${s.id} AND counted_cash = ${input.countedCash} AND counted_hkd IS NOT DISTINCT FROM ${countedHkd}`;
-    if (!same) throw conflict('BLIND_COUNTED', '实点已经提交过了，提交以后不能再改');
+    let voided: VoidedCount | null = null;
+    if (!inserted) {
+      // 两端可同时持有班次共享锁。等唯一键冲突落定后，另起一条查询核对先提交的两种实点。
+      const counts = await blindCountsOf(tx, s, await firstBlindCount(tx, s.id), summary);
+      if (counts.current) {
+        if (counts.current.countedCash === input.countedCash && counts.current.countedHkd === countedHkd) return;
+        throw conflict('BLIND_COUNTED', '实点已经提交过了，提交以后不能再改');
+      }
+      voided = counts.voided.at(-1)!;
+      if (input.recountOf !== voided.id) throw conflict('BLIND_COUNT_VOID', RECOUNT_FIRST);
+    }
+    const settings = await loadSettings(tx);
+    await recordBlindCount(tx, s, { countedCash: input.countedCash, countedHkd, at }, summary, voided, {
+      staffId: ctx.actor.id,
+      ip: ctx.ip,
+      businessDate: businessDateOf(at, deps.config.timezone, settings.businessDayStartHour),
+    });
   });
   return getShift(deps.sql, id);
+}
+
+/** 报实点、交班时锁的班次：汇总要的几项，加上班次号、状态、本人在不在上面、盲点实点作不作数要看的几项 */
+type ClosingShift = ShiftScope & { shiftNo: string; status: string; businessDate: string; endedAt: Date | null; countedCash: number | null; onShift: boolean };
+const closingShiftColumns = (tx: Tx, actorId: number) => tx`
+  id, shift_no, staff_id, status, business_date, ended_at, counted_cash, started_at, opening_cash, legacy_window, legacy_refund, drawer_name,
+  EXISTS (SELECT 1 FROM shift_members m WHERE m.shift_id = shifts.id AND m.staff_id = ${actorId} AND m.left_at IS NULL) AS on_shift`;
+
+/** 第一次报的实点（shift_blind_counts，一个班次一行）；没报过为 null */
+async function firstBlindCount(db: Db, shiftId: number) {
+  const [row] = await db<{ countedCash: number; countedHkd: number | null; countedAt: Date }[]>`
+    SELECT counted_cash, counted_hkd, counted_at FROM shift_blind_counts WHERE shift_id = ${shiftId}`;
+  return row ? { countedCash: Number(row.countedCash), countedHkd: row.countedHkd === null ? null : Number(row.countedHkd), countedAt: new Date(row.countedAt).toISOString() } : null;
 }
 
 /** 按人交班：本人交本人的班；按钱箱交班：此刻在这个钱箱上的人都可以交；值班经理及以上可以替别人交 */
@@ -619,9 +655,15 @@ export async function currentShift(db: Db, staffId: number): Promise<ShiftRecord
   return id ? getShift(db, id) : null;
 }
 
-export async function listShifts(db: Db, date: string): Promise<ShiftRecord[]> {
+/**
+ * 某个营业日的班次：那天开的，加上之前开的、还没交的。closedIn（那个营业日的起止）带了的再加上那天交的（2026-12-31）：
+ * 夜班昨晚开、今早交，只按开班那天列的话一交完就从「今天的班次」里消失，当班的人打不了交班表。对账只数那天开的，不带
+ */
+export async function listShifts(db: Db, date: string, closedIn?: { from: Date; to: Date }): Promise<ShiftRecord[]> {
+  const closedThatDay = closedIn ? db`OR (ended_at >= ${closedIn.from} AND ended_at < ${closedIn.to})` : db``;
   const rows = await db<{ id: number }[]>`
-    SELECT id FROM shifts WHERE (business_date = ${date} OR (status = 'open' AND business_date < ${date})) AND store_id = ${currentStoreId()} ORDER BY started_at DESC`;
+    SELECT id FROM shifts WHERE (business_date = ${date} OR (status = 'open' AND business_date < ${date}) ${closedThatDay})
+      AND store_id = ${currentStoreId()} ORDER BY started_at DESC`;
   return Promise.all(rows.map((r) => getShift(db, r.id)));
 }
 
@@ -802,10 +844,8 @@ export async function closeShift(deps: Deps, id: number, raw: unknown, ctx: OpCo
   await deps.sql.begin(async (tx) => {
     // 排他锁：等已对本班次加了共享锁、正在入账的收款提交后再汇总（它们计入本班次）；
     // 之后才拿锁的收款看到本班次已交，不会记进来，所以汇总快照不会漏掉记在本班次的单据
-    const [s] = await tx<(ShiftScope & { shiftNo: string; status: string; onShift: boolean })[]>`
-      SELECT id, shift_no, staff_id, status, started_at, opening_cash, legacy_window, legacy_refund, drawer_name,
-             EXISTS (SELECT 1 FROM shift_members m WHERE m.shift_id = shifts.id AND m.staff_id = ${ctx.actor.id} AND m.left_at IS NULL) AS on_shift
-      FROM shifts WHERE id = ${id} AND store_id = ${currentStoreId()} FOR UPDATE`;
+    const [s] = await tx<ClosingShift[]>`
+      SELECT ${closingShiftColumns(tx, ctx.actor.id)} FROM shifts WHERE id = ${id} AND store_id = ${currentStoreId()} FOR UPDATE`;
     // 交班时刻取在拿到锁之后：快照里的单据都不晚于交班时刻
     const at = ctx.at ?? new Date();
     if (!s) throw notFound('班次不存在');
@@ -822,17 +862,20 @@ export async function closeShift(deps: Deps, id: number, raw: unknown, ctx: OpCo
         pay,
       );
     }
+    const summary = await shiftSummary(tx, s, at);
     // 交班盲点（8.2.30）：开了盲点的先提交实点（看到应有之前），交班时实点要与提交的一致；提交以后才收的港元（提交时没有港元）照填。
-    // 放在核对应有现金之前（Codex 审查 e7132c4）：SHIFT_CHANGED 的 details 带着应有现金、应有港元，没提交实点的不能先看到
-    const [blindCount] = await tx<{ countedCash: number; countedHkd: number | null }[]>`SELECT counted_cash, counted_hkd FROM shift_blind_counts WHERE shift_id = ${s.id}`;
-    if (!blindCount && (await shiftBlindOn(tx))) throw conflict('BLIND_COUNT_REQUIRED', '店里开了交班盲点：请先提交实点，再确认交班');
+    // 放在核对应有现金之前（Codex 审查 e7132c4）：SHIFT_CHANGED 的 details 带着应有现金、应有港元，没提交实点的不能先看到。
+    // 提交以后又有现金进出的，那次作废、当作没提交（2026-12-31）：不然拿旧的数交班，必记一笔假短款
+    const counts = await blindCountsOf(tx, s, await firstBlindCount(tx, s.id), summary);
+    if (!counts.current && (await shiftBlindOn(tx))) {
+      throw conflict('BLIND_COUNT_REQUIRED', counts.voided.length ? RECOUNT_FIRST : '店里开了交班盲点：请先提交实点，再确认交班');
+    }
     if (
-      blindCount &&
-      (Number(blindCount.countedCash) !== input.countedCash || (blindCount.countedHkd !== null && input.countedHkd !== undefined && Number(blindCount.countedHkd) !== input.countedHkd))
+      counts.current &&
+      (counts.current.countedCash !== input.countedCash || (counts.current.countedHkd !== null && input.countedHkd !== undefined && counts.current.countedHkd !== input.countedHkd))
     ) {
       throw conflict('BLIND_COUNT_MISMATCH', '实点要与提交的一致（交班盲点提交以后不能再改实点），请刷新');
     }
-    const summary = await shiftSummary(tx, s, at);
     if (summary.cash.expected !== input.expectedCash) {
       throw conflict('SHIFT_CHANGED', '交班期间又有收款，应有现金已变化，请刷新后重新核对', { expectedCash: summary.cash.expected });
     }
@@ -884,7 +927,10 @@ export function registerShiftRoutes(app: FastifyInstance, deps: Deps) {
 
   app.get('/api/shifts', { preHandler: guard('ledger.readToday') }, async (req) => {
     const { date } = parse(z.object({ date: z.string().regex(ISO_DATE, '日期格式应为 YYYY-MM-DD').optional() }), req.query ?? {});
-    const list = await listShifts(sql, await resolveReadableDate(deps, req, date));
+    const day = await resolveReadableDate(deps, req, date);
+    const { businessDayStartHour } = await loadSettings(sql);
+    const startOf = (d: string) => businessDayStart(d, deps.config.timezone, businessDayStartHour);
+    const list = await listShifts(sql, day, { from: startOf(day), to: startOf(shiftDate(day, 1)) });
     // 别人的班次（备用金、实点现金、长短款）与单个班次同一规则：只给能看历史营业日的岗位（默认值班经理及以上）；
     // 按钱箱交班时在上面待过的人也能看
     return Promise.all(list.filter((s) => canSeeShift(req.actor, s)).map((s) => blindView(sql, req.actor, s)));

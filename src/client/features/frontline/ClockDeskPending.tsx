@@ -21,7 +21,7 @@ import type { useFrontdeskOp } from '../frontdesk/pending';
 import type { useAsk } from './deskKit';
 import type { BookingCarry } from './clockDeskModel';
 import type { TechHolds, TechPick } from './techHolds';
-import { byTechNo, canDo, cantServe, dispatchable, priceFor, rotationQueue, techLabel } from './roomDeskModel';
+import { byTechNo, canDo, cantServe, dispatchable, dualTierFor, priceFor, rotationQueue, techLabel, techPick } from './roomDeskModel';
 
 type Ctx = {
   board: ClockroomBoard | undefined;
@@ -53,9 +53,9 @@ async function pickTech(c: Ctx, item: ServiceItem, tier: PriceTier | null, head:
   const v = await kit.askFor({
     ...head,
     options: [
-      ...(booked && bookedCall ? [{ label: `预约的 ${techLabel(booked)}`, sub: `记${CALL_TYPE_LABELS[bookedCall]} · ${stateText(booked)}`, value: 'booked' }] : []),
-      { label: '轮钟', sub: queue[0] ? `轮到 ${techLabel(queue[0])}` : '现在没有空闲、会做的', value: 'rotation' },
-      ...list.slice(0, booked ? 7 : 8).map((t) => ({ label: techLabel(t), sub: stateText(t), value: String(t.id) })),
+      ...(booked && bookedCall ? [{ label: `预约的 ${techPick(booked)}`, sub: `记${CALL_TYPE_LABELS[bookedCall]} · ${stateText(booked)}`, value: 'booked' }] : []),
+      { label: '轮钟', sub: queue[0] ? `轮到 ${techPick(queue[0])}` : '现在没有空闲、会做的', value: 'rotation' },
+      ...list.slice(0, booked ? 7 : 8).map((t) => ({ label: techPick(t), sub: stateText(t), value: String(t.id) })),
     ],
     placeholder: '#工号',
   });
@@ -147,7 +147,9 @@ export async function dispatchBooking(plan: { tagCode: string; itemId: number; c
     plan.carry,
   );
   if (!p) return;
-  const price = priceFor(item, p.tech, c.board?.techRules, null);
+  // 双价项目按派给的这位的等级取价（价格跟技师等级时）：以前一律按专业价提交，派给资深技师必拒（TECHNICIAN_TIER，试营业前排查，2026-12-31）
+  const rules = c.board?.techRules;
+  const price = priceFor(item, p.tech, rules, rules?.tierByGrade ? dualTierFor(item, p.tech) : null);
   if (price.unit === null) return toast({ tone: 'error', title: `${item.name}没有${p.tech.techNo} 号这一档的价格` });
   const unit = price.unit;
   const vid = visitId;

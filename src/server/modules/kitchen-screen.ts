@@ -43,15 +43,21 @@ export function onPaper(raw: DishRaw, k: { paper: boolean; outlets: readonly Din
 }
 
 /** 还没上的菜（PendingDish）：厨房屏停用时出单就算已出餐的标出来（页面不标「出餐几分钟还没上」、催菜打「催单」） */
-export async function markPaper<T extends { id: number }>(db: Db, rows: readonly T[]): Promise<(T & { paper?: boolean })[]> {
+export async function markPaper<T extends { id: number }>(db: Db, rows: readonly T[]): Promise<(T & { paper?: boolean; noTicket?: boolean })[]> {
   const k = await paperKitchen(db);
   if (!k.paper || rows.length === 0) return [...rows];
-  const raw = await db<(DishRaw & { id: number })[]>`
-    SELECT k.id, k.item_id, si.dining_outlet, si.dining_group, si.category, iss.name AS item_station, ks.name AS station_name, ks.outlet AS station_outlet
+  // no_ticket：这一单没有哪张厨房单写着这道菜（档口没绑打印机、本机打印）——厨房不知道有它（试营业前排查，2026-12-31）
+  const raw = await db<(DishRaw & { id: number; noTicket: boolean })[]>`
+    SELECT k.id, k.item_id, si.dining_outlet, si.dining_group, si.category, iss.name AS item_station, ks.name AS station_name, ks.outlet AS station_outlet,
+           NOT EXISTS (SELECT 1 FROM kitchen_tickets t WHERE t.order_no = k.order_no AND t.store_id = k.store_id
+                        AND (t.kind = 'order' OR (t.kind = 'master' AND k.station_id = ANY (t.station_ids)) OR (t.kind IN ('station', 'dish') AND t.station_id = k.station_id))) AS no_ticket
     FROM kitchen_items k JOIN kitchen_stations ks ON ks.id = k.station_id LEFT JOIN service_items si ON si.id = k.item_id LEFT JOIN kitchen_stations iss ON iss.id = si.station_id
     WHERE k.id IN ${db(rows.map((r) => Number(r.id)))}`;
-  const ids = new Set(raw.filter((r) => onPaper(r, k)).map((r) => Number(r.id)));
-  return rows.map((r) => (ids.has(Number(r.id)) ? { ...r, paper: true } : r));
+  const byId = new Map(raw.filter((r) => onPaper(r, k)).map((r) => [Number(r.id), r]));
+  return rows.map((r) => {
+    const x = byId.get(Number(r.id));
+    return x ? { ...r, paper: true, ...(x.noTicket ? { noTicket: true } : {}) } : r;
+  });
 }
 
 /**

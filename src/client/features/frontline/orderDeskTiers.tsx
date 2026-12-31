@@ -13,6 +13,7 @@ import type { MealPeriod, MealPeriodKey } from '@shared/dining-meals';
 import { minuteOfDay } from '@shared/business-date';
 import { defaultMeal, inMeal, mealLabel, mealNow, mealTabsOf, onFloor } from '@shared/menu-tiers';
 import { roomSetGuestsText } from '@shared/room-sets';
+import { serverNowMs } from '../../lib/serverClock';
 import { cn } from '../../lib/utils';
 import { Kbd, Select } from '../../components/ui';
 import { useDeviceFloor } from './orderDeskFloor';
@@ -32,6 +33,8 @@ export function useMenuTiers(args: {
   dishes: readonly MenuDish[];
   zones: readonly Zone[];
   target: Target | null;
+  /** 手牌点的菜送到哪张桌（平板开的台，orderDeskSeat.ts）：照那张桌所在的分区列菜 */
+  seat?: { name: string; area: string } | null;
   tables: TablesBoard['tables'] | undefined;
   outlet: DiningOutlet | null;
   mealPeriods: readonly MealPeriod[];
@@ -40,18 +43,19 @@ export function useMenuTiers(args: {
   /** 选的一级；null 为跟着现在这一餐 */
   meal: MenuTier | null;
 }) {
-  const { dishes, zones, target, tables, outlet, mealPeriods, meal } = args;
+  const { dishes, zones, target, seat, tables, outlet, mealPeriods, meal } = args;
   const [deviceFloor, setDeviceFloor] = useDeviceFloor(args.storeId);
   const floorsOn = zones.length > 0 && dishes.some((d) => !!d.zoneIds?.length);
-  const tableArea = target?.kind === 'table' ? tables?.find((x) => x.session?.id === target.sessionId)?.area : undefined;
+  const tableArea = target?.kind === 'table' ? tables?.find((x) => x.session?.id === target.sessionId)?.area : seat?.area;
+  const tableName = target?.kind === 'table' ? target.name : (seat?.name ?? '');
   const tableZone = tableArea === undefined ? undefined : (zones.find((z) => z.name === tableArea) ?? null);
   const deviceZone = zones.find((z) => z.id === deviceFloor && z.active) ?? null;
   /** 按哪一层列菜：undefined 不分楼层；null 是这张桌没有分区（只列没限分区的菜，与下单时一样） */
   const floorId = !floorsOn ? undefined : tableZone !== undefined ? (tableZone?.id ?? null) : (deviceZone?.id ?? undefined);
-  const floorText = floorsOn && tableZone !== undefined && target?.kind === 'table' ? `按桌 ${target.name}：${tableZone?.name ?? '没有分区'}` : '';
+  const floorText = floorsOn && tableZone !== undefined ? `按桌 ${tableName}：${tableZone?.name ?? '没有分区'}` : '';
   const visible = useMemo(() => (floorId === undefined ? dishes : dishes.filter((d) => onFloor(d, floorId))), [dishes, floorId]);
   const inOutlet = useMemo(() => visible.filter((d) => d.outlet === outlet), [visible, outlet]);
-  const minute = minuteOfDay(new Date(), args.timeZone);
+  const minute = minuteOfDay(new Date(serverNowMs()), args.timeZone);
   const rooms = useMemo(() => inOutlet.filter((d) => d.roomSet).sort(byPrice), [inOutlet]);
   const plain = useMemo(() => (rooms.length ? inOutlet.filter((d) => !d.roomSet) : inOutlet), [inOutlet, rooms.length]);
   const meals = useMemo(() => mealTabsOf(plain), [plain]);

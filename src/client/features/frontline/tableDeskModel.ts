@@ -8,6 +8,7 @@ import { calendarDateOf, zonedTime } from '@shared/business-date';
 import { toHalfWidth } from '@shared/halfwidth';
 import { shiftDate } from '@shared/labels';
 import { MP_CODE } from '@shared/mp';
+import { mainTagOf } from '@shared/table-main-tag';
 import { tagBlocked } from './deskTagText';
 
 export type Tile = TablesBoard['tables'][number];
@@ -51,13 +52,14 @@ export function tileState(t: Tile, now: number, warnMinutes: number): TileState 
 /**
  * 按区域定结账方式（需求方 2026-12-01 第 1 条 A）：散桌、包厢挂手牌（开台感应主牌，收银台一起结）；吧台座不用手牌、在桌台结。
  * 区域配置要主线补，先按柚子的四个分区名定：散桌、景观包厢算「挂手牌」，其余（休闲水吧区、休息果吧区、别的区域）算「桌台结账」。
- * 挂手牌的那一套（开台记主牌、菜挂手牌、收银台一起结）也要主线补：现在主牌写进称呼，账照旧记在桌上、在这一页结
+ * 挂手牌的那一套（开台记主牌、菜挂手牌、收银台一起结）也要主线补：现在主牌写进称呼，账照旧记在桌上、在这一页结；
+ * 没有手牌的客人（只来吃饭的）空着回车照样开台；收银台结那张主牌时会提醒桌上还有多少没结（2026-12-31 试营业前排查）
  */
 export const TAG_ZONES: readonly string[] = ['散桌', '景观包厢'];
 export type PayMode = 'tag' | 'bill';
 export const payModeOf = (area: string): PayMode => (TAG_ZONES.includes(area) ? 'tag' : 'bill');
 export const PAY_MODE_TEXT: Record<PayMode, string> = {
-  tag: '挂手牌、收银台一起结（暂未开放：现在照旧记在桌上、在这里结账）',
+  tag: '开台感应主牌（没有手牌的直接回车），在桌台结账；收银台一起结暂未开放',
   bill: '不用手牌、在桌台结账',
 };
 
@@ -104,13 +106,11 @@ export const zoneStats = (list: readonly Tile[]): ZoneStats => {
 
 // ───────────── 主牌（写在称呼里）、找桌 ─────────────
 
-/** 开台感应的主牌：开台接口不收手牌（要主线补），先写进称呼「主牌 A8061」，按手牌找桌时认它 */
-export const MAIN_TAG_PREFIX = '主牌 ';
-export const mainTagLabel = (code: string) => `${MAIN_TAG_PREFIX}${code}`;
-export const mainTagOf = (guestLabel: string | null | undefined): string | null => {
-  const m = /^主牌 ([0-9A-Z]+)$/.exec((guestLabel ?? '').trim());
-  return m ? m[1]! : null;
-};
+/** 主牌的写法在 @shared/table-main-tag（收银台结手牌前按它提醒桌上还有多少没结） */
+export { mainTagLabel, mainTagOf } from '@shared/table-main-tag';
+
+/** 没有收款权限的岗位按「结账」时写的：钱由谁收、客人去哪报什么（餐厅服务员没有收款权限，收银员没有桌台页的入口，两边接不上） */
+export const noCheckoutHint = (table: string) => `请客人到收银台报桌号 ${table}：收银员在收银台敲 ${table} 回车就到这张桌，再按 F8 收款`;
 
 /** 输入框里敲的：先规范成半角、去空格、大写 */
 export const normalizeInput = (raw: string) => toHalfWidth(raw).trim().replace(/\s+/g, '').toUpperCase();
@@ -177,6 +177,8 @@ export function lineState(l: Line, p: PendingDish | undefined, water: boolean, n
     if (p.status === 'queued' && p.hold) return { text: '等叫', tone: 'hold' };
     if (p.status === 'queued') return { text: `${water ? '排队中' : '待做'} ${m} 分钟`, tone: late ? 'late' : 'wait' };
     if (p.status === 'cooking') return { text: `${water ? '制作中' : '在做'} ${m} 分钟`, tone: late ? 'late' : 'wait' };
+    // 厨房屏停用、这一单又没出纸单（档口没绑打印机）：系统记了「已出餐」，其实厨房不知道有这道
+    if (p.status === 'done' && p.noTicket && !p.servedQty) return { text: '厨房没收到纸单', tone: 'late' };
     if (p.status === 'done') return { text: water ? '待取餐' : (p.servedQty ?? 0) > 0 ? `已上 ${p.servedQty}/${p.quantity}` : '已出餐，待上', tone: 'done' };
   }
   const k = l.kitchen?.status;

@@ -35,6 +35,7 @@ import { LoadFailed } from '../../components/LoadFailed';
 import { useToast } from '../../components/Toast';
 import { Kbd, Notice } from '../../components/ui';
 import { WasteQuickButton } from '../dining/KitchenWaste';
+import { NoPaperNotice } from '../dining/NoPaperNotice';
 import { kitchenKey, tablesKey, useKitchenBoard, useServerNow } from '../dining/queries';
 import { useDeskCardSwipe, type CardMessage } from './deskCard';
 import { useDigitPick } from './deskDigitPick';
@@ -682,7 +683,8 @@ export function KitchenDeskPage() {
         </span>
       </header>
       {/* 菜品 SKU 表第 2 批 2c（SM22）：厨房屏停用时餐厅的菜出单就算已出餐，这块屏上不用点开始做、做好 */}
-      {board && !board.rules.kitchenScreen && (
+      <NoPaperNotice info={board?.print?.noPaper} className="mx-4 mt-3 shrink-0 lg:mx-6" />
+      {board && !board.rules.kitchenScreen && !board.print?.noPaper && (
         <Notice tone="info" title="厨房屏停用：餐厅的菜出单就算已出餐" className="mx-4 mt-3 shrink-0 lg:mx-6" data-testid="kitchen-screen-off">
           后厨照纸单做，这里不用点开始做、做好：等叫着的起菜以后出单，出了单的等服务员上菜。要用屏，到「餐饮设置 → 出品与桌台规则」启用厨房屏。
         </Notice>

@@ -20,7 +20,7 @@ export const CMD_GROUPS: readonly { title: string; ids: readonly string[] }[] = 
   { title: '手牌', ids: ['swap', 'merge', 'remove', 'away', 'awayList', 'overtime', 'note', 'care', 'complain'] },
   { title: '押金和预付', ids: ['deposit', 'prepay', 'refund'] },
   { title: '打单和锁账', ids: ['print', 'unlock'] },
-  { title: '查和其他', ids: ['history', 'records', 'undo', 'find', 'risk', 'trial', 'checks', 'backfill', 'handover', 'layout', 'keys'] },
+  { title: '查和其他', ids: ['history', 'records', 'undo', 'find', 'tables', 'risk', 'trial', 'checks', 'backfill', 'handover', 'layout', 'keys'] },
 ];
 
 /** 按钮下面那句小字：做什么、对谁 */
@@ -63,6 +63,7 @@ export const CMD_HINTS: Readonly<Record<string, string>> = {
   records: '结过的单：查、退款',
   undo: '这张牌谁做了什么',
   find: '按名字、手机号找在店客人',
+  tables: '散桌、包厢、水吧的餐费在桌台收；直接敲桌号回车也能到那张桌',
   risk: '满 24 小时、挂账多、上报、未结离店的客人',
   trial: '先算一算多少钱（只看不改）',
   checks: '核对前台的账（只看不改）',

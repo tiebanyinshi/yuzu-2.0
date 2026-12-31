@@ -29,6 +29,7 @@ import { writeThen } from '../lib/write-then';
 import { businessDate, hashRequest, loadCheckout, saveKey } from './frontdesk';
 import { tableChargesOf } from './table-charges';
 import { loadDiningRules } from './dining';
+import { refundShiftOptions } from './shifts';
 
 // ───────────────────────── 房型 ─────────────────────────
 
@@ -265,19 +266,30 @@ async function finishSettledReturn(tx: Tx, deps: Deps, a: { sessionId: number; k
 /**
  * 桌台上一次结了账、补了低消、还能返台的那次开台（桌台页待清台的桌上「返台」用；只读）。没有的为空——真正能不能返台在返台的事务里再核对
  */
-export async function returnableOf(db: Db, tableId: number): Promise<ReturnableSession | null> {
-  const [r] = await db<{ sessionId: number; sessionNo: string; checkoutNo: string; checkedOutAt: Date; topUp: number }[]>`
-    SELECT s.id AS session_id, s.session_no, c.checkout_no, c.created_at AS checked_out_at, l.amount AS top_up
+export async function returnableOf(db: Db, tableId: number, actorId: number): Promise<ReturnableSession | null> {
+  const [r] = await db<{ sessionId: number; sessionNo: string; checkoutId: number; checkoutNo: string; checkedOutAt: Date; topUp: number; cash: number }[]>`
+    SELECT s.id AS session_id, s.session_no, c.id AS checkout_id, c.checkout_no, c.created_at AS checked_out_at, l.amount AS top_up,
+           (SELECT coalesce(sum(p.amount), 0) FROM checkout_payments p WHERE p.checkout_id = c.id AND p.method = 'cash')::int AS cash
     FROM table_sessions s JOIN checkout_bills cb ON cb.table_session_id = s.id JOIN checkouts c ON c.id = cb.checkout_id AND c.status = 'completed'
     JOIN bill_lines l ON l.bill_id = s.bill_id AND l.status = 'active' AND l.charge_kind = 'min_spend'
     WHERE s.table_id = ${tableId} AND s.status = 'settled' AND s.store_id = ${currentStoreId()}
     ORDER BY c.id DESC LIMIT 1`;
   if (!r) return null;
-  return { sessionId: Number(r.sessionId), sessionNo: r.sessionNo, checkoutNo: r.checkoutNo, checkedOutAt: new Date(r.checkedOutAt).toISOString(), topUp: Number(r.topUp) };
+  return {
+    sessionId: Number(r.sessionId),
+    sessionNo: r.sessionNo,
+    checkoutNo: r.checkoutNo,
+    checkedOutAt: new Date(r.checkedOutAt).toISOString(),
+    topUp: Number(r.topUp),
+    cash: r.cash,
+    drawers: r.cash > 0 ? await refundShiftOptions(db, Number(r.checkoutId), actorId) : null,
+  };
 }
 
 export function registerTablesV8224Routes(app: FastifyInstance, deps: Deps) {
-  app.get('/api/dining/tables/:id/returnable', { preHandler: guard('dining.returnTable') }, async (req) => ({ session: await returnableOf(deps.sql, parse(idParam, req.params).id) }));
+  app.get('/api/dining/tables/:id/returnable', { preHandler: guard('dining.returnTable') }, async (req) => ({
+    session: await returnableOf(deps.sql, parse(idParam, req.params).id, req.actor.id),
+  }));
   const then = writeThen(deps, async () => ({ roomTypes: await roomTypesOf(deps.sql) }));
   app.post('/api/admin/dining/room-types', { preHandler: guard('catalog.manage') }, then.create(saveRoomType));
   app.put('/api/admin/dining/room-types/:id', { preHandler: guard('catalog.manage') }, then.byId(saveRoomType));

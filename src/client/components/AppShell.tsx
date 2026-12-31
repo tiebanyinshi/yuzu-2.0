@@ -9,6 +9,7 @@ import { storePageDenied } from './storeNav';
 import { StoreRail } from './StoreRail';
 import { PendingOpsBanner } from './PendingOpsBanner';
 import { FrontdeskPendingBanner } from '../features/frontdesk/PendingBanner';
+import { canSeePending } from '../features/frontdesk/pendingPage';
 import { UnplacedBanner } from '../features/frontdesk/UnplacedBanner';
 import { TerminalBridgeRunner } from '../features/devices/terminal';
 import { screenAt } from '../features/frontline/frontlinePaths';
@@ -39,7 +40,7 @@ export function AppShell({ children }: { children: ReactNode }) {
       <StoreRail footer={<PortalBackRail />} />
       <div ref={content} className="scroll-thin relative flex min-h-0 min-w-0 flex-1 flex-col overflow-x-hidden overflow-y-auto" data-testid="app-content">
         <PendingOpsBanner />
-        {can('frontdesk.operate') && <FrontdeskPendingBanner />}
+        {canSeePending(can) && <FrontdeskPendingBanner />}
         {/* 防并发 BK16：没加上的单。大屏客人看得到，不列 */}
         {!screenAt(pathname) && <UnplacedBanner />}
         {children}

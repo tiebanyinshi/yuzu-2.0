@@ -9,7 +9,7 @@ import { MAX_TABLES_PER_CHECKOUT, type PendingDish, type TableCheckoutPreview, t
 import { formatYuan } from '@shared/money';
 import { serviceFeeText } from '@shared/table-charges';
 import type { FrontdeskPendingOp } from '../frontdesk/pending';
-import { guestOf, matchTable, payModeOf, type Tile } from './tableDeskModel';
+import { guestOf, matchTable, type Tile } from './tableDeskModel';
 
 /** 转挂账、还没结的单（GET /api/dining/tables/parked，旧版「挂账中」同一个接口） */
 export interface ParkedBill {
@@ -158,15 +158,32 @@ export function pendingOnPage(all: readonly FrontdeskPendingOp[], tables: readon
 export function resumeTarget(h: ResumeHint, tables: readonly Tile[], parked: readonly ParkedBill[], all: readonly FrontdeskPendingOp[]): { tableId: number | null; bill: BillPick } | null {
   if (byTable(h.type)) return h.t && tables.some((x) => x.id === h.t) ? { tableId: h.t, bill: null } : null;
   if (!h.s) return null;
-  const main = tables.find((x) => x.session?.id === h.s);
-  if (main) return { tableId: main.id, bill: null };
-  const host = tables.find((x) => x.shared?.some((y) => y.id === h.s));
-  if (host) return { tableId: host.id, bill: { kind: 'shared', sessionId: h.s } };
-  if (parked.some((p) => p.id === h.s)) return { tableId: null, bill: { kind: 'parked', sessionId: h.s } };
+  const open = billTarget(h.s, tables, parked);
+  if (open) return open;
   // 已结账的单返台（那张桌待清台、看板上没有这次开台）：按待确认记的「桌 A01」找
   const op = all.find((p) => matchesHint(p, h));
   const named = op ? tables.find((x) => op.tagCodes.includes(`桌 ${x.name}`)) : undefined;
   return named ? { tableId: named.id, bill: null } : null;
+}
+
+/** 没结的单在哪：自己那桌、拼台的另一张、挂账中的；都不在为 null */
+function billTarget(sid: number, tables: readonly Tile[], parked: readonly ParkedBill[]): ReturnType<typeof resumeTarget> {
+  const main = tables.find((x) => x.session?.id === sid);
+  if (main) return { tableId: main.id, bill: null };
+  const host = tables.find((x) => x.shared?.some((y) => y.id === sid));
+  if (host) return { tableId: host.id, bill: { kind: 'shared', sessionId: sid } };
+  return parked.some((p) => p.id === sid) ? { tableId: null, bill: { kind: 'parked', sessionId: sid } } : null;
+}
+
+/** 收银台跳过来的 ?bill=开台号、?pick=桌台号 选中哪一桌、哪张单；并进别桌的选主台（在那边一起结） */
+export function jumpTarget(params: URLSearchParams, tables: readonly Tile[], parked: readonly ParkedBill[]): ReturnType<typeof resumeTarget> {
+  const sid = Number(params.get('bill')) || 0;
+  if (!sid) {
+    const id = Number(params.get('pick')) || 0;
+    return tables.some((x) => x.id === id) ? { tableId: id, bill: null } : null;
+  }
+  const into = tables.find((x) => x.session?.id === sid)?.session?.mergedInto;
+  return billTarget(into ?? sid, tables, parked);
 }
 
 // ───────────── 单道菜的标记（照旧版 DishFlags.tsx） ─────────────
@@ -233,8 +250,11 @@ export function chargeLines(pv: Pick<TableCheckoutPreview, 'sessions'>): string[
   });
 }
 
+/** 不在桌台结账的桌：自助桌不收钱，平板手牌开的台菜在客人手牌上；别的为 null */
+export const noBillReason = (t: Tile): string | null => (t.session?.kind === 'buffet' ? '是自助桌，不用结账' : t.session?.kind === 'tag' ? '是平板开的台，菜记在客人手牌上、离店时在前台一起结' : null);
+
 /**
- * 合并结账敲的几张桌（空格、逗号、顿号、加号隔开）：要在用餐、结账方式和发起的那桌一样（同 F7 并台），连发起的那桌一次最多 10 桌；
+ * 合并结账敲的几张桌（空格、逗号、顿号、加号隔开）：要在用餐，连发起的那桌一次最多 10 桌（各区现在都在桌台结账，不分区）；
  * 并入别桌的附台照选（结账核对会把一组都带上）。返回要一起结的开台号，或第一处不对的
  */
 export function pickTables(raw: string, tables: readonly Tile[], self: Tile): { ids: number[]; problem: string | null } {
@@ -246,7 +266,8 @@ export function pickTables(raw: string, tables: readonly Tile[], self: Tile): { 
     if (!t) return { ids: [], problem: `没有「${w}」这张桌` };
     if (t.id === self.id || (t.session && t.session.id === self.session?.id)) continue;
     if (!t.session) return { ids: [], problem: `${t.name} 没有在用餐` };
-    if (payModeOf(t.area) !== payModeOf(self.area)) return { ids: [], problem: `${t.name} 的结账方式和 ${self.name} 不一样，不能一起结` };
+    const why = noBillReason(t);
+    if (why) return { ids: [], problem: `${t.name} ${why}` };
     if (!ids.includes(t.session.id)) ids.push(t.session.id);
   }
   if (!ids.length) return { ids: [], problem: `敲另外几桌（不用敲 ${self.name}）` };

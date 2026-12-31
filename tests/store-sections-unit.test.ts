@@ -4,9 +4,10 @@
 import { expect } from 'vitest';
 import { test } from './steps';
 import { ALL_PERMISSIONS, type Permission } from '../src/shared/permissions';
-import { positionDefaults, type PositionKey } from '../src/shared/positions';
+import { LINED_DEPARTMENTS, positionDefaults, type PositionKey } from '../src/shared/positions';
 import { DEPT_SECTIONS, sectionAllowed, type DeptSection } from '../src/shared/store-sections';
 import { storePageDenied, visibleStoreNav } from '../src/client/components/storeNav';
+import { deptStoreHome } from '../src/client/lib/landing';
 
 type Session = Parameters<typeof visibleStoreNav>[1];
 type Staff = { role: string; position: PositionKey | null; duties: string[] };
@@ -134,5 +135,34 @@ test('连地址也不进的板块（店主 2026-12-16，docs/POSITIONS_V8118.md 
       for (const to of ROOM_PAGES) expect(storePageDenied(to, canOf(ALL_PERMISSIONS), s), `${s.position ?? s.role} ${to}`).toBe(false);
     // 店主账号选了男宾部的岗位也照样都进
     expect(storePageDenied('/crm/room-center', canOf(ALL_PERMISSIONS), staff('male.staff', { role: 'owner' }))).toBe(false);
+  });
+});
+
+// 8.1.18 起每个岗位都能提采购需求，首页又先看「有没有 ERP 的模块」：娱乐、男女宾、餐饮、出品部直接打开 /crm 都落到「采购需求单」（试营业前排查，2026-12-31）
+test('直接打开 /crm：一线部门落自己部门的门店页，别的照旧', async ({ step }) => {
+  const homeOf = (key: Exclude<PositionKey, 'president'>, perms = defaults(key), features: Partial<Session> = {}) => {
+    const shown = visibleStoreNav(canOf(perms), { ...session(staff(key), perms), ...features } as Session).flatMap((d) => d.items.map((i) => i.to));
+    return deptStoreHome(key, shown);
+  };
+  await step('默认权限：娱乐落休闲娱乐，餐饮、出品落餐饮，男宾、女宾落发卡台（和门户点进去的一样）；落的那一页自己进得去', () => {
+    const want: Record<string, string> = { ent: '/crm/leisure', dining: '/crm/dining', kitchen: '/crm/dining', male: '/crm/frontdesk', female: '/crm/frontdesk' };
+    for (const dept of LINED_DEPARTMENTS)
+      for (const level of ['lead', 'staff'] as const) {
+        const key = `${dept}.${level}` as Exclude<PositionKey, 'president'>;
+        const home = homeOf(key);
+        expect(home, key).toBe(want[dept] ?? null);
+        if (home) expect(storePageDenied(home, canOf(defaults(key)), staff(key)), `${key} ${home}`).toBe(false);
+      }
+  });
+  await step('这一页被收回、或者这家店没开这个功能：落下一个；都没有的不管，照旧往下走', () => {
+    const without = (key: Exclude<PositionKey, 'president'>, drop: RegExp) => defaults(key).filter((p) => !drop.test(p));
+    expect(homeOf('ent.staff', without('ent.staff', /^room\./))).toBe('/crm/dining');
+    expect(homeOf('male.staff', without('male.staff', /^frontdesk\./))).toBe('/crm/pool');
+    expect(homeOf('dining.staff', defaults('dining.staff'), { dining: false } as Partial<Session>)).toBeNull();
+    expect(homeOf('dining.staff', [])).toBeNull();
+  });
+  await step('没有岗位的老账号、总经办、自建部门：不归这一条', () => {
+    for (const p of [null, undefined, '', 'gmo', 'president', 'xabcdefghi.staff', 'finance.keeper'])
+      expect(deptStoreHome(p, ['/crm/dining', '/crm/leisure', '/crm/frontdesk', '/crm/pool']), String(p)).toBeNull();
   });
 });

@@ -364,7 +364,7 @@ export function TagChip({
   onClick: () => void;
 }) {
   const out = outOf(tag);
-  const faultText = !tag.locked && !out && tag.lockerFault ? (tag.lockerFault === 'comm_fault' ? '锁离线（自动分牌已跳过）' : '锁具异常（自动分牌已跳过）') : null;
+  const faultText = !tag.locked && !out && tag.lockerFault ? (tag.lockerFault === 'comm_fault' ? '锁离线（好柜不够才自动分）' : '锁具异常（自动分牌已跳过）') : null;
   const state = tag.locked ? `锁定（${tag.lockReason}）` : out ? `${TAG_SERVICE_LABELS[out]} ${tag.serviceNote ?? ''}` : (faultText ?? issuing ?? '空闲');
   return (
     <button

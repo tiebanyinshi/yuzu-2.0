@@ -15,7 +15,7 @@ import type { ImageRef } from '@shared/requests';
 import { isLobbyBusinessType, type RoomCard, type RoomGuestBooking, type RoomGuestLookup } from '@shared/room-center';
 import { isBathVenueItem, type RoomWaitView } from '@shared/room-waits';
 import { bookingCallType } from '@shared/tech-bookings';
-import { gradeTier, type CallType, type TechnicianRules } from '@shared/technicians';
+import type { CallType, TechnicianRules } from '@shared/technicians';
 import type { ServiceItem } from '@shared/types';
 import { oneSeat, shuffledRooms, singleFallback } from './roomRandom';
 import { bookedWho, bookingClash, notIdleText } from './roomDeskCrm';
@@ -25,9 +25,9 @@ import {
   canHost,
   canHostByHand,
   cantServe,
+  dualTierFor,
   fitsItem,
   heldFor,
-  isDual,
   isServiceRoom,
   maintenancePending,
   prefersItem,
@@ -221,20 +221,6 @@ export interface ArrangeEnv {
 }
 
 export type RowProblem = { row: number; text: string };
-
-/** 双价项目按哪一档派：选了档按选的；没选的点了技师按他的等级，轮钟按专业价（与房态中心登记的默认一样） */
-function dualTierFor(item: ServiceItem, tech: BoardTechnician | null, picked: PriceTier | null = null): PriceTier | null {
-  if (!isDual(item)) return null;
-  if (picked && item.prices.some((p) => p.tier === picked)) return picked;
-  return (
-    (tech &&
-      gradeTier(
-        tech.grade,
-        item.prices.map((p) => p.tier),
-      )) ??
-    'professional'
-  );
-}
 
 // ───────────── 第二份文档需求 1、5：选房、选项目（敲字搜 + 按分类点） ─────────────
 

@@ -2,7 +2,7 @@
 // 看着像没收买单不离场那几张的钱。改名，收款前的应收、「本次结账 · …」那一行都把它们算进去；记账照旧记成那几张的预付（CX12）。
 import { expect } from 'vitest';
 import { test } from './steps';
-import { dueWithStays, invoiceLines, payScopeLabel, type StayLine } from '../src/client/features/frontline/cashierDeskStay';
+import { checkoutInvoice, dueWithStays, invoiceLines, payScopeLabel, type StayLine } from '../src/client/features/frontline/cashierDeskStay';
 import { MATE_CHOICE_LABELS } from '../src/client/features/frontline/cashierDeskTeam';
 
 const stay = (visitId: number, tagCode: string, amount: number | null): StayLine => ({ visitId, tagCode, amount });
@@ -41,4 +41,16 @@ test('名字：页面上统一写「买单不离场」', async ({ step }) => {
   await step('结清以后的发票一行也照新名字写', () =>
     expect(invoiceLines({ paid: 708_800, stays: [{ tagCode: 'D8612', amount: 708_800 }], paidByOthers: [] })).toEqual(['可开发票 ¥14,176.00（含 D8612 买单不离场的 ¥7,088.00），离场时开']),
   );
+});
+
+test('结清以后写的可开发票与服务端能开的同一个口径：只算现金类收款，储值在充值时开、挂账按回款开', async ({ step }) => {
+  const pay = (method: string, amount: number, ref?: string) => ({ method, amount, ref });
+  const lines = (payments: unknown[]) => checkoutInvoice({ payments } as never, [], undefined);
+  await step('储值 ¥500 + 微信 ¥338：只写 ¥338（原来写 ¥838，去申请时被拒）', () =>
+    expect(lines([pay('wallet', 50_000), pay('wechat', 33_800)])).toEqual(['可开发票 ¥338.00，离场时开', '会员储值付的 ¥500.00 不在这里开：充值时开']),
+  );
+  await step('全是储值、挂账：不写「可开发票 ¥0.00」', () =>
+    expect(lines([pay('wallet', 20_000), pay('on_account', 10_000), pay('discount', 500)])).toEqual(['会员储值付的 ¥200.00 不在这里开：充值时开', '挂账的 ¥100.00 不在这里开：对方回款时开']),
+  );
+  await step('现金、银行卡照旧全算', () => expect(lines([pay('cash', 10_000), pay('bank_card', 5_000), pay('store_coupon', 2_000)])).toEqual(['可开发票 ¥150.00，离场时开']));
 });

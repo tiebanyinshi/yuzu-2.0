@@ -15,6 +15,12 @@ test('depositBlock：收、退押金之前先说为什么办不了', async ({ st
 
   await step('有「前台挂账」、开着班：能办（null）', () => expect(depositBlock(true, open)).toBeNull());
 
+  await step('这个账号开不了班（男宾、女宾、娱乐、餐饮、保健部）：说清楚谁能办，不写「当前班次加载失败，请到交班页重试」（那些岗位没有交班页）', () => {
+    const none = { required: true, loading: false, ready: false, mayOpen: false, checkMessage: null };
+    expect(depositBlock(true, none, '办外出')).toEqual({ title: '这个账号不能办外出', body: '要当班收银的同事办：请客人带手牌到收银台' });
+    // 店里不要求先开班：谁有「前台挂账」谁就能办，同服务端
+    expect(depositBlock(true, { ...none, required: false }, '办外出')).toBeNull();
+  });
   await step('店里不要求先开班：没开班也能办', () => expect(depositBlock(true, { required: false, loading: false, ready: true })).toBeNull());
 
   await step('没有「前台挂账」权限：先说权限（不管开没开班）', () => {

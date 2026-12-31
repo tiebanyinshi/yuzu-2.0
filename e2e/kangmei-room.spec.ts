@@ -330,6 +330,37 @@ test.describe('康美部开房、在房间里点单（店主 2026-12-15）', () 
     }
   });
 
+  // 试营业前排查 2026-12-31：康美部没有「钟房派钟」，候排的房间右栏写着点「排技师」却没有这个按钮；选项里工号名字旁边写男女
+  test('候排的客人：选中那间，右栏点「排技师」就给这位排，标题写明房间，选项写男女', async ({ page: owner, browser }, info) => {
+    test.skip(info.project.name !== '门店电脑', '会建账号、派钟，只在门店电脑跑一次');
+    await login(owner, 'linlan');
+    const { spaceId, itemId } = await prepare(owner);
+    const tag = await checkin(owner, 'E2E 康美部候排');
+    let km: Awaited<ReturnType<typeof kangmeiPage>> | undefined;
+    try {
+      const wait = { clientKey: randomUUID(), tagCode: tag, itemId, callType: 'rotation', awaitTech: true, start: 'later', expectedTotal: ITEM.price };
+      await send(owner, 'post', `/api/room-center/rooms/${spaceId}/register`, wait);
+      km = await kangmeiPage(owner, browser);
+      const page = km.page;
+      await page.goto('/crm/room-center');
+      await page.getByTestId(`room-${ROOM}`).click();
+      await expect(page.getByTestId('room-detail-await')).toContainText(tag, { timeout: 30_000 });
+      await expect(page.getByTestId('room-primary')).toContainText('排技师');
+      await page.getByTestId('room-primary').click();
+      const ask = page.getByTestId('room-ask');
+      await expect(ask).toContainText(`排技师 · ${ROOM}`);
+      await expect(ask).toContainText(`手牌 ${tag}`);
+      await expect(ask.getByRole('button', { name: /轮到 .+ · [男女]/ })).toBeVisible();
+      await typeEnter(page, `#${TECH.techNo}`);
+      await expect(page.getByTestId('room-recent')).toContainText(`已排技师：${TECH.techNo} 号`, { timeout: 30_000 });
+      await expect.poll(async () => (await cardOf(owner, spaceId)).guests[0]).toMatchObject({ tagCode: tag, pending: null, sessions: [{ techNo: TECH.techNo, callType: 'designated' }] });
+    } finally {
+      await km?.ctx.close();
+      await clearRoom(owner, spaceId);
+      await releaseGuest(owner, tag);
+    }
+  });
+
   test('#635 康美部只看房态与手牌号：平面图上没有技师、项目、钟单号，使用单没有开单人与备注；「这一单」没有手机号、消费金额与前台备注', async ({ page: owner, browser }, info) => {
     test.skip(info.project.name !== '门店电脑', '会建账号、会员，派钟、开单，只在门店电脑跑一次');
     await login(owner, 'linlan');

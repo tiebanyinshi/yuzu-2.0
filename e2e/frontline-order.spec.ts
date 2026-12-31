@@ -34,8 +34,8 @@ const BASE = process.env.E2E_BASE_URL ?? 'http://localhost:8080';
 const NEW_URL = '/crm/dining/order';
 /** 完整流程的专用菜：拼音首字母里的 qdxsc（前端线试菜）只对得上它 */
 const DISH = { name: 'E2E 前端线试菜', initials: 'qdxsc', category: 'E2E 前端线', price: 3600, station: 'E2E 前端线档口', slot: 'restaurant:餐饮' } as const;
-/** 只读用例的合成菜（不进库）：首字母 hccym */
-const SYN_DISH: MenuDish = { id: 990_801, name: '合成葱油面', category: '合成', price: 2800, stationId: 990_801, stationName: '合成档口', remaining: null, outlet: 'restaurant', group: '餐饮' };
+/** 只读用例的合成菜（不进库）：首字母 hccym。挂在水吧：餐厅的菜给没开台的手牌点会先问坐哪桌（2026-12-31，见完整流程那条），这些用例看的不是这个 */
+const SYN_DISH: MenuDish = { id: 990_801, name: '合成葱油面', category: '合成', price: 2800, stationId: 990_801, stationName: '合成档口', remaining: null, outlet: 'water', group: '手作饮料' };
 const SYN_INITIALS = 'hccym';
 
 /** 三台目标设备的四个尺寸（docs/DEVICES.md） */
@@ -116,6 +116,13 @@ async function openDesk(page: Page) {
   await page.goto(NEW_URL);
   await expect(page.getByTestId('order-desk')).toBeVisible();
   await expect(page.getByTestId('order-outlets').getByRole('tab').first()).toBeVisible();
+}
+
+/** 打开点单页、切到合成菜在的水吧（进来先看餐厅） */
+async function openSynDesk(page: Page) {
+  await openDesk(page);
+  await page.getByTestId('order-outlets').getByRole('tab', { name: '水吧' }).click();
+  await expect(page.getByTestId(`dish-${SYN_DISH.id}`)).toBeVisible();
 }
 
 /** 不用先点鼠标，直接敲牌号回车：选中这位在店客人 */
@@ -278,14 +285,15 @@ test.describe('前端线 · 点单（新版）', () => {
       page,
       [SYN_DISH, { ...SYN_DISH, id: 990_803, name: '合成凉菜', stationId: 990_802, stationName: '合成明档' }],
       [
-        { id: 990_801, name: '合成档口', outlet: 'restaurant' },
-        { id: 990_802, name: '合成明档', outlet: 'restaurant' },
-        { id: 990_803, name: '合成空档口', outlet: 'restaurant' },
+        // 和合成菜一样挂在水吧：送餐厅档口的，没开台的手牌要先问坐哪桌（在下面「临时项目下单」那条里走）
+        { id: 990_801, name: '合成档口', outlet: 'water' },
+        { id: 990_802, name: '合成明档', outlet: 'water' },
+        { id: 990_803, name: '合成空档口', outlet: 'water' },
       ],
     );
     const writes = watchWrites(page);
     await openDesk(page);
-    await page.getByTestId('order-outlets').getByRole('tab', { name: '餐厅' }).click();
+    await page.getByTestId('order-outlets').getByRole('tab', { name: '水吧' }).click();
     await chooseGuest(page, tag!.code);
     const ask = page.getByTestId('order-ask').getByTestId('ask-panel');
     const input = page.getByTestId('order-input');
@@ -345,8 +353,7 @@ test.describe('前端线 · 点单（新版）', () => {
     test.skip(!tag, '库里此刻没有在店的手牌（只读的用例不自己发牌）');
     await mockMenu(page);
     const writes = watchWrites(page);
-    await openDesk(page);
-    await expect(page.getByTestId(`dish-${SYN_DISH.id}`)).toBeVisible();
+    await openSynDesk(page);
     await chooseGuest(page, tag!.code);
 
     // 敲首字母：左上只剩对得上的菜，写着「正在搜」；回车加入
@@ -397,7 +404,7 @@ test.describe('前端线 · 点单（新版）', () => {
     /** 不在出餐时间的一道合成菜：首字母 hczc */
     const OFF_DISH: MenuDish = { ...SYN_DISH, id: 990_802, name: '合成早茶', offSale: true, saleWindows: [{ start: 420, end: 600 }] };
     // 水吧的菜只刷手牌也能点（餐厅的要选桌），下单的请求发得出去
-    const DRINK: MenuDish = { ...SYN_DISH, outlet: 'water', group: '手作饮料' };
+    const DRINK = SYN_DISH;
     await mockMenu(page, [DRINK, OFF_DISH]);
     await page.route('**/api/dining/orders', (route) =>
       route.fulfill({
@@ -441,7 +448,7 @@ test.describe('前端线 · 点单（新版）· 下单', () => {
   test.skip(({ viewport }) => (viewport?.width ?? 0) < 1280, '会发牌、点单的流程只在门店电脑尺寸执行一次');
   test.setTimeout(120_000);
 
-  test('自己发一张牌、建一道专用菜 → 敲牌号 → 敲首字母加菜 → 回车下单被拒（餐厅的菜要开台）→ 敲桌号换到桌上 → 下单 → F8 在点菜单里看到这道菜（未上）', async ({ page }) => {
+  test('自己发一张牌、建一道专用菜 → 敲牌号 → 敲首字母加菜：餐厅的菜先问坐哪桌（Esc 不加）→ 敲桌号换到桌上、菜加上 → 下单 → F8 在点菜单里看到这道菜（未上）', async ({ page }) => {
     const owner = await ownerApi();
     let visitId: number | null = null;
     let itemId: number | null = null;
@@ -474,25 +481,27 @@ test.describe('前端线 · 点单（新版）· 下单', () => {
       await expect(page.getByTestId('order-groups')).toContainText(`正在搜「${DISH.initials}」`);
       await expect(page.getByTestId(`dish-${itemId}`)).toBeVisible();
       await expect(page.getByTestId('order-dishes').getByRole('button')).toHaveCount(1);
+      // 餐厅的菜只刷手牌下不了单（SM17）：加的时候就问客人坐哪桌（试营业前排查，2026-12-31；原来加得进去、提交才被拒）；按 Esc 这道不加，还是这位客人
+      await expect(page.getByTestId('order-no-seat')).toBeVisible();
       await page.keyboard.press('Enter');
-      await expect(page.getByTestId('cart-0')).toContainText(DISH.name);
-      await expect(page.getByTestId('cart-0')).toContainText('× 1');
-      await expect(page.getByTestId('order-go')).toContainText(`下单 1 道 · ${formatYuan(DISH.price)} · 挂手牌 ${tag}`);
+      const ask = page.getByTestId('ask-panel');
+      await expect(ask).toContainText('客人坐哪桌');
+      await expect(ask).toContainText(`「${DISH.name}」是餐厅的菜，手牌 ${tag} 还没有开台`);
+      await page.keyboard.press('Escape');
+      await expect(ask).toHaveCount(0);
+      await expect(page.getByTestId('cart-0')).toHaveCount(0);
+      await expect(page.getByTestId('order-target')).toContainText(`手牌 ${tag}`);
 
-      // 输入框空着按回车 = 下单：餐厅的菜只刷手牌下不了单（SM17），提示要选桌台；单里的菜留着、手牌账上没记
-      await page.keyboard.press('Enter');
-      await expect(page.getByText(`「${DISH.name}」是餐厅的菜，要选桌台再点`).first()).toBeVisible({ timeout: 30_000 });
-      await expect(page.getByTestId('cart-0')).toContainText(DISH.name);
-      expect((await getJson<{ lines: unknown[] }>(page, `/api/frontdesk/visits/${visitId}`)).lines).toEqual([]);
-
-      // 敲桌号回车：问换不换（单里还有没下单的），选「保留并换人」，这道菜跟到桌上；回车下单记到这桌，全程没有弹窗；这一单和桌都清空，等下一位
+      // 再加一次，敲桌号回车：换到那张桌、这道菜跟着加上；回车下单记到这桌，全程没有弹窗；这一单和桌都清空，等下一位
+      await page.getByTestId(`dish-${itemId}`).click();
+      await expect(ask).toContainText('客人坐哪桌');
       await page.keyboard.type(TABLE, { delay: 40 });
       await expect(page.getByTestId('order-input')).toHaveValue(TABLE);
       await page.keyboard.press('Enter');
-      const swap = page.getByTestId('ask-panel');
-      await expect(swap).toContainText(`换成桌 ${TABLE}`);
-      await swap.getByRole('button', { name: /保留并换人/ }).click();
       await expect(page.getByTestId('order-target')).toContainText(`桌 ${TABLE}`);
+      await expect(page.getByTestId('cart-0')).toContainText(DISH.name);
+      await expect(page.getByTestId('cart-0')).toContainText('× 1');
+      expect((await getJson<{ lines: unknown[] }>(page, `/api/frontdesk/visits/${visitId}`)).lines).toEqual([]);
       await expect(page.getByTestId('order-go')).toContainText(`下单 1 道 · ${formatYuan(DISH.price)} · 记到桌 ${TABLE}`);
       await page.getByTestId('order-input').focus();
       await page.keyboard.press('Enter');
@@ -545,13 +554,14 @@ test.describe('前端线 · 点单（新版）· 下单', () => {
 test.describe('前端线 · 点单（新版）· 临时项目下单', () => {
   test.skip(({ viewport }) => (viewport?.width ?? 0) < 1280, '会开台、点单的流程只在门店电脑尺寸执行一次');
 
-  test('前台开着的桌上按 F6 加两份临时项目 → 回车下单 → 记到这桌、金额对得上，F8 点菜单里看得到', async ({ page }) => {
+  test('只刷手牌按 F6 送餐厅档口：先问坐哪桌，Esc 不加；前台开着的桌上按 F6 加两份临时项目 → 回车下单 → 记到这桌、金额对得上，F8 点菜单里看得到', async ({ page }) => {
     const owner = await ownerApi();
     const TABLE = 'E2E前端线临时项目桌';
     const NAME = 'E2E 加一份米饭';
     /** 专用的餐厅档口：没有就建、停用的启用，结束时停用（演示库里默认一个档口都没有） */
     const STATION = 'E2E 临时项目档口';
     let opened = false;
+    let visitId: number | null = null;
     try {
       let admin = await send<DiningAdmin>(owner, 'get', '/api/admin/dining');
       const old = admin.stations.find((s) => s.name === STATION);
@@ -566,15 +576,33 @@ test.describe('前端线 · 点单（新版）· 临时项目下单', () => {
       const table = await ensureOrderTable(owner, TABLE, { guestLabel: 'E2E 前端线临时项目' });
       opened = true;
       await login(page, 'xiaozhou');
+      const tag = await freeTag(page);
+      expect(tag, '有空闲的男宾普通柜').not.toBeNull();
+      const guest = await page.request.post('/api/frontdesk/checkins', { data: { clientKey: randomUUID(), guests: [{ tagCode: tag, zone: 'male', guestLabel: 'E2E 前端线临时项目' }] } });
+      expect(guest.ok(), await guest.text()).toBe(true);
+      visitId = ((await guest.json()) as { visits: { id: number }[] }).visits[0]!.id;
       await openDesk(page);
       await page.getByTestId('order-outlets').getByRole('tab', { name: '餐厅' }).click();
       const input = page.getByTestId('order-input');
+      const ask = page.getByTestId('ask-panel');
+
+      // 只刷手牌、还没开台：和餐厅的菜一样先问坐哪桌（下单时没有桌服务端不收，SM17）；按 Esc 不加，还是这位客人
+      await chooseGuest(page, tag!);
+      await page.keyboard.press('F6');
+      await expect(ask).toContainText('临时项目');
+      await input.fill(`${NAME} 3 x2`);
+      await input.press('Enter');
+      await expect(ask).toContainText('客人坐哪桌');
+      await page.keyboard.press('Escape');
+      await expect(ask).toHaveCount(0);
+      await expect(page.getByTestId('cart-0')).toHaveCount(0);
+      await expect(page.getByTestId('order-target')).toContainText(`手牌 ${tag}`);
+
       await input.fill(TABLE);
       await input.press('Enter');
       await expect(page.getByTestId('order-target')).toContainText(`桌 ${TABLE}`);
 
       await page.keyboard.press('F6');
-      const ask = page.getByTestId('ask-panel');
       await expect(ask).toContainText('临时项目');
       await input.fill(`${NAME} 3 x2`);
       await input.press('Enter');
@@ -597,6 +625,7 @@ test.describe('前端线 · 点单（新版）· 临时项目下单', () => {
       await expect(sheet).toContainText('一共 2 份 · 没上 2 份');
     } finally {
       if (opened) await closeOrderTable(owner, TABLE);
+      if (visitId !== null) await owner.post(`/api/frontdesk/visits/${visitId}/cancel`, { data: { reason: 'E2E：前端线临时项目收尾' } });
       const admin = await owner.get('/api/admin/dining');
       const station = admin.ok() ? ((await admin.json()) as DiningAdmin).stations.find((s) => s.name === STATION) : undefined;
       if (station?.active) await owner.put(`/api/admin/dining/stations/${station.id}`, { data: { name: station.name, sortOrder: station.sortOrder, active: false } });
@@ -646,8 +675,7 @@ test.describe('前端线 · 点单（新版）· 刷卡', () => {
       }
       await mockMenu(page);
       const writes = watchWrites(page);
-      await openDesk(page);
-      await expect(page.getByTestId(`dish-${SYN_DISH.id}`)).toBeVisible();
+      await openSynDesk(page);
       const input = page.getByTestId('order-input');
       const target = page.getByTestId('order-target');
       const ask = page.getByTestId('ask-panel');
@@ -1059,8 +1087,7 @@ test.describe('前端线 · 点单（新版）· 三台目标设备', () => {
       try {
         await test.step(`${d.name} ${d.viewport.width}×${d.viewport.height}`, async () => {
           const writes = watchWrites(p);
-          await openDesk(p);
-          await expect(p.getByTestId(`dish-${SYN_DISH.id}`)).toBeVisible();
+          await openSynDesk(p);
           await expectFits(p);
           await expectOnScreen(p, ['order-input', 'order-go']);
           if (!tag) return;
@@ -1074,6 +1101,19 @@ test.describe('前端线 · 点单（新版）· 三台目标设备', () => {
           await expect(p.getByTestId('cart-0')).toContainText(SYN_DISH.name);
           await expectFits(p);
           await expectOnScreen(p, ['order-input', 'order-go', 'cart-0']);
+          // 窄屏上这一单排在整张菜单下面：底部固定「这一单 n 道」「下单」，不用滚就按得到，点左边看这一单（试营业前排查，2026-12-31）；两栏并排的尺寸不出这一条
+          const bar = p.getByTestId('order-bar-narrow');
+          if (d.mobile) {
+            await expect(p.getByTestId('order-bar-go')).toBeInViewport({ ratio: 1 });
+            await expect(p.getByTestId('order-bar-go')).toBeEnabled();
+            await expect(p.getByTestId('order-bar-cart')).toContainText('这一单 1 道');
+            await p.getByTestId('order-bar-cart').click();
+            await expect(p.getByTestId('cart-0')).toBeInViewport({ ratio: 1 });
+            // 不盖住菜单和底部的输入框、F 键
+            const [box, foot] = [await bar.boundingBox(), await p.getByTestId('order-bar').boundingBox()];
+            expect(box!.y + box!.height).toBeLessThanOrEqual(foot!.y + 1);
+            await p.getByTestId('order-input').focus();
+          } else await expect(bar).toBeHidden();
           await p.keyboard.press('Escape');
           await p.keyboard.press('Escape');
           await expect(p.getByTestId('cart-0')).toHaveCount(0);

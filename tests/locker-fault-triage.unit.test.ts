@@ -5,7 +5,8 @@ import type { LockerSyncItemView } from '@shared/lockers';
 import { ApiError } from '../src/client/lib/api';
 import type { LockerDeskPending } from '../src/client/features/frontline/lockerDeskPending';
 import { sendTagServiceOp, settleTagServicePending } from '../src/client/features/frontline/tagServicePending';
-import { buildFaultTagAsk, faultRepairNote, faultSwipeAction, lockerFaultLabel, nextBufAfterManualAdd } from '../src/client/features/frontline/issueDeskFault';
+import { buildFaultTagAsk, faultRepairNote, faultSwipeAction, lockerFaultLabel } from '../src/client/features/frontline/issueDeskFault';
+import { EMPTY_CELL, tagIntoCells } from '../src/client/features/frontline/issueDeskModel';
 import { returnedFaultTagsOf } from '../src/client/features/frontline/cashierDeskLockerFault';
 import { buildOffShelfGroups, buildRecoveredList, classifyTriageScan, formatOffShelfChecklist, resolveHardwareFault } from '../src/client/features/frontline/lockerDeskTriageModel';
 
@@ -79,10 +80,11 @@ describe('发卡台故障手牌下方问句拦截（issueDeskFault）', () => {
   });
 
   it('应急加入手牌后正确更新男女数量格文本且清除三位数牌号输入', () => {
-    expect(nextBufAfterManualAdd({ male: '0', female: '' }, 'male', 1)).toEqual({ male: '1', female: '' });
-    expect(nextBufAfterManualAdd({ male: '3', female: '' }, 'male', 1)).toEqual({ male: '3', female: '' });
-    expect(nextBufAfterManualAdd({ male: '8110', female: '' }, 'male', 1)).toEqual({ male: '1', female: '' });
-    expect(nextBufAfterManualAdd({ male: 'A81', female: '' }, 'male', 0)).toEqual({ male: '', female: '' });
+    const male = (text: string, n: number) => tagIntoCells({ male: { text, kept: 0, settled: false }, female: EMPTY_CELL }, 'male', 'male', n);
+    expect(male('0', 1)).toMatchObject({ male: { text: '1' }, female: { text: '' } });
+    expect(male('3', 1)).toMatchObject({ male: { text: '3' }, female: { text: '' } });
+    expect(male('8110', 1)).toMatchObject({ male: { text: '1' }, female: { text: '' } });
+    expect(male('A81', 0)).toMatchObject({ male: { text: '' }, female: { text: '' } });
   });
 });
 
@@ -146,10 +148,12 @@ describe('柜况页红牌清池下架、待上架与扫牌快速分拣（lockerD
       } as unknown as BoardTag['visit'],
     }),
     mkTag({ id: 3, code: 'A6015', zone: 'female', lockerFault: 'comm_fault' }),
-    mkTag({ id: 4, code: 'B8206', zone: 'male', serviceStatus: 'repair', lockerFault: null }),
+    mkTag({ id: 4, code: 'B8206', zone: 'male', serviceStatus: 'repair', serviceNote: '红牌清池：泰格锁离线，已下架待修', lockerFault: null }),
     mkTag({ id: 5, code: 'B8208', zone: 'male', serviceStatus: 'paused', lockerFault: 'comm_fault' }),
     mkTag({ id: 6, code: 'C8501', zone: 'male', lockerFault: null }),
     mkTag({ id: 7, code: '9001', zone: 'female', kind: 'vip', vipLevel: 1, lockerFault: 'comm_fault' }),
+    // 门坏了人工报修的：锁一直在线，不算「已修好」
+    mkTag({ id: 8, code: 'C8502', zone: 'male', serviceStatus: 'repair', serviceNote: '门坏了', lockerFault: null }),
   ];
   const syncMap = new Map<number, LockerSyncItemView>([
     [1, mkSync({ tagId: 1, code: 'A8061', remoteRunStatus: 'comm_fault' })],
@@ -158,6 +162,7 @@ describe('柜况页红牌清池下架、待上架与扫牌快速分拣（lockerD
     [4, mkSync({ tagId: 4, code: 'B8206', remoteRunStatus: 'ok' })],
     [5, mkSync({ tagId: 5, code: 'B8208', remoteRunStatus: 'comm_fault' })],
     [6, mkSync({ tagId: 6, code: 'C8501', remoteRunStatus: 'ok' })],
+    [8, mkSync({ tagId: 8, code: 'C8502', remoteRunStatus: 'ok' })],
   ]);
 
   it('实时 syncOverview 状态优先于手牌板快照', () => {
@@ -179,7 +184,7 @@ describe('柜况页红牌清池下架、待上架与扫牌快速分拣（lockerD
     expect(text).toContain('9001[离线]');
   });
 
-  it('自动识别已标维修/暂停但泰格回报已恢复 ok 的待重新上架手牌', () => {
+  it('自动识别因锁故障标维修、泰格回报已恢复 ok 的待重新上架手牌；人工报修的不算', () => {
     const rec = buildRecoveredList(tags, syncMap);
     expect(rec.map((r) => r.tag.code)).toEqual(['B8206']);
     expect(rec[0]?.prevStatus).toBe('repair');

@@ -227,6 +227,7 @@ export type AuditAction =
   | 'ticket_type_saved'
   | 'shift_started'
   | 'shift_closed'
+  | 'shift_blind_counted'
   | 'shift_joined'
   | 'shift_left'
   | 'hand_tags_created'

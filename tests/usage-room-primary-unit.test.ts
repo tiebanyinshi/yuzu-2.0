@@ -6,7 +6,7 @@ import { expect } from 'vitest';
 import { test } from './steps';
 import { usageGuestText, usageHostsGuests, usageOthers, usagePrimary, type UsageDetail, type UsageGuestView } from '../src/shared/usages';
 import type { RoomCard } from '../src/shared/room-center';
-import { roomChargeTargets, tagOpenAt } from '../src/client/features/frontline/roomDeskModel';
+import { chargeableRoom, roomChargeTargets, tagOpenAt } from '../src/client/features/frontline/roomDeskModel';
 
 const person = (visitId: number, tagCode: string, payer: boolean, leftAt: string | null = null): UsageGuestView => ({ visitId, tagCode, payer, joinedAt: '2026-12-20T10:00:00.000Z', leftAt });
 type U = Pick<UsageDetail, 'visitId' | 'tagCode' | 'guests' | 'people' | 'perPerson' | 'payerVisitId' | 'payerTagCode'>;
@@ -94,5 +94,19 @@ test('房间页刷手牌认哪一间（tagOpenAt）：认主手牌', async ({ st
   await step('没加过人：照旧认开单的那张', () => {
     const r = room(usage());
     expect(tagOpenAt([r], 'A001')).toBe(r);
+  });
+});
+
+// 试营业前排查 2026-12-31（leisure-2）：轰趴房勾了「能挂开瓶费」，页面上的「开瓶费」「零售 / 杂项」只看做康美项目的客人，开着使用单也一直是灰的
+test('零售、开瓶费能不能点（chargeableRoom）：房里得有客人，使用单上的也算', async ({ step }) => {
+  const at = (status: RoomCard['status'], u: U | null, guests: { visitId: number; tagCode: string }[] = []) =>
+    ({ ...room(u, { guests }), status }) as unknown as Pick<RoomCard, 'status' | 'usage' | 'guests'>;
+  await step('开着使用单的轰趴房、有人做项目的技师房能点', () => {
+    expect(chargeableRoom(at('in_use', usage()))).toBe(true);
+    expect(chargeableRoom(at('in_use', null, [{ visitId: 3, tagCode: 'A003' }]))).toBe(true);
+  });
+  await step('空着的、在用但看不到客人的（只看房态的账户）不能点', () => {
+    expect(chargeableRoom(at('free', null))).toBe(false);
+    expect(chargeableRoom(at('in_use', null))).toBe(false);
   });
 });

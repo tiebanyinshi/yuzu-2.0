@@ -19,6 +19,7 @@ import {
   partyHostsItems,
   partyNotOpenText,
   type RoomCard,
+  type RoomCategoryView,
   type RoomGuestLookup,
   type RoomGuestView,
   type RoomSessionView,
@@ -28,6 +29,7 @@ import { usageOthers, usagePrimary } from '@shared/usages';
 import { canServe, gradeLabel, gradeTier, tierFor, tierLabelsOf, type TechnicianRules } from '@shared/technicians';
 import type { ServiceItem } from '@shared/types';
 import { formatDateTime } from '../../lib/utils';
+import { genderText } from './clockDeskModel';
 import { SWIPE_SLOW_GAP_MS } from './deskCard';
 import type { Ask, useAsk } from './deskKit';
 import { noGuestReason } from './deskTagText';
@@ -147,6 +149,8 @@ export const DIRTY_LATE_MINUTES = 15;
 
 export const roomName = (r: Pick<RoomCard, 'code' | 'name'>) => spaceLabel(r.code, r.name);
 export const techLabel = (t: Pick<BoardTechnician, 'techNo' | 'name'>) => `${t.techNo} 号 ${t.name}`;
+/** 选技师的选项、「轮到谁」：工号名字旁边写男 / 女（客人常指定男技师、女技师；试营业前排查，2026-12-31） */
+export const techPick = (t: Pick<BoardTechnician, 'techNo' | 'name' | 'gender'>) => `${techLabel(t)} · ${genderText(t)}`;
 
 /** 像不像手牌号（柚子的手牌：1～2 个字母加 1～5 位数字，src/shared/frontdesk.ts） */
 export const tagLike = (s: string) => TAG_CODE_PATTERN.test(normalizeTagCode(s));
@@ -262,6 +266,11 @@ export function roomChargeTargets(r: Pick<RoomCard, 'usage' | 'guests' | 'hotel'
   return out;
 }
 /**
+ * 零售 / 杂项、开瓶费能不能点：房里得有客人。开着使用单的房（棋牌房、轰趴房）客人写在使用单上、不在 guests 里（店主 2026-12-20 定能挂主手牌，
+ * 服务端早就收），只看 guests 的话按钮一直是灰的（试营业前排查，2026-12-31）
+ */
+export const chargeableRoom = (r: Pick<RoomCard, 'status' | 'usage' | 'guests'>): boolean => r.status === 'in_use' && (r.guests.length > 0 || !!r.usage);
+/**
  * 休息大厅分区（第几排）那一行数的床位（店主 2026-12-11「只显示在康美养生里的休息大厅模块」，docs/CRM_ROOM_FLOW.md 第 31 节）：
  * 只在选了一个房型页签（allTabs = 「全部」页签时没有）、里面有休息大厅床位时有；没有床位的页签不出分区那一行、不按分区筛
  */
@@ -315,9 +324,34 @@ export const itemsForRoom = <T extends ItemFit>(items: readonly T[], r: FitRoom 
 /** 这个项目不在这间做时说的那一句（MC2：不再读价目表支持房型；可附本店矩阵允许房型列表） */
 export const notFitText = (
   item: ItemFit & { name: string },
-  r: Pick<RoomCard, 'code' | 'name'> & Partial<Pick<RoomCard, 'businessType' | 'itemCategories' | 'itemCategoryIds'>>,
+  r: Pick<RoomCard, 'code' | 'name'> & Partial<Pick<RoomCard, 'businessType' | 'itemCategories' | 'itemCategoryIds' | 'categoryKey'>>,
   allowedRoomNames?: readonly string[],
-) => itemNotFitText(item, roomName(r), { businessType: r.businessType, itemCategories: r.itemCategories ?? null, itemCategoryIds: r.itemCategoryIds }, allowedRoomNames);
+) =>
+  itemNotFitText(
+    item,
+    roomName(r),
+    {
+      businessType: r.businessType,
+      itemCategories: r.itemCategories ?? null,
+      itemCategoryIds: r.itemCategoryIds,
+      // 没归到房型的说归进房型那一句（categoryKey 不是 c<编号>）
+      categoryId: r.categoryKey === undefined ? undefined : categoryIdOfKey(r.categoryKey),
+    },
+    allowedRoomNames,
+  );
+/**
+ * 「排队等房」页列的房型：康美养生的、里面有能安排技师的房间的（试营业前排查，2026-12-31）。照房间认，不照房型的种类认——
+ * 按小时收的足浴包房在价格表里的种类是开单即占用（party），房间照样做足浴，原来按种类只列技师服务房、休息大厅，这一类排不了；
+ * 轰趴房、棋牌房不安排技师，不列（与服务端 createWait 同一条 hostsTechnicians）。有人排着的照列：房间停用了也看得到、取消得了
+ */
+export const waitableCategories = <C extends Pick<RoomCategoryView, 'id' | 'key' | 'department'>>(
+  cats: readonly C[],
+  rooms: readonly RoomCard[],
+  waits: readonly Partial<Pick<RoomWaitView, 'targetCategoryId'>>[],
+): (C & { id: number })[] =>
+  cats.filter(
+    (c): c is C & { id: number } => c.id !== null && c.department === 'kangmei' && (rooms.some((r) => r.categoryKey === c.key && isServiceRoom(r)) || waits.some((w) => w.targetCategoryId === c.id)),
+  );
 /** 排队等房的「结果待确认」查回到了（1206-05）：只说排上了，看板上读得到排在第几位 */
 export const waitFound = () => true as const;
 /** 这间房留给了哪位排队等房的客人（1206-05）；没留为 null */
@@ -331,6 +365,14 @@ export const sessionsOf = (r: RoomCard): GuestSession[] => r.guests.flatMap((g) 
 export const openSessionsOf = (r: RoomCard): GuestSession[] => sessionsOf(r).filter((x) => x.s.status !== 'done');
 /** 候排的客人（先开房、还没排技师） */
 export const awaitingOf = (r: RoomCard) => r.guests.filter((g) => !!g.pending && g.registrationId !== null);
+/**
+ * F9「排候排的技师」排哪一位：选中的房里有候排客人的先排这间（现在排不上也停在这间，能当场点钟；不跳去别的房间，试营业前排查，2026-12-31）；
+ * 没选中候排的照全店的先后（ordered：VIP 优先服务）挑第一位现在排得上的，都排不上为 null
+ */
+export function pickAwaiting<T extends { r: RoomCard }>(ordered: readonly T[], selKey: string | undefined, ready: (x: T) => boolean): T | null {
+  const here = ordered.filter((x) => x.r.key === selKey);
+  return here.find(ready) ?? here[0] ?? ordered.find(ready) ?? null;
+}
 
 /** 已经过了几分钟 */
 export const minutesSince = (iso: string, now: number) => Math.max(0, Math.floor((now - new Date(iso).getTime()) / 60_000));
@@ -367,15 +409,18 @@ export const byTechNo = (a: BoardTechnician, b: BoardTechnician) => Number(a.tec
 /** 双价项目（价目表上只有专业价、资深价两档） */
 export const isDual = (item: ServiceItem) => !!item.catalogCategory && item.prices.length === 2 && item.prices.every((p) => p.tier === 'professional' || p.tier === 'premium');
 
-/** 这位技师做不了的原因；做得了为 null */
+/**
+ * 这位技师做不了的原因；做得了为 null。dualTier：这一钟已经定了做哪一档（双价项目选了档的、换技师与补派时明细上挂好价的），没定的传 null
+ */
 export function cantServe(t: BoardTechnician, item: ServiceItem | null, rules: TechnicianRules | undefined, dualTier: PriceTier | null): string | null {
   if (!item || !rules) return null;
   const why = canServe(t, item, rules.tierByGrade);
   if (why) return why;
-  // 双价项目选了档：专业、优选技师只做自己那一档（gradeTier 严格对档位，与服务端同一个算法；标准技师在上面 canServe 就拦了，1206-04）
+  // 定了档：专业、优选技师只做自己那一档（gradeTier 严格对档位，与服务端同一个算法；标准技师在上面 canServe 就拦了，1206-04）。
+  // 分档的项目都这样（换技师、补派不改价，服务端 checkTechnicianForLine 不只核对双价项目）
   const tiers = item.prices.map((p) => p.tier);
   const own = gradeTier(t.grade, tiers);
-  return isDual(item) && rules.tierByGrade && item.prices.length > 1 && dualTier && own !== dualTier ? `是${gradeLabel(t.grade)}，做不了这一档` : null;
+  return rules.tierByGrade && item.prices.length > 1 && dualTier && own !== dualTier ? `是${gradeLabel(t.grade)}，做不了这一档` : null;
 }
 
 /** 选技师的列表只列做得了这个项目的（1206-04「等级不对的不列」）；敲 #工号 点到做不了的照旧说明为什么 */
@@ -408,6 +453,34 @@ export const TIER_PRICE_LABELS: Record<PriceTier, string> = { standard: '标准�
 export const tierLabel = (item: Pick<ServiceItem, 'catalogCategory' | 'technicianRequired'>, tier: PriceTier) => (item.catalogCategory ? TIER_PRICE_LABELS[tier] : tierLabelsOf(item)[tier]);
 /** 双价项目这一钟按哪一档派技师（价格跟技师等级时只派这一档的）；不是双价为 null */
 export const dualTierOf = (item: ServiceItem | null, picked: PriceTier | null): PriceTier | null => (item && isDual(item) ? (picked ?? 'professional') : null);
+/** 双价项目按哪一档派：选了档按选的；没选的点了技师按他的等级，轮钟按专业价（与房态中心登记的默认一样） */
+export function dualTierFor(item: ServiceItem, tech: BoardTechnician | null, picked: PriceTier | null = null): PriceTier | null {
+  if (!isDual(item)) return null;
+  if (picked && item.prices.some((p) => p.tier === picked)) return picked;
+  return (
+    (tech &&
+      gradeTier(
+        tech.grade,
+        item.prices.map((p) => p.tier),
+      )) ??
+    'professional'
+  );
+}
+/**
+ * 套用技师预约时按哪一档：预约写了的照预约；没写的（「预约」页、小程序约的）双价项目按约的这位技师的等级（价格跟技师等级时），别的为 null。
+ * 以前没写的当成专业价：约了资深技师的套上去写「做不了这一档」（试营业前排查，2026-12-31）
+ */
+export function bookedTierOf(item: ServiceItem | null, tier: PriceTier | null, tech: BoardTechnician | null, rules: TechnicianRules | undefined): PriceTier | null {
+  if (item && tier && item.prices.some((p) => p.tier === tier)) return tier;
+  return item && tech && rules?.tierByGrade ? dualTierFor(item, tech) : null;
+}
+/**
+ * 换项目换成双价项目时按哪一档（页面不问，docs/CRM_ROOM_FLOW.md 第 16 节「原技师做得了接着做，做不了按轮钟另派」）：
+ * 接着做的（stays）跟他的等级；另派的照客人原来那一档，原来没有这一档的按专业价。价格不跟技师等级的照旧（null）。
+ * 以前一律按专业价提交：资深技师手上的钟换成双价项目服务端必拒（TECHNICIAN_TIER），试营业前排查，2026-12-31
+ */
+export const changeTierOf = (item: ServiceItem, stays: BoardTechnician | null, was: PriceTier | null | undefined, rules: TechnicianRules | undefined): PriceTier | null =>
+  rules?.tierByGrade ? dualTierFor(item, stays, stays ? null : (was ?? null)) : null;
 /**
  * 选了项目要不要问做哪一档（照柚子登记框、大厅开单、加项目、补单）：双价项目专业价 / 资深价二选一；
  * 别的多档项目价格不跟技师等级走时选一档（跟等级走的由技师定，不问）

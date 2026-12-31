@@ -28,7 +28,7 @@ import { assertRoomVersion, bumpRoomVersion, logRoomEvent } from './room-center-
 import { lockBookingsForRoomTx, prepareRoomBookingTx } from './room-center-bookings';
 import { loadRoomCenterRules } from './room-center-fees';
 import { HOTEL_ELSEWHERE, openRooms, recordBillLineSellerTx, roomCategoryOf, roomOf, runRoomOp } from './room-center-ops';
-import { feePlansByCategory } from './room-fee-plans';
+import { corkageCategories } from './room-fee-plans';
 import { usageGuestTag } from './usage-payer';
 import { assertNotFenced } from '../lib/fences';
 import { takenAs } from '../lib/taken';
@@ -177,10 +177,10 @@ export const GoodsInput = z
   })
   .refine((v) => v.lines.length + v.customLines.length > 0, '请至少选一样');
 
-/** 房型「能挂开瓶费」（FJ26，3d-3）：按这一刻房型的收费方案看；没归到房型的房不能挂 */
+/** 房型「能挂开瓶费」（FJ26，3d-3）：按这一刻房型的收费方案、价格表看；没归到房型的房不能挂 */
 async function corkageRoom(db: Db, space: { businessType: string; roomCategoryId: number | null }): Promise<boolean> {
   const cat = await roomCategoryOf(db, space);
-  return cat.key.startsWith('c') && (await feePlansByCategory(db)).get(Number(cat.key.slice(1)))?.corkage === true;
+  return cat.key.startsWith('c') && (await corkageCategories(db)).has(Number(cat.key.slice(1)));
 }
 
 /**

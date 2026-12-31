@@ -13,7 +13,7 @@ import type { Db } from '../db';
 import { currentStoreId } from '../lib/store-context';
 import type { RoomFacts, RoomRouteKit } from './room-center-core';
 import { freeUntilOf, massageConfirmRooms, stillHere, type MassageConfirm } from './room-fee-confirm';
-import { feePlansByCategory, feeSourceOf, pricePlansByCategory, type CategoryPrice } from './room-fee-plans';
+import { corkageCategories, feePlansByCategory, feeSourceOf, pricePlansByCategory, type CategoryPrice } from './room-fee-plans';
 import { openRoomOnly } from './room-center-open';
 import { changeRoomFeePayer, revokeRoomFee, startRoomFee } from './room-fee-runs';
 import { feeClock, feeRunFacts, feeRunQuote, runningFeeRuns } from './room-fee-runs-core';
@@ -40,8 +40,9 @@ export async function roomFeeCards(db: Db, rules: RoomCenterRules, rooms: Readon
   const runs = await runningFeeRuns(db, spaceIds);
   // 5e-2a：按摩类房走「待确认」的（不看岗位：自动转待清的倒计时对谁都一样）
   const confirm = newRoomFeeUsed(rules) ? await massageConfirmRooms(db, rules, rooms) : new Map<number, MassageConfirm>();
-  // 开瓶费（3d-3）不看「新房费计价」，看得到客人的都读收费方案
   const plans = show ? await feePlansByCategory(db) : new Map<number, RoomFeePlan>();
+  // 开瓶费（3d-3）不看「新房费计价」，看得到客人的都读；旧收费方案与价格表勾的都算
+  const corks = show ? await corkageCategories(db) : new Set<number>();
   // 5e-1：价格表设了收法的房型照价格表（开始计费以前的卡片、在计费的单都按它）；门店时区照 APP_TIMEZONE
   const prices = show && newRoomFeeUsed(rules) ? await pricePlansByCategory(db) : new Map<number, CategoryPrice>();
   const facts = show && runs.size ? await feeRunFacts(db, [...runs.values()]) : { clock: await feeClock(db), later: new Map() };
@@ -109,7 +110,7 @@ export async function roomFeeCards(db: Db, rules: RoomCenterRules, rooms: Readon
       freeUntil: freeUntil === null ? null : new Date(freeUntil).toISOString(),
     };
   };
-  const corkage = (categoryKey: string) => categoryKey !== OTHER_CATEGORY_KEY && plans.get(Number(categoryKey.slice(1)))?.corkage === true;
+  const corkage = (categoryKey: string) => categoryKey !== OTHER_CATEGORY_KEY && corks.has(Number(categoryKey.slice(1)));
   const openOnly = (categoryKey: string) => {
     if (!rules.newRoomFee.enabled || categoryKey === OTHER_CATEGORY_KEY) return false;
     const source = feeSourceOf(Number(categoryKey.slice(1)), prices, plans);

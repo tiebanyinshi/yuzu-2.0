@@ -6,6 +6,7 @@
 // 只在本机算间隔（两次之间隔多久、去重、防抖）的照旧用 Date.now() / performance.now()。
 
 import { calendarDateOf, stampTextOf, zonedParts, zonedTime, type Instant, type ZonedParts } from '@shared/business-date';
+import { shiftDate } from '@shared/labels';
 import { serverNowMs } from './serverClock';
 import { displayTimeZone } from './utils';
 
@@ -23,6 +24,15 @@ export const storeMinuteOfDay = (at: Instant = serverNowMs()): number => {
 
 /** 门店时区里某天（YYYY-MM-DD）某时某分是哪一刻 */
 export const storeTimeAt = (date: string, hour: number, minute: number): Date => zonedTime(date, hour, minute, displayTimeZone());
+
+/**
+ * 预约填的「营业日 + 几点」是哪一刻（ISO）：营业跨零点的（打烊时间不晚于开门时间），早于开门时间的算第二天凌晨。
+ * 原来各页用 new Date(`${日子}T${几点}:00`)，按这台电脑的时区算，电脑时区不对预约就差几个钟头（2026-12-31 试营业前排查）
+ */
+export function bookingStartsAt(day: string, time: string, openTime: string, closeTime: string): string {
+  const [hour, minute] = time.split(':').map(Number);
+  return storeTimeAt(closeTime <= openTime && time < openTime ? shiftDate(day, 1) : day, hour!, minute!).toISOString();
+}
 
 /** datetime-local 输入框的取值（门店时区的「YYYY-MM-DDTHH:MM」）：代替按设备时区拼的 getFullYear()…getMinutes() */
 export const storeWallValue = (at: Instant = serverNowMs()): string => stampTextOf(at, displayTimeZone()).replace(' ', 'T');

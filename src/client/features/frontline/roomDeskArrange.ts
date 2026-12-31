@@ -69,6 +69,7 @@ import { bookedTyped, bookingClash, capacityText, fitsParty, nextStep, notIdleTe
 import {
   askNote,
   askTier,
+  bookedTierOf,
   byTechNo,
   canDo,
   blockedText,
@@ -92,6 +93,7 @@ import {
   roomName,
   rotationQueue,
   techLabel,
+  techPick,
   tierAsked,
   tierLabel,
   waitFound,
@@ -223,7 +225,7 @@ export function useArrange(c: ArrangeCtx) {
   /** 没填开单员时记的那个登录账号（页面按登录名查好的；还没查回来写显示名） */
   const selfText = c.seller.data ? `${c.seller.data.no} ${c.seller.data.name}` : c.staffName;
   const askNight = !!room && asksOvernight(room.kind, room.businessType);
-  const op = useFrontdeskOp<RoomCenterBoard | true>({ type: 'bill_post', visitId: order?.guest.visitId ?? null, staffName: c.staffName, pick: foundPosted });
+  const op = useFrontdeskOp<RoomCenterBoard | true>({ type: 'bill_post', visitId: order?.guest.visitId ?? null, claim: 'panel', staffName: c.staffName, pick: foundPosted });
   /** 留夜确认单还在上传（店主 2026-12-11）：传完才派钟，免得照片没跟上这一单 */
   const [slipBusy, setSlipBusy] = useState(false);
   /** 这一单带着的留夜确认单（选了过夜、房间记过夜的才算） */
@@ -454,9 +456,9 @@ export function useArrange(c: ArrangeCtx) {
     if (!cur) return;
     const guestItems = roomItemsFor(c.catalogItems, cur.guest.zone);
     const pickedItem = bk.itemId !== null ? (guestItems.find((i) => i.id === bk.itemId) ?? null) : null;
-    const pickedTier = pickedItem && bk.itemTier && pickedItem.prices.some((p) => p.tier === bk.itemTier) ? bk.itemTier : null;
-    const pickedDual = dualTierOf(pickedItem, pickedTier);
     const bookedTech = bk.technicianId !== null ? (techs.find((t) => t.id === bk.technicianId) ?? null) : null;
+    const pickedTier = bookedTierOf(pickedItem, bk.itemTier, bookedTech, rules);
+    const pickedDual = dualTierOf(pickedItem, pickedTier);
     const techWhy = !bookedTech
       ? null
       : !dispatchable(bookedTech)
@@ -797,9 +799,9 @@ export function useArrange(c: ArrangeCtx) {
                 : { label: `${techLabel(named)} 改记扩钟`, sub: '结账后到「扩钟提成」页确认金额', value: 'toggle-call' },
             ]
           : []),
-        { label: '轮钟（默认）', sub: queue[0] ? `轮到 ${techLabel(queue[0])}` : '现在没人空：先开房候排，钟房补排技师', value: 'rotation' },
+        { label: '轮钟（默认）', sub: queue[0] ? `轮到 ${techPick(queue[0])}` : '现在没人空：先开房候排，钟房补排技师', value: 'rotation' },
         ...list.slice(0, 8).map((t) => ({
-          label: `指定 ${techLabel(t)}`,
+          label: `指定 ${techPick(t)}`,
           sub:
             c.holds.tech.text(t.id) ??
             (t.busy
@@ -1071,7 +1073,7 @@ export function useArrange(c: ArrangeCtx) {
               ? '轮排 · 现在没人空：先开房候排，钟房补排技师（点钟按 F2 敲工号）'
               : '先开房候排，钟房补排技师（F9）'
             : tech
-              ? `${techLabel(tech)} · ${CALL_TYPE_LABELS[order.call]}${order.skipReason ? `（改派：${order.skipReason}）` : ''}${tech.busy ? '（在钟上，要等钟）' : ''}${techAlso(c.holds.tech, tech.id, !named)}`
+              ? `${techPick(tech)} · ${CALL_TYPE_LABELS[order.call]}${order.skipReason ? `（改派：${order.skipReason}）` : ''}${tech.busy ? '（在钟上，要等钟）' : ''}${techAlso(c.holds.tech, tech.id, !named)}`
               : item
                 ? '技师排位还没取到'
                 : '定了项目再定',

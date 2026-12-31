@@ -7,6 +7,7 @@
 //   · 别的就地问（份数、金额、原因、换人……）、做法面板、点菜单开着、正在找人、正在下单时不读，只提示一句，读卡器打的字恢复成滴卡前的；
 //   · 点单的人不一定有前台权限：查芯片号先用餐厅的接口（任一出品口的点单权限或「厨房出品」），没有再用前台的（「查看在店手牌」）。
 import { useEffect, useRef } from 'react';
+import type { DiningGuest } from '@shared/dining';
 import { TAG_CODE_PATTERN } from '@shared/frontdesk';
 import { normalizeCardUid, type TagByCard, type TagCardFound } from '@shared/frontdesk-risk';
 import type { Permission } from '@shared/permissions';
@@ -14,6 +15,7 @@ import { api } from '../../lib/api';
 import { useDeskCardSwipe, type CardMessage, type DeskCardHit } from './deskCard';
 import type { useAsk } from './deskKit';
 import { tagBlocked } from './deskTagText';
+import { onThisTag } from './dishOrderKit';
 
 /** 这两句就地问问的就是手牌号：滴卡 = 答了这个牌号。别的就地问里滴卡不读 */
 export const ORDER_TAG_ASKS: readonly string[] = ['挂到哪张手牌', '点菜单'];
@@ -93,7 +95,7 @@ export function useLoneKey() {
 }
 
 /** 点给谁（页面的 Target 里用得到的那几样） */
-type OrderTarget = { kind: 'guest'; g: { visitId: number; tagCode: string } } | { kind: 'table'; sessionId: number };
+type OrderTarget = { kind: 'guest'; g: Pick<DiningGuest, 'visitId' | 'tagCode' | 'roomClosed'> } | { kind: 'table'; sessionId: number };
 
 /** 页面现在的样子 */
 export interface OrderCardState<T extends OrderTarget, P extends { dish: { name: string } }> {
@@ -144,7 +146,7 @@ export function useOrderCardSwipe<T extends OrderTarget, P extends { dish: { nam
     lookup: orderCardLookup(act.can),
     opKey: target ? (target.kind === 'guest' ? `v${target.g.visitId}` : `t${target.sessionId}`) : null,
     // 同一单：点给的就是这张牌
-    isDuplicate: (c) => !tagAsk && target?.kind === 'guest' && target.g.tagCode.toUpperCase() === c,
+    isDuplicate: (c) => !tagAsk && onThisTag(target, c),
     check: cardProblemForOrder,
     snapshot: () => ({ text: st.text, kitText: kit.text, picking }),
     restore: (was) => {

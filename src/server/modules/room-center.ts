@@ -672,7 +672,8 @@ export async function roomCenterBoard(deps: Deps, actor: Actor): Promise<RoomCen
       orderOutlets: switchesOf(sp.businessType, id, sp.roomCategoryId),
       ...itemSlot(categoryKey === OTHER_CATEGORY_KEY ? null : Number(categoryKey.slice(1))),
       fee: fees.cardOf(f, kind, categoryKey),
-      corkage: kind === 'service' && fees.corkage(categoryKey),
+      // 开瓶费是给轰趴房定的（FJ26）：开单即占用的房照样给（试营业前排查 2026-12-31，原来只给技师服务房）；休息大厅床位、客房不给
+      corkage: (kind === 'service' || kind === 'party') && fees.corkage(categoryKey),
       openOnly: kind === 'service' && fees.openOnly(categoryKey),
       moveKey: fees.moveKey(categoryKey),
     });

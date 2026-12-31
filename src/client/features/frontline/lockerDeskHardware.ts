@@ -22,6 +22,7 @@ import {
   type LockerModeResult,
   type LockerOpenResult,
   type LockerPending,
+  type LockerRetryResult,
   type LockerSelectPending,
   type LockerSelectResult,
   type LockerSelectView,
@@ -35,14 +36,15 @@ import { uuid } from '../../lib/utils';
 import { lockerPending, useLockerPending } from '../frontdesk/lockerPending';
 import type { useAsk } from './deskKit';
 import type { ReasonSpec } from './lockerDeskAsk';
+import { retrySyncText } from './lockerDeskModel';
 import type { Recent } from './lockerDeskSide';
+import { ASK_TAGS, NEED_TAGS } from './tagPoolAccess';
 
 export type ControllerView = LockerControllerInfo & { reasons: string[]; cardReasons: string[]; selectReasons: string[]; syncReasons?: string[] };
 type WriteResult = LockerCardResult & { code: string; boundTag: { id: number; code: string } | null };
 
 const isCard = (p: LockerPending): p is LockerCardPending => p.op !== 'release';
 const isSelect = (p: LockerPending): p is LockerSelectPending => p.op === 'release';
-const NEED_TAGS = '要「维护手牌池」权限（店长、值班经理）';
 const NEED_LOCKERS = '要「柜况与远程开柜」权限（前厅部、总经办、技术支持部或总裁）';
 
 export function useLockerHardware(o: {
@@ -182,7 +184,7 @@ export function useLockerHardware(o: {
 
   const writeCard = async (t: BoardTag) => {
     if (needCard()) return;
-    if (!o.canTags) return o.no(`写卡${NEED_TAGS}`, '请值班经理用自己的账号来写');
+    if (!o.canTags) return o.no(`写卡${NEED_TAGS}`, ASK_TAGS);
     if (o.blocked() || busy) return;
     const reason = await o.askReason({ title: `写卡 · 柜 ${t.code}`, pre: '把要写的手牌放在发卡器上（先读一次认准这张卡，再写）。', options: ctl?.cardReasons ?? [] });
     if (reason === null) return;
@@ -234,7 +236,7 @@ export function useLockerHardware(o: {
     if (needCard()) return;
     const uid = card?.ok ? card.uid : null;
     if (!uid) return o.no('先把卡放在发卡器上按 F9 读卡', '读到芯片号才能清');
-    if (!o.canTags) return o.no(`清卡${NEED_TAGS}`, '请值班经理用自己的账号来清');
+    if (!o.canTags) return o.no(`清卡${NEED_TAGS}`, ASK_TAGS);
     if (o.blocked() || busy) return;
     const code = card?.code ?? null;
     const reason = await o.askReason({ title: `清卡 · 芯片号 ${uid}`, pre: code ? `卡里写的是柜 ${code}；清了以后它开不了任何柜。` : '卡里没写柜号（空白卡）。', options: ctl?.cardReasons ?? [] });
@@ -298,7 +300,7 @@ export function useLockerHardware(o: {
   // ── 手机柜 ──
   const phoneOpen = async (s: LockerSelectView) => {
     if (!ctl?.canSelect) return o.no('这家店还没有接手机柜（自选柜）的锁');
-    if (!o.canTags) return o.no(`远程开手机柜${NEED_TAGS}`);
+    if (!o.canTags) return o.no(`远程开手机柜${NEED_TAGS}`, ASK_TAGS);
     if (o.blocked() || busy) return;
     const reason = await o.askReason({ title: `远程开手机柜 ${s.no}`, pre: s.uid ? '有人占着：确认是本人要开（只开不释放）。' : '只开不释放。', options: ctl.selectReasons });
     if (reason === null) return;
@@ -317,7 +319,7 @@ export function useLockerHardware(o: {
   };
   const phoneRelease = async (s: LockerSelectView) => {
     if (!ctl?.canSelect) return o.no('这家店还没有接手机柜（自选柜）的锁');
-    if (!o.canTags) return o.no(`释放手机柜${NEED_TAGS}`);
+    if (!o.canTags) return o.no(`释放手机柜${NEED_TAGS}`, ASK_TAGS);
     if (!s.uid) return o.no(`${s.no} 空着，不用释放`);
     if (o.blocked() || busy) return;
     // 点「释放」那一刻看到的是谁占着：写原因期间列表会刷新，确认时还得是同一张才放（Codex 审查 38bdb98）
@@ -513,13 +515,8 @@ export function useLockerHardware(o: {
     if (busy) return;
     await run(async () => {
       try {
-        const r = await api.post<{ attempted: number; succeeded: number; failed: number }>('/api/lockers/sync/retry', {});
-        o.say({
-          title: r.attempted === 0 ? '当前没有待重试的衣柜同步' : `补发泰格衣柜同步：成功 ${r.succeeded} / ${r.attempted}`,
-          body: r.failed > 0 ? `仍有 ${r.failed} 个没成功，请检查泰格 9001 接口网络后重试` : undefined,
-          code: null,
-          tone: r.failed > 0 ? 'warn' : 'ok',
-        });
+        const r = await api.post<LockerRetryResult>('/api/lockers/sync/retry', {});
+        o.say({ ...retrySyncText(r), code: null });
       } catch (e) {
         o.say({ title: '重试同步失败', body: errorMessage(e), code: null, tone: 'error' });
       }

@@ -70,6 +70,7 @@ import {
   type SlipPrinter,
 } from './kitchen-ticket-jobs';
 import { loadSettings } from './settings';
+import { tagTableJoin } from './tag-tables';
 
 // ───────────────────────── 下单时登记 ─────────────────────────
 
@@ -449,7 +450,7 @@ export async function kitchenTicketDoc(db: Db, t: DocTicket, reason: KitchenPrin
       offlineAt: Date | null;
     }[]
   >`
-    SELECT h.code AS tag_code, dt.name AS table_name, k.deliver_room, k.deliver_to,
+    SELECT h.code AS tag_code, dt.name AS table_name, k.deliver_room, coalesce(tg.name, k.deliver_to) AS deliver_to,
            (SELECT pt.pickup_no FROM pickup_tickets pt WHERE pt.order_no=k.order_no AND pt.store_id=k.store_id) AS pickup_no,
            coalesce(m.name, nullif(v.guest_label, ''), tm.name, nullif(ts.guest_label, '')) AS guest,
            p.display_name AS posted_by, k.created_at AS ordered_at, k.order_note, eo.placed_at AS offline_at
@@ -458,6 +459,7 @@ export async function kitchenTicketDoc(db: Db, t: DocTicket, reason: KitchenPrin
     LEFT JOIN table_sessions ts ON ts.id = k.table_session_id LEFT JOIN dining_tables dt ON dt.id = ts.table_id LEFT JOIN members tm ON tm.id = ts.member_id
     -- 断网补单（第 3b 批）：平板只填桌号的单记在开台上，按开台（有索引）与单号找这一单在平板上是几点下的
     LEFT JOIN emenu_orders eo ON eo.table_session_id = k.table_session_id AND eo.order_no = k.order_no
+    ${tagTableJoin(db)}
     WHERE k.order_no = ${t.orderNo} AND k.store_id = ${t.storeId} ORDER BY k.id LIMIT 1`;
   if (!head) return null;
   const common = {

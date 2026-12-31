@@ -1,10 +1,12 @@
 // 对客按摩电视的绑定（店主 2026-12-23，docs/ROOM_TERMINAL.md 第 11 节，GM10–GM14）：电视不登录，打开就大字显示 6 位终端号；
 // 管理员在后台「包房终端」页输入终端号、选房间确认，电视几秒内自动进入对客页面；刷新页面照样进（不用登录）；后台解绑后电视重新出号。
 // 用例自己建一间客房 Q392（空间台账里没有就导入）与一个终端号账号，开头先解绑这间房上在用的电视与终端（重跑不受上一次影响）。
+// 康美养生右上角的两样实时提醒（包房呼叫、对客按摩新单）同时在：清单由用例给（不写数据），看两样都点得到（试营业前排查 2026-12-31）。
 import { randomUUID } from 'node:crypto';
 import { expect, test, type APIRequestContext, type Page } from '@playwright/test';
+import type { GuestMassageDeskOrder } from '../src/shared/guest-massage';
 import type { GuestMassageDevicesView, GuestMassagePositions } from '../src/shared/guest-massage-device';
-import type { TerminalAdminView } from '../src/shared/room-terminal';
+import type { ServiceCall, TerminalAdminView } from '../src/shared/room-terminal';
 import type { SpaceLedger } from '../src/shared/spaces';
 import { passPortal } from './portal';
 
@@ -133,4 +135,55 @@ test('对客按摩电视：电视出终端号，后台输入选房间，电视�
   } finally {
     await tv.close();
   }
+});
+
+/** 长轮询的假清单：第一次马上回；带着现在的版本再来的先压着，换了清单（push）才回 */
+async function fakeLive<T>(page: Page, url: string, body: (list: T[]) => object, first: T[]) {
+  let list = first;
+  let version = 1;
+  let wake: (() => void)[] = [];
+  await page.route(url, async (route) => {
+    if (new URL(route.request().url()).searchParams.get('since') === `v${version}`) await new Promise<void>((ok) => wake.push(ok));
+    await route.fulfill({ json: { version: `v${version}`, serverTime: new Date().toISOString(), ...body(list) } }).catch(() => undefined);
+  });
+  return (next: T[]) => {
+    list = next;
+    version += 1;
+    for (const go of wake) go();
+    wake = [];
+  };
+}
+
+test('康美养生：包房呼叫与按摩新单同时在，叠成一列、「响应」点得到；按摩新单能收成一行，来了新单自己展开', async ({ page }) => {
+  const at = new Date().toISOString();
+  // 只写页面用得到的几样
+  const call = { id: 9001, roomCode: 'M307', target: 'any', note: '', status: 'pending', createdAt: at };
+  const room = { mode: 'room', status: 'pending', orderKind: 'new', createdAt: at, tagCode: 'A8061', guestName: '手牌 A8061', sourceSpaceLabel: 'M307' };
+  const order = (id: number) => ({ ...room, id, itemName: 'E2E 按摩', durationMinutes: 70, techNo: '805', techName: 'E2E 技师', amountCents: 50000 }) as unknown as GuestMassageDeskOrder;
+  await login(page, 'linlan', 'yuzu2026');
+  await passPortal(page);
+  await fakeLive<ServiceCall>(page, '**/api/room-terminals/calls/live*', (calls) => ({ calls }), [call as unknown as ServiceCall]);
+  const pushOrders = await fakeLive<GuestMassageDeskOrder>(page, '**/api/guest-massage/orders/live*', (orders) => ({ orders }), [order(9101)]);
+  const acked: string[] = [];
+  await page.route('**/api/room-terminals/calls/*/ack', (route) => {
+    acked.push(route.request().url());
+    return route.fulfill({ json: {} });
+  });
+  await page.goto('/crm/room-center');
+  const alert = page.getByTestId('gm-alert-9101');
+  await expect(alert).toBeVisible();
+  // 两样都点得到：原来按摩新单固定在同一个角上、盖住「响应」（被盖住的 Playwright 点不下去）
+  await page.getByTestId('room-call-ack').click();
+  await expect.poll(() => acked.length).toBe(1);
+  await alert.getByRole('button', { name: '去项目安排排房' }).click({ trial: true });
+  // 待排房的没有「关闭」：先收成一行，让开右栏；又来一单自己展开
+  const fold = page.getByTestId('gm-alerts-fold');
+  await expect(fold).toHaveAttribute('aria-expanded', 'true');
+  await fold.click();
+  await expect(alert).toHaveCount(0);
+  await expect(page.getByTestId('guest-massage-alerts')).toContainText('对客按摩实时新单（1）');
+  pushOrders([order(9101), order(9102)]);
+  await expect(page.getByTestId('gm-alert-9102')).toBeVisible();
+  await expect(alert).toBeVisible();
+  await page.unrouteAll({ behavior: 'ignoreErrors' });
 });

@@ -3,14 +3,14 @@
 //   · CashierRequestsPage（/crm/cashier-requests）：有权限的人在「待我审批」里批准、驳回；本人在「我提交的」里看结果、撤回；
 //   · HandoverList：交班页「交给下一班」（CM-9），只读、不拦交班。
 // 退款申请在退款区里填（RefundPanel asRequest）。
-import { useState } from 'react';
+import { useEffect, useState } from 'react';
 import { Link, useSearchParams } from 'react-router';
 import { useQuery, useQueryClient } from '@tanstack/react-query';
 import { Check, Undo2, X } from 'lucide-react';
 import { CASHIER_REQUEST_KIND_LABELS, CASHIER_REQUEST_STATUS_LABELS, type CashierRequestStatus, type CashierRequestView, type ShiftHandover } from '@shared/cashier-v8230';
 import { PAYMENT_METHOD_LABELS, type PaymentMethod } from '@shared/labels';
 import { formatYuan } from '@shared/money';
-import type { RefundOptions } from '@shared/checkout';
+import type { RefundOptions, RefundShiftOptions } from '@shared/checkout';
 import { api, errorMessage } from '../../lib/api';
 import { useLivePoll } from '../../lib/livePoll';
 import { useCan, useSession } from '../../lib/session';
@@ -21,7 +21,10 @@ import { Money } from '../../components/Money';
 import { ReasonDialog } from '../../components/ReasonDialog';
 import { useToast } from '../../components/Toast';
 import { Badge, Button, Card, Input, Notice, SectionTitle, Segmented, Skeleton } from '../../components/ui';
+import { RefundDrawerPicker } from '../shift/RefundDrawerPicker';
+import { SHIFT_ERRORS, ShiftGate, shiftKeys, useShiftReady } from '../shift/ShiftGate';
 import { FRONTDESK_OP_LABELS, isCashierApproval, PendingPanel, useFrontdeskOp, useFrontdeskPending, type FrontdeskPendingOp } from './pending';
+import { useCheckout } from './queries';
 
 const STATUS_TONE: Record<CashierRequestStatus, 'yuzu' | 'pine' | 'clay' | 'neutral'> = {
   pending: 'yuzu',
@@ -121,8 +124,42 @@ function ApprovalPending({ op: p, onResolved }: { op: FrontdeskPendingOp; onReso
   );
 }
 
+/**
+ * 批准时退给客人的现金从哪个钱箱出（试营业前排查，2026-12-31）：与直接反结账、直接开退款单同一个做法（店主 2026-10-30 定，方案 A）。
+ * 原来批准不问钱箱，一律记到批准人自己的班次：没开班的值班经理批不了；开了班再批，钱是从收银员钱箱拿的、却记到经理班上，收银员交班就短款。
+ * 默认选原单收款、还开着的那个班；没有现金要退的不问（带了钱箱服务端也不收），照旧要批准人自己当班。
+ * 反结账申请不带收款方式：退多少现金看原单收了多少现金
+ */
+function useApproveDrawer(r: CashierRequestView, todo: boolean, refund: ReturnType<typeof useRefundOptions>) {
+  const checkout = useCheckout(todo && r.kind === 'void' ? r.checkoutId : null);
+  const cashOf = (list: { method: string; amount: number }[]) => list.filter((p) => p.method === 'cash').reduce((n, p) => n + p.amount, 0);
+  const cash = r.kind === 'refund' ? cashOf(r.payments) : checkout.data ? cashOf(checkout.data.payments) : null;
+  const voidDrawers = useQuery({
+    queryKey: ['frontdesk', 'refund-shifts', r.checkoutId],
+    queryFn: () => api.get<RefundShiftOptions>(`/api/frontdesk/checkouts/${r.checkoutId}/refund-shifts`),
+    enabled: todo && r.kind === 'void' && !!cash,
+  });
+  const query = r.kind === 'void' ? voidDrawers : { isPending: refund.isPending, error: refund.error, data: refund.data?.drawers, refetch: refund.refetch };
+  const [drawer, setDrawer] = useState<number | null>(null);
+  useEffect(() => {
+    const d = query.data;
+    if (d) setDrawer((cur) => (cur !== null && d.shifts.some((x) => x.id === cur) ? cur : d.suggested));
+  }, [query.data]);
+  const chosen = query.data?.shifts.find((x) => x.id === drawer) ?? null;
+  return { cash, query, drawer, setDrawer, label: chosen ? (chosen.drawerName ?? (chosen.mine ? '你的钱箱' : `${chosen.staffName}的钱箱`)) : null, error: r.kind === 'void' ? checkout.error : null };
+}
+
+/** 这张单每种方式还能退多少、扫码收的能不能原路退、退现金能选的钱箱 */
+const useRefundOptions = (checkoutId: number, enabled: boolean) =>
+  useQuery({
+    queryKey: ['frontdesk', 'refund-options', checkoutId],
+    queryFn: () => api.get<RefundOptions>(`/api/frontdesk/checkouts/${checkoutId}/refund-options`),
+    enabled,
+  });
+
 function RequestCard({ r, mode, onChanged }: { r: CashierRequestView; mode: 'todo' | 'mine'; onChanged: () => void }) {
   const toast = useToast();
+  const qc = useQueryClient();
   const [busy, setBusy] = useState<'cancel' | null>(null);
   const [rejecting, setRejecting] = useState(false);
   const [rejectBusy, setRejectBusy] = useState(false);
@@ -131,15 +168,16 @@ function RequestCard({ r, mode, onChanged }: { r: CashierRequestView; mode: 'tod
   const url = `/api/cashier-requests/${r.id}/approve`;
   // 同一张结账单上待确认的是这张申请的批准时在卡片上处理；是别的（以前那张申请的批准、直接开的退款单）时先去处理那一笔
   const pendingHere = op.pending?.url === url;
-  const cash = r.payments.find((p) => p.method === 'cash')?.amount ?? 0;
+  const todo = mode === 'todo' && r.status === 'pending';
   // 退款申请每种方式怎么退由批准人定（Codex 审查 8cf7faa，安全）：微信、支付宝扫码收的默认原路退回（系统去支付方退）；
   // 不原路退的、银行卡、其他要登记商户后台的退款单号或写明怎么退的。申请人那边不填这些
-  const nonCash = r.kind === 'refund' && mode === 'todo' && r.status === 'pending' ? r.payments.filter((p) => p.method !== 'cash') : [];
-  const opts = useQuery({
-    queryKey: ['frontdesk', 'refund-options', r.checkoutId],
-    queryFn: () => api.get<RefundOptions>(`/api/frontdesk/checkouts/${r.checkoutId}/refund-options`),
-    enabled: nonCash.length > 0,
-  });
+  const nonCash = r.kind === 'refund' && todo ? r.payments.filter((p) => p.method !== 'cash') : [];
+  const opts = useRefundOptions(r.checkoutId, r.kind === 'refund' && todo);
+  const from = useApproveDrawer(r, todo, opts);
+  const { cash } = from;
+  const shiftReady = useShiftReady(todo);
+  // 有现金要退的选好钱箱就能批，批准的人不用自己开班；没有现金的（扫码、刷卡退）照旧要自己当班
+  const drawerReady = cash === null ? false : cash > 0 ? from.drawer !== null : shiftReady.ready;
   const [exec, setExec] = useState<Record<string, { manual: boolean; ref: string }>>({});
   const canVia = (m: string) => (m === 'wechat' || m === 'alipay') && !!opts.data?.terminal?.some((t) => t.method === m);
   const viaOf = (m: string) => canVia(m) && !exec[m]?.manual;
@@ -147,25 +185,27 @@ function RequestCard({ r, mode, onChanged }: { r: CashierRequestView; mode: 'tod
   const execReady = nonCash.length === 0 || (!!opts.data && nonCash.every((p) => viaOf(p.method) || (exec[p.method]?.ref.trim().length ?? 0) >= 2));
   const setExecOf = (m: string, patch: Partial<{ manual: boolean; ref: string }>) => setExec((e) => ({ ...e, [m]: { manual: e[m]?.manual ?? false, ref: e[m]?.ref ?? '', ...patch } }));
   const approved = (x: Approved) => {
-    toast({
-      tone: 'success',
-      title: `已批准 ${r.requestNo}`,
-      body: r.kind === 'refund' ? `已开退款单 ${x.refundNo ?? ''}${cash ? `；现金 ${formatYuan(cash)} 从你当班的钱箱退` : ''}` : '已反结账，客人回到在店',
-    });
+    const money = cash && from.label ? `；现金 ${formatYuan(cash)} 从${from.label}退，记进那个班的交班表` : '';
+    toast({ tone: 'success', title: `已批准 ${r.requestNo}`, body: `${r.kind === 'refund' ? `已开退款单 ${x.refundNo ?? ''}` : '已反结账，客人回到在店'}${money}` });
     onChanged();
   };
   const approve = async () => {
     setError(null);
     const x = await op.submit((key) => ({
       url,
-      body: { clientKey: key, ...(execPayments.length ? { payments: execPayments } : {}) },
+      body: { clientKey: key, ...(execPayments.length ? { payments: execPayments } : {}), ...(cash && from.drawer !== null ? { refundShiftId: from.drawer } : {}) },
       tagCodes: [],
       summary: `批准${CASHIER_REQUEST_KIND_LABELS[r.kind]}申请 ${r.requestNo} · 结账单 ${r.checkoutNo}`,
       amount: r.amount,
     }));
     if (x) approved(x);
+    // 所选钱箱刚交了班、单子变了：重新取（onChanged 连钱箱清单一起刷新）
     else onChanged();
   };
+  const failedCode = op.state.phase === 'error' ? op.state.code : undefined;
+  useEffect(() => {
+    if (failedCode && SHIFT_ERRORS.includes(failedCode)) void qc.invalidateQueries({ queryKey: shiftKeys.all });
+  }, [failedCode, qc]);
   const cancel = async () => {
     setBusy('cancel');
     setError(null);
@@ -221,7 +261,7 @@ function RequestCard({ r, mode, onChanged }: { r: CashierRequestView; mode: 'tod
         </div>
       )}
       {mode === 'todo' && op.pending && !pendingHere && <Notice tone="warning" className="mt-3" title={`这张结账单上还有一笔${FRONTDESK_OP_LABELS[op.pending.type]}结果待确认，先处理那一笔再批`} />}
-      {r.status === 'pending' && mode === 'todo' && !op.pending && nonCash.length > 0 && (
+      {todo && !op.pending && nonCash.length > 0 && (
         <div className="mt-3 space-y-2 rounded-md border border-line bg-paper/60 p-3" data-testid="request-exec">
           <p className="text-[12.5px] font-semibold text-ink-2">怎么退（由你定，申请人不填）</p>
           {nonCash.map((p) => {
@@ -254,13 +294,24 @@ function RequestCard({ r, mode, onChanged }: { r: CashierRequestView; mode: 'tod
           {opts.error && <Notice tone="error" title={errorMessage(opts.error)} />}
         </div>
       )}
-      {r.status === 'pending' && mode === 'todo' && !op.pending && (
+      {todo && !op.pending && !!cash && (
+        <div className="mt-3 max-w-[640px]" data-testid="request-drawer">
+          <RefundDrawerPicker query={from.query} value={from.drawer} onChange={from.setDrawer} then="再批准" />
+        </div>
+      )}
+      {todo && !op.pending && cash === 0 && (
+        <div className="mt-3 max-w-[640px]">
+          <ShiftGate action="批准" />
+        </div>
+      )}
+      {from.error && <Notice tone="error" title={errorMessage(from.error)} className="mt-3" />}
+      {todo && !op.pending && (
         <div className="mt-3 flex flex-wrap items-center gap-2">
           <Button
             variant="primary"
             icon={<Check className="size-4" />}
             loading={op.busy}
-            disabled={busy !== null || op.locked || !execReady}
+            disabled={busy !== null || op.locked || !execReady || !drawerReady}
             onClick={() => void approve()}
             data-testid="request-approve"
           >
@@ -269,7 +320,10 @@ function RequestCard({ r, mode, onChanged }: { r: CashierRequestView; mode: 'tod
           <Button variant="ghost" icon={<X className="size-4" />} disabled={busy !== null || op.locked} onClick={() => setRejecting(true)} data-testid="request-reject">
             驳回
           </Button>
-          <span className="text-[12px] text-ink-3">批准时按此刻的数据再核对一次{cash || r.kind === 'void' ? '；退的现金记到你当班的钱箱，要先开班' : ''}。</span>
+          <span className="text-[12px] text-ink-3">
+            批准时按此刻的数据再核对一次
+            {cash && from.label ? `；退给客人的现金 ${formatYuan(cash)} 从${from.label}拿，记进那个班的交班表` : ''}。
+          </span>
         </div>
       )}
       {r.status === 'pending' && mode === 'mine' && (

@@ -1,4 +1,4 @@
-import { useState } from 'react';
+import { useEffect, useRef, useState } from 'react';
 import { REVENUE_REFRESH_MS, useBusinessToday } from '../../lib/revenue';
 import { useCheckoutDaySummary } from '../frontdesk/queries';
 import { useQuery, useQueryClient } from '@tanstack/react-query';
@@ -12,7 +12,8 @@ import { parseYuan } from '@shared/money';
 import { api, errorMessage } from '../../lib/api';
 import { useCan, useSession } from '../../lib/session';
 import { formatYuan } from '@shared/money';
-import { cn, formatDateTime, formatTime } from '../../lib/utils';
+import { cn, formatDateTime, formatRecent, formatTime } from '../../lib/utils';
+import { serverNowMs } from '../../lib/serverClock';
 import { PageHeader } from '../../components/AppShell';
 import { Dialog } from '../../components/Overlay';
 import { LoadFailed } from '../../components/LoadFailed';
@@ -47,6 +48,30 @@ export function ShiftPage() {
   const list = useQuery({ queryKey: shiftKeys.list(today), queryFn: () => api.get<ShiftRecord[]>(`/api/shifts?date=${today}`), refetchInterval: REVENUE_REFRESH_MS });
   const summary = useCheckoutDaySummary(today, can('frontdesk.read'), true);
   const shift = current.data?.shift ?? null;
+  // 刚交完的班（试营业前排查，2026-12-31）：交完上面的交班表就换成了开班表单，打印交班表的入口留在这里
+  const [closed, setClosed] = useState<ShiftRecord | null>(null);
+  // 「收起」「先不交」以后那一块就没了：键盘焦点落到清单上，不掉回页面开头
+  const listBox = useRef<HTMLUListElement>(null);
+  const hideClosed = () => {
+    listBox.current?.focus();
+    setClosed(null);
+  };
+  // 替别人交班（2026-12-31）：上一位没交班就走了，值班经理及以上在「今天的班次」里替他交（服务端 assertCanClose 本来就许，页面上原来没有入口）
+  const [behalfId, setBehalfId] = useState<number | null>(null);
+  const others = current.isSuccess && can('frontdesk.correct') ? (list.data ?? []).filter((s) => s.status === 'open' && s.id !== shift?.id) : [];
+  const behalf = others.find((s) => s.id === behalfId);
+  const startBehalf = (id: number) => {
+    setClosed(null);
+    setBehalfId(id);
+  };
+  const cancelBehalf = () => {
+    listBox.current?.focus();
+    setBehalfId(null);
+  };
+  const doneBehalf = (s: ShiftRecord) => {
+    setBehalfId(null);
+    setClosed(s);
+  };
   return (
     <>
       <PageHeader title="交班" subtitle={`营业日 ${today} · ${session.staff.displayName} · 每 15 秒自动刷新`} />
@@ -59,16 +84,19 @@ export function ShiftPage() {
             </Notice>
           )}
           {shift && current.isError && <LoadFailed title="当前班次刷新失败" onRetry={() => void current.refetch()} retrying={current.isFetching} />}
-          {current.isPending ? <Skeleton className="h-48" /> : shift ? <OpenShift key={shift.id} shift={shift} /> : <StartShiftForm current={current} />}
+          {/* key 带上是哪一块：刚交完、清单还没刷新时，两块是同一个班次，只用班次号会重复，「已交班」就会画成两份 */}
+          {closed && <ClosedShift key={`closed-${closed.id}`} s={closed} onHide={hideClosed} />}
+          {behalf && <OpenShift key={`behalf-${behalf.id}`} shift={behalf} onClosed={doneBehalf} onBehalfCancel={cancelBehalf} />}
+          {current.isPending ? <Skeleton className="h-48" /> : shift ? <OpenShift key={`open-${shift.id}`} shift={shift} onClosed={setClosed} /> : <StartShiftForm current={current} />}
           <Card className="p-5">
             <SectionTitle>今天的班次</SectionTitle>
             {list.isPending && <Skeleton className="mt-3 h-24" />}
             {list.isError && <LoadFailed className="mt-3" title="今天的班次加载失败" onRetry={() => void list.refetch()} retrying={list.isFetching} />}
             {list.isSuccess && list.data.length === 0 && <EmptyState art="calm" title="今天还没有班次" description="开班后，交班表会记在这里。" />}
             {!!list.data?.length && (
-              <ul className="mt-3 divide-y divide-line rounded-lg border border-line" data-testid="shift-list">
+              <ul ref={listBox} tabIndex={-1} className="mt-3 divide-y divide-line rounded-lg border border-line" data-testid="shift-list">
                 {list.data.map((s) => (
-                  <ShiftRow key={s.id} s={s} />
+                  <ShiftRow key={s.id} s={s} onBehalf={others.includes(s) && s !== behalf ? () => startBehalf(s.id) : undefined} />
                 ))}
               </ul>
             )}
@@ -96,7 +124,68 @@ function MembersLine({ shift }: { shift: ShiftRecord }) {
   );
 }
 
-function OpenShift({ shift }: { shift: ShiftRecord }) {
+/** 按钱箱交班的写钱箱名，按人交班的写开班的人 */
+const shiftOwner = (s: ShiftRecord) => s.drawerName ?? s.staffName;
+
+/** 刚交完的班：结论和打印交班表。交完焦点停在这一块，接着按 Tab 就到打印 */
+function ClosedShift({ s, onHide }: { s: ShiftRecord; onHide: () => void }) {
+  const box = useRef<HTMLDivElement>(null);
+  useEffect(() => box.current?.focus(), []);
+  const differences = shiftCashDifferences(s);
+  return (
+    <Card className="p-5" data-testid="shift-closed">
+      <div ref={box} tabIndex={-1} className="rounded-md">
+        <SectionTitle
+          aside={
+            <Button size="sm" variant="ghost" onClick={onHide} data-testid="shift-closed-hide">
+              收起
+            </Button>
+          }
+        >
+          <span className="flex items-center gap-2">
+            <ClipboardCheck className="size-4 text-pine" /> 已交班 · {s.shiftNo} · {shiftOwner(s)}
+          </span>
+        </SectionTitle>
+        <p className="mt-2 text-[14px] text-ink-2">
+          应有现金 <Money cents={s.expectedCash!} /> · 实点 <Money cents={s.countedCash!} />
+          {s.expectedHkd !== null && ` · 港元应有 ${formatHkd(s.expectedHkd)} · 实点 ${formatHkd(s.countedHkd ?? 0)}`} ·{' '}
+          <span className={cn('font-bold', differences.length ? 'text-clay' : 'text-pine')}>{differences.length ? differences.join('，') : '现金一致'}</span>
+        </p>
+        <div className="mt-3 flex flex-wrap items-center gap-2">
+          <PrintButton path={`/print/shift/${s.id}`} testId="shift-closed-print">
+            打印交班表
+          </PrintButton>
+          <NetPrintButton doc={{ type: 'shift', id: s.id }} docName="交班表" testId="shift-closed-netprint" />
+          <span className="text-[12.5px] text-ink-3">以后在下面「今天的班次」里点开这个班也能打。</span>
+        </div>
+      </div>
+    </Card>
+  );
+}
+
+/** 替别人交班：写清替谁、点的是谁的钱、记在谁的班上。从清单里点进来，焦点跟到这一块 */
+function BehalfNotice({ shift, onCancel }: { shift: ShiftRecord; onCancel: () => void }) {
+  const box = useRef<HTMLDivElement>(null);
+  useEffect(() => box.current?.focus(), []);
+  return (
+    <div ref={box} tabIndex={-1} className="mb-4 rounded-lg">
+      <Notice
+        tone="warning"
+        title={`替${shiftOwner(shift)}交班：点的是${shift.drawerName ?? `${shift.staffName}钱箱`}里的钱`}
+        action={
+          <Button size="sm" onClick={onCancel} data-testid="shift-behalf-cancel">
+            先不交
+          </Button>
+        }
+      >
+        交了这个班就结束，长短款记在{shift.drawerName ? '这个钱箱' : shift.staffName}的交班表上。系统里记着是你交的，打印的交班表上不写：为什么替他交，请写在下面的交班备注里，会一起印出来。
+      </Notice>
+    </div>
+  );
+}
+
+/** 当班中的班次：看汇总、报实点、交班。带 onBehalfCancel 的是替别人交，步骤和盲点规则一样，只是不列自己的交接事项、不能离开钱箱 */
+function OpenShift({ shift, onClosed, onBehalfCancel }: { shift: ShiftRecord; onClosed: (s: ShiftRecord) => void; onBehalfCancel?: () => void }) {
   const qc = useQueryClient();
   const toast = useToast();
   const [leaving, setLeaving] = useState(false);
@@ -104,13 +193,18 @@ function OpenShift({ shift }: { shift: ShiftRecord }) {
   const [counted, setCounted] = useState(shift.blindCount ? (shift.blindCount.countedCash / 100).toFixed(2) : '');
   const [countedHkdText, setCountedHkdText] = useState(shift.blindCount?.countedHkd != null ? (shift.blindCount.countedHkd / 100).toFixed(2) : '');
   // 按钱箱交班时别的终端提交了实点（Codex 审查 e383bf9）：轮询带回来的实点覆盖这里填的（输入框随后锁定，交班要与提交的一致）
-  const savedKey = shift.blindCount ? `${shift.blindCount.countedAt}|${shift.blindCount.countedCash}|${shift.blindCount.countedHkd ?? ''}` : null;
+  // 报过以后又有现金进出、那次作废了的（2026-12-31）：把原来的数清掉，不然多半原样再报一次，照样记成假短款
+  const voided = shift.blindCount ? null : (shift.blindVoided?.at(-1) ?? null);
+  const savedKey = shift.blindCount ? `${shift.blindCount.countedAt}|${shift.blindCount.countedCash}|${shift.blindCount.countedHkd ?? ''}` : voided ? `作废 ${voided.id}` : null;
   const [syncedKey, setSyncedKey] = useState(savedKey);
   if (savedKey !== syncedKey) {
     setSyncedKey(savedKey);
     if (shift.blindCount) {
       setCounted((shift.blindCount.countedCash / 100).toFixed(2));
       if (shift.blindCount.countedHkd != null) setCountedHkdText((shift.blindCount.countedHkd / 100).toFixed(2));
+    } else {
+      setCounted('');
+      setCountedHkdText('');
     }
   }
   const [note, setNote] = useState('');
@@ -139,7 +233,7 @@ function OpenShift({ shift }: { shift: ShiftRecord }) {
     setCounting(true);
     setError(null);
     try {
-      await api.post<ShiftRecord>(`/api/shifts/${shift.id}/blind-count`, { countedCash: countedCents, ...(hkd ? { countedHkd } : {}) });
+      await api.post<ShiftRecord>(`/api/shifts/${shift.id}/blind-count`, { countedCash: countedCents, ...(hkd ? { countedHkd } : {}), ...(voided ? { recountOf: voided.id } : {}) });
     } catch (e) {
       setError(errorMessage(e));
     } finally {
@@ -160,6 +254,7 @@ function OpenShift({ shift }: { shift: ShiftRecord }) {
       });
       const differences = shiftCashDifferences(s);
       toast({ tone: 'success', title: `已交班 ${s.shiftNo}`, body: differences.length ? `${differences.join('，')}，已记入交班表` : '现金与应有一致' });
+      onClosed(s);
       void qc.invalidateQueries({ queryKey: shiftKeys.all });
     } catch (e) {
       setError(errorMessage(e));
@@ -184,11 +279,12 @@ function OpenShift({ shift }: { shift: ShiftRecord }) {
   };
   const onShift = shift.members.filter((m) => !m.leftAt).length;
   return (
-    <Card className="p-5" data-testid="shift-open">
+    <Card className="p-5" data-testid={onBehalfCancel ? 'shift-behalf' : 'shift-open'}>
+      {onBehalfCancel && <BehalfNotice shift={shift} onCancel={onBehalfCancel} />}
       <SectionTitle
         aside={
           <span className="flex items-center gap-2">
-            {shift.drawerName && (
+            {shift.drawerName && !onBehalfCancel && (
               <Button size="sm" variant="ghost" icon={<LogOut className="size-3.5" />} loading={leaving} onClick={() => void leave()} data-testid="shift-leave">
                 离开钱箱
               </Button>
@@ -206,17 +302,22 @@ function OpenShift({ shift }: { shift: ShiftRecord }) {
         <Clock3 className="size-3.5" /> {formatDateTime(shift.startedAt)} 开班 · 备用金 <Money cents={shift.openingCash} /> · 数据每 30 秒刷新
       </p>
       <MembersLine shift={shift} />
-      {shift.drawerName && onShift <= 1 && (
+      {shift.drawerName && onShift <= 1 && !onBehalfCancel && (
         <p className="mt-1 text-[12px] text-ink-3">你是这个钱箱上最后一个人：离开后钱箱的班次还开着（钱在里面），下一位点「加入」接着收；要点钱交班就在下面确认交班。</p>
+      )}
+      {hidden && voided && (
+        <Notice tone="warning" className="mt-4" title={`上次报的实点 ${countText(voided)} 作废了，请把钱箱重新点一遍`} data-testid="shift-recount">
+          {formatTime(voided.countedAt)} {voided.countedByName}报过以后，这个班又收了或退了现金，钱箱里已经不是那个数。重新点完再提交实点；原来报的数会记在交班记录里。
+        </Notice>
       )}
       {hidden ? (
         <Notice tone="info" className="mt-4" title="交班盲点：先点钱、填实点，提交以后才显示应有现金和差额">
-          <span data-testid="shift-blind">店里开了交班盲点。实点提交以后不能再改，长短款照实记进交班表。</span>
+          <span data-testid="shift-blind">店里开了交班盲点。实点提交以后不能再改，长短款照实记进交班表；提交以后又收了、退了现金的，这次作废、重新点。</span>
         </Notice>
       ) : (
         <SummaryView summary={shift.summary} />
       )}
-      <HandoverList />
+      {!onBehalfCancel && <HandoverList />}
       <div className="mt-5 rounded-lg border border-line bg-paper/60 p-4">
         <div className="flex flex-wrap items-end gap-4">
           {!hidden && (
@@ -274,7 +375,7 @@ function OpenShift({ shift }: { shift: ShiftRecord }) {
               open={askCount}
               onClose={() => setAskCount(false)}
               title="提交实点？"
-              description="提交以后不能再改；提交了才显示应有现金与差额。"
+              description="提交以后不能再改；提交了才显示应有现金与差额。点完钱以后又收过、退过现金的，先重新点一遍。"
               width="max-w-sm"
               footer={
                 <>
@@ -561,7 +662,31 @@ function DepositsView({ deposits, card }: { deposits: NonNullable<ShiftSummary['
   );
 }
 
-function ShiftRow({ s }: { s: ShiftRecord }) {
+type VoidedCount = NonNullable<ShiftRecord['blindVoided']>[number];
+
+/** 报的实点：人民币，收过港元的带上港元 */
+const countText = (c: Pick<VoidedCount, 'countedCash' | 'countedHkd'>) => `${formatYuan(c.countedCash)}${c.countedHkd === null ? '' : `、${formatHkd(c.countedHkd)}`}`;
+
+/** 作废的实点（2026-12-31）：报过以后又有现金进出、重新点过的，原来报了多少、当时差多少列出来，交班表上不会只剩最后那次 */
+function VoidedCounts({ list }: { list: VoidedCount[] }) {
+  const diffText = (v: VoidedCount) => {
+    if (v.expectedCash === undefined) return '';
+    const diff = v.countedCash - v.expectedCash;
+    return diff === 0 ? '，当时与应有一致' : `，当时${diff > 0 ? '长款' : '短款'} ${formatYuan(Math.abs(diff))}`;
+  };
+  return (
+    <ul className="mt-3 space-y-0.5 text-[12.5px] text-ink-2" data-testid="shift-voided-counts">
+      {list.map((v) => (
+        <li key={v.id}>
+          作废的实点：{formatDateTime(v.countedAt)} {v.countedByName}报 <span className="num font-semibold">{countText(v)}</span>
+          {diffText(v)}；报过以后又有现金进出，重新点了
+        </li>
+      ))}
+    </ul>
+  );
+}
+
+function ShiftRow({ s, onBehalf }: { s: ShiftRecord; onBehalf?: () => void }) {
   const [open, setOpen] = useState(false);
   const differences = shiftCashDifferences(s);
   return (
@@ -570,7 +695,8 @@ function ShiftRow({ s }: { s: ShiftRecord }) {
         <span className="num font-bold">{s.shiftNo}</span>
         <span className="text-[13px] font-semibold text-ink-2">{s.drawerName ? `${s.drawerName}（${[...new Set(s.members.map((m) => m.staffName))].join('、')}）` : s.staffName}</span>
         <span className="text-[12.5px] text-ink-3">
-          {formatTime(s.startedAt)} – {s.endedAt ? formatTime(s.endedAt) : '当班中'}
+          {/* 夜班跨营业日的也列在这里（昨晚开、今早交），隔天的带上日期 */}
+          {formatRecent(s.startedAt, serverNowMs())} – {s.endedAt ? formatRecent(s.endedAt, serverNowMs()) : '当班中'}
         </span>
         <span className="flex-1" />
         {s.status === 'open' ? (
@@ -587,6 +713,14 @@ function ShiftRow({ s }: { s: ShiftRecord }) {
         {/* 交班盲点（8.2.30）：提交实点之前接口不给金额（blind），这里也不显示 */}
         {!s.blind && <Money cents={s.summary.checkouts.total + s.summary.recharges.paid} size="key" />}
       </button>
+      {onBehalf && (
+        <div className="flex flex-wrap items-center gap-x-3 gap-y-1.5 px-4 pb-3">
+          <Button onClick={onBehalf} data-testid={`shift-behalf-${s.shiftNo}`}>
+            替{shiftOwner(s)}交班
+          </Button>
+          <span className="text-[12.5px] text-ink-3">人已经走了、忘了交班的，点完钱箱在这里替他交。</span>
+        </div>
+      )}
       {open && s.blind && (
         <p className="border-t border-line bg-paper/50 px-4 py-3 text-[12.5px] text-ink-3" data-testid="shift-row-blind">
           交班盲点：在上面提交实点以后才显示这个班次的金额、才能打印。
@@ -604,6 +738,7 @@ function ShiftRow({ s }: { s: ShiftRecord }) {
               {s.note ? ` · ${s.note}` : ''}
             </p>
           )}
+          {!!s.blindVoided?.length && <VoidedCounts list={s.blindVoided} />}
           <PrintButton path={`/print/shift/${s.id}`} size="sm" testId="shift-print">
             {s.status === 'closed' ? '打印交班表' : '打印预览'}
           </PrintButton>

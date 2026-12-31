@@ -7,6 +7,7 @@ import { useNavigate } from 'react-router';
 import { useQueryClient } from '@tanstack/react-query';
 import { KeyRound, LogOut, MonitorSmartphone, Printer, Wifi } from 'lucide-react';
 import { DUTY_LABELS, ROLE_LABELS } from '@shared/labels';
+import { positionLabel, type PositionKey } from '@shared/positions';
 import { useTerminalState } from '../features/devices/terminal';
 import { api } from '../lib/api';
 import { useConnection } from '../lib/connection';
@@ -141,8 +142,8 @@ export function MenuPanel({ children, placement = 'rail', width = 'w-56', classN
   );
 }
 
-function roleText(staff: { role: keyof typeof ROLE_LABELS; duties: (keyof typeof DUTY_LABELS)[] }) {
-  return [ROLE_LABELS[staff.role], ...staff.duties.map((d) => DUTY_LABELS[d].title)].join(' · ');
+function roleText(staff: { role: keyof typeof ROLE_LABELS; position: PositionKey | null; duties: (keyof typeof DUTY_LABELS)[] }) {
+  return [positionLabel(staff.position) || ROLE_LABELS[staff.role], ...staff.duties.map((d) => DUTY_LABELS[d].title)].join(' · ');
 }
 
 function MenuItem({ icon, children, onClick, testId }: { icon: ReactNode; children: ReactNode; onClick: () => void; testId?: string }) {

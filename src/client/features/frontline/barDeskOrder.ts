@@ -23,9 +23,9 @@ import { useFrontdeskOp } from '../frontdesk/pending';
 import { methodOptionsOf, swappableOf } from '../dining/DishOptionsDialog';
 import { orderExtras, useOrderOutlets } from '../dining/OrderExtras';
 import { useDiningMenu, useTablesBoard } from '../dining/queries';
-import { addonsForCups, BAR_NOTE_WORDS, BAR_OUTLET_LABELS, BAR_OUTLETS, isBarOutlet, withCups, type BarOutlet } from './barDeskModel';
-import { addonSteps, guestAt, guestByTag, methodSteps, orderNosBefore, pendingOf, receiptOf, splitDrinks, toggleOpt, whichTarget, type FoundTarget } from './dishOrderKit';
-import { cartNames, FLAG_LABELS, FLAGS, type Flag } from './orderDeskCart';
+import { addonsForCups, BAR_NOTE_WORDS, BAR_OUTLET_LABELS, BAR_OUTLETS, cupsOf, isBarOutlet, normTag, tableNamed, withCups, type BarOutlet, type TableNames } from './barDeskModel';
+import { addonSteps, closedIn, guestAt, guestByTag, methodSteps, orderNosBefore, pendingOf, receiptOf, splitDrinks, switchNames, toggleOpt, whichTarget, type FoundTarget } from './dishOrderKit';
+import { cartNames, dueOf, FLAG_LABELS, FLAGS, type Flag } from './orderDeskCart';
 import type { Picking, Step } from './orderDeskPick';
 import { afterPlaced, orderFound, recoveredOrder, sentFlags, type OrderResult, type Submission } from './placedOrder';
 import type { useAsk } from './deskKit';
@@ -57,6 +57,8 @@ export function useBarOrder(o: { kit: ReturnType<typeof useAsk>; outlet: BarOutl
   const allowed = useMemo(() => allowedAll.filter(isBarOutlet), [allowedAll]);
   const tablesOn = !!menu.data?.rules.tablesEnabled;
   const board = useTablesBoard(session.dining && tablesOn);
+  /** 门店的桌名：敲的是桌号还是取餐号先看它（tableNamed） */
+  const tables: TableNames = menu.data && !tablesOn ? [] : (board.data?.tables ?? null);
 
   const [target, setTarget] = useState<BarTarget | null>(null);
   const [cart, setCart] = useState<CartLine[]>([]);
@@ -84,8 +86,7 @@ export function useBarOrder(o: { kit: ReturnType<typeof useAsk>; outlet: BarOutl
   const word = normalizeQuery(parts[1] ?? '');
   const qty = Math.max(1, Math.min(99, Number(parts[2] ?? 1) || 1));
   // 桌台看板上有这个桌名（A1、1、包1……桌名随门店起，不一定像牌号）也按找桌（Codex 审查 849d2e8）
-  const typedTable = tablesOn && !!text.trim() && (board.data?.tables ?? []).some((x) => x.name.toUpperCase() === text.trim().toUpperCase());
-  const asCode = codeLike(text) || typedTable;
+  const asCode = codeLike(text) || tableNamed(text, tables);
   const searching = !!word && !asCode;
   const inOutlet = useMemo(() => dishes.filter((d) => d.outlet === outlet), [dishes, outlet]);
   const groups = useMemo(() => [...new Set(inOutlet.map((d) => d.group).filter(Boolean))], [inOutlet]);
@@ -104,7 +105,9 @@ export function useBarOrder(o: { kit: ReturnType<typeof useAsk>; outlet: BarOutl
 
   const lines = cart.map((l) => ({ ...l, dish: dishOf(l.dishId) }));
   const total = lines.reduce((sum, l) => sum + unitOf(l, l.dish) * l.quantity, 0);
-  const count = cart.reduce((sum, l) => sum + l.quantity, 0);
+  /** 客人要付的（果吧免费供应的那几行是 0）：页面上写它；交给服务端核对的还是折前的 total */
+  const due = dueOf(lines, (l) => unitOf(l, l.dish), menu.data?.rules);
+  const count = cupsOf(cart);
 
   const submitted = useRef<Submission | null>(null);
   const op = useFrontdeskOp<OrderResult>({
@@ -120,9 +123,9 @@ export function useBarOrder(o: { kit: ReturnType<typeof useAsk>; outlet: BarOutl
   const info = (title: string, body?: string) => toast({ tone: 'info', title, body });
   const bad = (title: string, body?: string) => toast({ tone: 'error', title, body });
 
-  /** 找人（同点单页）：手牌（没对上再按房号）、桌号；只对上一个直接用，对上几个就地问；刷卡来的（tagOnly）只按手牌找 */
-  const find = async (raw: string, tagOnly = false): Promise<BarTarget | null> => {
-    const code = raw.trim().toUpperCase();
+  /** 找人（同点单页）：手牌（没对上再按房号）、桌号；只对上一个直接用，对上几个就地问；刷卡来的（tagOnly）只按手牌找；also：没找到时多说的一句 */
+  const find = async (raw: string, tagOnly = false, also?: string): Promise<BarTarget | null> => {
+    const code = normTag(raw);
     if (!code) return null;
     setFinding(true);
     if (tagOnly) return guestByTag(code, toast).finally(() => setFinding(false));
@@ -130,8 +133,8 @@ export function useBarOrder(o: { kit: ReturnType<typeof useAsk>; outlet: BarOutl
     const [byTag] = await Promise.allSettled([guestAt(code, null)]);
     const [byRoom] = byTag.status === 'fulfilled' ? [{ status: 'rejected' as const, reason: null }] : await Promise.allSettled([guestAt(null, code)]);
     setFinding(false);
-    const table = tablesOn ? (board.data?.tables ?? []).find((x) => x.name.toUpperCase() === code) : undefined;
-    return whichTarget({ kit, toast, code, byTag, byRoom, table, again: '点' });
+    const table = tablesOn ? (board.data?.tables ?? []).find((x) => normTag(x.name) === code) : undefined;
+    return whichTarget({ kit, toast, code, byTag, byRoom, table, again: '点', also, sells: BAR_OUTLETS });
   };
 
   /** 开始给这个人点 / 换人：单里有没下单的先问保留还是清空（照原型「换人」）。keepText：刷卡换的人，框里正在敲的留着 */
@@ -336,7 +339,13 @@ export function useBarOrder(o: { kit: ReturnType<typeof useAsk>; outlet: BarOutl
       : unsellable(badLine.dish)
         ? `「${badLine.dish.name}」${unsellable(badLine.dish)}，请去掉`
         : `「${badLine.dish.name}」你的岗位不能下单，请去掉`;
-  const problem = picking ? `先选完「${picking.dish.name}」的规格` : !target ? '先感应手牌' : !cart.length ? '单里还没有东西' : kit.ask ? '先完成右下这一步' : lineProblem;
+  /** 按房号选的客人、那间房没开放这几样点单（选人时已经弹过一句）：下单键上一直写着；改敲手牌是同一位，单里的留着 */
+  const closed = target?.kind === 'guest' ? closedIn(target.g, BAR_OUTLETS) : [];
+  const roomProblem =
+    target?.kind === 'guest' && closed.some((x) => lines.some((l) => l.dish?.outlet === x.outlet))
+      ? `房 ${target.g.deliverRoom} 没开放${closed.length < BAR_OUTLETS.length ? switchNames(closed) : ''}点单，改敲手牌 ${target.g.tagCode}`
+      : null;
+  const problem = picking ? `先选完「${picking.dish.name}」的规格` : !target ? '先感应手牌' : !cart.length ? '单里还没有东西' : kit.ask ? '先完成右下这一步' : (lineProblem ?? roomProblem);
 
   const submit = async () => {
     if (latch.held()) return info('正在下单');
@@ -358,7 +367,7 @@ export function useBarOrder(o: { kit: ReturnType<typeof useAsk>; outlet: BarOutl
       ...(l.note ? { note: l.note } : {}),
     }));
     const before = await orderNosBefore(t);
-    const cups = cart.filter((l) => !l.addonOf).reduce((n, l) => n + l.quantity, 0);
+    const cups = cupsOf(cart);
     const detail = cartNames(cart, (id) => dishOf(id)?.name);
     const done = await op.submit((key) => {
       submitted.current = { key, before, sent };
@@ -369,15 +378,22 @@ export function useBarOrder(o: { kit: ReturnType<typeof useAsk>; outlet: BarOutl
             tagCodes: [`桌 ${t.name}`],
             summary: `吧台点饮 ${cups} 杯（桌 ${t.name}）`,
             detail,
-            amount: total,
+            amount: due,
           }
         : {
             url: '/api/dining/orders',
-            body: { clientKey: key, visitId: t.g.visitId, lines: orderLines, expectedTotal: total, ...orderExtras(t.g, orderNote) },
+            body: {
+              clientKey: key,
+              visitId: t.g.visitId,
+              lines: orderLines,
+              expectedTotal: total,
+              ...(t.byTable && t.g.table ? { tagTable: t.g.table.sessionId } : {}),
+              ...orderExtras(t.g, orderNote),
+            },
             tagCodes: [t.g.tagCode],
             summary: `吧台点饮 ${cups} 杯（手牌 ${t.g.tagCode}）`,
             detail,
-            amount: total,
+            amount: due,
           };
     });
     if (!done || !submitted.current) return void qc.invalidateQueries({ queryKey: ['dining', 'menu'] });
@@ -395,8 +411,8 @@ export function useBarOrder(o: { kit: ReturnType<typeof useAsk>; outlet: BarOutl
       check: '请在制作屏上核对',
     });
     const outlets = BAR_OUTLETS.filter((x) => submission.sent.some((l) => l.dishId !== null && dishOf(l.dishId)?.outlet === x));
-    const cups = submission.sent.filter((l) => !l.addonOf).reduce((n, l) => n + l.quantity, 0);
-    o.onPlaced({ who: whoOf(t), outlets, orderNo: order?.orderNo ?? null, pickupNo: order?.pickup?.no ?? null, cups, amount: op.pending?.amount ?? total, marks });
+    const cups = cupsOf(submission.sent);
+    o.onPlaced({ who: whoOf(t), outlets, orderNo: order?.orderNo ?? null, pickupNo: order?.pickup?.no ?? null, cups, amount: op.pending?.amount ?? due, marks });
     setCart([]);
     setOrderNote('');
     setTarget(null);
@@ -447,6 +463,7 @@ export function useBarOrder(o: { kit: ReturnType<typeof useAsk>; outlet: BarOutl
   const g = latch.guard;
   return {
     menu,
+    tables,
     allowed,
     allowedAll,
     target,
@@ -455,7 +472,7 @@ export function useBarOrder(o: { kit: ReturnType<typeof useAsk>; outlet: BarOutl
     lines,
     cur,
     setCur: g(setCur, wait),
-    total,
+    due,
     count,
     orderNote,
     armed,

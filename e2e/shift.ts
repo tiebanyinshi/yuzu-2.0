@@ -15,6 +15,8 @@ interface ShiftView {
   blind?: boolean;
   /** 已经提交过的实点（提交以后不能再改，交班要与它一致） */
   blindCount?: { countedCash: number; countedHkd: number | null } | null;
+  /** 报过以后又有现金进出、作废了的实点：重新报的时候带上最后一个的编号 */
+  blindVoided?: { id: number }[];
   summary: { cash: { expected: number }; hkd?: { expected: number } };
 }
 
@@ -43,7 +45,8 @@ export async function closeShiftAtExpected(req: APIRequestContext, shift: ShiftV
   const countedCash = done ? Number(done.countedCash) : Math.max(0, expected);
   const countedHkd = s.summary.hkd ? (done?.countedHkd ?? Math.max(0, s.summary.hkd.expected)) : undefined;
   if (!done) {
-    const counted = await req.post(`/api/shifts/${shift.id}/blind-count`, { data: { countedCash, ...(countedHkd === undefined ? {} : { countedHkd }) } });
+    const recountOf = s.blindVoided?.at(-1)?.id;
+    const counted = await req.post(`/api/shifts/${shift.id}/blind-count`, { data: { countedCash, ...(countedHkd === undefined ? {} : { countedHkd }), ...(recountOf ? { recountOf } : {}) } });
     if (!counted.ok()) throw new Error(`提交实点失败：${counted.status()} ${await counted.text()}`);
   }
   return req.post(`/api/shifts/${shift.id}/close`, { data: { countedCash, expectedCash: expected, ...(countedHkd === undefined ? {} : { countedHkd, expectedHkd: s.summary.hkd!.expected }), note } });

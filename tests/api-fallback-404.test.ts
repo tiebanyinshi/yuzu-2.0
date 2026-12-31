@@ -3,6 +3,7 @@
 //   商城（/api/erp/mall）、柜锁桥（/api/lockers/bridge）前缀下写错的地址在读会话那一步先做服务密钥鉴权，没配密钥的实例回 503「没配置」。
 //   改成：没对上接口的一律回 404「接口不存在」，不鉴权、不读会话；对上了的接口照旧（没配回 503、密钥不对回 401）。
 //   顺带钉住兜底路由对畸形地址（编码错、超长、带 ..）回 4xx。
+// 包房钟控热页少了结尾斜杠（/room-panel）拿到的是门店页面、样式脚本也对不上，面板一直「连接中断」（试营业前排查 2026-12-31，kclock-3）：转到 /room-panel/。
 
 import { mkdir, mkdtemp, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
@@ -51,6 +52,8 @@ beforeAll(async () => {
   dir = await mkdtemp(join(tmpdir(), 'yuzu-fallback-'));
   await mkdir(join(dir, 'assets'));
   await writeFile(join(dir, 'index.html'), '<!doctype html><title>柚子</title>');
+  await mkdir(join(dir, 'room-panel'));
+  await writeFile(join(dir, 'room-panel', 'index.html'), '<!doctype html><title>包房钟控</title><link rel="stylesheet" href="./panel.css" />');
   bare = await appWith(ctx.config);
   keyed = await appWith({ ...ctx.config, mallApiKey: MALL_KEY, lockers: { ...ctx.config.lockers, bridgeToken: BRIDGE_TOKEN } });
 });
@@ -109,5 +112,23 @@ test('没对上接口的地址回 4xx，不回 5xx', async ({ step }) => {
       }
     }
     expect(opsMemorySummary(1).totals.errors5xx).toBe(0);
+  });
+});
+
+test('包房钟控热页：地址少了结尾的斜杠转过去', async ({ step }) => {
+  await step('/room-panel 转到 /room-panel/，查询参数带着', async () => {
+    const bareUrl = await bare.inject({ url: '/room-panel' });
+    expect([bareUrl.statusCode, bareUrl.headers.location]).toEqual([302, '/room-panel/']);
+    const query = await bare.inject({ url: '/room-panel?code=123456' });
+    expect([query.statusCode, query.headers.location]).toEqual([302, '/room-panel/?code=123456']);
+  });
+  await step('带斜杠的是面板自己的页面；面板里缺的文件回 404，不拿门店页面顶替', async () => {
+    const page = await bare.inject({ url: '/room-panel/' });
+    expect(page.statusCode).toBe(200);
+    expect(page.body).toContain('包房钟控');
+    expect((await bare.inject({ url: '/room-panel/nope.js' })).statusCode).toBe(404);
+  });
+  await step('别的页面地址照旧回门店页面', async () => {
+    expect((await bare.inject({ url: '/crm/room-center' })).body).toContain('柚子');
   });
 });

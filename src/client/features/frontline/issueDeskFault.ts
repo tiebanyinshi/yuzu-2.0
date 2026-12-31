@@ -6,7 +6,9 @@
  *   · 问句打开期间若员工直接顺手刷下一张不同的手牌，自动放弃当前红牌并无缝读取新牌，不打断高峰期连刷节奏。
  */
 import type { BoardTag } from '@shared/frontdesk';
+import { lockerFaultNote } from '@shared/lockers';
 import type { Ask } from './deskKit';
+import { NEED_TAGS } from './tagPoolAccess';
 import { sendTagServiceOp } from './tagServicePending';
 
 export type LockerFaultKind = NonNullable<BoardTag['lockerFault']>;
@@ -16,7 +18,7 @@ export function lockerFaultLabel(fault: LockerFaultKind): string {
 }
 
 export function faultRepairNote(fault: LockerFaultKind): string {
-  return fault === 'comm_fault' ? '发卡台检测到泰格锁离线，已抽出待修' : '发卡台检测到泰格锁具异常，已抽出待修';
+  return lockerFaultNote('issue', fault, '已抽出待修');
 }
 
 /** 构造发卡台底部「就地问一句」：默认第一项为「不发，换一张」，按 Enter 或 Esc 都不会误把红牌发出去 */
@@ -25,7 +27,8 @@ export function buildFaultTagAsk(tag: Pick<BoardTag, 'code' | 'lockerFault'>, ca
   const label = lockerFaultLabel(fault);
   return {
     title: `${tag.code} 当前${label}，是否仍要发放？`,
-    prompt: `该柜当前${label}，发给客人可能打不开衣柜。建议抽出放入「待修盒」，直接换下一张好牌刷卡。`,
+    // 标待修要「维护手牌池」：没有的只把牌抽出来，写清要谁来标，不留他找不到那一项（试营业前排查，2026-12-31）
+    prompt: `该柜当前${label}，发给客人可能打不开衣柜。建议抽出放入「待修盒」，直接换下一张好牌刷卡。${canManageTags ? '' : `标为待修${NEED_TAGS}：先放进待修盒，请有这项权限的人在「柜况」里标。`}`,
     options: [
       {
         label: '不发，换一张',
@@ -59,14 +62,6 @@ export function buildFaultTagAsk(tag: Pick<BoardTag, 'code' | 'lockerFault'>, ca
 export function faultSwipeAction(activeFaultCode: string | null, swipedCode: string): 'none' | 'same' | 'switch' {
   if (!activeFaultCode) return 'none';
   return activeFaultCode === swipedCode ? 'same' : 'switch';
-}
-
-/** 应急确认加入某张故障牌后，计算底部男女数量格的新文本（避免在 React state updater 内嵌套 setState） */
-export function nextBufAfterManualAdd<B extends Record<string, string>>(buf: B, sex: keyof B & string, nextManualCount: number): B {
-  const raw = buf[sex] ?? '';
-  const curCnt = /^\d{1,2}$/.test(raw) ? Number(raw) : 0;
-  if (nextManualCount > curCnt) return { ...buf, [sex]: String(nextManualCount) };
-  return raw.length >= 3 ? { ...buf, [sex]: '' } : buf;
 }
 
 /** 处理发卡台故障手牌下方问句的异步决议（拒收 / 标为维修中带 R14 结果待确认 / 应急加入本单） */

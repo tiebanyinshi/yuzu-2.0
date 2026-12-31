@@ -11,7 +11,7 @@ import { formatDateTime, formatTime } from '../../lib/utils';
 import { askPart } from './orderDeskRoomSet';
 import { markOptions, sameTableBills } from './tableDeskBills';
 import { cancelFlow, canOrder, fixFlow, histFlow, ORDER_PERM, shareFlow, voidFlow, type FlowCtx, type ViewLine } from './tableDeskFlows';
-import { payModeOf, type Tile } from './tableDeskModel';
+import { mainTagOf, noCheckoutHint, type Tile } from './tableDeskModel';
 import { checkoutFlow, mergeCheckoutFlow, parkFlow, returnFlow, roomCloseFlow, roomReopenFlow } from './tableDeskPay';
 
 type Opt = { label: string; sub?: string; value: string; run: () => unknown };
@@ -134,15 +134,16 @@ export async function moreFlow(
           ? '已结单的包房：在这里收钱（低消没够的结账时补足）'
           : parked
             ? '转挂账的单：在这里收钱'
-            : payModeOf(t.area) === 'tag'
-              ? '挂手牌在收银台结暂未开放：现在照旧在这里收钱'
+            : mainTagOf(s.guestLabel)
+              ? '餐费记在桌上，不在手牌的账里：在这里收钱'
               : '这一桌不用手牌，在这里收钱',
         () => checkoutFlow(c, t),
       );
       add('合并结账', '和别的桌一张结账单（敲桌号，一次最多 10 桌）', () => mergeCheckoutFlow(c, t));
-    } else add('结账（没有权限）', '要收银员或值班经理来结（结账收款权限）', () => c.say(`${c.postName}没有结账收款权限`, '要收银员或值班经理来结（结账收款权限）', t.id, 'error'));
+    } else add('结账（没有权限）', noCheckoutHint(t.name), () => c.say(`${c.postName}没有结账收款权限`, noCheckoutHint(t.name), t.id, 'error'));
   }
-  if (s && ctx.cur && ctx.cur.line.status === 'active' && ctx.cur.line.discount?.finalAmount !== 0) {
+  // 手牌账单上的菜没有「赠送」（平板开的台）：要送在收银台给这一行打折
+  if (s && !tagged && ctx.cur && ctx.cur.line.status === 'active' && ctx.cur.line.discount?.finalAmount !== 0) {
     // 赠送按出品口核对（同退菜，服务端 assertLineVoidPermission）：没有那个出品口权限的写明原因
     const slot = c.menu?.dishes.find((d) => d.id === ctx.cur!.line.itemId);
     const where = slot && voidBlockedText(slot, c.can) ? DINING_OUTLET_LABELS[slot.outlet] : null;

@@ -84,7 +84,8 @@ describe('按人数发牌（8.2.27）', () => {
     expect(areas.find((a) => a.area === 'B')).toMatchObject({ free: 2, faultFree: 1, state: 'idle', recommended: true });
     expect(pickAreaTags(tags, 'male', 3, NOW)).toEqual(['B02', 'B03']);
 
-    // planTags 自动分牌跳过故障柜并报缺口；手工选入的故障柜仍允许应急保留在单内
+    // planTags 先分好柜；好柜不够才用只是「离线」的（试营业前排查，2026-12-31：网关掉线时整店都报离线，原来一张都分不出），
+    // 锁异常的照旧跳过、报缺口；手工选入的故障柜仍允许应急保留在单内
     const boardTags = tags.map((t, idx) => ({
       ...t,
       id: idx + 1,
@@ -97,7 +98,9 @@ describe('按人数发牌（8.2.27）', () => {
       visit: null,
     }));
     const autoPlan = planTags(boardTags, areas, (s) => (s === 'male' ? 3 : 0), { male: null, female: null }, { male: [], female: [] });
-    expect(autoPlan.male).toEqual({ codes: ['B02', 'B03'], short: 1, areas: ['B'] });
+    expect(autoPlan.male).toEqual({ codes: ['B02', 'B03', 'B01'], short: 0, areas: ['B'] });
+    const tooMany = planTags(boardTags, areas, (s) => (s === 'male' ? 5 : 0), { male: null, female: null }, { male: [], female: [] });
+    expect(tooMany.male).toEqual({ codes: ['B02', 'B03', 'B01', 'A01'], short: 1, areas: ['B', 'A'] });
 
     const manualOverride = planTags(boardTags, areas, (s) => (s === 'male' ? 2 : 0), { male: null, female: null }, { male: ['A01'], female: [] });
     expect(manualOverride.male).toEqual({ codes: ['A01', 'B02'], short: 0, areas: ['A', 'B'] });

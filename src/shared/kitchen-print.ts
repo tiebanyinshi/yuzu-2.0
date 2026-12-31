@@ -128,7 +128,25 @@ export interface KitchenPrinterIssue {
   since: string | null;
 }
 
+/**
+ * 厨房屏停用（SM22）时收不到纸单的档口（试营业前排查，2026-12-31）：没绑打印机（自己、总档口、传菜口、区域都没有），或打印方式是「本机打印」（local，全部档口）。
+ * 菜下了单直接记「已出餐」，厨房什么都看不到
+ */
+export interface KitchenNoPaper {
+  local: boolean;
+  stations: { id: number; name: string }[];
+}
+/** 点单页、桌台页、厨房出品页上同一句：哪几个档口、现在怎么办、怎么改 */
+export const noPaperText = (n: KitchenNoPaper): { title: string; body: string } => ({
+  title: `厨房收不到纸单：${n.stations.map((s) => s.name).join('、')}`,
+  body: `${n.local ? '打印方式是「本机打印」，厨房单不出' : '这几个档口没绑出单打印机'}，厨房屏也停用着：下了单系统就记「已出餐」，厨房什么都看不到，要口头告诉厨房。请店长${
+    n.local ? '在后台「设置」改成网口打印' : '到「餐饮设置 → 出品档口」给档口绑打印机'
+  }，或启用厨房屏`,
+});
+
 export interface KitchenPrintAlerts {
+  /** 厨房屏停用时收不到纸单的档口；没有为空 */
+  noPaper?: KitchenNoPaper | null;
   /** 打印方式是「本机打印」而有档口配了打印机：厨房单不出（ZB11） */
   localMode: boolean;
   printers: KitchenPrinterIssue[];
@@ -213,7 +231,8 @@ const earliest = (xs: readonly string[]) => xs.reduce<string | null>((a, x) => (
 export function kitchenAttentionItems(alerts: KitchenPrintAlerts | undefined): KitchenAttentionItem[] {
   if (!alerts) return [];
   const items: KitchenAttentionItem[] = [];
-  if (alerts.localMode) {
+  // 厨房屏停用时下面 noPaper 那条写得更全（全部档口都收不到），不重复列
+  if (alerts.localMode && !alerts.noPaper) {
     items.push({
       key: 'local',
       stations: ['全部档口'],
@@ -226,6 +245,18 @@ export function kitchenAttentionItems(alerts: KitchenPrintAlerts | undefined): K
       tickets: 0,
     });
   }
+  if (alerts.noPaper)
+    items.push({
+      key: 'no_paper',
+      stations: alerts.noPaper.stations.map((s) => s.name),
+      deviceId: null,
+      deviceCode: null,
+      deviceName: null,
+      kind: alerts.noPaper.local ? 'local_mode' : 'no_printer',
+      detail: noPaperText(alerts.noPaper).body,
+      since: null,
+      tickets: 0,
+    });
   const byPrinter = new Map<number | null, KitchenTicketAlert[]>();
   for (const t of alerts.tickets) byPrinter.set(t.printerId, [...(byPrinter.get(t.printerId) ?? []), t]);
   for (const p of alerts.printers) {

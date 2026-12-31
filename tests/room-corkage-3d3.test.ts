@@ -13,6 +13,7 @@ import { checkoutServiceFee } from '../src/shared/frontdesk-billing';
 import type { RoomCategoriesAdmin, RoomHistory } from '../src/shared/room-center';
 import type { RoomCenterRules } from '../src/shared/room-center-rules';
 import type { RoomFeePlan } from '../src/shared/room-fees';
+import type { RoomPriceTableView } from '../src/shared/room-groups';
 import type { ServiceItem } from '../src/shared/types';
 import { pinBusinessDayAwayFromNow } from './business-day-pin';
 import { api, setup, type TestContext } from './helpers';
@@ -29,7 +30,7 @@ let tech = 0;
 const { spaceId, room } = roomKit(() => ctx);
 let tagNo = 0;
 
-const SPACES_CSV = ['楼层,区域字母,编码,业态,容量(人),建议显示名,面积,编码图原始标注,备注', 'L2,H,H203,足浴,4,合成足浴房,,合成 H203,'].join('\r\n');
+const SPACES_CSV = ['楼层,区域字母,编码,业态,容量(人),建议显示名,面积,编码图原始标注,备注', 'L2,H,H203,足浴,4,合成足浴房,,合成 H203,', 'L2,P,P204,派对房,8,合成派对房,,合成 P204,'].join('\r\n');
 
 /** 合成的房型：按小时 ¥88、起开 2 小时（收费方式与开瓶费无关）；能不能挂开瓶费按用例切换 */
 const PARTY: RoomFeePlan = {
@@ -208,6 +209,61 @@ test('开瓶费与「不收服务费」（3d-3）', async ({ step }) => {
     const other = await goods('H203', { clientKey: randomUUID(), visitId, lines: [{ itemId: scrub, quantity: 1 }], customLines: [], expectedTotal: 6800 });
     expect([other.status, errOf(other)?.code]).toEqual([422, 'GOODS_NOT_ALLOWED']);
     expect(errOf(other)?.message).not.toContain('能挂开瓶费');
+    await checks();
+  });
+});
+
+// 试营业前排查 2026-12-31（leisure-2）：轰趴房在价格表里勾了「能挂开瓶费」照样说没勾——价格表建的行没有旧收费方式（mode 为空），
+// 读开瓶费时被一起滤掉；看板也只给技师服务房这一样，轰趴房页面上没有「开瓶费」
+test('轰趴房：价格表里勾了「能挂开瓶费」的能挂，没勾的照旧不能', async ({ step }) => {
+  const plan = { mode: 'package', tiers: [{ hours: 6, price: 99900 }], graceMinutes: 10 };
+  const more = { openAsk: 'ask', freeForService: true, corkage: false, capacityBlock: false, orderOutlets: null, revenueItem: '' };
+  const table = async () => (await api<RoomPriceTableView>(ctx.app, ctx.owner, 'GET', '/api/admin/room-price-table')).body;
+  const g = await api<{ id: number }>(ctx.app, ctx.owner, 'POST', '/api/admin/room-price-table/groups', {
+    name: '合成轰趴房',
+    department: 'leisure',
+    boardTab: '',
+    productCategoryCode: '',
+    dispatchTechnician: false,
+    businessType: '派对房',
+  });
+  expect(g.status, JSON.stringify(g.body)).toBe(200);
+  const added = await api<{ id: number }>(ctx.app, ctx.owner, 'POST', '/api/admin/room-price-table/rows', { groupId: g.body.id, name: '合成大轰趴房', capacity: 8, remark: '', plan, more });
+  expect(added.status, JSON.stringify(added.body)).toBe(200);
+  // 房间直接归进这一行（价格表「房号」那一格做的事）
+  await ctx.sql`UPDATE spaces SET room_category_id = ${added.body.id} WHERE id = ${spaceId.P204!}`;
+  const { visitId, tagCode } = await enter();
+  const opened = await api(ctx.app, ctx.clerk, 'POST', '/api/usages', { clientKey: randomUUID(), spaceId: spaceId.P204, tagCode, guests: 4, tierHours: 6 });
+  expect(opened.status, JSON.stringify(opened.body)).toBe(200);
+  const body = (key: string) => ({ clientKey: key, visitId, lines: [{ itemId: baijiu, quantity: 1 }], customLines: [], expectedTotal: 80000 });
+  const [row] = await ctx.sql<{ mode: string | null; priceMode: string }[]>`SELECT mode, price_mode FROM room_category_fee_plans WHERE category_id = ${added.body.id}`;
+  expect(row).toEqual({ mode: null, priceMode: 'package' });
+
+  await step('没勾：看板不给，挂不了', async () => {
+    expect((await room('P204')).corkage).toBe(false);
+    const no = await goods('P204', body(randomUUID()));
+    expect([no.status, errOf(no)?.code]).toEqual([422, 'GOODS_NOT_ALLOWED']);
+    expect(errOf(no)?.message).toContain('能挂开瓶费');
+  });
+  await step('价格表里勾上：看板给出「能挂开瓶费」，挂到主手牌', async () => {
+    const r = (await table()).groups.flatMap((x) => x.rows).find((x) => x.categoryId === added.body.id)!;
+    const saved = await api(ctx.app, ctx.owner, 'PUT', `/api/admin/room-price-table/rows/${r.categoryId}`, {
+      name: r.name,
+      capacity: r.capacity,
+      remark: r.remark,
+      plan,
+      more: { ...more, corkage: true },
+      groupId: g.body.id,
+      version: r.version,
+      planVersion: r.planVersion,
+    });
+    expect(saved.status, JSON.stringify(saved.body)).toBe(200);
+    expect((await room('P204')).corkage).toBe(true);
+    const ok = await goods('P204', body(randomUUID()));
+    expect(ok.status, JSON.stringify(ok.body)).toBe(200);
+    const posted = await ctx.sql<{ name: string; quantity: number; amount: number }[]>`
+      SELECT l.name, l.quantity::int, l.amount::int FROM bill_lines l JOIN visits v ON v.bill_id = l.bill_id WHERE v.id = ${visitId} AND l.item_id = ${baijiu}`;
+    expect(posted).toEqual([{ name: '开瓶费·白酒', quantity: 1, amount: 80000 }]);
     await checks();
   });
 });

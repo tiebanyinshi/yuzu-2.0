@@ -395,6 +395,12 @@ export interface KitchenItem {
   note: string;
   /** 小程序扫了桌上的码点的菜送到哪张桌（v0.7.28；空为送到客人手里） */
   deliverTo: string;
+  /**
+   * 平板刷手牌开的台（kind = tag）的菜：是哪一次开台的（deliverTo 写的是那张桌现在的桌名，转了台跟着变）；不是的为空。
+   * tableCleared：那次开台已经清了台——客人走了，同一张桌再开的是下一拨（试营业前排查，2026-12-31）
+   */
+  tagSessionId?: number | null;
+  tableCleared?: boolean;
   /** 套餐下单当时含哪几样（8.1.15 菜品管理，每份套餐的份数）；不是套餐为空 */
   parts: DishPart[];
   status: KitchenStatus;
@@ -556,6 +562,8 @@ export interface DiningMenu {
    * 停用的也在（停用以前开的台照旧在那个分区，照它列菜）
    */
   zones?: { id: number; name: string; active: boolean }[];
+  /** 厨房屏停用时收不到纸单的档口（没绑打印机、本机打印）：点单页、桌台页提醒口头告诉厨房；没有为空（试营业前排查，2026-12-31） */
+  noPaper?: import('./kitchen-print').KitchenNoPaper | null;
   /** 在用的出品档口与它属于哪一处：点单页 F6 临时项目选送到哪个档口（docs/FRONTLINE_ORDER_API.md 第 4 项） */
   stations?: { id: number; name: string; outlet: DiningOutlet }[];
 }
@@ -572,10 +580,17 @@ export interface DiningGuest {
   pending: PendingDish[];
   /** 在住的客房（8.0.20 客房点餐）：有的话可以选「送到客房」，出品单上写房号；没住店是 null */
   roomNo: string | null;
+  /**
+   * 送到的那间房（deliverRoom）没开放的几处点单（试营业前排查，2026-12-31）：按房号下这几处的会被拒（ROOM_ORDER_CLOSED），选人那一刻就说；
+   * byTag：改按手牌点能不能下（桌台开着时餐厅的菜要选桌台）。都开着的、不送房间的没有这一项
+   */
+  roomClosed?: { outlet: DiningOutlet; byTag: boolean }[];
   /** 是按手牌还是按房号找到的（按房号找到的默认送到客房） */
   via?: 'tag' | 'room';
   /** 送到哪间房（8.1.15 块 B3）：按房号找到的是那间房，手牌号、房号都填的是填的房号；没有为空 */
   deliverRoom?: string;
+  /** 这张手牌开着的桌（平板刷手牌开的台）：点单页给他点的菜送到这张桌、账照旧记在手牌上；没开台为空（试营业前排查，2026-12-31） */
+  table?: { sessionId: number; name: string; area: string } | null;
 }
 
 /** 点过、还没上的菜（出品单）：点单页、桌台详情上可以催单、上菜、退菜 */
@@ -590,6 +605,8 @@ export interface PendingDish extends Pick<KitchenItem, 'id' | 'billLineId' | 'na
   addonOf?: number | null;
   /** 厨房屏停用、餐厅的菜（不在水吧、果吧做的）（菜品 SKU 表第 2 批 2c，SM22）：出单就算已出餐，催菜在档口打一张「催单」 */
   paper?: boolean;
+  /** paper 的菜，这一单没有给它的档口出过纸单（没绑打印机、本机打印）：厨房不知道有这道，要口头说（试营业前排查，2026-12-31） */
+  noTicket?: boolean;
   addons?: { billLineId: number; name: string; quantity: number; amount: number }[];
   /** 单独出的子项单（包房套餐的每一道、普通套餐在别的档口出的那几样；没退的），2026-12-12 起点菜单里一道道等叫 / 起菜；没有为 null */
   parts?: PendingPart[] | null;
@@ -749,6 +766,12 @@ export interface TableSessionBrief {
    * tag 平板手牌开的台（电子菜单第 E3 批：菜记在客人手牌上、离店一起结，桌台账单是空的，吃完 F9 清台）
    */
   kind?: 'regular' | 'buffet' | 'tag';
+  /**
+   * 手牌开的台（kind = tag，试营业前排查 2026-12-31）：现在是哪张手牌、客人是不是已经结账离店（离店了只能清台）；
+   * 这种台的 amount、lineCount、pendingDishes 数的是这一桌记在手牌上的菜（桌台账单是空的）
+   */
+  tagCode?: string;
+  tagLeft?: boolean;
 }
 
 export interface TablesBoard {
@@ -791,8 +814,8 @@ export interface TableSessionDetail {
   parkReason?: string | null;
   /** 餐厅第 4 批：转挂账的是哪一种——park 转挂账 / close 包房结单（客人还要加菜先撤销结单） */
   parkKind?: 'park' | 'close';
-  /** 餐厅第 3 批：buffet 自助桌（菜不收钱、吃完清台不经收银），regular 收费台 */
-  kind?: 'regular' | 'buffet';
+  /** 餐厅第 3 批：buffet 自助桌（菜不收钱、吃完清台不经收银），regular 收费台；tag 平板刷手牌开的台（明细是这一桌记在手牌账单上的菜，桌台账单是空的） */
+  kind?: 'regular' | 'buffet' | 'tag';
 }
 
 /** 桌台结账前核对（只读） */
