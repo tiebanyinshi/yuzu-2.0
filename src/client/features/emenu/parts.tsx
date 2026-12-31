@@ -58,7 +58,8 @@ export function textStyle(base: CSSProperties, ov: ResolvedPart | undefined): CS
 }
 
 /** 这个元素有没有改过要另画的项（只锁了的照原样画） */
-const changed = (ov: ResolvedPart | undefined): ov is ResolvedPart => !!ov && (ov.hidden || Object.entries(ov).some(([k, v]) => v !== undefined && k !== 'locked' && k !== 'fixedH' && k !== 'hidden'));
+const changed = (ov: ResolvedPart | undefined): ov is ResolvedPart =>
+  !!ov && (ov.hidden || Object.entries(ov).some(([k, v]) => v !== undefined && k !== 'locked' && k !== 'fixedH' && k !== 'hidden' && k !== 'anchor'));
 
 /**
  * 一个元素。id：工作台量位置用的「块/元素」（不在卡片模板里的地方不给）；ov：这一档叠好的改动（没改过不给）；

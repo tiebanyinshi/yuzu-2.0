@@ -285,13 +285,17 @@ const PartPatchSchema = z.object({
   color: ColorSchema.optional(),
 });
 export type StudioPartPatch = z.infer<typeof PartPatchSchema>;
-/** 一个元素的改动：两档各自的；藏起来、锁定、固定高两档一起 */
+/** 加号跟随哪一行排（2026-12-31）：name 紧跟菜名（默认，与旧版一致）；price 紧跟价格（不随菜名长度、介绍行数错位） */
+export const PlusAnchorSchema = z.enum(['name', 'price']);
+export type StudioPlusAnchor = z.infer<typeof PlusAnchorSchema>;
+/** 一个元素的改动：两档各自的；藏起来、锁定、固定高两档一起；加号还可选跟随位置 */
 export const PartOverrideSchema = z.object({
   design: PartPatchSchema.optional(),
   big: PartPatchSchema.optional(),
   hidden: z.boolean().optional(),
   locked: z.boolean().optional(),
   fixedH: z.boolean().optional(),
+  anchor: PlusAnchorSchema.optional(),
 });
 export type StudioPartOverride = z.infer<typeof PartOverrideSchema>;
 

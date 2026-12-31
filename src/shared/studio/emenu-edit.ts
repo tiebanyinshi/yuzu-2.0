@@ -9,8 +9,8 @@
 //   · layouts[编号] = { name, base, slots }：新增的版式（2026-12-15《工作台优化需求》第 4 条，docs/EMENU_STUDIO_1215.md 第 5 节）——
 //     在 base 这一种上改出来的另一种；用它的页在 pages[那一页].variant 里记，那一页的「版式那一层」换成它的 slots（不再叠 templates[base]）。
 
-import { isStdLayout, parseVariantLayout, variantLayoutKey } from '../emenu';
-import type { StudioCustomLayout, StudioDoc, StudioPageOverride, StudioPartOverride, StudioPartPatch, StudioSlotOverride } from './format';
+import { EMENU_LAYOUTS, isStdLayout, parseVariantLayout, variantLayoutKey } from '../emenu';
+import type { StudioCustomLayout, StudioDoc, StudioPageOverride, StudioPartOverride, StudioPartPatch, StudioPlusAnchor, StudioSlotOverride } from './format';
 import { dropLayoutNodes, layoutPinOf } from './emenu-images';
 import {
   cleanOverride,
@@ -79,11 +79,12 @@ export interface ResolvedPart extends StudioPartPatch {
   hidden?: boolean;
   locked?: boolean;
   fixedH?: boolean;
+  anchor?: StudioPlusAnchor;
 }
 export function partOf(s: Pick<ResolvedSlot, 'parts'> | null | undefined, key: string, big: boolean): ResolvedPart | undefined {
   const o = s?.parts?.[key];
   if (!o) return undefined;
-  return { ...o.design, ...(big ? o.big : {}), hidden: o.hidden, locked: o.locked, fixedH: o.fixedH };
+  return { ...o.design, ...(big ? o.big : {}), hidden: o.hidden, locked: o.locked, fixedH: o.fixedH, anchor: o.anchor };
 }
 
 // ───────────────────────── 单页覆盖 ─────────────────────────
@@ -143,12 +144,28 @@ export function pageSlots(pages: StudioDoc['pages'] | null | undefined, pageKey:
   return undefined;
 }
 
+function stripMove(p: StudioPartPatch | undefined): StudioPartPatch | undefined {
+  if (!p) return undefined;
+  const out = { ...p };
+  delete out.dx;
+  delete out.dy;
+  return Object.keys(out).length ? out : undefined;
+}
+
 function mergePart(t: StudioPartOverride | undefined, p: StudioPartOverride | undefined): StudioPartOverride | undefined {
   if (!p) return t;
   if (!t) return p;
+  const anchorChanged = p.anchor !== undefined && p.anchor !== (t.anchor ?? 'name');
   const out: StudioPartOverride = { ...t };
-  for (const mode of ['design', 'big'] as const) if (p[mode]) out[mode] = { ...t[mode], ...p[mode] };
+  for (const mode of ['design', 'big'] as const) {
+    if (!p[mode] && !anchorChanged) continue;
+    const base = anchorChanged ? stripMove(t[mode]) : t[mode];
+    const merged = { ...base, ...p[mode] };
+    if (Object.keys(merged).length) out[mode] = merged;
+    else delete out[mode];
+  }
   for (const f of ['hidden', 'locked', 'fixedH'] as const) if (p[f] !== undefined) out[f] = p[f];
+  if (p.anchor !== undefined) out.anchor = p.anchor;
   return out;
 }
 
@@ -228,19 +245,23 @@ function diffOverride(layout: string, def: EmenuSlotDef, t: StudioSlotOverride |
     const tp = t?.parts?.[k];
     const np = next.parts?.[k];
     const c: StudioPartOverride = {};
+    const anchorDiff = (np?.anchor ?? 'name') !== (tp?.anchor ?? 'name');
     for (const mode of ['design', 'big'] as const) {
       const patch: Record<string, unknown> = {};
+      const tMode = anchorDiff ? stripMove(tp?.[mode]) : tp?.[mode];
       for (const f of PART_FIELDS) {
         const nv = np?.[mode]?.[f];
-        const tv = tp?.[mode]?.[f];
+        const tv = tMode?.[f];
         if (nv === tv) continue;
         // 版式里放大一档单独写了、这一页改成跟着原样一档：存原样一档的值
         const v = nv ?? (mode === 'big' ? np?.design?.[f] : undefined);
         if (v !== undefined && v !== tv) patch[f] = v;
+        else if (!anchorDiff && (f === 'dx' || f === 'dy') && nv === undefined && tv !== undefined && tv !== 0) patch[f] = 0;
       }
       if (Object.keys(patch).length) c[mode] = patch as StudioPartPatch;
     }
     for (const f of ['hidden', 'locked', 'fixedH'] as const) if (!!np?.[f] !== !!tp?.[f]) c[f] = !!np?.[f];
+    if (anchorDiff) c.anchor = np?.anchor ?? 'name';
     if (Object.keys(c).length) parts[k] = c;
   }
   if (Object.keys(parts).length) out.parts = parts;
@@ -561,6 +582,81 @@ export function partMove(o: StudioSlotOverride, key: string, mode: EmenuSlotMode
 export function setPartFlags(o: StudioSlotOverride, key: string, flags: Partial<Pick<StudioPartOverride, 'hidden' | 'locked' | 'fixedH'>>): StudioSlotOverride {
   const out = structuredClone(o);
   out.parts = { ...out.parts, [key]: { ...out.parts?.[key], ...flags } };
+  return out;
+}
+
+/** 切换加号的跟随位置（跟菜名 / 跟价格）：同时清掉两档里按旧基准算的 dx、dy，保留大小、隐藏、锁定 */
+export function setPlusAnchor(o: StudioSlotOverride, anchor: StudioPlusAnchor): StudioSlotOverride {
+  const out = structuredClone(o);
+  const prev = out.parts?.plus;
+  const next: StudioPartOverride = { ...prev, anchor };
+  for (const mode of ['design', 'big'] as const) {
+    const stripped = stripMove(next[mode]);
+    if (stripped) next[mode] = stripped;
+    else delete next[mode];
+  }
+  out.parts = { ...out.parts, plus: next };
+  return out;
+}
+
+function stripPagePlusMove(o: StudioSlotOverride, targetAnchor?: StudioPlusAnchor): StudioSlotOverride {
+  const plus = o.parts?.plus;
+  if (!plus) return o;
+  if (targetAnchor && plus.anchor === targetAnchor) return o;
+  const nextPlus: StudioPartOverride = { ...plus };
+  delete nextPlus.anchor;
+  for (const mode of ['design', 'big'] as const) {
+    const stripped = stripMove(nextPlus[mode]);
+    if (stripped) nextPlus[mode] = stripped;
+    else delete nextPlus[mode];
+  }
+  const out = structuredClone(o);
+  if (Object.keys(nextPlus).length) out.parts = { ...out.parts, plus: nextPlus };
+  else if (out.parts) {
+    delete out.parts.plus;
+    if (!Object.keys(out.parts).length) delete out.parts;
+  }
+  return out;
+}
+
+/** 在指定范围切换加号跟随位置：改整种版式时同步清掉同版式各单页里旧基准遗留的 plus dx/dy，防止旧偏移叠到新基准上 */
+export function setPlusAnchorInDoc(doc: StudioDoc, scope: EmenuScope, slotKey: string, anchor: StudioPlusAnchor): StudioDoc {
+  let out = editSlot(doc, scope, slotKey, (o) => setPlusAnchor(o, anchor));
+  if (scope.page || scope.layout === EMENU_HEADER_LAYOUT) return out;
+  const v = scopeVariant(out, scope);
+  for (const pageKey of pagesChangedIn(out, scope.layout, v)) {
+    const page = out.pages?.[pageKey];
+    const slot = page?.slots[slotKey];
+    if (!page || !slot?.parts?.plus) continue;
+    const cleaned = stripPagePlusMove(slot, anchor);
+    if (cleaned !== slot) out = writePageSlot(out, pageKey, page.layout, slotKey, cleaned);
+  }
+  return out;
+}
+
+/** 把整份版面里全部版式（11 种、自定义网格、衍生版式）的加号统一改为「跟价格」，并清掉所有单页里旧的按菜名手动偏移（保留字号、加号大小、图片位置与其余微调） */
+export function migrateAllPlusToPriceAnchor(doc: StudioDoc): StudioDoc {
+  let out = doc;
+  const grids = Object.keys(doc.grids ?? {});
+  for (const layout of [...EMENU_LAYOUTS, ...grids]) {
+    for (const def of emenuTemplate(layout)?.slots ?? []) {
+      if (def.kind !== 'text' && def.kind !== 'row') continue;
+      out = editSlot(out, { layout }, def.key, (o) => setPlusAnchor(o, 'price'));
+    }
+  }
+  for (const [id, l] of Object.entries(doc.layouts ?? {})) {
+    for (const def of emenuTemplate(l.base)?.slots ?? []) {
+      if (def.kind !== 'text' && def.kind !== 'row') continue;
+      out = editSlot(out, { layout: l.base, variant: id }, def.key, (o) => setPlusAnchor(o, 'price'));
+    }
+  }
+  for (const [pageKey, page] of Object.entries(out.pages ?? {})) {
+    for (const [slotKey, slot] of Object.entries(page.slots)) {
+      if (!slot.parts?.plus) continue;
+      const cleaned = stripPagePlusMove(slot);
+      if (cleaned !== slot) out = writePageSlot(out, pageKey, page.layout, slotKey, cleaned);
+    }
+  }
   return out;
 }
 

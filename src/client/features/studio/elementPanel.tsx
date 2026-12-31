@@ -19,6 +19,7 @@ import {
   findPartDef,
   layerOrder,
   layerOverride,
+  migrateAllPlusToPriceAnchor,
   moveSlotLayer,
   pageKeyOf,
   pagesChangedIn,
@@ -32,6 +33,7 @@ import {
   resetPart,
   resolveSlot,
   setPartFlags,
+  setPlusAnchorInDoc,
   slotHasPgap,
   slotSpot,
   syncedGapEdit,
@@ -284,6 +286,30 @@ export function PartPanel({ tpl, doc, def, big, modeBar, onChange }: { tpl: TplE
         <p className="flex items-center gap-1 text-[12px] text-ink-3">
           <Lock className="size-3.5" /> 锁定了：画布上拖不动，这里照样能改。
         </p>
+      )}
+      {key === 'plus' && (
+        <div className="space-y-1.5" data-testid="studio-plus-anchor">
+          <PanelTitle>加号跟随</PanelTitle>
+          <div className="flex gap-1">
+            <button
+              type="button"
+              className={seg((ov?.anchor ?? 'name') === 'name')}
+              onClick={() => onChange((d) => setPlusAnchorInDoc(d, tpl.scope, def.key, 'name'))}
+              data-testid="studio-plus-anchor-name"
+            >
+              跟菜名（默认）
+            </button>
+            <button type="button" className={seg(ov?.anchor === 'price')} onClick={() => onChange((d) => setPlusAnchorInDoc(d, tpl.scope, def.key, 'price'))} data-testid="studio-plus-anchor-price">
+              跟价格（不乱飞）
+            </button>
+          </div>
+          <p className="text-[12px] leading-snug text-ink-3">
+            选「跟价格」时加号自动贴在价格右侧，换菜、菜名长短不同、介绍多行或切中英文都不会偏移或压字；改整种版式时会自动清掉旧单页遗留的手动偏移。
+          </p>
+          <Button size="sm" variant="secondary" onClick={() => onChange((d) => migrateAllPlusToPriceAnchor(d))} data-testid="studio-plus-anchor-all-price">
+            全版面所有版式统一改为跟价格
+          </Button>
+        </div>
       )}
       <div className="space-y-2">
         <PanelTitle>位置与大小</PanelTitle>

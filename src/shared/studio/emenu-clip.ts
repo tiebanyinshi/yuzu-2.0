@@ -209,6 +209,8 @@ function pastePart(cur: StudioSlotOverride, key: string, it: TplClipItem): Studi
   }
   const fixedH = same ? src.fixedH : was.fixedH;
   if (fixedH !== undefined) next.fixedH = fixedH;
+  const anchor = same ? src.anchor : was.anchor;
+  if (anchor !== undefined) next.anchor = anchor;
   if (was.hidden !== undefined) next.hidden = was.hidden;
   if (was.locked !== undefined) next.locked = was.locked;
   const parts = { ...cur.parts };

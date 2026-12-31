@@ -30,6 +30,8 @@ export interface EmenuBigSpot {
  * 2 倍，其余版式（photo：封面、单菜、两菜、三菜）3.5 倍——3.5 就是设计稿原来的间距（44.2 ÷ 12.6）。8.1.5 到 8.1.13 是 4.5 / 2.5
  */
 export const EMENU_PLUS_GAP = { photo: 3.5, text: 2 } as const;
+/** 加号改为「跟价格」时与价格右沿的默认间距（设计稿像素，对照品牌部现网原版 28px 视觉间距，放大一档随整块等比放大） */
+export const EMENU_PLUS_PRICE_GAP = 28;
 export type EmenuPlusKind = keyof typeof EMENU_PLUS_GAP;
 
 export interface EmenuSlotDef {
@@ -532,6 +534,7 @@ export function cleanOverride(o: StudioSlotOverride, keepFalse = false): StudioS
       if (p) c[mode] = p;
     }
     for (const f of ['hidden', 'locked', 'fixedH'] as const) if (flag(part[f]) !== undefined) c[f] = part[f];
+    if (part.anchor === 'price' || (keepFalse && part.anchor === 'name')) c.anchor = part.anchor;
     if (Object.keys(c).length) parts[k] = c;
   }
   if (Object.keys(parts).length) clean.parts = parts;

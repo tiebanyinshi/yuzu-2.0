@@ -119,6 +119,21 @@ function scopeIssues(doc: StudioDoc, layout: EmenuLayout, page: string | undefin
         message: `${where}「${x.def.label}」的${lost.map((p) => `「${p.label}」`).join('')}删掉（藏起来）了：客人在这里${lost.map((p) => GUEST_PARTS[p.key]).join('、')}`,
         target: { layout, ...(variant ? { variant } : {}), slot: x.def.key, part: lost[0]!.key, page },
       });
+    // 加号按菜名位置大幅手拖（2026-12-31）：换菜、菜名长短不同或介绍换行容易乱飞或压价格，提醒改用「跟价格」
+    const ownPlus = x.own?.parts?.plus;
+    if (ownPlus) {
+      const plusD = partOf(x.r, 'plus', false);
+      const plusB = partOf(x.r, 'plus', true);
+      const drifted = (p: ReturnType<typeof partOf>) => !!p && !p.hidden && p.anchor !== 'price' && (Math.abs(p.dx ?? 0) > 30 || Math.abs(p.dy ?? 0) > 24);
+      const dDrift = drifted(plusD) && (ownPlus.design?.dx !== undefined || ownPlus.design?.dy !== undefined);
+      const bDrift = drifted(plusB) && (ownPlus.big?.dx !== undefined || ownPlus.big?.dy !== undefined || ownPlus.design?.dx !== undefined || ownPlus.design?.dy !== undefined);
+      if (dDrift || bDrift) {
+        out.push({
+          message: `${where}「${x.def.label}」的「加号」相对菜名偏移较大，换菜或介绍换行时容易错位；建议在右侧改用「跟价格」`,
+          target: { layout, ...(variant ? { variant } : {}), slot: x.def.key, part: 'plus', page, ...(dDrift ? {} : { mode: 'big' as const }) },
+        });
+      }
+    }
   }
   // 越界：两档出得一样时只报一条
   for (const x of shown) {
