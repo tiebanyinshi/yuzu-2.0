@@ -217,7 +217,7 @@ test('娱乐部在餐厅只点、只退酒水：点单页、休闲娱乐的房�
   await createStaff(ctx.sql, { username: 'ent_duty', displayName: '合成值班', role: 'duty_manager', password: PASSWORD, mustChangePassword: false });
 
   const code = (x: { body: { error?: { code: string } } }) => x.body.error?.code;
-  const item: Record<string, { id: number; price: number; rev: number }> = {};
+  const item: Record<string, { id: number; price: number; rev: string }> = {};
   const make = async (name: string, slot: string, price: number, more: Record<string, unknown> = {}) => {
     const x = await api<DishSaveResult>(ctx.app, ctx.owner, 'POST', '/api/dining/dishes', {
       clientKey: randomUUID(),
@@ -234,7 +234,7 @@ test('娱乐部在餐厅只点、只退酒水：点单页、休闲娱乐的房�
       ...more,
     });
     expect(x.status, JSON.stringify(x.body)).toBe(201);
-    item[name] = { id: x.body.dish.id, price, rev: Number(x.body.dish.rev) };
+    item[name] = { id: x.body.dish.id, price, rev: x.body.dish.rev };
   };
   await make('合成啤酒', 'restaurant:酒水', 1800);
   await make('合成洋酒', 'restaurant:酒水', 28800);
