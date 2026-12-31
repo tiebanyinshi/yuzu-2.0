@@ -22,6 +22,7 @@ import { ticketGrantCovers, type TicketGrant, type TicketGrantRequest } from '@s
 import { describeHours, shiftDate } from '@shared/labels';
 import { formatYuan } from '@shared/money';
 import { api, ApiError, errorMessage } from '../../lib/api';
+import { serverNowMs } from '../../lib/serverClock';
 import { useCan, useSession } from '../../lib/session';
 import { cn, formatTime } from '../../lib/utils';
 import { useResetOnOpen } from '../../lib/useResetOnOpen';
@@ -224,7 +225,7 @@ function CheckoutDetailView({ id, onBack }: { id: number; onBack: () => void }) 
   const d = detail.data;
   // 撤销与反结账时限（默认 48 小时）：超过只有店主可以反结账（服务端同样核对）
   const windowHours = session.rules.reversalWindowHours;
-  const pastWindow = !!d && windowHours !== null && Date.now() - new Date(d.createdAt).getTime() > windowHours * 3_600_000;
+  const pastWindow = !!d && windowHours !== null && serverNowMs() - new Date(d.createdAt).getTime() > windowHours * 3_600_000;
   const blockedByWindow = pastWindow && session.staff.role !== 'owner';
   const cashRefund = d?.payments.filter((pm) => pm.method === 'cash').reduce((n, pm) => n + pm.amount, 0) ?? 0;
   const hasRefund = (d?.refunds ?? []).some((r) => r.status === 'completed');
@@ -394,7 +395,7 @@ export function TicketDialog({ open, visit, onClose, onDone }: { open: boolean; 
   const current = visit.ticket ? { price12h: visit.ticket.price12h, price24h: visit.ticket.price24h, hours: visit.ticket.hours ?? null } : null;
   const needsGrant = !!type && pick !== visit.ticket?.typeId && ticketChangeNeedsGrant(type, current);
   const item = { tagCode: visit.tag.code, ticketTypeId: pick ?? 0 };
-  const granted = !!grant && ticketGrantCovers(grant.scope, [item]) && new Date(grant.expiresAt).getTime() > Date.now();
+  const granted = !!grant && ticketGrantCovers(grant.scope, [item]) && new Date(grant.expiresAt).getTime() > serverNowMs();
   const run = async () => {
     if (!pick) return;
     setBusy(true);

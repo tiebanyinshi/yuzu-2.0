@@ -1,6 +1,8 @@
 // Batch 2.4a 浏览器验收（门店电脑尺寸）：单笔超过 50 万的充值需店主或店总当场授权；撤销时限超过后值班经理不能撤销、店主可以。
-// 依赖 seed-demo 与 seed-frontdesk-demo（值班经理 zhangjl）；只在独立演示库执行，可重复执行（规则改动在结束时恢复）。
+// 依赖 seed-demo、seed-frontdesk-demo（值班经理 zhangjl）与 seed-billing-demo；只在独立演示库执行，结束时恢复规则。
 import { expect, test, type Page } from '@playwright/test';
+import type { CheckoutSummary } from '../src/shared/checkout';
+import { getJson } from './api';
 import { ensureShift } from './shift';
 import { passPortal } from './portal';
 import { logoutByApi } from './session';
@@ -72,7 +74,7 @@ test.describe('单笔上限与撤销时限', () => {
     for (const c of checks) expect(c.ok, c.label).toBe(true);
   });
 
-  test('撤销时限设为 2 小时：昨天的消费值班经理不能撤销，店主看到提示仍可办理', async ({ page }) => {
+  test('撤销时限设为 2 小时：设备钟慢不能放过超时消费，钟快不误拦时限内的反结账', async ({ page }) => {
     await login(page, 'linlan');
     const me = (await (await page.request.get('/api/auth/me')).json()) as { today: string };
     type Row = { docNo: string; consumptionStatus: string; checkoutNo: string | null; createdAt: string };
@@ -90,6 +92,13 @@ test.describe('单笔上限与撤销时限', () => {
       }
     }
     expect(target, '演示数据昨天（营业日刚切换时是前天）应有 3 小时以前、未撤销的消费').toBeTruthy();
+    // 只拨页面的钟，保留 performance.now 和定时器。流水页的本机时间刚过消费 1 小时，收银台快 3 小时。
+    await page.addInitScript((createdAt) => {
+      if (location.pathname !== '/crm/ledger' && location.pathname !== '/crm/cashier') return;
+      const now = Date.now;
+      const offset = location.pathname === '/crm/ledger' ? Date.parse(createdAt) + 3_600_000 - now() : 3 * 3_600_000;
+      Date.now = () => now() + offset;
+    }, target!.createdAt);
     // 记下原来的撤销时限，结束后恢复（R1.2 起默认 48 小时，不是「不限」）
     const previous = ((await (await page.request.get('/api/settings')).json()) as { reversalWindowHours: number | null }).reversalWindowHours;
     expect((await page.request.put('/api/settings', { data: { reversalWindowHours: 2 } })).status()).toBe(200);
@@ -104,6 +113,21 @@ test.describe('单笔上限与撤销时限', () => {
 
       await logoutByApi(page);
       await login(page, 'zhangjl');
+      // 结账演示单可能在上一个营业日。模板库会复用，只在详情回包中固定成 1 小时前结账。
+      let checkout: CheckoutSummary | undefined;
+      for (const date of [me.today, shiftDate(me.today, -1)]) {
+        const rows = await getJson<CheckoutSummary[]>(page, `/api/frontdesk/checkouts?date=${date}`);
+        checkout = rows.find((r) => r.status === 'completed' && !r.refundedAmount);
+        if (checkout) break;
+      }
+      expect(checkout).toBeTruthy();
+      await page.route(`**/api/frontdesk/checkouts/${checkout!.id}`, async (route) => {
+        const response = await route.fetch();
+        await route.fulfill({ response, json: { ...(await response.json()), createdAt: new Date(Date.now() - 3_600_000).toISOString() } });
+      });
+      await page.goto(`/crm/cashier?resume=checkout_refund&c=${checkout!.id}`);
+      await expect.soft(page.getByTestId('checkout-void')).toBeVisible();
+
       let dialog = await openReversal();
       await expect(dialog).toContainText('已超过撤销时限（消费后 2 小时内）');
       await expect(dialog).toContainText('只有店主可以办理');
