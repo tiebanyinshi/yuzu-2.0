@@ -61,7 +61,7 @@ type Scope = { ids: readonly number[] } | { storeIds: readonly number[]; from: s
 /** 一批来源一次查完：按编号，或按门店与营业日区间（日期、编号从早到晚） */
 export async function invoiceSources(db: Db, type: InvoiceSourceLine['type'], scope: Scope): Promise<InvoiceSourceLine[]> {
   if ('ids' in scope && scope.ids.length === 0) return [];
-  const where = 'ids' in scope ? db`s.id IN ${db([...new Set(scope.ids)])}` : db`s.store_id IN ${db([...scope.storeIds])} AND s.business_date BETWEEN ${scope.from} AND ${scope.to}`;
+  const where = 'ids' in scope ? db`s.id = ANY(${[...new Set(scope.ids)]}::bigint[])` : db`s.store_id IN ${db([...scope.storeIds])} AND s.business_date BETWEEN ${scope.from} AND ${scope.to}`;
   const source =
     type === 'checkout'
       ? db`SELECT s.id, s.checkout_no AS no, s.business_date, s.status = 'voided' AS voided, ${checkoutCash(db, db`s.id`)} AS received, ${checkoutRefunded(db, db`s.id`)} AS refunded

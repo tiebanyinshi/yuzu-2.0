@@ -9,6 +9,7 @@ import type { Actor } from '../src/server/lib/context';
 import { checkout, type CheckoutInputData } from '../src/server/modules/frontdesk/checkout';
 import { checkin } from '../src/server/modules/frontdesk/visits';
 import { lockSalesInvoiceNo } from '../src/server/modules/sales-invoice-recon';
+import { invoiceSources, markOf } from '../src/server/modules/sales-invoice-sources';
 import { activeRechargeInvoices } from '../src/server/modules/sales-invoices';
 import { pinBusinessDayAwayFromNow } from './business-day-pin';
 import { api, createMember, PASSWORD, rechargeBody, setup, type TestContext } from './helpers';
@@ -258,6 +259,18 @@ describe('列表上的开票状态', () => {
     expect(pick((await api(ctx.app, ctx.owner, 'GET', '/api/ledger/orders')).body.rows)).toEqual(states);
     expect((await api(ctx.app, ctx.clerk, 'GET', `/api/frontdesk/checkouts/${red.id}`)).body.invoice).toMatchObject({ state: 'red', invoiceNo: '26440000000000000602' });
     expect((await api(ctx.app, ctx.owner, 'GET', `/api/ledger/orders/checkouts/${plain.id}`)).body.invoice).toMatchObject({ state: 'none' });
+
+    // 用不存在的大编号越过逐个绑定的参数上限，复用上面的单据核对去重、顺序和状态。
+    const missing = Array.from({ length: 65_535 }, (_, i) => 5_000_000_000 + i);
+    for (const [type, marks] of [
+      ['checkout', states],
+      ['recharge', expected],
+    ] as const) {
+      const ids = [...marks.keys()].reverse();
+      const rows = await invoiceSources(ctx.sql, type, { ids: [...missing, ...ids, ...ids] });
+      expect(rows.map((s) => [s.id, markOf(s)?.state])).toEqual([...marks]);
+      expect(await invoiceSources(ctx.sql, type, { ids: [] })).toEqual([]);
+    }
   });
 });
 
