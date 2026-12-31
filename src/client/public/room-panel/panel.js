@@ -16,6 +16,7 @@
     view: null,
     deviceState: null,
     offline: false,
+    denied: false,
     lastError: '',
     selectedSessionId: -1,
     actionBusy: false,
@@ -513,6 +514,23 @@
     return fallback;
   }
 
+  /** 门店系统回了「没登录 / 没这个权限」（401、403），不是断网 */
+  function isDeniedRes(res) {
+    return !res.networkError && (res.status === 401 || res.status === 403);
+  }
+
+  /**
+   * 这一次没同步成：顶上那一格、配对页都照原因写——没有权限，还是断网、门店系统没回应
+   * （试营业前排查，2026-12-31：没权限的账号打开也写「连接中断」「暂时连不上门店系统」，店员去查网线）
+   */
+  function markSyncFailed(res, fallback) {
+    state.offline = true;
+    state.denied = isDeniedRes(res);
+    state.lastError = res.errorCode === 'FORBIDDEN' ? '这个账号没有「包房终端」权限，请联系店长处理，或换包房终端的账号登录' : displayResError(res, fallback);
+    state.pollInFlight = false;
+    renderIfChanged();
+  }
+
   // ─────────────────── 数据解析（对齐 TerminalModels.java） ───────────────────
 
   function parseTerminalView(o) {
@@ -711,20 +729,14 @@
         syncPairingState();
         return;
       }
-      state.offline = true;
-      state.lastError = displayResError(res, '同步门店系统失败');
-      state.pollInFlight = false;
-      renderIfChanged();
+      markSyncFailed(res, '同步门店系统失败');
     });
   }
 
   function syncPairingState() {
     apiRequest('GET', '/api/room-terminal/panel-device', null, function (res) {
       if (!isOkRes(res)) {
-        state.offline = true;
-        state.lastError = displayResError(res, '连接门店系统获取 6 位设备码失败');
-        state.pollInFlight = false;
-        renderIfChanged();
+        markSyncFailed(res, '连接门店系统获取 6 位设备码失败');
         return;
       }
       var st = parseDeviceState(res.json);
@@ -732,6 +744,7 @@
         var adoptKey = getOrCreateAdoptClientKey();
         if (!adoptKey) {
           state.offline = true;
+          state.denied = false;
           state.lastError = '无法写入本机迁移编号，已保留原绑定状态';
           state.pollInFlight = false;
           renderIfChanged();
@@ -747,16 +760,14 @@
               return;
             }
             state.offline = true;
+            state.denied = false;
             state.lastError = '正在平滑升级设备凭证，将自动重试';
             state.pollInFlight = false;
             renderIfChanged();
             return;
           }
           if (isUncertainRes(adoptRes)) {
-            state.offline = true;
-            state.lastError = displayResError(adoptRes, '正在平滑升级设备凭证，将自动重试');
-            state.pollInFlight = false;
-            renderIfChanged();
+            markSyncFailed(adoptRes, '正在平滑升级设备凭证，将自动重试');
             return;
           }
           clearAdoptClientKey();
@@ -787,10 +798,7 @@
   function enrollNewPairCode() {
     apiRequest('POST', '/api/room-terminal/panel-device/enroll', '{}', function (res) {
       if (!isOkRes(res)) {
-        state.offline = true;
-        state.lastError = displayResError(res, '领取 6 位设备码失败');
-        state.pollInFlight = false;
-        renderIfChanged();
+        markSyncFailed(res, '领取 6 位设备码失败');
         return;
       }
       var st = parseDeviceState(res.json);
@@ -807,14 +815,13 @@
   function fetchBoundViewAfterPair(st) {
     state.deviceState = st;
     apiRequest('GET', '/api/room-terminal', null, function (viewRes) {
-      if (isOkRes(viewRes)) {
-        state.view = parseTerminalView(viewRes.json);
-        state.offline = false;
-        state.lastError = '';
-      } else {
-        state.offline = true;
-        state.lastError = displayResError(viewRes, '已绑定房间，正在同步本房钟单…');
+      if (!isOkRes(viewRes)) {
+        markSyncFailed(viewRes, '已绑定房间，正在同步本房钟单…');
+        return;
       }
+      state.view = parseTerminalView(viewRes.json);
+      state.offline = false;
+      state.lastError = '';
       state.pollInFlight = false;
       renderIfChanged();
     });
@@ -851,7 +858,7 @@
       state.undoKind,
       pExt ? pExt.key : '',
       pCall ? pCall.key : '',
-      state.offline ? '1' : '0',
+      state.offline ? (state.denied ? '2' : '1') : '0',
       state.lastError
     ];
     if (state.deviceState) {
@@ -897,6 +904,7 @@
       elRoomTitle.textContent = '包房钟控 · 汤崎';
     }
     if (state.offline) {
+      elOfflinePill.textContent = state.denied ? '没有权限' : '连接中断';
       elOfflinePill.className = 'offline-pill';
     } else {
       elOfflinePill.className = 'offline-pill hidden';
@@ -959,10 +967,10 @@
       actOff.appendChild(btnOff);
       card.appendChild(actOff);
     } else if (state.offline && (!st || st.state !== 'pending' || !st.code)) {
-      card.appendChild(el('div', 'pair-title pair-title-warn', '暂时连不上门店系统'));
+      card.appendChild(el('div', 'pair-title pair-title-warn', state.denied ? '没有权限' : '暂时连不上门店系统'));
       card.appendChild(el('div', 'pair-desc', (state.lastError || '网络未连接或服务器正在重启') + '（' + currentOrigin() + '）'));
       var actNet = el('div', 'pair-actions');
-      var btnNet = el('button', 'btn-primary', '立即重试连接');
+      var btnNet = el('button', 'btn-primary', state.denied ? '再试一次' : '立即重试连接');
       btnNet.type = 'button';
       btnNet.addEventListener('click', function () {
         syncTerminal();
