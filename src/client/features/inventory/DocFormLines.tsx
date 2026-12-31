@@ -14,7 +14,7 @@ import {
 import { cn } from '../../lib/utils';
 import { useState, type ReactNode } from 'react';
 import { Badge, Button, IconButton, Input, MoneyInput, Select } from '../../components/ui';
-import { receiptMeasureInfo, receiptUnitTier, type Row } from './docLineValue';
+import { receiptMeasureInfo, type Row } from './docLineValue';
 import type { ReceiptPriceHint } from '@shared/receipt-price';
 import type { LineDraft } from './docDraft';
 import { QTY_LABEL } from './docFormLabels';
@@ -365,7 +365,16 @@ function ReceiptCells({
   const caption = (text: string) => <span className="mb-1 block text-[12px] font-semibold text-ink-3 @5xl:hidden">{text}</span>;
   // 计量方式与点数单位（2026-12-13）：数量框的两档单位跟着走
   const mi = receiptMeasureInfo(m, line);
-  const tier = receiptUnitTier(m, mi);
+  const tier = row.receiptTier;
+  if (!tier)
+    return (
+      <div className="col-span-full flex items-center justify-between gap-2 text-[13px] text-clay">
+        <span>
+          {m.name} · {row.error}
+        </span>
+        {remove}
+      </div>
+    );
   // 换了点数单位：按原来的大单位填的数不能当成新单位的数，清掉重填（与数量框换单位先问一句是同一个顾虑，8.2.32 R9）
   const clearPack = (q: QtyEntry): QtyEntry => (q.unit === 'pack' && q.text.trim() ? { text: '', unit: 'pack' } : q);
   const pickMeasure = (k: ReceiptMeasure) => {
@@ -441,7 +450,7 @@ function ReceiptCells({
           )}
           {place.extra && (
             <Badge tone="yuzu" className="h-6">
-              采购单以外另加
+              未关联采购行
             </Badge>
           )}
         </div>

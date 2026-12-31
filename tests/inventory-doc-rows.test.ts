@@ -1,7 +1,7 @@
 import { expect, test } from 'vitest';
 import type { InvDoc, InvDocType, Material } from '../src/shared/inventory';
-import type { PurchaseOrder } from '../src/shared/purchasing';
-import { blankLine, type LineDraft } from '../src/client/features/inventory/docDraft';
+import type { PoLine, PurchaseOrder } from '../src/shared/purchasing';
+import { blankLine, formFromDoc, poPack, type LineDraft } from '../src/client/features/inventory/docDraft';
 import { resolveDocRows } from '../src/client/features/inventory/docLineValue';
 
 type Context = Parameters<typeof resolveDocRows>[1];
@@ -70,4 +70,21 @@ test('采购单全部加载后才禁止以额外行重复收货，检查覆盖�
   const line = { delivered: base('2') };
   expect(row('receipt', line, { pos, posReady: false }).ready).toBe(true);
   expect(row('receipt', line, { pos, posReady: true }).error).toContain('采购单带出');
+});
+
+test('采购单一箱 12 瓶，档案改成一包 6 瓶后，重开收货草稿仍按原箱计价，另填的点数单位优先', () => {
+  const pl = { id: 15, materialId: 7, inventoryUnit: '瓶', purchaseUnit: '箱', factorMilli: 12000, baseQtyMilli: 12000, receivedMilli: 0, priceCents: 12000 } as PoLine;
+  const current = { ...material, purchaseUnit: '包', purchaseFactorMilli: 6000 };
+  const materials = new Map([[7, current]]);
+  const over = { materials, poLines: new Map([[pl.id, pl]]), showPrice: true };
+  const draft = { poLineId: pl.id, delivered: { unit: 'pack' as const, text: '1' } };
+  expect(row('receipt', draft, over)).toMatchObject({ ready: true, delivered: { milli: 12000 }, accepted: { milli: 12000 }, amount: 12000 });
+  const doc = { docType: 'receipt', lines: [{ ...poPack(pl), materialId: 7, poLineId: pl.id, deliveredMilli: 12000, qtyMilli: 6000 }] } as InvDoc;
+  const edit = formFromDoc(doc, materials).lines[0]!;
+  expect(edit.delivered).toEqual(draft.delivered);
+  expect(edit.accepted).toEqual({ unit: 'pack', text: '0.5' });
+  expect(row('receipt', edit, { ...over, poLines: new Map([[pl.id, { ...pl, factorMilli: 6000 }]]) })).toMatchObject({ ready: false, error: expect.stringContaining('包装已变') });
+  expect(row('receipt', draft, { ...over, poLines: new Map() })).toMatchObject({ ready: false, error: '正在核对采购单' });
+  expect(row('receipt', { ...draft, measure: 'custom', measureUnit: '托', measureFactor: '4' }, over)).toMatchObject({ ready: true, accepted: { milli: 4000 }, amount: 4000 });
+  expect(row('receipt', draft, { ...over, materials: new Map([[7, { ...current, inventoryUnit: '罐' }]]) })).toMatchObject({ ready: false, error: expect.stringContaining('库存单位') });
 });

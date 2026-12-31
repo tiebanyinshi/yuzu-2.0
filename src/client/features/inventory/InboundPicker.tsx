@@ -10,6 +10,7 @@ import { Link } from 'react-router';
 import { FilePlus2, Plus, ScanLine, Search } from 'lucide-react';
 import { MATERIAL_ARCHIVE_PATH } from '@shared/erp';
 import type { Material } from '@shared/inventory';
+import type { PoLine } from '@shared/purchasing';
 import { feedScanKey, type ScanBurst } from '@shared/inbound';
 import { cn } from '../../lib/utils';
 import { inboundChoices, matchingCode, pickedBarcode, unitHint } from './inboundChoice';
@@ -57,7 +58,7 @@ export const InboundPicker = forwardRef<
     materials: Material[];
     /** barcode：扫码（或输入的正是条形码）带入时扫到的码，保存时服务端核对与档案一致 */
     onPick: (m: Material, o: { barcode: string | null }) => void;
-    /** 已在单据里的行数（同一物品可以再加一行，放不同货架） */
+    dueLines?: ReadonlyMap<number, PoLine[]>;
     countOf?: (materialId: number) => number;
     /** 有维护档案权限（inventory.master）才给「去建档」 */
     canCreate: boolean;
@@ -67,7 +68,7 @@ export const InboundPicker = forwardRef<
     initialQuery?: string;
     className?: string;
   }
->(function InboundPicker({ materials, onPick, countOf, canCreate, returnTo, initialQuery = '', className }, ref) {
+>(function InboundPicker({ materials, onPick, countOf, dueLines, canCreate, returnTo, initialQuery = '', className }, ref) {
   const [q, setQ] = useState(initialQuery);
   const input = useRef<HTMLInputElement>(null);
   const { list, warning } = useMemo(() => inboundChoices(materials, q), [materials, q]);
@@ -76,6 +77,14 @@ export const InboundPicker = forwardRef<
     if (initialQuery) writePendingQuery(null);
   }, [initialQuery]);
 
+  const actionHint = (m: Material) => {
+    const count = countOf?.(m.id) ?? 0;
+    if (!dueLines) return count ? `已有 ${count} 行，再加一行` : null;
+    const matches = dueLines.get(m.id);
+    if (!matches) return '无待收采购行';
+    if (matches.length > 1) return '选择采购行';
+    return count ? '定位采购行' : '加回采购行';
+  };
   const pick = (m: Material | undefined, text: string) => {
     if (!m) return;
     onPick(m, { barcode: pickedBarcode(m, text) });
@@ -120,6 +129,10 @@ export const InboundPicker = forwardRef<
           <input
             ref={input}
             {...combo.input}
+            onBlur={(e) => {
+              // 选行弹窗关闭时焦点经搜索框移到数量框，别让下拉菜单遮住明细。
+              if (e.relatedTarget && !combo.wrap.current?.contains(e.relatedTarget)) combo.setOpen(false);
+            }}
             aria-activedescendant={combo.open && list[cursor] ? `${combo.list.id}-${cursor}` : undefined}
             data-inbound-picker=""
             data-testid="inbound-picker"
@@ -157,7 +170,9 @@ export const InboundPicker = forwardRef<
                   </li>
                 )}
                 {list.map((m, i) => {
-                  const n = countOf?.(m.id) ?? 0;
+                  const hint = actionHint(m);
+                  const matches = dueLines?.get(m.id);
+                  const pl = matches?.length === 1 ? matches[0] : undefined;
                   const former = matchingCode(m.formerCodes, q);
                   return (
                     <li
@@ -176,7 +191,7 @@ export const InboundPicker = forwardRef<
                           <span>{m.name}</span>
                           {m.brand && <span className="text-[13px] text-ink-2">{m.brand}</span>}
                           {m.specification && <span className="text-pine">{m.specification}</span>}
-                          <span className="ml-auto text-[13px] text-ink-2">{unitHint(m)}</span>
+                          <span className="ml-auto text-[13px] text-ink-2">{pl ? unitHint({ ...pl, purchaseFactorMilli: pl.factorMilli }) : dueLines ? m.inventoryUnit : unitHint(m)}</span>
                         </span>
                         <span className="flex flex-wrap gap-x-3 text-[12px] text-ink-3">
                           <span className="num font-semibold">{m.code}</span>
@@ -190,7 +205,7 @@ export const InboundPicker = forwardRef<
                               条码 <span className="num">{m.barcode}</span>
                             </span>
                           )}
-                          {n > 0 && <span className="ml-auto">已有 {n} 行，再加一行</span>}
+                          {hint && <span className="ml-auto">{hint}</span>}
                         </span>
                       </span>
                       <Plus aria-hidden className={cn('hidden size-4 shrink-0 text-pine @sm:block', i !== cursor && 'invisible')} />
@@ -202,7 +217,7 @@ export const InboundPicker = forwardRef<
           </div>
         )}
       </div>
-      <PickByCategory materials={materials} onPick={(m) => onPick(m, { barcode: null })} extraOf={(m) => (countOf?.(m.id) ? `已有 ${countOf(m.id)} 行，再加一行` : null)} />
+      <PickByCategory materials={materials} onPick={(m) => onPick(m, { barcode: null })} extraOf={actionHint} />
     </div>
   );
 });

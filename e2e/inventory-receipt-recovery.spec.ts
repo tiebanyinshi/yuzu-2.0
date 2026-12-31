@@ -3,14 +3,6 @@ import { passPortal } from './portal';
 import { addReceiptPhoto } from './receipt-photo';
 
 const receipt = '/inventory/new/receipt';
-async function add(page: Page, code: string) {
-  const input = page.getByLabel('添加物料');
-  await input.fill(code);
-  await input.press('Enter');
-  const qty = page.getByRole('textbox', { name: /^送达数量/ }).last();
-  await expect(qty).toBeFocused();
-  await qty.fill('2');
-}
 async function mockPo(page: Page, codes: string[], packs = 2, beforeFulfill?: () => Promise<void>) {
   const supplier = (await (await page.request.get('/api/inventory/suppliers')).json())[0];
   const mats = (await (await page.request.get('/api/inventory/materials')).json()) as {
@@ -108,6 +100,41 @@ test.describe('收货草稿和送达确认', () => {
     expect(await page.evaluate(() => localStorage.getItem('yuzu.invDraft.v10.receipt'))).toBe('其他记录');
   });
 
+  test('采购后换包装，重新打开本机草稿仍按原箱收货，扫码保留条码和手填实收', async ({ page }) => {
+    const po = await mockPo(page, ['M006']);
+    Object.assign(po.lines[0]!, { inventoryUnit: '瓶', purchaseUnit: '箱', baseQtyMilli: 12000, factorMilli: 12000, priceCents: 12000 });
+    const barcode = '690280100001';
+    let changed = false;
+    await page.route('**/api/inventory/materials?all=1', async (route) => {
+      const response = await route.fetch();
+      const rows = await response.json();
+      for (const m of rows) if (m.code === 'M006') Object.assign(m, { barcode, inventoryUnit: '瓶', purchaseUnit: changed ? '包' : '箱', purchaseFactorMilli: changed ? 6000 : 12000 });
+      await route.fulfill({ response, json: rows });
+    });
+    await page.goto(receipt + '?po=' + po.id);
+    const delivered = page.getByRole('textbox', { name: '送达数量（箱）' });
+    const accepted = page.getByRole('textbox', { name: '合格实收（箱）' });
+    await expect(delivered).toHaveValue('1');
+    await accepted.fill('0.5');
+    changed = true;
+    await page.reload();
+    await expect(page.getByTestId('receipt-po-chip')).toContainText(po.docNo);
+    await expect(delivered).toHaveValue('1');
+    const picker = page.getByLabel('添加物料');
+    for (const code of [barcode, 'M006']) {
+      await picker.fill(code);
+      await picker.press('Enter');
+      await expect(delivered).toBeFocused();
+      await expect(accepted).toHaveValue('0.5');
+    }
+    await page.getByTestId('receipt-hold').fill('6');
+    await addReceiptPhoto(page);
+    await page.route('**/api/inventory/docs', (route) => route.abort());
+    const request = page.waitForRequest((req) => req.url().endsWith('/api/inventory/docs') && req.method() === 'POST');
+    await page.getByRole('button', { name: '确认收货' }).click();
+    expect((await request).postDataJSON().lines).toEqual([expect.objectContaining({ poLineId: po.lines[0]!.id, deliveredMilli: 12000, acceptedMilli: 6000, holdMilli: 6000, barcode })]);
+  });
+
   test('中断后刷新仍先查回，重提遇冲突不换号', async ({ page }) => {
     const po = await mockPo(page, ['M006']);
     await page.goto(receipt + '?po=' + po.id);
@@ -171,7 +198,25 @@ test.describe('收货草稿和送达确认', () => {
     await page.getByRole('button', { name: '清空重填' }).click();
     await page.getByRole('button', { name: '确认清空' }).click();
     await expect(page.getByTestId('receipt-place')).toHaveCount(1);
-    await add(page, 'M007');
+    const picker = page.getByLabel('添加物料');
+    await picker.fill('M007');
+    await picker.press('Enter');
+    await expect(page.getByText('这件物品没有待收的采购行')).toBeVisible();
+    await expect(page.getByTestId('receipt-place')).toHaveCount(1);
+    // OS21 以前已保存的手填行仍可找回，但勾选差异不能绕过采购单。
+    await page.evaluate(
+      (materialId) => {
+        const key = Object.keys(localStorage).find((k) => k.startsWith('yuzu.invDraft.v2.') && k.endsWith('.receipt'))!;
+        const draft = JSON.parse(localStorage.getItem(key)!);
+        const manual = { ...draft.form.lines[0], key: crypto.randomUUID(), materialId, poLineId: null, poId: null, poPack: undefined, delivered: { text: '2', unit: 'base' } };
+        draft.form.lines.push(manual);
+        localStorage.setItem(key, JSON.stringify(draft));
+      },
+      mats.find((m) => m.code === 'M007')!.id,
+    );
+    await page.reload();
+    await expect(page.getByTestId('receipt-po-diff-extra')).toContainText('按采购单收货');
+    await expect(page.getByTestId('receipt-po-confirm')).toHaveCount(0);
     const change = async () => {
       await page.getByTestId('receipt-supplier').click();
       await page.getByTestId('receipt-supplier-other').click();

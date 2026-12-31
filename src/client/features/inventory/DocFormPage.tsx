@@ -4,7 +4,7 @@ import { CENTRAL_WAREHOUSE_ID, COUNT_REASON_LABELS, INV_DOC_META, type InvDoc, t
 import { useCan, useReasons, useSession } from '../../lib/session';
 import { useDepartments, useInvDoc, useInvalidateInventory, useShelfStock, useWarehouses } from './queries';
 import { useDeptDoc, useInvalidateDept } from '../dept-stock/queries';
-import { type LineDraft, type FormState, formPoIds, blankLine, blankForm, formFromDoc } from './docDraft';
+import { type LineDraft, type FormState, formPoIds, blankLine, blankForm, formFromDoc, poPack } from './docDraft';
 import { useEffect, useId, useLayoutEffect, useMemo, useRef, useState } from 'react';
 import { PageHeader } from '../../components/AppShell';
 import { Button, Field, Input, Notice, Select, Skeleton, Spinner } from '../../components/ui';
@@ -21,7 +21,7 @@ import { seesReceiptPrices } from '@shared/receipt-price';
 import { useReceiptPriceHints } from './receipt-price-queries';
 import { receiptMeasureInfo, type Row, resolveDocRows } from './docLineValue';
 import { consumptionNoteMissing } from '@shared/supply';
-import { parseQty } from '@shared/quantity';
+import { formatQty, parseQty } from '@shared/quantity';
 import { cn } from '../../lib/utils';
 import { ArrowLeft, CircleAlert, CircleCheck, Eraser, RotateCw } from 'lucide-react';
 import { INTRO, URGENT_INTRO, DEPT_INTRO, OUTBOUND, NOTE_SPAN } from './docFormLabels';
@@ -260,9 +260,10 @@ function DocForm({
   /** 勾选了要批量指定货架的行 */
   const [picked, setPicked] = useState<Set<string>>(() => new Set());
   const inboundRef = useRef<InboundPickerHandle>(null);
+  const [pick, setPick] = useState<{ m: Material; barcode: string | null } | null>(null);
   const [pendingQuery] = useState(() => (receiptForm ? readPendingQuery() : ''));
   // 扫码防串（P01、IB11）：焦点在数量、单价等框里时扫进来的码撤回原样，交给物品输入栏查
-  useScanCapture((code) => inboundRef.current?.scan(code), receiptForm && !locked);
+  useScanCapture((code) => inboundRef.current?.scan(code), receiptForm && !locked && !pick);
   const setShelf = (keys: Set<string>, shelf: string) => setForm((f) => ({ ...f, lines: f.lines.map((l) => (keys.has(l.key) ? { ...l, shelf, shelfTouched: true } : l)) }));
 
   const patch = (p: Partial<FormState>) => setForm((f) => ({ ...f, ...p }));
@@ -281,12 +282,21 @@ function DocForm({
 
   // 加入物料后把焦点交给新行的数量框：在提交渲染后同步移动，连续快速输入也不会落回搜索框
   const focusNext = useRef<string | null>(null);
-  useLayoutEffect(() => {
+  const focusQty = () => {
     if (!focusNext.current) return;
     const el = qtyRefs.current.get(focusNext.current);
-    if (el) {
-      el.focus();
-      focusNext.current = null;
+    focusNext.current = null;
+    el?.focus();
+  };
+  // 弹窗关闭时会先把焦点还给搜索框，选行后等归还完成再定位。
+  const fromDialog = useRef(false);
+  useLayoutEffect(() => {
+    if (!fromDialog.current) focusQty();
+  });
+  useEffect(() => {
+    if (fromDialog.current) {
+      fromDialog.current = false;
+      focusQty();
     }
   });
   const addMaterial = (m: Material, over: Partial<LineDraft> = {}) => {
@@ -357,17 +367,17 @@ function DocForm({
   const poOfLine = new Map(pos.flatMap((p) => p.lines.map((l) => [l.id, p] as const)));
   /** 采购单的一行带进明细：送达默认按剩余数量（能整箱时按箱），单价取采购单 */
   const poDraftLine = (p: PurchaseOrder, l: PoLine) => {
-    const m = materials.get(l.materialId) ?? { purchaseFactorMilli: l.factorMilli };
-    const remaining = qtyEntryFromMilli(poLineDue(l) - l.receivedMilli, m, 'pack');
+    const remaining = qtyEntryFromMilli(poLineDue(l) - l.receivedMilli, { purchaseFactorMilli: l.factorMilli }, 'pack');
     return blankLine(l.materialId, {
       poLineId: l.id,
       poId: p.id,
+      poPack: poPack(l),
       delivered: remaining,
       accepted: remaining,
       shelf: defaultShelf(materials.get(l.materialId)),
     });
   };
-  // 每张采购单只带出一次：删掉的行不会因为重新取回采购单又冒出来；移出一张只清掉它带出的行，手工加的行留着（2026-12-07 P02：关联采购单后还能另加物料）
+  // 每张采购单只带出一次。移出一张只清掉它带出的行，保留旧草稿的手填行。
   const filledPos = useRef(new Set<number>(initial.lines.length > 0 ? formPoIds(initial) : []));
   const addPo = (id: number) =>
     setForm((f) => {
@@ -398,13 +408,32 @@ function DocForm({
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [posKey]);
 
-  /** 选的物品在关联的采购单里、那一行还没在单上（删掉后又想收）：接回采购单那一行，按采购单单价 */
-  const poLineFor = (m: Material): Partial<LineDraft> => {
-    for (const p of pos) {
-      const pl = p.lines.find((x) => x.materialId === m.id && !form.lines.some((l) => l.poLineId === x.id));
-      if (pl) return { poLineId: pl.id, poId: p.id };
+  // OS21：总仓按未收齐的采购行找货。一个 SKU 可能来自几张单，也可能在同一单有几行。
+  const dueLines = new Map<number, PoLine[]>();
+  for (const pl of poLines.values()) {
+    if (poLineDue(pl) <= pl.receivedMilli) continue;
+    const group = dueLines.get(pl.materialId);
+    if (group) group.push(pl);
+    else dueLines.set(pl.materialId, [pl]);
+  }
+  const pickLine = (m: Material, barcode: string | null, pl: PoLine) => {
+    fromDialog.current = !!pick;
+    setPick(null);
+    const existing = form.lines.find((l) => l.poLineId === pl.id);
+    if (existing) {
+      focusNext.current = existing.key;
+      patchLine(existing.key, { barcode: barcode ?? existing.barcode });
+    } else {
+      addMaterial(m, { barcode, shelf: defaultShelf(m), poLineId: pl.id, poId: poOfLine.get(pl.id)!.id, poPack: poPack(pl) });
     }
-    return {};
+  };
+  const pickReceipt = (m: Material, { barcode }: { barcode: string | null }) => {
+    if (!poReceipt) return addMaterial(m, { barcode, shelf: defaultShelf(m) });
+    if (!posReady) return toast({ tone: 'info', title: '请等采购单加载后再选物品' });
+    const matches = dueLines.get(m.id);
+    if (!matches) return toast({ tone: 'error', title: '这件物品没有待收的采购行', body: '请核对采购单和物品编号。' });
+    if (matches.length === 1) pickLine(m, barcode, matches[0]!);
+    else setPick({ m, barcode });
   };
   /** 核对提醒里的「加回来」：接回删掉的采购单行 */
   const restorePoLine = (d: Extract<ReceiptDiff, { kind: 'missing' }>) => {
@@ -706,6 +735,27 @@ function DocForm({
       <div className="scroll-thin min-h-0 flex-1 overflow-y-auto">
         <div className={cn('mx-auto w-full max-w-[1180px] space-y-4 px-5 py-5 md:px-7', receiptForm && 'space-y-3 px-3 py-3')}>
           {notice}
+          <Dialog open={!!pick} onClose={() => setPick(null)} title="选择采购行" description={pick?.m.name}>
+            <div className="space-y-2">
+              {pick &&
+                dueLines.get(pick.m.id)?.map((pl) => (
+                  <button
+                    type="button"
+                    key={pl.id}
+                    className="tap relative block min-h-11 w-full rounded-md border border-line px-3 py-2 text-left text-[14px] hover:bg-pine-tint"
+                    onClick={() => pickLine(pick.m, pick.barcode, pl)}
+                  >
+                    <span className="font-bold">
+                      {poOfLine.get(pl.id)!.docNo} · 第 {pl.lineNo} 行
+                    </span>
+                    <span className="block text-ink-2">
+                      未到 {formatQty(poLineDue(pl) - pl.receivedMilli)} {pl.inventoryUnit}
+                      {pl.spec && ` · ${pl.spec}`}
+                    </span>
+                  </button>
+                ))}
+            </div>
+          </Dialog>
           <Dialog
             open={!!supplierChange}
             onClose={() => setSupplierChange(null)}
@@ -721,7 +771,7 @@ function DocForm({
               </>
             }
           >
-            将移出 {poIds.length} 张采购单和带出的 {form.lines.filter((l) => l.poLineId !== null).length} 行。手工添加的物品会保留，请重新核对价格和供货方。
+            将移出 {poIds.length} 张采购单和带出的 {form.lines.filter((l) => l.poLineId !== null).length} 行。手填行会保留，请按新采购单核对。
           </Dialog>
           <Dialog
             open={discard}
@@ -925,7 +975,8 @@ function DocForm({
                   canCreate={can('inventory.master')}
                   returnTo={location.pathname + location.search}
                   initialQuery={pendingQuery}
-                  onPick={(m, o) => addMaterial(m, { barcode: o.barcode, shelf: defaultShelf(m), ...poLineFor(m) })}
+                  dueLines={poReceipt ? dueLines : undefined}
+                  onPick={pickReceipt}
                 />
               </div>
             )}

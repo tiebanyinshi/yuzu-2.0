@@ -43,6 +43,8 @@ export interface LineDraft {
   lineId?: number | null;
   /** 按采购单收货：对应的采购单行（按采购单收货时另加的物料为空，2026-12-07 IB7） */
   poLineId: number | null;
+  /** 采购单改版可能沿用原行号。重开时先核对原包装，旧本机草稿没有这一项。 */
+  poPack?: Pick<InvDoc['lines'][number], 'inventoryUnit' | 'purchaseUnit' | 'factorMilli'>;
   /** 那一行采购单行属于哪张采购单（几张一起收，2026-12-12）；升级前的草稿没有，按取回的采购单查 */
   poId?: number | null;
   /** 这一行进哪个仓（2026-12-12）：表头「入库仓库」不选、逐行选时才看；空 = 总仓 */
@@ -60,6 +62,10 @@ export interface LineDraft {
   /** 盘点差异的原因类别与说明（v0.7.30：大差异的行提交时必须写） */
   diffReason?: CountReason | '';
   diffNote?: string;
+}
+
+export function poPack({ inventoryUnit, purchaseUnit, factorMilli }: NonNullable<LineDraft['poPack']>) {
+  return { inventoryUnit, purchaseUnit, factorMilli };
 }
 
 export interface FormState {
@@ -156,7 +162,8 @@ export function formFromDoc(doc: InvDoc, materials: Map<number, Material>): Form
       const m = materials.get(l.materialId) ?? { purchaseFactorMilli: l.factorMilli };
       const enteredPack = l.enteredUnit && l.enteredUnit === l.purchaseUnit && l.enteredUnit !== l.inventoryUnit;
       // 按自定义单位（或另选的重量单位）点的收货行（2026-12-13）：数量按当时的单位带回来
-      const tier = l.measureUnit && l.measureFactorMilli ? { purchaseFactorMilli: Number(l.measureFactorMilli) } : m;
+      const pack = l.poLineId == null ? undefined : poPack(l);
+      const tier = { purchaseFactorMilli: l.measureUnit && l.measureFactorMilli ? Number(l.measureFactorMilli) : (pack?.factorMilli ?? m.purchaseFactorMilli) };
       return blankLine(l.materialId, {
         qty: qtyEntryFromMilli(doc.docType === 'count' ? l.countedMilli : l.qtyMilli, m, enteredPack ? 'pack' : 'base'),
         delivered: qtyEntryFromMilli(l.deliveredMilli, tier, 'pack'),
@@ -174,6 +181,7 @@ export function formFromDoc(doc: InvDoc, materials: Map<number, Material>): Form
         sourceLineId: l.sourceLineId,
         lineId: l.id,
         poLineId: l.poLineId,
+        poPack: pack,
         shelf: l.shelf ?? '',
         bookMilli: l.bookMilli,
         stale: l.stale,

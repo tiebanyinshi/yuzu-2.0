@@ -1,15 +1,13 @@
 import { isBigVariance, isWeightUnit, MEASURE_FACTOR_MAX_MILLI, MEASURE_UNIT_MAX, measureOf, receiptMeasureText, type InvDoc, type InvDocType, type Material } from '@shared/inventory';
 import type { LineDraft } from './docDraft';
 import { formatQty, lineAmountCents, parseQty } from '@shared/quantity';
-import { resolveQty } from './qtyEntry';
+import { resolveQty, type UnitInfo } from './qtyEntry';
 import { poLineDue, type PoLine, type PurchaseOrder } from '@shared/purchasing';
 import type { FormScope, useScopeData } from './docFormScope';
 import type { ReceiptPriceHint } from '@shared/receipt-price';
 import { parseYuan } from '@shared/money';
 
 // ───────────────────────── 收货的计量方式与点数单位（2026-12-13） ─────────────────────────
-
-type UnitTier = Pick<Material, 'inventoryUnit' | 'purchaseUnit' | 'purchaseFactorMilli' | 'decimals'>;
 
 /**
  * 收货行怎么点数（店主 2026-12-13「按台数、按重量，或者自定义填写单位收货」，docs/ERP_SUPPLY_1209.md 第 24 节）：
@@ -40,11 +38,11 @@ export function receiptMeasureInfo(m: Pick<Material, 'inventoryUnit' | 'weighed'
 
 type MeasureInfo = ReturnType<typeof receiptMeasureInfo>;
 
-/** 这一行数量框用的两档单位：有点数单位的换成「库存单位 / 点数单位」，还没填完整的只留库存单位，其余照物料档案（库存单位 / 采购单位） */
-export function receiptUnitTier(m: UnitTier, info: MeasureInfo): UnitTier {
-  if (!info.needsUnit) return m;
-  if (info.unit && info.factorMilli) return { inventoryUnit: m.inventoryUnit, purchaseUnit: info.unit, purchaseFactorMilli: info.factorMilli, decimals: m.decimals };
-  return { inventoryUnit: m.inventoryUnit, purchaseUnit: m.inventoryUnit, purchaseFactorMilli: 1000, decimals: m.decimals };
+// 显式点数单位优先；普通采购行按下单时的包装，其他行照档案。显示和解析共用这一份。
+function receiptUnitTier(m: UnitInfo, info: MeasureInfo, pl?: PoLine): UnitInfo {
+  const { inventoryUnit, decimals } = m;
+  if (info.needsUnit) return { inventoryUnit, decimals, purchaseUnit: info.unit ?? inventoryUnit, purchaseFactorMilli: info.factorMilli ?? 1000 };
+  return pl ? { inventoryUnit, decimals, purchaseUnit: pl.purchaseUnit, purchaseFactorMilli: pl.factorMilli } : m;
 }
 
 // ───────────────────────── 明细行 ─────────────────────────
@@ -73,6 +71,7 @@ export interface Row {
   price?: number | null;
   srcLine?: InvDoc['lines'][number];
   poLine?: PoLine;
+  receiptTier?: UnitInfo;
 }
 
 /** 输入仅含本次渲染的单据、库存快照与已取得的权限结果。逐行计算不发请求，不写草稿。 */
@@ -115,6 +114,7 @@ export function resolveDocRows(lines: readonly LineDraft[], { type, materials, s
     let accepted: ReturnType<typeof resolveQty> | null = null;
     let delivered: ReturnType<typeof resolveQty> | null = null;
     let price: number | null = null;
+    let receiptTier: UnitInfo | undefined;
 
     switch (type) {
       case 'opening':
@@ -164,11 +164,19 @@ export function resolveDocRows(lines: readonly LineDraft[], { type, materials, s
         break;
       case 'receipt': {
         const pl = l.poLineId ? poLines.get(l.poLineId) : undefined;
-        // 点数单位（2026-12-13）：自定义单位、另选的重量单位放在数量框「大单位」那一档
+        // 未取回原行时不能先按当前档案显示、换算草稿。
+        if (l.poLineId != null && !pl && !posReady) return { line: l, m, error: '正在核对采购单', ready: false };
+        if (l.poLineId != null && (!pl || pl.materialId !== m.id)) return { line: l, m, error: '采购行已变，请重新选择采购单', ready: false };
+        if (pl && (pl.inventoryUnit !== m.inventoryUnit || (l.poPack && l.poPack.inventoryUnit !== pl.inventoryUnit))) {
+          return { line: l, m, error: '库存单位已变，请联系采购核对后再收货', ready: false };
+        }
+        if (pl && l.poPack && (l.poPack.purchaseUnit !== pl.purchaseUnit || l.poPack.factorMilli !== pl.factorMilli)) {
+          return { line: l, m, error: '采购单包装已变，请删除此行后重新带入', ready: false };
+        }
         const mi = receiptMeasureInfo(m, l);
-        const tier = receiptUnitTier(m, mi);
-        delivered = resolveQty(l.delivered, tier);
-        accepted = l.acceptedTouched ? resolveQty(l.accepted, tier) : delivered;
+        receiptTier = receiptUnitTier(m, mi, pl);
+        delivered = resolveQty(l.delivered, receiptTier);
+        accepted = l.acceptedTouched ? resolveQty(l.accepted, receiptTier) : delivered;
         // 单价：急采填成交价；看得到入库价格的，没有采购单的按票据填（空着按参考价），按采购单收的只在和送货单不一样时填实际价
         price = urgent || (showPrice && (!pl || l.priceMode === 'differs')) ? parseYuan(l.price) : null;
         errorText = mi.error ?? delivered.error ?? accepted.error;
@@ -244,6 +252,7 @@ export function resolveDocRows(lines: readonly LineDraft[], { type, materials, s
       delivered,
       price,
       srcLine,
+      receiptTier,
       poLine: l.poLineId ? poLines.get(l.poLineId) : undefined,
     };
   });

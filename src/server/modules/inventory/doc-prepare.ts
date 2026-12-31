@@ -186,10 +186,18 @@ export async function loadMaterials(db: Db, lines: { materialId: number }[]): Pr
   for (const mid of unique) {
     const m = map.get(mid);
     if (!m) throw unprocessable('MATERIAL_NOT_FOUND', '有物料不存在，请刷新后重试');
-    if (!m.tracked) throw unprocessable('MATERIAL_NOT_TRACKED', `「${m.name}」是候选物料，尚未纳入库存管理`);
-    if (!m.active) throw unprocessable('MATERIAL_INACTIVE', `「${m.name}」已停用`);
+    assertStockMaterial(m);
   }
   return map;
+}
+
+export function assertStockMaterial(m: Pick<MaterialInfo, 'name' | 'tracked' | 'active'>) {
+  if (!m.tracked) throw unprocessable('MATERIAL_NOT_TRACKED', `「${m.name}」是候选物料，尚未纳入库存管理`);
+  if (!m.active) throw unprocessable('MATERIAL_INACTIVE', `「${m.name}」已停用`);
+}
+
+export function assertReceiptUnit(m: Pick<MaterialInfo, 'name' | 'inventoryUnit'>, unit: string) {
+  if (m.inventoryUnit !== unit) throw conflict('RECEIPT_UNIT_CHANGED', `「${m.name}」库存单位已从${unit}改为${m.inventoryUnit}，请联系采购核对后再收货`);
 }
 
 export function checkDecimals(m: MaterialInfo, milli: number, label: string) {
@@ -632,11 +640,10 @@ export async function prepare(
         let factor = m.purchaseFactorMilli;
         let purchaseUnit = m.purchaseUnit;
         let inventoryUnit = m.inventoryUnit;
-        // 关联采购单时也能追加采购单以外的物品（2026-12-07 库存入库优化 IB7）：不带采购单行的不占采购单的未到数量，
-        // 单价带了按带的（急采、导入），没带按参考价（2026-12-13）
         if (body.purchaseOrderId && l.poLineId !== null) {
           const pl = poLines.get(l.poLineId);
-          if (!pl || pl.materialId !== m.id) throw unprocessable('PO_LINE_MISMATCH', `「${m.name}」不在这张采购单里，请另做直接收货`);
+          if (!pl || pl.materialId !== m.id) throw unprocessable('PO_LINE_MISMATCH', `「${m.name}」与采购行不符，请重新选择采购单`);
+          assertReceiptUnit(m, pl.inventoryUnit);
           const got = received.get(pl.id) ?? 0;
           const remaining = receiptRoom(m, pl.baseQtyMilli, got, settings.weighTolerancePct);
           if (l.acceptedMilli > remaining) {
