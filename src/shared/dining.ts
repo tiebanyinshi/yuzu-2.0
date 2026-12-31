@@ -745,7 +745,6 @@ export interface DiningTable {
   roomTypeId?: number | null;
 }
 
-/** 桌台看板上的一桌（用餐中的开台） */
 /** 拼台（8.1.39）：同一张桌上另外一拨客人的单；kind 同 TableSessionBrief（自助餐区拼的也是自助桌） */
 export interface SharedTableBill {
   id: number;
@@ -756,6 +755,7 @@ export interface SharedTableBill {
   kind?: TableSessionBrief['kind'];
 }
 
+/** 桌台看板上的一桌（用餐中的开台） */
 export interface TableSessionBrief {
   id: number;
   sessionNo: string;

@@ -222,7 +222,7 @@ test.describe('前端线 · 平板点餐与上菜（新版）', () => {
       await expect(ask).toContainText(`${MEAL} 已上 1/2`);
       await page.keyboard.press('Enter');
       await expect(recent).toContainText('上过的 1 份清零，还差 2 份');
-      await expect(ask).toHaveCount(0);
+      await expect(page.getByTestId('ask-panel')).toHaveCount(0);
       await page.keyboard.press('Enter');
       await pickOption(page, MEAL);
       await expect(ask).toContainText('上了几份 ·');
