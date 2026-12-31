@@ -1,7 +1,8 @@
 // 吧台、点单页敲一个号找「点给谁」（dishOrderKit.ts 的 whichTarget，两页共用）：点不了的当场说，说的是这个岗位照着就能做的（试营业前排查，2026-12-31）。
 import { expect } from 'vitest';
 import { test } from './steps';
-import { onThisTag, tableBillOf, whichTarget } from '../src/client/features/frontline/dishOrderKit';
+import { closedText, onThisTag, tableBillOf, whichTarget } from '../src/client/features/frontline/dishOrderKit';
+import { closedProblem } from '../src/client/features/frontline/orderDeskSeat';
 import type { DiningGuest, TablesBoard } from '../src/shared/dining';
 import { ALL_PERMISSIONS } from '../src/shared/permissions';
 import { positionDefaults, type BuiltinPositionKey } from '../src/shared/positions';
@@ -59,6 +60,17 @@ test('按房号找到客人、那间房没开放点单：选人这一刻就说�
     const sells = ['water', 'fruit'] as const;
     expect((await enter('ent.staff', { code: 'R201', byTag: guest({ roomClosed: rest }), sells })).said).toEqual(['房 R201 没有开放水吧、果吧点单｜水吧、果吧改敲手牌 A8061 就能下']);
     expect((await enter('ent.staff', { code: 'R201', byRoom: guest({ roomClosed: rest.slice(0, 1) }), sells })).said).toEqual([]);
+  });
+  await step('点单页一直写着、下单键上写的也是这一句：只说单里有的那几处；下得了的不写（原来照样能按，下了才被拒）', () => {
+    const g = guest({ roomClosed: rest }).value;
+    const line = (outlet: 'restaurant' | 'water' | 'fruit') => ({ dish: { outlet } });
+    expect(closedText(g)).toEqual({ title: '房 R201 没有开放餐饮、水吧、果吧点单', how: '水吧、果吧改敲手牌 A8061 就能下；餐饮要选桌台点', all: true });
+    expect(closedProblem({ kind: 'guest', g }, [line('water')])).toBe('房 R201 没有开放水吧点单：水吧改敲手牌 A8061 就能下');
+    expect(closedProblem({ kind: 'guest', g }, [line('water'), line('restaurant')])).toBe('房 R201 没有开放餐饮、水吧点单：水吧改敲手牌 A8061 就能下；餐饮要选桌台点');
+    const water = guest({ roomClosed: rest.slice(0, 1) }).value;
+    expect(closedProblem({ kind: 'guest', g: water }, [line('water'), { dish: null }])).toBeNull();
+    expect(closedText(water)!.all).toBe(false);
+    expect([closedProblem({ kind: 'guest', g }, []), closedProblem({ kind: 'table' }, [line('water')]), closedProblem(null, []), closedText(guest().value)]).toEqual([null, null, null, null]);
   });
   await step('照提示滴他的手牌：房间没开放点单的换得过去，不是「本次已刷」；别的照旧', () => {
     const target = (p: Partial<DiningGuest>) => ({ kind: 'guest' as const, g: guest(p).value });

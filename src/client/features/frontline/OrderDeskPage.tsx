@@ -76,7 +76,7 @@ import { FloorPicker, MealTabs, roomSetParts, roomSetSmall, useMenuTiers, type M
 import { cartHold, holdPartsText, sheetHold } from './orderDeskRoomSet';
 import { askCustom, customBlocked, customDishOf, customLinesOf, putCustom, stationsAt } from './orderDeskCustom';
 import { autoFocusField } from '../../lib/keysMode';
-import { askSeat, isTableDish, lacksSeat, SeatLine, seatOf, whoText } from './orderDeskSeat';
+import { askSeat, closedProblem, isTableDish, lacksSeat, RoomLine, SeatLine, seatOf, whoText } from './orderDeskSeat';
 import { OrderBar } from './orderDeskBar';
 import { holdAllBody, markBody } from './tableDeskAddons';
 import { defaultOrderOutlet, orderBackOf, orderOutletOf, roomDishFilter, roomRoute, roomSpotOf, ROOM_SPOT_PARAMS } from './orderDeskRoom';
@@ -749,7 +749,7 @@ export function OrderDeskPage() {
             ? '先完成右下角这一步'
             : route?.kind === 'problem'
               ? route.text
-              : (lineProblem ?? (cart.some((l) => l.custom) ? customBlocked({ roomOutlet: roomOrder?.outlet ?? null, buffet }) : null));
+              : (lineProblem ?? closedProblem(target, lines) ?? (cart.some((l) => l.custom) ? customBlocked({ roomOutlet: roomOrder?.outlet ?? null, buffet }) : null));
   // 抢到锁就先删掉记着的菜篮（forgetKeptCart，Codex 审查 b2fdde2）：下单途中换了页签、点单页卸下了，回来也不会把下过的菜当成没下单放回
   const submit = async () =>
     void (
@@ -1310,7 +1310,7 @@ export function OrderDeskPage() {
                   {toRoom ? `送到客房 ${target.g.roomNo}（出品单写房号）` : `送到客房 ${target.g.roomNo}？点一下`}
                 </button>
               )}
-              {target.g.deliverRoom && <p className="mt-1.5 text-[12.5px] font-semibold text-pine">送到 {target.g.deliverRoom} 房（出品单写房号）</p>}
+              <RoomLine g={target.g} spot={!!spot} />
               <SeatLine
                 open={openSeat}
                 seat={seat}

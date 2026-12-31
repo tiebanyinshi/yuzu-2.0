@@ -5,10 +5,11 @@
  *   · 送到客房、房间点单不算；娱乐部在餐厅只点酒水，不用选桌（issue #1230）。
  */
 import type { DiningGuest, MenuDish, TablesBoard } from '@shared/dining';
+import { ORDER_SWITCHES } from '@shared/room-orders';
 import { cn } from '../../lib/utils';
 import type { useToast } from '../../components/Toast';
 import type { useAsk } from './deskKit';
-import { guestAtTagTable, type FoundTarget } from './dishOrderKit';
+import { closedText, guestAtTagTable, type FoundTarget, type RoomGuest } from './dishOrderKit';
 import { FRONTLINE_PATHS } from './frontlinePaths';
 import { keepCartFor, type Target } from './orderDeskCart';
 
@@ -103,6 +104,33 @@ export async function askSeat(o: {
     if (pick === null) return null;
     if (pick === 'yes') return guestAtTagTable(t, o.toast);
   }
+}
+
+/** 单里有那间房没开放的几处的菜：下了会被拒，下单键上写为什么、该怎么点（试营业前排查，2026-12-31）；下得了的为 null */
+export function closedProblem(t: { kind: 'guest'; g: RoomGuest } | { kind: 'table' } | null, lines: readonly { dish: Pick<MenuDish, 'outlet'> | null }[]): string | null {
+  const c =
+    t?.kind === 'guest'
+      ? closedText(
+          t.g,
+          ORDER_SWITCHES.filter((o) => lines.some((l) => l.dish?.outlet === o)),
+        )
+      : null;
+  return c && `${c.title}：${c.how}`;
+}
+
+/** 按房号选的客人写一行：送到哪间房；那间房没开放点单的一直写着、写怎么点（选人时弹过同一句，弹完就没了；试营业前排查，2026-12-31） */
+export function RoomLine({ g, spot }: { g: DiningGuest; /** 从康美养生的房间点进来的：只列这间房开着的几处，不用写 */ spot: boolean }) {
+  const c = spot ? null : closedText(g, ORDER_SWITCHES);
+  return (
+    <>
+      {g.deliverRoom && !c?.all && <p className="mt-1.5 text-[12.5px] font-semibold text-pine">送到 {g.deliverRoom} 房（出品单写房号）</p>}
+      {c && (
+        <p className="mt-1.5 text-[12.5px] font-semibold text-clay" data-testid="order-room-closed">
+          {c.title}：{c.how}
+        </p>
+      )}
+    </>
+  );
 }
 
 /** 点给手牌时写一行：送到哪张桌（点一下改成自己来取）；没开台的写清楚点餐厅的菜会先问桌号 */

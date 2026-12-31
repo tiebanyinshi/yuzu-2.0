@@ -118,22 +118,28 @@ export const closedIn = (g: Pick<DiningGuest, 'roomClosed'>, sells: readonly Ord
 /** 「水吧、果吧」 */
 export const switchNames = (list: readonly { outlet: OrderSwitch }[]) => list.map((x) => ORDER_SWITCH_LABELS[x.outlet]).join('、');
 
+export type RoomGuest = Pick<DiningGuest, 'roomClosed' | 'deliverRoom' | 'tagCode'>;
+/** 按房号选的客人、那间房没开放点单的几处：哪几处、怎么点得成（选人时弹的、点单页一直写着的、下单键上的都是这一句）；都开着为 null */
+export function closedText(g: RoomGuest, sells: readonly OrderSwitch[] = ORDER_SWITCHES): { title: string; how: string; all: boolean } | null {
+  const closed = closedIn(g, sells);
+  if (!closed.length) return null;
+  const byTag = closed.filter((x) => x.byTag);
+  const byTable = closed.filter((x) => !x.byTag);
+  return {
+    title: `房 ${g.deliverRoom} 没有开放${switchNames(closed)}点单`,
+    how: [byTag.length && `${switchNames(byTag)}改敲手牌 ${g.tagCode} 就能下`, byTable.length && `${switchNames(byTable)}要选桌台点`].filter(Boolean).join('；'),
+    all: closed.length === sells.length,
+  };
+}
+
 /**
  * 点单页、吧台敲一个号找「点给谁」（pickTarget）。按房号找来的、那间房没开放点单的（休息床、按摩房这些默认都不开），选人这一刻就说、说怎么点得成
  * （试营业前排查，2026-12-31）：原来认得出客人、加得了菜，到下单才被拒（ROOM_ORDER_CLOSED）。人照样选中：看点菜单、催菜用得着
  */
 export async function whichTarget({ sells = ORDER_SWITCHES, ...o }: Parameters<typeof pickTarget>[0] & { sells?: readonly OrderSwitch[] }): Promise<FoundTarget | null> {
   const t = await pickTarget(o);
-  const closed = t?.kind === 'guest' ? closedIn(t.g, sells) : [];
-  if (t?.kind === 'guest' && closed.length) {
-    const byTag = closed.filter((x) => x.byTag);
-    const byTable = closed.filter((x) => !x.byTag);
-    o.toast({
-      tone: closed.length === sells.length ? 'error' : 'info',
-      title: `房 ${t.g.deliverRoom} 没有开放${switchNames(closed)}点单`,
-      body: [byTag.length && `${switchNames(byTag)}改敲手牌 ${t.g.tagCode} 就能下`, byTable.length && `${switchNames(byTable)}要选桌台点`].filter(Boolean).join('；'),
-    });
-  }
+  const c = t?.kind === 'guest' ? closedText(t.g, sells) : null;
+  if (c) o.toast({ tone: c.all ? 'error' : 'info', title: c.title, body: c.how });
   return t;
 }
 
