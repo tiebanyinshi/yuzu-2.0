@@ -867,6 +867,9 @@ export async function buildApp(sql: Sql, config: AppConfig): Promise<FastifyInst
         reply.header('cache-control', path.includes('/assets/') ? 'public, max-age=31536000, immutable' : 'no-cache');
       },
     });
+    // 包房钟控热页的样式、脚本写的是相对路径（面板外壳也按目录打开）：地址少了结尾的斜杠，浏览器去要 /panel.css、/panel.js，
+    // 拿回来的是门店页面，面板一直停在「连接中断」（试营业前排查，2026-12-31）。带着原来的查询参数转过去；别的静态目录没有自己的页面，不转
+    app.get('/room-panel', (req, reply) => reply.header('cache-control', 'no-cache').redirect(`/room-panel/${req.url.slice('/room-panel'.length)}`));
   }
 
   // 门店应用的安装包与更新清单（店主 2026-12-20，docs/STORE_APPS.md 第 6 节）：Windows 外壳、安卓「柚子门店」从各自连的这套实例下载、查更新，
