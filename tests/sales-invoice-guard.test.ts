@@ -124,7 +124,9 @@ describe('退过储值的充值', () => {
     expect(refunded).toBe(false);
     release();
     await holder;
-    expect((await issuing).body).toMatchObject({ status: 'issued', sourceReduced: false });
+    // 登记提交以后才另查一次详情当回复，排在后面的退储值可能刚好先提交：回复里标没标「要红冲」两种都对，
+    // 不在这里断言（#1235 的 CI 红过一次）。退储值等过登记，看上面的 refunded；最后一定标上，看下面
+    expect((await issuing).body).toMatchObject({ status: 'issued' });
     await refunding;
     expect((await api(ctx.app, ctx.owner, 'GET', `/api/erp/sales-invoices/${id}`)).body).toMatchObject({ status: 'issued', sourceReduced: true });
     expect((await api(ctx.app, ctx.clerk, 'GET', `/api/invoice-requests/source?type=recharge&id=${rc.id}`)).body.invoiceableCents).toBe(yuan(400));
