@@ -8,7 +8,7 @@ import { createElement as h } from 'react';
 import { renderToStaticMarkup } from 'react-dom/server';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { dispatchBooking } from '../src/client/features/frontline/ClockDeskPending';
-import { cantServe, changeTierOf } from '../src/client/features/frontline/roomDeskModel';
+import { bookedTierOf, cantServe, changeTierOf, dualTierOf } from '../src/client/features/frontline/roomDeskModel';
 import { useRoomOps, type RoomOpsCtx } from '../src/client/features/frontline/roomDeskOps';
 import type { BoardTechnician } from '../src/shared/clockroom';
 import type { RoomCard, RoomGuestView, RoomSessionView } from '../src/shared/room-center';
@@ -294,6 +294,23 @@ describe('钟房按预约派钟（客人到店、前台还没点）', () => {
     expect(toasts).toEqual([]);
     return sent[0];
   };
+  it('康美养生套用技师预约：预约写了档的照预约，没写的按约的这位技师的等级（以前当成专业价，资深技师的套不上）', () => {
+    const senior = idleTech(81, { grade: 'premium' });
+    const tier = bookedTierOf(FOOT, null, senior, byGrade);
+    expect(tier).toBe('premium');
+    expect(cantServe(senior, FOOT, byGrade, dualTierOf(FOOT, tier))).toBeNull();
+    expect(bookedTierOf(FOOT, null, idleTech(82), byGrade)).toBe('professional');
+    expect(bookedTierOf(FOOT, 'professional', senior, byGrade)).toBe('professional');
+    expect(bookedTierOf(FOOT, 'standard', senior, byGrade)).toBe('premium');
+    // 价格不跟等级走、没约技师、不是双价的：照旧（登记时问，或按技师的等级）
+    expect([bookedTierOf(FOOT, null, senior, noGrade), bookedTierOf(FOOT, null, null, byGrade), bookedTierOf(PLAIN, null, senior, byGrade), bookedTierOf(null, 'premium', senior, byGrade)]).toEqual([
+      null,
+      null,
+      null,
+      null,
+    ]);
+  });
+
   it('预约的是资深技师：按资深价提交；换成专业技师按专业价；价格不跟等级走的照旧按专业价', async () => {
     expect(await book(['booked'])).toMatchObject({ technicianId: 83, tier: 'premium', expectedTotal: 27800 });
     expect(await book(['#82'])).toMatchObject({ technicianId: 82, tier: 'professional', expectedTotal: 23800 });

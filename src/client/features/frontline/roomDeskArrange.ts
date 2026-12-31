@@ -69,6 +69,7 @@ import { bookedTyped, bookingClash, capacityText, fitsParty, nextStep, notIdleTe
 import {
   askNote,
   askTier,
+  bookedTierOf,
   byTechNo,
   canDo,
   blockedText,
@@ -455,9 +456,9 @@ export function useArrange(c: ArrangeCtx) {
     if (!cur) return;
     const guestItems = roomItemsFor(c.catalogItems, cur.guest.zone);
     const pickedItem = bk.itemId !== null ? (guestItems.find((i) => i.id === bk.itemId) ?? null) : null;
-    const pickedTier = pickedItem && bk.itemTier && pickedItem.prices.some((p) => p.tier === bk.itemTier) ? bk.itemTier : null;
-    const pickedDual = dualTierOf(pickedItem, pickedTier);
     const bookedTech = bk.technicianId !== null ? (techs.find((t) => t.id === bk.technicianId) ?? null) : null;
+    const pickedTier = bookedTierOf(pickedItem, bk.itemTier, bookedTech, rules);
+    const pickedDual = dualTierOf(pickedItem, pickedTier);
     const techWhy = !bookedTech
       ? null
       : !dispatchable(bookedTech)

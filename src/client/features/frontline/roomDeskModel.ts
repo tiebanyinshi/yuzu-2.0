@@ -436,6 +436,14 @@ export function dualTierFor(item: ServiceItem, tech: BoardTechnician | null, pic
   );
 }
 /**
+ * 套用技师预约时按哪一档：预约写了的照预约；没写的（「预约」页、小程序约的）双价项目按约的这位技师的等级（价格跟技师等级时），别的为 null。
+ * 以前没写的当成专业价：约了资深技师的套上去写「做不了这一档」（试营业前排查，2026-12-31）
+ */
+export function bookedTierOf(item: ServiceItem | null, tier: PriceTier | null, tech: BoardTechnician | null, rules: TechnicianRules | undefined): PriceTier | null {
+  if (item && tier && item.prices.some((p) => p.tier === tier)) return tier;
+  return item && tech && rules?.tierByGrade ? dualTierFor(item, tech) : null;
+}
+/**
  * 换项目换成双价项目时按哪一档（页面不问，docs/CRM_ROOM_FLOW.md 第 16 节「原技师做得了接着做，做不了按轮钟另派」）：
  * 接着做的（stays）跟他的等级；另派的照客人原来那一档，原来没有这一档的按专业价。价格不跟技师等级的照旧（null）。
  * 以前一律按专业价提交：资深技师手上的钟换成双价项目服务端必拒（TECHNICIAN_TIER），试营业前排查，2026-12-31
