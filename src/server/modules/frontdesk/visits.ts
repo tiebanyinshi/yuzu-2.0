@@ -24,10 +24,8 @@ import { isFreeTicket } from '@shared/checkout';
 import { TICKET_AUTH_ENABLED } from '@shared/grants';
 import { formatYuan } from '@shared/money';
 import { INCIDENT_KIND_LABELS } from '@shared/frontdesk-risk';
-import { isLockerNeedsCleaning } from '@shared/lockers';
 import { technicianText } from '@shared/technicians';
 import { consumeCheckinRiskGrant, consumeTicketGrant } from '../../auth/grants';
-import type { AppConfig } from '../../config';
 import type { Db, Tx } from '../../db';
 import { writeAudit } from '../../lib/audit';
 import type { Deps, OpContext } from '../../lib/context';
@@ -67,7 +65,7 @@ import { closeUsagesOfVisits, getUsage } from '../usages';
 import { assertTicketWindow, resolveTicketType, ticketAuthRequired, visitTicket } from './tickets';
 import { lineTechnicianSql } from '../technicians';
 import { loadVipLockerRules } from '../vip-lockers';
-import { dispatchClothesSync, liveRunStatusSql, lockerSyncLive, stageClothesSyncTx } from '../locker-sync';
+import { dispatchClothesSync, liveRunStatusSql, lockerMarksOf, lockerSyncLive, stageClothesSyncTx, type LockerBoardRow } from '../locker-sync';
 import { assertVipAllowed, consumeVipShortfalls, memberLockerGrades, vipShortfalls } from './vip';
 import { currentStoreId } from '../../lib/store-context';
 import { debtAckSql, openIncidents, prepaidSql, tagsToRecoverCount, visitHandlings } from './guest-pending-read';
@@ -842,10 +840,10 @@ export async function withMemberMarks(db: Db, board: FrontdeskBoard, date: strin
 }
 
 /** config：看这家店现在接没接柜锁桥（只数人数、不看柜锁的调用方不用给，锁故障一律当不知道） */
-export async function getBoard(db: Db, config?: AppConfig): Promise<FrontdeskBoard> {
+export async function getBoard(db: Db, config?: Deps['config']): Promise<FrontdeskBoard> {
   const guestRules = await loadGuestRules(db);
   const rows = await db<
-    (Omit<FrontdeskBoard['tags'][number], 'visit'> & {
+    (LockerBoardRow & {
       visitId: number | null;
       visitNo: string | null;
       billId: number | null;
@@ -869,8 +867,6 @@ export async function getBoard(db: Db, config?: AppConfig): Promise<FrontdeskBoa
       remarkTags: string[] | null;
       guestCategory: string | null;
       lastReleasedAt: Date | null;
-      lockerRunStatus: string | null;
-      lockerSource: string | null;
       kidBoys: number | null;
       kidGirls: number | null;
     })[]
@@ -901,11 +897,8 @@ export async function getBoard(db: Db, config?: AppConfig): Promise<FrontdeskBoa
            v.guest_category,
            -- 1 米以下儿童（店主 2026-12-17）：记在这张牌上的男童、女童现在几位（visit_kids 的增减相加，索引 visit_kids_visit_id_idx）
            kids.boys AS kid_boys, kids.girls AS kid_girls,
-           -- 泰格衣柜锁实时硬件状态（店主 2026-12-31）：发卡台自动分牌好柜先用、锁异常（lock_fault）的跳过。
-           -- 没接桥、15 分钟没再报的不透出：不然网关掉线、桥拆掉以后整店一直「离线」，一张都分不出
-           ${liveRunStatusSql(db, !!config && lockerSyncLive(config))} AS locker_run_status,
-           -- 上一位用过、还没打扫（只读）：自动分牌排在打扫过的后面，发卡台取到时提示一句
-           s.desired_source AS locker_source
+           -- 柜锁此刻的状态、上一位用过还没打扫（店主 2026-12-31，lockerMarksOf）：发卡台自动分牌的先后
+           ${liveRunStatusSql(db, !!config && lockerSyncLive(config))} AS locker_run_status, s.desired_source AS locker_source
     FROM hand_tags t
     LEFT JOIN locker_sync_states s ON s.tag_id = t.id AND s.store_id = t.store_id
     LEFT JOIN visits v ON v.tag_id = t.id AND v.status = 'open'
@@ -933,8 +926,7 @@ export async function getBoard(db: Db, config?: AppConfig): Promise<FrontdeskBoa
     serviceNote: r.serviceNote,
     cabinetTier: r.cabinetTier,
     lastReleasedAt: r.lastReleasedAt ? new Date(r.lastReleasedAt).toISOString() : null,
-    lockerFault: r.lockerRunStatus === 'comm_fault' || r.lockerRunStatus === 'lock_fault' ? (r.lockerRunStatus as 'comm_fault' | 'lock_fault') : null,
-    needsCleaning: isLockerNeedsCleaning({ inStore: r.visitId !== null, desiredSource: r.lockerSource }),
+    ...lockerMarksOf(r),
     visit: r.visitId
       ? {
           id: r.visitId,

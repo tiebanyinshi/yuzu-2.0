@@ -6,7 +6,7 @@
 //   · 双向对账：支持接收泰格主动推送（POST /api/lockers/bridge/cabinet-status）以及定时/手动拉取远端运行状态与芯片号。
 
 import { z } from 'zod';
-import { isPlaceholderTag, type TagKind, type TagZone } from '@shared/frontdesk';
+import { isPlaceholderTag, type BoardTag, type TagKind, type TagZone } from '@shared/frontdesk';
 import { CARD_UID_PATTERN, normalizeCardUid } from '@shared/frontdesk-risk';
 import {
   computeLockerSyncIssues,
@@ -141,6 +141,18 @@ export const lockerSyncLive = (config: AppConfig): boolean => canSyncForStore(co
  */
 export const liveRunStatusSql = (db: Db, live: boolean) => db`
   CASE WHEN ${live}::boolean AND s.remote_reported_at > now() - make_interval(mins => ${LOCKER_REMOTE_FRESH_MINUTES}::int) THEN s.remote_run_status END`;
+
+type LockerMarks = Pick<BoardTag, 'lockerFault' | 'needsCleaning'>;
+/** 手牌板查出来的一行：带柜锁两列——liveRunStatusSql 的状态、这张柜目标状态的来源（lockerMarksOf 换成页面要的两样） */
+export type LockerBoardRow = Omit<BoardTag, 'visit' | keyof LockerMarks> & { lockerRunStatus: string | null; lockerSource: string | null };
+/**
+ * 发卡台自动分牌要看的两样：锁离线、锁异常（锁异常的跳过）；上一位用过还没打扫的（只读，排在打扫过的后面，取到时提示一句）。
+ * 没接桥、15 分钟没再报的状态不算数：不然网关掉线、桥拆掉以后整店一直「离线」，一张都分不出
+ */
+export const lockerMarksOf = (r: Pick<LockerBoardRow, 'lockerRunStatus' | 'lockerSource'> & { visitId: number | null }): LockerMarks => ({
+  lockerFault: r.lockerRunStatus === 'comm_fault' || r.lockerRunStatus === 'lock_fault' ? r.lockerRunStatus : null,
+  needsCleaning: isLockerNeedsCleaning({ inStore: r.visitId !== null, desiredSource: r.lockerSource }),
+});
 
 /**
  * 写新来源时留住「还没打扫」的记号（SQL 片段，用在 ON CONFLICT DO UPDATE 里）：上一位走了还没打扫，又手动同步、又发牌再撤销，

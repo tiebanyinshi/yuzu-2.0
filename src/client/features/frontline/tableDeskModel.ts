@@ -107,7 +107,7 @@ export const zoneStats = (list: readonly Tile[]): ZoneStats => {
 // ───────────── 主牌（写在称呼里）、找桌 ─────────────
 
 /** 主牌的写法在 @shared/table-main-tag（收银台结手牌前按它提醒桌上还有多少没结） */
-export { MAIN_TAG_PREFIX, mainTagLabel, mainTagOf } from '@shared/table-main-tag';
+export { mainTagLabel, mainTagOf } from '@shared/table-main-tag';
 
 /** 没有收款权限的岗位按「结账」时写的：钱由谁收、客人去哪报什么（餐厅服务员没有收款权限，收银员没有桌台页的入口，两边接不上） */
 export const noCheckoutHint = (table: string) => `请客人到收银台报桌号 ${table}：收银员在收银台敲 ${table} 回车就到这张桌，再按 F8 收款`;

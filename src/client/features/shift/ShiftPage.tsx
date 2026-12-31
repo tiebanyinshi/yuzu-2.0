@@ -94,7 +94,7 @@ export function ShiftPage() {
             {list.isError && <LoadFailed className="mt-3" title="今天的班次加载失败" onRetry={() => void list.refetch()} retrying={list.isFetching} />}
             {list.isSuccess && list.data.length === 0 && <EmptyState art="calm" title="今天还没有班次" description="开班后，交班表会记在这里。" />}
             {!!list.data?.length && (
-              <ul ref={listBox} tabIndex={-1} className="mt-3 divide-y divide-line rounded-lg border border-line outline-none" data-testid="shift-list">
+              <ul ref={listBox} tabIndex={-1} className="mt-3 divide-y divide-line rounded-lg border border-line outline-none focus-visible:ring-2 focus-visible:ring-pine/40" data-testid="shift-list">
                 {list.data.map((s) => (
                   <ShiftRow key={s.id} s={s} onBehalf={others.includes(s) && s !== behalf ? () => startBehalf(s.id) : undefined} />
                 ))}
@@ -134,7 +134,7 @@ function ClosedShift({ s, onHide }: { s: ShiftRecord; onHide: () => void }) {
   const differences = shiftCashDifferences(s);
   return (
     <Card className="p-5" data-testid="shift-closed">
-      <div ref={box} tabIndex={-1} className="outline-none">
+      <div ref={box} tabIndex={-1} className="rounded-lg outline-none focus-visible:ring-2 focus-visible:ring-pine/40">
         <SectionTitle
           aside={
             <Button size="sm" variant="ghost" onClick={onHide} data-testid="shift-closed-hide">
@@ -168,7 +168,7 @@ function BehalfNotice({ shift, onCancel }: { shift: ShiftRecord; onCancel: () =>
   const box = useRef<HTMLDivElement>(null);
   useEffect(() => box.current?.focus(), []);
   return (
-    <div ref={box} tabIndex={-1} className="mb-4 outline-none">
+    <div ref={box} tabIndex={-1} className="mb-4 rounded-lg outline-none focus-visible:ring-2 focus-visible:ring-pine/40">
       <Notice
         tone="warning"
         title={`替${shiftOwner(shift)}交班：点的是${shift.drawerName ?? `${shift.staffName}钱箱`}里的钱`}

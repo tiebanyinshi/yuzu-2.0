@@ -7,7 +7,26 @@ import { expect } from 'vitest';
 import { test } from './steps';
 import type { AreaStatus } from '../src/shared/desk-areas';
 import type { BoardTag } from '../src/shared/frontdesk';
-import { cellCount, dropCode, EMPTY_CELL, eraseCell, missCell, tagIntoCells, typeCell, type CountCell, issueTabs, orderCounts, carryMarks, kidHosts, kidsLeftAfterPartial, leftAfterPartial, movedCodes, planTags, type AvoidTags, type Sex } from '../src/client/features/frontline/issueDeskModel';
+import {
+  cellCount,
+  dropCode,
+  EMPTY_CELL,
+  eraseCell,
+  missCell,
+  tagIntoCells,
+  typeCell,
+  type CountCell,
+  issueTabs,
+  orderCounts,
+  carryMarks,
+  kidHosts,
+  kidsLeftAfterPartial,
+  leftAfterPartial,
+  movedCodes,
+  planTags,
+  type AvoidTags,
+  type Sex,
+} from '../src/client/features/frontline/issueDeskModel';
 
 const tag = (code: string, zone: Sex) => ({ code, zone, kind: 'normal', active: true, locked: false, serviceStatus: 'normal', visit: null }) as unknown as BoardTag;
 const TAGS = [...Array.from({ length: 20 }, (_, i) => tag(`A${101 + i}`, 'male')), ...Array.from({ length: 6 }, (_, i) => tag(`B${201 + i}`, 'female'))];
