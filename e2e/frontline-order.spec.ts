@@ -953,6 +953,19 @@ test.describe('前端线 · 点单（新版）· 三台目标设备', () => {
           await expect(p.getByTestId('cart-0')).toContainText(SYN_DISH.name);
           await expectFits(p);
           await expectOnScreen(p, ['order-input', 'order-go', 'cart-0']);
+          // 窄屏上这一单排在整张菜单下面：底部固定「这一单 n 道」「下单」，不用滚就按得到，点左边看这一单（试营业前排查，2026-12-31）；两栏并排的尺寸不出这一条
+          const bar = p.getByTestId('order-bar-narrow');
+          if (d.mobile) {
+            await expect(p.getByTestId('order-bar-go')).toBeInViewport({ ratio: 1 });
+            await expect(p.getByTestId('order-bar-go')).toBeEnabled();
+            await expect(p.getByTestId('order-bar-cart')).toContainText('这一单 1 道');
+            await p.getByTestId('order-bar-cart').click();
+            await expect(p.getByTestId('cart-0')).toBeInViewport({ ratio: 1 });
+            // 不盖住菜单和底部的输入框、F 键
+            const [box, foot] = [await bar.boundingBox(), await p.getByTestId('order-bar').boundingBox()];
+            expect(box!.y + box!.height).toBeLessThanOrEqual(foot!.y + 1);
+            await p.getByTestId('order-input').focus();
+          } else await expect(bar).toBeHidden();
           await p.keyboard.press('Escape');
           await p.keyboard.press('Escape');
           await expect(p.getByTestId('cart-0')).toHaveCount(0);
