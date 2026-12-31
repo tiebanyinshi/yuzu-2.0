@@ -7,6 +7,7 @@ import { probe } from './workspace/probe.mjs';
 const usage = [
   '柚子系统 · 在项目根目录执行 node scripts/yuzu.mjs <命令>',
   '  status [--json]                 本地快照，离线，不更新远端引用',
+  '  dispatch <队列.json> [--night]   核对工作树与 PR，列出可并行任务，夜间至多选一项',
   '  handoff <基线>                   干净工作树 → 交接 JSON，重定向到仓库外',
   '  check <基线> <交接.json>         在目标提交重算并比较，不执行交接内容',
   '  probe <源站> <实例> <正式标签>     首页、脚本、心跳、健康与提交对照',
@@ -36,6 +37,10 @@ async function main() {
       ].join('\n'),
     );
     return;
+  }
+  if (command === 'dispatch' && (args.length === 1 || (args.length === 2 && args[1] === '--night'))) {
+    const { dispatch } = await import('./workspace/dispatch.mjs');
+    return output(dispatch(args[0], args.length === 2));
   }
   if (command === 'handoff' && args.length === 1) return output(handoff(args[0]));
   if (command === 'check' && args.length === 2) {
