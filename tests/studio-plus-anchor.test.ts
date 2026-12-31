@@ -1,7 +1,9 @@
 // 平板电子菜单「加号跟随价格（anchor: 'price'）」回归用例（不连数据库）：
 // 防止设计师把加号拖到价格旁时因菜名长短、介绍行数变化或后台换菜/扩页导致加号悬空或压盖价格。
+import { createElement } from 'react';
+import { renderToStaticMarkup } from 'react-dom/server';
 import { describe, expect, it } from 'vitest';
-import { EMENU_LAYOUTS } from '../src/shared/emenu';
+import { EMENU_LAYOUTS, type EmenuDishView, type EmenuPageView } from '../src/shared/emenu';
 import {
   addCustomLayout,
   checkStudioDoc,
@@ -24,7 +26,9 @@ import {
   validateStudioDoc,
   type StudioDoc,
 } from '../src/shared/studio';
-import { pricePlusAnchorOffset } from '../src/client/features/emenu/pages';
+import { LangProvider } from '../src/client/features/emenu/i18n';
+import { EmenuTemplatesProvider } from '../src/client/features/emenu/templates';
+import { PageCanvas, pricePlusAnchorOffset } from '../src/client/features/emenu/pages';
 
 const doc0 = (): StudioDoc => defaultStudioDoc('emenu');
 const def = (layout: string, key: string) => findSlotDef(layout, key)!;
@@ -202,5 +206,120 @@ describe('价格视觉右沿与竖直中心换算（pricePlusAnchorOffset）', (
     });
     expect(off.y).toBe(-15.5);
     expect(off.x).toBeGreaterThan(5);
+  });
+
+  it('英文长单位（如 portion）单独放大字号时自动累加单位扩宽量，防止加号压盖英文单位', () => {
+    const normal = pricePlusAnchorOffset({
+      priceOv: { dx: -0.7, dy: -17.5, size: 18 },
+      unitOv: { dx: 5.3, dy: -15 },
+      hasUnit: true,
+      digitsLen: 3,
+      unitLen: 'portion'.length,
+      unitEn: true,
+    });
+    const enlarged = pricePlusAnchorOffset({
+      priceOv: { dx: -0.7, dy: -17.5, size: 18 },
+      unitOv: { dx: 5.3, dy: -15, size: 12 },
+      hasUnit: true,
+      digitsLen: 3,
+      unitLen: 'portion'.length,
+      unitEn: true,
+    });
+    expect(normal).toEqual({ x: 5.3, y: -15.5 });
+    expect(enlarged.x).toBeGreaterThan(normal.x + 12);
+    expect(enlarged.y).toBe(-15.5);
+  });
+});
+
+describe('英文版沿用中文版面排版（不改中文像素）', () => {
+  const dish: EmenuDishView = {
+    id: 42,
+    name: '青芒油柑',
+    nameEn: 'Green Mango & Indian Gooseberry',
+    tagline: '',
+    taglineEn: '',
+    description: '清甜爽口，层次丰富。',
+    descriptionEn: 'Crisp green mango balanced with refreshing Indian gooseberry.',
+    attrs: [],
+    attrsEn: [],
+    unit: '份',
+    unitEn: 'portion',
+    imageUrl: null,
+    detailUrl: null,
+    specs: [{ itemId: 1001, label: '', labelEn: '', price: 2600, state: 'ok', remaining: null }],
+  };
+
+  it('工作台设置 name.size=16 且跟价格锚定时：中文基准 16px/16px 不变，英文基准统一为 16px/18px（杜绝 14px 占位与 16px 显字错行碰撞）', () => {
+    const templates: NonNullable<StudioDoc['templates']> = {
+      duo_mixed: {
+        'b.text': {
+          parts: {
+            name: { design: { size: 16 } },
+            price: { design: { dx: -0.7, dy: 2.5, size: 18 } },
+            unit: { design: { dx: 5.3, dy: 4 } },
+            plus: { anchor: 'price', design: { size: 15 } },
+          },
+        },
+      },
+    };
+    const page: EmenuPageView = { layout: 'duo_mixed', title: '', titleEn: '', dishes: [null, dish] };
+    const render = (lang: 'zh' | 'en') =>
+      renderToStaticMarkup(
+        createElement(
+          LangProvider,
+          { value: lang },
+          createElement(EmenuTemplatesProvider, { templates }, createElement(PageCanvas, { page, ctx: { categoryName: '鲜味', categoryNameEn: 'Seafood', open: true } })),
+        ),
+      );
+
+    const zhHtml = render('zh');
+    const enHtml = render('en');
+    // 中文保持原有 16px/16px 与双行结构不变
+    expect(zhHtml).toContain('font-size:16px;line-height:16px');
+    expect(zhHtml).toContain('data-studio-plus-anchor="price"');
+    // 英文基准与显字统一 16px/18px，不再出现 14px 占位与 18.29px 虚高行高
+    expect(enHtml).toContain('font-size:16px;line-height:18px');
+    expect(enHtml).not.toContain('font-size:14px;line-height:16px');
+    expect(enHtml).not.toContain('line-height:18.29px');
+    expect(enHtml).toContain('data-studio-plus-anchor="price"');
+  });
+
+  it('文字陈列（list_text）价格下移且加号跟价格时：中文保持 188px 原样，英文展宽至 232px 并使用 em-clamp 且不渲染空副标题', () => {
+    const templates: NonNullable<StudioDoc['templates']> = {
+      list_text: {
+        r0: {
+          parts: {
+            name: { design: { dy: -1, size: 16 } },
+            cur: { design: { dx: -196.2, dy: 62, size: 9 } },
+            price: { design: { dx: -196, dy: 59.8, size: 18 } },
+            unit: { design: { dx: -190.3, dy: 61.3 } },
+            plus: { anchor: 'price', design: { size: 15 } },
+          },
+        },
+      },
+    };
+    const page: EmenuPageView = { layout: 'list_text', title: '鲜果茶', titleEn: 'FRUIT TEA', dishes: [dish] };
+    const render = (lang: 'zh' | 'en') =>
+      renderToStaticMarkup(
+        createElement(
+          LangProvider,
+          { value: lang },
+          createElement(EmenuTemplatesProvider, { templates }, createElement(PageCanvas, { page, ctx: { categoryName: '鲜果茶', categoryNameEn: 'Fruit Tea', open: true } })),
+        ),
+      );
+
+    const zhHtml = render('zh');
+    const enHtml = render('en');
+    // 中文保持 188px 菜名行与 16px/16px 行高不动
+    expect(zhHtml).toContain('width:188px');
+    expect(zhHtml).toContain('font-size:16px;line-height:16px');
+    // 英文占满 232px、带 em-clamp、统一 16px/18px（无 13px 占位 / 18.46px 虚高）、不渲染空的 r0/en 占位
+    expect(enHtml).toContain('width:232px');
+    expect(enHtml).toContain('max-width:232px');
+    expect(enHtml).toContain('em-clamp em-en');
+    expect(enHtml).toContain('font-size:16px;line-height:18px');
+    expect(enHtml).not.toContain('line-height:18.46px');
+    expect(enHtml).not.toContain('data-studio-part="r0/en"');
+    expect(enHtml).toContain('data-studio-plus-anchor="price"');
   });
 });

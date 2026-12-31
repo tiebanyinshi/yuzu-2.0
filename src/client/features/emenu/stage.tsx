@@ -7,7 +7,19 @@
 
 import { createContext, useContext, useLayoutEffect, useMemo, useRef, useState, type CSSProperties, type ReactNode } from 'react';
 import { useBrandFont, warmEmenuFonts } from './brandFont';
-import { nextStable, STAGE_H, STAGE_W, stageLayout, ZERO_INSETS, type SafeInsets, type StableSize, type StageLayout, type ViewportNow } from './viewport';
+import {
+  nextStable,
+  shouldAllowVerticalTouchScroll,
+  STAGE_H,
+  STAGE_W,
+  stageLayout,
+  ZERO_INSETS,
+  type SafeInsets,
+  type StableSize,
+  type StageLayout,
+  type TouchScrollNode,
+  type ViewportNow,
+} from './viewport';
 import './emenu.css';
 
 export { STAGE_H, STAGE_W };
@@ -92,10 +104,31 @@ const isEditable = (el: Element | null): el is HTMLElement =>
 /** 失去焦点以后这么久之内仍当作正在输入：键盘收起（窗口变回原来的高度）比失去焦点晚一点 */
 const EDIT_GRACE_MS = 900;
 
+/** 收集触控目标到 body 之前的节点特征，判断是否允许该处局部竖向滚动 */
+function touchScrollChain(target: EventTarget | null): TouchScrollNode[] {
+  if (typeof HTMLElement === 'undefined' || typeof Node === 'undefined') return [];
+  const out: TouchScrollNode[] = [];
+  let el: HTMLElement | null = target instanceof HTMLElement ? target : target instanceof Node ? target.parentElement : null;
+  while (el && el !== document.body && el !== document.documentElement) {
+    const editable = el.tagName === 'SELECT' || isEditable(el);
+    let scrollableY = el.classList.contains('emenu-scroll') || el.dataset.emenuScroll === 'y';
+    if (!scrollableY && typeof window !== 'undefined') {
+      const oy = window.getComputedStyle(el).overflowY;
+      scrollableY = oy === 'auto' || oy === 'scroll';
+    }
+    out.push({ editable, scrollableY, scrollHeight: el.scrollHeight, clientHeight: el.clientHeight });
+    el = el.parentElement;
+  }
+  return out;
+}
+
 function readViewport(lastEditAt: number): ViewportNow {
   const vv = window.visualViewport;
   const editing = isEditable(document.activeElement) || Date.now() - lastEditAt < EDIT_GRACE_MS;
-  return { width: window.innerWidth, height: window.innerHeight, visibleTop: vv?.offsetTop ?? 0, visibleHeight: vv?.height ?? window.innerHeight, editing };
+  const pinchFree = !!vv && Math.abs(vv.scale - 1) < 0.01;
+  const width = !editing && pinchFree && vv.width > 0 ? Math.round(vv.width) : window.innerWidth;
+  const height = !editing && pinchFree && vv.height > 0 ? Math.round(vv.height) : window.innerHeight;
+  return { width, height, visibleTop: vv?.offsetTop ?? 0, visibleHeight: vv?.height ?? height, editing };
 }
 
 /** 读取 iPad Pro 11 英寸第一代等全面屏设备的实时 safe-area-inset（像素）；普通桌面与非全面屏为 0 */
@@ -167,6 +200,7 @@ export function Stage({
     };
     const update = () => {
       const now = readViewport(lastEditAt.current);
+      if (!now.editing && (window.scrollX !== 0 || window.scrollY !== 0)) window.scrollTo(0, 0);
       const safe = readSafeInsets(probeEl.current);
       stable.current = nextStable(stable.current, now);
       const el = document.activeElement;
@@ -207,6 +241,12 @@ export function Stage({
       timer = window.setTimeout(update, EDIT_GRACE_MS + 50);
       update();
     };
+    // 锁定文档根节点禁止上下滚动与 iPadOS Safari 橡皮筋露出底部空白；退出 /emenu 卸载时自动恢复
+    document.documentElement.classList.add('emenu-page-lock');
+    if (window.scrollX !== 0 || window.scrollY !== 0) window.scrollTo(0, 0);
+    const onTouchMove = (e: TouchEvent) => {
+      if (e.touches.length === 1 && !shouldAllowVerticalTouchScroll(touchScrollChain(e.target))) e.preventDefault();
+    };
     update();
     const vv = window.visualViewport;
     window.addEventListener('resize', update);
@@ -215,18 +255,21 @@ export function Stage({
     vv?.addEventListener('scroll', update);
     document.addEventListener('focusin', update);
     document.addEventListener('focusout', onFocusOut);
+    document.addEventListener('touchmove', onTouchMove, { passive: false });
     const mq = window.matchMedia?.('(prefers-reduced-motion: reduce)');
     const onMotion = () => setReduce(!!mq?.matches);
     mq?.addEventListener?.('change', onMotion);
     return () => {
       window.clearTimeout(timer);
       clearOrient();
+      document.documentElement.classList.remove('emenu-page-lock');
       window.removeEventListener('resize', update);
       window.removeEventListener('orientationchange', onOrientation);
       vv?.removeEventListener('resize', update);
       vv?.removeEventListener('scroll', update);
       document.removeEventListener('focusin', update);
       document.removeEventListener('focusout', onFocusOut);
+      document.removeEventListener('touchmove', onTouchMove);
       mq?.removeEventListener?.('change', onMotion);
     };
   }, []);
@@ -241,9 +284,9 @@ export function Stage({
     <StageContext.Provider value={{ scale: layout.scale, visible: layout.visible, keyboard: layout.keyboard, animated, bleed }}>
       <BigContext.Provider value={big}>
         <div
-          className="emenu"
-          // 高度写成稳定的那个数（不用 inset: 0）：键盘把窗口压矮时这一层不跟着变矮，舞台不会被挤
-          style={{ position: 'fixed', left: 0, top: 0, width: '100%', height: height ?? '100%', overflow: 'hidden', background: 'var(--em-bg)', ...vars }}
+          className="emenu emenu-stage-root"
+          // 非输入态贴满 100% 可视视口，彻底消除底部留白；仅在软键盘弹出时保持稳定高度防止舞台被压扁
+          style={{ position: 'fixed', left: 0, top: 0, width: '100%', height: layout.keyboard && height ? height : '100%', overflow: 'hidden', background: 'var(--em-bg)', ...vars }}
           data-motion={animated ? undefined : 'off'}
           data-brand-en={brandEn ? '' : undefined}
           data-lang={lang}

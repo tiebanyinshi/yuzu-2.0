@@ -51,7 +51,7 @@ export function EmenuTemplatesProvider({
   dishStates?: StudioDoc['dishStates'] | null;
   pages?: StudioDoc['pages'] | null;
   layouts?: StudioDoc['layouts'] | null;
-  children: ReactNode;
+  children?: ReactNode;
 }) {
   const value = useMemo(() => ({ templates: templates ?? null, dishStates: dishStates ?? null, pages: pages ?? null, layouts: layouts ?? null }), [templates, dishStates, pages, layouts]);
   return <CardsCtx.Provider value={value}>{children}</CardsCtx.Provider>;
