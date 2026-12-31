@@ -37,7 +37,7 @@ export async function teamCardOf(db: Db, visitId: number): Promise<VisitTeamCard
     LEFT JOIN group_packages p ON p.id = b.package_id
     LEFT JOIN ticket_types tt ON tt.id = b.ticket_type_id
     LEFT JOIN visit_groups g ON g.id = b.visit_group_id
-    LEFT JOIN visits mv ON mv.id = g.master_visit_id
+    LEFT JOIN visits mv ON mv.id = g.master_visit_id AND mv.status <> 'cancelled'
     LEFT JOIN hand_tags mt ON mt.id = mv.tag_id
     WHERE v.id = ${visitId} AND b.store_id = ${currentStoreId()}`;
   if (!row) return null;

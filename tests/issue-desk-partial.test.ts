@@ -188,6 +188,9 @@ test('男 / 女格：牌进单以后接着敲，从头算', async ({ step }) => 
     expect(tagIntoCells(typing, 'male', 'male', 1).male.text).toBe('3');
     expect(cellCount(tagIntoCells(typeAll(tagIntoCells(three, 'male', 'male', 1), 'male', '8002'), 'male', 'male', 2).male)).toBe(3);
     expect(dropCode(typing.male).text).toBe('3');
+    // 换到女宾再换回来：几位算定下了，再敲是重新敲（原来 1 换走再回来敲 2 成了 12 位）
+    expect(typeCell(dropCode(typeAll(EMPTY, 'male', '1').male), '2').text).toBe('2');
+    expect(dropCode(EMPTY.male).text).toBe('');
     expect([...'A8060'].reduce(eraseCell, typing.male).text).toBe('3');
   });
   await step('没找到的牌号留在格子里看得到，再敲就是下一个；几位不丢', () => {

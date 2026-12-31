@@ -266,8 +266,8 @@ export interface GroupBookingDetail extends GroupBookingSummary {
 
 /** 选项：编辑套餐清单用的项目（各档价格）与票种（1206-10） */
 export interface GroupPackageOptions {
-  /** price：项目单价（分；2026-12-04 收银需求 04 按价位区分按摩等项目）；prices：各档价格（1206-10，按标准、专业、优选排） */
-  items: { id: number; name: string; category: string; price: number; prices?: { tier: PriceTier; price: number }[] }[];
+  /** price：项目单价（分；2026-12-04 收银需求 04 按价位区分按摩等项目）；prices：各档价格（1206-10，按标准、专业、优选排）；要技师的项目档位叫「专业 / 资深」 */
+  items: { id: number; name: string; category: string; price: number; technicianRequired?: boolean; prices?: { tier: PriceTier; price: number }[] }[];
   categories: string[];
   /** price12h：12 小时档的价（分，1206-10 清单按它算） */
   ticketTypes: { id: number; name: string; price12h?: number }[];

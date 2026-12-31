@@ -80,15 +80,17 @@ describe('groupOpLabel：只认三种团队接待请求', () => {
   });
 });
 
-describe('结束接待 / 取消预订（1206-02）：带操作编号、能进本机待确认记录', () => {
+describe('结束接待 / 重新打开 / 取消预订（1206-02）：带操作编号、能进本机待确认记录', () => {
   const close = (body: Record<string, unknown>, url = '/api/group-bookings/12/close') => ({ key: KEY, method: 'POST' as const, url, body: { clientKey: KEY, ...body } });
-  it('结束不带原因、取消带原因（至少 2 个字）：认，说明按内容生成', () => {
+  it('结束、重新打开不带原因，取消带原因（至少 2 个字）：认，说明按内容生成', () => {
     expect(groupOpLabel(close({ action: 'complete' }))).toBe('结束团队接待（团队预订 #12）');
+    expect(groupOpLabel(close({ action: 'reopen' }))).toBe('重新打开团队接待（团队预订 #12）');
     expect(groupOpLabel(close({ action: 'cancel', reason: '客人改期' }))).toBe('取消团队预订 #12（客人改期）');
   });
   it('伪造的：多出字段、别的动作、取消没写原因、结束却带原因、地址带参数、没带编号，都不认', () => {
     expect(groupOpLabel(close({ action: 'complete', role: 'owner' }))).toBeNull();
-    expect(groupOpLabel(close({ action: 'reopen' }))).toBeNull();
+    expect(groupOpLabel(close({ action: 'reissue' }))).toBeNull();
+    expect(groupOpLabel(close({ action: 'reopen', reason: '顺手带的' }))).toBeNull();
     expect(groupOpLabel(close({ action: 'cancel' }))).toBeNull();
     expect(groupOpLabel(close({ action: 'cancel', reason: ' 改 ' }))).toBeNull();
     expect(groupOpLabel(close({ action: 'complete', reason: '顺手带的' }))).toBeNull();
@@ -104,6 +106,8 @@ describe('结束接待 / 取消预订（1206-02）：带操作编号、能进本
     const c = closeOp(7, '甲团', 'cancel', ' 客人改期 ');
     expect(c.body).toEqual({ clientKey: c.key, action: 'cancel', reason: '客人改期' });
     expect(groupOpLabel(c)).toBe('取消团队预订 #7（客人改期）');
+    const d = closeOp(7, '甲团', 'reopen');
+    expect([d.body, d.summary]).toEqual([{ clientKey: d.key, action: 'reopen' }, '重新打开团队接待「甲团」']);
   });
   it('发以前先存本机：存不了不发；没收到结果的留着，原样重提成功才删', async () => {
     const ops = createLocalOps('yuzu.test.groupClose', { accept: (op) => groupOpLabel(op) !== null });

@@ -117,6 +117,13 @@ export function TeamSelfDue({ visitId, stamp }: { visitId: number; stamp: string
         </span>
       </div>
     );
+  // 主手牌撤销了、还没重选的：没有谁可以转，这张照普通结账全额收（试营业前排查，2026-12-31）
+  if (!s.masterTagCode)
+    return (
+      <p className="shrink-0 border-t border-line bg-lake/5 px-5 py-2.5 text-[12.5px] text-ink-2" data-testid="team-self-due" data-no-master="1">
+        这个团现在没有主手牌，这张按上面的合计全额收；要挂主的，先在发卡台「团队」里点「设为主手牌」再结。
+      </p>
+    );
   return (
     <div className="flex shrink-0 items-end justify-between gap-3 border-t border-line bg-lake/5 px-5 py-2.5" data-testid="team-self-due">
       <span className="min-w-0 text-[12.5px] text-ink-3">

@@ -123,6 +123,7 @@ const ACTION_LABELS: Record<string, { label: string; tone: 'neutral' | 'pine' | 
   group_booking_updated: { label: '改团队预订', tone: 'yuzu' },
   group_booking_count: { label: '团队调人数', tone: 'yuzu' },
   group_booking_completed: { label: '团队结束接待', tone: 'lake' },
+  group_booking_reopened: { label: '团队重新打开', tone: 'lake' },
   group_booking_cancelled: { label: '取消团队预订', tone: 'lake' },
   group_booking_signed: { label: '团队负责人签字', tone: 'yuzu' },
   group_booking_imported: { label: '导入团队预订', tone: 'yuzu' },

@@ -60,7 +60,7 @@ import { IssueDeskGroups, IssueDeskGuestCard, IssueDeskTodos, guestCardActs } fr
 import { IssueDeskAreas, IssueDeskInput, IssueDeskOrder } from './IssueDeskOrder';
 import { ChecksDialog, FindGuestDialog } from '../frontdesk/ToolDialogs';
 import { SwapDialog } from '../frontdesk/VisitDialogs';
-import { useHeldTags, useTagClaims } from './issueDeskHolds';
+import { useHeldTags, useSentPlan, useTagClaims } from './issueDeskHolds';
 import {
   byCode,
   carryMarks,
@@ -303,7 +303,8 @@ export function IssueDeskPage() {
   const held = useHeldTags(countFor('male') + countFor('female') + manual.male.length + manual.female.length > 0, op.locked, () => board.refetch());
   // 只跟着两格的人数重算（敲牌号、读卡器打进来的字不改人数，不用每个字都重新分一遍牌）
   // eslint-disable-next-line react-hooks/exhaustive-deps
-  const plan = useMemo(() => planTags(tags, areas, countFor, pref, manual, held.avoid), [tags, areas, countFor('male'), countFor('female'), pref, manual, held.avoid]);
+  const livePlan = useMemo(() => planTags(tags, areas, countFor, pref, manual, held.avoid), [tags, areas, countFor('male'), countFor('female'), pref, manual, held.avoid]);
+  const [plan, holdPlan] = useSentPlan(livePlan, op.pending?.tagCodes);
   const allCodes = [...plan.male.codes, ...plan.female.codes];
   const typeCats = cats;
   /** 1 米以下儿童记在哪几张牌上、各几位（男童记第一张男宾牌、女童记第一张女宾牌，没有那一边的记第一张） */
@@ -809,6 +810,7 @@ export function IssueDeskPage() {
       const first = i === 0;
       const partKids = { boys: part.reduce((n, g) => n + (g.boys ?? 0), 0), girls: part.reduce((n, g) => n + (g.girls ?? 0), 0) };
       const target = groupVisit;
+      holdPlan();
       const done = await op.submit((key) => ({
         url: '/api/frontdesk/checkins',
         body: {
@@ -911,6 +913,13 @@ export function IssueDeskPage() {
     if (t.zone !== 'male' && t.zone !== 'female') return no({ tone: 'error', title: `${code} 是${ZONE_LABELS[t.zone].title}的牌`, body: '这一页只发男宾、女宾的牌' });
     const s: Sex = t.zone;
     if (manual[s].includes(code)) return no({ tone: 'info', title: `${code} 已经在这一单里了` });
+    /** 算进这一单。开着的客人卡收起来：不收的话发完又回到上一位的卡上，下一位的人数就敲进了他的「改类型」 */
+    const take = (c: string) => {
+      setManual((m) => (m[s].includes(c) ? m : { ...m, [s]: [...m[s], c] }));
+      setCells((x) => tagIntoCells(x, focus, s, new Set([...manualRef.current[s], c]).size));
+      setFocus(s);
+      setCardId(null);
+    };
     if (t.lockerFault) {
       const fault = t.lockerFault;
       const seq = ++faultAskSeq.current;
@@ -933,23 +942,13 @@ export function IssueDeskPage() {
           }
         },
         onRefresh: () => refresh(),
-        onForceAdd: (c) => {
-          const cur = manualRef.current[s];
-          if (!cur.includes(c)) {
-            setManual((m) => (m[s].includes(c) ? m : { ...m, [s]: [...m[s], c] }));
-            setCells((c) => tagIntoCells(c, focus, s, cur.length + 1));
-          }
-          setFocus(s);
-        },
+        onForceAdd: take,
         onSwipeMsg: setSwipeMsg,
         onToast: toast,
       });
       return false;
     }
-    const next = [...manual[s], code];
-    setManual({ ...manual, [s]: next });
-    setCells((c) => tagIntoCells(c, focus, s, next.length));
-    setFocus(s);
+    take(code);
     return true;
   };
   const rotate = (delta: number) => {
@@ -1319,6 +1318,7 @@ export function IssueDeskPage() {
           focus={focus}
           setFocus={(x) => {
             setKidMode(false);
+            setCells((c) => ({ ...c, [focus]: dropCode(c[focus]) }));
             setFocus(x);
           }}
           setCatMode={setCatMode}

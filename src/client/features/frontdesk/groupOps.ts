@@ -59,26 +59,27 @@ export function groupOpLabel(op: Pick<LocalOp, 'key' | 'method' | 'url' | 'body'
     if (!only(b, SIGN_FIELDS) || !text(b.signerName, 16) || typeof b.path !== 'string') return null;
     return `负责人「${b.signerName}」签字（团队预订 #${sign[1]}）`;
   }
-  // 结束接待 / 取消预订（1206-02）：结束不带原因；取消要带原因（至少 2 个字，服务端同样核对）
+  // 结束接待 / 重新打开 / 取消预订（1206-02）：结束、重新打开不带原因；取消要带原因（至少 2 个字，服务端同样核对）
   const close = CLOSE_URL.exec(op.url);
   if (close) {
     if (!only(b, CLOSE_FIELDS)) return null;
     if (b.action === 'complete' && b.reason === undefined) return `结束团队接待（团队预订 #${close[1]}）`;
+    if (b.action === 'reopen' && b.reason === undefined) return `重新打开团队接待（团队预订 #${close[1]}）`;
     if (b.action === 'cancel' && text(b.reason, 100) && (b.reason as string).trim().length >= 2) return `取消团队预订 #${close[1]}（${b.reason as string}）`;
     return null;
   }
   return null;
 }
 
-/** 结束接待 / 取消预订的一笔（1206-02）：每点一次一个新编号——都是终态，重复办按办好了算，上一次没收到结果的那条在页面上方原样重提核对 */
-export function closeOp(bookingId: number, teamName: string, action: 'complete' | 'cancel', reason?: string): Omit<LocalOp, 'createdAt' | 'staffId'> {
+/** 结束接待 / 重新打开 / 取消预订的一笔（1206-02）：每点一次一个新编号——重复办按办好了算，上一次没收到结果的那条在页面上方原样重提核对 */
+export function closeOp(bookingId: number, teamName: string, action: 'complete' | 'reopen' | 'cancel', reason?: string): Omit<LocalOp, 'createdAt' | 'staffId'> {
   const key = uuid();
   return {
     key,
     method: 'POST',
     url: `/api/group-bookings/${bookingId}/close`,
     body: action === 'cancel' ? { clientKey: key, action, reason: (reason ?? '').trim() } : { clientKey: key, action },
-    summary: `${action === 'cancel' ? '取消团队预订' : '结束团队接待'}「${teamName}」`,
+    summary: `${{ cancel: '取消团队预订', reopen: '重新打开团队接待', complete: '结束团队接待' }[action]}「${teamName}」`,
   };
 }
 

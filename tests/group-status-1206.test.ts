@@ -132,4 +132,40 @@ test('1206-02 团队都离场以后的状态', async ({ step }) => {
     // 编号格式不对的不收
     expect((await close(a.id, { clientKey: 'not-a-uuid', action: 'complete' })).status).toBe(400);
   });
+  // 试营业前排查（2026-12-31）：原来结束了没有办法再打开，拒绝的话却让人「先在预订里重新打开」，后到的人发不进这个团
+  await step('结束早了重新打开：回到接待中接着续发；原样重提不多办一次，也不会把别人后来的「结束」又打开；取消了的不能打开', async () => {
+    const close = (id: number, body: Record<string, unknown>) => api<{ status: string; error: { code: string } }>(ctx.app, ctx.clerk, 'POST', `/api/group-bookings/${id}/close`, body);
+    const status = async (id: number) => (await find(id, true))!.status;
+    const b = await booking({ businessDate: today, teamName: '结束早了的团', leaderName: '己', expectedCount: 3 });
+    await issue(b.id, ['G006']);
+    const endKey = randomUUID();
+    expect((await close(b.id, { clientKey: endKey, action: 'complete' })).body.status).toBe('completed');
+    const late = await api(ctx.app, ctx.clerk, 'POST', '/api/frontdesk/checkins', { clientKey: randomUUID(), guests: [{ tagCode: 'G007', zone: 'male' }], groupBookingId: b.id });
+    expect(late.body.error).toMatchObject({ code: 'GROUP_BOOKING_CLOSED', message: expect.stringContaining('重新打开') as unknown as string });
+
+    const reopenKey = randomUUID();
+    const back = await close(b.id, { clientKey: reopenKey, action: 'reopen' });
+    expect(back.status, JSON.stringify(back.body)).toBe(200);
+    expect(back.body.status).toBe('in_progress');
+    expect((await ctx.sql`SELECT closed_at, closed_by, close_reason FROM group_bookings WHERE id = ${b.id}`)[0]).toEqual({ closedAt: null, closedBy: null, closeReason: null });
+    expect(await find(b.id, false)).toBeDefined();
+    // 原来那次「结束」拖到现在才重提：认得编号、状态对不上，拒绝，不会又结束
+    expect((await close(b.id, { clientKey: endKey, action: 'complete' })).body.error.code).toBe('IDEMPOTENCY_MISMATCH');
+    expect(await status(b.id)).toBe('in_progress');
+    await issue(b.id, ['G007']);
+
+    // 重新打开没收到结果、这中间又结束了：原样重提按办过了算，不会又打开；记一条日志
+    expect((await close(b.id, { clientKey: randomUUID(), action: 'complete' })).body.status).toBe('completed');
+    expect((await close(b.id, { clientKey: reopenKey, action: 'reopen' })).status).toBe(200);
+    expect(await status(b.id)).toBe('completed');
+    const [logs] = await ctx.sql<{ n: number }[]>`SELECT count(*)::int AS n FROM audit_logs WHERE target_type = 'group_booking' AND target_id = ${String(b.id)} AND action = 'group_booking_reopened'`;
+    expect(logs!.n).toBe(1);
+
+    // 还没发过牌的打开以后是「预订着」；取消了的不能打开
+    const none = await booking({ businessDate: today, teamName: '没发过就结束的团', leaderName: '庚', expectedCount: 2 });
+    await close(none.id, { clientKey: randomUUID(), action: 'complete' });
+    expect((await close(none.id, { clientKey: randomUUID(), action: 'reopen' })).body.status).toBe('reserved');
+    expect((await api(ctx.app, ctx.owner, 'POST', `/api/group-bookings/${none.id}/close`, { clientKey: randomUUID(), action: 'cancel', reason: '不来了' })).status).toBe(200);
+    expect((await close(none.id, { clientKey: randomUUID(), action: 'reopen' })).body.error.code).toBe('GROUP_BOOKING_CLOSED');
+  });
 });

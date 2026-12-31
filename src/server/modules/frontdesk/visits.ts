@@ -83,18 +83,10 @@ import { arriveBookingsTx, blacklistedError, blacklistHits, loadRiskRules, lockA
 import { awayLockOf } from './away-lock';
 import { withTicketDiscount } from './ticket-line-discount';
 import { computeVisitDiscountPool } from './discount-pool';
-import { assertGroupIssuable, groupJoinTarget, linkGroupIssue, lockGroupBooking } from './group-reception';
+import { assertGroupIssuable, assertNotTeamGroup, groupJoinTarget, linkGroupIssue, lockGroupBooking } from './group-reception';
 import { visitMemberExtras } from './member-attach-read';
 import { linkLeaderReturn, lockLeaderReturn } from './team-return';
 import { lineSkuCodeSql } from '../product-sku-codes';
-
-/** 团队的同行组（8.3.38 I09）不在发卡台的「同行」里加人、退出、并组：人数、主手牌、买单方式跟着团队预订（已锁住这一组以后调用） */
-async function assertNotTeamGroup(tx: Tx, groupId: number | null, what: string) {
-  if (groupId === null) return;
-  const [g] = await tx<{ teamName: string | null }[]>`
-    SELECT b.team_name FROM visit_groups g JOIN group_bookings b ON b.id = g.group_booking_id WHERE g.id = ${groupId}`;
-  if (g) throw conflict('TEAM_GROUP', `这是团队「${g.teamName}」的同行组，不能在这里${what}；续发请到发卡台「团队」页签按预订发，单独结账在收银台只选那张牌`);
-}
 
 const clientKey = z.uuid('缺少有效的操作编号，请刷新页面后重试');
 const tagCode = z.string('请输入牌号').transform(normalizeTagCode).pipe(z.string().regex(TAG_CODE_PATTERN, '牌号格式不正确（例如 A023、1088）'));
