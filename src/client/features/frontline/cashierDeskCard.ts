@@ -4,7 +4,7 @@
 // 这一页怎么读：
 //   · 滴牌 = 敲这个牌号回车。没在结账时滴在店牌打开这一组；结账中滴别组的在店牌「加入本单」，滴本单里已有的提示「本次已刷」不再读；
 //   · 换牌、转项、并单问牌号时滴卡等于敲了牌号；代付、没收回问哪张时滴卡选上那一项；会员、团购券那一句不认刷卡；
-//   · 收款、输金额 / 原因、单项操作、补单台时不读，卡号不进框；
+//   · 收款、输金额 / 原因、单项操作、补单台时不读，卡号不进框；收款中扫到的是小程序会员码的交给页面（改用会员储值收，LM12）；
 //   · 收款明细（券码、POS 参考号）不收，扫码枪照常进框。
 import { useEffect, useRef, type RefObject } from 'react';
 import type { CheckoutDetail, CheckoutSummary } from '@shared/checkout';
@@ -93,6 +93,8 @@ interface CashierCardOptions {
     select: (id: number | null) => void;
     addScanned: (t: BoardTag) => void;
     openTag: (t: BoardTag) => void;
+    /** 收款中不读卡的时候，扫码盒扫到的这一串是不是小程序会员码（是就改用会员储值收，cashierDeskWalletPay.ts）；收下返回 true */
+    payScanned: (raw: string) => boolean;
   };
 }
 
@@ -184,6 +186,7 @@ export function useCashierDeskCard({ desk, gate, snap, set, act }: CashierCardOp
     // 要扫别的码的时候不认（扫付款码、输 POS 参考号、会员卡号、团购券码），柚子原来的对话框开着时交给对话框自己的读卡
     active: ask?.swipe !== 'off' && !gate.payStep && !gate.swapDlg && !gate.ticketDlg && !gate.toolDlg && gate.recordsId === null,
     paused: swipePausedText({ ask, paying: gate.paying, lineOp: gate.lineOp, supplement: gate.supplement }),
+    onPaused: (raw) => !ask && gate.paying && !gate.lineOp && !gate.supplement && act.payScanned(raw),
     // 一次结账（一组）是一次操作；问一句时另算
     opKey: ask ?? desk.teamKey,
     isTagCode: (c) => tags.some((t) => t.code === c),

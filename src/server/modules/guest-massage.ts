@@ -1084,12 +1084,13 @@ export function registerGuestMassageRoutes(app: FastifyInstance, deps: Deps) {
     const q = parse(CatalogLiveQuery, req.query ?? {});
     const stamp = await longPoll(req, reply, {
       waitMs: q.wait === '1' ? GUEST_MASSAGE_CATALOG_LIVE_WAIT_SECONDS * 1000 : 0,
-      read: () => guestMassageCatalogStamp(deps, bound, q.mode),
+      read: () => guestMassageCatalogStamp(deps, bound.spaceId, q.mode),
       changed: (s) => s.version !== q.since,
       sleep: waitForGuestMassageCatalogChange,
       // 有人马上要上班、下班（到点名单一定变）：提前到那一刻再查
       recheckMs: ({ nextBoundaryMs }) => Math.min(GUEST_MASSAGE_CATALOG_RECHECK_MS, nextBoundaryMs === null ? Infinity : Math.max(50, nextBoundaryMs - Date.now())),
     });
+    if (!stamp || reply.raw.destroyed) return;
     return { version: stamp.version, view: await guestMassageView(deps, bound, q.mode) } satisfies GuestMassageCatalogLivePayload;
   });
 

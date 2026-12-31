@@ -10,6 +10,7 @@ import { useQueryClient } from '@tanstack/react-query';
 import { Ban, Search } from 'lucide-react';
 import type { OaOpState } from '@shared/oa-approval';
 import { api, errorMessage, isRejected } from '../../lib/api';
+import { PENDING_NOT_SENT } from '../../lib/pendingStorage';
 import { useKeyedSubmit } from '../../lib/useSubmit';
 import { createKeyedList } from '../../lib/localList';
 import { useSession } from '../../lib/session';
@@ -52,8 +53,7 @@ export function useOaOp() {
     async <T,>(kind: OaOpKind, key: string, payload: object): Promise<T> => {
       hide(key, true);
       try {
-        if (!persist([...readAll().filter((r) => r.key !== key), { key, kind, staffId: me, createdAt: new Date().toISOString() }]))
-          throw new Error('本机浏览器保存不了这次操作的记录（存储空间已满或被禁用），为防止结果不明，这次没有提交。请清理浏览器数据或换一台电脑。');
+        if (!persist([...readAll().filter((r) => r.key !== key), { key, kind, staffId: me, createdAt: new Date().toISOString() }])) throw new Error(PENDING_NOT_SENT);
         const r = await api.post<T>(POST_URL[kind], payload);
         remove(key);
         return r;

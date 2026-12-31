@@ -5,12 +5,10 @@ import { join } from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 import type { FastifyInstance } from 'fastify';
 import { afterAll, expect } from 'vitest';
-import { buildApp } from '../src/server/app';
 import { loadConfig, type AppConfig } from '../src/server/config';
 import { createSql, type Sql } from '../src/server/db';
 import type { IntegrationsConfig } from '../src/server/integrations/config';
 import { migrate, NO_TRANSACTION_MARK, splitSimpleStatements } from '../src/server/migrate';
-import { waitForDeviceJobs } from '../src/server/modules/devices';
 import { PASSWORD, seedStore, storeIds } from './store-fixture';
 import { demoSeedWindow } from '../src/server/ops/demo-time';
 import { splitSlotKey } from '../src/shared/dining';
@@ -72,7 +70,8 @@ export async function setup(options: { keepDefaultSwitches?: boolean; integratio
   // 要走正式实现的用例（通联，tests/allinpay-scan.test.ts）自己给配置，指到本机的仿通联服务
   const config = loadConfig({ databaseUrl: TEST_DB, env: 'test', logLevel: 'silent', integrations: options.integrations ?? { mock: true, liveConfigured: [] } });
   // 并行时从迁移好的模板库整库复制一份新的；不并行时照旧清空、迁移（见 tests/test-db.ts）
-  const fresh = await recreateFromTemplate();
+  // 复制独立库时加载路由。纯升级测试不调用 setup，不需要启动整个应用的依赖。
+  const [fresh, { buildApp }] = await Promise.all([recreateFromTemplate(), import('../src/server/app')]);
   const sql = createSql(TEST_DB, { max: 20 });
   if (!fresh) {
     await dropPublicSchema(sql);
@@ -183,6 +182,7 @@ export async function withOwnerInStore<T>(ctx: TestContext, storeId: number, fn:
 
 /** 等后台的打印、贴纸任务都发完 */
 export async function settleDeviceJobs() {
+  const { waitForDeviceJobs } = await import('../src/server/modules/devices');
   await waitForDeviceJobs();
   await new Promise((r) => setTimeout(r, 50));
 }
@@ -1069,6 +1069,8 @@ export const ALL_MIGRATIONS: readonly string[] = [
   '1186_mp_invite_claim_owner_validate.sql',
   '1187_ent_bar_permissions.sql',
   '1188_front_tech_permissions.sql',
+  '1189_wallet_pay_proofs.sql',
+  '1190_wallet_pay_proofs_validate.sql',
 ];
 
 /** 从 first（含）起到最后一个迁移：升级用例从某个版本的库升级时应该应用的迁移 */

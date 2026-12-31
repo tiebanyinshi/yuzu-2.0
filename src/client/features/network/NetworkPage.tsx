@@ -192,7 +192,7 @@ export function NetworkPage() {
               {PAGE_ENTRY ? <span className="ml-2 text-[12px] text-ink-4">{PAGE_ENTRY.replace('/assets/', '')}</span> : null}
             </dd>
             <dt className="text-ink-3">本机存储</dt>
-            <dd className={cn(!storageOk && 'font-bold text-clay')}>{storageOk ? '能用（「结果待确认」存得下）' : '不能用：记账类操作会拦着不让提交，请联系店主清理浏览器数据'}</dd>
+            <dd className={cn(!storageOk && 'font-bold text-clay')}>{storageOk ? '能用（「结果待确认」存得下）' : '暂时无法保存记录。请保留浏览器数据，联系店主核对待确认记录。'}</dd>
             <ScreenRow />
             <DeviceNameRow />
           </dl>

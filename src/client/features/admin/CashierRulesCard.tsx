@@ -58,6 +58,7 @@ export function CashierRulesCard({ rules, onSaved }: { rules: FrontdeskRules | u
   const [blind, setBlind] = useState(DEFAULT_FRONTDESK_RULES.shiftBlind);
   // 收银台改版 CX74：扫码通道正常时不许手工登记微信 / 支付宝
   const [manualBlock, setManualBlock] = useState(DEFAULT_FRONTDESK_RULES.manualScanPayBlock);
+  const [walletProof, setWalletProof] = useState(DEFAULT_FRONTDESK_RULES.walletProofRequired);
   // 防并发 BK7：重复下单提醒的开关与往回看几分钟（存成一个数，0 = 关）
   const [repeatOn, setRepeatOn] = useState(true);
   const [repeatMinutes, setRepeatMinutes] = useState(String(DEFAULT_REPEAT_MINUTES));
@@ -90,6 +91,7 @@ export function CashierRulesCard({ rules, onSaved }: { rules: FrontdeskRules | u
     setBigChange(centsToInput(rules.bigChangeCents ?? 50000));
     setBlind(rules.shiftBlind ?? DEFAULT_FRONTDESK_RULES.shiftBlind);
     setManualBlock(rules.manualScanPayBlock ?? DEFAULT_FRONTDESK_RULES.manualScanPayBlock);
+    setWalletProof(rules.walletProofRequired ?? DEFAULT_FRONTDESK_RULES.walletProofRequired);
     const repeat = rules.repeatOrderMinutes ?? DEFAULT_REPEAT_MINUTES;
     setRepeatOn(repeat > 0);
     setRepeatMinutes(String(repeat || DEFAULT_REPEAT_MINUTES));
@@ -156,6 +158,7 @@ export function CashierRulesCard({ rules, onSaved }: { rules: FrontdeskRules | u
         bigChangeCents,
         shiftBlind: blind,
         manualScanPayBlock: manualBlock,
+        walletProofRequired: walletProof,
         repeatOrderMinutes: repeatValue,
         deskPresence: presence,
         deskHold: hold,
@@ -249,6 +252,10 @@ export function CashierRulesCard({ rules, onSaved }: { rules: FrontdeskRules | u
         </RuleCheck>
         <RuleCheck title="扫码通道正常时不许手工登记微信 / 支付宝" checked={manualBlock} onChange={setManualBlock} testId="rules-manual-scan-block">
           ：结账、充值要扫客人的付款码收；通道出故障（调用失败、一笔扫码收款超过 2 分钟没结果）时自动放开，手工登记的每一笔进日报
+        </RuleCheck>
+        <RuleCheck title="储值付款要当场凭证（亮会员码结账）" checked={walletProof} onChange={setWalletProof} testId="rules-wallet-proof">
+          ：用储值结账、收押金预付、登记消费之前，客人要当场亮小程序会员码（扫一下就扣，不用输消费密码）或刷会员卡；都没带的由值班经理核对手机后 4
+          位当场授权，进日报。默认开着；门店系统没配小程序会员码时扫不了码，只能刷卡或授权。不要当场凭证的关掉，关着时照旧
         </RuleCheck>
         <div className="flex flex-wrap items-center gap-x-3 gap-y-2 text-[13px] text-ink-2 sm:col-span-2">
           <label className="flex min-w-0 flex-1 basis-72 items-start gap-2">

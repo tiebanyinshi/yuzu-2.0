@@ -4,14 +4,15 @@
  *   · 撤下会员（CX66）：写原因；挂的人 15 分钟内自己撤，过了或不是挂的人先请值班经理授权（服务端再核对一次）；
  *   · 消费密码（CX61、CX63）：设、改（客人输两次；有密码的先输旧的），储值付款、储值押金之前问密码（掩码输入）；
  *     密码只随这一次请求发出，不存进「结果待确认」记录（useFrontdeskOp 的 transient）。
+ *   · 当场凭证（亮会员码结账 LM1–LM3）：后台打开「储值付款要当场凭证」以后，问密码之前先请客人亮会员码、刷卡（walletProof.tsx）；
+ *     扫会员码的不再问密码。凭证编号与密码一样只随这一次请求发出。
  * 各台只管「问一句」与刷新：ask 是那个台自己的就地问一句，onChanged 刷新那几张手牌。
  */
 import { useState, type ReactNode } from 'react';
-import { MEMBER_CARD_RE, normalizeCardNo } from '@shared/member-cards';
 import { detachNeedsGrant, PAY_PIN_LENGTH, weakPayPin, type PayPinState, type VisitMemberAttach } from '@shared/member-pin';
 import type { CashierMemberHit } from '@shared/cashier-member';
 import type { MemberAttachGrantRequest, MemberDetachGrantRequest } from '@shared/grants';
-import { MP_CODE } from '@shared/mp';
+import type { WalletAuth } from '@shared/wallet-proof';
 import { AuthorizeDialog } from '../../components/AuthorizeDialog';
 import { ErpPendingPanel } from '../../components/ErpPendingPanel';
 import { Dialog } from '../../components/Overlay';
@@ -22,7 +23,11 @@ import { ErpPendingStoreError, sendErpOp, useErpPending } from '../../lib/erpPen
 import { serverNowMs } from '../../lib/serverClock';
 import { useSession } from '../../lib/session';
 import { formatTime, uuid } from '../../lib/utils';
+import { memberProofOf } from './memberProof';
 import { useVisitOp } from './visitOps';
+import { useWalletProof } from './walletProof';
+
+export { memberProofOf };
 
 /** 两个台「就地问一句」的共同部分 */
 export type DeskAsk = (a: {
@@ -34,18 +39,8 @@ export type DeskAsk = (a: {
   swipe?: 'off';
 }) => Promise<string | null>;
 
-/** 敲进来的是什么：小程序会员码、手机号、像卡号的、别的（名字） */
-export function memberProofOf(raw: string): { kind: 'mp_code'; code: string } | { kind: 'phone'; phone: string } | { kind: 'card'; cardNo: string } | { kind: 'other' } {
-  const s = raw.replace(/[\s-]/g, '');
-  if (MP_CODE.test(s)) return { kind: 'mp_code', code: s };
-  if (/^1\d{10}$/.test(s)) return { kind: 'phone', phone: s };
-  const card = normalizeCardNo(raw);
-  if (MEMBER_CARD_RE.test(card)) return { kind: 'card', cardNo: card };
-  return { kind: 'other' };
-}
-
-/** 储值那几笔收款并进消费密码（只在发的时候并，不存进待确认记录） */
-export function withPins(pins: ReadonlyMap<number, string>) {
+/** 储值那几笔收款并进消费密码、当场凭证编号（只在发的时候并，不存进待确认记录） */
+export function withPins(pins: ReadonlyMap<number, WalletAuth>) {
   return (body: unknown): unknown => {
     if (!pins.size || !body || typeof body !== 'object') return body;
     const b = body as { payments?: unknown[] };
@@ -54,7 +49,7 @@ export function withPins(pins: ReadonlyMap<number, string>) {
       ...b,
       payments: b.payments.map((p) => {
         const w = p as { method?: string; memberId?: number; depositNo?: string };
-        return w.method === 'wallet' && w.memberId !== undefined && !w.depositNo && pins.has(w.memberId) ? { ...w, pin: pins.get(w.memberId) } : p;
+        return w.method === 'wallet' && w.memberId !== undefined && !w.depositNo && pins.has(w.memberId) ? { ...w, ...pins.get(w.memberId) } : p;
       }),
     };
   };
@@ -218,14 +213,15 @@ function PayPinSetDialog({ target, onClose }: { target: PinSet | null; onClose: 
 }
 
 /**
- * 用储值之前问消费密码（CX61，掩码输入）：桌台结账、收银台、发卡台共用。
- * askPin：没设的返回 undefined；锁着的、不输的返回 null（不用储值）；askPins：收款里储值那几笔逐位问
+ * 用储值之前问的两样：当场凭证（亮会员码结账，开关开着才问）、消费密码（CX61，掩码输入）。桌台结账、收银台、发卡台共用。
+ * askPin：什么都不用带的返回 undefined；客人不亮码、不输密码、密码锁着的返回 null（不用储值）；askPins：收款里储值那几笔逐位问
  */
 export function usePinPrompt(toast: ReturnType<typeof useToast>) {
   const [pinAsk, setPinAsk] = useState<PinAsk | null>(null);
+  const proof = useWalletProof(toast);
   const fail = (e: unknown, title: string) => toast({ tone: 'error', title, body: errorMessage(e) });
-  /** 用储值之前问消费密码（CX61）：没设的返回 undefined；锁着的、不输的返回 null（不用储值） */
-  const askPin = async (memberId: number): Promise<string | null | undefined> => {
+  /** 问消费密码（CX61）：没设的返回 undefined；锁着的、不输的返回 null（不用储值） */
+  const askPinOnly = async (memberId: number): Promise<string | null | undefined> => {
     let s: PayPinState;
     try {
       s = await api.get<PayPinState>(`/api/frontdesk/members/${memberId}/pay-pin`);
@@ -240,10 +236,20 @@ export function usePinPrompt(toast: ReturnType<typeof useToast>) {
     }
     return new Promise((resolve) => setPinAsk({ memberId, name: s.memberName, remaining: s.remaining, resolve }));
   };
+  /** 用储值之前：先要当场凭证（开关开着时），扫会员码的到此为止；刷卡、经理授权的和开关关着的，设了密码再问密码 */
+  const askPin = async (memberId: number): Promise<WalletAuth | null | undefined> => {
+    const p = await proof.askProof(memberId);
+    if (p === null) return null;
+    if (p && !p.pinRequired) return { proofId: p.id };
+    const pin = await askPinOnly(memberId);
+    if (pin === null) return null;
+    if (!p && pin === undefined) return undefined;
+    return { ...(pin ? { pin } : {}), ...(p ? { proofId: p.id } : {}) };
+  };
 
-  /** 收款里储值那几笔逐位问密码：返回会员 → 密码；有一位不输（或锁着）返回 null。团员离场时已经扣过、转过来的（带押金编号，CX103）不问 */
-  const askPins = async (payments: readonly unknown[]): Promise<Map<number, string> | null> => {
-    const pins = new Map<number, string>();
+  /** 收款里储值那几笔逐位问：返回会员 → 密码、凭证；有一位不亮码、不输（或锁着）返回 null。团员离场时已经扣过、转过来的（带押金编号，CX103）不问 */
+  const askPins = async (payments: readonly unknown[]): Promise<Map<number, WalletAuth> | null> => {
+    const pins = new Map<number, WalletAuth>();
     for (const p of payments) {
       const w = p as { method?: string; memberId?: number; depositNo?: string };
       if (w.method !== 'wallet' || w.memberId === undefined || w.depositNo || pins.has(w.memberId)) continue;
@@ -255,15 +261,18 @@ export function usePinPrompt(toast: ReturnType<typeof useToast>) {
   };
 
   const node: ReactNode = (
-    <PayPinAskDialog
-      ask={pinAsk}
-      onClose={(pin) => {
-        pinAsk?.resolve(pin);
-        setPinAsk(null);
-      }}
-    />
+    <>
+      {proof.node}
+      <PayPinAskDialog
+        ask={pinAsk}
+        onClose={(pin) => {
+          pinAsk?.resolve(pin);
+          setPinAsk(null);
+        }}
+      />
+    </>
   );
-  return { askPin, askPins, node };
+  return { askPin, askPins, askProof: proof.askProof, offerProof: proof.offer, node };
 }
 
 /** 当场授权的两种（按手机号挂、撤下会员）：授权以后接着办 */
@@ -293,13 +302,21 @@ export function useDeskMember(o: {
   const detachOp = useVisitOp('member_detach', o.visitId, o.staffName);
   const fail = (e: unknown, title: string) => toast({ tone: 'error', title, body: errorMessage(e) });
 
-  /** 挂会员的请求：服务端幂等（同一位再挂原样返回），结果不确定时原样再发一次 */
-  const post = async (x: MemberVisit, body: Record<string, unknown>, what: string) => {
-    const send = () => api.post<{ member: { name: string } | null }>(`/api/frontdesk/visits/${x.id}/member`, body);
+  /**
+   * 挂会员的请求：服务端幂等（同一位再挂原样返回），结果不确定时原样再发一次。
+   * pay（第二批 LM12）：选了会员卡付款才来挂的——扫的码、刷的卡顺手换一张储值付款的当场凭证，接着收时不用客人再亮一次
+   */
+  const post = async (x: MemberVisit, body: Record<string, unknown>, what: string, pay?: string) => {
+    const send = () => api.post<{ member: { id: number; name: string } | null }>(`/api/frontdesk/visits/${x.id}/member`, body);
     try {
       const r = await send().catch((e: unknown) => (e instanceof UncertainError ? send() : Promise.reject(e)));
+      if (pay && r.member) await prompt.offerProof(r.member.id, pay);
       o.onChanged([x.id]);
-      toast({ tone: 'success', title: `会员「${r.member?.name ?? ''}」${what}挂到手牌 ${x.tag.code}`, body: '储值、会员折扣、券按会员重新算' });
+      toast({
+        tone: 'success',
+        title: `会员「${r.member?.name ?? ''}」${what}挂到手牌 ${x.tag.code}`,
+        body: pay ? '储值、会员折扣、券按会员重新算；算好以后再按回车用储值收' : '储值、会员折扣、券按会员重新算',
+      });
       return true;
     } catch (e) {
       if (!isRejected(e)) toast({ tone: 'error', title: `不确定挂到手牌 ${x.tag.code} 上没有`, body: `${errorMessage(e)}；看一下手牌抬头有没有会员名，没有就再刷一次（重复挂不会出错）` });
@@ -340,25 +357,32 @@ export function useDeskMember(o: {
     });
   };
 
-  /** 挂会员（CX60）：刷卡、扫码；敲手机号的走授权（CX62） */
-  const attach = async (x: MemberVisit) => {
-    const term = await ask({
-      title: '挂会员',
-      prompt: `手牌 ${x.tag.code}：请客人刷会员卡，或扫小程序会员码；都没带的敲手机号（要值班经理授权）`,
-      placeholder: '刷卡 / 扫会员码 / 手机号',
-      swipe: 'off',
-    });
+  /**
+   * 挂会员（CX60）：刷卡、扫码；敲手机号的走授权（CX62）。
+   * pay（第二批 LM12）：选了会员卡付款、手牌上还没会员时来挂的；scanned 是结账区已经扫到的会员码（不用再问）
+   */
+  const attach = async (x: MemberVisit, pay?: { scanned?: string }) => {
+    const term =
+      pay?.scanned ??
+      (await ask({
+        title: pay ? '用会员卡付款：先挂会员' : '挂会员',
+        prompt: pay
+          ? `手牌 ${x.tag.code} 上还没有会员：请客人亮小程序会员码扫一下，或刷会员卡；都没带的敲手机号（要值班经理授权）`
+          : `手牌 ${x.tag.code}：请客人刷会员卡，或扫小程序会员码；都没带的敲手机号（要值班经理授权）`,
+        placeholder: '刷卡 / 扫会员码 / 手机号',
+        swipe: 'off',
+      }));
     if (!term?.trim()) return;
     const proof = memberProofOf(term.trim());
-    if (proof.kind === 'mp_code') return void post(x, { via: 'mp_code', code: proof.code }, '扫码');
+    if (proof.kind === 'mp_code') return void (await post(x, { via: 'mp_code', code: proof.code }, '扫码', pay && proof.code));
     if (proof.kind === 'other') return toast({ tone: 'error', title: '挂会员只能刷会员卡或扫小程序会员码', body: '按名字查到的不能直接挂；没带卡也没手机的敲手机号，请值班经理授权' });
     if (proof.kind === 'phone') {
       // 11 位以 1 开头的也可能是卡号：先只读地当卡号认一下，认不出再按手机号走授权（不先报一句「卡号不对」）
       const asCard = await api.get<CashierMemberHit>(`/api/frontdesk/member-proof?card=${proof.phone}`).catch(() => null);
-      if (asCard) return void post(x, { via: 'card', cardNo: proof.phone }, '刷卡');
+      if (asCard) return void (await post(x, { via: 'card', cardNo: proof.phone }, '刷卡', pay && proof.phone));
       return void byPhone(x, proof.phone);
     }
-    const r = await post(x, { via: 'card', cardNo: proof.cardNo }, '刷卡');
+    const r = await post(x, { via: 'card', cardNo: proof.cardNo }, '刷卡', pay && proof.cardNo);
     if (r instanceof ApiError && r.status === 404 && o.newCard && o.canCreate) {
       const n = await ask({ title: '会员', prompt: `卡号 ${proof.cardNo} 不是在用的会员卡`, options: [{ label: '新客办卡', sub: '建档后挂到这张手牌上', value: 'new' }] });
       if (n === 'new') o.newCard(x, '');
@@ -431,15 +455,15 @@ export function useDeskMember(o: {
     </>
   );
   const pending = [{ name: '撤下会员', op: detachOp }];
-  return { attach, detach, setPin, askPin: prompt.askPin, askPins: prompt.askPins, node, pending, detachOp };
+  return { attach, detach, setPin, askPin: prompt.askPin, askPins: prompt.askPins, askProof: prompt.askProof, node, pending, detachOp };
 }
 
-/** 押金、预付的请求并进消费密码（CX61）；没有密码时不并 */
-export function pinInto(pin: string | undefined): ((body: unknown) => unknown) | undefined {
-  if (!pin) return undefined;
+/** 押金、预付的请求并进消费密码（CX61）、当场凭证编号（亮会员码结账）；都没有时不并 */
+export function pinInto(auth: WalletAuth | undefined): ((body: unknown) => unknown) | undefined {
+  if (!auth?.pin && !auth?.proofId) return undefined;
   return (body) => {
     if (!body || typeof body !== 'object') return body;
     const b = body as Record<string, unknown>;
-    return { ...b, pin };
+    return { ...b, ...auth };
   };
 }

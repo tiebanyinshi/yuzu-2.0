@@ -102,7 +102,7 @@ function UnbindDialog({ binding, member, onClose }: { binding: MpBindingRow; mem
         toast({ tone: 'error', title: '解绑结果待确认', body: '没收到结果，不知道解绑没有。这一笔记在本机，请到后台「微信小程序 → 绑定」上方按原内容重新提交，不要另起一笔。' });
         onClose();
       } else if (error instanceof MpPendingStoreError || error instanceof MpPendingReadError) {
-        toast({ tone: 'error', title: '没有解绑', body: '这台电脑的浏览器存不了（或读不出）操作记录，请求没有发出去。请换一个浏览器窗口再试。' });
+        toast({ tone: 'error', title: '这次没有发出解绑请求', body: '本机无法读写记录。请保留浏览器数据，先核对之前的解绑结果。' });
       } else {
         toast({ tone: 'error', title: '没有解绑', body: errorMessage(error) });
       }

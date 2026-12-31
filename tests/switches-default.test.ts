@@ -5,6 +5,7 @@ import { join } from 'node:path';
 import { afterAll, beforeAll, expect } from 'vitest';
 import { test } from './steps';
 import { ERP_MODULE_KEYS } from '../src/shared/erp';
+import { DEFAULT_FRONTDESK_RULES } from '../src/shared/frontdesk';
 import { loadGiftRules } from '../src/server/modules/gifts';
 import { loadRiskRules } from '../src/server/modules/frontdesk/risk';
 import { loadLocationRules } from '../src/server/modules/locations';
@@ -41,6 +42,16 @@ test('功能开关都默认开（8.0.20）', async ({ step }) => {
     expect((await loadPlayPassRules(ctx.sql)).enabled).toBe(true);
     const dining = await api(ctx.app, ctx.owner, 'GET', '/api/admin/dining');
     expect(dining.body.rules).toMatchObject({ enabled: true, tablesEnabled: true });
+  });
+  // 拦的缺陷：前台规则里新加的功能开关默认关（v8.5.276「储值付款要当场凭证」就是这样上线的，docs/VERIFICATION.md 第 6 节 2026-12-30）。
+  // 新加一个默认关的，要么改成默认开，要么确实是规矩松紧（KG3）、写明依据列进这里
+  await step('前台规则里的开关：除了写明依据的两项，默认都开', async () => {
+    const off = Object.entries(DEFAULT_FRONTDESK_RULES)
+      .filter(([, v]) => v === false)
+      .map(([k]) => k);
+    // 解锁单、门票降档要不要经理授权：规矩松紧，默认不要（8.3.31 D2）
+    expect(off.sort()).toEqual(['billUnlockRequireAuth', 'ticketDowngradeRequireAuth']);
+    expect(DEFAULT_FRONTDESK_RULES.massageGift.enabled).toBe(true);
   });
   await step('没有动的：售次卡仍是停售、点单密码仍是不要、员工自己登记仍关着（KG3）', async () => {
     expect((await loadSettings(ctx.sql)).countCardSales).toBe(false);

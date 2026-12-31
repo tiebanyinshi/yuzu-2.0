@@ -71,6 +71,8 @@ beforeAll(async () => {
   await sql`CREATE TABLE hand_tags (id bigserial PRIMARY KEY, code text)`;
   await sql`CREATE TABLE visits (id bigserial PRIMARY KEY, member_id bigint, tag_id bigint, status text)`;
   await sql`INSERT INTO settings (key, value) VALUES ('require_open_shift', 'false'::jsonb)`;
+  // 储值付款要当场凭证的规则（亮会员码结账，默认开）在升级前也不存在：写入期间临时关上，迁移前删掉，升级上来仍是「没存过这一项」
+  await sql`INSERT INTO settings (key, value) VALUES ('frontdesk_rules', '{"walletProofRequired": false}'::jsonb)`;
   // 现版本充值时按发券规则发充值赠券、升级礼（037 才有），升级礼按累计充值（含期初，013 才有）算等级：写入期间临时建最小的表，迁移前删掉
   await sql`CREATE TABLE coupon_rules (id bigint, kind text, level smallint, plan_id bigint, template_id bigint, quantity integer, active boolean)`;
   await sql`CREATE TABLE opening_balances (member_id bigint, legacy_recharged bigint, status text)`;
@@ -118,6 +120,7 @@ beforeAll(async () => {
   await sql`DROP TABLE visits`;
   await sql`DROP TABLE hand_tags`;
   await sql`DELETE FROM settings WHERE key = 'require_open_shift'`;
+  await sql`DELETE FROM settings WHERE key = 'frontdesk_rules'`;
   await sql`DROP TABLE shift_members`;
   await sql`DROP TABLE shifts`;
   await sql`ALTER TABLE recharges DROP COLUMN shift_id`;
@@ -153,6 +156,24 @@ describe('升级后', () => {
     expect(me.body.permissions).toContain('consume.create');
     expect(me.body.permissions).not.toContain('inventory.read');
     expect((await api(app, owner, 'GET', '/api/auth/me')).body.permissions).toContain('inventory.approve');
+  });
+
+  // 亮会员码结账（店主 2026-12-30：开关默认都是开）。放在升级后第一笔储值消费之前：关掉以后，后面几条照不要凭证的老收法验
+  it('升级上来没存过「储值付款要当场凭证」：就是开着的，没有凭证扣不了、余额不动；店主关掉以后照旧', async () => {
+    const owner = await login(app, 'owner');
+    const clerk = await login(app, 'clerk');
+    const [stored] = await sql<{ has: boolean }[]>`SELECT value ? 'walletProofRequired' AS has FROM settings WHERE key = 'frontdesk_rules'`;
+    expect(stored?.has ?? false).toBe(false);
+    const c = await api(app, clerk, 'POST', '/api/consumptions', {
+      idempotencyKey: randomUUID(),
+      memberId,
+      customLines: [{ name: '没有当场凭证', amount: 2000 }],
+      expectedTotal: 2000,
+      expectedSplit: { principal: 2000, bonus: 0 },
+    });
+    expect([c.status, c.body.error?.code], JSON.stringify(c.body)).toEqual([422, 'WALLET_PROOF_REQUIRED']);
+    expect((await api(app, clerk, 'GET', `/api/members/${memberId}`)).body).toMatchObject({ principalBalance: 37200, bonusBalance: 5000 });
+    expect((await api(app, owner, 'PUT', '/api/frontdesk/rules', { walletProofRequired: false })).status).toBe(200);
   });
 
   it('会员余额与流水保持不变，会员业务照常，日结自检通过', async () => {

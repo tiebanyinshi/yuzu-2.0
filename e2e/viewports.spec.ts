@@ -2,20 +2,9 @@
 // 看板、日结、管理后台在手机上也要能看（店主用手机查）；前台、交班、会员工作台只在电脑与平板上用。依赖四套演示数据，账号店主 linlan。
 // 核对：页面不横向滚动；除了有意横向滚动的区域（表格、标签栏，带 overflow-x-auto），没有横向滚动区，也没有内容超出屏幕右边。
 import { expect, test, type Locator, type Page } from '@playwright/test';
-import { expectFits } from './fits';
+import { checkReadOnlyPages, expectFits } from './fits';
 import { navItem, navLink } from './nav';
-import { passPortal } from './portal';
-
-const PASSWORD = 'yuzu2026';
-
-async function login(page: Page, username: string) {
-  await page.goto('/login');
-  await page.fill('#username', username);
-  await page.fill('#password', PASSWORD);
-  await page.getByRole('button', { name: '登录' }).click();
-  await passPortal(page);
-  await expect(page.getByRole('navigation', { name: '主导航' })).toBeVisible({ timeout: 30_000 }); // 刚启动的服务第一次登录可能较慢
-}
+import { loginToMain as login } from './portal';
 
 /** 前一个日期（YYYY-MM-DD） */
 const dayBefore = (date: string) => new Date(Date.parse(`${date}T00:00:00Z`) - 86_400_000).toISOString().slice(0, 10);
@@ -319,7 +308,7 @@ test.describe('视口冒烟', () => {
     const navName = isMobile || (page.viewportSize()?.width ?? 0) < 1024 ? 'ERP 分区' : 'ERP 导航';
     const erpNav = page.getByRole('navigation', { name: navName });
     for (const name of ['ERP 首页', '库存', '采购', '应付货款', '审批中心', 'ERP 设置']) await expect(erpNav.getByRole('link', { name, exact: true })).toHaveCount(1);
-    for (const [url, testId] of [
+    const pages = [
       ['/inventory', null],
       ['/purchasing', null],
       ['/payables', null],
@@ -350,13 +339,14 @@ test.describe('视口冒烟', () => {
       ['/payables/pay', null],
       // v0.7.13：供应商对账
       ['/payables?view=recon', null],
-    ] as const) {
+    ] as const;
+    await checkReadOnlyPages(page, pages, async (page, [url, testId]) => {
       await page.goto(url);
       await expect(page.getByTestId('erp-shell')).toBeVisible();
       if (testId) await expect(page.getByTestId(testId)).toBeVisible();
       await page.waitForLoadState('networkidle');
       await expectFits(page);
-    }
+    });
     // 8.0.18：营业数据并进了后台的数据看板（旧地址 /erp/revenue 跳过去，这时在后台的外壳里，不是 ERP 的）
     await page.goto('/erp/revenue');
     await expect(page).toHaveURL(/\/admin\/dashboard\/revenue$/);

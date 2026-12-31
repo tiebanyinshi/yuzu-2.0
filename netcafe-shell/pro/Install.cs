@@ -94,12 +94,18 @@ namespace Tangqi.Pro
             link.TargetPath=program;
             link.Arguments=args;
             link.WorkingDirectory=Path.GetDirectoryName(program);
+            string icon=args=="--library" ? "TangqiLibrary.ico" : "TangqiBrowser.ico";
+            link.IconLocation=Path.Combine(Provision.Root,icon)+",0";
             link.Save();
         }
 
         void Links(string browser,bool remove)
         {
-            foreach (var folder in new[]{Environment.SpecialFolder.CommonDesktopDirectory,Environment.SpecialFolder.CommonPrograms})
+            var folders = new List<Environment.SpecialFolder>{Environment.SpecialFolder.CommonPrograms};
+            // 兼容旧包恢复。新版不向员工桌面写入图标。
+            if (remove && !File.Exists(Path.Combine(Provision.Root,"TangqiMoon.bmp")))
+                folders.Add(Environment.SpecialFolder.CommonDesktopDirectory);
+            foreach (var folder in folders)
             {
                 foreach (var app in new[]{Policy.Library, Policy.Browser})
                 {
@@ -233,7 +239,7 @@ namespace Tangqi.Pro
                     "请先下机、退出游戏并保存进度。移除本机专用策略、服务与快捷方式，保留配对及程序备份。":
                     "仅用于演示服专用机位。将配置 Windows 专用标准账号、自动登录、允许的应用和机位服务。请先确认有独立员工管理员和可恢复的系统备份。\r\n\r\n已配对的电脑沿用原配置。"};
                 var action=new Button{Left=338,Top=219,Width=183,Height=48,FlatStyle=FlatStyle.Flat,BackColor=window.ForeColor,ForeColor=window.BackColor,Text=remove?"卸载并恢复":"安装并配置"};
-                var label=new Label{Left=32,Top=232,Width=300,Height=30,Text="Windows 专业版   ·   x64   ·   0.6.0"};
+                var label=new Label{Left=32,Top=232,Width=300,Height=30,Text="Windows 专业版   ·   x64   ·   0.6.1"};
                 window.Controls.AddRange(new Control[]{heading,note,action,label});
                 bool working=false,finished=false;
                 window.FormClosing+=(sender,e)=>{if(working)e.Cancel=true;};

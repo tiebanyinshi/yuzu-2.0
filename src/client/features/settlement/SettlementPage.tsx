@@ -469,6 +469,7 @@ const ANOMALY_META: Record<SettlementAnomaly['kind'], { label: string; tone: 'cl
   member_phone_attach: { label: ANOMALY_LABELS.member_phone_attach, tone: 'clay', icon: WalletMinimal, iconClass: 'bg-clay-soft text-clay' },
   member_detach: { label: ANOMALY_LABELS.member_detach, tone: 'ember', icon: Undo2, iconClass: 'bg-ember-soft text-ember-deep' },
   member_pin_cancel: { label: ANOMALY_LABELS.member_pin_cancel, tone: 'clay', icon: Lock, iconClass: 'bg-clay-soft text-clay' },
+  wallet_pay_grant: { label: ANOMALY_LABELS.wallet_pay_grant, tone: 'clay', icon: WalletMinimal, iconClass: 'bg-clay-soft text-clay' },
   preauth: { label: ANOMALY_LABELS.preauth, tone: 'ember', icon: FilePenLine, iconClass: 'bg-ember-soft text-ember-deep' },
   overtime_dismiss: { label: ANOMALY_LABELS.overtime_dismiss, tone: 'yuzu', icon: Hourglass, iconClass: 'bg-yuzu-soft text-yuzu-deep' },
   guest_handled: { label: ANOMALY_LABELS.guest_handled, tone: 'yuzu', icon: CircleCheck, iconClass: 'bg-yuzu-soft text-yuzu-deep' },

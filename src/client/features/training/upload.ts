@@ -6,6 +6,7 @@
 
 import { TRAINING_CHUNK_BYTES, TRAINING_MAX_BYTES, trainingFileNameProblem, trainingMimeOf } from '@shared/training';
 import { api, ApiError, isRejected, UncertainError } from '../../lib/api';
+import { PENDING_STORAGE_HELP } from '../../lib/pendingStorage';
 import { bytesToBase64 } from '../../lib/import-file';
 import { fileFingerprint } from '../../lib/fileFingerprint';
 import { createKeyedList } from '../../lib/localList';
@@ -103,7 +104,7 @@ export async function uploadTrainingFile(file: File, clientKey: string, target: 
   if (saved && saved.fingerprint !== fingerprint) throw new Error(`「${file.name}」的内容和原来那个不一样（改过了？），不能接着传；请点「不传了」再重新上传`);
   if (saved) target = saved.target;
   else if (!savePendingUpload({ key: clientKey, fileName: file.name, mime, sizeBytes: file.size, fingerprint, target, targetLabel, createdAt: new Date().toISOString() }))
-    throw new Error('本机浏览器保存不了上传记录（存储空间已满或被禁用），为防止重复登记，这份没有上传。请清理浏览器数据或换一台电脑。');
+    throw new Error(`本次没有上传。${PENDING_STORAGE_HELP}`);
   let start: UploadState;
   try {
     start = await api.post<UploadState>('/api/admin/training/uploads', startBody({ key: clientKey, fileName: file.name, mime, sizeBytes: file.size, fingerprint }));

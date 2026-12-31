@@ -67,12 +67,12 @@ import { can } from '@shared/permissions';
 import type { Db, Tx } from '../db';
 import { guard, guardAny } from '../auth/guard';
 import { ctxOf, type Actor, type Deps, type OpContext } from '../lib/context';
-import { AppError, conflict, forbidden, notFound, unprocessable } from '../lib/errors';
+import { AppError, badRequest, conflict, forbidden, notFound, unprocessable } from '../lib/errors';
 import { lockOpKey } from '../lib/fences';
 import { hashRequest } from '../lib/idempotency';
 import { auditOp } from '../lib/op-audit';
 import { withTx } from '../lib/tx';
-import { idParam, parse, positiveCents } from '../lib/validate';
+import { cents, idParam, parse, positiveCents } from '../lib/validate';
 import { productWrite } from './product-library-hook';
 import { recordPriceChanges } from './dish-prices';
 import { emenuImage, saveEmenuImage } from './emenu/core';
@@ -293,7 +293,7 @@ async function dishesBoard(db: Db, deps: Deps, filter?: DishFilter): Promise<Dis
   const stations = sheet.stations.map((x) => ({ id: x.id, name: x.name, active: x.active, outlet: x.outlet }));
   const categories = await db<{ category: string }[]>`SELECT DISTINCT category FROM service_items WHERE category <> '' ORDER BY category`;
   // 菜单配置第 3a 批：表单里「按餐段卖」旁边写每个餐段的起止
-  const { mealPeriods, barHours } = await loadDiningRules(db);
+  const { mealPeriods, barHours, fruitFree } = await loadDiningRules(db);
   return {
     businessDate: today,
     dishes: filter ? filterDishes(all, filter) : all,
@@ -302,6 +302,7 @@ async function dishesBoard(db: Db, deps: Deps, filter?: DishFilter): Promise<Dis
     mealPeriods: mealPeriods.map((p) => ({ key: p.key, start: p.start, end: p.end })),
     // SM40：水吧、果吧的供应时间（表单里水吧、果吧的菜在出餐时间下面写一句）
     barHours,
+    fruitFree: Boolean(fruitFree),
     zones: sheet.allZones.map((z) => ({ id: z.id, name: z.name, active: z.active, buffet: z.buffet })),
     onePriceNotice: await onePriceNotice(db),
   };
@@ -415,6 +416,12 @@ const PricesInput = z
   .object({ standard: positiveCents('售价').nullish(), professional: z.unknown().optional(), premium: z.unknown().optional() })
   .refine((p) => (p.professional ?? null) === null && (p.premium ?? null) === null, '一道菜只有一个售价，专业价、优选价已经去掉：请刷新页面后重填')
   .transform((p): TierPrice[] => (p.standard ? [{ tier: DISH_PRICE_TIER, price: p.standard }] : []));
+
+/** 新建菜品时的售价：果吧开启「果吧免费供应」时允许填 0（在事务里核对后按名义价 ¥1.00 落库并在下单时自动免单）；其余照旧要求大于 0 */
+const CreatePricesInput = z
+  .object({ standard: cents('售价').nullish(), professional: z.unknown().optional(), premium: z.unknown().optional() })
+  .refine((p) => (p.professional ?? null) === null && (p.premium ?? null) === null, '一道菜只有一个售价，专业价、优选价已经去掉：请刷新页面后重填')
+  .transform((p): TierPrice[] => (p.standard != null ? [{ tier: DISH_PRICE_TIER, price: p.standard }] : []));
 
 /** 做法、组名里不能带的字：分隔做法的标点、Excel 一格里表示分组（冒号）与加价（加号）的写法、空格 */
 const METHOD_FORBIDDEN = /[，,、;；/\s+＋:：]/;
@@ -548,7 +555,7 @@ function slotIn(key: string, outlets: readonly DiningOutletDef[], what = '出品
 
 const CreateInput = DishFields.extend({
   clientKey,
-  prices: PricesInput.refine((p) => p.length > 0, '请填写售价'),
+  prices: CreatePricesInput.refine((p) => p.length > 0, '请填写售价'),
   active: z.boolean().default(true),
 });
 /**
@@ -815,6 +822,14 @@ export async function createDishTx(tx: Tx, ctx: OpContext, f: DishFieldsData & {
   const { slot, byGroup } = await slotOfInput(tx, f, null, await loadDiningOutlets(tx));
   assertOutlet(ctx.actor, slot.outlet, '在这里新建菜品');
   if (!can(ctx.actor, DISH_PRICE_PERMISSION)) throw forbidden('新建菜品要定价，需要「菜品管理：定价与改价」的权限');
+  let prices = f.prices;
+  if (prices.some((p) => p.price <= 0)) {
+    if (slot.outlet === 'fruit' && (await loadDiningRules(tx)).fruitFree) {
+      prices = [{ tier: DISH_PRICE_TIER, price: 100 }];
+    } else {
+      throw badRequest('售价必须大于 0', { field: 'prices.standard' });
+    }
+  }
   const refs = await lockItems(tx, [...f.addons, ...f.combo.map((c) => c.itemId), ...swapTargetsOf(f)]);
   await checkFields(tx, null, f, refs);
   // 新分类加进这一处的名单（规则锁，在菜品行之后、分区锁之前）
@@ -825,13 +840,13 @@ export async function createDishTx(tx: Tx, ctx: OpContext, f: DishFieldsData & {
   const methods = normalizeMethods(f, null);
   const [row] = await tx<{ id: number }[]>`
     INSERT INTO service_items (name, category, price, technician_required, station_id, dining_outlet, dining_group, dish_image_id, active, sort_order)
-    VALUES (${f.name}, ${category}, ${defaultPrice(f.prices)}, false, ${f.stationId}, ${slot.outlet}, ${slot.group}, ${f.imageId}, ${f.active},
+    VALUES (${f.name}, ${category}, ${defaultPrice(prices)}, false, ${f.stationId}, ${slot.outlet}, ${slot.group}, ${f.imageId}, ${f.active},
             (SELECT coalesce(max(sort_order), 0) + 1 FROM service_items))
     RETURNING id`;
   const id = row!.id;
   await tx`
     INSERT INTO service_item_prices (item_id, tier, price)
-    SELECT ${id}, unnest(${f.prices.map((p) => p.tier)}::text[]), unnest(${f.prices.map((p) => p.price)}::bigint[])`;
+    SELECT ${id}, unnest(${prices.map((p) => p.tier)}::text[]), unnest(${prices.map((p) => p.price)}::bigint[])`;
   // 新建的菜：做法、加料、套餐内容直接写（没有旧的要先删）
   await writeMethods(tx, id, methods, true);
   await writeAddons(tx, id, f.addons, true);
@@ -844,7 +859,7 @@ export async function createDishTx(tx: Tx, ctx: OpContext, f: DishFieldsData & {
   await writeZoneLimits(tx, id, f.zoneIds, ctx.actor.id, { fresh: true });
   await writeSheetLocations(tx, id, f.locations, null, ctx.actor.id);
   await writeRoomSet(tx, id, null, f.roomSet, ctx.actor.id);
-  await recordPriceChanges(tx, { itemId: id, itemName: f.name, before: [], after: f.prices, reason: opts.reason, source: opts.source, staffId: ctx.actor.id });
+  await recordPriceChanges(tx, { itemId: id, itemName: f.name, before: [], after: prices, reason: opts.reason, source: opts.source, staffId: ctx.actor.id });
   return id;
 }
 

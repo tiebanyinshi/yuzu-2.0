@@ -28,7 +28,9 @@ export async function seedStore(sql: Sql) {
   // 默认开由 tests/cashier-cx72-75.test.ts（那里去掉这一项再看默认）、迁移 930 由 tests/upgrade-shift-blind.test.ts 单独验证。
   // 扫码通道正常时不许手工登记微信 / 支付宝（CX74）默认开：用例里的扫码收款是模拟的、一直「正常」，之前的用例按手工登记微信的口径编写，
   // 这里一起关上，开着时的行为由 tests/cashier-cx73-74.test.ts 单独验证
-  await sql`UPDATE settings SET value = value || '{"shiftBlind": false, "manualScanPayBlock": false}'::jsonb WHERE key = 'frontdesk_rules'`;
+  // 储值付款要当场凭证（亮会员码结账 LM4，店主 2026-12-30 定默认开）：之前的用例按「选会员卡直接扣」的口径编写，这里一起关上，
+  // 默认开与开着时的行为由 tests/wallet-pay-proof.test.ts 单独验证（那里去掉这一项再看默认）
+  await sql`UPDATE settings SET value = value || '{"shiftBlind": false, "manualScanPayBlock": false, "walletProofRequired": false}'::jsonb WHERE key = 'frontdesk_rules'`;
   const ownerId = await createStaff(sql, { username: 'owner', displayName: '测试店主', role: 'owner', password: PASSWORD, mustChangePassword: false });
   const clerkId = await createStaff(sql, { username: 'clerk', displayName: '测试店员', role: 'clerk', password: PASSWORD, mustChangePassword: false });
   return { ownerId, clerkId };

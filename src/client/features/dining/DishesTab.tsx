@@ -595,6 +595,7 @@ export function DishesTab() {
               <DishLine
                 key={d.id}
                 d={d}
+                fruitFree={Boolean(data.fruitFree)}
                 editable={canEdit(d)}
                 mediaable={mediaable(d)}
                 priceable={canPrice && canEdit(d)}
@@ -701,6 +702,7 @@ function Thumb({ d }: { d: DishRow }) {
 
 function DishLine({
   d,
+  fruitFree,
   editable,
   mediaable,
   priceable,
@@ -715,6 +717,7 @@ function DishLine({
   onToggle,
 }: {
   d: DishRow;
+  fruitFree?: boolean;
   editable: boolean;
   /** 能改平板图文（菜品维护权限，或「维护电子菜单」的只改图文） */
   mediaable: boolean;
@@ -769,7 +772,13 @@ function DishLine({
         {!editable && <Badge icon={<Lock className="size-3" />}>只读</Badge>}
       </p>
       <span className="inline-flex flex-col items-end text-right xl:order-5" data-testid={`dish-price-text-${d.name}`}>
-        {d.draft?.includes('价格') ? <span className="text-[16px] font-bold text-ember-deep">未定价</span> : <Money cents={d.price} className="text-[16px] font-bold" />}
+        {fruitFree && d.outlet === 'fruit' ? (
+          <Badge tone="pine">免费</Badge>
+        ) : d.draft?.includes('价格') ? (
+          <span className="text-[16px] font-bold text-ember-deep">未定价</span>
+        ) : (
+          <Money cents={d.price} className="text-[16px] font-bold" />
+        )}
         {d.unit && <span className="text-[12px] text-ink-3">/ {d.unit}</span>}
       </span>
       <div className="col-span-3 flex flex-wrap items-center gap-x-3 gap-y-1 text-[13px] text-ink-2 xl:contents">

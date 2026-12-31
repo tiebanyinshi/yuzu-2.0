@@ -9,11 +9,11 @@
 
 import { useEffect, useState, useSyncExternalStore } from 'react';
 import { onlineManager } from '@tanstack/react-query';
-import type { PingReply } from '@shared/resilience';
+import { UPGRADE_TTL_MS, type PingReply } from '@shared/resilience';
 import { noteProblem, PAGE_ENTRY } from './clientLog';
 import { noteServerTime, onClockJump } from './serverClock';
 
-export type LinkState = 'online' | 'checking' | 'offline';
+export type LinkState = 'online' | 'checking' | 'offline' | 'upgrading';
 
 export interface ConnectionSnapshot {
   state: LinkState;
@@ -48,6 +48,8 @@ let lastContact: number | null = null;
 let probing: Promise<boolean> | null = null;
 let retryTimer: ReturnType<typeof setTimeout> | null = null;
 let rqSetOnline: ((online: boolean) => void) | null = null;
+// 页面已经连上时，查询和待确认仍可能在等错峰。短暂的 checking 不应丢掉这次恢复。
+let pendingReconnect: { timer: ReturnType<typeof setTimeout> | null } | null = null;
 /**
  * 断网信号的序号：请求发不出去、网卡断了、检查问不到，各加一。页面请求发出去时记下当时的序号，
  * 回来时序号已经变了，说明它是信号以前发出去的：在「检查中 / 断了」的时候不拿它当连上了的证据——
@@ -55,6 +57,20 @@ let rqSetOnline: ((online: boolean) => void) | null = null;
  */
 let signalSeq = 0;
 let started = false;
+// 服务端给的是剩余时长，不依赖终端的墙钟。短暂停服期间仍然锁住，过期还连不上才转断网。
+let upgradeUntil = 0;
+let waking: Promise<boolean> | null = null;
+
+/** 首次打开、切回页面先获取新心跳，避免后台错过通知后直接提交或刷新。 */
+function checkOnWake() {
+  const current = probe({ fresh: true });
+  waking = current;
+  void current.finally(() => {
+    if (waking === current) waking = null;
+  });
+}
+
+export const checkingOnWake = () => waking !== null;
 
 function set(patch: Partial<ConnectionSnapshot>) {
   snap = { ...snap, ...patch };
@@ -70,6 +86,37 @@ function scheduleRetry() {
     retryTimer = null;
     void probe();
   }, delay);
+}
+
+function pauseQueries() {
+  if (pendingReconnect?.timer != null) clearTimeout(pendingReconnect.timer);
+  pendingReconnect = { timer: null };
+  rqSetOnline?.(false);
+}
+
+function scheduleReconnect() {
+  const pending = pendingReconnect;
+  if (!pending || pending.timer !== null) return;
+  pending.timer = setTimeout(() => {
+    pending.timer = null;
+    // 到点时仍在检查，等下次连通再安排。重新断网或升级则由新的一轮接管。
+    if (pendingReconnect !== pending || snap.state !== 'online') return;
+    pendingReconnect = null;
+    rqSetOnline?.(true);
+    reconnectListeners.forEach((fn) => fn());
+  }, Math.random() * RECONNECT_SPREAD_MS);
+}
+
+function markUpgrading(remaining: number) {
+  upgradeUntil = performance.now() + remaining;
+  failures = 0;
+  lastContact = Date.now();
+  if (snap.state !== 'upgrading') {
+    signalSeq += 1;
+    pauseQueries();
+    set({ state: 'upgrading', recoveredAt: null, downSince: null, attempts: 0 });
+  }
+  scheduleRetry();
 }
 
 function markReachable(reply?: PingReply, rttMs?: number) {
@@ -96,22 +143,23 @@ function markReachable(reply?: PingReply, rttMs?: number) {
     retryTimer = null;
   }
   set(patch);
-  if (wasOffline) {
-    // 错开一点再让页面重新取数据、查回待确认（几十台终端同时恢复时不一起涌进来）
-    setTimeout(() => {
-      if (snap.state !== 'online') return;
-      rqSetOnline?.(true);
-      reconnectListeners.forEach((fn) => fn());
-    }, Math.random() * RECONNECT_SPREAD_MS);
-  }
+  scheduleReconnect();
 }
 
 function markUnreachable() {
   signalSeq += 1;
   failures += 1;
+  if (snap.state === 'upgrading') {
+    if (performance.now() < upgradeUntil) {
+      scheduleRetry();
+      return;
+    }
+    // 通知失效时仍须拿到正常心跳才能恢复操作，不能因为过期就宣布升级成功。
+    failures = Math.max(failures, 2);
+  }
   if (failures >= 2 && snap.state !== 'offline') {
+    pauseQueries();
     set({ state: 'offline', downSince: lastContact ?? Date.now(), attempts: 0 });
-    rqSetOnline?.(false);
     noteProblem('offline', '连不上服务器（网络断了或很慢）');
   } else if (snap.state === 'offline') {
     set({ attempts: snap.attempts + 1 });
@@ -137,11 +185,16 @@ export function probe(opts: { fresh?: boolean } = {}): Promise<boolean> {
       const receivedMono = performance.now();
       const receivedWall = Date.now();
       const reply = res.ok ? ((await res.json()) as PingReply) : null;
-      if (!reply?.ok) throw new Error(`ping ${res.status}`);
+      if (reply?.ok !== true) throw new Error(`ping ${res.status}`);
       const rtt = Math.round(Math.max(0, receivedMono - started));
       // 顺带按门店系统的钟校正本机时钟（来回各算一半路上的时间）：每个页面不用自己的接口带 serverTime，
       // 开着一分钟以内 serverNowMs() 就是门店系统的钟（店主 2026-12-15，docs/CONVENTIONS.md 第 7 节）
       if (typeof reply.time === 'string') noteServerTime(reply.time, receivedWall - rtt / 2, { rttMs: rtt, sampleMonoMs: receivedMono - rtt / 2 });
+      const left = reply.upgradeRemainingMs;
+      if (typeof left === 'number' && Number.isInteger(left) && left > 0 && left <= UPGRADE_TTL_MS) {
+        markUpgrading(left);
+        return false;
+      }
       markReachable(reply, rtt);
       return true;
     } catch {
@@ -163,6 +216,8 @@ export const requestSeq = (): number => signalSeq;
  * 发出去以后又有过断网信号的，在「检查中 / 断了」时不算连上（见 signalSeq），等下一次检查。
  */
 export function noteResponse(sentSeq?: number): void {
+  // 旧服务仍会处理在途请求；业务结果照常交给调用方，只有下一次正常心跳能解锁。
+  if (snap.state === 'upgrading') return;
   if (snap.state === 'online') {
     lastContact = Date.now();
     return;
@@ -186,6 +241,8 @@ export function noteNetworkFailure(): void {
  * 在线或正在确认时照常发，交给请求自己的超时与「结果待确认」。
  */
 export async function ensureReachable(): Promise<boolean> {
+  if (waking) await waking;
+  if (snap.state === 'upgrading') return false;
   if (snap.state !== 'offline') return true;
   return probe();
 }
@@ -226,7 +283,7 @@ export function startConnectionWatch(): void {
   started = true;
   onlineManager.setEventListener((setOnline) => {
     rqSetOnline = setOnline;
-    setOnline(snap.state !== 'offline');
+    setOnline(snap.state !== 'offline' && snap.state !== 'upgrading' && !pendingReconnect);
     return () => {
       rqSetOnline = null;
     };
@@ -237,8 +294,17 @@ export function startConnectionWatch(): void {
     if (snap.state === 'online') set({ state: 'checking' });
     void probe({ fresh: true });
   });
+  // 先于各页面的 window 捕获监听注册。原生模态层会让下面的控件失活，但全局快捷键、扫码和指针捕获仍能收到事件。
+  const blockOperation = (event: Event) => {
+    if (snap.state !== 'upgrading') return;
+    if (event.cancelable) event.preventDefault();
+    event.stopImmediatePropagation();
+  };
+  for (const type of ['keydown', 'keyup', 'keypress', 'beforeinput', 'paste', 'submit', 'click', 'pointerdown', 'pointerup']) {
+    window.addEventListener(type, blockOperation, { capture: true, passive: false });
+  }
   document.addEventListener('visibilitychange', () => {
-    if (document.visibilityState === 'visible' && (snap.state !== 'online' || !lastContact || Date.now() - lastContact > 30_000)) void probe();
+    if (document.visibilityState === 'visible') checkOnWake();
   });
   setInterval(() => {
     if (document.visibilityState === 'visible' && snap.state === 'online') void probe();
@@ -247,6 +313,5 @@ export function startConnectionWatch(): void {
   onClockJump(() => {
     if (snap.state === 'online') void probe({ fresh: true });
   });
-  // 打开页面先问一次：拿到服务器版本，顺带确认连得上
-  void probe();
+  checkOnWake();
 }

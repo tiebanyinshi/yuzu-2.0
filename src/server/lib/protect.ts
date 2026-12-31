@@ -8,6 +8,7 @@
 import { createHash } from 'node:crypto';
 import { BlockList, isIP } from 'node:net';
 import { monitorEventLoopDelay } from 'node:perf_hooks';
+import v8 from 'node:v8';
 import type { FastifyReply, FastifyRequest } from 'fastify';
 import { decodedPath } from './paths';
 import { SESSION_COOKIE } from '../auth/session';
@@ -27,6 +28,8 @@ export interface ProtectionConfig {
   maxInFlight: number;
   /** 事件循环平均卡顿超过这么多毫秒（每秒算一次），新来的回「系统正忙」；0 = 不看 */
   maxLagMs: number;
+  /** 连续三次采样达到这个内存占用百分比就拒绝新请求；0 = 不看 */
+  maxMemoryPercent: number;
   /** 登录了的每个会话每分钟多少次；0 = 不限 */
   sessionPerMin: number;
   /** 没登录的每个 IP 每分钟多少次；0 = 不限 */
@@ -35,9 +38,9 @@ export interface ProtectionConfig {
   allowCidrs: string[];
 }
 
-export const DEFAULT_PROTECTION: ProtectionConfig = { maxInFlight: 256, maxLagMs: 1000, sessionPerMin: 600, ipPerMin: 300, allowCidrs: [] };
+export const DEFAULT_PROTECTION: ProtectionConfig = { maxInFlight: 256, maxLagMs: 1000, maxMemoryPercent: 90, sessionPerMin: 600, ipPerMin: 300, allowCidrs: [] };
 
-/** 从环境变量读；写错的数字、网段直接报错（启动不了比悄悄不生效好）。测试环境默认不看事件循环卡顿（跑用例的机器忙起来会误判） */
+/** 从环境变量读；写错的数字、网段直接报错（启动不了比悄悄不生效好）。测试环境默认不看卡顿和内存（跑用例的机器忙起来会误判） */
 export function loadProtectionConfig(env: NodeJS.ProcessEnv, appEnv: string): ProtectionConfig {
   const num = (name: string, fallback: number) => {
     const raw = env[name]?.trim();
@@ -46,6 +49,8 @@ export function loadProtectionConfig(env: NodeJS.ProcessEnv, appEnv: string): Pr
     if (!Number.isInteger(n) || n < 0) throw new Error(`${name} 要写不小于 0 的整数（0 = 关掉），当前是「${raw}」`);
     return n;
   };
+  const maxMemoryPercent = num('OVERLOAD_MAX_MEMORY_PERCENT', appEnv === 'test' ? 0 : DEFAULT_PROTECTION.maxMemoryPercent);
+  if (maxMemoryPercent > 100) throw new Error('OVERLOAD_MAX_MEMORY_PERCENT 不能超过 100');
   const allowCidrs = (env.ACCESS_ALLOW_CIDRS ?? '')
     .split(',')
     .map((s) => s.trim())
@@ -54,6 +59,7 @@ export function loadProtectionConfig(env: NodeJS.ProcessEnv, appEnv: string): Pr
   return {
     maxInFlight: num('OVERLOAD_MAX_INFLIGHT', DEFAULT_PROTECTION.maxInFlight),
     maxLagMs: num('OVERLOAD_MAX_LAG_MS', appEnv === 'test' ? 0 : DEFAULT_PROTECTION.maxLagMs),
+    maxMemoryPercent,
     sessionPerMin: num('RATE_LIMIT_SESSION_PER_MIN', DEFAULT_PROTECTION.sessionPerMin),
     ipPerMin: num('RATE_LIMIT_IP_PER_MIN', DEFAULT_PROTECTION.ipPerMin),
     allowCidrs,
@@ -151,7 +157,11 @@ export interface ProtectionStats {
   inFlight: number;
   /** 长轮询里只是在等的（不占名额） */
   waiting: number;
+  queued: number;
   lagMs: number;
+  memoryPercent: number;
+  memoryOverloaded: boolean;
+  memoryShed: number;
   overloaded: boolean;
   shed: number;
   limited: number;
@@ -169,23 +179,40 @@ export interface Protection {
   close: () => void;
 }
 
-/** 事件循环卡顿：每秒取一次这一秒里的平均值（under-pressure 的算法），单次垃圾回收的停顿不会触发 */
-function lagMonitor(intervalMs = 1000) {
+// 每秒采样，入口只读结果。堆只跟 V8 堆上限比；有进程上限时再计入 Buffer 等外部内存。
+// RSS 可能在释放后仍居高不下，不能用它决定何时恢复。
+function pressureMonitor(cfg: ProtectionConfig, drainQueue: () => void) {
   const resolution = 10;
-  const h = monitorEventLoopDelay({ resolution });
-  h.enable();
+  const h = cfg.maxLagMs > 0 ? monitorEventLoopDelay({ resolution }) : null;
+  h?.enable();
+  const constraint = cfg.maxMemoryPercent > 0 ? process.constrainedMemory() : 0;
   let lagMs = 0;
-  const timer = setInterval(() => {
-    const mean = h.mean / 1e6;
-    lagMs = Number.isFinite(mean) ? Math.max(0, mean - resolution) : 0;
-    h.reset();
-  }, intervalMs);
-  timer.unref();
+  let memoryPercent = 0;
+  let highSamples = 0;
+  const memoryOverloaded = () => highSamples >= 3;
+  const busy = () => lagMs > cfg.maxLagMs || memoryOverloaded();
+  function sample() {
+    if (h) {
+      const mean = h.mean / 1e6;
+      lagMs = Number.isFinite(mean) ? Math.max(0, mean - resolution) : 0;
+      h.reset();
+    }
+    if (cfg.maxMemoryPercent > 0) {
+      const { used_heap_size: heap, heap_size_limit: limit, external_memory: external } = v8.getHeapStatistics();
+      memoryPercent = 100 * Math.max(heap / limit, constraint > 0 ? (heap + external) / constraint : 0);
+      highSamples = memoryPercent >= cfg.maxMemoryPercent ? highSamples + 1 : 0;
+    }
+    if (busy()) drainQueue();
+  }
+  const timer = h || cfg.maxMemoryPercent > 0 ? setInterval(sample, 1000) : undefined;
+  timer?.unref();
   return {
-    current: () => lagMs,
+    busy,
+    memoryOverloaded,
+    stats: () => ({ lagMs: Math.round(lagMs), memoryPercent: Math.round(memoryPercent), memoryOverloaded: memoryOverloaded() }),
     stop: () => {
       clearInterval(timer);
-      h.disable();
+      h?.disable();
     },
   };
 }
@@ -203,7 +230,6 @@ export function createProtection(cfg: ProtectionConfig, rejectionCodes?: WeakMap
   }
 
   const allow = buildAllowList(cfg.allowCidrs);
-  const lag = cfg.maxLagMs > 0 ? lagMonitor() : null;
   const sessions = cfg.sessionPerMin > 0 ? new TokenBuckets(cfg.sessionPerMin, cfg.sessionPerMin / 60) : null;
   const ips = cfg.ipPerMin > 0 ? new TokenBuckets(cfg.ipPerMin, cfg.ipPerMin / 60) : null;
   const sweeper = setInterval(() => {
@@ -213,7 +239,7 @@ export function createProtection(cfg: ProtectionConfig, rejectionCodes?: WeakMap
   sweeper.unref();
   let inFlight = 0;
   let waiting = 0;
-  const counters = { shed: 0, limited: 0, denied: 0 };
+  const counters = { shed: 0, memoryShed: 0, limited: 0, denied: 0 };
   // 首屏不能用光核价、写入、查回的名额。默认 256 并发时留 48 个，小实例仍按原比例留位。
   const reserve = Math.floor(cfg.maxInFlight / 16) + Math.min(32, Math.max(0, Math.floor((cfg.maxInFlight - 128) / 4)));
   const backgroundLimit = cfg.maxInFlight - reserve;
@@ -221,8 +247,11 @@ export function createProtection(cfg: ProtectionConfig, rejectionCodes?: WeakMap
   const queue = new Set<(admit: boolean) => void>();
   let background = 0;
   const counted = new WeakMap<FastifyRequest, boolean>();
-  const lagging = () => lag !== null && lag.current() > cfg.maxLagMs;
-  const overloaded = () => (cfg.maxInFlight > 0 && inFlight >= cfg.maxInFlight) || lagging();
+  function drainQueue() {
+    for (const wake of queue) wake(false);
+  }
+  const pressure = pressureMonitor(cfg, drainQueue);
+  const overloaded = () => (cfg.maxInFlight > 0 && inFlight >= cfg.maxInFlight) || pressure.busy();
   const full = (low: boolean) => overloaded() || (low && reserve > 0 && background >= backgroundLimit);
   function admit(req: FastifyRequest, reply: FastifyReply, low: boolean) {
     inFlight++;
@@ -291,7 +320,7 @@ export function createProtection(cfg: ProtectionConfig, rejectionCodes?: WeakMap
         admit(req, reply, low);
         return undefined;
       }
-      if (low && !lagging() && queue.size < queueLimit) {
+      if (low && !pressure.busy() && queue.size < queueLimit) {
         const entered = await waitForSlot(req, reply);
         if (reply.sent || reply.raw.destroyed || req.raw.aborted) {
           if (entered) release(req);
@@ -301,7 +330,8 @@ export function createProtection(cfg: ProtectionConfig, rejectionCodes?: WeakMap
         if (entered) return undefined;
       }
       counters.shed += 1;
-      req.log.warn({ inFlight, background, queued: queue.size, lagMs: Math.round(lag?.current() ?? 0), path }, '系统正忙，这次没处理');
+      if (pressure.memoryOverloaded()) counters.memoryShed += 1;
+      req.log.warn({ inFlight, background, queued: queue.size, ...pressure.stats(), path }, '系统正忙，这次没处理');
       return reject(reply, 503, 'OVERLOADED', '系统正忙，这次没有处理，页面会自动稍后再试', 2);
     },
 
@@ -322,13 +352,13 @@ export function createProtection(cfg: ProtectionConfig, rejectionCodes?: WeakMap
     },
 
     stats() {
-      return { inFlight, waiting, lagMs: Math.round(lag?.current() ?? 0), overloaded: overloaded(), ...counters };
+      return { inFlight, waiting, queued: queue.size, ...pressure.stats(), overloaded: overloaded(), ...counters };
     },
 
     close() {
-      for (const wake of queue) wake(false);
+      drainQueue();
       clearInterval(sweeper);
-      lag?.stop();
+      pressure.stop();
     },
   };
 }

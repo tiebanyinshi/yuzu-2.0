@@ -1,7 +1,7 @@
 import type { ApiErrorBody } from '@shared/types';
 import { NOT_APPLIED_CODES } from '@shared/resilience';
 import { noteProblem } from './clientLog';
-import { ensureReachable, noteNetworkFailure, noteResponse, requestSeq } from './connection';
+import { connectionSnapshot, ensureReachable, noteNetworkFailure, noteResponse, requestSeq } from './connection';
 import { noteServerTime } from './serverClock';
 
 export class ApiError extends Error {
@@ -42,6 +42,7 @@ export class UncertainError extends Error {
 export class OfflineError extends UncertainError {
   constructor() {
     super('offline');
+    if (connectionSnapshot().state === 'upgrading') this.message = '系统升级期间这次没有发出去，请在升级结束后核对';
   }
 }
 
@@ -82,6 +83,20 @@ export function onAuthError(fn: Listener): () => void {
 
 type RequestOptions = { timeoutMs?: number; keepalive?: boolean; cache?: RequestCache; headers?: Record<string, string> };
 
+/** 空闲自动刷新要等整笔写入结束，包括发出前的联网检查和明确拒绝后的重试等待。 */
+let writesInFlight = 0;
+export const pendingWrites = (): number => writesInFlight;
+
+/** 只取一次操作编号和内容，等待重试期间表单可能已变。序列化异常沿用原来的请求异常处理。 */
+function requestBody(body: unknown): string | undefined {
+  try {
+    return JSON.stringify(body);
+  } catch {
+    noteNetworkFailure();
+    throw new UncertainError('network');
+  }
+}
+
 /**
  * 发一个请求。服务器明确没处理的三种（系统忙、请求太频繁、系统正忙）原样自动重发：照 Retry-After，没有就 0.5、1、2 秒左右，
  * 最多再发 3 次、总共 12 秒内；断网、超时、5xx 的写请求不自动重发（照旧「结果待确认」，由员工决定）。
@@ -93,42 +108,56 @@ export async function request<T>(
   /** keepalive：页面关掉、切走时发的请求也让浏览器发完（草稿自动保存用；请求体超过 64 KB 时浏览器会拒绝，当作没发出去） */
   options: RequestOptions = {},
 ): Promise<T> {
+  const write = method !== 'GET';
+  if (write) writesInFlight += 1;
+  try {
+    const init: RequestInit = {
+      method,
+      credentials: 'same-origin',
+      // 写入禁止跟随跳转，避免再次发送或误认落地页的成功。
+      redirect: write ? 'error' : 'follow',
+      headers: { ...(body === undefined ? {} : { 'content-type': 'application/json' }), ...options.headers },
+      body: requestBody(body),
+      ...(options.keepalive ? { keepalive: true } : {}),
+      ...(options.cache ? { cache: options.cache } : {}),
+    };
+    return await requestWithRetries<T>(url, init, options.timeoutMs);
+  } finally {
+    if (write) writesInFlight -= 1;
+  }
+}
+
+async function requestWithRetries<T>(url: string, init: RequestInit, timeoutMs?: number): Promise<T> {
+  // 设备休眠时单调时钟可能暂停，设备校时时墙钟可能回拨。任一计时超限就不再重发。
   const started = Date.now();
+  const startedMono = performance.now();
+  const elapsed = () => Math.max(Date.now() - started, performance.now() - startedMono);
+  let rejection: ApiError | undefined;
   for (let attempt = 0; ; attempt++) {
+    // 已经判定连不上：当场再问一次，问不到就不发（明确告诉员工没发出去，不等满 15 秒）
+    if (!(await ensureReachable())) throw new OfflineError();
+    // 后台定时器可能晚醒，联网检查也会耗时。真正重发前再核对一次，超期保留上次明确的拒绝。
+    if (rejection && elapsed() > RESEND_BUDGET_MS) throw rejection;
     try {
-      return await requestOnce<T>(method, url, body, options);
+      return await sendOnce<T>(url, init, timeoutMs);
     } catch (error) {
       if (!isNotApplied(error) || attempt >= MAX_RESENDS) throw error;
+      rejection = error;
       const floor = error.retryAfterMs;
       // 重启时整批首屏读取一起收到 2 秒后再试。下限之后再把这些读请求分散开，写入、限频和普通锁冲突沿用原来的节奏。
-      const spread = method === 'GET' && error.code === 'OVERLOADED' && floor !== undefined ? Math.min(1000, floor / 2) : 0;
+      const spread = init.method === 'GET' && error.code === 'OVERLOADED' && floor !== undefined ? Math.min(1000, floor / 2) : 0;
       const wait = floor === undefined ? Math.round(500 * 2 ** attempt * (0.5 + Math.random())) : floor + (spread ? Math.round(spread * Math.random()) : 0);
-      if (Date.now() - started + wait > RESEND_BUDGET_MS) throw error;
+      if (elapsed() + wait > RESEND_BUDGET_MS) throw error;
       noteProblem('retry', `${error.message}（${url.split('?')[0]}，${(wait / 1000).toFixed(1)} 秒后自动重发）`);
       await new Promise((r) => setTimeout(r, wait));
     }
   }
 }
 
-/** 正在发出去、还没回来的写请求有几个（系统更新后空闲自动刷新要等它们回来，lib/autoRefresh.ts） */
-let writesInFlight = 0;
-export const pendingWrites = (): number => writesInFlight;
-
-async function requestOnce<T>(method: 'GET' | 'POST' | 'PUT', url: string, body: unknown, options: RequestOptions): Promise<T> {
-  // 已经判定连不上：当场再问一次，问不到就不发（明确告诉员工没发出去，不等满 15 秒）
-  if (!(await ensureReachable())) throw new OfflineError();
-  if (method === 'GET') return sendOnce<T>(method, url, body, options);
-  writesInFlight += 1;
-  try {
-    return await sendOnce<T>(method, url, body, options);
-  } finally {
-    writesInFlight -= 1;
-  }
-}
-
-async function sendOnce<T>(method: 'GET' | 'POST' | 'PUT', url: string, body: unknown, options: RequestOptions): Promise<T> {
+async function sendOnce<T>(url: string, init: RequestInit, timeoutMs = 15_000): Promise<T> {
+  const { method } = init;
   const controller = new AbortController();
-  const timer = setTimeout(() => controller.abort(), options.timeoutMs ?? 15_000);
+  const timer = setTimeout(() => controller.abort(), timeoutMs);
   // 发出去时的断网信号序号：回来时又有过断网信号的，回应不算连上的证据（connection.ts 的 signalSeq）
   const sentSeq = requestSeq();
   const startedMono = performance.now();
@@ -137,15 +166,7 @@ async function sendOnce<T>(method: 'GET' | 'POST' | 'PUT', url: string, body: un
   let receivedAt: number;
   let data: unknown;
   try {
-    res = await fetch(url, {
-      method,
-      credentials: 'same-origin',
-      headers: { ...(body === undefined ? {} : { 'content-type': 'application/json' }), ...options.headers },
-      body: body === undefined ? undefined : JSON.stringify(body),
-      signal: controller.signal,
-      ...(options.keepalive ? { keepalive: true } : {}),
-      ...(options.cache ? { cache: options.cache } : {}),
-    });
+    res = await fetch(url, { ...init, signal: controller.signal });
     // fetch 在收到响应头时就会完成。读完正文才算成功，半截的成功回包不能丢掉原操作编号。
     receivedMono = performance.now();
     receivedAt = Date.now();
@@ -172,6 +193,11 @@ async function sendOnce<T>(method: 'GET' | 'POST' | 'PUT', url: string, body: un
   }
 
   const payload = data as ApiErrorBody | undefined;
+  // fetch 不会自动跟随所有 3xx（例如 300），这些响应也不能证明写入被拒绝。
+  if (method !== 'GET' && res.status >= 300 && res.status < 400) {
+    noteNetworkFailure();
+    throw new UncertainError('network');
+  }
   const retryAfter = Number(res.headers.get('retry-after'));
   const retryAfterMs = Number.isFinite(retryAfter) && retryAfter > 0 ? retryAfter * 1000 : undefined;
   // yuzu 自己的过载保护（8.1.3）：请求一进来就拒了，确定没处理

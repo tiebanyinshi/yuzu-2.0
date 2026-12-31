@@ -1265,9 +1265,10 @@ export function registerMasterTagRoutes(app: FastifyInstance, deps: Deps): void 
       waitMs: timeoutMs,
       read: () => latestLogIdOf(sql, store),
       changed: (id) => id > sinceId,
-      sleep: (ms) => waitForMasterTagLogChange(store, ms),
+      sleep: (ms, signal) => waitForMasterTagLogChange(store, ms, signal),
       recheckMs: MASTER_TAG_LIVE_RECHECK_MS,
     });
+    if (latestId === undefined) return;
     return { changed: latestId > sinceId, latestId };
   });
 

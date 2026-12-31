@@ -113,6 +113,8 @@ namespace Tangqi.Pro
                 }
             }
             foreach (var path in new[]{Guard,Client,Helper}) Inspect(path,true);
+            foreach (var name in new[]{"TangqiMoon.bmp","TangqiLibrary.ico","TangqiBrowser.ico"})
+                Inspect(Path.Combine(Provision.Root,name),true);
         }
 
         public static void VerifyInstalled()

@@ -18,6 +18,18 @@ export async function settleAnimations(page: Page) {
   });
 }
 
+/** 仅用于同一账号、相互独立的只读巡检。两页共用登录态，分别等数据和版面稳定。 */
+export async function checkReadOnlyPages<T>(page: Page, items: readonly T[], check: (tab: Page, item: T) => Promise<void>) {
+  const other = await page.context().newPage();
+  try {
+    for (let i = 0; i < items.length; i += 2) {
+      await Promise.all(items.slice(i, i + 2).map((item, j) => check(j === 0 ? page : other, item)));
+    }
+  } finally {
+    await other.close();
+  }
+}
+
 /** 列出前几处横向滚动或超出屏幕右边的元素；没有才算过 */
 export async function expectFits(page: Page) {
   await settleAnimations(page);

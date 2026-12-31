@@ -1,7 +1,8 @@
 import { EventEmitter } from 'node:events';
+import v8 from 'node:v8';
 import Fastify, { type FastifyReply, type FastifyRequest } from 'fastify';
 import { expect, it, vi } from 'vitest';
-import { DEFAULT_PROTECTION, createProtection, parkRequest } from '../src/server/lib/protect';
+import { DEFAULT_PROTECTION, createProtection, loadProtectionConfig, parkRequest } from '../src/server/lib/protect';
 import { deviceCycle } from '../src/server/lib/device-cycle';
 
 function barrier() {
@@ -262,5 +263,107 @@ it('等候中断开立刻让位，长轮询挂起只释放一次，关停不再�
     expect(protection.stats()).toMatchObject({ inFlight: 0, waiting: 0, shed: 1 });
   } finally {
     protection.close();
+  }
+});
+
+it('持续堆高压才拒绝新请求，不消耗令牌、不打断在途写入和探活，内存回落自行恢复', async () => {
+  const app = Fastify();
+  const sample = { ...v8.getHeapStatistics(), heap_size_limit: 100, used_heap_size: 96 };
+  vi.useFakeTimers({ toFake: ['setInterval', 'clearInterval'] });
+  vi.spyOn(process, 'constrainedMemory').mockReturnValue(0);
+  const read = vi.spyOn(v8, 'getHeapStatistics').mockReturnValue(sample);
+  const codes = new WeakMap<FastifyRequest, string>();
+  const protection = createProtection({ ...DEFAULT_PROTECTION, maxLagMs: 0, ipPerMin: 2 }, codes);
+  const started = barrier();
+  const finish = barrier();
+  let writes = 0;
+  let rejection: string | undefined;
+  app.addHook('onRequest', protection.gate);
+  app.addHook('onRequest', protection.limit);
+  app.addHook('onResponse', protection.done);
+  app.addHook('onResponse', async (req) => {
+    rejection = codes.get(req);
+  });
+  app.post('/api/write', async () => {
+    started.open();
+    await finish.wait;
+    return { writes: ++writes };
+  });
+  for (const path of ['/api/ping', '/api/health', '/api/canteen/ping', '/api/catalog']) app.get(path, async () => ({}));
+  const write = () => app.inject({ method: 'POST', url: '/api/write' });
+  try {
+    vi.advanceTimersByTime(1000);
+    sample.used_heap_size = 30;
+    vi.advanceTimersByTime(1000);
+    sample.used_heap_size = 90;
+    vi.advanceTimersByTime(2000);
+    expect(protection.stats().overloaded).toBe(false);
+    const pending = write().then((r) => r.json());
+    await started.wait;
+    vi.advanceTimersByTime(1000);
+    expect(protection.stats()).toMatchObject({ inFlight: 1, memoryPercent: 90, memoryOverloaded: true, overloaded: true });
+    const busy = await write();
+    expect(busy.statusCode).toBe(503);
+    expect(busy.headers['retry-after']).toBe('2');
+    expect(busy.json().error.code).toBe('OVERLOADED');
+    expect(rejection).toBe('OVERLOADED');
+    expect((await app.inject('/api/catalog')).statusCode).toBe(503);
+    for (const path of ['/api/ping', '/api/health', '/api/canteen/ping']) expect((await app.inject(path)).statusCode).toBe(200);
+    finish.open();
+    expect(await pending).toEqual({ writes: 1 });
+    expect(protection.stats()).toMatchObject({ inFlight: 0, queued: 0, shed: 2, memoryShed: 2, limited: 0 });
+    expect(read).toHaveBeenCalledTimes(5);
+    sample.used_heap_size = 60;
+    vi.advanceTimersByTime(1000);
+    expect(protection.stats().overloaded).toBe(false);
+    expect((await write()).json()).toEqual({ writes: 2 });
+    expect((await write()).statusCode).toBe(429);
+    expect(writes).toBe(2);
+  } finally {
+    finish.open();
+    protection.close();
+    vi.restoreAllMocks();
+    vi.useRealTimers();
+    await app.close();
+  }
+});
+
+it('进程受限时计入外部内存，高压清退排队读取，断开不计拒绝，关闭后不再采样', async () => {
+  const sample = { ...v8.getHeapStatistics(), heap_size_limit: 120, used_heap_size: 60, external_memory: 124 };
+  vi.useFakeTimers();
+  vi.spyOn(process, 'constrainedMemory').mockReturnValue(200);
+  const read = vi.spyOn(v8, 'getHeapStatistics').mockReturnValue(sample);
+  const protection = createProtection({ ...DEFAULT_PROTECTION, maxLagMs: 0, maxInFlight: 16 });
+  try {
+    vi.advanceTimersByTime(2900);
+    const active = Array.from({ length: 15 }, () => connect(protection));
+    const gone = connect(protection);
+    const queued = connect(protection);
+    expect(protection.stats().queued).toBe(2);
+    Object.assign(gone.raw, { destroyed: true });
+    gone.raw.emit('close');
+    await gone.entered;
+    expect(protection.stats().queued).toBe(1);
+    vi.advanceTimersByTime(100);
+    await queued.entered;
+    expect(queued.reply.code).toHaveBeenCalledWith(503);
+    expect(queued.raw.listenerCount('close')).toBe(0);
+    expect(protection.stats()).toMatchObject({ inFlight: 15, queued: 0, memoryPercent: 92, memoryShed: 1, shed: 1 });
+    for (const c of active) c.raw.emit('close');
+    sample.external_memory = 2;
+    vi.advanceTimersByTime(1000);
+    expect(protection.stats()).toMatchObject({ inFlight: 0, overloaded: false, memoryPercent: 50 });
+    protection.close();
+    const disabled = createProtection(loadProtectionConfig({ OVERLOAD_MAX_MEMORY_PERCENT: '0', OVERLOAD_MAX_LAG_MS: '0' }, 'production'));
+    vi.advanceTimersByTime(4000);
+    disabled.close();
+    expect(read).toHaveBeenCalledTimes(4);
+    expect(vi.getTimerCount()).toBe(0);
+    expect(loadProtectionConfig({}, 'test').maxMemoryPercent).toBe(0);
+    expect(() => loadProtectionConfig({ OVERLOAD_MAX_MEMORY_PERCENT: '101' }, 'trial')).toThrow(/OVERLOAD_MAX_MEMORY_PERCENT/);
+  } finally {
+    protection.close();
+    vi.restoreAllMocks();
+    vi.useRealTimers();
   }
 });

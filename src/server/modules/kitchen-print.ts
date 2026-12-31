@@ -16,9 +16,11 @@
 import type { FastifyInstance } from 'fastify';
 import { z } from 'zod';
 import { DEVICE_ERROR_LABELS, NETWORK_CONNECTIONS, PRINT_PAYLOAD_MAX_BYTES, type DeviceErrorCode, type DeviceStatus } from '@shared/devices';
+import { isDiningOutlet, stationOutletByName, type BarMasterConfig, type DiningOutlet } from '@shared/dining';
 import { mergeCopyTasks } from '@shared/dish-print-stations';
 import { INSTANCE_LABELS } from '@shared/instance';
 import {
+  BAR_MASTER_STATION_NAME,
   KITCHEN_AREA_OTHER,
   KITCHEN_AREA_OTHER_LABEL,
   KITCHEN_TICKET_SCAN_MS,
@@ -46,6 +48,7 @@ import { publishedPrints } from './print-design';
 import { buildKitchenTicket, kitchenWhere, type KitchenTicketDoc, type KitchenTicketLine } from '../devices/kitchen-slip';
 import { ctxOf, type Deps, type OpContext } from '../lib/context';
 import { conflict, notFound, unprocessable } from '../lib/errors';
+import { lockOpKey } from '../lib/fences';
 import { auditOp } from '../lib/op-audit';
 import { currentStoreId } from '../lib/store-context';
 import { idParam, parse } from '../lib/validate';
@@ -86,7 +89,7 @@ interface TicketPlan {
  * 「区域」给这桌所在区域的打印机一张整单（ZB15，没桌号、没分区或区域没配的打到「其他」，ZB16））。
  * 打印方式是「本机打印」的不登记（ZB11）。只读档口、设置、出品单，不锁打印机；档口的上下级、传菜方案按下单这一刻的算，之后改了只影响新下的单。
  */
-export async function registerKitchenTickets(tx: Tx, a: { orderNo: string; date: string; at: Date; actorId: number }) {
+export async function registerKitchenTickets(tx: Tx, a: { orderNo: string; date: string; at: Date; actorId: number; delivery?: boolean }) {
   // 这一单的菜（套餐在别的档口单独出的子项也算那个档口的一道菜）；临时项目没有菜品，按出品单算一道
   const dishes = await tx<{ kitchenItemId: number; itemId: number | null; stationId: number }[]>`
     SELECT k.id AS kitchen_item_id, k.item_id, k.station_id FROM kitchen_items k WHERE k.order_no = ${a.orderNo} AND k.store_id = yuzu_store()
@@ -99,28 +102,36 @@ export async function registerKitchenTickets(tx: Tx, a: { orderNo: string; date:
   const copies = await tx<{ itemId: number; stationId: number }[]>`
     SELECT k.item_id, c.station_id FROM kitchen_item_copies c JOIN kitchen_items k ON k.id = c.kitchen_item_id
     WHERE k.order_no = ${a.orderNo} AND k.store_id = yuzu_store() ORDER BY c.id`;
-  // 这家店（与厨房单 store_id 的默认值同一个 yuzu_store()）配的打印机：档口的出单打印机、传菜方案与传菜口、区域打印机
-  const [stationPrinters, [pass], passPrinters, [head]] = await Promise.all([
-    tx<{ stationId: number }[]>`SELECT station_id FROM kitchen_station_printers WHERE store_id = yuzu_store()`,
+  // 这家店（与厨房单 store_id 的默认值同一个 yuzu_store()）配的打印机：档口的出单打印机、传菜方案与传菜口、区域打印机、水吧果吧送房/平板总单机
+  const [stationPrinters, [pass], passPrinters, [head], [barMaster]] = await Promise.all([
+    tx<{ stationId: number; deviceId: number }[]>`SELECT station_id, device_id FROM kitchen_station_printers WHERE store_id = yuzu_store()`,
     tx<{ mode: KitchenPassMode }[]>`SELECT mode FROM kitchen_pass_settings WHERE store_id = yuzu_store()`,
     tx<{ stationId: number }[]>`SELECT station_id FROM kitchen_pass_printers WHERE store_id = yuzu_store()`,
-    tx<{ area: string }[]>`
-      SELECT coalesce(dt.area, '') AS area FROM kitchen_items k
+    tx<{ area: string; isDelivery: boolean }[]>`
+      SELECT coalesce(dt.area, '') AS area,
+             (k.table_session_id IS NOT NULL OR btrim(k.deliver_room) <> '' OR btrim(k.deliver_to) <> '') AS is_delivery
+      FROM kitchen_items k
       LEFT JOIN table_sessions ts ON ts.id = k.table_session_id LEFT JOIN dining_tables dt ON dt.id = ts.table_id
       WHERE k.order_no = ${a.orderNo} AND k.store_id = yuzu_store() ORDER BY k.id LIMIT 1`,
+    tx<{ deviceId: number | null }[]>`SELECT (value->>'deviceId')::bigint AS device_id FROM settings WHERE key = 'bar_master_printer:' || yuzu_store()`,
   ]);
   const mode = pass?.mode ?? 'none';
   const area = head?.area ?? KITCHEN_AREA_OTHER;
   const [areaPrinter] = mode === 'area' ? await tx<{ area: string }[]>`SELECT area FROM kitchen_area_printers WHERE store_id = yuzu_store() AND area IN ${tx([area, KITCHEN_AREA_OTHER])} LIMIT 1` : [];
-  const printing = new Set(stationPrinters.map((r) => Number(r.stationId)));
+  const stationPrinterOf = new Map(stationPrinters.map((r) => [Number(r.stationId), Number(r.deviceId)]));
+  const printing = new Set(stationPrinterOf.keys());
   const passing = new Set(mode === 'pass' ? passPrinters.map((r) => Number(r.stationId)) : []);
-  if (printing.size === 0 && passing.size === 0 && !areaPrinter) return;
+  const barMasterDeviceId = barMaster?.deviceId == null ? null : Number(barMaster.deviceId);
+  if (printing.size === 0 && passing.size === 0 && !areaPrinter && barMasterDeviceId === null) return;
   if ((await loadSettings(tx)).printMode === 'local') return;
   // 档口的上下级（全公司几十行）；总档口停用了，它下面的分档口照独立档口出
   const parentOf = new Map<number, number | null>();
-  for (const s of await tx<{ id: number; parentId: number | null }[]>`
-    SELECT s.id, CASE WHEN p.active THEN s.parent_id END AS parent_id FROM kitchen_stations s LEFT JOIN kitchen_stations p ON p.id = s.parent_id`) {
-    parentOf.set(Number(s.id), s.parentId === null ? null : Number(s.parentId));
+  const outletOf = new Map<number, DiningOutlet>();
+  for (const s of await tx<{ id: number; name: string; outlet: string | null; parentId: number | null }[]>`
+    SELECT s.id, s.name, s.outlet, CASE WHEN p.active THEN s.parent_id END AS parent_id FROM kitchen_stations s LEFT JOIN kitchen_stations p ON p.id = s.parent_id`) {
+    const sid = Number(s.id);
+    parentOf.set(sid, s.parentId === null ? null : Number(s.parentId));
+    outletOf.set(sid, isDiningOutlet(s.outlet) ? s.outlet : stationOutletByName(s.name));
   }
   const hasChildren = new Set([...parentOf.values()].filter((p): p is number => p !== null));
   const topOf = (s: number) => parentOf.get(s) ?? s;
@@ -171,6 +182,29 @@ export async function registerKitchenTickets(tx: Tx, a: { orderNo: string; date:
   }
   // 区域：一单全部的菜合成一张（区域记桌台当时的，打的时候区域没配就打到「其他」）
   if (areaPrinter) plans.push({ ...base, kind: 'order', route: 'area', stationId: null, area });
+  // 水吧果吧送房/平板总单（店主 2026-12-30 A1）：只在包房、平板或桌台下单且含水吧/果吧商品时，把这一单的水吧与果吧合成一张总单打到配好的总单机
+  // （吧台现场手牌自取单不出总单；若整单只有一个独立水吧档口且该档口已配在同一台总单机上，不重复吐第二张完全一样的单）
+  const isDelivery = Boolean(a.delivery || head?.isDelivery);
+  if (barMasterDeviceId !== null && isDelivery) {
+    const barStations = sortedIds(
+      new Set(
+        dishes
+          .map((d) => Number(d.stationId))
+          .filter((id) => {
+            const o = outletOf.get(id);
+            return o === 'water' || o === 'fruit';
+          }),
+      ),
+    );
+    if (barStations.length > 0) {
+      const single = barStations.length === 1 ? barStations[0]! : null;
+      const singleAlreadyOnMaster = single !== null && !hasChildren.has(single) && stationPrinterOf.get(single) === barMasterDeviceId;
+      const anchor = barStations.find((id) => !hasChildren.has(id)) ?? barStations[0]!;
+      if (!singleAlreadyOnMaster && !plans.some((p) => p.kind === 'master' && p.route === 'pass' && p.stationId === anchor)) {
+        plans.push({ ...base, kind: 'master', route: 'pass', stationId: anchor, stationIds: barStations });
+      }
+    }
+  }
   for (const p of plans) {
     await tx`
       INSERT INTO kitchen_tickets (order_no, station_id, business_date, created_by, created_at, kind, route, station_ids, item_id, kitchen_item_id, area)
@@ -324,21 +358,35 @@ interface TicketRow {
   dismissedAt: Date | null;
 }
 
+/** 水吧果吧送房/平板总单（route = 'pass' 且挂在独立水吧/果吧档口上）：不是总档口的传菜口单 */
+const isBarPassTicketSql = (db: Db) => db`
+  (t.route = 'pass' AND EXISTS (
+    SELECT 1 FROM kitchen_stations ks
+    WHERE ks.id = t.station_id
+      AND (ks.outlet IN ('water', 'fruit') OR (ks.outlet IS NULL AND (ks.name LIKE '%水吧%' OR ks.name LIKE '%果吧%')))
+      AND NOT EXISTS (SELECT 1 FROM kitchen_stations ch WHERE ch.parent_id = ks.id AND ch.active)
+  ))`;
+
+const ticketStationNameSql = (db: Db) => db`CASE WHEN ${isBarPassTicketSql(db)} THEN ${BAR_MASTER_STATION_NAME} ELSE s.name END`;
+
 /**
  * 这张厨房单现在该打到哪台（别名 t）：小单打到登记时记下的那台（原单交出去过的）；别的按路线现查这家店配的——
- * 档口的出单打印机 / 总档口的传菜口打印机 / 区域打印机（这个区域没配的用「其他」那台）。后台改了打印机，还没交出去的单打到新配的那台
+ * 档口的出单打印机 / 总档口的传菜口打印机（独立吧台档口为水吧果吧送房/平板总单机）/ 区域打印机（这个区域没配的用「其他」那台）。后台改了打印机，还没交出去的单打到新配的那台
  */
 const printerOf = (db: Db) => db`
   coalesce(t.device_id, CASE t.route
      WHEN 'station' THEN (SELECT x.device_id FROM kitchen_station_printers x WHERE x.store_id = t.store_id AND x.station_id = t.station_id)
-     WHEN 'pass' THEN (SELECT x.device_id FROM kitchen_pass_printers x WHERE x.store_id = t.store_id AND x.station_id = t.station_id)
+     WHEN 'pass' THEN CASE
+       WHEN ${isBarPassTicketSql(db)} THEN (SELECT (st.value->>'deviceId')::bigint FROM settings st WHERE st.key = 'bar_master_printer:' || t.store_id)
+       ELSE (SELECT x.device_id FROM kitchen_pass_printers x WHERE x.store_id = t.store_id AND x.station_id = t.station_id)
+     END
      ELSE coalesce((SELECT x.device_id FROM kitchen_area_printers x WHERE x.store_id = t.store_id AND x.area = t.area),
                    (SELECT x.device_id FROM kitchen_area_printers x WHERE x.store_id = t.store_id AND x.area = ''))
    END)`;
 
 /** 厨房单与它的档口、这会儿该打到哪台（锁的时候 FOR UPDATE OF t） */
 const ticketSelect = (db: Db) => db`
-  SELECT t.id, t.store_id, t.order_no, t.kind, t.route, t.station_id, s.name AS station_name, t.station_ids, t.item_id, t.kitchen_item_id, t.area,
+  SELECT t.id, t.store_id, t.order_no, t.kind, t.route, t.station_id, ${ticketStationNameSql(db)} AS station_name, t.station_ids, t.item_id, t.kitchen_item_id, t.area,
          t.change_kind, t.change_lines, t.change_note, ${printerOf(db)} AS printer_device_id, t.created_by, t.created_at, t.dismissed_at
   FROM kitchen_tickets t LEFT JOIN kitchen_stations s ON s.id = t.station_id`;
 
@@ -447,11 +495,13 @@ export async function kitchenTicketDoc(db: Db, t: DocTicket, reason: KitchenPrin
     if (lines.length === 0) return null;
     return { ...common, change: { kind: t.changeKind ?? 'void', note: t.changeNote ?? '' }, ...(t.createdAt ? { changedAt: new Date(t.createdAt) } : {}), lines };
   }
-  // 水吧赠饮（WG3）：这一行此刻有效的赠饮折扣，出品单上标【赠】、写原价与实收（店主 2026-12-14 验收）
+  // 水吧赠饮（WG3）与免费水果（店主 2026-12-30）：这一行此刻有效的赠饮或果吧免费折扣，出品单上标【赠】、写原价与实收
   const items = await db<{ id: number; name: string; quantity: number; note: string; urgent: boolean; hold: boolean; takeaway: boolean; amount: number; giftFinal: number | null }[]>`
     SELECT k.id, bl.name, k.quantity, k.note, k.urgent, k.hold, k.takeaway, bl.amount,
            (SELECT d.final_amount FROM bill_line_discounts d
-             WHERE d.line_id = bl.id AND d.status = 'active' AND d.rule IN ('water_gift', 'first_cup') ORDER BY d.id DESC LIMIT 1) AS gift_final
+             WHERE d.line_id = bl.id AND d.status = 'active'
+               AND (d.rule IN ('water_gift', 'first_cup') OR (d.rule = 'buffet' AND d.reason = '免费水果'))
+             ORDER BY d.id DESC LIMIT 1) AS gift_final
     FROM kitchen_items k JOIN bill_lines bl ON bl.id = k.bill_line_id
     WHERE k.order_no = ${t.orderNo} AND k.store_id = ${t.storeId} AND ${scopeOfItems(db, t)} AND k.status <> 'cancelled'
     ORDER BY k.id`;
@@ -515,7 +565,15 @@ async function insertPrint(tx: Tx, deps: Deps, t: TicketRow, d: SlipPrinter, rea
   const doc = await kitchenTicketDoc(tx, t, reason);
   if (!doc) return null;
   const paperWidth = d.options.paperWidth === 58 ? 58 : 80;
-  const designType: PrintType = doc.change ? 'kitchen_change' : /果吧/.test(doc.stationName) ? 'fruit' : /水吧/.test(doc.stationName) ? 'water' : 'kitchen';
+  const designType: PrintType = doc.change
+    ? 'kitchen_change'
+    : doc.stationName === BAR_MASTER_STATION_NAME
+      ? 'water'
+      : /果吧/.test(doc.stationName)
+        ? 'fruit'
+        : /水吧/.test(doc.stationName)
+          ? 'water'
+          : 'kitchen';
   // 80mm 纸宽下：只要门店在「标签与票据」发布了对应版式即生效（水吧/果吧/后厨出品单/后厨变更单）
   const layout = paperWidth === 80 ? (await publishedPrints(tx, [designType], t.storeId))[designType] : undefined;
   const payload = buildKitchenTicket(doc, {
@@ -670,7 +728,11 @@ export async function kitchenPrintAlerts(db: Db, now = new Date()): Promise<Kitc
       SELECT '区域 · ' || CASE WHEN ap.area = '' THEN ${KITCHEN_AREA_OTHER_LABEL} ELSE ap.area END, d.id, d.code, d.name, d.enabled, d.status, d.status_code,
              d.status_changed_at, d.updated_at, 2, 0, 0
       FROM kitchen_area_printers ap JOIN kitchen_pass_settings ps ON ps.store_id = ap.store_id AND ps.mode = 'area' JOIN devices d ON d.id = ap.device_id
-      WHERE ap.store_id = ${storeId}) x
+      WHERE ap.store_id = ${storeId}
+      UNION ALL
+      SELECT ${BAR_MASTER_STATION_NAME} || ' · 总单', d.id, d.code, d.name, d.enabled, d.status, d.status_code, d.status_changed_at, d.updated_at, 3, 0, 0
+      FROM settings st JOIN devices d ON d.id = (st.value->>'deviceId')::bigint
+      WHERE st.key = 'bar_master_printer:' || ${storeId}) x
     ORDER BY grp, ord, ord2, station_name`;
   const localMode = stationPrinters.length > 0 && (await loadSettings(db)).printMode === 'local';
   const issues = new Map<number, KitchenPrinterIssue>();
@@ -707,7 +769,7 @@ export async function kitchenPrintAlerts(db: Db, now = new Date()): Promise<Kitc
       deviceName: string | null;
     })[]
   >`
-    SELECT t.id, t.store_id, t.order_no, t.kind, t.route, t.station_id, s.name AS station_name, t.station_ids, t.item_id, t.kitchen_item_id, t.area,
+    SELECT t.id, t.store_id, t.order_no, t.kind, t.route, t.station_id, ${ticketStationNameSql(db)} AS station_name, t.station_ids, t.item_id, t.kitchen_item_id, t.area,
            t.change_kind, t.change_lines, t.change_note, ${printerOf(db)} AS printer_device_id, t.created_by, t.dismissed_at, t.created_at,
            (SELECT count(*) FROM kitchen_ticket_prints p WHERE p.ticket_id = t.id)::int AS prints,
            j.status AS job_status, j.created_at AS job_created_at, j.wait_code, j.error_code, j.device_id, d.code AS device_code, d.name AS device_name
@@ -868,6 +930,66 @@ export const kitchenPrinterOptions = (db: Db) => slipPrinterOptions(db, KITCHEN_
 /** 档口改出单打印机时核对：当前门店的、能用的小票打印机（停用的不让选） */
 export async function assertStationPrinter(tx: Tx, deviceId: number | null) {
   if (deviceId !== null) await assertSlipPrinter(tx, KITCHEN_SLIP, deviceId);
+}
+
+const barMasterKey = (storeId: number) => `bar_master_printer:${storeId}`;
+
+interface StoredBarMaster {
+  deviceId?: number | null;
+  version?: number;
+  opKey?: string | null;
+}
+
+/** 后台「餐饮设置」：当前门店选的水吧果吧送房/平板总单出单机（null = 不自动出） */
+export async function barMasterConfig(db: Db): Promise<BarMasterConfig> {
+  const [row] = await db<{ value: StoredBarMaster | null; updatedAt: Date | null; updatedBy: string | null }[]>`
+    SELECT s.value, s.updated_at, st.display_name AS updated_by
+    FROM settings s LEFT JOIN staff st ON st.id = s.updated_by
+    WHERE s.key = ${barMasterKey(currentStoreId())}`;
+  const v = row?.value;
+  return {
+    deviceId: v?.deviceId == null ? null : Number(v.deviceId),
+    version: v?.version == null ? 0 : Number(v.version),
+    updatedAt: row?.updatedAt && (v?.version ?? 0) > 0 ? new Date(row.updatedAt).toISOString() : null,
+    updatedBy: (v?.version ?? 0) > 0 ? (row?.updatedBy ?? null) : null,
+  };
+}
+
+const BarMasterInput = z.object({
+  clientKey: z.uuid('操作编号不正确'),
+  expectedVersion: z.number().int().min(0),
+  deviceId: z.number().int().positive().nullable(),
+});
+
+/** 存当前门店的水吧果吧送房/平板总单出单机（带操作编号与乐观版本号，同水吧杯贴 saveCupLabelConfig） */
+export async function saveBarMasterConfig(tx: Tx, raw: unknown, ctx: OpContext) {
+  const input = parse(BarMasterInput, raw);
+  const store = currentStoreId();
+  const key = barMasterKey(store);
+  await lockOpKey(tx, input.clientKey);
+  await tx`
+    INSERT INTO settings (key, value, updated_at, updated_by)
+    VALUES (${key}, ${tx.json({ deviceId: null, version: 0, opKey: null } as never)}, now(), ${ctx.actor.id})
+    ON CONFLICT (key) DO NOTHING`;
+  const [beforeRow] = await tx<{ value: StoredBarMaster | null }[]>`SELECT value FROM settings WHERE key = ${key} FOR UPDATE`;
+  const before = beforeRow?.value ?? {};
+  const was = before.deviceId == null ? null : Number(before.deviceId);
+  const ver = before.version == null ? 0 : Number(before.version);
+  if (was === input.deviceId) return;
+  if (before.opKey === input.clientKey) throw conflict('IDEMPOTENCY_CONFLICT', '这个操作编号已经用在另一次保存上了，请刷新页面后重新选');
+  if (ver !== input.expectedVersion) throw conflict('VERSION_CONFLICT', '水吧果吧送房总单打印机刚被别人改过（或者之前没收到结果的那一次已经存上了），请刷新后再改');
+  if (input.deviceId !== null) await assertStationPrinter(tx, input.deviceId);
+  const next: StoredBarMaster = { deviceId: input.deviceId, version: ver + 1, opKey: input.clientKey };
+  await tx`UPDATE settings SET value = ${tx.json(next as never)}, updated_at = now(), updated_by = ${ctx.actor.id} WHERE key = ${key}`;
+  const ids = [was, input.deviceId].filter((x): x is number => x !== null);
+  const names = new Map((ids.length ? await tx<{ id: number; name: string }[]>`SELECT id, name FROM devices WHERE id IN ${tx(ids)}` : []).map((d) => [Number(d.id), d.name]));
+  const text = (id: number | null) => (id === null ? '不自动出' : (names.get(id) ?? `#${id}`));
+  await auditOp(tx, ctx, {
+    action: 'kitchen_pass_saved',
+    targetType: 'store',
+    targetId: store,
+    detail: { summary: `水吧果吧送房总单 ${text(was)} → ${text(input.deviceId)}`.slice(0, 200) },
+  });
 }
 
 export function registerKitchenPrintRoutes(app: FastifyInstance, deps: Deps) {

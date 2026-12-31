@@ -26,11 +26,21 @@ foreach ($win11 in @($false,$true)) {
         ![Tangqi.Pro.Policy]::Same($value,[Net.WebUtility]::HtmlDecode([Net.WebUtility]::HtmlEncode($value))) -or
         [Tangqi.Pro.Policy]::Same($value,$value.Replace('--shell','--other'))) { throw '终端策略不匹配' }
     if ($win11) {
+        [xml]$bar = $profile.TaskbarLayout.InnerText
+        $links = $bar.GetElementsByTagName('taskbar:DesktopApp')
         $pins = $profile.StartPins.InnerText | ConvertFrom-Json
+        $programs = '%ALLUSERSPROFILE%\Microsoft\Windows\Start Menu\Programs\'
+        $expected = @(($programs+'汤崎游戏库.lnk'),($programs+'汤崎浏览器.lnk'))
+        if ($profile.Taskbar.ShowTaskbar -ne 'true' -or $links.Count -ne 2) { throw 'Windows 11 任务栏' }
+        for ($i = 0; $i -lt $expected.Count; $i++) {
+            if ($links[$i].DesktopApplicationLinkPath -ne $expected[$i] -or $pins.pinnedList[$i].desktopAppLink -ne $expected[$i]) {
+                throw 'Windows 11 入口应当指向相同的公共快捷方式'
+            }
+        }
         if ($pins.pinnedList.Count -ne 2 -or $profile.StartLayout) { throw 'Windows 11 开始菜单' }
     } else {
         [xml]$tiles = $profile.StartLayout.InnerText
-        if ($tiles.GetElementsByTagName('start:DesktopApplicationTile').Count -ne 2 -or $profile.StartPins) { throw 'Windows 10 开始菜单' }
+        if ($tiles.GetElementsByTagName('start:DesktopApplicationTile').Count -ne 2 -or $profile.StartPins -or $profile.TaskbarLayout) { throw 'Windows 10 开始菜单' }
     }
     if ($SchemaDirectory) {
         foreach ($file in (Get-ChildItem -LiteralPath $SchemaDirectory -Filter 'xsd*.xml' | Sort-Object Name -Descending)) {

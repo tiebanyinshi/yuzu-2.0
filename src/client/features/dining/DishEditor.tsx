@@ -281,10 +281,11 @@ export function DishEditor({
     if (dish) extra = { rev: dish.rev };
     else {
       const text = f.price.trim();
-      if (!text) return setError('请填写售价');
-      const cents = parseYuan(text);
-      if (cents === null || cents <= 0) return setError(`售价「${text}」不是有效的金额`);
-      // 一道菜一个售价，记在价目的「标准」那一档（字段名照旧）
+      const freeFruitAllowed = outlet === 'fruit' && Boolean(board.fruitFree);
+      if (!text && !freeFruitAllowed) return setError('请填写售价');
+      const cents = !text && freeFruitAllowed ? 0 : parseYuan(text);
+      if (cents === null || (freeFruitAllowed ? cents < 0 : cents <= 0)) return setError(`售价「${text}」不是有效的金额`);
+      // 一道菜一个售价，记在价目的「标准」那一档（字段名照旧）；果吧免费供应填 0 或留空时交 0，由服务端按名义价落库并在下单时自动免单
       extra = { prices: { [DISH_PRICE_TIER]: cents }, active: f.active };
     }
     if (waiting) return;
@@ -382,8 +383,15 @@ export function DishEditor({
             </p>
           ) : (
             <>
-              <Field label="售价" htmlFor="dish-price">
-                <MoneyInput id="dish-price" value={f.price} onChange={(e) => set({ price: e.target.value })} placeholder="必填" className="w-40" data-testid="dish-price-input" />
+              <Field label="售价" htmlFor="dish-price" hint={outlet === 'fruit' && board.fruitFree ? '本店已开启「果吧免费供应」，下单自动免单实收 ¥0.00；此处可留空或填 0。' : undefined}>
+                <MoneyInput
+                  id="dish-price"
+                  value={f.price}
+                  onChange={(e) => set({ price: e.target.value })}
+                  placeholder={outlet === 'fruit' && board.fruitFree ? '留空或 0（免费）' : '必填'}
+                  className="w-40"
+                  data-testid="dish-price-input"
+                />
               </Field>
               <label className="mt-3 inline-flex min-h-11 items-center gap-2 text-[13.5px] font-semibold text-ink-2">
                 <input type="checkbox" className="size-4" checked={f.active} onChange={(e) => set({ active: e.target.checked })} data-testid="dish-active" />

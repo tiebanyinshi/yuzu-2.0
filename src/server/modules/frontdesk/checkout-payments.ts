@@ -22,7 +22,7 @@ import { assertNotVerified, lockVerificationForUse, markVerificationUsed } from 
 import { chargeOnAccount } from '../receivables';
 import { discountShare } from '@shared/wallet-lots';
 import { consumeForCheckout } from '../wallet';
-import { assertPinInTx, type PinProofs } from './pay-pin';
+import { assertWalletPayInTx, type PinProofs } from './pay-pin';
 import type { CarriedDeposit } from './tag-deposits';
 import { type HkdTender, Payment } from './checkout-input';
 import { loadFrontdeskRules } from './common';
@@ -266,13 +266,15 @@ export async function recordCheckoutPayments(
     heldCoupons?: ReadonlyMap<number, number>;
     /** 补录纸质单、演示数据补的历史单：不管扫码通道此刻正不正常（CX74 只管当场收款） */
     skipScanGate?: boolean;
+    /** 演示数据补的历史结账单（checkout 的 options.history）：储值那几笔不核对当场凭证（亮会员码结账 LM19） */
+    history?: boolean;
     /** CX52：多扫的部分（交易编号 → 原路退回多少，absorbOverScan 算的）；写好的待退记录放进 overScanRefunds，提交以后去支付方退 */
     scanOver?: ReadonlyMap<number, number>;
     overScanRefunds?: number[];
     /** CX12：每笔扫码替留下的手牌先付了多少（peelStays 算的；入账核对的金额要加上）与留下的那几张（扫码的手牌范围算上它们，CX54） */
     stayScan?: ReadonlyMap<number, number>;
     stayVisitIds?: readonly number[];
-    /** 收银台改版 CX61：事务外验过的消费密码（会员 → 那一版密码）；设了密码的会员用储值必须有 */
+    /** 收银台改版 CX61：事务外验过的消费密码（会员 → 那一版密码）；设了密码的会员用储值必须有。亮会员码结账：带来的当场凭证也在里面 */
     pinProofs?: PinProofs;
     /** 按摩礼遇（AY7）：得了礼遇的牌算进按摩的明细，这几行不能再用次卡、券抵（手牌结账才有） */
     giftLines?: ReadonlySet<number>;
@@ -311,8 +313,8 @@ export async function recordCheckoutPayments(
       ctx: a.ctx,
       at: a.at,
     });
-    // CX61：钱包已锁住这位会员，再核对消费密码（设了密码就要验过、验过以后没改过）
-    await assertPinInTx(tx, w.memberId, a.pinProofs);
+    // 钱包已锁住这位会员：核销当场凭证（亮会员码结账，后台开了才核对），再核对消费密码（CX61：设了密码就要验过、验过以后没改过）
+    await assertWalletPayInTx(tx, deps, { memberId: w.memberId, amount: w.amount, proofs: a.pinProofs, actor: a.ctx.actor, at: a.at, ip: a.ctx.ip, history: a.history });
     await tx`
       INSERT INTO checkout_payments (checkout_id, method, amount, member_id, consumption_id)
       VALUES (${a.checkoutId}, 'wallet', ${w.amount}, ${w.memberId}, ${r.consumptionId})`;

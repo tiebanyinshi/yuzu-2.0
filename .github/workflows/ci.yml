@@ -189,6 +189,10 @@ jobs:
     # 要 PostgreSQL 16 的 pg_dump / pg_restore（备份测试）：ubuntu-latest 换成 26.04 以后不带 16 版、apt 里也没有，固定用 24.04（自带 16）
     runs-on: ubuntu-24.04
     timeout-minutes: 20
+    # 大批 PR 按任务编号排队，列车和小批选测使用独立编号。
+    concurrency:
+      group: yuzu-ci-${{ github.event_name == 'pull_request' && strategy.job-total > 2 && format('pr-{0}', matrix.id) || format('run-{0}-{1}-{2}', github.run_id, github.run_attempt, matrix.id) }}
+      queue: max
     strategy:
       fail-fast: false
       matrix:
@@ -284,6 +288,10 @@ jobs:
     if: needs.plan.outputs.e2e_count != '0'
     runs-on: ubuntu-latest
     timeout-minutes: 25
+    # 大批 PR 按任务编号排队，列车和小批选测使用独立编号。
+    concurrency:
+      group: yuzu-ci-${{ github.event_name == 'pull_request' && strategy.job-total > 2 && format('pr-{0}', matrix.id) || format('run-{0}-{1}-{2}', github.run_id, github.run_attempt, matrix.id) }}
+      queue: max
     strategy:
       fail-fast: false
       matrix:

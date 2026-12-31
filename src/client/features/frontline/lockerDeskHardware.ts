@@ -27,6 +27,7 @@ import {
   type LockerSyncOverview,
 } from '@shared/lockers';
 import { api, errorMessage, UncertainError } from '../../lib/api';
+import { PENDING_STORAGE_HELP } from '../../lib/pendingStorage';
 import { useLivePoll } from '../../lib/livePoll';
 import { uuid } from '../../lib/utils';
 import { lockerPending, useLockerPending } from '../frontdesk/lockerPending';
@@ -41,7 +42,6 @@ const isCard = (p: LockerPending): p is LockerCardPending => p.op !== 'release';
 const isSelect = (p: LockerPending): p is LockerSelectPending => p.op === 'release';
 const NEED_TAGS = '要「维护手牌池」权限（店长、值班经理）';
 const NEED_LOCKERS = '要「柜况与远程开柜」权限（前厅部、总经办、技术支持部或总裁）';
-const NOT_SAVED = '本机记不下待核对记录，没有发：浏览器存不了数据（隐私窗口或存满了），换个普通窗口再试';
 
 export function useLockerHardware(o: {
   kit: ReturnType<typeof useAsk>;
@@ -191,7 +191,7 @@ export function useLockerHardware(o: {
       if (!c.ok || !c.uid) return o.say({ title: '发卡器上没有读得出芯片号的卡，没有写', body: c.message, code: t.code, tone: 'error' });
       const pendingId = uuid();
       if (!lockerPending.add({ id: pendingId, op: 'write', code: t.code, uid: c.uid, storeId: o.storeId, at: new Date().toISOString() }))
-        return o.say({ title: '没有写卡', body: NOT_SAVED, code: t.code, tone: 'error' });
+        return o.say({ title: '没有写卡', body: PENDING_STORAGE_HELP, code: t.code, tone: 'error' });
       try {
         const r = await api.post<WriteResult>(`/api/lockers/${t.id}/card/write`, { reason, uid: c.uid });
         if (!r.ok && r.uncertain)
@@ -240,7 +240,7 @@ export function useLockerHardware(o: {
       return o.say({ title: '没有清卡', code, tone: 'warn' });
     }
     const pendingId = uuid();
-    if (!lockerPending.add({ id: pendingId, op: 'clear', uid, storeId: o.storeId, at: new Date().toISOString() })) return o.say({ title: '没有清卡', body: NOT_SAVED, code, tone: 'error' });
+    if (!lockerPending.add({ id: pendingId, op: 'clear', uid, storeId: o.storeId, at: new Date().toISOString() })) return o.say({ title: '没有清卡', body: PENDING_STORAGE_HELP, code, tone: 'error' });
     await run(async () => {
       try {
         const r = await api.post<LockerCardResult>('/api/lockers/card/clear', { reason, uid });
@@ -337,7 +337,7 @@ export function useLockerHardware(o: {
     if (!target.ok) return o.say({ title: `没有释放手机柜 ${s.no}`, body: `${target.reason}：看一眼现在的样子再决定`, code: null, tone: 'error' });
     const pendingId = uuid();
     if (!lockerPending.add({ id: pendingId, op: 'release', no: s.no, uid: target.uid, storeId: o.storeId, at: new Date().toISOString() }))
-      return o.say({ title: `没有释放手机柜 ${s.no}`, body: NOT_SAVED, code: null, tone: 'error' });
+      return o.say({ title: `没有释放手机柜 ${s.no}`, body: PENDING_STORAGE_HELP, code: null, tone: 'error' });
     await run(async () => {
       try {
         const r = await api.post<LockerSelectResult>(`/api/lockers/select/${encodeURIComponent(s.no)}/release`, { reason, uid: target.uid });

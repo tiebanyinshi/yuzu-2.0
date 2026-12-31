@@ -63,6 +63,8 @@ export const AwayLockInput = z.object({
       payerNote: z.unknown().optional(),
       /** 收银台改版 CX61：储值扣的消费密码（不进摘要） */
       pin: z.unknown().optional(),
+      /** 亮会员码结账 LM3：储值扣的当场凭证编号（不进摘要） */
+      proofId: z.unknown().optional(),
     })
     .nullable(),
 });
@@ -173,7 +175,10 @@ export async function awayLockVisit(deps: Deps, visitId: number, raw: unknown, c
     ...(input.keepAt ? { keepAt: input.keepAt } : {}),
   });
   // CX61：储值扣的预售先核对消费密码（事务外，同收押金）
-  const pinProofs = deposit?.method === 'wallet' ? await depositPinProofs(deps, visitId, deposit.pin, ctx, { key: input.clientKey, opType: 'tag_away_lock', requestHash }) : undefined;
+  const pinProofs =
+    deposit?.method === 'wallet'
+      ? await depositPinProofs(deps, visitId, { pin: deposit.pin, proofId: deposit.proofId }, ctx, { key: input.clientKey, opType: 'tag_away_lock', requestHash })
+      : undefined;
   const seenShift = await openShiftOf(deps.sql, ctx.actor.id);
   await runIdempotent(deps, { key: input.clientKey, opType: 'tag_away_lock', requestHash }, async (tx) => {
     const shiftId = await lockPaymentShift(tx, ctx.actor.id, seenShift);

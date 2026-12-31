@@ -155,6 +155,9 @@ export type AuditAction =
   | 'member_pay_pin_set'
   | 'member_pay_pin_change'
   | 'member_pay_pin_cancel'
+  // 亮会员码结账：换到一张储值付款的当场凭证（LM5）、凭经理授权的凭证扣了储值（LM13，进日报）
+  | 'wallet_pay_proof'
+  | 'wallet_pay_grant'
   | 'frontdesk_cancel'
   | 'frontdesk_post'
   | 'frontdesk_void'

@@ -154,4 +154,6 @@ export const CLIENT_ERROR_CODES = {
   ALLINPAY_ADJUST: '通联的差错借贷记调整通知（只记、不动余额）：后台「线上充值」提醒店主到通联商户后台核对',
   // ── 申购留货（docs/DEPT_ASSETS.md 第 7 节） ──
   HOLD_TAKEN: '这样发会用掉别的部门申购留好的货：弹窗列出留给了谁，库管写原因后才放行',
+  // ── 亮会员码结账（docs/CASHIER_REVAMP.md 第 22 节） ──
+  PHONE_LAST4_MISMATCH: '客人报的手机后 4 位对不上会员留的号码：换储值付款的当场凭证时授权没有用掉，页面留着授权，改对了接着用',
 } as const;

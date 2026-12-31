@@ -4,20 +4,26 @@
 export function waiterSet() {
   const waiters = new Set<() => void>();
   return {
+    get size() {
+      return waiters.size;
+    },
     /** 叫醒等着的；醒的那一个把自己从集合里删掉（Set 边遍历边删当前这一项是安全的） */
     wake: (): void => {
       for (const wake of waiters) wake();
     },
-    /** 等到被叫醒，或者 ms 毫秒以后（先到先算） */
-    wait: (ms: number): Promise<void> =>
+    /** 被叫醒、到期或页面已断开时，立即释放这一个等待。 */
+    wait: (ms: number, signal?: AbortSignal): Promise<void> =>
       new Promise((resolve) => {
+        if (signal?.aborted) return resolve();
         const done = () => {
           clearTimeout(timer);
           waiters.delete(done);
+          signal?.removeEventListener('abort', done);
           resolve();
         };
         const timer = setTimeout(done, Math.max(0, ms));
         waiters.add(done);
+        signal?.addEventListener('abort', done);
       }),
   };
 }

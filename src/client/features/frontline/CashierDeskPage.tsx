@@ -67,6 +67,7 @@ import { useCmdSearch, useQuickbar } from './cashierDeskQuickbar';
 import { deskStatus } from './CashierDeskStatus';
 import { confirmArrived, useSettleAuto, useSettledRefresh, useSettleReview } from './cashierDeskSettle';
 import { useTicketDowngrade } from './cashierDeskTicket';
+import { useWalletPay } from './cashierDeskWalletPay';
 import { useCashierMember, useServerPayBy } from './cashierDeskMember';
 import { usePayByLeave } from './cashierDeskPayByLeave';
 import { withPins } from './deskMember';
@@ -79,7 +80,7 @@ import { CashierDeskAwayRecords } from './CashierDeskAwayList';
 import { deskSearchHandlers } from './cashierDeskSearch';
 import { keptCents, payEscOf, useHeldStore, usePayHeld } from './cashierDeskHeld';
 import { autoFocusField } from '../../lib/keysMode';
-import { usePayEntry, usePayMore, walletShortNote } from './cashierDeskPayNote';
+import { usePayEntry, usePayMore } from './cashierDeskPayNote';
 import { useOpErrorToast, useVisitOp } from './visitOps';
 
 export function CashierDeskPage() {
@@ -360,7 +361,7 @@ export function CashierDeskPage() {
     const depositsAtPay = p.deposits;
     // CX61：储值那几笔先请客人输消费密码（掩码）；密码只随这一次发出，不存进待确认记录
     const pins = await member.askPins(payments);
-    if (!pins) return void toast({ tone: 'info', title: '没输消费密码，先不结', body: '换别的收款方式，或请客人输密码再结' });
+    if (!pins) return void toast({ tone: 'info', title: '储值没核对好，先不结', body: '换别的收款方式，或请客人亮会员码、输消费密码再结' });
     const detail = await op.submit((key) => ({
       url: '/api/frontdesk/checkouts',
       body: {
@@ -666,6 +667,8 @@ export function CashierDeskPage() {
     if (!shiftReady.ready) return toast({ tone: 'error', title: '还没开班', body: '在中间先开班，开完接着收' });
     if (payStep) {
       const code = payText.trim().replace(/\s/g, '');
+      // 等着扫付款码的时候客人亮的是会员码：改用会员储值收（付款码以 1、2、6 开头，会员码以 8、9 开头，不会认错）
+      if (payStep.kind === 'scan' && !scanWaiting && !scan.uncertain && !scan.tx && payByMemberCode(code)) return;
       if (payStep.kind === 'scan' && scan.uncertain) return void scanLookup();
       if (payStep.kind === 'scan' && scan.tx) return setScan((x) => ({ ...x, pollUntil: Date.now() + 60_000 }));
       if (payStep.kind === 'scan' && scanOn) return void scanCharge(code, payStep.amount);
@@ -697,6 +700,7 @@ export function CashierDeskPage() {
       );
     }
     if (pay.remaining === null) return setPayNote({ tone: 'info', title: '应收还没取到', body: '稍等一下再按回车' }); // 原来照 ¥0 记一笔、问「挂账 ¥0.00」
+    if (payByMemberCode(payText)) return;
     // 2026-12-04 收银需求 08：应收 ¥0（全赠送、全退）不用再选方式、不加一笔 ¥0 的现金（原来加了以后「请填写金额」结不了），回车直接结
     // 收齐了：先出结清汇总，停一下再按回车才结清（CX41）
     if (payRemain <= 0 && (pay.rows.length > 0 || (payDue === 0 && pay.remaining === 0)))
@@ -726,23 +730,8 @@ export function CashierDeskPage() {
       setPayStep({ kind: 'pos', label: payMethod.label, amount: payThis, refRequired: true, method: m });
       setPayText('');
       return;
-    } else if (m === 'wallet') {
-      if (backfill.state.active) return toast({ tone: 'error', title: '补录的结账不能用会员储值', body: '按纸质单上的实际收款方式登记' });
-      if (awayPlan && !payMembers) return setPayNote({ tone: 'info', title: '会员余额还没取到', body: '稍等一下再按回车' });
-      if (!(payMembers?.length && can('consume.create'))) return toast({ tone: 'info', title: '这几张手牌上没有能用储值的会员', body: '先按 F1 把会员记到手牌上' });
-      // I15：扣谁、扣多少（手输的金额、余额、当天额度取小）先算好；扣不了直接说原因，不插 ¥0 行、没会员的行
-      const w = walletPick({ members: payMembers, rows: pay.rows, rowCents: pay.rowCents, remaining: payRemain, typed: payTyped });
-      if (w.kind === 'error') return toast({ tone: 'error', title: w.title, body: w.body });
-      pay.addPreset('wallet', w.amount, { member: w.member, via: payMethod.label, orig: w.amount });
-      autoSubmit.current = w.short <= 0;
-      if (w.short > 0) {
-        // SY6：会员卡不够写在结账区按钮正上方，旁边给「去充值」；不再展开中栏、不弹到屏幕顶上。剩下的默认换成扫码 / 现金，回车收剩下的
-        const nextM = payMs.list.findIndex((x) => (x.id === 'scan' || x.id === 'cash') && !payMs.offOf(x));
-        setPayText('');
-        if (nextM >= 0) setPayM(nextM);
-        return setPayNote(walletShortNote(w, payMs.list[nextM]?.label, topUp.allowed ? () => setRechargeId(w.member.id) : null));
-      }
-    } else return void onAccount(payThis, payRemain, payMethod.label); // 挂账：结账区里问协议单位、签单人，问完才记（SY 第二批，cashierDeskOnAccount.ts）
+    } else if (m === 'wallet') return payWallet(payTyped);
+    else return void onAccount(payThis, payRemain, payMethod.label); // 挂账：结账区里问协议单位、签单人，问完才记（SY 第二批，cashierDeskOnAccount.ts）
     setPayText('');
   };
   const seedP = leavePlan || awayPlan ? undefined : seedPreviewOf(preview, payIds);
@@ -1065,6 +1054,12 @@ export function CashierDeskPage() {
   const giftMember = v ? giftMemberOf(v) : null;
   // 找零：现金那一笔敲了「客人实给」就按它算（港元按后台汇率折），小票和结账区都写出来
   const cashRules = useCashRules();
+  // 用会员储值收一笔；亮会员码结账第二批（LM12）：记这一笔之前就请客人亮码、没会员的扫码先挂上、结账区直接扫会员码（cashierDeskWalletPay.ts）
+  const walletOn = { proofOn: cashRules.walletProof, backfill: backfill.state.active, away: !!awayPlan, leave: !!leavePlan, members: payMembers, canConsume: can('consume.create') };
+  const walletNow = { fetching: preview.isFetching, pay, remaining: payRemain, methods: payMs };
+  const walletAsk = { visit: v && open && !v.member && payIds.includes(v.id) ? v : null, askProof: member.askProof, attachToPay: member.attachToPay, recharge: topUp.allowed ? setRechargeId : null };
+  const { payWallet, payByMemberCode } = useWalletPay({ ...walletOn, ...walletAsk, ...walletNow, autoSubmit, setPayText, setPayM, setPayStep, note: setPayNote, toast });
+  const payScanned = (raw: string) => !op.locked && shiftReady.ready && pay.remaining !== null && !payStep && payByMemberCode(raw); // 收款中扫码盒扫到会员码（读卡那一层交过来的）
   const change = pay.rows.reduce((sum, r, i) => sum + (r.method === 'cash' && r.tendered.trim() ? (cashChange(r, pay.rowCents[i] ?? null, cashRules.hkdRatePpm)?.change ?? 0) : 0), 0);
   const checks = reviewChecksOf({ waitingNos, unstartedOk, plain: !leavePlan && !awayPlan, change, due: pay.due ?? 0, bigLimit: cashRules.bigChangeCents, bigOk }); // 核对清单里还要确认的
 
@@ -1175,7 +1170,7 @@ export function CashierDeskPage() {
     gate: { payStep, swapDlg, ticketDlg, toolDlg: finding || giftDlg || moveDlg || roomDlg || !!tool, recordsId, paying, lineOp: !!lineOp, supplement: !!supplement && !!open },
     snap: { q, cmd, itemQ, askText, payText, cursor, itemCur },
     set: { setQ, setCmd, setItemQ, setAskText, setPayText, setCursor, setItemCur },
-    act: { askDone, askPick, toast, refresh, nextGuest, setLookup, setRiskOnly, goTab, inputRef, setLineId, select, addScanned, openTag },
+    act: { askDone, askPick, toast, refresh, nextGuest, setLookup, setRiskOnly, goTab, inputRef, setLineId, select, addScanned, openTag, payScanned },
   });
 
   // 侧栏的导航表里没有这一页（docs/FRONTLINE.md 第 5 节：新版先放新地址），门店外壳不会替它按权限拦，这里自己拦：规矩同外壳对旧版的（AppShell）

@@ -16,10 +16,11 @@
 //      改了服务端却对不上集成测试、改了页面却找不到一条浏览器用例：那一样按全量。
 //   4. main 上每次合并都全量（CI 的 push 事件），版本标签只打在全量通过的提交上；PR 上可以用 ci:full 标签或提交信息里写 [ci full] 要全量。
 
-import { execFileSync } from 'node:child_process';
+import { execFile, execFileSync } from 'node:child_process';
 import { appendFileSync, existsSync, readdirSync, readFileSync, writeFileSync } from 'node:fs';
 import { posix, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
+import { promisify } from 'node:util';
 import { mpFilesTouched, showPath } from './check-line-scope.mjs';
 import { changesSince } from './ci/changes.mjs';
 import { estimate, loadTimings, pack, shardCount } from './ci/shards.mjs';
@@ -433,15 +434,14 @@ function readFileSafe(path) {
 }
 
 /** 浏览器用例的（尺寸, 文件）清单与精确用例数：Playwright --list；拿不到时返回 null（只给本机回退，CI 一定拿得到） */
-function listE2eCatalog() {
+async function listE2eCatalog() {
   try {
-    const out = execFileSync(process.execPath, ['node_modules/@playwright/test/cli.js', 'test', '--list', '--reporter=json'], {
+    const { stdout } = await promisify(execFile)(process.execPath, ['node_modules/@playwright/test/cli.js', 'test', '--list', '--reporter=json'], {
       cwd: ROOT,
       encoding: 'utf8',
       maxBuffer: 256 * 1024 * 1024,
-      stdio: ['ignore', 'pipe', 'ignore'],
     });
-    const report = JSON.parse(out);
+    const report = JSON.parse(stdout);
     const units = new Map();
     const unitCounts = {};
     let totalTests = 0;
@@ -499,8 +499,7 @@ export function buildExpectedE2eCounts(plan, shards, catalog) {
   return { total: catalog.totalTests, byUnit, byLane, laneUnits };
 }
 
-function inventory({ base, head }, local = false) {
-  const diff = readChanges(base, head);
+function inventory(diff, local = false) {
   const cache = new Map();
   const read = (path) => {
     if (!cache.has(path)) cache.set(path, readFileSafe(path));
@@ -547,12 +546,15 @@ export function focusedTests({ changed, graph, tests, unitTests }) {
 }
 
 export function localFocus(base) {
-  return focusedTests(inventory({ base, head: null }, true));
+  return focusedTests(inventory(readChanges(base, null), true));
 }
 
-export function collectRepo(options) {
-  const repo = inventory(options);
-  const e2eCatalog = listE2eCatalog();
+export async function collectRepo({ base, head }) {
+  const diff = readChanges(base, head);
+  // 先确认 Git 基线有效。Playwright 在子进程发现用例时，主进程同时按数据库依赖分档。
+  const catalog = listE2eCatalog();
+  const repo = inventory(diff);
+  const e2eCatalog = await catalog;
   const e2eUnits = e2eCatalog?.units ?? repo.specs.map((file) => ({ project: '门店电脑', file }));
   return { ...repo, e2eUnits, e2eCatalog };
 }
@@ -601,8 +603,9 @@ export function describePlan(plan, shards) {
 
 /** 本机照着跑的命令 */
 export function commandsFor(plan) {
-  const cmds = ['npm run test:unit'];
-  if (plan.integration.files.length) cmds.push(plan.integration.all ? 'npm test' : `npx vitest run ${plan.integration.files.join(' ')}`);
+  const { all, files: integrationFiles } = plan.integration;
+  const cmds = [all ? 'npm run test:quick -- --all' : 'npm run test:unit'];
+  if (!all && integrationFiles.length) cmds.push(`npx vitest run ${integrationFiles.join(' ')}`);
   const projects = [...new Set(plan.e2e.units.map((u) => u.project))];
   if (plan.e2e.units.length) {
     const files = plan.e2e.all ? [] : [...new Set(plan.e2e.units.map((u) => u.file))];
@@ -623,14 +626,14 @@ function parseArgs(argv) {
   return args;
 }
 
-function main() {
+async function main() {
   const args = parseArgs(process.argv.slice(2));
   const forceFull = process.env.TEST_PLAN_FULL || '';
   const draft = process.env.TEST_PLAN_DRAFT === '1' || process.env.TEST_PLAN_DRAFT === 'true';
   const skipTabletOnBackend = process.env.TEST_PLAN_SKIP_TABLET === '1' || process.env.TEST_PLAN_SKIP_TABLET === 'true';
   let repo;
   try {
-    repo = collectRepo(args);
+    repo = await collectRepo(args);
   } catch (e) {
     console.error(`✗ ${e.message}`);
     process.exit(2);
@@ -687,4 +690,4 @@ function main() {
   if (process.env.GITHUB_STEP_SUMMARY) appendFileSync(process.env.GITHUB_STEP_SUMMARY, `### 测试计划\n\n\`\`\`\n${text}\n\`\`\`\n${checklist.length ? `\n${renderMarkdown(checklist)}\n` : ''}`);
 }
 
-if (process.argv[1] && resolve(process.argv[1]) === fileURLToPath(import.meta.url)) main();
+if (process.argv[1] && resolve(process.argv[1]) === fileURLToPath(import.meta.url)) await main();

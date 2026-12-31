@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useState } from 'react';
+import { useEffect, useMemo, useRef, useState } from 'react';
 import { spendQuotaText } from '@shared/spend-quota';
 import { useQueryClient } from '@tanstack/react-query';
 import { ArrowLeft, Minus, Plus, Trash2, Wallet } from 'lucide-react';
@@ -16,9 +16,11 @@ import { cn } from '../../lib/utils';
 import { EmptyState } from '../../components/EmptyState';
 import { LoadFailed } from '../../components/LoadFailed';
 import { QtyInput } from '../../components/QtyInput';
+import { useToast } from '../../components/Toast';
 import { Money } from '../../components/Money';
 import { Button, Field, Input, MoneyInput, Notice, PendingBadge, Skeleton } from '../../components/ui';
 import { BalanceChange, FlowFrame, OperationStatus, OverLimitCard, PendingRecovery, SuccessHeader, SummaryRow, type Step } from './parts';
+import { useWalletProof } from '../frontline/walletProof';
 import { isBusy, isLocked, useOperation } from './useOperation';
 
 interface CustomLine {
@@ -49,6 +51,10 @@ export function ConsumeFlow({ member, onClose, onSwitchToRecharge }: { member: M
   const activeRule = ruleOverride ?? session.rules.deductionRule;
   /** 超过单笔上限时店主或店总的当场授权 */
   const [grant, setGrant] = useState<OverLimitGrant | null>(null);
+  // 亮会员码结账 LM3：后台打开「储值付款要当场凭证」以后，确认扣款之前请客人亮会员码、刷卡；凭证编号不进请求摘要
+  const walletProof = useWalletProof(useToast());
+  const proofId = useRef<string | undefined>(undefined);
+  const [asking, setAsking] = useState(false);
 
   const groups = useMemo(() => {
     const map = new Map<string, ServiceItem[]>();
@@ -108,6 +114,7 @@ export function ConsumeFlow({ member, onClose, onSwitchToRecharge }: { member: M
         // 员工在核对页确认的本金 / 赠金扣款构成，服务端必须按此入账
         expectedSplit: confirmSplit?.ok ? { principal: confirmSplit.principal, bonus: confirmSplit.bonus } : undefined,
         overLimitGrantId: overLimit ? grant?.grantId : undefined,
+        ...(proofId.current ? { proofId: proofId.current } : {}),
       },
       meta: {
         memberId: member.id,
@@ -118,6 +125,20 @@ export function ConsumeFlow({ member, onClose, onSwitchToRecharge }: { member: M
       },
     }),
   });
+
+  /** 确认扣款：要当场凭证的先请客人亮码（客人不亮就不扣），再提交 */
+  const confirm = async () => {
+    if (asking) return;
+    setAsking(true);
+    try {
+      const p = await walletProof.askProof(member.id);
+      if (p === null) return;
+      proofId.current = p?.id;
+      await op.submit();
+    } finally {
+      setAsking(false);
+    }
+  };
 
   // 这位会员有之前留下的待确认消费：先处理它，再开始新的一笔
   useEffect(() => {
@@ -256,7 +277,7 @@ export function ConsumeFlow({ member, onClose, onSwitchToRecharge }: { member: M
             >
               返回修改
             </Button>
-            <Button variant="primary" size="lg" className="flex-1" disabled={locked || !grantOk} loading={op.state.status === 'submitting'} onClick={op.submit} data-autofocus>
+            <Button variant="primary" size="lg" className="flex-1" disabled={locked || !grantOk} loading={asking || op.state.status === 'submitting'} onClick={() => void confirm()} data-autofocus>
               确认扣款 {formatYuan(total)}
             </Button>
           </div>
@@ -322,6 +343,7 @@ export function ConsumeFlow({ member, onClose, onSwitchToRecharge }: { member: M
         <div className="mt-4">
           <OperationStatus state={op.state} onCheck={op.check} onRetry={op.retry} onDiscard={op.discard} />
         </div>
+        {walletProof.node}
       </FlowFrame>
     );
   }

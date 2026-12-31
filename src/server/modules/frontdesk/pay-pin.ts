@@ -11,17 +11,21 @@
 //   · 会员管理页「取消密码」（CX65）：要改资料权限（member.write，与编辑会员同一项）、写原因、进日报（审计 member_pay_pin_cancel）；
 //     取消后储值付款不用密码，直到重新设。设、改、取消都记一条 member_pin_events（只追加），会员管理页列出来。
 //   · 改密码、取消密码时清掉这一营业日的错误次数（默认，待确认）。
+//   · 亮会员码结账（店主 2026-12-30 LM1、LM8，docs/CASHIER_REVAMP.md 第 22 节）：后台打开「储值付款要当场凭证」以后，入账时先核销
+//     这位会员的当场凭证（wallet-proof.ts），再核对消费密码——扫小程序会员码换的凭证免输密码，刷卡、经理授权的照上面的规矩输。
+//     凭证编号与密码一样不进请求摘要（同一笔原样重提，换了一张凭证也是同一笔）。
 // 加锁顺序（docs/LOCKING.md 前台）：设、改、取消先取操作编号锁（与「确认作废」串行）→ 会员一行（FOR NO KEY UPDATE）→ 写记录；结账、收押金在钱包锁住会员以后只读核对。
 
 import type { FastifyInstance } from 'fastify';
 import { z } from 'zod';
 import { businessDateOf } from '@shared/business-date';
 import { PAY_PIN_MAX_FAILURES, PAY_PIN_RE, weakPayPin, type PayPinDetail, type PayPinEvent, type PayPinState } from '@shared/member-pin';
+import { walletProofSkipsPin } from '@shared/wallet-proof';
 import { hashPassword, verifyPassword } from '../../auth/password';
 import { guard, guardAny } from '../../auth/guard';
 import type { Db, Tx } from '../../db';
 import { writeAudit } from '../../lib/audit';
-import { ctxOf, type Deps, type OpContext } from '../../lib/context';
+import { ctxOf, type Actor, type Deps, type OpContext } from '../../lib/context';
 import { conflict, notFound, unprocessable } from '../../lib/errors';
 import { assertNotFenced, isFenced } from '../../lib/fences';
 import { hashRequest } from '../../lib/idempotency';
@@ -29,12 +33,16 @@ import { setTxTimeouts } from '../../lib/tx';
 import { idParam, parse } from '../../lib/validate';
 import { erpOpAbandoned } from '../erp-ops';
 import { loadSettings } from '../settings';
+import { redeemWalletProof } from '../wallet-proof';
 import { businessDate, findKey, type FrontdeskOp } from './common';
 
 const PinField = z.string('请输 6 位消费密码').regex(PAY_PIN_RE, '消费密码是 6 位数字');
 
 /** 储值付款带的密码（结账 wallet 收款、收押金）：可以不带（没设密码的会员、原样重提） */
 export const PayPinField = PinField.optional();
+
+/** 储值付款带的当场凭证编号（亮会员码结账 LM1）：后台没打开「储值付款要当场凭证」时不用带、带了也不看；不进请求摘要 */
+export const WalletProofField = z.uuid('凭证编号不对，请客人重新亮会员码或刷卡').optional();
 
 async function dateOf(db: Db, timezone: string, at: Date) {
   return businessDateOf(at, timezone, (await loadSettings(db)).businessDayStartHour);
@@ -107,14 +115,19 @@ async function checkPin(deps: Deps, memberId: number, pin: string, at: Date): Pr
   });
 }
 
-/** 验过的密码：会员 → 那一版密码的设定时间 */
-export type PinProofs = ReadonlyMap<number, string>;
+/** 储值付款入账时要核对的：验过的密码（会员 → 那一版密码的设定时间）、带来的当场凭证（会员 → 凭证编号）、是哪一笔业务 */
+export interface PinProofs {
+  readonly pins: ReadonlyMap<number, string>;
+  readonly walletProofs: ReadonlyMap<number, string>;
+  readonly op: { key: string; opType: FrontdeskOp };
+}
+type PayAuthEntry = { memberId: number; pin?: string | undefined; proofId?: string | undefined };
 
 /**
  * 储值付款之前（事务外）逐位核对带来的密码：带了就核对（错了记次数、拒绝），没带的先放过——
  * 同一个操作编号原样重提时页面不再存密码，入账事务查过编号以后才决定要不要（assertPinInTx）
  */
-async function verifyPayPins(deps: Deps, entries: readonly { memberId: number; pin?: string | undefined }[], at = new Date()): Promise<PinProofs> {
+async function verifyPayPins(deps: Deps, entries: readonly PayAuthEntry[], at = new Date()): Promise<ReadonlyMap<number, string>> {
   const proofs = new Map<number, string>();
   for (const e of entries) {
     if (!e.pin) continue;
@@ -130,15 +143,12 @@ async function verifyPayPins(deps: Deps, entries: readonly { memberId: number; p
  * 不记输错（runIdempotent 在事务里查回，不进 assertPinInTx）；编号属于另一笔或已作废的，照 findKey 原样拒绝。
  * 收银结账、桌台结账、收押金、锁牌外出收预售都走这里
  */
-export async function verifyPayPinsForOp(
-  deps: Deps,
-  op: { key: string; opType: FrontdeskOp; requestHash: string },
-  entries: readonly { memberId: number; pin?: string | undefined }[],
-  at = new Date(),
-): Promise<PinProofs> {
-  if (!entries.some((e) => e.pin)) return new Map();
-  if ((await findKey(deps.sql, op.key, op.opType, op.requestHash)) !== null) return new Map();
-  return verifyPayPins(deps, entries, at);
+export async function verifyPayPinsForOp(deps: Deps, op: { key: string; opType: FrontdeskOp; requestHash: string }, entries: readonly PayAuthEntry[], at = new Date()): Promise<PinProofs> {
+  // 当场凭证只记下编号，入账时锁住会员以后才核销（redeemWalletProof）
+  const base = { walletProofs: new Map(entries.flatMap((e) => (e.proofId ? [[e.memberId, e.proofId] as const] : []))), op: { key: op.key, opType: op.opType } };
+  if (!entries.some((e) => e.pin)) return { ...base, pins: new Map() };
+  if ((await findKey(deps.sql, op.key, op.opType, op.requestHash)) !== null) return { ...base, pins: new Map() };
+  return { ...base, pins: await verifyPayPins(deps, entries, at) };
 }
 
 /**
@@ -148,9 +158,36 @@ export async function verifyPayPinsForOp(
 export async function assertPinInTx(tx: Tx, memberId: number, proofs: PinProofs | undefined) {
   const [m] = await tx<{ name: string; setAt: string | null }[]>`SELECT name, pay_pin_set_at AS set_at FROM members WHERE id = ${memberId}`;
   if (!m || m.setAt === null) return;
-  const seen = proofs?.get(memberId);
+  const seen = proofs?.pins.get(memberId);
   if (seen === undefined) throw unprocessable('PAY_PIN_REQUIRED', `会员「${m.name}」设了消费密码，用储值要请客人输 6 位消费密码`, { memberId });
   if (new Date(seen).getTime() !== new Date(m.setAt).getTime()) throw conflict('PAY_PIN_CHANGED', `会员「${m.name}」的消费密码刚刚改过，请客人重新输`, { memberId });
+}
+
+/**
+ * 业务事务里、钱包锁住会员一行以后，储值付款的两道核对（结账、桌台结账、收预付、锁牌外出、团员离场都走这里）：
+ * 先核销这位会员的当场凭证（后台「储值付款要当场凭证」关着时不核对）；扫小程序会员码换的凭证免消费密码（LM1），
+ * 别的照旧核对消费密码（LM8）。history：演示数据补的历史结账单（只由 seed 经 checkout 的 options.history 传，接口不传），
+ * 客人不在场，不核对当场凭证（LM19），消费密码照旧
+ */
+export async function assertWalletPayInTx(
+  tx: Tx,
+  deps: Deps,
+  a: { memberId: number; amount: number; proofs: PinProofs | undefined; actor: Actor; at: Date; ip?: string | undefined; history?: boolean | undefined },
+) {
+  if (a.history) return assertPinInTx(tx, a.memberId, a.proofs);
+  const via = await redeemWalletProof(tx, deps, {
+    memberId: a.memberId,
+    proofId: a.proofs?.walletProofs.get(a.memberId),
+    actor: a.actor,
+    // 没带凭证时 proofs 可能整个没有：开关开着会在核销里拒绝，用不到这两项
+    op: a.proofs?.op.opType ?? 'checkout',
+    ref: a.proofs?.op.key ?? '',
+    amount: a.amount,
+    at: a.at,
+    ip: a.ip,
+  });
+  if (via !== null && walletProofSkipsPin(via)) return;
+  await assertPinInTx(tx, a.memberId, a.proofs);
 }
 
 // ───────────────────────── 设、改、取消 ─────────────────────────
@@ -283,11 +320,11 @@ export function registerPayPinRoutes(app: FastifyInstance, deps: Deps) {
   app.post('/api/members/:id/pay-pin/cancel', { preHandler: guard('member.write') }, async (req) => cancelPayPin(deps, parse(idParam, req.params).id, req.body, ctxOf(req)));
 }
 
-/** 请求摘要、审计里不带密码：收款里储值那几笔去掉 pin（没带的原样，摘要与升级前一样） */
+/** 请求摘要、审计里不带密码与当场凭证编号：收款里储值那几笔去掉 pin、proofId（没带的原样，摘要与升级前一样） */
 export function withoutPins<T extends object>(payments: readonly T[]): T[] {
-  return payments.map((p) => ('pin' in p ? (Object.fromEntries(Object.entries(p).filter(([k]) => k !== 'pin')) as T) : p));
+  return payments.map((p) => ('pin' in p || 'proofId' in p ? (Object.fromEntries(Object.entries(p).filter(([k]) => k !== 'pin' && k !== 'proofId')) as T) : p));
 }
 
 /** 收款里储值那几笔带的密码（结账、桌台结账）；团员离场时已经扣过、转过来的（带押金编号，CX103）不用密码 */
-export const walletPinsOf = (payments: readonly { method: string; memberId?: number; pin?: string; depositNo?: string }[]) =>
-  payments.flatMap((p) => (p.method === 'wallet' && p.memberId !== undefined && !p.depositNo ? [{ memberId: p.memberId, pin: p.pin }] : []));
+export const walletPinsOf = (payments: readonly { method: string; memberId?: number; pin?: string; proofId?: string; depositNo?: string }[]) =>
+  payments.flatMap((p) => (p.method === 'wallet' && p.memberId !== undefined && !p.depositNo ? [{ memberId: p.memberId, pin: p.pin, proofId: p.proofId }] : []));

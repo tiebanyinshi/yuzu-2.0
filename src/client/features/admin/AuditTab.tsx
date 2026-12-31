@@ -98,6 +98,8 @@ const ACTION_LABELS: Record<string, { label: string; tone: 'neutral' | 'pine' | 
   member_pay_pin_set: { label: '设消费密码', tone: 'lake' },
   member_pay_pin_change: { label: '改消费密码', tone: 'lake' },
   member_pay_pin_cancel: { label: '取消消费密码', tone: 'clay' },
+  wallet_pay_proof: { label: '储值付款当场凭证', tone: 'lake' },
+  wallet_pay_grant: { label: '经理授权储值付款', tone: 'clay' },
   frontdesk_cancel: { label: '撤销来访', tone: 'clay' },
   frontdesk_post: { label: '手牌挂账', tone: 'yuzu' },
   frontdesk_line_discount: { label: '单项打折', tone: 'ember' },

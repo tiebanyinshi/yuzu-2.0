@@ -231,6 +231,7 @@ func runShell() bool {
 		return false
 	}
 	var controller desktopController
+	styled := false
 	for {
 		select {
 		case <-done:
@@ -238,6 +239,10 @@ func runShell() bool {
 		default:
 		}
 		cmd := controller.advance(d, instructionFor, time.Now())
+		if controller.opened && !styled {
+			styled = true
+			go applyGuestWallpaper()
+		}
 		select {
 		case updates <- cmd:
 		default:

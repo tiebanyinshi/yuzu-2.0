@@ -378,6 +378,11 @@ export interface DeskCardSwipeOptions<S = unknown> {
    */
   paused?: string | null;
   /**
+   * paused 时读卡器打的这一串页面自己要不要：收下的返回 true，不再提示 paused 那句话
+   * （收银台收款中扫码盒扫到小程序会员码：改用会员储值收，亮会员码结账第二批 LM12）
+   */
+  onPaused?: (raw: string) => boolean;
+  /**
    * 刷到一张牌（已过去重、check）：按这一页敲了这个牌号的规矩处理。返回 false（或 Promise<false>）表示没收下
    * （例如页面说了不能发的原因），这张不记作「本次已刷」，换好以后再刷还能读
    */
@@ -443,7 +448,7 @@ export function useDeskCardSwipe<S = unknown>(opts: DeskCardSwipeOptions<S>): De
     const o = latest.current;
     const book = ledger.current!;
     book.sync(o.opKey);
-    if (o.paused) return o.onMessage({ tone: 'warn', text: o.paused });
+    if (o.paused) return o.onPaused?.(raw) ? undefined : o.onMessage({ tone: 'warn', text: o.paused });
     const out = await resolveDeskSwipe(raw, via, {
       lookup: o.lookup ?? lookupCard,
       isTagCode: o.isTagCode ?? ((c) => TAG_CODE_PATTERN.test(c)),
