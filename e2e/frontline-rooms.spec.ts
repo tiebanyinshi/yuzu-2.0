@@ -51,7 +51,7 @@ import type { UsageRules } from '../src/shared/usages';
 import { solidPng } from '../src/server/modules/legacy/samples';
 import { pinBusinessDayAwayFromNow } from './business-day-pin';
 import { swipe } from './card-reader';
-import { ensureDish } from './dish-fixture';
+import { ensureDish, ensureStation, offDish } from './dish-fixture';
 import { expectFits } from './fits';
 import { clickNav } from './nav';
 import { passPortal, loginToMain as login } from './portal';
@@ -251,7 +251,15 @@ test.describe('前端线 · 房态（新版）', () => {
     const desk = page.getByTestId('room-desk');
     await expect(desk).toBeVisible();
     await expect(page.getByTestId('room-main')).toBeVisible();
-    await expect(page.getByTestId('room-side')).toBeVisible();
+    if ((page.viewportSize()?.width ?? 1440) >= 1024) {
+      await expect(page.getByTestId('room-side')).toBeVisible();
+    } else {
+      await expect(page.getByTestId('room-side')).toBeHidden();
+      await page.getByTestId('room-side-toggle').click();
+      await expect(page.getByTestId('room-side')).toBeVisible();
+      await page.getByTestId('room-side-close').click();
+      await expect(page.getByTestId('room-side')).toBeHidden();
+    }
     await expect(desk.locator('input')).toHaveCount(1);
     await expect(page.getByTestId('room-input')).toBeFocused();
     if (!isMobile) {
@@ -1162,6 +1170,90 @@ test.describe('前端线 · 房态（新版）· 8.3.23 换到原地址之前补
       await releaseGuest(owner, tag);
     }
   });
+
+  // 店主 2026-12-31：娱乐部员工在轰趴房点餐饮（点单页不因缺 dish.restaurant 隐藏「餐厅」页签），下完自动回到轰趴房；
+  // 同步核对 iPad 竖屏右侧滑出抽屉与免回车开房登记（手牌「加入」按钮、自动首张主手牌、快捷人数、底部「确定」按钮）
+  test('iPad 竖屏与娱乐部轰趴房点餐饮：右侧滑出抽屉、免回车开房登记、餐厅页签可见并下完自动回房', async ({ page: owner, browser }, testInfo) => {
+    test.skip(testInfo.project.name !== '门店电脑', '另开 iPad 竖屏窗口并新建娱乐部账号，只在门店电脑尺寸跑一次');
+    await login(owner, 'linlan');
+    const spaceId = await ensureParty(owner);
+    const tag = await checkin(owner, '合成轰趴餐饮客人');
+    // 准备一道餐厅菜：挂到热菜 / 餐厅档口
+    const dining = await getJson<DiningAdmin>(owner, '/api/admin/dining');
+    const restStationId = dining.stations.find((s) => s.active && !s.name.includes('水吧') && !s.name.includes('果吧'))?.id ?? (await ensureStation(owner.request, 'E2E热菜档'));
+    const restDishId = await ensureDish(owner.request, { name: 'E2E轰趴干炒牛河', category: '中式零点', slot: 'restaurant:餐饮', stationId: restStationId, price: 5800 });
+    // 确保专用轰趴房开放了餐饮点单
+    if (!(await cardBySpace(owner, spaceId)).orderOutlets.includes('restaurant')) {
+      await send(owner, 'put', `/api/admin/room-categories/spaces/${spaceId}/order-outlets`, { outlets: ['restaurant', 'water', 'fruit'] });
+    }
+    const username = 'entipad' + randomUUID().replaceAll('-', '').slice(0, 8);
+    const temp = (await send<{ temporaryPassword: string }>(owner, 'post', '/api/staff', { username, displayName: '合成娱乐iPad', position: 'ent.staff' })).temporaryPassword;
+    const ctx = await browser.newContext({ baseURL: BASE, locale: 'zh-CN', viewport: { width: 834, height: 1194 }, hasTouch: true });
+    await ctx.addInitScript(() => localStorage.setItem('yuzu.keys', 'off'));
+    const page = await ctx.newPage();
+    try {
+      expect((await page.request.post('/api/auth/login', { data: { username, password: temp } })).ok()).toBe(true);
+      expect((await page.request.post('/api/auth/change-password', { data: { currentPassword: temp, newPassword: temp + '9' } })).ok()).toBe(true);
+      await page.goto('/crm/leisure/rooms');
+      await expect(page.getByTestId(`room-${PARTY}`)).toBeVisible();
+      // iPad 竖屏初始不把详情压在下面
+      await expect(page.getByTestId('room-side')).toBeHidden();
+      // 点击房间立刻滑出右侧抽屉，且在视口内可见
+      await page.getByTestId(`room-${PARTY}`).click();
+      const side = page.getByTestId('room-side');
+      await expect(side).toBeVisible();
+      await expect
+        .poll(async () => {
+          const b = await side.boundingBox();
+          return b ? { y: Math.round(b.y), right: Math.round(b.x + b.width) } : null;
+        })
+        .toEqual({ y: expect.any(Number), right: expect.any(Number) });
+      await expect.poll(async () => (await side.boundingBox())?.y ?? 9999).toBeLessThan(200);
+      await expect
+        .poll(async () => {
+          const b = await side.boundingBox();
+          return b ? b.x + b.width : 9999;
+        })
+        .toBeLessThanOrEqual(835);
+      // 免回车开房：点「开房」→ 填手牌后点「加入」（自动选首张为主手牌）→ 点快捷「4人」→ 直接点「开房」
+      await page.getByTestId('room-primary').click();
+      await page.getByTestId('open-reg-tag').fill(tag);
+      await page.getByTestId('open-reg-tag-add').click();
+      await expect(page.getByTestId(`open-reg-row-${tag}`)).toBeVisible();
+      await expect(page.getByTestId(`open-reg-primary-${tag}`)).toHaveAttribute('aria-checked', 'true');
+      await page.getByTestId('open-reg-guests-quick-4').click();
+      await expect(page.getByTestId('open-reg-go')).toBeEnabled();
+      await page.getByTestId('open-reg-go').click();
+      await expect(page.getByTestId('room-recent')).toContainText(`主手牌 ${tag} · 4 位`);
+      // 点「点单」→ 选「餐饮」→ 到点单页：娱乐部账号能看到并默认停在「餐厅」页签
+      await page.getByTestId('room-lead-dd').click();
+      const ask = page.getByTestId('room-ask');
+      await expect(ask).toContainText('点哪一处');
+      await ask.getByRole('button', { name: /餐饮/ }).click();
+      await expect(page.getByTestId('order-desk')).toBeVisible({ timeout: 30_000 });
+      await expect(page.getByTestId('order-back-room')).toBeVisible();
+      await expect(page.getByTestId('order-outlets').getByRole('tab', { name: '餐厅' })).toHaveAttribute('aria-selected', 'true');
+      await expect(page.getByTestId('order-target')).toContainText(tag);
+      await expect(page.getByTestId(`dish-${restDishId}`)).toBeVisible();
+      await page.getByTestId(`dish-${restDishId}`).click();
+      await page.getByTestId('order-go').click();
+      // 下单成功后自动回到轰趴房页并打开这间房的右侧抽屉
+      await expect(page).toHaveURL(/\/crm\/leisure\/rooms/, { timeout: 30_000 });
+      await expect(page.getByTestId('room-detail').locator('h2')).toContainText(PARTY);
+      // 抽屉可收起，底部输入框点「确定」也能重新打开这间房
+      await page.getByTestId('room-side-close').click();
+      await expect(page.getByTestId('room-side')).toBeHidden();
+      await page.getByTestId('room-input').fill(PARTY);
+      await page.getByTestId('room-input-go').click();
+      await expect(page.getByTestId('room-side')).toBeVisible();
+    } finally {
+      await ctx.close();
+      const r = await cardBySpace(owner, spaceId);
+      if (r.usage) await send(owner, 'post', `/api/usages/${r.usage.id}/cancel`, { clientKey: randomUUID(), reason: 'E2E 收尾' });
+      await offDish(owner.request, 'E2E轰趴干炒牛河');
+      await releaseGuest(owner, tag);
+    }
+  });
 });
 
 /** 本机「结果待确认」记录（frontdesk/pending.tsx）；用例里放假的编号，只查回、不提交 */
@@ -1277,6 +1369,8 @@ test.describe('前端线 · 房态（新版）· 8.3.23 第二批', () => {
     // R-16：今天有预订的房间（库里此刻有才查）：详情里写预约号，「去预约看板」去预约页
     const booked = board.rooms.find((r) => r.booking && r.kind !== 'hotel');
     if (booked) {
+      const closeBtn = page.getByTestId('room-side-close');
+      if (await closeBtn.isVisible()) await closeBtn.click();
       await page.getByTestId(`room-${booked.code}`).click();
       await expect(page.getByTestId('room-detail-booking')).toContainText(booked.booking!.bookingNo);
       await expect(page.getByTestId('room-detail-booking-go')).toHaveAttribute('href', '/crm/bookings');

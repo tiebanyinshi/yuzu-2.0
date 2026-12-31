@@ -67,6 +67,7 @@ import {
 import { DetailBox, LeisureRulesBox, RecentBox, SpaceCard, statusOf, TodayBox } from './leisureDeskSide';
 import { askNote, askRepairUntil } from './roomDeskModel';
 import { LeisureSwitch } from './LeisureSwitch';
+import { DeskSideDrawer, DeskSideToggle } from './DeskSideDrawer';
 import { keyed, noKeys } from '../../lib/keysMode';
 import { useUsageOp } from './usageOps';
 
@@ -168,6 +169,8 @@ export function LeisureDeskPage() {
   const sel = spaces.find((s) => s.id === selId) ?? spaces[0] ?? null;
   const [text, setText] = useState('');
   const [recent, setRecent] = useState<Recent | null>(null);
+  /** 平板竖屏 / 窄屏（< 1024px）右侧抽屉是否打开 */
+  const [drawerOpen, setDrawerOpen] = useState(false);
   const maintOf = (s: Space) => statusOf(s, roomOf.get(s.id)) === 'maintenance';
   const freeIn = (list: Space[]) => list.filter((s) => !s.usage && !s.transfer && !maintOf(s));
   const today = useMemo(
@@ -235,6 +238,7 @@ export function LeisureDeskPage() {
   const codeOf = (id: number | null) => all.find((s) => s.id === id)?.code ?? null;
   const say = (title: string, body: string | undefined, spaceId: number | null, tone: Recent['tone'] = 'ok') => {
     setRecent({ title, body, spaceId, code: codeOf(spaceId), tone, at: serverNowMs() });
+    setDrawerOpen(true);
     toast({ tone: tone === 'ok' ? 'success' : tone === 'warn' ? 'info' : 'error', title, body });
   };
   const no = (title: string, body?: string) => toast({ tone: 'info', title, body });
@@ -245,6 +249,7 @@ export function LeisureDeskPage() {
   const locate = (s: Space) => {
     setType(s.businessType);
     setSelId(s.id);
+    setDrawerOpen(true);
   };
 
   // 写操作被拒绝：「刚刚」写原因（一小时内有预订被拦的，下次开这一台先问一句）
@@ -748,10 +753,13 @@ export function LeisureDeskPage() {
           {session.storeName} · {session.staff.displayName}
           {!canOp && (canHousekeep ? ' · 只能改房态' : ' · 只能看')}
         </span>
+        <span className="ml-auto lg:hidden">
+          <DeskSideToggle label={sel ? `查看 ${sel.code}` : '台位信息'} onClick={() => setDrawerOpen((x) => !x)} testId="leisure-side-toggle" />
+        </span>
       </header>
-      <main className="@container flex min-h-0 flex-1 flex-wrap content-start items-stretch gap-4 overflow-y-auto p-4 lg:flex-nowrap lg:overflow-hidden lg:p-6">
+      <main className="@container relative flex min-h-0 flex-1 gap-4 overflow-hidden p-4 lg:p-6">
         {/* 左：类别页签、计费说明、台位卡片 */}
-        <section className="flex min-h-0 min-w-0 flex-1 basis-[560px] flex-col overflow-hidden rounded-[14px] border border-line bg-card" data-testid="leisure-main">
+        <section className="flex min-h-0 min-w-0 flex-1 flex-col overflow-hidden rounded-[14px] border border-line bg-card" data-testid="leisure-main">
           {/* 一个台位都没有时不出空的页签行 */}
           {types.length > 0 && (
             <div className="flex shrink-0 flex-wrap items-center gap-2 border-b border-line px-4 py-2">
@@ -845,6 +853,7 @@ export function LeisureDeskPage() {
                     just={!!fresh && fresh.spaceId === s.id}
                     onPick={() => {
                       setSelId(s.id);
+                      setDrawerOpen(true);
                       if (waiting) blocked();
                       // iPad：点台不弹软键盘（要刷手牌时再点输入框）
                       if (!noKeys()) inputRef.current?.focus();
@@ -856,8 +865,15 @@ export function LeisureDeskPage() {
           </div>
         </section>
 
-        {/* 右：刚刚、选中的这一台、今天结束的、这一页的规矩 */}
-        <aside className="flex min-h-0 w-full flex-col gap-3 overflow-y-auto lg:w-[clamp(270px,32cqw,400px)] lg:shrink-0" data-testid="leisure-side">
+        {/* 右：刚刚、选中的这一台、今天结束的、这一页的规矩（< 1024px 为右侧滑出抽屉） */}
+        <DeskSideDrawer
+          open={drawerOpen}
+          onClose={() => setDrawerOpen(false)}
+          title={sel ? `台位信息 · ${sel.code}` : '台位信息'}
+          testId="leisure-side"
+          widthClass="lg:w-[clamp(270px,32cqw,400px)]"
+          returnFocusTo={inputRef}
+        >
           <RecentBox
             recent={recent}
             onGo={() => {
@@ -870,7 +886,7 @@ export function LeisureDeskPage() {
           {sel && <DetailBox space={sel} room={roomOf.get(sel.id)} now={now} acts={acts} canSetup={canSetup} />}
           <TodayBox list={today} />
           <LeisureRulesBox />
-        </aside>
+        </DeskSideDrawer>
       </main>
 
       {/* 底部：左输入框 + 一排键，右「就地问一句」与「结果待确认」 */}
@@ -889,6 +905,7 @@ export function LeisureDeskPage() {
             }}
             placeholder={placeholder}
             name="手牌号或台号"
+            onSubmit={() => void enter()}
           />
           <ReaderStatusLine message={readerMsg} className="mt-2 py-1.5" />
           <div
