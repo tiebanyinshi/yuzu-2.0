@@ -1079,7 +1079,7 @@ export function TableDeskPage() {
             s.kind === 'buffet'
               ? '自助桌：菜不收钱、不结账，吃完 F9 清台'
               : s.kind === 'tag'
-                ? `平板开的台：菜记在${s.tagCode ? `手牌 ${s.tagCode}` : '客人手牌'} 上、离店时在前台一起结，这里不结账，吃完 F9 清台${s.tagLeft ? '（客人已经结账离店：不能再加菜）' : ''}`
+                ? `平板开的台：菜记在${s.tagCode ? `手牌 ${s.tagCode} ` : '客人手牌'}上、离店时在前台一起结，这里不结账，吃完 F9 清台${s.tagLeft ? '（客人已经结账离店：不能再加菜）' : ''}`
                 : mainTag
                   ? `主牌 ${mainTag}${canGroup ? '（同组的牌刷卡也认这桌）' : ''}`
                   : payModeOf(sel.area) === 'bill'
