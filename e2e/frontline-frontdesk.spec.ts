@@ -1121,8 +1121,14 @@ test.describe('团队接待 · 滴手牌（2026-12-04 收银需求 02）', () =>
       await expect(page.getByText('结束以后，后到的人发不进这个团')).toBeVisible();
       await page.getByTestId('group-complete-yes').click();
       await expect(page.getByTestId('group-complete')).toHaveCount(0);
+      // 切去发牌再回来：左边「没结束的」里没有它了，最下面「今天结束的」里还找得到，点开照样能重新打开（front3-1：原来切走就找不到了）
+      await page.getByTestId('frontdesk-tab-issue').click();
+      await expect(page.getByTestId('group-desk')).toHaveCount(0);
+      await page.getByTestId('frontdesk-tab-groups').click();
+      await page.getByTestId('group-ended').getByTestId(`group-item-${booking.bookingNo}`).click();
       await page.getByTestId('group-reopen').click();
       await expect(page.getByTestId('group-complete')).toBeVisible();
+      await expect(page.getByTestId('group-ended').getByTestId(`group-item-${booking.bookingNo}`)).toHaveCount(0);
 
       // 收银需求 10：收银台打开团队的牌，看得到团队与备注
       await page.goto('/crm/cashier');
