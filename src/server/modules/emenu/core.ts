@@ -29,6 +29,7 @@ import {
   EMENU_IMAGE_MAX_PIXELS,
   EMENU_IMAGE_MAX_SIDE,
   EMENU_MAX_CUSTOM_NOTE,
+  EMENU_MAX_DISH_NOTE,
   EMENU_MAX_GUESTS,
   EMENU_MAX_IMAGE_BYTES,
   EMENU_MAX_LINES,
@@ -537,6 +538,14 @@ const OrderInput = z.object({
       z.object({
         itemId: z.number('菜品编号不对').int().positive('菜品编号不对'),
         quantity: z.number('份数不对').int('份数不对').min(1, '份数至少为 1').max(MAX_BILL_LINE_QUANTITY, `一道菜一单最多 ${MAX_BILL_LINE_QUANTITY} 份`),
+        /** 单道菜的备注（不带或空字符串当没带，保持旧请求摘要不变） */
+        note: z
+          .string()
+          .trim()
+          .max(EMENU_MAX_DISH_NOTE, `单品备注最多 ${EMENU_MAX_DISH_NOTE} 个字`)
+          .nullish()
+          .transform((v) => (v ? v : undefined))
+          .optional(),
         /** 8.1.17（BW9）：选的做法、加料挂在哪一行主菜上；都不带的与以前的请求一样 */
         ...DishLineFields,
       }),
@@ -691,13 +700,13 @@ export async function placeEmenuOrder(deps: Deps, raw: unknown, from: OpContext)
   const rules = await loadEmenuRules(deps.sql);
   if (!rules.enabled || !(await loadDiningRules(deps.sql)).enabled) throw disabledError();
   const itemIds = input.lines.map((l) => l.itemId);
-  // 同一道菜、同一个规格、同样的做法、配在同一道菜上的合成一行（8.1.17 起做法不同的、加料配的主菜不同的另起一行）
+  // 同一道菜、同一个规格、同样的做法、同样的单品备注、配在同一道菜上的合成一行（备注或做法不同的另起一行）
   const lineKeys = input.lines.map(
     (l) =>
       `${l.itemId}|${[...(l.methods ?? [])].sort().join(',')}|${l.addonOf ?? ''}|${(l.swaps ?? [])
         .map((w) => `${w.from}>${w.to}`)
         .sort()
-        .join(',')}`,
+        .join(',')}|${l.note ?? ''}`,
   );
   if (new Set(lineKeys).size !== lineKeys.length) throw badRequest('同一道菜同一个规格请合成一行');
   if (input.avoid.some((a) => !rules.avoidOptions.includes(a)) || (input.serve !== null && !rules.serveOptions.includes(input.serve))) {
@@ -767,7 +776,7 @@ export async function placeEmenuOrder(deps: Deps, raw: unknown, from: OpContext)
         lines: input.lines.map((l) => ({
           itemId: l.itemId,
           quantity: l.quantity,
-          note: note || undefined,
+          note: l.note || undefined,
           tier: undefined,
           technicianId: undefined,
           callType: undefined,
@@ -778,6 +787,7 @@ export async function placeEmenuOrder(deps: Deps, raw: unknown, from: OpContext)
         customLines: [],
         expectedTotal: input.expectedTotal,
         backfill: undefined,
+        orderNote: note || undefined,
       },
       { key, requestHash, backfill: null, deliverTo: tableName },
       { ...from, actor: waiter, at },
@@ -883,8 +893,9 @@ async function placeTableOrder(
       s,
       {
         key,
-        lines: input.lines.map((l) => ({ itemId: l.itemId, quantity: l.quantity, note: note || undefined, methods: l.methods, addonOf: l.addonOf, swaps: l.swaps })),
+        lines: input.lines.map((l) => ({ itemId: l.itemId, quantity: l.quantity, note: l.note || undefined, methods: l.methods, addonOf: l.addonOf, swaps: l.swaps })),
         expectedTotal: input.expectedTotal,
+        orderNote: note || undefined,
       },
       { ...from, actor: waiter, at },
       { checkOutlets: false },

@@ -41,6 +41,8 @@ import { EMENU_HEADER_BIG, EMENU_HEADER_TEMPLATE, EMENU_LANG_ICON, EMENU_LOGO_TO
 import { BIG, HEADER_H } from '../src/client/features/emenu/stage';
 import { LANG_ICON, LOGO_TO_ICON } from '../src/client/features/emenu/header';
 import { editHeaderGap, headerGaps, neighborGaps, roundSpot } from '../src/client/features/studio/headerGaps';
+import { cartRows, lineKeyOf, withLineNote } from '../src/client/features/emenu/cart';
+import type { CartLine } from '../src/client/features/emenu/store';
 
 const view = (patch: Partial<ViewportNow> = {}): ViewportNow => ({ width: 1280, height: 800, visibleTop: 0, visibleHeight: patch.height ?? 800, editing: false, ...patch });
 
@@ -677,6 +679,40 @@ describe('品牌部工作台与平板电子菜单优化（BQ1–BQ3）', async (
       expect(html).toContain('<circle cx="75" cy="75" r="69" fill="var(--em-tan)"></circle>');
       expect(html).toContain(`<path d="${PLUS_DOT_PATH}" fill="var(--em-light)"></path>`);
       expect(html).not.toContain('stroke-width');
+    });
+  });
+
+  test('平板单品备注（店主 2026-12-31）：只挂在对应菜下，不同备注独立一行、清空相同自动合并', async ({ step }) => {
+    const m = messages('zh');
+    const hitOf = (itemId: number) => ({
+      dish: { name: itemId === 10 ? '碳烤肥肠' : '宫保虾球', nameEn: itemId === 10 ? 'Pork Intestine' : 'Kung Pao Shrimp', tagline: '', taglineEn: '' },
+      spec: { label: '', labelEn: '', price: 6800, state: 'ok' as const, remaining: null, options: undefined, opensAt: undefined },
+      open: true,
+    });
+    await step('给其中一道菜加备注不影响另一道，并改写行键以便再加同菜不串行', () => {
+      const start: CartLine[] = [
+        { itemId: 10, dishId: 1, quantity: 3 },
+        { itemId: 20, dishId: 2, quantity: 1 },
+      ];
+      const noted = withLineNote(start, '10', '不要辣');
+      expect(noted[0]).toMatchObject({ itemId: 10, quantity: 3, key: lineKeyOf(10, { note: '不要辣' }), note: '不要辣' });
+      expect(noted[1]).toEqual({ itemId: 20, dishId: 2, quantity: 1 });
+      const rows = cartRows(noted, hitOf, 'zh', m);
+      expect(rows[0]!.detail).toBe('不要辣');
+      expect(rows[1]!.detail).toBeUndefined();
+    });
+    await step('同菜已有无备注行时，把有备注行清空会自动合并份数并同步修正加料归属', () => {
+      const notedKey = lineKeyOf(10, { note: '不要辣' });
+      const start: CartLine[] = [
+        { key: notedKey, itemId: 10, dishId: 1, quantity: 3, note: '不要辣' },
+        { key: `99@${notedKey}`, itemId: 99, dishId: 1, quantity: 1, addonOf: notedKey },
+        { itemId: 10, dishId: 1, quantity: 2 },
+      ];
+      const merged = withLineNote(start, notedKey, '');
+      expect(merged).toEqual([
+        { itemId: 10, dishId: 1, quantity: 5 },
+        { key: '99@10', itemId: 99, dishId: 1, quantity: 1, addonOf: '10' },
+      ]);
     });
   });
 });

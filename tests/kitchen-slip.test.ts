@@ -72,11 +72,13 @@ test('厨房单版式', async ({ step }) => {
     }
     expect(KITCHEN_REPRINT_TITLES.paper_out).toContain('可能重复');
   });
-  await step('整单备注、套餐在别的档口单独出的一样写是哪个套餐的', () => {
+  await step('整单备注（显示在最下面一行）、套餐在别的档口单独出的一样写是哪个套餐的', () => {
     const t = text(doc({ orderNote: '都要打包', lines: [{ name: '柠檬茶', quantity: 1, note: '', urgent: false, hold: false, takeaway: false, parts: [], comboOf: '双人套餐' }] }));
     expect(t).toContain('整单备注：都要打包');
     expect(t).toContain('（双人套餐）柠檬茶');
     expect(t).toContain('共 1 道 1 份');
+    // 店主 2026-12-31：整单备注在最下面一行（晚于合计行）
+    expect(t.indexOf('共 1 道 1 份')).toBeLessThan(t.indexOf('整单备注：都要打包'));
   });
   await step('58 毫米纸：菜名长的折行，份数照样打出来', () => {
     const long = '秘制香辣小龙虾配手工面加蒜蓉粉丝';
@@ -174,7 +176,9 @@ describe('汤崎极简高定版 V2（80mm 光栅）', () => {
     const master = buildKitchenSlipV2Model(cases[0]!.d, v2Meta);
     expect(master.header).toEqual({ kind: 'pill', pillText: '总单', pillStyle: 'dark', stationName: '01 中厨总单' });
     expect(master.hero).toMatchObject({ kicker: '桌台 · TABLE', code: 'A08', clock: '12:03', summary: '3道 · 共4份' });
-    expect(master.callouts).toEqual([{ kicker: '整单备注', body: '客人对花生过敏' }]);
+    // 店主 2026-12-31：整单备注挪到最下面一行说明，不占顶部 callouts
+    expect(master.callouts).toEqual([]);
+    expect(master.orderNote).toBe('客人对花生过敏');
     expect(master.lines[0]).toMatchObject({ showCheckbox: true, chips: ['加急'], qtyText: '×1', qtyStyle: 'normal' });
     expect(master.lines[1]).toMatchObject({ showCheckbox: true, qtyText: '×2', qtyStyle: 'hi', hold: true });
     expect(master.lines[2]!.subLines).toEqual(['海鲜双人套餐 · 上汤芝士焗']);
