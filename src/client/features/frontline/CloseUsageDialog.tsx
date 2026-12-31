@@ -8,7 +8,7 @@ import { Ban, CircleStop } from 'lucide-react';
 import type { FloorMapSpace, FloorMapUsage } from '@shared/floormap';
 import { spaceLabel } from '@shared/spaces';
 import { partyRoomFee, partyRoomPartsText, partyRoomPriceText } from '@shared/party-room-price';
-import { durationText, pricingText, usageEstimate, usageMinutes, type UsageDetail } from '@shared/usages';
+import { durationText, pricingText, usageClosedText, usageEstimate, usageMinutes, type UsageDetail } from '@shared/usages';
 import { formatYuan } from '@shared/money';
 import { api, errorMessage } from '../../lib/api';
 import { useSession } from '../../lib/session';
@@ -71,8 +71,7 @@ function CloseUsageDialog({
 
   const finish = (u: UsageDetail) => {
     void qc.invalidateQueries({ queryKey: roomsKey });
-    const fee = u.fee ? `；房费 ${formatYuan(u.fee.amount)}${u.fee.openFee > 0 ? `、开台费 ${formatYuan(u.fee.openFee)}` : ''} 已挂到手牌 ${u.tagCode}` : '';
-    toast({ tone: 'success', title: `${u.spaceCode} ${mode === 'end' ? '已结束使用' : '已撤单'}`, body: `${u.usageNo} · 手牌 ${u.tagCode}${fee}` });
+    toast({ tone: 'success', title: `${u.spaceCode} ${mode === 'end' ? '已结束使用' : '已撤单'}`, body: usageClosedText(u, formatYuan) });
     onDone(u);
   };
   const submit = async () => {

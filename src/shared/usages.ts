@@ -296,6 +296,16 @@ export const usagePrimary = (u: Pick<UsageDetail, 'visitId' | 'tagCode' | 'payer
   tagCode: u.payerTagCode ?? u.tagCode,
 });
 
+/**
+ * 结束使用、撤单以后提示的那一句：写房费挂着的那张（现在的主手牌），不写开单那位。
+ * 主手牌换过、开单那位已经走了的房，原来写「房费 … 已挂到手牌 开单那位」，照着去结会找错人（试营业前排查，2026-12-31）
+ */
+export function usageClosedText(u: Pick<UsageDetail, 'usageNo' | 'visitId' | 'tagCode' | 'payerVisitId' | 'payerTagCode' | 'fee'>, yuan: (cents: number) => string): string {
+  const tag = usagePrimary(u).tagCode;
+  const fee = u.fee ? `；房费 ${yuan(u.fee.amount)}${u.fee.openFee > 0 ? `、开台费 ${yuan(u.fee.openFee)}` : ''} 已挂到手牌 ${tag}` : '';
+  return `${u.usageNo} · 手牌 ${tag}${fee}`;
+}
+
 /** 开房计时房里还登记着、不是主手牌的客人（店主 2026-12-20）；按人按小时的、没加过人的为空 */
 export const usageOthers = (u: Pick<UsageDetail, 'people' | 'perPerson'>): UsageGuestView[] => (u.perPerson === false ? (u.people ?? []).filter((p) => p.leftAt === null && !p.payer) : []);
 
