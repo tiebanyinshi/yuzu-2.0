@@ -282,7 +282,8 @@ export const slotOrder = (s: DiningSlot, outlets: readonly DiningOutletDef[] = D
  *   ④ 价目分类带「饮品」「饮料」（不在水吧做的多是瓶装的）→ 餐厅 · 酒水；
  *   ⑤ 其余 → 餐厅 · 餐饮
  * 8.1.39：小分类可以在后台改（outlets）；默认要归的小分类名单里没有了（改过名单），归到那一处的第一个小分类。
- * 餐厅归的是第一个不是酒水的小分类：不知道是什么的菜当餐品，免得「仅酒水」的岗位点到它（店主 2026-12-31）；要归酒水的归第一个酒水类
+ * 餐厅归的是第一个不是酒水的小分类：不知道是什么的菜当餐品，免得「仅酒水」的岗位点到、退到它（店主 2026-12-31）；名单里只剩酒水类时
+ * 小分类留空（餐品都停售，它们的分类会从名单里去掉，已挂账的还在账上），也当餐品。要归酒水的归第一个酒水类
  */
 export function diningSlotOf(
   i: { outlet: string | null; group: string | null; category: string | null; stationName?: string | null },
@@ -290,7 +291,8 @@ export function diningSlotOf(
 ): DiningSlot & { assigned: boolean } {
   const first = (outlet: DiningOutlet, drink = false) => {
     const { groups } = outletDef(outlet, outlets);
-    return (outlet === 'restaurant' ? groups.find((g) => isDrinkGroup(g) === drink) : undefined) ?? groups[0] ?? '';
+    if (outlet === 'restaurant' && !drink) return groups.find((g) => !isDrinkGroup(g)) ?? '';
+    return (outlet === 'restaurant' ? groups.find(isDrinkGroup) : undefined) ?? groups[0] ?? '';
   };
   if (i.outlet && isDiningOutlet(i.outlet)) {
     const s = { outlet: i.outlet, group: i.group ?? '' };

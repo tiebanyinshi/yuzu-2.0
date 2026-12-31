@@ -440,4 +440,26 @@ test('娱乐部在餐厅只点、只退酒水：点单页、休闲娱乐的房�
       expect([no.status, code(no)], n).toEqual([422, 'TABLE_REQUIRED']);
     }
   });
+
+  await step('餐品都停售、餐厅的小分类只剩酒水类：已经挂账的餐品照旧退不了，也点不了（Codex P1）', async () => {
+    const g = await enter();
+    expect((await order(ctx.owner, g.visitId, ['啤酒鸭', '合成啤酒'], { deliverRoom: '大厅' })).status).toBe(200);
+    const duck = await lineOf(g.visitId, '啤酒鸭');
+    // 合成库里直接停售餐厅的餐品，再建一道新分类的酒：没有在售的菜用的「餐饮」从名单里自动去掉
+    await ctx.sql`UPDATE service_items SET active = false WHERE dining_outlet = 'restaurant' AND dining_group <> '酒水'`;
+    await make('合成精酿', 'restaurant', 3800, { slot: undefined, group: '精品酒' });
+    const [row] = await ctx.sql<{ groups: string[] }[]>`SELECT value->'outletGroups'->'restaurant' AS groups FROM settings WHERE key = 'dining_rules'`;
+    expect(row!.groups).toEqual(['酒水', '精品酒']);
+    for (const [who, cookie] of both) {
+      const no = await voidLine(cookie, duck.id);
+      expect([no.status, code(no)], who).toEqual([403, 'OUTLET_VOID_FORBIDDEN']);
+    }
+    expect((await lineOf(g.visitId, '啤酒鸭')).status).toBe('active');
+    // 没有分类的菜、上架着但分类不在名单里的，照样点不了；新分类的酒能点
+    await ctx.sql`UPDATE service_items SET active = true, category = '' WHERE id = ${item['啤酒鸭']!.id}`;
+    const food = await order(staff, g.visitId, ['啤酒鸭']);
+    expect([food.status, code(food)]).toEqual([403, 'OUTLET_FORBIDDEN']);
+    expect((await order(staff, g.visitId, ['合成精酿'])).status).toBe(200);
+    expect((await voidLine(staff, (await lineOf(g.visitId, '合成啤酒')).id)).status).toBe(200);
+  });
 });

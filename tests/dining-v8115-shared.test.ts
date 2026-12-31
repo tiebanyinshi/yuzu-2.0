@@ -58,6 +58,22 @@ describe('餐厅的酒水：按小分类认（isRestaurantDrinkSlot，issue #123
     // 名单里没有酒水类的，归第一个
     expect(diningSlotOf({ outlet: null, group: null, category: '酒水' }, diningOutletsOf({ outletGroups: { restaurant: ['热菜', '主食'] } }))).toMatchObject({ group: '热菜' });
   });
+  it('名单里只剩酒水类：餐品的小分类留空、不归到酒水（菜都停售以后分类会从名单里去掉，已挂账的还在账上，Codex P1）', () => {
+    const drinksOnly = diningOutletsOf({ outletGroups: { restaurant: ['酒水', '精品酒'], water: ['手作饮料'] } });
+    for (const i of [
+      { outlet: 'restaurant', group: '热菜', category: '酒水' },
+      { outlet: 'restaurant', group: null, category: null },
+      { outlet: null, group: null, category: '餐饮', stationName: '热菜' },
+      { outlet: null, group: null, category: null },
+    ]) {
+      const s = diningSlotOf(i, drinksOnly);
+      expect(s, JSON.stringify(i)).toMatchObject({ outlet: 'restaurant', group: '' });
+      expect(isRestaurantDrinkSlot(s), JSON.stringify(i)).toBe(false);
+      expect(canOrderSlot(ent, s) || canVoidSlot(ent, s), JSON.stringify(i)).toBe(false);
+    }
+    // 去掉了的酒水类照旧归到酒水
+    expect(diningSlotOf({ outlet: 'restaurant', group: '啤酒', category: null }, drinksOnly)).toMatchObject({ group: '酒水' });
+  });
 });
 
 describe('只能在餐厅点酒水、退酒水（娱乐部）', () => {
