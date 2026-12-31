@@ -1202,7 +1202,12 @@ test.describe('前端线 · 收银台（新版）· 现金结账', () => {
       await test.step('结清后升级、回包丢失，恢复时再次短断，自动查回一次', async () => {
         const screen = page.getByTestId('upgrade-screen');
         const ping = '**/api/ping';
-        const probe = () => Promise.all([page.waitForResponse(ping), page.evaluate(() => window.dispatchEvent(new Event('online')))]);
+        const probe = async (spread = false) => {
+          const response = page.waitForResponse(ping);
+          await page.evaluate(() => window.dispatchEvent(new Event('online')));
+          if (spread) await page.clock.fastForward(2000); // 暂停的页面时钟也要走完收银首探窗口
+          await response;
+        };
         const normal = await (await page.request.get('/api/ping')).json();
         await page.clock.pauseAt(new Date((await page.evaluate(() => Date.now())) + 1000));
         await page.route(ping, (route) => route.fulfill({ json: { ...normal, upgradeRemainingMs: 60_000 } }));
@@ -1214,7 +1219,7 @@ test.describe('前端线 · 收银台（新版）· 现金结账', () => {
 
         // 首次恢复后立刻再断。让旧错峰计时（最多 2 秒）在检查中到期，不能靠一分钟后的轮询补救。
         await page.unroute(ping);
-        await probe();
+        await probe(true);
         await expect(screen).toHaveCount(0);
         await page.route(
           ping,

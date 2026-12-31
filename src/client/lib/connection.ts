@@ -3,14 +3,14 @@
 // 浏览器自己的「在线 / 离线」只看网卡：连着 Wi-Fi 但到不了服务器时照样说在线，页面一次次等满 15 秒。这里改成问服务器：
 // - 平时不额外发请求：每个请求收到服务器的回应就记「刚连上过」（noteResponse）；发不出去、超时时马上问一次（noteNetworkFailure）。
 // - 问的是 GET /api/ping（不查数据库、不读会话），5 秒超时；连续两次问不到才算断了，之后 2、4、8、15 秒（带随机）再问；
-//   网卡恢复、切回这个页面、点「立即重试」马上问；页面开着、在前台时每 60 秒问一次（顺便看系统有没有更新）。
-// - 断了告诉 React Query 离线（数据先停着不取，不一次次报错，照 TanStack Query 的 onlineManager）；恢复后随机等 0–2 秒
-//   （几十台终端不同时涌进来）再告诉它在线，开着的页面马上重新取数据，各处「结果待确认」马上查回（onReconnect）。
+//   断网后网卡恢复、切回页面自动错峰，点「立即重试」马上问；页面开着、在前台时每 60 秒问一次（顺便看系统有没有更新）。
+// - 断了告诉 React Query 离线（数据先停着不取，不一次次报错，照 TanStack Query 的 onlineManager）；按收款、普通工作台、客屏分批唤醒查询与原单查回（onReconnect）。
 
 import { useEffect, useState, useSyncExternalStore } from 'react';
 import { onlineManager } from '@tanstack/react-query';
 import { UPGRADE_TTL_MS, type PingReply } from '@shared/resilience';
 import { noteProblem, PAGE_ENTRY } from './clientLog';
+import { reconnectDelay } from './reconnectDelay';
 import { noteServerTime, onClockJump } from './serverClock';
 
 export type LinkState = 'online' | 'checking' | 'offline' | 'upgrading';
@@ -36,8 +36,15 @@ export interface ConnectionSnapshot {
 const PROBE_TIMEOUT_MS = 5_000;
 const RETRY_DELAYS_MS = [2_000, 4_000, 8_000, 15_000];
 const HEARTBEAT_MS = 60_000;
-/** 恢复以后最多随机等这么久再让页面重新取数据 */
-const RECONNECT_SPREAD_MS = 2_000;
+// 只有本页实际在核对的记录才提早恢复，不从其他账号或标签页读取单据。
+let pendingOwners = 0;
+export function prioritizePending() {
+  pendingOwners++;
+  return () => {
+    pendingOwners--;
+  };
+}
+const pageDelay = () => reconnectDelay(typeof location === 'undefined' ? '' : location.pathname, pendingOwners > 0);
 
 let snap: ConnectionSnapshot = { state: 'online', lastOkAt: null, downSince: null, attempts: 0, rttMs: null, server: null, updated: false, recoveredAt: null };
 const listeners = new Set<() => void>();
@@ -49,7 +56,9 @@ let probing: Promise<boolean> | null = null;
 let retryTimer: ReturnType<typeof setTimeout> | null = null;
 let rqSetOnline: ((online: boolean) => void) | null = null;
 // 页面已经连上时，查询和待确认仍可能在等错峰。短暂的 checking 不应丢掉这次恢复。
-let pendingReconnect: { timer: ReturnType<typeof setTimeout> | null } | null = null;
+type Timer = ReturnType<typeof setTimeout> | null;
+let pendingReconnect: { timer: Timer; wake: Timer; resumed: Promise<boolean>; resolve: (ok: boolean) => void } | null = null;
+export const isRecovering = () => pendingReconnect !== null;
 /**
  * 断网信号的序号：请求发不出去、网卡断了、检查问不到，各加一。页面请求发出去时记下当时的序号，
  * 回来时序号已经变了，说明它是信号以前发出去的：在「检查中 / 断了」的时候不拿它当连上了的证据——
@@ -63,13 +72,36 @@ let waking: Promise<boolean> | null = null;
 let wakeSeq = 0;
 
 /** 首次打开、切回页面先获取新心跳，避免后台错过通知后直接提交或刷新。 */
-function checkOnWake() {
+// 网卡同时在线时先错开轻量探活。重复事件不推迟已定的时间，旧重试不能抢在它前面。
+function wakePage(event: Event) {
+  const pending = pendingReconnect;
+  if (!pending || (snap.state !== 'offline' && snap.state !== 'upgrading')) {
+    checkOnWake();
+    return;
+  }
+  if (pending.wake !== null) return;
+  if (waking) {
+    // 已等过本批。重复联网信号共用首探，重新回前台仍须取最新通知。
+    if (event.type === 'visibilitychange') checkOnWake(true);
+    return;
+  }
   wakeSeq += 1;
-  const current = probe({ fresh: true });
+  if (retryTimer) clearTimeout(retryTimer);
+  retryTimer = null;
+  pending.wake = setTimeout(() => {
+    pending.wake = null;
+    if (pendingReconnect === pending) checkOnWake(true);
+  }, pageDelay());
+}
+
+function checkOnWake(spread = false) {
+  wakeSeq += 1;
+  const current = probe({ fresh: true, spread });
   waking = current;
   void current.finally(() => {
     if (waking !== current) return;
     waking = null;
+    if (snap.state === 'online') scheduleReconnect(spread);
     if (readyToReload()) notify();
   });
 }
@@ -89,6 +121,7 @@ function set(patch: Partial<ConnectionSnapshot>) {
 const jitter = (ms: number) => Math.round(ms * (0.7 + Math.random() * 0.6));
 
 function scheduleRetry() {
+  if (pendingReconnect?.wake != null) return;
   if (retryTimer) clearTimeout(retryTimer);
   const delay = jitter(RETRY_DELAYS_MS[Math.min(snap.attempts, RETRY_DELAYS_MS.length - 1)]!);
   retryTimer = setTimeout(() => {
@@ -97,24 +130,42 @@ function scheduleRetry() {
   }, delay);
 }
 
+function cancelWake() {
+  if (pendingReconnect?.wake != null) {
+    clearTimeout(pendingReconnect.wake);
+    pendingReconnect.wake = null;
+  }
+}
+
 function pauseQueries() {
+  cancelWake();
   if (pendingReconnect?.timer != null) clearTimeout(pendingReconnect.timer);
-  pendingReconnect = { timer: null };
+  pendingReconnect?.resolve(false);
+  let resolve!: (ok: boolean) => void;
+  const resumed = new Promise<boolean>((done) => {
+    resolve = done;
+  });
+  pendingReconnect = { timer: null, wake: null, resumed, resolve };
   rqSetOnline?.(false);
 }
 
-function scheduleReconnect() {
+// 首探已分批时只加少许抖动。后台重试或升级心跳先探通时，在恢复读取前排一轮。
+function scheduleReconnect(spread: boolean) {
   const pending = pendingReconnect;
   if (!pending || pending.timer !== null) return;
-  pending.timer = setTimeout(() => {
-    pending.timer = null;
-    // 到点时仍在检查，等下次连通再安排。重新断网或升级则由新的一轮接管。
-    if (pendingReconnect !== pending || snap.state !== 'online' || waking) return;
-    pendingReconnect = null;
-    rqSetOnline?.(true);
-    reconnectListeners.forEach((fn) => fn());
-    notify();
-  }, Math.random() * RECONNECT_SPREAD_MS);
+  pending.timer = setTimeout(
+    () => {
+      pending.timer = null;
+      // 到点时仍在检查，等下次连通再安排。重新断网或升级则由新的一轮接管。
+      if (pendingReconnect !== pending || snap.state !== 'online' || waking) return;
+      pendingReconnect = null;
+      pending.resolve(true);
+      rqSetOnline?.(true);
+      reconnectListeners.forEach((fn) => fn());
+      notify();
+    },
+    spread ? Math.round(200 * Math.random()) : pageDelay(),
+  );
 }
 
 function markUpgrading(remaining: number) {
@@ -129,7 +180,8 @@ function markUpgrading(remaining: number) {
   scheduleRetry();
 }
 
-function markReachable(reply?: PingReply, rttMs?: number) {
+function markReachable(reply?: PingReply, rttMs?: number, spread = false) {
+  cancelWake();
   failures = 0;
   const now = Date.now();
   lastContact = now;
@@ -153,7 +205,7 @@ function markReachable(reply?: PingReply, rttMs?: number) {
     retryTimer = null;
   }
   set(patch);
-  scheduleReconnect();
+  scheduleReconnect(spread);
 }
 
 function markUnreachable() {
@@ -184,8 +236,13 @@ function markUnreachable() {
  * fresh：断网、恢复、请求发不出去这几个信号之后，要的是信号以后的答案。这时还在路上的那一次是信号以前发出去的，
  * 等它回来再问一次。不然它在断网以后才回来、还是成功的话，会把断网吞掉，要等 60 秒的心跳才发现（8.1.5）。
  */
-export function probe(opts: { fresh?: boolean } = {}): Promise<boolean> {
-  if (probing) return opts.fresh ? probing.then(() => probe()) : probing;
+export function probe(opts: { fresh?: boolean; spread?: boolean } = {}): Promise<boolean> {
+  if (probing) {
+    if (!opts.fresh) return probing;
+    // 排队期间可能又断网或已安排分批首探。只让最新信号续探。
+    const requested = wakeSeq;
+    return probing.then(() => (requested === wakeSeq ? probe({ spread: opts.spread }) : false));
+  }
   probing = (async () => {
     const wakeAtStart = wakeSeq;
     const controller = new AbortController();
@@ -208,7 +265,7 @@ export function probe(opts: { fresh?: boolean } = {}): Promise<boolean> {
       }
       // 切回页面时已排了新心跳。旧的正常回包不能先解锁，升级通知则仍要及时处理。
       if (wakeAtStart !== wakeSeq) return false;
-      markReachable(reply, rtt);
+      markReachable(reply, rtt, opts.spread);
       return true;
     } catch {
       markUnreachable();
@@ -246,18 +303,23 @@ export const lastContactAt = (): number | null => lastContact;
 export function noteNetworkFailure(): void {
   signalSeq += 1;
   if (snap.state === 'online') set({ state: 'checking' });
+  if (pendingReconnect?.wake != null) return;
+  wakeSeq += 1;
   void probe({ fresh: true });
 }
 
 /**
- * 发写请求之前：已经判定断了的，当场再问一次（最多等 5 秒）；问不到就不发（调用方明确告诉员工这次没发出去）。
+ * 读请求遵守恢复批次。发写请求之前：已经判定断了的，当场再问一次（最多等 5 秒）；问不到就不发（调用方明确告诉员工这次没发出去）。
  * 在线或正在确认时照常发，交给请求自己的超时与「结果待确认」。
  */
-export async function ensureReachable(): Promise<boolean> {
+export async function ensureReachable(read = false): Promise<boolean> {
   // 等待期间可能再次切回页面。每次等待结束都要重新看最新心跳和升级锁。
   while (snap.state !== 'upgrading') {
     if (waking) await waking;
-    else if (snap.state !== 'offline') return true;
+    else if (read && pendingReconnect) {
+      // 手写长轮询和定时 GET 也走同一批次。断了不额外探活，再次中断不补发旧读取。
+      if (snap.state === 'offline' || !(await pendingReconnect.resumed)) return false;
+    } else if (snap.state !== 'offline') return true;
     else if (!(await probe()) && !waking) return false;
   }
   return false;
@@ -304,8 +366,10 @@ export function startConnectionWatch(): void {
       rqSetOnline = null;
     };
   });
-  window.addEventListener('online', () => void probe({ fresh: true }));
+  window.addEventListener('online', wakePage);
   window.addEventListener('offline', () => {
+    cancelWake();
+    wakeSeq += 1;
     signalSeq += 1;
     if (snap.state === 'online') set({ state: 'checking' });
     void probe({ fresh: true });
@@ -319,8 +383,8 @@ export function startConnectionWatch(): void {
   for (const type of ['keydown', 'keyup', 'keypress', 'beforeinput', 'paste', 'submit', 'click', 'pointerdown', 'pointerup']) {
     window.addEventListener(type, blockOperation, { capture: true, passive: false });
   }
-  document.addEventListener('visibilitychange', () => {
-    if (document.visibilityState === 'visible') checkOnWake();
+  document.addEventListener('visibilitychange', (event) => {
+    if (document.visibilityState === 'visible') wakePage(event);
   });
   setInterval(() => {
     if (document.visibilityState === 'visible' && snap.state === 'online') void probe();
