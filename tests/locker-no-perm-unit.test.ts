@@ -13,6 +13,7 @@ import type { SessionInfo } from '../src/shared/types';
 import { SessionProvider } from '../src/client/lib/session';
 import { CashierFaultReturnBox } from '../src/client/features/frontline/cashierDeskLockerFault';
 import { buildFaultTagAsk } from '../src/client/features/frontline/issueDeskFault';
+import { TAG_OP_LABELS, tagOpVerb, type TagOp } from '../src/client/features/frontline/lockerDeskModel';
 import { LockerTriagePanel } from '../src/client/features/frontline/lockerDeskTriage';
 import { ASK_TAGS, NEED_TAGS, TAG_POOL_NAME } from '../src/client/features/frontline/tagPoolAccess';
 
@@ -59,4 +60,14 @@ test('标待修、报修这些要「维护手牌池」：写权限的名字和�
     const bad = readdirSync(dir).filter((f) => f !== 'tagPoolAccess.ts' && /请值班经理用自己的账号|（店长、值班经理）/.test(readFileSync(new URL(f, dir), 'utf8')));
     expect(bad).toEqual([]);
   });
+});
+
+test('柜况办好、没办成的提示：「修好了」自己带「了」，拼成「X 了」「没 X」「还没 X」不多字（front3-2，原来写「A8181 修好了了」）', () => {
+  const ops = Object.keys(TAG_OP_LABELS) as TagOp[];
+  expect(ops.map((op) => `${tagOpVerb(op)}了`)).toEqual(['锁定了', '解锁了', '报修了', '修好了', '暂停使用了', '恢复使用了']);
+  expect(`A8181 没${tagOpVerb('fixed')}`).toBe('A8181 没修好');
+  // 页面上拼「了」「没」「还没」的几处都用这个词，不直接拿按钮上的名字拼
+  const src = readFileSync(new URL('../src/client/features/frontline/LockerDeskPage.tsx', import.meta.url), 'utf8');
+  expect(src).not.toMatch(/TAG_OP_LABELS\[[^\]]+\]\}了/);
+  expect(src).not.toMatch(/没有?\$\{TAG_OP_LABELS/);
 });
