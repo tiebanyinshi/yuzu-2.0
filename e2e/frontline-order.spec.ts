@@ -285,14 +285,15 @@ test.describe('前端线 · 点单（新版）', () => {
       page,
       [SYN_DISH, { ...SYN_DISH, id: 990_803, name: '合成凉菜', stationId: 990_802, stationName: '合成明档' }],
       [
-        { id: 990_801, name: '合成档口', outlet: 'restaurant' },
-        { id: 990_802, name: '合成明档', outlet: 'restaurant' },
-        { id: 990_803, name: '合成空档口', outlet: 'restaurant' },
+        // 和合成菜一样挂在水吧：送餐厅档口的，没开台的手牌要先问坐哪桌（在下面「临时项目下单」那条里走）
+        { id: 990_801, name: '合成档口', outlet: 'water' },
+        { id: 990_802, name: '合成明档', outlet: 'water' },
+        { id: 990_803, name: '合成空档口', outlet: 'water' },
       ],
     );
     const writes = watchWrites(page);
     await openDesk(page);
-    await page.getByTestId('order-outlets').getByRole('tab', { name: '餐厅' }).click();
+    await page.getByTestId('order-outlets').getByRole('tab', { name: '水吧' }).click();
     await chooseGuest(page, tag!.code);
     const ask = page.getByTestId('order-ask').getByTestId('ask-panel');
     const input = page.getByTestId('order-input');
@@ -553,13 +554,14 @@ test.describe('前端线 · 点单（新版）· 下单', () => {
 test.describe('前端线 · 点单（新版）· 临时项目下单', () => {
   test.skip(({ viewport }) => (viewport?.width ?? 0) < 1280, '会开台、点单的流程只在门店电脑尺寸执行一次');
 
-  test('前台开着的桌上按 F6 加两份临时项目 → 回车下单 → 记到这桌、金额对得上，F8 点菜单里看得到', async ({ page }) => {
+  test('只刷手牌按 F6 送餐厅档口：先问坐哪桌，Esc 不加；前台开着的桌上按 F6 加两份临时项目 → 回车下单 → 记到这桌、金额对得上，F8 点菜单里看得到', async ({ page }) => {
     const owner = await ownerApi();
     const TABLE = 'E2E前端线临时项目桌';
     const NAME = 'E2E 加一份米饭';
     /** 专用的餐厅档口：没有就建、停用的启用，结束时停用（演示库里默认一个档口都没有） */
     const STATION = 'E2E 临时项目档口';
     let opened = false;
+    let visitId: number | null = null;
     try {
       let admin = await send<DiningAdmin>(owner, 'get', '/api/admin/dining');
       const old = admin.stations.find((s) => s.name === STATION);
@@ -574,15 +576,33 @@ test.describe('前端线 · 点单（新版）· 临时项目下单', () => {
       const table = await ensureOrderTable(owner, TABLE, { guestLabel: 'E2E 前端线临时项目' });
       opened = true;
       await login(page, 'xiaozhou');
+      const tag = await freeTag(page);
+      expect(tag, '有空闲的男宾普通柜').not.toBeNull();
+      const guest = await page.request.post('/api/frontdesk/checkins', { data: { clientKey: randomUUID(), guests: [{ tagCode: tag, zone: 'male', guestLabel: 'E2E 前端线临时项目' }] } });
+      expect(guest.ok(), await guest.text()).toBe(true);
+      visitId = ((await guest.json()) as { visits: { id: number }[] }).visits[0]!.id;
       await openDesk(page);
       await page.getByTestId('order-outlets').getByRole('tab', { name: '餐厅' }).click();
       const input = page.getByTestId('order-input');
+      const ask = page.getByTestId('ask-panel');
+
+      // 只刷手牌、还没开台：和餐厅的菜一样先问坐哪桌（下单时没有桌服务端不收，SM17）；按 Esc 不加，还是这位客人
+      await chooseGuest(page, tag!);
+      await page.keyboard.press('F6');
+      await expect(ask).toContainText('临时项目');
+      await input.fill(`${NAME} 3 x2`);
+      await input.press('Enter');
+      await expect(ask).toContainText('客人坐哪桌');
+      await page.keyboard.press('Escape');
+      await expect(ask).toHaveCount(0);
+      await expect(page.getByTestId('cart-0')).toHaveCount(0);
+      await expect(page.getByTestId('order-target')).toContainText(`手牌 ${tag}`);
+
       await input.fill(TABLE);
       await input.press('Enter');
       await expect(page.getByTestId('order-target')).toContainText(`桌 ${TABLE}`);
 
       await page.keyboard.press('F6');
-      const ask = page.getByTestId('ask-panel');
       await expect(ask).toContainText('临时项目');
       await input.fill(`${NAME} 3 x2`);
       await input.press('Enter');
@@ -605,6 +625,7 @@ test.describe('前端线 · 点单（新版）· 临时项目下单', () => {
       await expect(sheet).toContainText('一共 2 份 · 没上 2 份');
     } finally {
       if (opened) await closeOrderTable(owner, TABLE);
+      if (visitId !== null) await owner.post(`/api/frontdesk/visits/${visitId}/cancel`, { data: { reason: 'E2E：前端线临时项目收尾' } });
       const admin = await owner.get('/api/admin/dining');
       const station = admin.ok() ? ((await admin.json()) as DiningAdmin).stations.find((s) => s.name === STATION) : undefined;
       if (station?.active) await owner.put(`/api/admin/dining/stations/${station.id}`, { data: { name: station.name, sortOrder: station.sortOrder, active: false } });

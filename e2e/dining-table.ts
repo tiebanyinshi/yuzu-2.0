@@ -18,6 +18,7 @@ interface TableTile {
 interface SessionDetail {
   id: number;
   billId: number;
+  kind?: 'regular' | 'buffet' | 'tag';
   lines: { id: number; status: string; addonOf?: number | null }[];
 }
 
@@ -29,12 +30,12 @@ async function call<T>(req: APIRequestContext, method: 'get' | 'post' | 'put', u
 
 const sessionOf = async (req: APIRequestContext, name: string) => (await call<{ tables: TableTile[] }>(req, 'get', '/api/dining/tables')).tables.find((t) => t.name === name);
 
-/** 收尾：这桌开着的台退掉有效明细（连加料）、撤台 */
+/** 收尾：这桌开着的台退掉有效明细（连加料）、撤台。平板刷手牌开的台，菜记在手牌账单上（开台详情里也列着，试营业前排查 2026-12-31），跟着手牌退，这里只撤台 */
 export async function closeOrderTable(req: APIRequestContext, name: string): Promise<void> {
   const t = await sessionOf(req, name);
   if (!t?.session) return;
   const d = await call<SessionDetail>(req, 'get', `/api/dining/tables/sessions/${t.session.id}`);
-  for (const l of d.lines.filter((x) => x.status === 'active' && !x.addonOf)) {
+  for (const l of d.kind === 'tag' ? [] : d.lines.filter((x) => x.status === 'active' && !x.addonOf)) {
     await call(req, 'post', `/api/dining/tables/lines/${l.id}/void`, { reason: 'E2E：收尾', withAddons: true });
   }
   await call(req, 'post', `/api/dining/tables/sessions/${t.session.id}/cancel`, { reason: 'E2E：收尾' });

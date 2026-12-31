@@ -7,7 +7,7 @@
 //   ③ 技师管理四个页签：名册（拼音首字母搜索、按类型看、新建、编辑、类型清单）、组别（新建、组长）、
 //      班次（新建班次、下周排班、临时调班要写原因、改动记录）、休假（申请 → 批准含今天的 → 是休假、不进排位 → 销假回到未上牌）。
 // 依赖四套演示数据（仅独立演示库）；账号：店主 linlan，密码 yuzu2026。
-// 用自己的三位技师（T1、T2、T3，没有就建、有就照下面的样子改回来）与「E2E 技师足疗」项目；每次新建的组别、班次、技师带这一次的后缀，
+// 用自己的三位技师（T1、T2、T3，没有就建、有就照下面的样子改回来）与「E2E 技师足疗」「E2E 技师修脚」项目；每次新建的组别、班次、技师带这一次的后缀，
 // 结束时（含失败）停用；三位技师下牌；技师类型的清单、技师功能的开关、主播报终端都恢复成开始时的样子。可重复执行。
 import { expect, test, type Page } from '@playwright/test';
 import { getJson } from './api';
@@ -18,11 +18,13 @@ import { loginToMain as login } from './portal';
 
 const ITEM = 'E2E 技师足疗';
 const CATEGORY = 'E2E 技师';
+/** T3 会的是另一类：那一类也要有在用的项目，认不出的分类服务端整笔拒绝、不悄悄丢掉（试营业前排查，2026-12-31） */
+const OTHER = { name: 'E2E 技师修脚', category: 'E2E 修脚' };
 const RUN = Date.now().toString(36).slice(-5).toUpperCase();
 const TECHS = [
   { techNo: 'T1', name: '张小明', nickname: '小雅', kind: '足浴', gender: 'female', grade: 'professional', skills: [CATEGORY] },
   { techNo: 'T2', name: '李芳', nickname: '', kind: '按摩', gender: 'female', grade: 'professional', skills: [] as string[] },
-  { techNo: 'T3', name: '王强', nickname: '阿强', kind: '足浴', gender: 'male', grade: 'professional', skills: ['E2E 修脚'] },
+  { techNo: 'T3', name: '王强', nickname: '阿强', kind: '足浴', gender: 'male', grade: 'professional', skills: [OTHER.category] },
 ] as const;
 const MINE = TECHS.map((t) => t.techNo) as string[];
 
@@ -80,18 +82,23 @@ async function fakeSpeech(page: Page) {
 const spoken = (page: Page) => page.evaluate(() => (window as unknown as { __spoken: { text: string; volume: number }[] }).__spoken.filter((s) => s.text));
 
 /**
- * 店主准备：专用项目（需要技师、分类「E2E 技师」）、三位技师照 TECHS 的样子；开着技师功能；
+ * 店主准备：专用项目（需要技师、分类「E2E 技师」「E2E 修脚」各一项）、三位技师照 TECHS 的样子；开着技师功能；
  * 三位的状态：T1 在岗（空闲）、T2 休息、T3 未上牌；上一轮没走完的休假单撤掉 / 销掉。返回开始时技师功能开没开、类型清单
  */
 async function prepare(page: Page) {
   const before = await getJson<{ rules: { enabled: boolean } }>(page, '/api/admin/technicians');
-  const itemBody = { name: ITEM, category: CATEGORY, prices: { standard: 19800, professional: 23800, premium: 29800 } };
-  let item = (await getJson<{ items: { id: number; name: string; active: boolean }[] }>(page, '/api/catalog?all=1')).items.find((i) => i.name === ITEM);
-  if (!item || !item.active) {
-    await (item ? send(page, 'put', `/api/items/${item.id}`, { ...itemBody, active: true }) : send(page, 'post', '/api/items', itemBody));
-    item = (await getJson<{ items: { id: number; name: string; active: boolean }[] }>(page, '/api/catalog?all=1')).items.find((i) => i.name === ITEM)!;
+  const catalog = async () => (await getJson<{ items: { id: number; name: string; active: boolean }[] }>(page, '/api/catalog?all=1')).items;
+  const ids: number[] = [];
+  for (const x of [{ name: ITEM, category: CATEGORY }, OTHER]) {
+    const itemBody = { ...x, prices: { standard: 19800, professional: 23800, premium: 29800 } };
+    let item = (await catalog()).find((i) => i.name === x.name);
+    if (!item || !item.active) {
+      await (item ? send(page, 'put', `/api/items/${item.id}`, { ...itemBody, active: true }) : send(page, 'post', '/api/items', itemBody));
+      item = (await catalog()).find((i) => i.name === x.name)!;
+    }
+    ids.push(item.id);
   }
-  await send(page, 'put', '/api/admin/technicians/items', { items: [{ id: item.id, required: true }] });
+  await send(page, 'put', '/api/admin/technicians/items', { items: ids.map((id) => ({ id, required: true })) });
   await send(page, 'put', '/api/admin/technicians/rules', { enabled: true });
   const kinds = (await getJson<TechnicianAdminView>(page, '/api/technician-admin')).kinds;
   const roster = (await getJson<{ technicians: AdminTech[] }>(page, '/api/admin/technicians')).technicians;
