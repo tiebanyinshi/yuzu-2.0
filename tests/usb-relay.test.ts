@@ -79,14 +79,14 @@ describe('中继对柚子就是一台网口打印机', () => {
   it('心跳不当打印内容，马上回状态：正常在线、缺纸、TSPL 标签机', async () => {
     const ok = await relay();
     const started = Date.now();
-    expect(await probe(ok.ep, 'escpos')).toEqual({ reachable: true, code: null });
+    expect(await probe(ok.ep, 'escpos')).toEqual({ reachable: true, code: null, statusReplied: true });
     // 回了状态就不用等满 1.5 秒（不回的型号要等）
     expect(Date.now() - started).toBeLessThan(1_000);
-    expect(await probe(ok.ep, 'tspl')).toEqual({ reachable: true, code: null });
+    expect(await probe(ok.ep, 'tspl')).toEqual({ reachable: true, code: null, statusReplied: true });
     const paper = await relay({ state: 'paper_out' });
-    expect(await probe(paper.ep, 'escpos')).toEqual({ reachable: true, code: 'DEVICE_PAPER_OUT' });
+    expect(await probe(paper.ep, 'escpos')).toEqual({ reachable: true, code: 'DEVICE_PAPER_OUT', statusReplied: true });
     const offline = await relay({ state: 'offline' });
-    expect(await probe(offline.ep, 'tspl')).toEqual({ reachable: true, code: 'DEVICE_FAULT' });
+    expect(await probe(offline.ep, 'tspl')).toEqual({ reachable: true, code: 'DEVICE_FAULT', statusReplied: true });
     // 等中继处理完断开的心跳连接
     await new Promise((r) => setTimeout(r, 100));
     expect(ok.jobs).toHaveLength(0);

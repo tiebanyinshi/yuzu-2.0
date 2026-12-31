@@ -495,7 +495,7 @@ print("PYUSB_AUTO_ENUM_OK")
     // 5. TCP 9101 中继：心跳只回状态不落单，真实 ESC/POS 逐字节转发
     const binsBefore = readdirSync(dir).filter((f) => f.endsWith('.bin')).length;
     const ep = { host: '127.0.0.1', port: relayPort };
-    expect(await probe(ep, 'escpos')).toEqual({ reachable: true, code: null });
+    expect(await probe(ep, 'escpos')).toEqual({ reachable: true, code: null, statusReplied: true });
     await new Promise((r) => setTimeout(r, 80));
     expect(readdirSync(dir).filter((f) => f.endsWith('.bin')).length).toBe(binsBefore);
 
