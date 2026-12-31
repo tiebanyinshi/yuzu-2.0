@@ -93,6 +93,8 @@ const WRITE: Record<ErpOpType, Permission[]> = {
   device_job: ['device.test'],
   // 出单机配置表导入（迁移 1094）：与导入接口一致
   device_config: ['device.manage'],
+  // 免清洁卡衣柜清洁状态刷新（迁移 1196）：与清洁刷新接口一致
+  locker_clean: ['frontdesk.lockers'],
   // 供应商付款、期初未付登记（v0.7.22）
   payment: ['payable.manage'],
   opening_payable: ['payable.manage'],

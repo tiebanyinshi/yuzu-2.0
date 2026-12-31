@@ -22,6 +22,7 @@ import {
   NO_KIDS,
   normalizeTagCode,
   tagArea,
+  tagAutoIssuable,
   tagBlockedText,
   tagIssuable,
   uniqueTagMatch,
@@ -649,7 +650,7 @@ export function IssueDeskPage() {
       const order = areas.filter((a) => a.zone === s && a.state !== 'full').map((a) => a.area);
       const to = order.flatMap((a) =>
         tags
-          .filter((x) => x.zone === s && x.kind === 'normal' && tagArea(x.code) === a && tagIssuable(x) && !used.has(x.code) && !held.by.has(x.code))
+          .filter((x) => x.zone === s && x.kind === 'normal' && tagArea(x.code) === a && tagAutoIssuable(x) && !used.has(x.code) && !held.by.has(x.code))
           .map((x) => x.code)
           .sort(byCode),
       )[0];
@@ -687,7 +688,14 @@ export function IssueDeskPage() {
       return toast({ tone: 'info', title: '这一单还没有手牌', body: '输入人数（Tab 切换男 / 女）或点一张空牌，再按 Enter 发牌' });
     }
     const short = SEXES.find((s) => plan[s].short > 0);
-    if (short) return toast({ tone: 'error', title: `${ZONE_LABELS[short].title}区空牌不够`, body: `还差 ${plan[short].short} 张；改少人数，或等有人离场` });
+    if (short) {
+      const skippedFaults = tags.filter((t) => t.zone === short && t.kind === 'normal' && tagIssuable(t) && Boolean(t.lockerFault)).length;
+      return toast({
+        tone: 'error',
+        title: `${ZONE_LABELS[short].title}区健康空牌不够`,
+        body: skippedFaults > 0 ? `还差 ${plan[short].short} 张（已自动跳过 ${skippedFaults} 个锁离线/异常柜；如需应急发放可手动点选）` : `还差 ${plan[short].short} 张；改少人数，或等有人离场`,
+      });
+    }
     // 别处是不是也在发这几张：等第一次回话，牌换了、要先问的这一下不发
     if (!(await tagClaims.go())) return;
     // VIP 柜：后台打开「只许等级够的会员用」时，会员等级够不够用这一级的柜（哪一档能用几级以柚子后台「VIP 柜」的设置为准）；不够先问。
@@ -892,6 +900,13 @@ export function IssueDeskPage() {
     if (next.length > countFor(s)) setBuf((b) => ({ ...b, [s]: String(next.length) }));
     else setBuf((b) => ({ ...b, [focus]: b[focus].length >= 3 ? '' : b[focus] }));
     setFocus(s);
+    if (t.lockerFault) {
+      toast({
+        tone: 'info',
+        title: `${code} 当前${t.lockerFault === 'comm_fault' ? '锁离线' : '锁具异常'}（已手动加入本单）`,
+        body: '自动分牌已默认跳过离线/异常柜；发放前建议先在柜况页核对锁体',
+      });
+    }
     return true;
   };
   const rotate = (delta: number) => {

@@ -391,10 +391,11 @@ export function createLockerController(cfg: LockerConfig, fetchImpl: typeof fetc
         }
       },
       async setClothesMode(meta, mode) {
+        const modeLabel = mode === 'in' ? '进场解锁' : mode === 'consumption' ? '消费禁开' : '空闲关锁';
         try {
           const r = ackOf(await call<{ ok?: unknown; message?: unknown }>('/clothes/mode', { ...meta, mode }));
           const ok = r.ok === true;
-          return { code: meta.code, mode, ok, uncertain: false, message: text(r.message) ?? (ok ? (mode === 'in' ? '已设进场解锁' : '已设空闲关锁') : '泰格未执行') };
+          return { code: meta.code, mode, ok, uncertain: false, message: text(r.message) ?? (ok ? `已设${modeLabel}` : '泰格未执行') };
         } catch (error) {
           if (error instanceof BridgeRejected) return { code: meta.code, mode, ok: false, uncertain: false, message: `柜锁桥拒绝了：${why(error)}` };
           const back = await clothesStatus([meta]).then(
@@ -402,7 +403,7 @@ export function createLockerController(cfg: LockerConfig, fetchImpl: typeof fetc
             () => null,
           );
           if (back?.known && back.runMode === mode) {
-            return { code: meta.code, mode, ok: true, uncertain: false, message: `没收到柜锁桥的回答，查泰格状态：已是${mode === 'in' ? '进场解锁' : '空闲关锁'}` };
+            return { code: meta.code, mode, ok: true, uncertain: false, message: `没收到柜锁桥的回答，查泰格状态：已是${modeLabel}` };
           }
           return { code: meta.code, mode, ok: false, uncertain: true, message: uncertainText('衣柜模式可能已下发', error, '系统会自动重试，也可在柜况页手动核对') };
         }

@@ -68,6 +68,8 @@ export const FENCED_OPS = [
   'device_job',
   // 出单机配置表导入（店主 2026-12-19，#874，迁移 1094）：编号记在 idempotency_keys（ref_id 是这次导入的审计记录）
   'device_config',
+  // 免清洁卡衣柜清洁状态刷新（店主 2026-12-31，迁移 1196）：编号记在 idempotency_keys（ref_id 是这次刷新的审计记录）
+  'locker_clean',
   // 供应商付款、期初未付登记（v0.7.22，迁移 039）
   'payment',
   'opening_payable',

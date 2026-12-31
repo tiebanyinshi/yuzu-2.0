@@ -3,7 +3,7 @@
  * 都不碰组件状态，要用的东西从参数传进来。
  */
 import { AREA_BUSY_WINDOW_MINUTES, AREA_STATE_LABELS, type AreaStatus } from '@shared/desk-areas';
-import { MAX_CHECKIN_GUESTS, NO_KIDS, tagArea, tagIssuable, TAG_ZONES, type BoardTag, type BoardVisit, type TagZone, type VisitKids } from '@shared/frontdesk';
+import { MAX_CHECKIN_GUESTS, NO_KIDS, tagArea, tagAutoIssuable, tagIssuable, TAG_ZONES, type BoardTag, type BoardVisit, type TagZone, type VisitKids } from '@shared/frontdesk';
 import { overstayOf } from '@shared/frontdesk-risk';
 import type { GuestRules } from '@shared/frontdesk-v8223';
 import { pendingReasons, type PendingInput } from '@shared/guest-pending';
@@ -101,7 +101,7 @@ export function planTags(
     const wanted = pref[s] !== null && order.includes(pref[s]!) ? [pref[s]!, ...order.filter((a) => a !== pref[s])] : order;
     const freeOf = (area: string) =>
       tags
-        .filter((t) => t.zone === s && t.kind === 'normal' && tagArea(t.code) === area && tagIssuable(t) && !taken.includes(t.code))
+        .filter((t) => t.zone === s && t.kind === 'normal' && tagArea(t.code) === area && tagAutoIssuable(t) && !taken.includes(t.code))
         .map((t) => t.code)
         .sort(byCode);
     const open = (area: string) => freeOf(area).filter((c) => !avoid.has(c));

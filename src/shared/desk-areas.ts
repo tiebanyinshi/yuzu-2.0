@@ -4,7 +4,7 @@
 //   · 推荐顺序：空闲 > 正常 > 繁忙 > 已满，同一档先看在店占比低的，再看停得久的（上一次发牌早的）；每个分区排第一的标「推荐」。
 // VIP 柜不参与（按客人指定发）。
 
-import { tagArea, tagIssuable, type HandTag, type TagZone } from './frontdesk';
+import { tagArea, tagAutoIssuable, tagIssuable, type BoardTagLockerFault, type HandTag, type TagZone } from './frontdesk';
 
 export const AREA_BUSY_WINDOW_MINUTES = 15;
 export const AREA_BUSY_ISSUES = 3;
@@ -21,6 +21,7 @@ export interface AreaTag {
   locked: boolean;
   serviceStatus: HandTag['serviceStatus'];
   visit: { checkedInAt: string } | null;
+  lockerFault?: BoardTagLockerFault | null;
 }
 
 export interface AreaStatus {
@@ -29,7 +30,10 @@ export interface AreaStatus {
   area: string;
   total: number;
   inStore: number;
+  /** 可自动发放的健康空牌数（自动跳过泰格离线/锁异常柜） */
   free: number;
+  /** 空闲但泰格回报通讯离线或锁具异常的柜数（自动分牌已跳过） */
+  faultFree: number;
   /** 最近 15 分钟发了几张 */
   recent: number;
   /** 最近一次发牌的时刻；没人在店为 null */
@@ -47,14 +51,18 @@ export function areaStatuses(tags: readonly AreaTag[], now: number): AreaStatus[
     if (t.kind !== 'normal' || !t.active) continue;
     const area = tagArea(t.code);
     const key = `${t.zone}|${area}`;
-    const s = map.get(key) ?? { zone: t.zone, area, total: 0, inStore: 0, free: 0, recent: 0, lastIssuedAt: null, state: 'normal' as AreaState, recommended: false };
+    const s = map.get(key) ?? { zone: t.zone, area, total: 0, inStore: 0, free: 0, faultFree: 0, recent: 0, lastIssuedAt: null, state: 'normal' as AreaState, recommended: false };
     s.total += 1;
     if (t.visit) {
       s.inStore += 1;
       const at = Date.parse(t.visit.checkedInAt);
       if (at >= since) s.recent += 1;
       if (!s.lastIssuedAt || at > Date.parse(s.lastIssuedAt)) s.lastIssuedAt = t.visit.checkedInAt;
-    } else if (tagIssuable(t)) s.free += 1;
+    } else if (tagAutoIssuable(t)) {
+      s.free += 1;
+    } else if (tagIssuable(t)) {
+      s.faultFree += 1;
+    }
     map.set(key, s);
   }
   const list = [...map.values()].map((s) => ({ ...s, state: (s.free === 0 ? 'full' : s.recent >= AREA_BUSY_ISSUES ? 'busy' : s.recent === 0 ? 'idle' : 'normal') as AreaState }));
@@ -75,8 +83,8 @@ export function areaStatuses(tags: readonly AreaTag[], now: number): AreaStatus[
 export const areaLabel = (area: string) => (area ? `${area} 区` : '普通柜');
 
 /**
- * 8.2.27 按人数发牌：这个分区要 count 张，按推荐顺序（areaStatuses）逐区挑能发的空牌（区里按牌号顺序），一个区不够接着下一个区。
- * except：已经分给本次别的客人、或店员手动填了的牌。返回挑到的牌号（可能少于 count：空牌不够）
+ * 8.2.27 按人数发牌：这个分区要 count 张，按推荐顺序（areaStatuses）逐区挑健康可发的空牌（自动跳过泰格离线/异常柜，区里按牌号顺序），一个区不够接着下一个区。
+ * except：已经分给本次别的客人、或店员手动填了的牌。返回挑到的牌号（可能少于 count：健康空牌不够）
  */
 export function pickAreaTags(tags: readonly (AreaTag & { code: string })[], zone: TagZone, count: number, now: number, except: ReadonlySet<string> = new Set()): string[] {
   if (count <= 0) return [];
@@ -86,7 +94,7 @@ export function pickAreaTags(tags: readonly (AreaTag & { code: string })[], zone
   const out: string[] = [];
   for (const area of order) {
     const free = tags
-      .filter((t) => t.zone === zone && t.kind === 'normal' && tagArea(t.code) === area && tagIssuable(t) && !except.has(t.code) && !out.includes(t.code))
+      .filter((t) => t.zone === zone && t.kind === 'normal' && tagArea(t.code) === area && tagAutoIssuable(t) && !except.has(t.code) && !out.includes(t.code))
       .map((t) => t.code)
       .sort((a, b) => a.localeCompare(b, 'en', { numeric: true }));
     for (const code of free) {

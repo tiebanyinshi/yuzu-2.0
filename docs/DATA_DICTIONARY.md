@@ -4580,12 +4580,12 @@ S5 餐饮第一步（ROADMAP 第 10 节）：出品档口、菜品的出品档�
 | tag_id | bigint | PK |  |  | hand_tags | 关联手牌编号（hand_tags.id），一牌一柜主键 |
 | store_id | bigint |  |  |  | stores | 门店编号（显式写入，不设默认值，防多门店跨店同步） |
 | tag_code | text |  |  |  |  | 手牌/衣柜号快照（如 A8060、9058） |
-| desired_mode | text |  | 是 |  |  | 柚子期望下发给泰格的衣柜模式：in 进场解锁（手牌可开柜）、free 空闲关锁（手牌不可开柜） |
+| desired_mode | text |  | 是 |  |  | 柚子期望下发给泰格的衣柜模式：in 进场解锁（手牌可开柜）、free 空闲关锁（手牌不可开柜）、consumption 消费禁开（手牌暂不可开柜） |
 | desired_seq | bigint |  |  | 0 |  | 单柜目标状态递增版本号：用于防异步乱序覆盖，仅当回写时版本仍一致才标 synced |
-| desired_source | text |  | 是 |  |  | 最近一次触发同步的业务来源（checkin / swap_in / swap_out / checkout / team_leave / pay_by_leave / cancel / manual） |
+| desired_source | text |  | 是 |  |  | 最近一次触发同步或清洁状态的业务来源（checkin / swap_in / swap_out / checkout / team_leave / pay_by_leave / cancel / manual / cleaned / dirty） |
 | desired_reason | text |  | 是 |  |  | 最近一次同步说明或人工操作原因 |
 | desired_at | timestamp with time zone |  | 是 |  |  | 最近一次产生目标模式的时刻 |
-| applied_mode | text |  | 是 |  |  | 最近一次确认泰格已生效的衣柜模式（in / free） |
+| applied_mode | text |  | 是 |  |  | 最近一次确认泰格已生效的衣柜模式（in / free / consumption） |
 | sync_status | text |  |  | 'idle'::text |  | 下发同步状态：idle 未下发 / pending 待下发 / synced 已同步 / failed 下发失败 / uncertain 结果待确认 |
 | last_attempt_at | timestamp with time zone |  | 是 |  |  | 最近一次尝试调用柜锁桥的时刻 |
 | synced_at | timestamp with time zone |  | 是 |  |  | 最近一次确认同步成功的时刻 |

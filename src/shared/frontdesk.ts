@@ -288,6 +288,12 @@ export interface TagException {
 /** 前台能不能把这张牌发出去：启用、没锁定、柜子正常、没人在用 */
 export const tagIssuable = (t: Pick<HandTag, 'active' | 'locked' | 'serviceStatus'> & { visit?: unknown }) => t.active && !t.locked && t.serviceStatus === 'normal' && !t.visit;
 
+/** 泰格衣柜锁硬件异常（供发卡台智能避障跳过离线/锁异常柜） */
+export type BoardTagLockerFault = 'comm_fault' | 'lock_fault';
+
+/** 自动分牌是否可选：除常规可发条件外，自动跳过泰格回报为通讯离线或锁具异常的故障柜（手工点选仍可应急覆写） */
+export const tagAutoIssuable = (t: Pick<HandTag, 'active' | 'locked' | 'serviceStatus'> & { visit?: unknown; lockerFault?: BoardTagLockerFault | null }) => tagIssuable(t) && !t.lockerFault;
+
 /** 发不出去的原因（发牌、换牌时提示）；能发的为 null */
 export function tagBlockedText(t: Pick<HandTag, 'code' | 'active' | 'locked' | 'lockReason' | 'serviceStatus' | 'serviceNote'>): string | null {
   if (!t.active) return `${t.code} 已停用`;
@@ -429,6 +435,8 @@ export interface BoardTag extends HandTag {
   cabinetTier: CabinetTier | null;
   /** 最后一次空出来的时刻（8.3.36 I10，空闲的牌才有）：客人离场、取消来访、换走的最晚那一次；在用的、从没发过的为 null */
   lastReleasedAt: string | null;
+  /** 泰格衣柜锁实时硬件异常（comm_fault 通讯离线 / lock_fault 锁具异常）：发卡台自动选牌跳过故障柜，手工点选提示警告 */
+  lockerFault?: BoardTagLockerFault | null;
 }
 
 export interface BoardVisit {
