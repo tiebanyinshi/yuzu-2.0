@@ -67,7 +67,7 @@ import { settingRow, type SettingSource } from '../lib/store-settings';
 import { currentStoreId } from '../lib/store-context';
 import { lockOpKey } from '../lib/fences';
 import { sharedRead } from '../lib/shared-read';
-import { DeliverRoomField, findGuestByRoom, findGuestByTag, prepareDiningOrder } from './dining-order-v8115';
+import { closedOutletsOfRoom, DeliverRoomField, findGuestByRoom, findGuestByTag, prepareDiningOrder } from './dining-order-v8115';
 import { comboPartsOf, withDishOptions } from './dish-options';
 import { storeZones } from './dish-zones';
 import { loadDishLocations, menuZoneIds, zonesWithKind } from './dish-locations';
@@ -1191,7 +1191,9 @@ export function registerDiningRoutes(app: FastifyInstance, deps: Deps) {
       z.object({ tag: z.string().trim().max(16).optional(), room: DeliverRoomField }).refine((v) => !!v.tag || !!v.room, '请输入手牌号或房号'),
       req.query ?? {},
     );
-    return diningGuestFor(sql, { ...(q.tag ? { tag: q.tag } : {}), ...(q.room ? { room: q.room } : {}) });
+    const g = await diningGuestFor(sql, { ...(q.tag ? { tag: q.tag } : {}), ...(q.room ? { room: q.room } : {}) });
+    const roomClosed = g.deliverRoom ? await closedOutletsOfRoom(sql, req.actor, g.deliverRoom) : [];
+    return roomClosed.length ? { ...g, roomClosed } : g;
   });
 
   // 下单就是挂账（断网后的「结果待确认」按前台的操作编号查回、作废）。8.1.15（块 B3）起按出品口逐行核对「在某个出品口下单」，

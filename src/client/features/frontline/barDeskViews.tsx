@@ -473,7 +473,7 @@ export function CartPanel({ ord, acts, pending, onSubmit }: { ord: BarOrder; act
     <section className="flex min-h-[260px] w-full min-w-0 flex-col rounded-[14px] border border-line bg-card lg:w-[clamp(230px,27cqw,340px)] lg:shrink-0" data-testid="bar-cart">
       <div className="shrink-0 border-b border-line px-3.5 py-2.5">
         <h3 className="text-[15px] font-bold" data-testid="bar-cart-who">
-          {t ? `${whoOf(t)}${t.kind === 'guest' ? ` · ${t.g.guest}` : ` · ${t.guests} 位`}` : '还没选客人'}
+          {t ? `${whoOf(t)}${t.kind === 'guest' ? ` · ${t.g.guest}${t.g.deliverRoom ? ` · 送到 ${t.g.deliverRoom}` : ''}` : ` · ${t.guests} 位`}` : '还没选客人'}
         </h3>
         <p className="truncate text-[12px] text-ink-3" title={gift ? `门票客人（免票的除外）入场后第一杯赠、之后每 ${gift} 小时再赠一杯，下单时柚子自动免最贵的那杯；没挂手牌的桌台不送` : undefined}>
           {t ? (t.kind === 'guest' ? `挂手牌，收银台一起结${gift ? ` · 每 ${gift} 小时赠一杯` : ''}` : `记在桌上，桌台结账${gift ? ' · 不赠饮' : ''}`) : '感应手牌，或敲手牌号、桌号回车'}

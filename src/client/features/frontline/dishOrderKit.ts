@@ -3,6 +3,7 @@
  * 选做法的面板里做法、加料那几组。各自的不同（套餐换菜、称重时价、包房点单，一杯一行……）留在各自的文件里
  */
 import type { DiningGuest, DiningReceipt, MenuDish, PendingDish, TableSessionDetail, TablesBoard } from '@shared/dining';
+import { ORDER_SWITCH_LABELS, ORDER_SWITCHES, type OrderSwitch } from '@shared/room-orders';
 import { formatYuan } from '@shared/money';
 import { api, errorMessage } from '../../lib/api';
 import type { useToast } from '../../components/Toast';
@@ -32,7 +33,7 @@ export async function guestByTag(code: string, toast: Toast): Promise<FoundTarge
 }
 
 /** 手牌、桌号、房号各查了一遍，对上了谁：只对上一个直接用，对上几个就地问是哪个，都没对上弹一句；again 是没开台的桌开了台以后回来做什么 */
-export async function whichTarget(o: {
+async function pickTarget(o: {
   kit: ReturnType<typeof useAsk>;
   toast: Toast;
   code: string;
@@ -64,6 +65,37 @@ export async function whichTarget(o: {
   else o.toast({ tone: 'error', title: `没找到「${code}」`, body: `${byTag.status === 'rejected' ? errorMessage(byTag.reason) : '手牌、桌号、房号都没对上'}${also}` });
   return null;
 }
+
+/** 按房号选的客人，那间房没开放点单的几处；sells 是这一页卖的（吧台只有水吧、果吧，餐饮没开不用管） */
+export const closedIn = (g: Pick<DiningGuest, 'roomClosed'>, sells: readonly OrderSwitch[] = ORDER_SWITCHES) => (g.roomClosed ?? []).filter((x) => sells.includes(x.outlet));
+/** 「水吧、果吧」 */
+export const switchNames = (list: readonly { outlet: OrderSwitch }[]) => list.map((x) => ORDER_SWITCH_LABELS[x.outlet]).join('、');
+
+/**
+ * 点单页、吧台敲一个号找「点给谁」（pickTarget）。按房号找来的、那间房没开放点单的（休息床、按摩房这些默认都不开），选人这一刻就说、说怎么点得成
+ * （试营业前排查，2026-12-31）：原来认得出客人、加得了菜，到下单才被拒（ROOM_ORDER_CLOSED）。人照样选中：看点菜单、催菜用得着
+ */
+export async function whichTarget({ sells = ORDER_SWITCHES, ...o }: Parameters<typeof pickTarget>[0] & { sells?: readonly OrderSwitch[] }): Promise<FoundTarget | null> {
+  const t = await pickTarget(o);
+  const closed = t?.kind === 'guest' ? closedIn(t.g, sells) : [];
+  if (t?.kind === 'guest' && closed.length) {
+    const byTag = closed.filter((x) => x.byTag);
+    const byTable = closed.filter((x) => !x.byTag);
+    o.toast({
+      tone: closed.length === sells.length ? 'error' : 'info',
+      title: `房 ${t.g.deliverRoom} 没有开放${switchNames(closed)}点单`,
+      body: [byTag.length && `${switchNames(byTag)}改敲手牌 ${t.g.tagCode} 就能下`, byTable.length && `${switchNames(byTable)}要选桌台点`].filter(Boolean).join('；'),
+    });
+  }
+  return t;
+}
+
+/**
+ * 现在点给的就是这张手牌（code 大写）：再滴一次只提示「本次已刷」。按房号选的、那间房没开放点单的不算（试营业前排查，2026-12-31）：
+ * 上面叫他改用手牌，滴这张牌要换得过去
+ */
+export const onThisTag = (t: { kind: 'guest'; g: Pick<DiningGuest, 'tagCode' | 'roomClosed'> } | { kind: 'table' } | null, code: string, sells?: readonly OrderSwitch[]) =>
+  t?.kind === 'guest' && !closedIn(t.g, sells).length && t.g.tagCode.toUpperCase() === code;
 
 /** 这位客人（这一桌）的点菜单 */
 export const receiptOf = (t: Target) => api.get<DiningReceipt>(`/api/dining/receipt?${t.kind === 'table' ? `session=${t.sessionId}` : `visit=${t.g.visitId}`}`);

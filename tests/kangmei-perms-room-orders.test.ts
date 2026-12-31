@@ -11,6 +11,7 @@
 import { randomUUID } from 'node:crypto';
 import { afterAll, beforeAll, describe, expect } from 'vitest';
 import { test } from './steps';
+import type { DiningGuest } from '../src/shared/dining';
 import type { RoomCenterBoard } from '../src/shared/room-center';
 import type { RoomCenterRules } from '../src/shared/room-center-rules';
 import { api, login, mapItems, PASSWORD, setup, type TestContext } from './helpers';
@@ -536,6 +537,19 @@ describe('康美部权限与房间点单规则（迁移 1033）', () => {
       expect(roomOrderClosed.status).toBe(409);
       expect(roomOrderClosed.body.error.code).toBe('ROOM_ORDER_CLOSED');
 
+      // 点单页、吧台按房号找客人那一刻就读得到这间房没开放哪几处、改按手牌点能不能下（页面当场说，不等下单才拒；试营业前排查，2026-12-31）
+      const lookup = async (q: string) => (await api<DiningGuest>(ctx.app, kmStaff, 'GET', `/api/dining/guest?${q}`)).body;
+      expect(await lookup('room=m801')).toMatchObject({
+        tagCode: gMassage.tagCode,
+        via: 'room',
+        roomClosed: [
+          { outlet: 'restaurant', byTag: false },
+          { outlet: 'water', byTag: true },
+          { outlet: 'fruit', byTag: true },
+        ],
+      });
+      for (const q of ['room=F801', 'tag=H801', `tag=${gMassage.tagCode}`]) expect(await lookup(q)).not.toHaveProperty('roomClosed'); // 都开着的房间、按手牌找的
+
       // 点单页送按摩房（deliverRoom = M801）同样拦截（防止绕过）
       const diningClosed = await api(ctx.app, kmStaff, 'POST', '/api/dining/orders', {
         clientKey: randomUUID(),
@@ -559,6 +573,17 @@ describe('康美部权限与房间点单规则（迁移 1033）', () => {
         expectedTotal: dishPrice['柠檬茶']!,
       });
       expect(waterOk.status, JSON.stringify(waterOk.body)).toBe(200);
+      expect((await lookup('room=M801')).roomClosed?.map((x) => x.outlet)).toEqual(['restaurant', 'fruit']);
+      // byTag 说的和真下单一样：按手牌（不写房号）点果吧能下，餐厅的菜要选桌台
+      const byTag = async (name: string) =>
+        await api(ctx.app, kmStaff, 'POST', '/api/dining/orders', {
+          clientKey: randomUUID(),
+          visitId: gMassage.visitId,
+          lines: [{ itemId: dish[name], quantity: 1 }],
+          expectedTotal: dishPrice[name]!,
+        });
+      expect((await byTag('果盘')).status).toBe(200);
+      expect((await byTag('宫保鸡丁')).body.error.code).toBe('TABLE_REQUIRED');
       const restStillClosed = await api(ctx.app, kmStaff, 'POST', '/api/dining/orders', {
         clientKey: randomUUID(),
         visitId: gMassage.visitId,

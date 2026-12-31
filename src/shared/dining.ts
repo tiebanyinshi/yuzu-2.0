@@ -559,6 +559,11 @@ export interface DiningGuest {
   pending: PendingDish[];
   /** 在住的客房（8.0.20 客房点餐）：有的话可以选「送到客房」，出品单上写房号；没住店是 null */
   roomNo: string | null;
+  /**
+   * 送到的那间房（deliverRoom）没开放的几处点单（试营业前排查，2026-12-31）：按房号下这几处的会被拒（ROOM_ORDER_CLOSED），选人那一刻就说；
+   * byTag：改按手牌点能不能下（桌台开着时餐厅的菜要选桌台）。都开着的、不送房间的没有这一项
+   */
+  roomClosed?: { outlet: DiningOutlet; byTag: boolean }[];
   /** 是按手牌还是按房号找到的（按房号找到的默认送到客房） */
   via?: 'tag' | 'room';
   /** 送到哪间房（8.1.15 块 B3）：按房号找到的是那间房，手牌号、房号都填的是填的房号；没有为空 */

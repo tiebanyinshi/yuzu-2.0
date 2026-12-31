@@ -24,7 +24,7 @@ import { methodOptionsOf, swappableOf } from '../dining/DishOptionsDialog';
 import { orderExtras, useOrderOutlets } from '../dining/OrderExtras';
 import { useDiningMenu, useTablesBoard } from '../dining/queries';
 import { addonsForCups, BAR_NOTE_WORDS, BAR_OUTLET_LABELS, BAR_OUTLETS, cupsOf, isBarOutlet, normTag, tableNamed, withCups, type BarOutlet, type TableNames } from './barDeskModel';
-import { addonSteps, guestAt, guestByTag, methodSteps, orderNosBefore, pendingOf, receiptOf, splitDrinks, toggleOpt, whichTarget, type FoundTarget } from './dishOrderKit';
+import { addonSteps, closedIn, guestAt, guestByTag, methodSteps, orderNosBefore, pendingOf, receiptOf, splitDrinks, switchNames, toggleOpt, whichTarget, type FoundTarget } from './dishOrderKit';
 import { cartNames, dueOf, FLAG_LABELS, FLAGS, type Flag } from './orderDeskCart';
 import type { Picking, Step } from './orderDeskPick';
 import { afterPlaced, orderFound, recoveredOrder, sentFlags, type OrderResult, type Submission } from './placedOrder';
@@ -134,7 +134,7 @@ export function useBarOrder(o: { kit: ReturnType<typeof useAsk>; outlet: BarOutl
     const [byRoom] = byTag.status === 'fulfilled' ? [{ status: 'rejected' as const, reason: null }] : await Promise.allSettled([guestAt(null, code)]);
     setFinding(false);
     const table = tablesOn ? (board.data?.tables ?? []).find((x) => normTag(x.name) === code) : undefined;
-    return whichTarget({ kit, toast, code, byTag, byRoom, table, again: '点', also });
+    return whichTarget({ kit, toast, code, byTag, byRoom, table, again: '点', also, sells: BAR_OUTLETS });
   };
 
   /** 开始给这个人点 / 换人：单里有没下单的先问保留还是清空（照原型「换人」）。keepText：刷卡换的人，框里正在敲的留着 */
@@ -339,7 +339,13 @@ export function useBarOrder(o: { kit: ReturnType<typeof useAsk>; outlet: BarOutl
       : unsellable(badLine.dish)
         ? `「${badLine.dish.name}」${unsellable(badLine.dish)}，请去掉`
         : `「${badLine.dish.name}」你的岗位不能下单，请去掉`;
-  const problem = picking ? `先选完「${picking.dish.name}」的规格` : !target ? '先感应手牌' : !cart.length ? '单里还没有东西' : kit.ask ? '先完成右下这一步' : lineProblem;
+  /** 按房号选的客人、那间房没开放这几样点单（选人时已经弹过一句）：下单键上一直写着；改敲手牌是同一位，单里的留着 */
+  const closed = target?.kind === 'guest' ? closedIn(target.g, BAR_OUTLETS) : [];
+  const roomProblem =
+    target?.kind === 'guest' && closed.some((x) => lines.some((l) => l.dish?.outlet === x.outlet))
+      ? `房 ${target.g.deliverRoom} 没开放${closed.length < BAR_OUTLETS.length ? switchNames(closed) : ''}点单，改敲手牌 ${target.g.tagCode}`
+      : null;
+  const problem = picking ? `先选完「${picking.dish.name}」的规格` : !target ? '先感应手牌' : !cart.length ? '单里还没有东西' : kit.ask ? '先完成右下这一步' : (lineProblem ?? roomProblem);
 
   const submit = async () => {
     if (latch.held()) return info('正在下单');

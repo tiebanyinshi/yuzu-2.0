@@ -95,7 +95,7 @@ import {
 } from './barDeskModel';
 import { NEED_KITCHEN, useBarSteps } from './barDeskSteps';
 import { useBarOrder, whoOf, type BarTarget, type Placed } from './barDeskOrder';
-import { receiptOf } from './dishOrderKit';
+import { onThisTag, receiptOf } from './dishOrderKit';
 import { dueText, type Flag } from './orderDeskCart';
 import { useCupPrintStatus, usePickupBoard } from './barDeskQueries';
 import { CupLabelCard, cupOpFor, sendCupOp, usePendingCupTickets } from './barCupLabels';
@@ -775,7 +775,7 @@ function BarDesk() {
     lookup: orderCardLookup(can),
     opKey: mode === 'order' && ord.target ? (ord.target.kind === 'guest' ? `v${ord.target.g.visitId}` : `t${ord.target.sessionId}`) : `idle:${outlet}`,
     // 同一次：点饮时点给的就是这张牌；制作屏上正筛着这张牌
-    isDuplicate: (c) => !tagAsk && (mode === 'order' ? ord.target?.kind === 'guest' && ord.target.g.tagCode.toUpperCase() === c : normTag(text) === c),
+    isDuplicate: (c) => !tagAsk && (mode === 'order' ? onThisTag(ord.target, c, BAR_OUTLETS) : normTag(text) === c),
     check: cardProblemForOrder,
     ...digits.keepText(text, setText),
     onTag: async (hit) => {

@@ -11,7 +11,7 @@ import { DINING_OUTLET_LABELS, diningSlotOf, isRestaurantDrinkSlot, type DiningR
 import { loadDiningOutlets } from './dining-v8139';
 import { assertBarLocations } from './dish-locations';
 import { canOrderSlot, MAX_DELIVER_ROOM, MAX_ORDER_NOTE, orderDrinksOnly, VOID_BLAMES } from '@shared/dining-v8115';
-import { DEFAULT_ORDER_ROOMS_TEXT, ORDER_SWITCH_LABELS, type OrderSwitch } from '@shared/room-orders';
+import { DEFAULT_ORDER_ROOMS_TEXT, ORDER_SWITCH_LABELS, ORDER_SWITCHES, type OrderSwitch } from '@shared/room-orders';
 import { ROOM_BUSINESS_TYPE } from '@shared/spaces';
 import { can, type Permission } from '@shared/permissions';
 import type { Db, Tx } from '../db';
@@ -197,6 +197,17 @@ async function assertRoomDiningSwitches(db: Db, target: { deliverRoom?: string; 
     const names = [...closed].map((o) => ORDER_SWITCH_LABELS[o]).join('、');
     throw conflict('ROOM_ORDER_CLOSED', `${room.code} 没有开放${names}点单（默认只有${DEFAULT_ORDER_ROOMS_TEXT}开放，可在后台「房型配置」调整），请核对房间`);
   }
+}
+
+/**
+ * 按房号选客人那一刻就给页面的（试营业前排查，2026-12-31）：这间房没开放的几处点单，和下单时的核对（assertRoomDiningSwitches）认同一处；
+ * byTag 是改按手牌点能不能下——桌台开着时餐厅的菜要选桌台（assertNoRestaurantDishes），只能点酒水的岗位不用。不是本店登记的房号下单也不核对，给空的
+ */
+export async function closedOutletsOfRoom(db: Db, actor: Actor, roomCode: string) {
+  const room = await roomSwitchesByCode(db, roomCode);
+  if (!room) return [];
+  const needTable = (await tablesOn(db)) && !orderDrinksOnly((p) => can(actor, p));
+  return ORDER_SWITCHES.filter((o) => !room.outlets.includes(o)).map((outlet) => ({ outlet, byTag: outlet !== 'restaurant' || !needTable }));
 }
 
 /**
