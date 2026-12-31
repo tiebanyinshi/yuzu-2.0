@@ -143,10 +143,14 @@ function writeSaved(s: SavedCart | null) {
   }
 }
 
-/** 去桌台页给这张桌开台以前：菜篮上记着它 */
-export function keepCartFor(staffId: number, tableName: string) {
+/**
+ * 去桌台页给这张桌开台以前：菜篮上记着它。add 是触发「客人坐哪桌」、还没放进菜篮的那一道，一起记下（试营业前排查，2027-01-01：
+ * 原来开好台回来别的都在、就缺它；第一道就问的，回来整单是空的）
+ */
+export function keepCartFor(staffId: number, tableName: string, add?: { target: Target; line: CartLine } | null) {
   const s = readSaved(staffId);
-  if (s) writeSaved({ ...s, toTable: tableName });
+  if (add) writeSaved({ staffId, at: Date.now(), target: savedTargetOf(add.target), lines: [...(s?.lines ?? []), add.line], orderNote: s?.orderNote ?? '', toRoom: false, toTable: tableName });
+  else if (s) writeSaved({ ...s, toTable: tableName });
 }
 /**
  * 记着的菜篮这次放回给谁：去桌台页开好台、从那一桌点「加菜」回来的，改点给那张桌（试营业前排查，2026-12-31：

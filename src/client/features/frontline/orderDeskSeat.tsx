@@ -11,7 +11,7 @@ import type { useToast } from '../../components/Toast';
 import type { useAsk } from './deskKit';
 import { closedText, guestAtTagTable, type FoundTarget, type RoomGuest } from './dishOrderKit';
 import { FRONTLINE_PATHS } from './frontlinePaths';
-import { keepCartFor, type Target } from './orderDeskCart';
+import { keepCartFor, type CartLine, type Target } from './orderDeskCart';
 
 export interface SeatRules {
   tablesOn: boolean;
@@ -58,18 +58,23 @@ export async function askSeat(o: {
   toast: ReturnType<typeof useToast>;
   /** 现在的桌台看板（别人刚开的台也认得出） */
   tables: () => Promise<readonly Table[]>;
-  tagCode: string;
+  target: Extract<Target, { kind: 'guest' }>;
   dish: string;
-  roomNo: string | null;
+  /** 问的这一道，还没进菜篮：去开台时一起留着。null 是要选做法、称重时价的，留不下，回来再点；不带是已经在菜篮里了（下单时才问的） */
+  line?: CartLine | null;
   /** 单里已经有东西了 */
   hasCart: boolean;
   staffId: number;
 }): Promise<FoundTarget | { href: string } | null> {
-  const hints = [o.roomNo ? `要送到客房的，按 Esc 再点「送到客房 ${o.roomNo}」` : '', o.hasCart ? '单里的饮品要挂手牌的，按 Esc 先把那几样下了' : ''].filter(Boolean);
+  const { tagCode, roomNo } = o.target.g;
+  const back = '开好台从那一桌点「加菜」回来';
+  const cart = o.hasCart ? '这一单先留着，' : '';
+  const kept = o.line ? `；「${o.dish}」${o.hasCart ? '和这一单都' : ''}先留着，${back}接着点` : o.line === null ? `；${cart}${back}，「${o.dish}」再点一次` : cart && `；${cart}${back}接着点`;
+  const hints = [roomNo ? `要送到客房的，按 Esc 再点「送到客房 ${roomNo}」` : '', o.hasCart ? '单里的饮品要挂手牌的，按 Esc 先把那几样下了' : ''].filter(Boolean);
   for (;;) {
     const raw = await o.kit.askFor({
       title: '客人坐哪桌',
-      prompt: `「${o.dish}」是餐厅的菜，手牌 ${o.tagCode} 还没有开台，厨房不知道送到哪张桌。敲桌号回车，改点给那张桌${hints.length ? `（${hints.join('；')}）` : ''}`,
+      prompt: `「${o.dish}」是餐厅的菜，手牌 ${tagCode} 还没有开台，厨房不知道送到哪张桌。敲桌号回车，改点给那张桌${hints.length ? `（${hints.join('；')}）` : ''}`,
       placeholder: '桌号，例如 A05',
     });
     if (!raw?.trim()) return null;
@@ -84,11 +89,11 @@ export async function askSeat(o: {
         title: '这张桌还没开台',
         prompt: `桌 ${t.name} ${t.state === 'dirty' ? '还没清台' : t.state === 'maintenance' ? '在维修' : '是空的'}：先到桌台页开台，开好以后在那一桌点「加菜」`,
         options: [
-          { label: '去桌台页', sub: `选中桌 ${t.name}、带上手牌 ${o.tagCode}${o.hasCart ? '；这一单先留着，开好台从那一桌点「加菜」回来接着点' : ''}`, value: 'desk' },
+          { label: '去桌台页', sub: `选中桌 ${t.name}、带上手牌 ${tagCode}${kept}`, value: 'desk' },
           { label: '换一张桌', value: 'again' },
         ],
       });
-      if (next === 'desk') return (keepCartFor(o.staffId, t.name), { href: openTableHref(t.id, o.tagCode) });
+      if (next === 'desk') return (keepCartFor(o.staffId, t.name, o.line ? { target: o.target, line: o.line } : null), { href: openTableHref(t.id, tagCode) });
       if (next === null) return null;
       continue;
     }

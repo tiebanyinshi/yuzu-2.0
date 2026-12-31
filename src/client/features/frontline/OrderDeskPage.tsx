@@ -356,10 +356,10 @@ export function OrderDeskPage() {
     return t;
   };
   /** 没开台的手牌点餐厅的菜（送餐厅档口的临时项目也算）：就地问桌号，改点给那张桌；没换成为 null */
-  const seatFirst = async (dish: string, t: Target): Promise<Target | null> => {
+  const seatFirst = async (dish: string, t: Target, line?: CartLine | null): Promise<Target | null> => {
     if (t.kind !== 'guest') return null;
     const tables = async () => (await board.refetch()).data?.tables ?? board.data?.tables ?? [];
-    const to = await askSeat({ kit, toast, tables, tagCode: t.g.tagCode, dish, roomNo: t.g.roomNo, hasCart: cartNow.current.length > 0, staffId: session.staff.id });
+    const to = await askSeat({ kit, toast, tables, target: t, dish, line, hasCart: cartNow.current.length > 0, staffId: session.staff.id });
     if (to && 'href' in to) return (navigate(to.href), null); // 去桌台页给那张桌开台：桌号、手牌带过去
     return to && (await arrive.current(to)) ? to : null;
   };
@@ -374,7 +374,8 @@ export function OrderDeskPage() {
     const t = await askTarget(d.name);
     if (!t) return;
     // 按 Esc 先下单里的饮品：搜菜的字也清掉，回车就是下单（原来字还在，回车又问坐哪桌）
-    if (isTableDish(d) && lacksSeat(t, seatRules) && !(await seatFirst(d.name, t))) return void (cartNow.current.length && setText(''));
+    const line = needsOptions(d) || d.priceMode ? null : { key: uuid(), dishId: d.id, quantity: Math.min(n, d.remaining ?? n), note: '' };
+    if (isTableDish(d) && lacksSeat(t, seatRules) && !(await seatFirst(d.name, t, line))) return void (cartNow.current.length && setText(''));
     // 搜菜的字用完就清掉：做法面板、称重时价的问答开着的时候输入框是空的，按 Esc 不加也不会留下刚才搜的字
     setText('');
     if (needsOptions(d)) return setPicking(startPick(d, n));
@@ -417,8 +418,11 @@ export function OrderDeskPage() {
     if (why) return toast({ tone: 'info', title: '这里不能加临时项目', body: why });
     const got = await askCustom({ askFor: kit.askFor, toast, outlet: atOutlet, stations: stationsAt(menu.data, atOutlet) });
     const t = got && (await askTarget(got.item.name));
-    if (!got || !t || (isTableDish(got.item) && lacksSeat(t, seatRules) && !(await seatFirst(got.item.name, t))) || frozen()) return;
-    const next = putCustom(cartNow.current, got.item, got.quantity, uuid());
+    if (!got || !t) return;
+    const put = () => putCustom(cartNow.current, got.item, got.quantity, uuid());
+    const asked = ((r) => ('error' in r ? null : (r.cart[r.at] as CartLine)))(put()); // 去桌台页开台时一起留着
+    if ((isTableDish(got.item) && lacksSeat(t, seatRules) && !(await seatFirst(got.item.name, t, asked))) || frozen()) return;
+    const next = put();
     if ('error' in next) return toast({ tone: 'error', title: '没有加上', body: next.error });
     setCart(next.cart as CartLine[]);
     setCur(next.at);
