@@ -46,14 +46,20 @@ describe('康美养生包房呼叫提示音判定', () => {
     ).toEqual([22, 23]);
   });
 
-  it('康美部仅持 room.arrange 或 room.dispatch 也能接收并响应呼叫', () => {
+  it('康美部仅持 room.arrange 或 room.dispatch 也能接收并响应呼叫；前台与客房权限不再准入（店主 2026-12-30）', () => {
     const only = (perm: Permission) => (p: Permission) => p === perm;
     expect(canViewRoomCalls(only('room.arrange'))).toBe(true);
     expect(canAckRoomCalls(only('room.arrange'))).toBe(true);
     expect(canViewRoomCalls(only('room.dispatch'))).toBe(true);
     expect(canAckRoomCalls(only('room.dispatch'))).toBe(true);
+    expect(canViewRoomCalls(only('technician.dispatch'))).toBe(true);
+    expect(canAckRoomCalls(only('technician.dispatch'))).toBe(true);
     expect(canViewRoomCalls(only('technician.manage'))).toBe(true);
     expect(canAckRoomCalls(only('technician.manage'))).toBe(false);
+    expect(canViewRoomCalls(only('frontdesk.operate'))).toBe(false);
+    expect(canAckRoomCalls(only('frontdesk.operate'))).toBe(false);
+    expect(canViewRoomCalls(only('room.operate'))).toBe(false);
+    expect(canAckRoomCalls(only('room.operate'))).toBe(false);
     expect(canViewRoomCalls(only('technician.roomTerminal'))).toBe(false);
   });
 });

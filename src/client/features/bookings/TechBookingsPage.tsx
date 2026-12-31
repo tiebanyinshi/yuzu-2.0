@@ -15,6 +15,7 @@ import { useQuery } from '@tanstack/react-query';
 import { Plus, Search, Smartphone } from 'lucide-react';
 import { shiftDate } from '@shared/labels';
 import { normalizeQuery } from '@shared/pinyin-initials';
+import { sectionAllowed } from '@shared/store-sections';
 import { matchesTechnician } from '@shared/technician-admin';
 import {
   orderStatusOf,
@@ -34,6 +35,7 @@ import { api } from '../../lib/api';
 import { useCan, useSession } from '../../lib/session';
 import { cn, formatTime } from '../../lib/utils';
 import { PageHeader } from '../../components/AppShell';
+import { canSeeRooms } from '../../components/storeNav';
 import { DateNav } from '../../components/DateNav';
 import { EmptyState } from '../../components/EmptyState';
 import { LoadFailed } from '../../components/LoadFailed';
@@ -177,6 +179,10 @@ function QueryTab({ today }: { today: string }) {
 }
 
 function BookingBoard({ from, to, today, showDate }: { from: string; to: string; today: string; showDate?: boolean }) {
+  const can = useCan();
+  const session = useSession();
+  const canRoomCenter = canSeeRooms(session) && sectionAllowed(session.staff, 'kangmei');
+  const canClockroom = can('technician.dispatch');
   const q = useQuery({ queryKey: techBookingsKey(from, to), queryFn: () => api.get<TechBookingList>(`/api/tech-bookings?from=${from}&to=${to}`) });
   const [text, setText] = useState('');
   const [groupId, setGroupId] = useState<string>('');
@@ -248,6 +254,8 @@ function BookingBoard({ from, to, today, showDate }: { from: string; to: string;
               showDate={!!showDate}
               today={today}
               focused={row.id === focus}
+              canRoomCenter={canRoomCenter}
+              canClockroom={canClockroom}
               onAction={(action) => setActing({ row, action })}
             />
           ))}
@@ -270,6 +278,8 @@ function BookingLine({
   showDate,
   today,
   focused,
+  canRoomCenter,
+  canClockroom,
   onAction,
 }: {
   b: TechBookingRow;
@@ -278,6 +288,8 @@ function BookingLine({
   showDate: boolean;
   today: string;
   focused: boolean;
+  canRoomCenter: boolean;
+  canClockroom: boolean;
   onAction: (a: RowAction) => void;
 }) {
   const open = b.status === 'pending' || b.status === 'confirmed';
@@ -343,22 +355,28 @@ function BookingLine({
           </Button>
         </span>
       )}
-      {/* 已到店：派了钟的写哪一钟；还没派的默认去康美选房派钟，另保留钟房直派次入口（店主 2026-12-16） */}
+      {/* 已到店：派了钟的写哪一钟；还没派的按权限提供去康美选房 / 钟房直派入口，无派钟与康美权限（如前厅部）显示待派钟状态 */}
       {b.status === 'arrived' &&
         (b.sessionNo ? (
           // Badge 不往下传 data-testid：外面包一层
           <span data-testid={`tb-session-${b.bookingNo}`}>
             <Badge tone="pine">已派钟 {b.sessionNo}</Badge>
           </span>
-        ) : (
+        ) : canRoomCenter || canClockroom ? (
           <span className="flex items-center gap-2.5">
-            <Link to={`/crm/room-center?booking=${b.id}`} className="text-[13px] font-semibold text-pine hover:underline" data-testid={`tb-go-dispatch-${b.bookingNo}`}>
-              去康美选房 →
-            </Link>
-            <Link to={`/crm/clockroom?booking=${b.id}`} className="text-[12.5px] font-medium text-ink-3 hover:text-ink hover:underline" data-testid={`tb-go-clockroom-${b.bookingNo}`}>
-              钟房直派
-            </Link>
+            {canRoomCenter && (
+              <Link to={`/crm/room-center?booking=${b.id}`} className="text-[13px] font-semibold text-pine hover:underline" data-testid={`tb-go-dispatch-${b.bookingNo}`}>
+                去康美选房 →
+              </Link>
+            )}
+            {canClockroom && (
+              <Link to={`/crm/clockroom?booking=${b.id}`} className="text-[12.5px] font-medium text-ink-3 hover:text-ink hover:underline" data-testid={`tb-go-clockroom-${b.bookingNo}`}>
+                钟房直派
+              </Link>
+            )}
           </span>
+        ) : (
+          <Badge tone="lake">已到店 · 待派钟</Badge>
         ))}
       <HeldMark text={held} testId={`tb-held-${b.bookingNo}`} />
     </div>

@@ -660,8 +660,8 @@ export function registerGuestMassageDeviceRoutes(app: FastifyInstance, deps: Dep
     return stateWithKey(req, reply, key);
   });
 
-  // 后台：看要能看「包房终端」页；绑定、解绑要「维护技师名册」（与解绑包房终端同一项）
-  const read = guardAny('technician.dispatch', 'technician.manage', 'frontdesk.operate', 'room.operate', 'room.arrange', 'room.dispatch');
+  // 后台：看要能看「包房终端」页（店主 2026-12-30 收窄去掉 frontdesk.operate / room.operate）；绑定、解绑要「维护技师名册」（与解绑包房终端同一项）
+  const read = guardAny('technician.dispatch', 'technician.manage', 'room.arrange', 'room.dispatch');
   const manage = guard('technician.manage');
   const view = (req: FastifyRequest) => devicesView(sql, can(req.actor, 'technician.manage'));
 
