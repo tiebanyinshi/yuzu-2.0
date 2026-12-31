@@ -7,6 +7,7 @@
  */
 import { useEffect, useState } from 'react';
 import type { MenuDish, DiningMenu } from '@shared/dining';
+import { orderDrinksOnly, orderOutletsOf } from '@shared/dining-v8115';
 import type { BoardTechnician, ClockroomBoard } from '@shared/clockroom';
 import { formatYuan, parseYuan } from '@shared/money';
 import { matchesQuery, normalizeQuery } from '@shared/pinyin-initials';
@@ -199,23 +200,27 @@ export function useRoomExtras(c: ExtrasCtx) {
     await postGoods('开瓶费', r, g, again, cart, names, total);
   };
 
-  /** 点单（输 dd）：水吧、果吧在这里就地点（走房态点单，出品单送到对应出品口）；餐饮带着手牌、房号去新版点单页（照柚子 8.2.37：餐饮走点单页同一接口） */
+  /**
+   * 点单（输 dd）：水吧、果吧在这里就地点（走房态点单，出品单送到对应出品口）；餐饮带着手牌、房号去新版点单页（照柚子 8.2.37：餐饮走点单页同一接口）。
+   * 在餐厅只能点酒水的岗位（娱乐部，店主 2026-12-31），那一项写「酒水」
+   */
   const roomOrder = async (r: Room) => {
     if (r.status !== 'in_use') return no(`${roomName(r)}里没有客人，没法点单`, '先选一间有客人的房');
     const target = roomOrderTarget(r);
     if (!target.visitId) return no(`${roomName(r)}里没有客人，没法点单`);
     const outlets: (RoomOrderOutlet | 'restaurant')[] = [
       ...c.outletsAllowed.filter((o) => r.orderOutlets.includes(o)),
-      ...(r.orderOutlets.includes('restaurant') && c.can('dining.order') && c.can('dining.orderRestaurant') ? (['restaurant'] as const) : []),
+      ...(r.orderOutlets.includes('restaurant') && c.can('dining.order') && orderOutletsOf(c.can).includes('restaurant') ? (['restaurant'] as const) : []),
     ];
     if (!outlets.length) return no(r.orderOutlets.length ? '你的岗位不能在这间房点单' : `${roomName(r)}没有开点单`, r.orderOutlets.length ? undefined : '店里后台「房态中心房型」可以开');
     if (c.orderPage) return c.goDining(r, true);
     let outlet = outlets[0]!;
     if (outlets.length > 1) {
+      const kitchen = orderDrinksOnly(c.can) ? { label: '酒水', sub: '餐饮酒水 · 去点单页' } : { label: '餐饮', sub: '去点单页（新版）' };
       const v = await kit.askFor({
         title: `点单 · ${roomName(r)}`,
         prompt: `挂在手牌 ${target.tagCode} 上；点哪一处？`,
-        options: outlets.map((o) => ({ label: o === 'restaurant' ? '餐饮' : ROOM_ORDER_OUTLET_LABELS[o], sub: o === 'restaurant' ? '去点单页（新版）' : '在这里就地点', value: o })),
+        options: outlets.map((o) => ({ ...(o === 'restaurant' ? kitchen : { label: ROOM_ORDER_OUTLET_LABELS[o], sub: '在这里就地点' }), value: o })),
       });
       const got = outlets.find((o) => o === v);
       if (!got) return;

@@ -4,7 +4,7 @@
  * 看小票（点菜单）、换到同桌另一张单（拼台）、待清台的桌的结账单（补打、反结账）；没选桌时列挂账中的单、结账记录。
  */
 import { DINING_OUTLET_LABELS, type PendingDish } from '@shared/dining';
-import { voidBlockedText, voidOutletsOf } from '@shared/frontdesk-v8117';
+import { voidBlockedText } from '@shared/frontdesk-v8117';
 import { formatYuan } from '@shared/money';
 import { api } from '../../lib/api';
 import { formatDateTime, formatTime } from '../../lib/utils';
@@ -144,8 +144,8 @@ export async function moreFlow(
   }
   if (s && ctx.cur && ctx.cur.line.status === 'active' && ctx.cur.line.discount?.finalAmount !== 0) {
     // 赠送按出品口核对（同退菜，服务端 assertLineVoidPermission）：没有那个出品口权限的写明原因
-    const outlet = c.menu?.dishes.find((d) => d.id === ctx.cur!.line.itemId)?.outlet;
-    const where = outlet && voidBlockedText(outlet, voidOutletsOf(c.can)) ? DINING_OUTLET_LABELS[outlet] : null;
+    const slot = c.menu?.dishes.find((d) => d.id === ctx.cur!.line.itemId);
+    const where = slot && voidBlockedText(slot, c.can) ? DINING_OUTLET_LABELS[slot.outlet] : null;
     if (where) add('赠送选中的这道（没有权限）', `${c.postName}没有${where}的权限，请${where}的同事或值班经理来办`, () => voidFlow(c, ctx.cur, true));
     else add('赠送选中的这道', `${ctx.cur.line.name}：菜照出、不收钱；审批同退菜`, () => voidFlow(c, ctx.cur, true));
   }

@@ -91,12 +91,16 @@ test('开着的轰趴房：「安排康美项目」「点单」提到上面做�
   });
 });
 
-test('房间默认点单开关：仅足浴房、客房与轰趴房默认开全出品口（defaultOrderSwitches，店主 2026-12-19）', async ({ step }) => {
+test('房间默认点单开关：足浴房、客房、轰趴房（店主 2026-12-19）和棋牌、电竞等娱乐房（店主 2026-12-31）默认开全出品口（defaultOrderSwitches）', async ({ step }) => {
   await step('足浴房、客房、轰趴/派对房默认餐厅、水吧、果吧全开', () => {
     for (const t of ['轰趴房', '宠物轰趴房', '派对房', '足浴', '足浴房', '客房']) expect(defaultOrderSwitches(t), t).toEqual(['restaurant', 'water', 'fruit']);
   });
-  await step('棋牌房、娱乐室、电竞房、按摩/SPA/休息大厅等其他房型默认关闭点单', () => {
-    for (const t of ['棋牌房', '娱乐室', '电竞房', '按摩', 'SPA', '休息大厅', '头疗']) expect(defaultOrderSwitches(t), t).toEqual([]);
+  await step('娱乐部的房型默认也全开：棋牌房、娱乐室、电竞房、台球、影音房……（issue #1230）', () => {
+    for (const t of ['棋牌房', '麻将房', '娱乐室', '娱乐包厢', '电竞房', '大厅电竞', '台球', '桌球', '网吧', 'KTV包房', '影音房', 'PS5游戏机'])
+      expect(defaultOrderSwitches(t), t).toEqual(['restaurant', 'water', 'fruit']);
+  });
+  await step('按摩/SPA/休息大厅/虫洞等其他房型默认关闭点单，名字里带「影音」「娱乐」的按摩房、休息厅也不开', () => {
+    for (const t of ['按摩', 'SPA', '休息大厅', '头疗', '虫洞', '茶室', '影音按摩房', '影音SPA', '娱乐休息区']) expect(defaultOrderSwitches(t), t).toEqual([]);
   });
   await step('房型、单间上设过的照设的（后台「房型配置」或单间开关优先于默认）', () => {
     expect(effectiveOrderSwitches(['water'], null, '轰趴房')).toEqual(['water']);
@@ -106,6 +110,8 @@ test('房间默认点单开关：仅足浴房、客房与轰趴房默认开全�
     expect(effectiveOrderSwitches(['water', 'fruit'], null, '按摩')).toEqual(['water', 'fruit']);
     expect(effectiveOrderSwitches(null, ['water'], 'SPA')).toEqual(['water']);
     expect(effectiveOrderSwitches([], null, '足浴')).toEqual([]);
+    expect(effectiveOrderSwitches([], null, '棋牌房')).toEqual([]);
+    expect(effectiveOrderSwitches(['restaurant'], ['water'], '电竞房')).toEqual(['water']);
   });
 });
 

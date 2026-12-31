@@ -23,7 +23,6 @@ import { ZoneChip } from './parts';
 import { BackfillNotice, backfillBody, backfillSummary, useBackfill } from './backfill';
 import { PendingPanel, useFrontdeskOp } from './pending';
 import { useDiningMenu } from '../dining/queries';
-import { useOrderOutlets } from '../dining/OrderExtras';
 import { DINING_OUTLET_LABELS } from '@shared/dining';
 import { outletBlockedText } from '@shared/dining-v8115';
 import { windowsText } from '@shared/dining-v8139';
@@ -91,8 +90,7 @@ export function AddItemsDialog({
   // 8.1.39（R3）：到点停售的菜
   const offSaleOf = useMemo(() => new Map(served ? [] : (dining.data?.dishes ?? []).filter((d) => d.offSale).map((d) => [d.id, `${windowsText(d.saleWindows)} 供应`])), [dining.data, served]);
   // 进厨房的菜按出品口的下单权限（8.1.17 BW-3）：不能下单的出品口的菜标「不能在水吧下单」、不能点；服务端照样逐行核对
-  const orderOutlets = useOrderOutlets();
-  const outletOf = useMemo(() => new Map((dining.data?.dishes ?? []).map((d) => [d.id, d.outlet])), [dining.data]);
+  const slotOf = useMemo(() => new Map((dining.data?.dishes ?? []).map((d) => [d.id, d])), [dining.data]);
   const techRules = techs.data?.rules;
   const techOn = !!techRules?.enabled;
   const [picking, setPicking] = useState<{ item: ServiceItem; tier: PriceTier } | null>(null);
@@ -204,7 +202,7 @@ export function AddItemsDialog({
   const unavailableFor = (i: ServiceItem) =>
     i.gender && i.gender !== visit.zone
       ? `仅限${ZONE_LABELS[i.gender].title}`
-      : (outletBlockedText(outletOf.get(i.id), orderOutlets) ??
+      : (outletBlockedText(slotOf.get(i.id), can) ??
         offSaleOf.get(i.id) ??
         (remainingOf.get(i.id) === 0 ? '已沽清' : i.technicianRequired && techs.isPending ? '正在加载技师…' : i.technicianRequired && !techs.data ? '技师名单没有加载出来' : null));
   // 1206-01（店主 2026-12-06）：补单是客人准备买单时补的单，要技师的项目没选技师的只记账、不进钟房「待派钟」——

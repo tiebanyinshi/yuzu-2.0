@@ -394,7 +394,17 @@ export function registerRoomOrderRoutes(app: FastifyInstance, deps: Deps) {
   const { sql } = deps;
   // 点：有水吧或果吧的下单权限（逐行再按出品口核对）；看记录：能点的、能看房态的
   const order = guardAny('dining.orderWater', 'dining.orderFruit');
-  const read = guardAny('dining.orderRestaurant', 'dining.orderWater', 'dining.orderFruit', 'room.operate', 'technician.dispatch', 'frontdesk.checkout', 'room.session', 'room.dispatch');
+  const read = guardAny(
+    'dining.orderRestaurant',
+    'dining.orderRestaurantDrinks',
+    'dining.orderWater',
+    'dining.orderFruit',
+    'room.operate',
+    'technician.dispatch',
+    'frontdesk.checkout',
+    'room.session',
+    'room.dispatch',
+  );
   const roomKey = (req: { params: unknown }) => parse(z.object({ id: z.string().max(24) }), req.params).id;
 
   app.get('/api/room-center/order-menu', { preHandler: order }, async (req) => roomOrderMenu(sql, deps, req.actor));
