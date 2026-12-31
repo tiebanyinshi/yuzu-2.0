@@ -1,8 +1,10 @@
-// 技师提成「按分钟」（技师项目与提成 12.08，docs/TECH_COMMISSION_1208.md 第 4.1 节）：几个板块（专业 / 资深每分钟单价），
-// 项目按分类整类归板块、个别项目单独归；「按正式表填好」一键带出正式表的三个板块与归法，店里核对后保存。
+// 技师提成「按分钟」（技师项目与提成 12.08，MC3 按唯一项目分类 ID 关联，改名不断链）：
+// 几个板块（专业 / 资深每分钟单价），项目按唯一项目分类整类归板块、个别项目单独归；
+// 「按正式表填好」一键带出三个板块与归法，店里核对后保存。
 
 import { Trash2 } from 'lucide-react';
 import { tangqiMinutePreset, unboardedItems, type PerMinuteRules } from '@shared/clockroom';
+import type { ItemRoomGroupOption } from '@shared/item-room-groups';
 import { parseYuan } from '@shared/money';
 import type { ServiceItem } from '@shared/types';
 import { Button, Field, Input, Notice } from '../../components/ui';
@@ -10,6 +12,9 @@ import { AddButton, optionList } from './formParts';
 
 export interface PerMinuteDraft {
   boards: { key: string; name: string; professional: string; premium: string }[];
+  /** MC3：唯一项目分类 ID（String(id)）→ 板块 key（优先） */
+  categoryIds: Record<string, string>;
+  /** 分类名称 → 板块 key（兼容历史规则与未归类项目） */
   categories: Record<string, string>;
   items: { itemId: number; board: string }[];
 }
@@ -18,6 +23,7 @@ const yuanText = (cents: number) => (cents / 100).toFixed(2);
 
 export const toMinuteDraft = (r: PerMinuteRules): PerMinuteDraft => ({
   boards: r.boards.map((b) => ({ key: b.key, name: b.name, professional: yuanText(b.professional), premium: yuanText(b.premium) })),
+  categoryIds: { ...r.categoryIds },
   categories: { ...r.categories },
   items: Object.entries(r.items).map(([id, board]) => ({ itemId: Number(id), board })),
 });
@@ -36,9 +42,10 @@ export function fromMinuteDraft(d: PerMinuteDraft): PerMinuteRules | string {
   }
   if (new Set(boards.map((b) => b.name)).size !== boards.length) return '板块名称重复';
   const keys = new Set(boards.map((b) => b.key));
+  const categoryIds = Object.fromEntries(Object.entries(d.categoryIds).filter(([, k]) => keys.has(k)));
   const categories = Object.fromEntries(Object.entries(d.categories).filter(([, k]) => keys.has(k)));
   const items = Object.fromEntries(d.items.filter((x) => keys.has(x.board)).map((x) => [String(x.itemId), x.board]));
-  return { boards, categories, items };
+  return { boards, categoryIds, categories, items };
 }
 
 const nextKey = (boards: PerMinuteDraft['boards']) => {
@@ -47,8 +54,22 @@ const nextKey = (boards: PerMinuteDraft['boards']) => {
 
 const selectClass = 'h-9 rounded-md border border-line-strong bg-card px-2 text-[13px]';
 
-export function PerMinuteEditor({ value, onChange, techItems, disabled }: { value: PerMinuteDraft; onChange: (v: PerMinuteDraft) => void; techItems: ServiceItem[]; disabled: boolean }) {
-  const categories = [...new Set(techItems.map((i) => i.category))].sort((a, b) => a.localeCompare(b, 'zh-CN'));
+export function PerMinuteEditor({
+  value,
+  onChange,
+  techItems,
+  itemRoomGroups = [],
+  disabled,
+}: {
+  value: PerMinuteDraft;
+  onChange: (v: PerMinuteDraft) => void;
+  techItems: ServiceItem[];
+  itemRoomGroups?: readonly ItemRoomGroupOption[];
+  disabled: boolean;
+}) {
+  const groupNames = new Set(itemRoomGroups.map((g) => g.name));
+  const extraCategories = [...new Set(techItems.filter((i) => !i.roomGroupId && !groupNames.has(i.category)).map((i) => i.category))].sort((a, b) => a.localeCompare(b, 'zh-CN'));
+  const legacyCategories = itemRoomGroups.length === 0 ? [...new Set(techItems.map((i) => i.category))].sort((a, b) => a.localeCompare(b, 'zh-CN')) : extraCategories;
   const parsed = fromMinuteDraft(value);
   const missing = typeof parsed === 'string' ? [] : unboardedItems(parsed, techItems);
   const boardOptions = optionList(value.boards, (b) => [b.key, b.name || '（未命名）']);
@@ -57,11 +78,12 @@ export function PerMinuteEditor({ value, onChange, techItems, disabled }: { valu
     const key = value.boards[i]!.key;
     onChange({
       boards: value.boards.filter((_, j) => j !== i),
+      categoryIds: Object.fromEntries(Object.entries(value.categoryIds).filter(([, k]) => k !== key)),
       categories: Object.fromEntries(Object.entries(value.categories).filter(([, k]) => k !== key)),
       items: value.items.filter((x) => x.board !== key),
     });
   };
-  const preset = () => onChange(toMinuteDraft(tangqiMinutePreset(techItems)));
+  const preset = () => onChange(toMinuteDraft(tangqiMinutePreset(techItems, itemRoomGroups)));
 
   return (
     <div className="space-y-4" data-testid="per-minute-editor">
@@ -121,9 +143,39 @@ export function PerMinuteEditor({ value, onChange, techItems, disabled }: { valu
           {!disabled && <AddButton label="加一个板块" onClick={() => onChange({ ...value, boards: [...value.boards, { key: nextKey(value.boards), name: '', professional: '', premium: '' }] })} />}
         </div>
       </Field>
-      <Field label="项目分类归哪个板块" hint="整类归；下面可以给个别项目单独归">
+      <Field label="项目分类归哪个板块" hint="按唯一项目分类编号整类归板块（改分类名不失效）；下面可以给个别项目单独归">
         <div className="grid gap-2 sm:grid-cols-2">
-          {categories.map((c) => (
+          {itemRoomGroups.map((g) => {
+            const cur = value.categoryIds[String(g.id)] ?? value.categories[g.name] ?? '';
+            return (
+              <label key={g.id} className="flex items-center justify-between gap-2 rounded-lg border border-line px-3 py-1.5 text-[13px]">
+                <span className="font-semibold">{g.name}</span>
+                <select
+                  className={selectClass}
+                  value={cur}
+                  disabled={disabled}
+                  aria-label={`${g.name}归哪个板块`}
+                  data-testid={`minute-group-${g.id}`}
+                  onChange={(e) => {
+                    const nextIds = { ...value.categoryIds };
+                    const nextNames = { ...value.categories };
+                    if (e.target.value) {
+                      nextIds[String(g.id)] = e.target.value;
+                      nextNames[g.name] = e.target.value;
+                    } else {
+                      delete nextIds[String(g.id)];
+                      delete nextNames[g.name];
+                    }
+                    onChange({ ...value, categoryIds: nextIds, categories: nextNames });
+                  }}
+                >
+                  <option value="">不归板块</option>
+                  {boardOptions}
+                </select>
+              </label>
+            );
+          })}
+          {legacyCategories.map((c) => (
             <label key={c} className="flex items-center justify-between gap-2 rounded-lg border border-line px-3 py-1.5 text-[13px]">
               <span className="font-semibold">{c}</span>
               <select

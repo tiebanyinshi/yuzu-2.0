@@ -10,7 +10,7 @@ import type { TechBoardView } from '../src/shared/tech-board';
 import { createStaff } from '../src/server/modules/staff';
 import { api, login, PASSWORD, setup, type TestContext } from './helpers';
 import { addItem, addTechnician } from './desk-kit';
-import { importSpaces } from './room-kit';
+import { allowAllRoomMatrix, importSpaces } from './room-kit';
 
 let ctx: TestContext;
 let backoffice: string;
@@ -41,6 +41,7 @@ beforeAll(async () => {
     tech[no] = await addTechnician(ctx, { techNo: no, name, gender: 'female', grade: 'professional' });
   }
   expect((await api(ctx.app, ctx.owner, 'PUT', '/api/admin/technicians/rules', { enabled: true, requireTechnician: false })).status).toBe(200);
+  await allowAllRoomMatrix(ctx);
   for (const no of ['21', '22', '23']) expect((await state(no, 'sign_in')).status).toBe(200);
   const v = await api(ctx.app, ctx.clerk, 'POST', '/api/frontdesk/checkins', { clientKey: randomUUID(), guests: [{ tagCode: 'B001', zone: 'female' }] });
   const d = await api(ctx.app, ctx.clerk, 'POST', '/api/clockroom/dispatch', {

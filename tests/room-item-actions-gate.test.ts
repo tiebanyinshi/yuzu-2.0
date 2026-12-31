@@ -12,7 +12,7 @@ import type { RoomHistory } from '../src/shared/room-center';
 import { pinBusinessDayAwayFromNow } from './business-day-pin';
 import { api, setup, type TestContext, errCode } from './helpers';
 import { checkinTag, seqTag } from './desk-kit';
-import { roomKit, importSpaces } from './room-kit';
+import { allowAllRoomMatrix, roomKit, importSpaces } from './room-kit';
 
 let ctx: TestContext;
 let foot = 0;
@@ -38,7 +38,7 @@ beforeAll(async () => {
     ['71', '合成七一'],
     ['72', '合成七二'],
   ]) {
-    const r = await api(ctx.app, ctx.owner, 'POST', '/api/admin/technicians', { techNo: no, name, gender: 'female', grade: 'professional' });
+    const r = await api(ctx.app, ctx.owner, 'POST', '/api/admin/technicians', { techNo: no, name, gender: 'female', grade: 'professional', allItems: true });
     expect(r.status, JSON.stringify(r.body)).toBe(200);
     tech[no!] = r.body.technicians.find((t: { techNo: string }) => t.techNo === no).id;
   }
@@ -48,6 +48,7 @@ beforeAll(async () => {
   }
   const rc = (await api(ctx.app, ctx.owner, 'GET', '/api/admin/room-center-rules')).body;
   expect((await api(ctx.app, ctx.owner, 'PUT', '/api/admin/room-center-rules', { ...rc, tagCheck: false })).status).toBe(200);
+  await allowAllRoomMatrix(ctx);
 });
 
 afterAll(async () => {

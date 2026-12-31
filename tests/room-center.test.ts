@@ -29,7 +29,7 @@ import { currentGuestOfSpace } from '../src/server/modules/room-state';
 import { createStaff } from '../src/server/modules/staff';
 import { api, createMember, login, PASSWORD, setup, type TestContext } from './helpers';
 import { payInCash, addItem, addTechnician } from './desk-kit';
-import { roomKit, importSpaces } from './room-kit';
+import { allowAllRoomMatrix, roomKit, importSpaces } from './room-kit';
 
 let ctx: TestContext;
 let manager: string; // 客户经理：看不了房态中心
@@ -124,6 +124,7 @@ beforeAll(async () => {
   // 8.2.37：技师到房核对手牌默认开（核对通过才计时）；这个文件测的是开房、续钟、撤房等原来的流程（开房即上钟），先关掉，核对另见 room-center-v8237.test.ts
   const rc = (await api(ctx.app, ctx.owner, 'GET', '/api/admin/room-center-rules')).body;
   expect((await api(ctx.app, ctx.owner, 'PUT', '/api/admin/room-center-rules', { ...rc, tagCheck: false })).status).toBe(200);
+  await allowAllRoomMatrix(ctx);
 });
 afterAll(async () => ctx.close());
 

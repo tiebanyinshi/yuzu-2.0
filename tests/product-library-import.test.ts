@@ -60,7 +60,7 @@ test('商品库导入（店主 2026-12-11）', async ({ step }) => {
     expect(sheet.header).toEqual([...PRODUCT_SHEET_COLUMNS]);
     const rowOf = (name: string) => sheet.rows.find((r) => r.cells[6] === name)!.cells;
     const foot = product(lib, '足疗 60 分钟');
-    expect(rowOf('足疗 60 分钟').slice(0, 3)).toEqual([String(foot.id), foot.skuCode, 'AM-99']);
+    expect(rowOf('足疗 60 分钟').slice(0, 3)).toEqual([String(foot.id), foot.skuCode, 'AM-01']);
     expect(rowOf('足疗 60 分钟')[9]).toBe('198');
     expect(rowOf('足疗 60 分钟').at(-1)).toBe('类目、名称、价格、状态、备注');
     expect(rowOf('充 5000 送 500').at(-1)).toBe('类目、备注（名称、价格、状态在原来的页面改）');
@@ -82,7 +82,7 @@ test('商品库导入（店主 2026-12-11）', async ({ step }) => {
     const card = product(lib, '充 5000 送 500');
     const head = ['登记号', 'SKU编码', '类目编码', '名称', '标准价', '专业价', '资深价', '状态', '备注'];
     const csv = csvOf(head, [
-      ['', foot.skuCode!.toLowerCase(), 'AM-01', '足疗 70 分钟', '218', '', '', '在用', '热门'],
+      ['', foot.skuCode!.toLowerCase(), 'AM-03', '足疗 70 分钟', '218', '', '', '在用', '热门'],
       [String(trunks.id), '', '', '', '', '', '', '停用', ''],
       ['', card.skuCode!, '', '充五千', '6000', '', '', '', '线上卖'],
       [String(mystery.id), '', 'SP-02', '', '', '', '', '待建档', ''],
@@ -108,7 +108,7 @@ test('商品库导入（店主 2026-12-11）', async ({ step }) => {
     expect(p).toMatchObject({ rowCount: 13, createCount: 2, updateCount: 5, recodeCount: 1, unchangedCount: 0 });
     const change = (row: number) => p.changes.find((c) => c.row === row)!;
     expect(change(2)).toMatchObject({ action: 'update', name: '足疗 70 分钟', skuCode: foot.skuCode });
-    expect(change(2).fields).toEqual(['类目 AM-99 康美理疗 / 其他康美 → AM-01 康美理疗 / 康疗', '备注 → 热门', '名称 足疗 60 分钟 → 足疗 70 分钟', expect.stringContaining('¥198.00 → ¥218.00')]);
+    expect(change(2).fields).toEqual(['类目 AM-01 康美理疗 / 康疗 → AM-03 康美理疗 / 中医', '备注 → 热门', '名称 足疗 60 分钟 → 足疗 70 分钟', expect.stringContaining('¥198.00 → ¥218.00')]);
     expect(change(3).fields).toEqual(['在用 → 停用']);
     expect(change(4)).toMatchObject({ fields: ['备注 → 线上卖'], notes: ['名称、价格在「充值套餐」那一页改，这几格没用上'] });
     expect(change(5).fields).toEqual(['建档 → SP-02 零售商品 / 杂项（发新编码）']);
@@ -141,7 +141,7 @@ test('商品库导入（店主 2026-12-11）', async ({ step }) => {
     // 商品库：编码不变的还是原来那个；新建的马上有编码、人归过类；待建档的发了号；换一级的新码、旧码留档
     lib = await library();
     expect(product(lib, '足疗 70 分钟')).toMatchObject({ skuCode: foot.skuCode, note: '热门', categoryLocked: true });
-    expect(codeOf(lib, product(lib, '足疗 70 分钟'))).toBe('AM-01');
+    expect(codeOf(lib, product(lib, '足疗 70 分钟'))).toBe('AM-03');
     // 充值套餐只改了备注，名称、价格没动
     expect(product(lib, '充 5000 送 500')).toMatchObject({ note: '线上卖', priceText: card.priceText });
     expect(product(lib, '充五千')).toBeUndefined();

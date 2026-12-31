@@ -180,6 +180,7 @@ function fakeTech(id: number, techNo: string, p: Partial<BoardTechnician>): Boar
     name: `E2E 假技师${techNo}`,
     gender: 'male',
     grade: 'professional',
+    allItems: p.allItems ?? (p.skillItems?.length ?? 0) === 0,
     skills: [],
     skillItems: [],
     active: true,

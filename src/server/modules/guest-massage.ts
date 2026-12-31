@@ -17,7 +17,7 @@ import { defaultTier, type ClockKind } from '@shared/catalog';
 import { EXTEND_MODES, itemClockCategory, plannedEndIso, quoteExtension, type ExtendMode } from '@shared/clockroom';
 import { CARD_UID_PATTERN, normalizeCardUid } from '@shared/frontdesk-risk';
 import {
-  groupsForMode,
+  groupRefsForMode,
   GUEST_MASSAGE_CANCEL_REASON_MAX,
   GUEST_MASSAGE_CATALOG_LIVE_WAIT_SECONDS,
   GUEST_MASSAGE_CONFIG_KEY,
@@ -25,6 +25,7 @@ import {
   GUEST_MASSAGE_MODES,
   GUEST_MASSAGE_UNLOCK_TTL_MAX,
   GUEST_MASSAGE_UNLOCK_TTL_MIN,
+  isRoomOnlyMassageGroup,
   itemMatchesMode,
   normalizeGuestMassageConfig,
   type GuestMassageActiveSession,
@@ -32,6 +33,7 @@ import {
   type GuestMassageCatalogLivePayload,
   type GuestMassageConfig,
   type GuestMassageDeskOrder,
+  type GuestMassageGroupRef,
   type GuestMassageLivePayload,
   type GuestMassageMode,
   type GuestMassageOrderKind,
@@ -82,7 +84,7 @@ import {
   wakeGuestMassageCatalogWatchers,
   wakeGuestMassageWatchers,
 } from './guest-massage-live';
-import { itemCategoryOptions } from './item-room-groups';
+import { itemRoomGroupOptions } from './item-room-groups';
 import { loadPricedItems, priceLine } from './pricing';
 import { refuseOpening } from './room-center-cards';
 import { groupDispatchOf } from './room-dispatch';
@@ -151,8 +153,10 @@ async function resolveBoundSpace(db: Db, req: FastifyRequest): Promise<BoundSpac
 // ───────────────────────── 配置写入 ─────────────────────────
 
 const ConfigInput = z.object({
-  roomGroups: z.array(z.string().trim().min(1).max(20)).max(40).default([]),
-  loungeGroups: z.array(z.string().trim().min(1).max(20)).max(40).default([]),
+  roomGroups: z.array(z.string().trim().min(1).max(20)).max(40).optional(),
+  loungeGroups: z.array(z.string().trim().min(1).max(20)).max(40).optional(),
+  roomGroupIds: z.array(z.number().int().positive()).max(40).optional(),
+  loungeGroupIds: z.array(z.number().int().positive()).max(40).optional(),
   unlockTtlSeconds: z.number().int().min(GUEST_MASSAGE_UNLOCK_TTL_MIN).max(GUEST_MASSAGE_UNLOCK_TTL_MAX).default(60),
   showPriceOnConfirm: z.boolean().default(true),
 });
@@ -163,7 +167,43 @@ export async function saveGuestMassageConfig(deps: Deps, raw: unknown, ctx: OpCo
     deps.sql,
     GUEST_MASSAGE_CONFIG_KEY,
     (tx) => loadGuestMassageConfig(tx),
-    () => normalizeGuestMassageConfig(input),
+    async (_before, tx) => {
+      // MC3：仅接受房厅可排房分类（venue_scope = 'room'），主存唯一分类 ID，并同步镜像名称便于旧日志/兼容读
+      const roomOpts = await itemRoomGroupOptions(tx, { onlyRoom: true });
+      const byId = new Map(roomOpts.map((g) => [g.id, g.name]));
+      const byName = new Map(roomOpts.map((g) => [g.name, g.id]));
+      const resolveSide = (idsIn?: number[], namesIn?: string[]) => {
+        if (idsIn !== undefined) {
+          const ids = [...new Set(idsIn)].filter((id) => byId.has(id));
+          return { ids, names: ids.map((id) => byId.get(id)!) };
+        }
+        const names = [...new Set(namesIn ?? [])];
+        const ids = names.map((n) => byName.get(n)).filter((id): id is number => id !== undefined);
+        return { ids, names };
+      };
+      const room = resolveSide(input.roomGroupIds, input.roomGroups);
+      const lounge = resolveSide(input.loungeGroupIds, input.loungeGroups);
+      const keptLoungeIds: number[] = [];
+      const movedToRoomIds: number[] = [];
+      for (const id of lounge.ids) {
+        if (isRoomOnlyMassageGroup(byId.get(id) ?? '')) movedToRoomIds.push(id);
+        else keptLoungeIds.push(id);
+      }
+      const finalRoomIds = [...room.ids];
+      if (movedToRoomIds.length > 0 && finalRoomIds.length > 0) {
+        for (const id of movedToRoomIds) {
+          if (!finalRoomIds.includes(id) && finalRoomIds.length < 40) finalRoomIds.push(id);
+        }
+      }
+      return normalizeGuestMassageConfig({
+        roomGroups: finalRoomIds.map((id) => byId.get(id)!),
+        loungeGroups: keptLoungeIds.map((id) => byId.get(id)!),
+        roomGroupIds: finalRoomIds,
+        loungeGroupIds: keptLoungeIds,
+        unlockTtlSeconds: input.unlockTtlSeconds,
+        showPriceOnConfirm: input.showPriceOnConfirm,
+      });
+    },
     ctx,
   );
   wakeGuestMassageCatalogWatchers();
@@ -181,9 +221,9 @@ const BindUnlockCardInput = z.object({
 export async function listGuestMassageAdmin(deps: Deps, actor: Actor): Promise<GuestMassageAdminView> {
   const { sql } = deps;
   const store = currentStoreId();
-  const [config, allGroups, cardRows, staffRows] = await Promise.all([
+  const [rawConfig, roomGroupOpts, cardRows, staffRows] = await Promise.all([
     loadGuestMassageConfig(sql),
-    itemCategoryOptions(sql),
+    itemRoomGroupOptions(sql, { onlyRoom: true }),
     sql<
       {
         id: number;
@@ -216,6 +256,23 @@ export async function listGuestMassageAdmin(deps: Deps, actor: Actor): Promise<G
       ORDER BY (s.role = 'owner') DESC, s.display_name, s.id`,
   ]);
 
+  const byId = new Map(roomGroupOpts.map((g) => [g.id, g.name]));
+  const byName = new Map(roomGroupOpts.map((g) => [g.name, g.id]));
+  const roomGroupIds = rawConfig.roomGroupIds?.length
+    ? rawConfig.roomGroupIds.filter((id) => byId.has(id))
+    : rawConfig.roomGroups.map((n) => byName.get(n)).filter((id): id is number => id !== undefined);
+  const loungeGroupIds = rawConfig.loungeGroupIds?.length
+    ? rawConfig.loungeGroupIds.filter((id) => byId.has(id))
+    : rawConfig.loungeGroups.map((n) => byName.get(n)).filter((id): id is number => id !== undefined);
+  const config: GuestMassageConfig = {
+    ...rawConfig,
+    roomGroupIds,
+    loungeGroupIds,
+    roomGroups: roomGroupIds.length ? roomGroupIds.map((id) => byId.get(id)!) : rawConfig.roomGroups,
+    loungeGroups: loungeGroupIds.length ? loungeGroupIds.map((id) => byId.get(id)!) : rawConfig.loungeGroups,
+  };
+  const allGroups = roomGroupOpts.map((g) => g.name);
+
   const cards: MassageUnlockCardRow[] = cardRows.map((r) => ({
     id: r.id,
     staffId: r.staffId,
@@ -234,6 +291,7 @@ export async function listGuestMassageAdmin(deps: Deps, actor: Actor): Promise<G
   return {
     config,
     allGroups,
+    groups: roomGroupOpts,
     cards,
     staffOptions: staffRows.map((s) => ({
       id: s.id,
@@ -622,17 +680,34 @@ export async function placeGuestMassageOrder(deps: Deps, bound: BoundSpaceInfo, 
 
   const requestedSchedule = parseScheduledAt(input.scheduledAt, atOuter);
 
-  const [itemMeta] = await deps.sql<{ id: number; name: string; groupName: string; durationMinutes: number | null; active: boolean; technicianRequired: boolean; priceMode: string }[]>`
-    SELECT i.id::int AS id, i.name, coalesce(g.name, nullif(btrim(i.category), ''), '其他') AS group_name,
-           i.duration_minutes, i.active, i.technician_required, i.price_mode
+  const [itemMeta] = await deps.sql<
+    {
+      id: number;
+      name: string;
+      roomGroupId: number | null;
+      groupName: string;
+      venueScope: string | null;
+      durationMinutes: number | null;
+      active: boolean;
+      technicianRequired: boolean;
+      priceMode: string;
+    }[]
+  >`
+    SELECT i.id::int AS id, i.name, i.room_group_id::int AS room_group_id,
+           coalesce(g.name, nullif(btrim(i.category), ''), '其他') AS group_name,
+           g.venue_scope, i.duration_minutes, i.active, i.technician_required, i.price_mode
     FROM service_items i LEFT JOIN item_room_groups g ON g.id = i.room_group_id
     WHERE i.id = ${input.itemId} AND i.dish_deleted_at IS NULL`;
-  if (!itemMeta || !itemMeta.active || !itemMeta.technicianRequired || itemMeta.priceMode !== 'fixed') {
+  if (!itemMeta || !itemMeta.active || !itemMeta.technicianRequired || itemMeta.priceMode !== 'fixed' || (itemMeta.venueScope && itemMeta.venueScope !== 'room')) {
     throw unprocessable('ITEM_UNAVAILABLE', '该项目暂不可在对客屏下单，请换选其他项目');
   }
-  const [gmConfig, allGroups] = await Promise.all([loadGuestMassageConfig(deps.sql), itemCategoryOptions(deps.sql)]);
-  const allowedGroups = new Set(groupsForMode(allGroups, input.mode, gmConfig));
-  if (!allowedGroups.has(itemMeta.groupName) || !itemMatchesMode({ groupName: itemMeta.groupName, name: itemMeta.name }, input.mode, gmConfig)) {
+  const [gmConfig, roomGroupOpts] = await Promise.all([loadGuestMassageConfig(deps.sql), itemRoomGroupOptions(deps.sql, { onlyRoom: true })]);
+  const groupRefs: GuestMassageGroupRef[] = roomGroupOpts.map((g) => ({ id: g.id, name: g.name, guestDisplayName: g.guestDisplayName }));
+  const allowedRefs = groupRefsForMode(groupRefs, input.mode, gmConfig);
+  const allowedIds = new Set(allowedRefs.map((g) => g.id));
+  const allowedNames = new Set(allowedRefs.map((g) => g.name));
+  const inAllowed = itemMeta.roomGroupId != null ? allowedIds.has(itemMeta.roomGroupId) : allowedNames.has(itemMeta.groupName);
+  if (!inAllowed || !itemMatchesMode({ groupName: itemMeta.groupName, name: itemMeta.name }, input.mode, gmConfig)) {
     throw unprocessable('ITEM_MODE_MISMATCH', '该项目不属于当前按摩模式，请刷新后重选');
   }
 

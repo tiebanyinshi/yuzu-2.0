@@ -22,11 +22,11 @@ const newMassageBook = () =>
       'Sheet1',
       [
         ['板块分类', '编号', '项目名称', '类型', '时长', '专业价', '资深价', '核心针对人群', '服务操作内容', '项目亮点', '核心定位', '思路', '支持房型'],
-        ['康养', 1, 'E2E古法中式', 'SPA 按摩 头疗房间', '60min', 380, '', '', '', '', '', '', 'SPA 按摩 头疗房间'],
-        ['SPA', 10, 'E2E头疗入静套餐', '头疗房间', '120', 1280, 1480, '', '', '', '', '', '头疗房间'],
-        ['足疗', 39, 'E2E足部疗愈', '大堂/足浴房间', '40min', 300, 380, '', '', '', '', '', '大堂/足浴房间'],
-        [null, 40, 'E2E伊索足浴', '足浴房间', '60min', 500, 580, '', '', '', '', '', '足浴房间'],
-        ['小项', 50, 'E2E古法艾灸', '中医房间', '30min', 300, 400, '', '', '', '', '', '中医房间'],
+        ['康养', 1, 'E2E古法中式', '房间', '60min', 380, '', '', '', '', '', '', 'SPA 按摩 头疗房间'],
+        ['头疗', 10, 'E2E头疗入静套餐', '房间', '120', 1280, 1480, '', '', '', '', '', '头疗房间'],
+        ['足疗', 39, 'E2E足部疗愈', '大堂/房间', '40min', 300, 380, '', '', '', '', '', '大堂/足浴房间'],
+        [null, 40, 'E2E伊索足浴', '房间', '60min', 500, 580, '', '', '', '', '', '足浴房间'],
+        ['小项', 50, 'E2E古法艾灸', '房间', '30min', 300, 400, '', '', '', '', '', '中医房间'],
         ['助浴', 51, 'E2E经络搓背', '浴区', '45min', 300, '男/女', '', '', '', '', '', '浴区'],
         [null, 70, '', '', '', '', '', '', '', '', '', '', ''],
       ],
@@ -62,19 +62,11 @@ test.describe('全品类价目表支持房型导入与康美部特殊跨房型�
     const preview = root.getByTestId('price-catalog-preview-result');
     await expect(preview).toContainText('没有问题：6 项');
     await expect(preview.getByTestId('price-catalog-issues')).toContainText('70');
-    // 新表有存疑分类（如新板块与同板块房型拆分）：未确认前禁止导入，确认后才放行
-    await expect(root.getByTestId('price-room-sync-warning')).toBeVisible();
-    await expect(root.getByTestId('price-catalog-apply')).toBeDisabled();
-    await root.getByTestId('price-room-sync-confirm-all').click();
-    await expect(root.getByTestId('price-room-sync-confirmed')).toBeVisible();
+    // MC2：旧「支持房型」列跳过并给温和提示，无需存疑确认直接放行导入
+    await expect(root.getByTestId('price-room-sync-warning')).toHaveCount(0);
     await expect(root.getByTestId('price-catalog-apply')).toBeEnabled();
     await root.getByTestId('price-catalog-apply').click();
     await expect(root.getByTestId('price-catalog-done')).toContainText('已导入草稿');
-    await root.getByRole('radio', { name: '按摩及助浴' }).click();
-    // 核对草稿列表里识别出的支持房型
-    await expect(root).toContainText('支持房型 · 头疗房');
-    await expect(root).toContainText('所有房间（大堂项目通用，不含客房）');
-    await expect(root).toContainText('支持房型 · 中医房');
 
     const overview = await getJson<{ active: { id: number } | null; draft: { id: number } | null }>(page, '/api/admin/price-catalog');
     const hadActive = !!overview.active;
@@ -83,17 +75,17 @@ test.describe('全品类价目表支持房型导入与康美部特殊跨房型�
       .filter((c) => c.active && (c.source === 'service' || c.source === 'hall'))
       .map((c) => ({
         categoryId: c.id,
-        categories: beforeRoomsAdmin.itemCategories[String(c.id)] ?? null,
+        categories: beforeRoomsAdmin.itemCategories[String(c.id)] ?? [],
         preferred: beforeRoomsAdmin.itemPreferred[String(c.id)] ?? [],
       }));
     expect(overview.draft?.id).toBeTruthy();
     await send(page, 'post', '/api/admin/price-catalog/activate', {
       draftId: overview.draft!.id,
-      countReason: 'E2E 新表支持房型验收',
+      countReason: 'E2E 排房单闸门与跨房型二次确认验收',
       opKey: randomUUID(),
     });
 
-    // 2. 准备隔离房号（SPA/按摩/头疗/足浴/中医/大厅/客房）、手牌与康美部员工账号
+    // 2. 准备隔离房号（SPA/按摩/头疗/足浴/中医/大厅/客房）、配置门店房间矩阵（MC2 / MC4）、手牌与康美部员工账号
     const ledger = await getJson<SpaceLedger>(page, '/api/admin/spaces');
     const needed = [
       ['S981', 'SPA', 'E2E验证SPA房'],
@@ -108,6 +100,21 @@ test.describe('全品类价目表支持房型导入与康美部特殊跨房型�
       const csv = ['楼层,区域字母,编码,业态,容量(人),建议显示名,面积,编码图原始标注,备注', ...needed.map(([code, type, name]) => `L3,${code![0]},${code},${type},1,${name},,${code},E2E`)].join('\r\n');
       await send(page, 'post', '/api/admin/spaces/imports', { kind: 'spaces', fileName: 'e2e-override-rooms.csv', csv, encoding: 'UTF-8', clientKey: randomUUID() });
     }
+    let roomsAdminNow = await getJson<RoomCategoriesAdmin>(page, '/api/admin/room-categories');
+    if (!roomsAdminNow.categories.some((c) => c.active && c.businessTypes.includes('中医'))) {
+      roomsAdminNow = await send<RoomCategoriesAdmin>(page, 'post', '/api/admin/room-categories', { name: '中医房', source: 'service', businessTypes: ['中医'], active: true });
+    }
+    const catByBt = (bt: string) => roomsAdminNow.categories.find((c) => c.active && c.businessTypes.includes(bt))!.id;
+    await send(page, 'put', '/api/admin/room-item-matrix', {
+      types: [
+        { categoryId: catByBt('SPA'), categories: ['康养', '足疗'], preferred: [] },
+        { categoryId: catByBt('按摩'), categories: ['康养', '足疗'], preferred: [] },
+        { categoryId: catByBt('头疗'), categories: ['康养', '头疗', '足疗'], preferred: ['头疗'] },
+        { categoryId: catByBt('足浴'), categories: ['足疗'], preferred: ['足疗'] },
+        { categoryId: catByBt('中医'), categories: ['小项', '足疗'], preferred: [] },
+        { categoryId: catByBt('休息大厅'), categories: ['足疗'], preferred: [] },
+      ],
+    });
     const admin = await getJson<{ rules: { enabled: boolean } }>(page, '/api/admin/technicians');
     if (!admin.rules.enabled) await send(page, 'put', '/api/admin/technicians/rules', { enabled: true });
 

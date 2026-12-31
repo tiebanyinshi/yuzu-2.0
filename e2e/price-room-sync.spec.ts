@@ -56,7 +56,7 @@ test.describe('全品类价目表 ↔ 按摩项目分类 ↔ 房间板块双向�
       .filter((c) => c.active && (c.source === 'service' || c.source === 'hall'))
       .map((c) => ({
         categoryId: c.id,
-        categories: beforeRoomsAdmin.itemCategories[String(c.id)] ?? null,
+        categories: beforeRoomsAdmin.itemCategories[String(c.id)] ?? [],
         preferred: beforeRoomsAdmin.itemPreferred[String(c.id)] ?? [],
       }));
 
@@ -80,7 +80,7 @@ test.describe('全品类价目表 ↔ 按摩项目分类 ↔ 房间板块双向�
     await send(page, 'post', '/api/frontdesk/checkins', { clientKey: randomUUID(), guests: [{ tagCode: freeTag!, zone: 'female' }] });
 
     try {
-      // 1. 后台「全品类价目表」预览新版按摩表：检测存疑项并阻断导入
+      // 1. 后台「全品类价目表」预览旧格式按摩表（带「支持房型」列）：MC2 跳过支持房型并给温和提示，无需存疑确认直接导入并切换生效
       await page.goto('/admin/catalog/full');
       const root = page.getByTestId('price-catalog');
       await expect(root.getByTestId('price-catalog-import')).toBeVisible();
@@ -91,13 +91,8 @@ test.describe('全品类价目表 ↔ 按摩项目分类 ↔ 房间板块双向�
         buffer: syncBook(),
       });
       await root.getByTestId('price-catalog-preview').click();
-      await expect(root.getByTestId('price-room-sync-warning')).toBeVisible();
-      await expect(root.getByTestId('price-catalog-apply')).toBeDisabled();
-      await expect(root.getByTestId('price-room-matrix-preview')).toBeVisible();
-
-      // 手动确认全部存疑项后，导入按钮放行 → 导入草稿 → 点击切换生效看到同步回执
-      await root.getByTestId('price-room-sync-confirm-all').click();
-      await expect(root.getByTestId('price-room-sync-confirmed')).toBeVisible();
+      await expect(root.getByTestId('price-catalog-preview-result')).toContainText('没有问题：6 项');
+      await expect(root.getByTestId('price-room-sync-warning')).toHaveCount(0);
       await expect(root.getByTestId('price-catalog-apply')).toBeEnabled();
       await root.getByTestId('price-catalog-apply').click();
       await expect(root.getByTestId('price-catalog-done')).toContainText('已导入草稿');
@@ -105,34 +100,32 @@ test.describe('全品类价目表 ↔ 按摩项目分类 ↔ 房间板块双向�
       await root.getByTestId('price-catalog-activate').click();
       const dialog = page.getByRole('dialog');
       const reasonInput = dialog.locator('input, textarea').first();
-      if (await reasonInput.isVisible().catch(() => false)) await reasonInput.fill('E2E 双向同步验收');
+      if (await reasonInput.isVisible().catch(() => false)) await reasonInput.fill('E2E 单闸门矩阵验收');
       await dialog.getByTestId('price-catalog-activate-confirm').click();
-      await expect(root.getByTestId('price-catalog-room-sync')).toContainText('已同步');
+      await expect(root.getByTestId('price-catalog-meta')).toContainText('切换生效');
 
-      // 2. 切到「价目与套餐 → 按摩项目分类」核对自动同步的分类
+      // 2. 切到「价目与套餐 → 项目分类」核对自动创建的唯一项目分类
       await page.goto('/admin/catalog/groups');
       await expect(page.getByTestId('item-groups')).toBeVisible();
       await expect(page.getByTestId('item-groups')).toContainText('E2E同步古法中式');
       await expect(page.getByTestId('item-groups')).toContainText('E2E同步法尔曼');
 
-      // 3. 切到「房间 → 项目与房间」核对同步后的矩阵，并手动放宽「足浴房 · 面护」为「能做」后保存
+      // 3. 切到「房间 → 项目与房间」手动给「足浴房 · 面护」勾选「能做」保存，直接生效于前台排房（且绝不回写价目表支持房型）
       await page.goto('/admin/rooms/items');
       const matrix = page.getByTestId('room-item-matrix');
       await expect(matrix).toBeVisible();
-      // 找到「足浴」那一列的「面护」格（刚同步完时是「不能做」no），手动改为「能做」ok
       const roomsNow = await getJson<RoomCategoriesAdmin>(page, '/api/admin/room-categories');
       const footCatName = roomsNow.categories.find((c) => c.active && c.businessTypes.includes('足浴'))?.name;
       expect(footCatName).toBeTruthy();
       const footFacialCell = matrix.locator('[aria-label*="足浴"][aria-label*="面护"]').first();
-      await expect(footFacialCell).toHaveValue('no');
       await footFacialCell.selectOption('ok');
       await matrix.getByTestId('rim-save').click();
       await expect(matrix.getByTestId('rim-save')).toBeDisabled();
 
-      // 4. 核对双向回写：回到「全品类价目表」看「E2E同步法尔曼」支持房型已包含「足浴房」；前台「项目安排」选房直接可见足浴房 F982
+      // 4. 核对单闸门生效：全品类价目表不含「支持房型」列；前台「项目安排」选房直接可见足浴房 F982
       await page.goto('/admin/catalog/full');
       await root.getByRole('radio', { name: '按摩及助浴' }).click();
-      await expect(root.getByTestId('price-entry').filter({ hasText: 'E2E同步法尔曼' })).toContainText('足浴房');
+      await expect(root.getByTestId('price-entry').filter({ hasText: 'E2E同步法尔曼' })).not.toContainText('支持房型');
 
       await page.goto('/crm/room-arrange');
       await expect(page.getByTestId('room-arrange')).toBeVisible({ timeout: 30_000 });

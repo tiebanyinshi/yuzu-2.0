@@ -456,7 +456,7 @@ export async function seedShowcaseDemo(sql: Sql, config: AppConfig): Promise<Sho
     for (const t of TECHS) {
       const find = () => sql<{ id: number }[]>`SELECT id FROM technicians WHERE tech_no = ${t.techNo}`;
       const created = !(await find())[0];
-      if (created) await owner('POST', '/api/admin/technicians', { techNo: t.techNo, name: t.name, gender: t.gender, grade: t.grade, note: NOTE });
+      if (created) await owner('POST', '/api/admin/technicians', { techNo: t.techNo, name: t.name, gender: t.gender, grade: t.grade, allItems: true, note: NOTE });
       // 新建的、或上次中途退出还没打上的（冲突核对已确认没有标记的只会是演示场景自己建的）：补上演示标记
       const [marked] = await sql`UPDATE technicians SET is_synthetic = true WHERE tech_no = ${t.techNo} AND NOT is_synthetic RETURNING id`;
       if (created) done.push(`技师 ${t.techNo} ${t.name}`);
@@ -468,6 +468,24 @@ export async function seedShowcaseDemo(sql: Sql, config: AppConfig): Promise<Sho
     if (!(await itemQuery(TECH_ITEM.name))[0]) {
       await owner('POST', '/api/items', { ...TECH_ITEM, technicianRequired: true });
       done.push(`项目「${TECH_ITEM.name}」（需要技师）`);
+    }
+    // MC4 显式房间矩阵：演示库首次初始化时为所有在用可排房房型显式勾上房厅类项目分类（排除浴区），保证演示排钟与演示库基础能力可用
+    const roomAdmin = (
+      await owner<{
+        categories: { id: number; active: boolean; source: string }[];
+        itemRoomGroups: { id: number; venueScope: string }[];
+        itemCategoryIds: Record<string, number[]>;
+      }>('GET', '/api/admin/room-categories')
+    ).body;
+    const roomGroupIds = roomAdmin.itemRoomGroups.filter((g) => g.venueScope === 'room').map((g) => g.id);
+    if (roomGroupIds.length > 0 && Object.keys(roomAdmin.itemCategoryIds ?? {}).length === 0) {
+      const types = roomAdmin.categories
+        .filter((c) => c.active && (c.source === 'service' || c.source === 'hall' || c.source === 'party'))
+        .map((c) => ({ categoryId: c.id, categoryIds: roomGroupIds, preferredIds: [] as number[] }));
+      if (types.length > 0) {
+        await owner('PUT', '/api/admin/room-item-matrix', { types });
+        done.push(`初始化演示库「项目与房间」矩阵（${types.length} 个房型 × ${roomGroupIds.length} 个房厅分类）`);
+      }
     }
 
     // ── 餐饮：出品档口、菜品（菜品管理的接口）、桌台 ──

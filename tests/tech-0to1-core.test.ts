@@ -24,7 +24,7 @@ import { createStaff } from '../src/server/modules/staff';
 import { syncTechnicianLeave } from '../src/server/modules/technician-staff-leave';
 import { api, login, PASSWORD, setup, type TestContext } from './helpers';
 import { checkinTag, seqTag, addItem, addTechnician } from './desk-kit';
-import { importSpaces } from './room-kit';
+import { allowAllRoomMatrix, importSpaces } from './room-kit';
 import { pairTv } from './guest-massage-pair';
 
 let ctx: TestContext;
@@ -105,6 +105,7 @@ beforeAll(async () => {
   termLounge = await pairTv(ctx.app, ctx.owner, 'lounge', spaceId.L105!);
 
   today = ((await api(ctx.app, ctx.owner, 'GET', '/api/technician-admin')).body as TechnicianAdminView).businessDate;
+  await allowAllRoomMatrix(ctx);
 }, 90_000);
 
 afterAll(async () => ctx?.close());
@@ -170,8 +171,8 @@ test('断点 2：技师排班自动镜像 OA、休假双向进考勤月报、长
   const d3 = shiftDate(today, 3);
 
   await step('建技师班次并先排班再绑定员工账号（双入口）：自动镜像生成 oa_shifts 与 published 态 oa_schedules', async () => {
-    const tA = await api(ctx.app, ctx.owner, 'POST', '/api/admin/technicians', { techNo: '701', name: '技师甲', gender: 'female', grade: 'professional', kind: 'SPA' });
-    const tB = await api(ctx.app, ctx.owner, 'POST', '/api/admin/technicians', { techNo: '702', name: '技师乙', gender: 'female', grade: 'professional', kind: '足浴' });
+    const tA = await api(ctx.app, ctx.owner, 'POST', '/api/admin/technicians', { techNo: '701', name: '技师甲', gender: 'female', grade: 'professional', kind: 'SPA', allItems: true });
+    const tB = await api(ctx.app, ctx.owner, 'POST', '/api/admin/technicians', { techNo: '702', name: '技师乙', gender: 'female', grade: 'professional', kind: '足浴', allItems: true });
     techAId = tA.body.technicians.find((t: { techNo: string }) => t.techNo === '701').id;
     techBId = tB.body.technicians.find((t: { techNo: string }) => t.techNo === '702').id;
 

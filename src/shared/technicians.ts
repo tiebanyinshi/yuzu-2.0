@@ -42,15 +42,20 @@ export const tierLabelsOf = (item: { technicianRequired?: boolean }) => (item.te
 export const gradeName = (grade: PriceTier) => (isTechGrade(grade) ? TECH_GRADE_LABELS[grade] : '标准（待改）');
 export const gradeLabel = (grade: PriceTier) => (isTechGrade(grade) ? `${TECH_GRADE_LABELS[grade]}技师` : '标准技师（待改等级）');
 
-/** 技师单独会做的一个项目（1206-04）：名字、分类随项目当前的走 */
+/** 技师可做单品 ID 上限（MC1，店主 2026-12-31 从 300 放宽至 500） */
+export const MAX_TECH_SKILL_ITEMS = 500;
+
+/** 技师单独会做的一个项目（MC1）：名字、分类、唯一项目分类 ID 随项目当前的走 */
 export interface TechSkillItem {
   id: number;
   name: string;
   category: string;
+  roomGroupId?: number | null;
 }
 
-/** 编辑技师「能做的项目」里的一类（1206-04）：这一类在用、要技师的项目；tiers 是项目有哪几档价（等级对不上的那几项页面上标出来） */
+/** 编辑技师「能做的项目」里的一类（MC1）：按唯一项目分类分组，列这一类在用、要技师的项目；tiers 是项目有哪几档价 */
 export interface TechSkillGroup {
+  groupId?: number | null;
   category: string;
   items: { id: number; name: string; tiers: PriceTier[] }[];
 }
@@ -62,9 +67,11 @@ export interface Technician {
   gender: 'male' | 'female';
   /** 等级，对应价目表的价格档 */
   grade: PriceTier;
-  /** 可做的项目分类（整类都做）；与 skillItems 都空为全部需要技师的项目 */
+  /** 显式全能开关（MC1，店主 2026-12-31）：true = 全店在用需技师项目都能做；false = 仅 skillItems 中的单品可做（空 = 0 项） */
+  allItems: boolean;
+  /** 旧整类技能字段（MC1 起废弃作只读留存，不再用于运行时派钟判断） */
   skills: string[];
-  /** 单独勾的项目（1206-04）：只做这一类里的这几个；整类都做的记在 skills 里，不在这里重复 */
+  /** 可做的具体单品列表（MC1 纯单品存储，按 item.id 精准匹配） */
   skillItems: TechSkillItem[];
   active: boolean;
   sortOrder: number;
@@ -187,28 +194,32 @@ export function queueRankText(kind: string, rank: QueueRank | null | undefined):
   return `${kind}第 ${own} · 总第 ${rank.total}`;
 }
 
-/** 有没有限定能做的项目：整类、单项都没勾 = 全部需要技师的项目都能做 */
-export const skillsLimited = (t: Pick<Technician, 'skills' | 'skillItems'>) => t.skills.length > 0 || t.skillItems.length > 0;
+/** 是否不是全能技师（MC1：仅 allItems === true 才是全部都能做；allItems === false 按 skillItems 精准判断，空数组 = 0 项可做） */
+export const skillsLimited = (t: { allItems?: boolean }) => !t.allItems;
 
-/** 这位技师会不会做这个项目（1206-04，不看等级）：没限定的都会；限定了的要么整类勾了、要么单独勾了这一项 */
-export const servesItem = (t: Pick<Technician, 'skills' | 'skillItems'>, item: { id: number; category: string }) =>
-  !skillsLimited(t) || t.skills.includes(item.category || '其他') || t.skillItems.some((x) => x.id === item.id);
+/** 这位技师会不会做这个项目（MC1，不看等级）：allItems === true 全能；否则仅 skillItems 中包含 item.id 才可做 */
+export const servesItem = (t: { allItems?: boolean; skillItems: readonly Pick<TechSkillItem, 'id'>[] }, item: { id: number; category?: string }) =>
+  Boolean(t.allItems) || t.skillItems.some((x) => x.id === item.id);
 
-/** 名册、钟房里「会做」那一栏的字：整类的写分类名，单独勾的写项目名；没限定的为空（页面写「全部」） */
-export const skillsText = (t: Pick<Technician, 'skills' | 'skillItems'>) => [...t.skills, ...t.skillItems.map((x) => x.name)].join('、');
+/** 名册、钟房里「会做」那一栏的字：全能为「全部」，按单品列项目名，0 项为「未配置（0 项）」 */
+export const skillsText = (t: { allItems?: boolean; skillItems: readonly Pick<TechSkillItem, 'name'>[] }) =>
+  t.allItems ? '全部' : t.skillItems.length > 0 ? t.skillItems.map((x) => x.name).join('、') : '未配置（0 项）';
 
 /**
- * 这位技师能不能做这个项目：能做的项目没限定表示全部，限定了的按单个项目对（servesItem）；
+ * 这位技师能不能做这个项目（MC1）：allItems === true 全部需技师项目可做；否则按 skillItems 精准匹配（空数组 = 0 项可做）；
  * 价格跟等级时，多档项目要有他这一档的价格（gradeTier，严格对档位）；只有一个价的项目哪个等级都能做
  */
 export function canServe(
-  t: Pick<Technician, 'skills' | 'skillItems' | 'grade' | 'active'>,
+  t: { allItems?: boolean; skillItems: readonly Pick<TechSkillItem, 'id' | 'category'>[]; grade: PriceTier; active: boolean },
   item: { id: number; category: string; prices: { tier: PriceTier }[] },
   tierByGrade: boolean,
 ): string | null {
   if (!t.active) return '已停用';
   const category = item.category || '其他';
-  if (!servesItem(t, item)) return t.skillItems.some((x) => x.category === category) ? `「${category}」里不做这一项` : `不做「${category}」`;
+  if (!servesItem(t, item)) {
+    if (t.skillItems.length === 0) return '暂未配置可做项目';
+    return t.skillItems.some((x) => x.category === category) ? `「${category}」里不做这一项` : `不做「${category}」`;
+  }
   if (
     tierByGrade &&
     item.prices.length > 1 &&
@@ -224,22 +235,24 @@ export function canServe(
 /** 这个等级做不了这个项目（编辑技师时把这样的项目标出来）：价格跟等级、项目分档、没有他这一档 */
 export const gradeCantDo = (grade: PriceTier, tiers: readonly PriceTier[], tierByGrade: boolean) => tierByGrade && tiers.length > 1 && !gradeTier(grade, tiers);
 
-/** 编辑技师「能做的项目」：把技师现有的（整类 + 单独勾的）展开成勾上的项目编号；只算选项里有的（停用了、不要技师了的不带） */
-export function pickedSkillIds(t: Pick<Technician, 'skills' | 'skillItems'> | null, groups: readonly TechSkillGroup[]): number[] {
+/** 编辑技师「能做的项目」（MC1）：把技师当前勾选的单品 ID 在选项里标出（allItems 模式由开关独立控制） */
+export function pickedSkillIds(t: { allItems?: boolean; skillItems: readonly Pick<TechSkillItem, 'id'>[] } | null, groups: readonly TechSkillGroup[]): number[] {
   if (!t) return [];
   const single = new Set(t.skillItems.map((x) => x.id));
-  return groups.flatMap((g) => g.items.filter((i) => t.skills.includes(g.category) || single.has(i.id)).map((i) => i.id));
+  return groups.flatMap((g) => g.items.filter((i) => single.has(i.id)).map((i) => i.id));
 }
 
 /**
- * 勾上的项目编号收成要保存的两样：一类里全勾了的记整类（skills，这一类以后新加的项目也算），其余的逐个记（skillItemIds）；
- * 一个都没勾 = 两样都空 = 全部需要技师的项目都能做
+ * 勾上的项目编号收成要保存的数据（MC1）：纯单品落库，绝不折叠为整类 skills，避免新品上架自动误开通
  */
 export function skillsFromPicked(picked: ReadonlySet<number>, groups: readonly TechSkillGroup[]): { skills: string[]; skillItemIds: number[] } {
-  const whole = groups.filter((g) => g.items.length > 0 && g.items.every((i) => picked.has(i.id)));
+  const ids = new Set<number>();
+  for (const g of groups) {
+    for (const i of g.items) if (picked.has(i.id)) ids.add(i.id);
+  }
   return {
-    skills: whole.map((g) => g.category),
-    skillItemIds: groups.filter((g) => !whole.includes(g)).flatMap((g) => g.items.filter((i) => picked.has(i.id)).map((i) => i.id)),
+    skills: [],
+    skillItemIds: [...ids],
   };
 }
 

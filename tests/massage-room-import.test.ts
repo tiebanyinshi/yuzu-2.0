@@ -6,8 +6,8 @@ import { massageWorkbook as workbook, priceSheet } from './price-workbook';
 import { api, login, PASSWORD, setup, type TestContext } from './helpers';
 import type { PriceCatalogSet, PriceImportPreview } from '../src/shared/price-catalog';
 import type { Catalog } from '../src/shared/types';
-import type { RoomCenterBoard } from '../src/shared/room-center';
-import { massageFits } from '../src/shared/massage-rooms';
+import type { RoomCategoriesAdmin, RoomCenterBoard } from '../src/shared/room-center';
+import { itemFitsRoom } from '../src/shared/room-waits';
 import { autoArrange, blankRow } from '../src/client/features/frontline/roomArrangeModel';
 import { importSpaces } from './room-kit';
 
@@ -32,24 +32,16 @@ it('现行表对接、前后端限制一致，错误整批回滚，三位同房�
   const url = '/api/admin/price-catalog';
   const p = await api<PriceImportPreview & { digest: string }>(ctx.app, ctx.owner, 'POST', url + '/import/preview', file);
   expect(p.body.errorCount).toBe(0);
+  // MC2：不再从价目表读取「支持房型」列（旧文件跳过并给温和提示）
+  expect(p.body.issues.some((i) => i.level === 'warning' && i.field === '支持房型')).toBe(true);
   const draft = await api<PriceCatalogSet>(ctx.app, ctx.owner, 'POST', url + '/import', { ...file, previewDigest: p.body.digest, opKey: randomUUID() });
   expect(draft.status).toBe(201);
-  expect(draft.body.entries.find((e) => e.section === '加项')?.massageRoomTypes).toEqual(['足浴']);
+  expect(draft.body.entries.find((e) => e.section === '加项')?.massageRoomTypes).toBeUndefined();
   const activate = await api(ctx.app, ctx.owner, 'POST', url + '/activate', { draftId: draft.body.id, countReason: '合成的排房演练', opKey: randomUUID() });
   expect(activate.status, JSON.stringify(activate.body.error)).toBe(200);
   const items = (await api<Catalog>(ctx.app, ctx.owner, 'GET', '/api/catalog')).body.items;
-  const [spa, lobby, extra, head, bath] = [0, 1, 2, 3, 4].map((i) => items.find((it) => it.name === '合成康美' + i)!);
-  expect(extra!.massageRoomTypes).toEqual(['足浴']);
-  for (const [item, allowed] of [
-    [spa!, ['SPA']],
-    [lobby!, ['SPA', '按摩', '踩背', '头疗', '足浴', '投影足浴', '休息大厅', '轰趴房']],
-    [extra!, ['足浴']],
-    [head!, ['头疗']],
-    [bath!, []],
-  ] as const) {
-    const types = ['SPA', '按摩', '踩背', '头疗', '足浴', '投影足浴', '休息大厅', '轰趴房', '客房', '电竞房', '娱乐室', '虫洞'];
-    expect(types.filter((t) => massageFits(item, t))).toEqual(allowed);
-  }
+  const [spa, lobby, _extra, _head, bath] = [0, 1, 2, 3, 4].map((i) => items.find((it) => it.name === '合成康美' + i)!);
+  expect(bath!.roomGroupVenueScope).toBe('bath_care');
   const csv = [
     '楼层,区域字母,编码,业态,容量(人),建议显示名,面积,编码图原始标注,备注',
     'L3,S,S301,SPA,3,合成SPA,,S301,',
@@ -57,10 +49,48 @@ it('现行表对接、前后端限制一致，错误整批回滚，三位同房�
     'L3,P,P301,派对房,3,合成轰趴房,,P301,',
   ].join('\r\n');
   expect((await api(ctx.app, ctx.owner, 'POST', '/api/admin/spaces/imports', { kind: 'spaces', fileName: 'spaces.csv', csv, encoding: 'UTF-8', clientKey: randomUUID() })).status).toBe(201);
+  // MC2 / MC4：显式配置门店「项目与房间」矩阵（S301 做 SPA+大堂按摩，M301 只做大堂按摩，派对房做大堂按摩）
+  let rcAdmin = (await api<RoomCategoriesAdmin>(ctx.app, ctx.owner, 'GET', '/api/admin/room-categories')).body;
+  // 默认种子把「按摩」「头疗」合在「按摩房」下：拆出独立「头疗房」和「中医房」以测试跨房型隔离与二次确认
+  const massageCat = rcAdmin.categories.find((c) => c.businessTypes.includes('按摩'))!;
+  if (massageCat.businessTypes.includes('头疗')) {
+    const upd = await api<RoomCategoriesAdmin>(ctx.app, ctx.owner, 'PUT', `/api/admin/room-categories/${massageCat.id}`, {
+      name: massageCat.name,
+      source: massageCat.source,
+      businessTypes: massageCat.businessTypes.filter((t) => t !== '头疗'),
+      active: true,
+      sortOrder: massageCat.sortOrder,
+      version: massageCat.version,
+    });
+    expect(upd.status, JSON.stringify(upd.body)).toBe(200);
+    rcAdmin = upd.body;
+  }
+  if (!rcAdmin.categories.some((c) => c.businessTypes.includes('头疗'))) {
+    const mkHead = await api<RoomCategoriesAdmin>(ctx.app, ctx.owner, 'POST', '/api/admin/room-categories', { name: '头疗房', source: 'service', businessTypes: ['头疗'], active: true });
+    expect(mkHead.status, JSON.stringify(mkHead.body)).toBe(200);
+    rcAdmin = mkHead.body;
+  }
+  if (!rcAdmin.categories.some((c) => c.businessTypes.includes('中医'))) {
+    const mkTcm = await api<RoomCategoriesAdmin>(ctx.app, ctx.owner, 'POST', '/api/admin/room-categories', { name: '中医房', source: 'service', businessTypes: ['中医'], active: true });
+    expect(mkTcm.status, JSON.stringify(mkTcm.body)).toBe(200);
+    rcAdmin = mkTcm.body;
+  }
+  const catId = (bt: string) => rcAdmin.categories.find((c) => c.businessTypes.includes(bt))!.id;
+  const matRes = await api(ctx.app, ctx.owner, 'PUT', '/api/admin/room-item-matrix', {
+    types: [
+      { categoryId: catId('SPA'), categories: ['SPA', '大堂按摩'], preferred: ['SPA'] },
+      { categoryId: catId('按摩'), categories: ['大堂按摩'], preferred: [] },
+      { categoryId: catId('派对房'), categories: ['大堂按摩'], preferred: [] },
+    ],
+  });
+  expect(matRes.status, JSON.stringify(matRes.body)).toBe(200);
   const board = async () => (await api<RoomCenterBoard>(ctx.app, ctx.clerk, 'GET', '/api/room-center')).body.rooms;
   const rooms = await board();
   const s = rooms.find((r) => r.code === 'S301')!,
     m = rooms.find((r) => r.code === 'M301')!;
+  expect(itemFitsRoom(spa!, { ...s, spaceId: s.spaceId!, categoryId: catId('SPA') })).toBe(true);
+  expect(itemFitsRoom(spa!, { ...m, spaceId: m.spaceId!, categoryId: catId('按摩') })).toBe(false);
+  expect(itemFitsRoom(bath!, { ...s, spaceId: s.spaceId!, categoryId: catId('SPA') })).toBe(false);
   expect((await api(ctx.app, ctx.owner, 'POST', '/api/frontdesk/tags/batch', { prefix: 'W', from: 1, to: 4, width: 3, zone: 'female' })).status).toBe(200);
   const tags = ['W001', 'W002', 'W003'];
   for (const tagCode of [...tags, 'W004'])
@@ -145,17 +175,14 @@ it('店主新表导入生效后：大堂项目全非客房通用，康美部手�
 
   const items = (await api<Catalog>(ctx.app, ctx.owner, 'GET', '/api/catalog')).body.items;
   const item = (name: string) => items.find((i) => i.name === name)!;
-  const headSpa = item('新表头疗入静套餐');
+  const headSpa = item('新表卡诗洗护');
   const footLobby = item('新表足部疗愈');
   const footRoom = item('新表伊索足浴');
   const tcm = item('新表古法艾灸');
   const bath = item('新表经络搓背');
-  expect(headSpa.massageRoomTypes).toEqual(['头疗']);
-  expect(footLobby.massageRoomTypes).toEqual(['大堂', '足浴']);
-  expect(footRoom.massageRoomTypes).toEqual(['足浴']);
-  expect(tcm.massageRoomTypes).toEqual(['中医']);
+  expect(bath.roomGroupVenueScope).toBe('pool_bath');
 
-  // 2. 准备覆盖全部业态的空间：SPA/按摩/头疗/足浴/中医/休息大厅/客房
+  // 2. 准备覆盖全部业态的空间：SPA/按摩/头疗/足浴/中医/休息大厅/客房，并显式配置门店房间矩阵（MC2 / MC4）
   const csv = [
     '楼层,区域字母,编码,业态,容量(人),建议显示名,面积,编码图原始标注,备注',
     'L3,S,S401,SPA,2,验证SPA房,,S401,',
@@ -167,6 +194,46 @@ it('店主新表导入生效后：大堂项目全非客房通用，康美部手�
     'L3,R,R401,客房,2,验证客房,,R401,',
   ].join('\r\n');
   await importSpaces(ctx, { spaces: csv });
+  let rcAdmin = (await api<RoomCategoriesAdmin>(ctx.app, ctx.owner, 'GET', '/api/admin/room-categories')).body;
+  // 默认种子把「按摩」「头疗」合在「按摩房」下：拆出独立「头疗房」和「中医房」以测试跨房型隔离与二次确认
+  const massageCat = rcAdmin.categories.find((c) => c.businessTypes.includes('按摩'))!;
+  if (massageCat.businessTypes.includes('头疗')) {
+    const upd = await api<RoomCategoriesAdmin>(ctx.app, ctx.owner, 'PUT', `/api/admin/room-categories/${massageCat.id}`, {
+      name: massageCat.name,
+      source: massageCat.source,
+      businessTypes: massageCat.businessTypes.filter((t) => t !== '头疗'),
+      active: true,
+      sortOrder: massageCat.sortOrder,
+      version: massageCat.version,
+    });
+    expect(upd.status, JSON.stringify(upd.body)).toBe(200);
+    rcAdmin = upd.body;
+  }
+  if (!rcAdmin.categories.some((c) => c.businessTypes.includes('头疗'))) {
+    const mkHead = await api<RoomCategoriesAdmin>(ctx.app, ctx.owner, 'POST', '/api/admin/room-categories', { name: '头疗房', source: 'service', businessTypes: ['头疗'], active: true });
+    expect(mkHead.status, JSON.stringify(mkHead.body)).toBe(200);
+    rcAdmin = mkHead.body;
+  }
+  if (!rcAdmin.categories.some((c) => c.businessTypes.includes('中医'))) {
+    const mkTcm = await api<RoomCategoriesAdmin>(ctx.app, ctx.owner, 'POST', '/api/admin/room-categories', { name: '中医房', source: 'service', businessTypes: ['中医'], active: true });
+    expect(mkTcm.status, JSON.stringify(mkTcm.body)).toBe(200);
+    rcAdmin = mkTcm.body;
+  }
+  const catId = (bt: string) => rcAdmin.categories.find((c) => c.businessTypes.includes(bt))!.id;
+  expect(
+    (
+      await api(ctx.app, ctx.owner, 'PUT', '/api/admin/room-item-matrix', {
+        types: [
+          { categoryId: catId('SPA'), categories: ['康养', 'SPA', '中医', '面护', '足疗', '采耳'], preferred: ['SPA'] },
+          { categoryId: catId('按摩'), categories: ['康养', 'SPA', '面护', '足疗', '采耳'], preferred: ['康养'] },
+          { categoryId: catId('头疗'), categories: ['康养', 'SPA', '中医', '面护', '头疗', '足疗', '采耳'], preferred: ['头疗'] },
+          { categoryId: catId('足浴'), categories: ['足疗', '采耳'], preferred: ['足疗'] },
+          { categoryId: catId('中医'), categories: ['中医', '小项'], preferred: ['中医'] },
+          { categoryId: catId('休息大厅'), categories: ['足疗', '采耳'], preferred: [] },
+        ],
+      })
+    ).status,
+  ).toBe(200);
 
   // 3. 准备康美部员工（拥有 room.arrange，无 technician.dispatch）与宾客手牌
   const kmUser = 'km_override_staff';
@@ -240,20 +307,20 @@ it('店主新表导入生效后：大堂项目全非客房通用，康美部手�
   expect(bathBlocked.status).toBe(422);
   expect(bathBlocked.body.error?.code).toBe('ROOM_NOT_FOR_ITEM');
 
-  // 7. 特殊情况：康美部员工手动二次确认（overrideRoomFit=true, autoRoom=false）把头疗套餐硬性安排到按摩房 M401 成功并留痕
+  // 7. 特殊情况：康美部员工手动二次确认（overrideRoomFit=true, autoRoom=false）把头疗项目硬性安排到按摩房 M401 成功并留痕（expectedScope 直接读门店矩阵允许房型）
   const overridden = await arrange(kmCookie, { tagCode: 'K001', spaceId: massageR!.spaceId, itemId: headSpa.id, overrideRoomFit: true });
   expect(overridden.status, JSON.stringify(overridden.body)).toBe(200);
 
   const [ev] = await ctx.sql<{ detail: { roomFitOverride?: { itemName: string; expectedScope: string; actualBusinessType: string } } }[]>`
     SELECT detail FROM space_room_events WHERE space_id = ${massageR!.spaceId} AND kind = 'register' ORDER BY id DESC LIMIT 1`;
   expect(ev?.detail.roomFitOverride).toEqual({
-    itemName: '新表头疗入静套餐',
+    itemName: '新表卡诗洗护',
     expectedScope: '头疗房',
     actualBusinessType: '按摩',
   });
 
   // 8. 足浴房项目正常安排到足浴房 F401 成功且不误记跨房型覆盖
-  const normalFoot = await arrange(kmCookie, { tagCode: 'K006', spaceId: footR!.spaceId, itemId: footRoom.id });
+  const normalFoot = await arrange(kmCookie, { tagCode: 'K006', spaceId: footR!.spaceId, itemId: footRoom.id, expectedTotal: 50000 });
   expect(normalFoot.status, JSON.stringify(normalFoot.body)).toBe(200);
   const [normalEv] = await ctx.sql<{ detail: { roomFitOverride?: unknown } }[]>`
     SELECT detail FROM space_room_events WHERE space_id = ${footR!.spaceId} AND kind = 'register' ORDER BY id DESC LIMIT 1`;

@@ -3,7 +3,7 @@
 import { expect } from 'vitest';
 import { api, type TestContext } from './helpers';
 import { addItem, addTechnician, checkinTag, seqTag } from './desk-kit';
-import { importSpaces, roomKit } from './room-kit';
+import { allowAllRoomMatrix, importSpaces, roomKit } from './room-kit';
 
 const ZONES_CSV = ['楼层,区域名(中文),区域名(英文),备注', 'L3,合成SPA区,Sample SPA,合成样例'].join('\r\n');
 const SPACE_HEAD = '楼层,区域字母,编码,业态,容量(人),建议显示名,面积,编码图原始标注,备注';
@@ -34,6 +34,7 @@ export function crmRoomKit(ctx: () => TestContext, tagPrefix: string) {
     for (const no of technicians) expect((await api(c.app, c.clerk, 'POST', `/api/clockroom/technicians/${tech[no]}/state`, { action: 'sign_in' })).status).toBe(200);
     // 开房即上钟：到房核对先关掉（核对另见 room-center-v8237.test.ts）
     await kit.roomRules({ tagCheck: false });
+    await allowAllRoomMatrix(c);
     return foot;
   };
   const enter = () => checkinTag(ctx(), seqTag(tagPrefix, ++tagNo), { zone: 'female' });

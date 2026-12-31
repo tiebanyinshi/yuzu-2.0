@@ -9,7 +9,7 @@ import { afterAll, beforeAll, expect } from 'vitest';
 import { test } from './steps';
 import { api, setup, type TestContext } from './helpers';
 import { checkinTag, seqTag, addItem, addTechnician } from './desk-kit';
-import { roomKit, importSpaces } from './room-kit';
+import { allowAllRoomMatrix, roomKit, importSpaces } from './room-kit';
 
 let ctx: TestContext;
 let foot = 0;
@@ -47,6 +47,7 @@ beforeAll(async () => {
   }
   expect((await api(ctx.app, ctx.owner, 'PUT', '/api/admin/technicians/rules', { enabled: true })).status).toBe(200);
   for (const no of Object.keys(tech)) expect((await api(ctx.app, ctx.clerk, 'POST', `/api/clockroom/technicians/${tech[no]}/state`, { action: 'sign_in' })).status).toBe(200);
+  await allowAllRoomMatrix(ctx);
 });
 afterAll(async () => ctx.close());
 

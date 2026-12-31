@@ -316,7 +316,7 @@ describe('技师预约与康美开单扩钟闭环（店主 2026-12-16 确认按�
       guests: [],
       booking: null,
       wormhole: null,
-      itemCategories: null,
+      itemCategories: ['SPA身体'],
     } as unknown as RoomCard;
     const busyTech = {
       id: 12,
@@ -328,6 +328,7 @@ describe('技师预约与康美开单扩钟闭环（店主 2026-12-16 确认按�
       grade: 'professional',
       gender: 'female',
       busy: { id: 99, status: 'serving' },
+      allItems: true,
       skills: [],
       skillItems: [],
       suspendedAt: null,

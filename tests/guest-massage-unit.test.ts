@@ -40,6 +40,8 @@ describe('对客按摩双 APK 共享规则（GM1–GM6）', () => {
       showPriceOnConfirm: false,
     });
     expect(cfg).toEqual({
+      roomGroupIds: [],
+      loungeGroupIds: [],
       roomGroups: ['中医', '头疗'],
       loungeGroups: ['足部疗愈'],
       unlockTtlSeconds: 300,

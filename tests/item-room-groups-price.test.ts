@@ -81,11 +81,11 @@ describe('按摩项目分类：只列价目表的，其余停用', () => {
     expect(after.outside.map((i) => i.id).sort()).toEqual([official, fee].sort());
     expect(after.outside.find((i) => i.id === official)).toMatchObject({ kept: false, lastSoldAt: null, category: '合成SPA身体' });
     expect(after.outside.find((i) => i.id === fee)!.kept).toBe(true);
-    // 「项目与房间」的行：价目表里的板块有，正式表另建的那一类没有
+    // 「项目与房间」的行（MC2 / MC3）：来自全公司唯一项目分类里 venue_scope = 'room' 的分类，浴区分类不进矩阵
     const options = (await api<RoomCategoriesAdmin>(ctx.app, ctx.owner, 'GET', '/api/admin/room-categories')).body.itemCategoryOptions;
     expect(options).toEqual(expect.arrayContaining(['康疗', '中医']));
-    expect(options).not.toContain('合成SPA身体');
-    expect(options).not.toContain('合成包房');
+    expect(options).not.toContain('助浴');
+    expect(options).not.toContain('护理');
 
     // 停用：前台岗位没有「管理消费项目」
     expect((await stop([official], ctx.clerk)).status).toBe(403);
@@ -136,17 +136,20 @@ describe('按摩项目分类：只列价目表的，其余停用', () => {
     expect(seen.body.outside.map((i) => i.id)).toContain(stray);
     expect((await api(ctx.app, ctx.clerk, 'GET', URL)).status).toBe(403);
 
-    // 改：加、改名、排先后、归类、删，全部拒绝，什么都没变
+    // 改分类结构（加、改名、排先后、删）：必须 settings.manage，全部拒绝，什么都没变
     const before = await view();
     const tries = [
       ['POST', URL, { name: '合成店总想加的' }],
       ['PUT', `${URL}/${group}`, { name: '合成店总想改的', from: '合成权限分类' }],
       ['PUT', `${URL}/order`, { ids: before.groups.map((g) => g.id).reverse() }],
-      ['PUT', `${URL}/items`, { itemIds: [stray], groupId: group }],
       ['POST', `${URL}/${group}/delete`, {}],
     ] as const;
     for (const [method, url, body] of tries) expect((await api(ctx.app, boss, method, url, body)).status, `${method} ${url}`).toBe(403);
     expect(await view()).toEqual(before);
+
+    // 改单个项目的归类（MC3 权限收口：catalog.manage 可调项目归类）：店总允许，前台店员拒绝
+    expect((await api(ctx.app, ctx.clerk, 'PUT', `${URL}/items`, { itemIds: [stray], groupId: group })).status).toBe(403);
+    expect((await api(ctx.app, boss, 'PUT', `${URL}/items`, { itemIds: [stray], groupId: group })).status).toBe(200);
 
     // 停用：能停，记的是店总
     const n = await outsideAudits();

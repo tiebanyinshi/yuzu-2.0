@@ -1074,6 +1074,8 @@ export const ALL_MIGRATIONS: readonly string[] = [
   '1191_cabinet_parity_odd_upper.sql',
   '1192_large_group_visit_ids_cap.sql',
   '1193_large_group_visit_ids_cap_validate.sql',
+  '1194_massage_category_unification.sql',
+  '1195_massage_category_unification_validate.sql',
 ];
 
 /** 从 first（含）起到最后一个迁移：升级用例从某个版本的库升级时应该应用的迁移 */

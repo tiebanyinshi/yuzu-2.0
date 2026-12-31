@@ -47,10 +47,10 @@ const mkRoom = (code: string, businessType: string, kind: RoomCard['kind'], cate
   ...extra,
 });
 
-const mkItem = (id: number, name: string, section: string, code: string, massageRoomTypes: string[] | null): ServiceItem => ({
+const mkItem = (id: number, name: string, groupName: string, code: string, extra: Partial<ServiceItem> = {}): ServiceItem => ({
   id,
   name,
-  category: section,
+  category: groupName,
   price: 38000,
   prices: [{ tier: 'standard', price: 38000 }],
   active: true,
@@ -61,10 +61,11 @@ const mkItem = (id: number, name: string, section: string, code: string, massage
   noServiceFee: false,
   roomCategoryIds: [],
   roomSpaceIds: [],
-  roomGroupId: null,
-  roomGroup: null,
-  massageRoomTypes,
-  catalogCategory: { code, name: section, group: '按摩及助浴价格', sort: 4000 + id },
+  roomGroupId: id,
+  roomGroup: groupName,
+  roomGroupVenueScope: 'room',
+  massageRoomTypes: null,
+  catalogCategory: { code, name: groupName, group: '按摩及助浴价格', sort: 4000 + id },
   catalogCode: String(id),
   catalogManaged: true,
   strength: null,
@@ -72,16 +73,17 @@ const mkItem = (id: number, name: string, section: string, code: string, massage
   heatTherapy: false,
   popular: false,
   note: '',
+  ...extra,
 });
 
 const rooms: RoomCard[] = [
-  mkRoom('S301', 'SPA', 'service', 'c1'),
-  mkRoom('M301', '按摩', 'service', 'c2'),
-  mkRoom('T301', '头疗', 'service', 'c3'),
-  mkRoom('F301', '足浴', 'service', 'c4'),
-  mkRoom('Z301', '中医', 'service', 'c5'),
-  mkRoom('L101', '休息大厅', 'hall', 'c6'),
-  mkRoom('R01', '客房', 'hotel', 'c7'),
+  mkRoom('S301', 'SPA', 'service', 'c1', { itemCategories: ['SPA', '大堂足疗'] }),
+  mkRoom('M301', '按摩', 'service', 'c2', { itemCategories: ['大堂足疗'] }),
+  mkRoom('T301', '头疗', 'service', 'c3', { itemCategories: ['头疗', '大堂足疗'] }),
+  mkRoom('F301', '足浴', 'service', 'c4', { itemCategories: ['包房足浴', '大堂足疗'] }),
+  mkRoom('Z301', '中医', 'service', 'c5', { itemCategories: ['中医', '大堂足疗'] }),
+  mkRoom('L101', '休息大厅', 'hall', 'c6', { itemCategories: ['大堂足疗'] }),
+  mkRoom('R01', '客房', 'hotel', 'c7', { itemCategories: [] }),
 ];
 
 const categories = [
@@ -94,11 +96,12 @@ const categories = [
   { key: 'c7', name: '客房' },
 ];
 
-const spaOnlyItem = mkItem(1, '古法SPA（仅SPA）', 'SPA', 'massage.02', ['SPA']);
-const headOnlyItem = mkItem(2, '头疗入静.SPA归心套餐', 'SPA', 'massage.02', ['头疗']);
-const tcmOnlyItem = mkItem(3, '古法艾灸', '小项', 'massage.15', ['中医']);
-const footRoomItem = mkItem(4, '伊索足浴（房间）', '足疗', 'massage.13', ['足浴']);
-const lobbyFootItem = mkItem(5, '足部疗愈', '足疗', 'massage.13', ['大堂', '足浴']);
+const spaOnlyItem = mkItem(1, '古法SPA（仅SPA）', 'SPA', 'massage.02');
+const headOnlyItem = mkItem(2, '头疗入静.SPA归心套餐', '头疗', 'massage.05');
+const tcmOnlyItem = mkItem(3, '古法艾灸', '中医', 'massage.03');
+const footRoomItem = mkItem(4, '伊索足浴（房间）', '包房足浴', 'massage.13');
+const lobbyFootItem = mkItem(5, '足部疗愈', '大堂足疗', 'massage.06');
+const bathItem = mkItem(6, '泡池助浴', '助浴', 'massage.08', { roomGroupVenueScope: 'pool_bath' });
 
 const guest: RoomGuestLookup = {
   visitId: 10,
@@ -149,12 +152,14 @@ describe('支持房型筛选、大堂通用与康美部特殊跨房型规则', (
     expect(lobbyCodes).not.toContain('R01');
   });
 
-  it('特殊情况候选只列不支持的非客房房间（绝不含客房），且自动排房永不跨房型', () => {
+  it('特殊情况候选只列不支持的非客房房间（绝不含客房），浴区项目禁止跨房型，自动排房永不跨房型', () => {
     const env = baseEnv(true);
     const extras = overrideRoomPicks(env, spaOnlyItem, []);
     expect(extras.map((p) => p.room.code)).toEqual(['M301', 'T301', 'F301', 'Z301', 'L101']);
     expect(extras.every((p) => p.overrideFit && p.ok)).toBe(true);
     expect(extras.map((p) => p.room.code)).not.toContain('R01');
+    // MC2：泡池助浴 / 浴区护理严禁跨房型二次确认进任何房间
+    expect(overrideRoomPicks(env, bathItem, [])).toEqual([]);
 
     // 当唯一 SPA 房已被占用时，自动排房绝不跨到按摩房/头疗房
     const busySpaEnv = { ...env, rooms: rooms.map((r) => (r.code === 'S301' ? { ...r, status: 'in_use' as const } : r)) };
@@ -185,10 +190,10 @@ describe('支持房型筛选、大堂通用与康美部特殊跨房型规则', (
     expect(ok.problems).toEqual([]);
     expect(ok.plan[0]?.overrideRoomFit).toBe(true);
 
-    // 提醒文案含项目名、支持房型与目标房间
-    const msg = overrideRoomFitText(spaOnlyItem, rooms[1]!);
+    // 提醒文案读取本店矩阵允许房型（MC2）并含项目名、目标房间与房型
+    const msg = overrideRoomFitText(spaOnlyItem, rooms[1]!, rooms);
     expect(msg).toContain('古法SPA（仅SPA）');
-    expect(msg).toContain('SPA房');
+    expect(msg).toContain('SPA');
     expect(msg).toContain('M301');
     expect(msg).toContain('按摩');
 

@@ -37,6 +37,9 @@ export const arrangeRoom = (code: string, capacity: number | null, p: Partial<Ro
     capacity,
     guests: [],
     booking: null,
+    // MC4 显式矩阵：测试默认允许常见示例分类，单项用例需要收窄时可经 p.itemCategories 覆盖
+    itemCategories: ['足疗', '按摩', 'SPA', '头疗', '康疗', '大堂按摩', '大堂局部', '中医', '足部疗愈', '伊索足浴', 'SPA身体'],
+    preferredCategories: [],
     ...p,
   }) as unknown as RoomCard;
 
@@ -53,6 +56,7 @@ export const idleTech = (id: number, p: Partial<BoardTechnician> = {}) =>
     busy: null,
     position: id,
     grade: 'professional',
+    allItems: true,
     skills: [],
     skillItems: [],
     ...p,

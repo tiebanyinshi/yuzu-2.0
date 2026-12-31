@@ -4,6 +4,8 @@
 
 import { useState } from 'react';
 import { useQuery } from '@tanstack/react-query';
+import { CLOCK_KIND_LABELS, CLOCK_KINDS, STRENGTH_LABELS, STRENGTHS, type ClockKind, type Strength } from '@shared/catalog';
+import { MAX_PREP_MINUTES } from '@shared/clockroom';
 import {
   MASSAGE_ALL_SECTIONS,
   PRICE_CHANGE_LABELS,
@@ -17,6 +19,7 @@ import {
   priceChangeLines,
   priceEntryProblems,
   withDerivedPrice,
+  type MassageItemAux,
   type PriceCatalogEntry,
   type PriceChange,
   type PriceGender,
@@ -26,15 +29,16 @@ import {
   type PriceSheet,
   type PriceVenue,
 } from '@shared/price-catalog';
+import type { ServiceItem } from '@shared/types';
 import { centsToInput, formatYuan, parseYuan } from '@shared/money';
 import { api, ApiError, errorMessage, UncertainError } from '../../lib/api';
 import { sendErpOp } from '../../lib/erpPending';
 import { useSession } from '../../lib/session';
-import { formatDateTime, uuid } from '../../lib/utils';
+import { cn, formatDateTime, uuid } from '../../lib/utils';
 import { LoadFailed } from '../../components/LoadFailed';
 import { Dialog } from '../../components/Overlay';
-import { massageScopeLabel, massageTypeLabel, parseMassageTypes } from '@shared/massage-rooms';
 import { Badge, Button, Field, Input, MoneyInput, Notice, Segmented, Select, Skeleton, Textarea } from '../../components/ui';
+import { useItemRoomGroups } from './ItemRoomGroupsPane';
 import { DialogActions, optionList } from './formParts';
 
 /** 表单里的值都是输入框的字符串：金额按元、时长按分钟、时段按「7:30」 */
@@ -44,6 +48,7 @@ interface Form {
   name: string;
   code: string;
   section: string;
+  roomGroupId: number | null;
   category: string;
   unit: string;
   priceMode: PriceMode;
@@ -59,25 +64,33 @@ interface Form {
   windowStart: string;
   windowEnd: string;
   venues: PriceVenue[];
-  supportedRooms: string;
   gender: PriceGender | '';
   variants: { label: string; price: string }[];
   orderable: boolean;
   note: string;
   reason: string;
+  // MC5：并入按摩编辑弹窗折叠区的辅助属性
+  clockKind: 'none' | ClockKind;
+  prepMinutes: string;
+  strength: 'none' | Strength;
+  essentialOil: boolean;
+  heatTherapy: boolean;
+  popular: boolean;
+  noServiceFee: boolean;
 }
 
 const money = (c: number | null) => (c === null ? '' : centsToInput(c));
 const intText = (n: number | null) => (n === null ? '' : String(n));
 const hm = (m: number | null) => (m === null ? '' : `${Math.floor(m / 60)}:${String(m % 60).padStart(2, '0')}`);
 
-function formOf(e: PriceCatalogEntry): Form {
+function formOf(e: PriceCatalogEntry, linkedItem?: ServiceItem | null): Form {
   return {
     sheet: e.sheet,
     kind: e.kind,
     name: e.name,
     code: e.code,
     section: e.section,
+    roomGroupId: e.roomGroupId ?? linkedItem?.roomGroupId ?? null,
     category: e.category,
     unit: e.unit,
     priceMode: e.priceMode,
@@ -93,21 +106,28 @@ function formOf(e: PriceCatalogEntry): Form {
     windowStart: hm(e.windowStart),
     windowEnd: hm(e.windowEnd),
     venues: e.venues,
-    supportedRooms: e.massageRoomTypes?.map(massageTypeLabel).join('、') ?? '',
     gender: e.gender ?? '',
     variants: e.variants.map((v) => ({ label: v.label, price: money(v.priceCents) })),
     orderable: e.orderable,
     note: e.note,
     reason: '',
+    clockKind: linkedItem?.clockKind ?? 'none',
+    prepMinutes: linkedItem?.prepMinutes ? String(linkedItem.prepMinutes) : '',
+    strength: linkedItem?.strength ?? 'none',
+    essentialOil: linkedItem?.essentialOil ?? false,
+    heatTherapy: linkedItem?.heatTherapy ?? false,
+    popular: linkedItem?.popular ?? false,
+    noServiceFee: linkedItem?.noServiceFee ?? false,
   };
 }
 
-function blankEntry(sheet: PriceSheet): PriceCatalogEntry {
+function blankEntry(sheet: PriceSheet, defaultGroup?: { id: number; name: string } | null): PriceCatalogEntry {
   const kind = PRICE_SHEET_KINDS[sheet][0]!;
   return {
     sheet,
     kind,
-    section: sheet === 'massage' ? MASSAGE_ALL_SECTIONS[0] : '',
+    section: sheet === 'massage' ? (defaultGroup?.name ?? MASSAGE_ALL_SECTIONS[0]) : '',
+    ...(sheet === 'massage' && defaultGroup ? { roomGroupId: defaultGroup.id } : {}),
     category: '',
     code: '',
     name: '',
@@ -140,7 +160,7 @@ function blankEntry(sheet: PriceSheet): PriceCatalogEntry {
 }
 
 /** 填的字符串 → 条目；看不懂的数（不是空、也不是数）记成问题 */
-function entryOf(base: PriceCatalogEntry, f: Form): { entry: PriceCatalogEntry; problems: string[] } {
+function entryOf(base: PriceCatalogEntry, f: Form): { entry: PriceCatalogEntry; aux?: MassageItemAux; problems: string[] } {
   const problems: string[] = [];
   const cents = (s: string, label: string) => {
     if (!s.trim()) return null;
@@ -165,8 +185,8 @@ function entryOf(base: PriceCatalogEntry, f: Form): { entry: PriceCatalogEntry; 
   const isRate = f.priceMode === 'rate';
   const ratePct = isRate && f.ratePercent.trim() ? Number(f.ratePercent.trim().replace(/%$/, '')) : null;
   if (ratePct !== null && !Number.isFinite(ratePct)) problems.push('比例看不懂：照「10」填，表示 10%');
-  const scope = parseMassageTypes(f.section, f.supportedRooms);
-  if (f.sheet === 'massage' && scope.problem) problems.push(scope.problem);
+  const prepMinutes = whole(f.prepMinutes, '泡池准备分钟');
+  if (prepMinutes !== null && (prepMinutes < 1 || prepMinutes > MAX_PREP_MINUTES)) problems.push(`泡池准备分钟要在 1–${MAX_PREP_MINUTES} 之间`);
   const entry: PriceCatalogEntry = {
     ...base,
     sheet: f.sheet,
@@ -174,6 +194,7 @@ function entryOf(base: PriceCatalogEntry, f: Form): { entry: PriceCatalogEntry; 
     name: f.name.trim(),
     code: f.code.trim(),
     section: f.section.trim(),
+    ...(f.sheet === 'massage' ? { roomGroupId: f.roomGroupId } : {}),
     category: f.category.trim(),
     unit: f.unit.trim(),
     priceMode: f.priceMode,
@@ -189,22 +210,35 @@ function entryOf(base: PriceCatalogEntry, f: Form): { entry: PriceCatalogEntry; 
     windowStart: time(f.windowStart, '开始时刻'),
     windowEnd: time(f.windowEnd, '结束时刻'),
     venues: f.venues,
-    ...(f.sheet === 'massage' && (scope.types || base.massageRoomTypes) ? { massageRoomTypes: scope.types } : {}),
     gender: f.gender || null,
     variants: base.variants.map((v, i) => ({ ...v, priceCents: cents(f.variants[i]?.price ?? '', `分档「${v.label}」`) })),
     orderable: f.orderable,
     note: f.note.trim(),
   };
+  const aux: MassageItemAux | undefined =
+    f.sheet === 'massage'
+      ? {
+          clockKind: f.clockKind === 'none' ? null : f.clockKind,
+          prepMinutes,
+          strength: f.strength === 'none' ? null : f.strength,
+          essentialOil: f.essentialOil,
+          heatTherapy: f.heatTherapy,
+          popular: f.popular,
+          noServiceFee: f.noServiceFee,
+        }
+      : undefined;
   // 主价格由分档推出来的（轰趴房、餐饮包房、客房）按分档重算，与服务端同一个口径
   const derived = withDerivedPrice(entry);
-  return { entry: derived, problems: [...problems, ...priceEntryProblems(derived)] };
+  return { entry: derived, aux, problems: [...problems, ...priceEntryProblems(derived)] };
 }
 
 /** 新增（entry 为空，在 setId 这份里加）或修改一项。打开时才挂上、按这一项给 key：每次打开都从这一项现在的值重新填 */
 export function PriceEntryDialog({
   open,
   setId,
+  setActive = false,
   entry,
+  linkedItem = null,
   defaultSheet,
   onClose,
   onSaved,
@@ -212,7 +246,9 @@ export function PriceEntryDialog({
 }: {
   open: boolean;
   setId: number;
+  setActive?: boolean;
   entry: PriceCatalogEntry | null;
+  linkedItem?: ServiceItem | null;
   defaultSheet: PriceSheet;
   onClose: () => void;
   onSaved: (e: PriceCatalogEntry) => void;
@@ -220,14 +256,21 @@ export function PriceEntryDialog({
   onUncertain: () => void;
 }) {
   const session = useSession();
-  const [base, setBase] = useState(() => entry ?? blankEntry(defaultSheet));
-  const [form, setForm] = useState(() => formOf(base));
+  const groupQuery = useItemRoomGroups();
+  const itemGroups = groupQuery.data?.groups ?? [];
+  const defaultGroup = itemGroups[0] ?? null;
+  const [base, setBase] = useState(() => entry ?? blankEntry(defaultSheet, defaultGroup));
+  const [form, setForm] = useState(() => formOf(base, linkedItem));
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
   /** 服务端说这份价目表里已经有同名的（CY4）：弹框列出来，确认后带 confirmSameName 再提交 */
   const [sameName, setSameName] = useState<PriceSameNameItem[] | null>(null);
   const set = <K extends keyof Form>(k: K, v: Form[K]) => setForm((f) => ({ ...f, [k]: v }));
-  const { entry: next, problems } = entryOf(base, form);
+  // 若新建时项目分类列表异步回来，自动对齐默认分类 ID
+  const resolvedGroupId = form.roomGroupId ?? (form.sheet === 'massage' ? (itemGroups.find((g) => g.name === form.section)?.id ?? defaultGroup?.id ?? null) : null);
+  const resolvedSection = form.sheet === 'massage' && resolvedGroupId !== null ? (itemGroups.find((g) => g.id === resolvedGroupId)?.name ?? form.section) : form.section;
+  const effectiveForm = form.sheet === 'massage' ? { ...form, roomGroupId: resolvedGroupId, section: resolvedSection } : form;
+  const { entry: next, aux, problems } = entryOf(base, effectiveForm);
   const creating = !entry;
   const isFee = form.kind === 'service_fee';
   const save = async (confirmSameName = false) => {
@@ -237,7 +280,13 @@ export function PriceEntryDialog({
       // 每次保存用新的操作编号：先把编号和原请求记在本机并读回核对，记不下就不发（AGENTS.md「结果待确认」）
       // 同名确认后再提交也换新编号：前一次已被明确拒绝（PRICE_NAME_SAME），这是新的一笔
       const key = uuid();
-      const body = { ...next, reason: form.reason.trim(), opKey: key, ...(creating && confirmSameName ? { confirmSameName: true } : {}) };
+      const body = {
+        ...next,
+        ...(setActive && aux ? { aux } : {}),
+        reason: form.reason.trim(),
+        opKey: key,
+        ...(creating && confirmSameName ? { confirmSameName: true } : {}),
+      };
       const saved = await sendErpOp<PriceCatalogEntry>({
         key,
         type: 'price_entry',
@@ -258,11 +307,10 @@ export function PriceEntryDialog({
     }
   };
   const changeSheet = (sheet: PriceSheet) => {
-    const b = blankEntry(sheet);
+    const b = blankEntry(sheet, defaultGroup);
     setBase(b);
     setForm({ ...formOf(b), name: form.name, reason: form.reason });
   };
-  const sections: readonly string[] = form.sheet === 'massage' ? MASSAGE_ALL_SECTIONS : [];
   const extraLabel = form.sheet === 'entertainment' ? '加钟价' : '超时价';
   return (
     <Dialog
@@ -298,11 +346,32 @@ export function PriceEntryDialog({
         <Field label="原始编号" htmlFor="pe-code" hint="表格里的原始编号，可不填；与项目编码无关">
           <Input id="pe-code" value={form.code} maxLength={12} onChange={(e) => set('code', e.target.value)} />
         </Field>
-        {sections.length > 0 ? (
-          <Field label="板块" htmlFor="pe-section">
-            <Select id="pe-section" value={form.section} onChange={(e) => set('section', e.target.value)} data-testid="price-entry-section">
-              {optionList(sections, (s) => [s, s])}
-            </Select>
+        {form.sheet === 'massage' ? (
+          <Field label="项目分类" htmlFor="pe-section" hint="来自「价目与套餐 → 项目分类」唯一主源；排房请在「房间 → 项目与房间」设置">
+            {itemGroups.length > 0 ? (
+              <Select
+                id="pe-section"
+                value={resolvedGroupId !== null ? String(resolvedGroupId) : `name:${form.section}`}
+                onChange={(e) => {
+                  const v = e.target.value;
+                  if (v.startsWith('name:')) {
+                    setForm((f) => ({ ...f, roomGroupId: null, section: v.slice(5) }));
+                  } else {
+                    const id = Number(v);
+                    const g = itemGroups.find((x) => x.id === id);
+                    setForm((f) => ({ ...f, roomGroupId: id, section: g?.name ?? f.section }));
+                  }
+                }}
+                data-testid="price-entry-section"
+              >
+                {resolvedGroupId === null && form.section && <option value={`name:${form.section}`}>{form.section}（未建档，保存后自动建类）</option>}
+                {optionList(itemGroups, (g) => [String(g.id), g.name])}
+              </Select>
+            ) : (
+              <Select id="pe-section" value={form.section} onChange={(e) => set('section', e.target.value)} data-testid="price-entry-section">
+                {optionList(MASSAGE_ALL_SECTIONS, (s) => [s, s])}
+              </Select>
+            )}
           </Field>
         ) : (
           <Field label="类型" htmlFor="pe-section" hint="表格里「类型」一列，可不填">
@@ -409,7 +478,7 @@ export function PriceEntryDialog({
           <>
             <div className="flex flex-col gap-1.5">
               <span className="text-[13px] font-semibold text-ink-2">
-                适用房型<span className="ml-1.5 text-[12px] font-normal text-ink-3">只作记录；能在哪做看「支持房型」和「房间 → 项目与房间」</span>
+                适用场所说明<span className="ml-1.5 text-[12px] font-normal text-ink-3">仅作文本记录；实际排房唯一看「房间 → 项目与房间」矩阵</span>
               </span>
               <div className="flex flex-wrap gap-3 text-[13px]">
                 {(Object.keys(PRICE_VENUE_LABELS) as PriceVenue[]).map((v) => (
@@ -420,15 +489,60 @@ export function PriceEntryDialog({
                 ))}
               </div>
             </div>
-            <Field label="支持房型" htmlFor="pe-supported-rooms" hint={`留空按板块匹配 · ${massageScopeLabel(form.section)}（填「大堂」表示所有非客房房间都支持）`}>
-              <Input id="pe-supported-rooms" placeholder="如 SPA、按摩、头疗房 或 大堂/足浴房" value={form.supportedRooms} onChange={(e) => set('supportedRooms', e.target.value)} />
-            </Field>
             <Field label="适用性别" htmlFor="pe-gender">
               <Select id="pe-gender" value={form.gender} onChange={(e) => set('gender', e.target.value as PriceGender | '')}>
                 <option value="">不限</option>
                 {optionList(Object.keys(PRICE_GENDER_LABELS) as PriceGender[], (g) => [g, PRICE_GENDER_LABELS[g]])}
               </Select>
             </Field>
+            {setActive && (
+              <details className="rounded-lg border border-line bg-paper/60 p-3 sm:col-span-2" data-testid="price-entry-aux">
+                <summary className="cursor-pointer text-[13px] font-semibold text-ink-2">项目辅助属性（钟型、力道、精油、热疗、泡池准备、服务费）</summary>
+                <div className="mt-3 grid gap-3 sm:grid-cols-2">
+                  <Field label="钟型" hint="留空按时长与单双钟分界自动判断">
+                    <Segmented
+                      value={form.clockKind}
+                      onChange={(v) => set('clockKind', v)}
+                      ariaLabel="钟型"
+                      options={[{ value: 'none' as const, label: '自动' }, ...CLOCK_KINDS.map((k) => ({ value: k, label: CLOCK_KIND_LABELS[k] }))]}
+                    />
+                  </Field>
+                  <Field label="泡池准备（分钟）" htmlFor="pe-prep" hint="选填，留空按区域默认">
+                    <Input id="pe-prep" inputMode="numeric" value={form.prepMinutes} onChange={(e) => set('prepMinutes', e.target.value.replace(/[^\d]/g, ''))} className="num" placeholder="默认" />
+                  </Field>
+                  <Field label="力道标签" className="sm:col-span-2">
+                    <Segmented
+                      value={form.strength}
+                      onChange={(v) => set('strength', v)}
+                      ariaLabel="力道"
+                      options={[{ value: 'none' as const, label: '不标注' }, ...STRENGTHS.map((v) => ({ value: v, label: STRENGTH_LABELS[v] }))]}
+                    />
+                  </Field>
+                  <div className="flex flex-wrap gap-2 sm:col-span-2">
+                    {(
+                      [
+                        ['精油', form.essentialOil, (v: boolean) => set('essentialOil', v)],
+                        ['热疗', form.heatTherapy, (v: boolean) => set('heatTherapy', v)],
+                        ['超人气', form.popular, (v: boolean) => set('popular', v)],
+                        ['不收服务费', form.noServiceFee, (v: boolean) => set('noServiceFee', v)],
+                      ] as const
+                    ).map(([label, on, setOn]) => (
+                      <button
+                        key={label}
+                        type="button"
+                        role="switch"
+                        aria-checked={on}
+                        onClick={() => setOn(!on)}
+                        className={cn('tap relative h-9 rounded-full border px-3.5 text-[13px] font-semibold', on ? 'border-pine bg-pine-tint text-pine' : 'border-line bg-card text-ink-2')}
+                      >
+                        {on ? '✓ ' : ''}
+                        {label}
+                      </button>
+                    ))}
+                  </div>
+                </div>
+              </details>
+            )}
           </>
         )}
         {!isFee && (

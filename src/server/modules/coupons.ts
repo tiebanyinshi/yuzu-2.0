@@ -58,6 +58,7 @@ import { nextDocNo } from '../lib/tx';
 import { businessDay } from './settings';
 import { systemStaffId } from './system-staff';
 import { ctxOf } from '../lib/context';
+import { itemRoomGroupOptions } from './item-room-groups';
 import { roomFeeDepartments } from './room-fee-plans';
 
 // ───────────────────────── 模板 ─────────────────────────
@@ -71,6 +72,7 @@ const TemplateFields = z.object({
   threshold: cents('门槛').max(100_000_000, '门槛过大').default(0),
   scope: z.enum(COUPON_SCOPES, '请选择适用范围').default('all'),
   scopeCategories: z.array(z.string().trim().min(1).max(64)).max(30, '最多选 30 个部门').default([]),
+  scopeCategoryIds: z.array(z.number().int().positive()).max(40, '最多选 40 个项目分类').default([]),
   scopeItems: z.array(z.number().int().positive()).max(100, '最多选 100 个项目').default([]),
   exchangeItemId: z.number().int().positive().nullable().default(null),
   exchangeTicketTypeId: z.number().int().positive().nullable().default(null),
@@ -109,7 +111,7 @@ const TemplateInput = TemplateFields.superRefine((t, c) => {
   if (t.kind === 'bogo' && ![t.giftMaterialId, t.giftQtyMilli, t.giftWarehouseId].every((v) => v === null) && [t.giftMaterialId, t.giftQtyMilli, t.giftWarehouseId].some((v) => v === null)) {
     issue('赠品出库要选物料、填每份出库数量、选出哪个仓（不出库就都不填）', 'giftMaterialId');
   }
-  if (t.kind !== 'exchange' && t.scope === 'categories' && t.scopeCategories.length === 0) issue('请选择适用的部门', 'scopeCategories');
+  if (t.kind !== 'exchange' && t.scope === 'categories' && t.scopeCategories.length === 0 && t.scopeCategoryIds.length === 0) issue('请选择适用的部门或项目分类', 'scopeCategories');
   if (t.kind !== 'exchange' && t.scope === 'items' && t.scopeItems.length === 0) issue('请选择适用的项目', 'scopeItems');
   if (t.validity === 'fixed' && (!t.validFrom || !t.validTo)) issue('请填写起止日期', 'validFrom');
   if (t.validity === 'fixed' && t.validFrom && t.validTo && t.validFrom > t.validTo) issue('结束日期不能早于开始日期', 'validTo');
@@ -136,6 +138,7 @@ function normalizeTerms(t: z.infer<typeof TemplateFields>) {
     threshold: itemBound ? 0 : t.threshold,
     scope: itemBound ? ('all' as const) : t.scope,
     scopeCategories: !itemBound && t.scope === 'categories' ? [...new Set(t.scopeCategories)] : [],
+    scopeCategoryIds: !itemBound && t.scope === 'categories' ? [...new Set(t.scopeCategoryIds)].sort((a, b) => a - b) : [],
     scopeItems: !itemBound && t.scope === 'items' ? [...new Set(t.scopeItems)].sort((a, b) => a - b) : [],
     // 买一赠一：赠的项目不填就是买的那一个
     exchangeItemId: exchange ? t.exchangeItemId : bogo ? (t.exchangeItemId ?? t.buyItemId) : null,
@@ -161,6 +164,25 @@ function normalizeTerms(t: z.infer<typeof TemplateFields>) {
   };
 }
 type Normalized = ReturnType<typeof normalizeTerms>;
+
+async function resolveScopeCategories(db: Db, t: Normalized): Promise<Normalized> {
+  if (t.scope !== 'categories') return t;
+  const allGroups = await itemRoomGroupOptions(db);
+  const byId = new Map(allGroups.map((g) => [g.id, g.name]));
+  const byName = new Map(allGroups.map((g) => [g.name, g.id]));
+  if (t.scopeCategoryIds.length && t.scopeCategoryIds.some((id) => !byId.has(id))) {
+    throw badRequest('有选中的项目分类不存在，请刷新后重选', { field: 'scopeCategoryIds' });
+  }
+  const idSet = new Set(t.scopeCategoryIds);
+  for (const name of t.scopeCategories) {
+    const gid = byName.get(name);
+    if (gid !== undefined) idSet.add(gid);
+  }
+  const scopeCategoryIds = [...idSet].sort((a, b) => a - b);
+  // 保持 scope_categories 非空（满足现有 CHECK 约束），并镜像当前唯一分类名
+  const scopeCategories = [...new Set([...scopeCategoryIds.map((id) => byId.get(id)!), ...t.scopeCategories])];
+  return { ...t, scopeCategoryIds, scopeCategories };
+}
 
 async function assertRefs(db: Db, t: Normalized) {
   if (t.storeIds.length) {
@@ -189,7 +211,12 @@ async function assertRefs(db: Db, t: Normalized) {
 }
 
 const TEMPLATE_SELECT = (db: Db) => db`
-  SELECT t.id, t.name, t.kind, t.face_value, t.rate_percent, t.max_off, t.threshold, t.scope, t.scope_categories, t.scope_items,
+  SELECT t.id, t.name, t.kind, t.face_value, t.rate_percent, t.max_off, t.threshold, t.scope, t.scope_categories, t.scope_category_ids, t.scope_items,
+         (SELECT coalesce(json_object_agg(g.id, g.name), '{}'::json) FROM item_room_groups g) AS group_names,
+         (SELECT coalesce(array_agg(DISTINCT x), '{}'::text[]) FROM (
+           SELECT unnest(ARRAY['门票', '客房', '未分类', '其他（手动金额、赔偿等）']) AS x
+           UNION SELECT category FROM service_items WHERE NOT technician_required AND room_group_id IS NULL AND btrim(category) <> ''
+         ) s) AS non_group_categories,
          t.exchange_item_id, t.exchange_ticket_type_id, t.buy_item_id, t.validity, t.valid_from, t.valid_to, t.valid_days, t.levels, t.note, t.active,
          t.version, t.created_at, s.display_name AS created_by_name, xi.name AS exchange_item_name, xt.name AS exchange_ticket_name, bi.name AS buy_item_name,
          t.gift_material_id, t.gift_qty_milli, t.gift_warehouse_id, gm.name AS gift_material_name, gm.inventory_unit AS gift_unit,
@@ -212,6 +239,8 @@ type TemplateRow = Omit<CouponTemplate, 'summary' | 'giftOutText'> & {
   giftMaterialName: string | null;
   giftUnit: string | null;
   giftWarehouseName: string | null;
+  groupNames?: Record<string, string>;
+  nonGroupCategories?: string[];
 };
 
 const termsOf = (t: CouponTerms): CouponTerms => ({
@@ -222,6 +251,7 @@ const termsOf = (t: CouponTerms): CouponTerms => ({
   threshold: Number(t.threshold),
   scope: t.scope,
   scopeCategories: t.scopeCategories,
+  scopeCategoryIds: (t.scopeCategoryIds ?? []).map(Number),
   scopeItems: t.scopeItems.map(Number),
   exchangeItemId: t.exchangeItemId === null ? null : Number(t.exchangeItemId),
   exchangeTicketTypeId: t.exchangeTicketTypeId === null ? null : Number(t.exchangeTicketTypeId),
@@ -233,21 +263,27 @@ const termsOf = (t: CouponTerms): CouponTerms => ({
   designatedOnly: t.designatedOnly ?? false,
   stackable: t.stackable ?? false,
 });
-const summaryOf = (t: CouponTerms & { exchangeItemName?: string | null; exchangeTicketName?: string | null; buyItemName?: string | null }) =>
-  couponTermsText(termsOf(t), {
+const summaryOf = (
+  t: CouponTerms & { exchangeItemName?: string | null; exchangeTicketName?: string | null; buyItemName?: string | null; groupNames?: Record<string, string>; nonGroupCategories?: string[] },
+) => {
+  const gMap = t.groupNames ? Object.fromEntries(Object.entries(t.groupNames).map(([k, v]) => [Number(k), v])) : undefined;
+  return couponTermsText(termsOf(t), {
     items: {
       ...(t.exchangeItemId !== null && t.exchangeItemName ? { [Number(t.exchangeItemId)]: t.exchangeItemName } : {}),
       ...(t.buyItemId !== null && t.buyItemName ? { [Number(t.buyItemId)]: t.buyItemName } : {}),
     },
     ticketTypes: t.exchangeTicketTypeId !== null && t.exchangeTicketName ? { [Number(t.exchangeTicketTypeId)]: t.exchangeTicketName } : {},
+    ...(gMap ? { groupNames: gMap } : {}),
+    ...(t.nonGroupCategories ? { nonGroupCategories: new Set(t.nonGroupCategories) } : {}),
   });
+};
 
 /** 「出 苏打水 1 瓶（水吧小仓）」：数量是库存单位的千分之一 */
 const giftOutText = (r: TemplateRow) =>
   r.giftMaterialId === null || r.giftQtyMilli === null ? null : `出 ${r.giftMaterialName ?? '物料'} ${Number(r.giftQtyMilli) / 1000} ${r.giftUnit ?? ''}（${r.giftWarehouseName ?? '仓'}）`;
 
 function toTemplate(r: TemplateRow): CouponTemplate {
-  const { exchangeItemName: _i, exchangeTicketName: _t, buyItemName: _b, giftMaterialName: _m, giftUnit: _u, giftWarehouseName: _w, ...rest } = r;
+  const { exchangeItemName: _i, exchangeTicketName: _t, buyItemName: _b, giftMaterialName: _m, giftUnit: _u, giftWarehouseName: _w, groupNames: _g, nonGroupCategories: _ng, ...rest } = r;
   return {
     ...rest,
     ...termsOf(r),
@@ -298,24 +334,25 @@ export async function createTemplate(deps: Deps, raw: unknown, ctx: OpContext, g
     deps.sql.begin(async (tx) => {
       // 与「确认作废」串行：已作废的编号整笔拒绝（结果待确认，Codex 复审 6c3765c）；签赠券类型（8.1.9）用自己的业务类型
       await assertNotFenced(tx, clientKey, gift ? 'gift_type' : 'coupon_template', erpOpAbandoned);
-      await assertRefs(tx, t);
+      const resolved = await resolveScopeCategories(tx, t);
+      await assertRefs(tx, resolved);
       const [row] = await tx<{ id: number }[]>`
-        INSERT INTO coupon_templates (name, kind, face_value, rate_percent, max_off, threshold, scope, scope_categories, scope_items,
+        INSERT INTO coupon_templates (name, kind, face_value, rate_percent, max_off, threshold, scope, scope_categories, scope_category_ids, scope_items,
                                       exchange_item_id, exchange_ticket_type_id, buy_item_id, gift_material_id, gift_qty_milli, gift_warehouse_id,
                                       validity, valid_from, valid_to, valid_days, levels, note, active, created_by, client_key,
                                       gift, gift_segment, gift_content, gift_rules, weekdays, time_from, time_to, store_ids, designated_only, stackable)
-        VALUES (${t.name}, ${t.kind}, ${t.faceValue}, ${t.ratePercent}, ${t.maxOff}, ${t.threshold}, ${t.scope}, ${t.scopeCategories}::text[],
-                ${t.scopeItems}::bigint[], ${t.exchangeItemId}, ${t.exchangeTicketTypeId}, ${t.buyItemId}, ${t.giftMaterialId}, ${t.giftQtyMilli}, ${t.giftWarehouseId},
-                ${t.validity}, ${t.validFrom}, ${t.validTo}, ${t.validDays}, ${t.levels}::smallint[], ${t.note}, ${t.active}, ${ctx.actor.id}, ${clientKey},
+        VALUES (${resolved.name}, ${resolved.kind}, ${resolved.faceValue}, ${resolved.ratePercent}, ${resolved.maxOff}, ${resolved.threshold}, ${resolved.scope}, ${resolved.scopeCategories}::text[],
+                ${resolved.scopeCategoryIds}::bigint[], ${resolved.scopeItems}::bigint[], ${resolved.exchangeItemId}, ${resolved.exchangeTicketTypeId}, ${resolved.buyItemId}, ${resolved.giftMaterialId}, ${resolved.giftQtyMilli}, ${resolved.giftWarehouseId},
+                ${resolved.validity}, ${resolved.validFrom}, ${resolved.validTo}, ${resolved.validDays}, ${resolved.levels}::smallint[], ${resolved.note}, ${resolved.active}, ${ctx.actor.id}, ${clientKey},
                 ${!!gift}, ${gift?.segment ?? ''}, ${gift?.content ?? ''}, ${gift?.rules ?? ''},
-                ${t.weekdays}::smallint[], ${t.timeFrom}, ${t.timeTo}, ${t.storeIds}::bigint[], ${t.designatedOnly}, ${t.stackable})
+                ${resolved.weekdays}::smallint[], ${resolved.timeFrom}, ${resolved.timeTo}, ${resolved.storeIds}::bigint[], ${resolved.designatedOnly}, ${resolved.stackable})
         RETURNING id`;
       await writeAudit(tx, {
         staffId: ctx.actor.id,
         action: gift ? 'gift_type' : 'coupon_template_saved',
         targetType: 'coupon_template',
         targetId: row!.id,
-        detail: { created: t, ...(gift ? { gift } : {}) },
+        detail: { created: resolved, ...(gift ? { gift } : {}) },
         ip: ctx.ip,
       });
       return row!.id;
@@ -329,7 +366,7 @@ const LOCKED_KEYS = ['kind', 'faceValue', 'ratePercent', 'maxOff', 'exchangeItem
  * 使用条件（8.1.44，《前台系统开发》）：发过券以后也能改、马上生效——结账核对按模板此刻的条件算，没用掉的券都跟着变；
  * 改了的写进审计（改前、改后、已发几张）
  */
-const USAGE_KEYS = ['threshold', 'scope', 'scopeCategories', 'scopeItems', 'weekdays', 'timeFrom', 'timeTo', 'storeIds', 'designatedOnly', 'stackable'] as const;
+const USAGE_KEYS = ['threshold', 'scope', 'scopeCategories', 'scopeCategoryIds', 'scopeItems', 'weekdays', 'timeFrom', 'timeTo', 'storeIds', 'designatedOnly', 'stackable'] as const;
 
 /**
  * 改模板：带版本号（对不上拒绝）；发过券的只能改名称、备注、停用与使用条件（8.1.44：门槛、范围、星期、时段、门店、点钟）。
@@ -349,8 +386,9 @@ export async function updateTemplate(deps: Deps, id: number, raw: unknown, ctx: 
     // 排他锁之后再数一次已发的券（发券对模板加共享锁，排在这之前的已经提交）
     const [counted] = await tx<{ issued: number }[]>`SELECT count(*)::int AS issued FROM coupons WHERE template_id = ${id}`;
     const issued = counted!.issued;
+    const resolved = await resolveScopeCategories(tx, t);
     const before = { ...termsOf(cur), validity: cur.validity, validFrom: cur.validFrom, validTo: cur.validTo, validDays: cur.validDays, levels: cur.levels.map(Number) };
-    const differs = (k: (typeof LOCKED_KEYS)[number] | (typeof USAGE_KEYS)[number]) => JSON.stringify(before[k]) !== JSON.stringify(t[k]);
+    const differs = (k: (typeof LOCKED_KEYS)[number] | (typeof USAGE_KEYS)[number]) => JSON.stringify(before[k]) !== JSON.stringify(resolved[k]);
     const lockedChanged = LOCKED_KEYS.filter(differs);
     const usageChanged = USAGE_KEYS.filter(differs);
     const changed = [...lockedChanged, ...usageChanged];
@@ -359,16 +397,16 @@ export async function updateTemplate(deps: Deps, id: number, raw: unknown, ctx: 
         fields: lockedChanged,
       });
     }
-    await assertRefs(tx, t);
+    await assertRefs(tx, resolved);
     await tx`
-      UPDATE coupon_templates SET name = ${t.name}, kind = ${t.kind}, face_value = ${t.faceValue}, rate_percent = ${t.ratePercent}, max_off = ${t.maxOff},
-             threshold = ${t.threshold}, scope = ${t.scope}, scope_categories = ${t.scopeCategories}::text[], scope_items = ${t.scopeItems}::bigint[],
-             exchange_item_id = ${t.exchangeItemId}, exchange_ticket_type_id = ${t.exchangeTicketTypeId}, buy_item_id = ${t.buyItemId},
-             gift_material_id = ${t.giftMaterialId}, gift_qty_milli = ${t.giftQtyMilli}, gift_warehouse_id = ${t.giftWarehouseId}, validity = ${t.validity},
-             valid_from = ${t.validFrom}, valid_to = ${t.validTo}, valid_days = ${t.validDays}, levels = ${t.levels}::smallint[], note = ${t.note},
-             active = ${t.active}, version = version + 1, updated_at = now(),
-             weekdays = ${t.weekdays}::smallint[], time_from = ${t.timeFrom}, time_to = ${t.timeTo}, store_ids = ${t.storeIds}::bigint[],
-             designated_only = ${t.designatedOnly}, stackable = ${t.stackable}
+      UPDATE coupon_templates SET name = ${resolved.name}, kind = ${resolved.kind}, face_value = ${resolved.faceValue}, rate_percent = ${resolved.ratePercent}, max_off = ${resolved.maxOff},
+             threshold = ${resolved.threshold}, scope = ${resolved.scope}, scope_categories = ${resolved.scopeCategories}::text[], scope_category_ids = ${resolved.scopeCategoryIds}::bigint[], scope_items = ${resolved.scopeItems}::bigint[],
+             exchange_item_id = ${resolved.exchangeItemId}, exchange_ticket_type_id = ${resolved.exchangeTicketTypeId}, buy_item_id = ${resolved.buyItemId},
+             gift_material_id = ${resolved.giftMaterialId}, gift_qty_milli = ${resolved.giftQtyMilli}, gift_warehouse_id = ${resolved.giftWarehouseId}, validity = ${resolved.validity},
+             valid_from = ${resolved.validFrom}, valid_to = ${resolved.validTo}, valid_days = ${resolved.validDays}, levels = ${resolved.levels}::smallint[], note = ${resolved.note},
+             active = ${resolved.active}, version = version + 1, updated_at = now(),
+             weekdays = ${resolved.weekdays}::smallint[], time_from = ${resolved.timeFrom}, time_to = ${resolved.timeTo}, store_ids = ${resolved.storeIds}::bigint[],
+             designated_only = ${resolved.designatedOnly}, stackable = ${resolved.stackable}
              ${gift ? tx`, gift_segment = ${gift.segment}, gift_content = ${gift.content}, gift_rules = ${gift.rules}` : tx``}
       WHERE id = ${id}`;
     await writeAudit(tx, {
@@ -377,8 +415,8 @@ export async function updateTemplate(deps: Deps, id: number, raw: unknown, ctx: 
       targetType: 'coupon_template',
       targetId: id,
       detail: {
-        name: t.name,
-        active: t.active,
+        name: resolved.name,
+        active: resolved.active,
         changed: changed.length ? changed : undefined,
         nameBefore: cur.name,
         activeBefore: cur.active,
@@ -394,11 +432,11 @@ export async function updateTemplate(deps: Deps, id: number, raw: unknown, ctx: 
         targetType: 'coupon_template',
         targetId: id,
         detail: {
-          name: t.name,
+          name: resolved.name,
           issued,
           fields: usageChanged,
           before: Object.fromEntries(usageChanged.map((k) => [k, before[k]])),
-          after: Object.fromEntries(usageChanged.map((k) => [k, t[k]])),
+          after: Object.fromEntries(usageChanged.map((k) => [k, resolved[k]])),
         },
         ip: ctx.ip,
       });
@@ -425,7 +463,7 @@ export interface LockedTemplate extends CouponTerms {
 /** 读模板；lock 时加共享锁（发券前加，改模板加排他锁，两边串行），不加锁的只用于只读判断 */
 async function readTemplate(db: Db, id: number, lock: boolean): Promise<LockedTemplate | null> {
   const [t] = await db<LockedTemplate[]>`
-    SELECT id, name, kind, face_value, rate_percent, max_off, threshold, scope, scope_categories, scope_items, exchange_item_id, exchange_ticket_type_id,
+    SELECT id, name, kind, face_value, rate_percent, max_off, threshold, scope, scope_categories, scope_category_ids, scope_items, exchange_item_id, exchange_ticket_type_id,
            buy_item_id, validity, valid_from, valid_to, valid_days, levels, active, gift, stackable
     FROM coupon_templates WHERE id = ${id} ${lock ? db`FOR SHARE` : db``}`;
   return t ? { ...t, ...termsOf(t), levels: t.levels.map(Number) } : null;
@@ -1102,7 +1140,13 @@ export async function deactivateRule(deps: Deps, id: number, ctx: OpContext): Pr
 
 const COUPON_SELECT = (db: Db) => db`
   SELECT c.id, c.code, c.template_id, t.name AS template_name, t.kind, t.face_value, t.rate_percent, t.max_off, t.threshold, t.scope,
-         t.scope_categories, t.scope_items, t.exchange_item_id, t.exchange_ticket_type_id, xi.name AS exchange_item_name, xt.name AS exchange_ticket_name,
+         t.scope_categories, t.scope_category_ids, t.scope_items,
+         (SELECT coalesce(json_object_agg(g.id, g.name), '{}'::json) FROM item_room_groups g) AS group_names,
+         (SELECT coalesce(array_agg(DISTINCT x), '{}'::text[]) FROM (
+           SELECT unnest(ARRAY['门票', '客房', '未分类', '其他（手动金额、赔偿等）']) AS x
+           UNION SELECT category FROM service_items WHERE NOT technician_required AND room_group_id IS NULL AND btrim(category) <> ''
+         ) s) AS non_group_categories,
+         t.exchange_item_id, t.exchange_ticket_type_id, xi.name AS exchange_item_name, xt.name AS exchange_ticket_name,
          t.buy_item_id, bi.name AS buy_item_name,
          -- 8.1.40 券的使用限制：已发的券、无记名券、小程序领到的券说明里也要写（合并前 Codex 审查 fca1ba4）
          t.weekdays, t.time_from, t.time_to, t.store_ids, t.designated_only,
@@ -1116,7 +1160,8 @@ const COUPON_SELECT = (db: Db) => db`
   LEFT JOIN service_items bi ON bi.id = t.buy_item_id`;
 
 // 买一赠一券的说明要「买 X 送 Y」：带上买的项目与名称（8.0.4 独立验收 P2：原来已发的券只写「买 指定项目」）
-type CouponDbRow = Omit<CouponRow, 'summary' | 'state'> & CouponTerms & { exchangeItemName: string | null; exchangeTicketName: string | null; buyItemName: string | null };
+type CouponDbRow = Omit<CouponRow, 'summary' | 'state'> &
+  CouponTerms & { exchangeItemName: string | null; exchangeTicketName: string | null; buyItemName: string | null; groupNames?: Record<string, string>; nonGroupCategories?: string[] };
 
 export function toCouponRow(r: CouponDbRow, today: string): CouponRow {
   return {
@@ -1165,7 +1210,13 @@ export async function memberCoupons(db: Db, memberId: number, today: string): Pr
 
 const BATCH_SELECT = (db: Db) => db`
   SELECT i.id, i.issue_no, i.template_id, t.name AS template_name, t.kind, t.face_value, t.rate_percent, t.max_off, t.threshold, t.scope,
-         t.scope_categories, t.scope_items, t.exchange_item_id, t.exchange_ticket_type_id, xi.name AS exchange_item_name, xt.name AS exchange_ticket_name,
+         t.scope_categories, t.scope_category_ids, t.scope_items,
+         (SELECT coalesce(json_object_agg(g.id, g.name), '{}'::json) FROM item_room_groups g) AS group_names,
+         (SELECT coalesce(array_agg(DISTINCT x), '{}'::text[]) FROM (
+           SELECT unnest(ARRAY['门票', '客房', '未分类', '其他（手动金额、赔偿等）']) AS x
+           UNION SELECT category FROM service_items WHERE NOT technician_required AND room_group_id IS NULL AND btrim(category) <> ''
+         ) s) AS non_group_categories,
+         t.exchange_item_id, t.exchange_ticket_type_id, xi.name AS exchange_item_name, xt.name AS exchange_ticket_name,
          t.buy_item_id, bi.name AS buy_item_name, t.weekdays, t.time_from, t.time_to, t.store_ids, t.designated_only,
          i.quantity, i.reason AS note, i.issued_at, s.display_name AS issued_by_name,
          (SELECT min(valid_from) FROM coupons WHERE issue_id = i.id) AS valid_from, (SELECT max(valid_to) FROM coupons WHERE issue_id = i.id) AS valid_to,
@@ -1179,6 +1230,8 @@ type BatchRow = Omit<CouponBatch, 'summary' | 'counts'> &
     exchangeItemName: string | null;
     exchangeTicketName: string | null;
     buyItemName: string | null;
+    groupNames?: Record<string, string>;
+    nonGroupCategories?: string[];
     coupons: { status: 'available' | 'used' | 'voided'; validFrom: string; validTo: string }[];
   };
 
@@ -1213,14 +1266,19 @@ export async function getBatch(db: Db, id: number, today: string): Promise<Coupo
 }
 
 export async function couponMeta(db: Db): Promise<CouponMeta> {
-  const items = await db<CouponMeta['items']>`SELECT id, name, coalesce(nullif(category, ''), '未分类') AS category, active FROM service_items ORDER BY active DESC, category, name`;
-  const ticketTypes = await db<CouponMeta['ticketTypes']>`SELECT id, name, active FROM ticket_types ORDER BY active DESC, sort_order, id`;
-  const plans = await db<CouponMeta['plans']>`SELECT id, name, pay_amount, bonus_amount, active FROM recharge_plans ORDER BY active DESC, sort_order, id`;
-  const rules = await loadMembershipRules(db);
-  // 5e-1（JG21）：按价格表收的房费记成各房间类型的部门，新券能选
-  const categories = ['门票', '客房', ...(await roomFeeDepartments(db)), ...new Set(items.map((i) => i.category).filter((c) => c !== '未分类')), '未分类', '其他（手动金额、赔偿等）'];
+  const [items, ticketTypes, plans, rules, roomDepts, itemRoomGroups] = await Promise.all([
+    db<CouponMeta['items']>`SELECT id, name, coalesce(nullif(category, ''), '未分类') AS category, active FROM service_items ORDER BY active DESC, category, name`,
+    db<CouponMeta['ticketTypes']>`SELECT id, name, active FROM ticket_types ORDER BY active DESC, sort_order, id`,
+    db<CouponMeta['plans']>`SELECT id, name, pay_amount, bonus_amount, active FROM recharge_plans ORDER BY active DESC, sort_order, id`,
+    loadMembershipRules(db),
+    roomFeeDepartments(db),
+    itemRoomGroupOptions(db),
+  ]);
+  // 5e-1（JG21）：按价格表收的房费记成各房间类型的部门，新券能选；按摩项目分类另由 itemRoomGroups 按 ID 供选
+  const categories = ['门票', '客房', ...roomDepts, ...new Set(items.map((i) => i.category).filter((c) => c !== '未分类')), '未分类', '其他（手动金额、赔偿等）'];
   return {
     categories: [...new Set(categories)],
+    itemRoomGroups: itemRoomGroups.map((g) => ({ id: g.id, name: g.name, venueScope: g.venueScope })),
     items,
     ticketTypes,
     plans,

@@ -12,7 +12,6 @@ import {
   DEFAULT_TECHNICIAN_RULES,
   gradeLabel,
   RANKING_REFRESH_CHOICES,
-  skillsLimited,
   skillsText,
   type CallType,
   type TechnicianAdmin,
@@ -236,7 +235,7 @@ function RosterCard() {
               <Badge tone={t.gender === 'female' ? 'clay' : 'lake'}>{t.gender === 'female' ? '女' : '男'}</Badge>
               <Badge tone={t.grade === 'premium' ? 'yuzu' : t.grade === 'professional' ? 'pine' : 'neutral'}>{gradeLabel(t.grade)}</Badge>
               <span className="min-w-0 flex-1 truncate text-[12.5px] text-ink-3">
-                {skillsLimited(t) ? `可做：${skillsText(t)}` : '可做全部需要技师的项目'}
+                {t.allItems ? '可做全部需要技师的项目' : `可做：${skillsText(t)}`}
                 {t.note && ` · ${t.note}`}
               </span>
               <span className="text-[12px] text-ink-4">{t.lineCount ? `已挂 ${t.lineCount} 项` : '还没有挂过'}</span>

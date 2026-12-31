@@ -90,30 +90,37 @@ test('编辑技师「能做的项目」：只列要技师的项目，按单个�
     const ok = await dispatch(v, '41', { itemId: swedish, tier: 'professional', expectedTotal: 39800 });
     expect(ok.status, JSON.stringify(ok.body)).toBe(200);
   });
-  await step('整类已经勾了的不再单独记；不要技师的、不存在的项目拒绝；不带 skillItemIds 的（导入、旧页面）不动原来的', async () => {
+  await step('纯单品存储（MC1）：不再折叠为整类；不要技师的、不存在的项目拒绝；不带 skillItemIds 不动原来的；清空 = 0 项，allItems = 全能', async () => {
     await newTech('42', { skills: ['SPA'], skillItemIds: [swedish, foot] });
-    expect(await mine('42')).toMatchObject({ skills: ['SPA'], skillItems: [{ id: foot, name: '合成足疗', category: '足疗' }] });
+    expect(await mine('42')).toMatchObject({
+      allItems: false,
+      skills: [],
+      skillItems: [expect.objectContaining({ id: swedish, name: '瑞典舒压全身按摩', category: 'SPA' }), expect.objectContaining({ id: foot, name: '合成足疗', category: '足疗' })],
+    });
     for (const bad of [[cola], [999_999]]) {
-      const r = await put('42', { skills: [], skillItemIds: bad });
+      const r = await put('42', { skillItemIds: bad });
       expect(r.status).toBe(400);
       expect(r.body.error.message).toContain('能做的项目里有已经不在、或不需要技师的项目');
     }
-    // 旧页面只带 skills：单独勾的留着
-    expect((await put('42', { skills: ['SPA'] })).status).toBe(200);
-    expect((await mine('42')).skillItems.map((x) => x.id)).toEqual([foot]);
-    // 清空：两样都空 = 全部都能做
-    expect((await put('42', { skills: [], skillItemIds: [] })).status).toBe(200);
-    expect(await mine('42')).toMatchObject({ skills: [], skillItems: [] });
+    // 不带 skillItemIds（如改备注/旧调用）：保留已有单品技能
+    expect((await put('42', { note: '改备注保留技能' })).status).toBe(200);
+    expect((await mine('42')).skillItems.map((x) => x.id).sort((a, b) => a - b)).toEqual([swedish, foot].sort((a, b) => a - b));
+    // 清空单品且 allItems = false：0 项可做（不再隐式等于全能）
+    expect((await put('42', { allItems: false, skillItemIds: [] })).status).toBe(200);
+    expect(await mine('42')).toMatchObject({ allItems: false, skills: [], skillItems: [] });
     const [audit] = await ctx.sql<{ detail: { before: { skillItemIds: number[] }; after: { skillItemIds: number[] } } }[]>`
       SELECT detail FROM audit_logs WHERE action = 'technician_saved' AND target_id = ${String(tech['42'])} ORDER BY id DESC LIMIT 1`;
-    expect(audit!.detail.before.skillItemIds).toEqual([foot]);
+    expect(audit!.detail.before.skillItemIds.sort((a, b) => a - b)).toEqual([swedish, foot].sort((a, b) => a - b));
     expect(audit!.detail.after.skillItemIds).toEqual([]);
+    // 显式开启 allItems = true：全店在用需技师项目都可做
+    expect((await put('42', { allItems: true, skillItemIds: [] })).status).toBe(200);
+    expect(await mine('42')).toMatchObject({ allItems: true, skillItems: [] });
   });
 });
 
 test('等级与档位严格对应（RE04）', async ({ step }) => {
   await step('标准技师派不到只有专业 / 优选价的项目；只有一个价的项目派得到；改成专业以后派得到', async () => {
-    await newTech('43', { grade: 'standard' });
+    await newTech('43', { grade: 'standard', allItems: true });
     expect((await signIn('43')).status).toBe(200);
     const v = await enter();
     const no = await dispatch(v, '43', { itemId: swedish, tier: 'professional', expectedTotal: 39800 });
@@ -126,8 +133,8 @@ test('等级与档位严格对应（RE04）', async ({ step }) => {
     expect(line).toMatchObject({ tier: 'standard', unitPrice: 12800 });
   });
   await step('专业技师只做专业档、优选技师只做优选档：客人点的档与技师等级对不上的拒绝，不改金额', async () => {
-    await newTech('44', { grade: 'professional' });
-    await newTech('45', { grade: 'premium' });
+    await newTech('44', { grade: 'professional', allItems: true });
+    await newTech('45', { grade: 'premium', allItems: true });
     expect((await signIn('44')).status).toBe(200);
     expect((await signIn('45')).status).toBe(200);
     const v = await enter();
@@ -142,9 +149,9 @@ test('等级与档位严格对应（RE04）', async ({ step }) => {
     expect((await dispatch(v2, '44', { itemId: oil, tier: 'professional', expectedTotal: 29800 })).status).toBe(200);
   });
   await step('补派「待派钟」同一个判断：已挂账的专业档明细派不到标准、优选技师，派给专业技师', async () => {
-    await newTech('46', { grade: 'professional' });
-    await newTech('47', { grade: 'standard' });
-    await newTech('48', { grade: 'premium' });
+    await newTech('46', { grade: 'professional', allItems: true });
+    await newTech('47', { grade: 'standard', allItems: true });
+    await newTech('48', { grade: 'premium', allItems: true });
     for (const no of ['46', '47', '48']) expect((await signIn(no)).status).toBe(200);
     const v = await enter();
     // 后台关掉「挂账必须选技师」时前台不选技师的进「待派钟」（收银台补单 2026-12-16 起一律不派钟，不再用 techLater 造待派钟）
@@ -169,9 +176,9 @@ describe('轮钟：做不了的不算在队里', () => {
   it('排在前面的是标准技师、只做别的项目的技师：轮钟派双价 SPA 直接派给后面第一位做得了的，不用写跳过原因', async () => {
     // 前面几条用过的技师都下牌，队里只留这一条新建的三位
     for (const no of Object.keys(tech)) await signOut(no);
-    await newTech('51', { grade: 'standard' }); // 等级做不了
+    await newTech('51', { grade: 'standard', allItems: true }); // 等级做不了
     await newTech('52', { grade: 'professional', skillItemIds: [swedish] }); // 只做瑞典，做不了合成精油
-    await newTech('53', { grade: 'professional' });
+    await newTech('53', { grade: 'professional', allItems: true });
     for (const no of ['51', '52', '53']) expect((await signIn(no)).status).toBe(200);
     const v = await enter();
     const r = await dispatch(v, '53', { itemId: oil, tier: 'professional', expectedTotal: 29800, callType: 'rotation', startNow: true });

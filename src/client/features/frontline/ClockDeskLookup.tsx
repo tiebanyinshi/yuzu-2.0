@@ -13,7 +13,7 @@ import { CALL_IN_ANSWER_LABELS, type CallInList, type CallInRow } from '@shared/
 import { fillInsFor, kindName, PREP_STAGE_LABELS, roundsOf, shortMinutes, SHORT_ALERT_MINUTES, onBoardMinutesAt, type TechLookup } from '@shared/clockroom-board';
 import { shiftDate } from '@shared/labels';
 import { shiftTimeText } from '@shared/technician-admin';
-import { CALL_TYPE_LABELS, gradeLabel, skillsLimited, skillsText } from '@shared/technicians';
+import { CALL_TYPE_LABELS, gradeLabel, skillsText } from '@shared/technicians';
 import { api, errorMessage } from '../../lib/api';
 import { useLivePoll } from '../../lib/livePoll';
 import { useServerNow } from '../../lib/serverClock';
@@ -341,7 +341,7 @@ export function TechLookupPanel({ t, board }: { t: BoardTechnician; board: Clock
             {t.star ? ` · ${t.star} 星` : ''}
             {t.hiredOn ? ` · ${t.hiredOn} 入职（${hired} 天）` : ''}
           </li>
-          <li>会做：{skillsLimited(t) ? skillsText(t) : '全部'}</li>
+          <li>会做：{skillsText(t)}</li>
           {/* 打码电话同名册：能维护名册或看技师电话的才有这一行 */}
           {(can('technician.manage') || can('technician.phone')) && <li data-testid="lookup-phone">电话：{!d ? '…' : (d.profile.phoneMasked ?? '没登记')}</li>}
           <li>

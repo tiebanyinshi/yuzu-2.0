@@ -25,7 +25,8 @@ import { currentStoreId, DEFAULT_STORE_ID } from '../lib/store-context';
 import { dishPriceState, recordPriceChanges, recordStorePriceChange } from './dish-prices';
 import { assertDraftComplete } from './dish-drafts';
 import { assertNotPriceLinked } from './price-catalog/linked';
-import { runMassageTypesSync } from './price-catalog';
+import { inferGroupDefaults, MAX_ITEM_ROOM_GROUP_NAME, MAX_ITEM_ROOM_GROUPS } from '@shared/item-room-groups';
+import { lockGroups } from './item-room-groups';
 import { MAX_STORE_PRICE_REASON } from '@shared/frontdesk-v8117';
 import { formatYuan } from '@shared/money';
 import { MAX_ITEM_ROOMS } from '@shared/room-waits';
@@ -53,7 +54,9 @@ const DeleteInput = z.object({ rev: z.string().regex(/^\d{1,20}$/) });
 const ItemInput = z
   .object({
     name: z.string().trim().min(1, '请填写项目名称').max(32, '名称最多 32 个字'),
-    category: z.string().trim().max(16, '分类最多 16 个字').default(''),
+    category: z.string().trim().max(MAX_ITEM_ROOM_GROUP_NAME, `分类最多 ${MAX_ITEM_ROOM_GROUP_NAME} 个字`).default(''),
+    /** 唯一项目分类 ID（按摩及助浴项目，MC3） */
+    roomGroupId: z.number().int().positive().nullable().optional(),
     /** 只有一个价格的写法：记为「标准」档 */
     price: positiveCents('价格').optional(),
     /** 各档价格；某一档不提供时为 null 或不填 */
@@ -102,7 +105,9 @@ const ItemRoomsInput = z.object({
 const ITEM_COLUMNS = (db: Db, base = false) => db`
   i.id, i.name, i.category, i.price, i.duration_minutes, i.clock_kind, i.prep_minutes, i.gender, i.strength, i.essential_oil, i.heat_therapy, i.popular,
   i.technician_required, i.no_service_fee, i.room_category_ids, i.room_space_ids, i.massage_room_types, i.room_group_id::int AS room_group_id,
-  (SELECT g.name FROM item_room_groups g WHERE g.id = i.room_group_id) AS room_group, i.note, i.active, i.sort_order, i.catalog_code, i.catalog_managed,
+  g.name AS room_group, g.venue_scope AS room_group_venue_scope, g.sort_order AS room_group_sort_order, g.hotkey AS room_group_hotkey,
+  g.guest_display_name AS room_group_guest_display_name, g.gift_eligible AS room_group_gift_eligible,
+  i.note, i.active, i.sort_order, i.catalog_code, i.catalog_managed,
   i.dish_deleted_at IS NOT NULL AS deleted, (i.station_id IS NOT NULL AND NOT i.technician_required) AS dish, (extract(epoch FROM i.updated_at) * 1000000)::bigint::text AS rev,
   EXISTS (SELECT 1 FROM price_catalog_links l WHERE l.item_id = i.id AND l.store_id = ${DEFAULT_STORE_ID}) AS catalog_linked, ${pricesColumn(db, { base })} AS prices,
   CASE WHEN i.catalog_category_code IS NULL THEN NULL
@@ -112,6 +117,7 @@ const ITEM_COLUMNS = (db: Db, base = false) => db`
 export async function loadItems(db: Db, includeInactive = false, base = false): Promise<ServiceItem[]> {
   const rows = await db<ServiceItem[]>`
     SELECT ${ITEM_COLUMNS(db, base)} FROM service_items i
+    LEFT JOIN item_room_groups g ON g.id = i.room_group_id
     ${includeInactive ? db`` : db`WHERE i.active`} ORDER BY i.active DESC, i.sort_order, i.id`;
   return rows.map((r) => ({ ...r, prices: sortTiers(r.prices), roomCategoryIds: (r.roomCategoryIds ?? []).map(Number), roomSpaceIds: (r.roomSpaceIds ?? []).map(Number) }));
 }
@@ -126,22 +132,66 @@ export async function loadCatalog(db: Db, includeInactive = false, base = includ
   return { plans, items, categoryKeys: await loadCategoryKeys(db) };
 }
 
+/** 为新建/编辑的技师项目解析或自动绑定唯一项目分类（MC3：需技师项目必绑 room_group_id，镜像 category = g.name） */
+export async function resolveItemRoomGroup(tx: Tx, i: { category: string; roomGroupId?: number | null }, isTech: boolean): Promise<{ roomGroupId: number | null; category: string }> {
+  if (!isTech) return { roomGroupId: null, category: i.category };
+  if (i.roomGroupId !== undefined && i.roomGroupId !== null) {
+    const [g] = await tx<{ id: number; name: string }[]>`SELECT id::int AS id, name FROM item_room_groups WHERE id = ${i.roomGroupId} FOR SHARE`;
+    if (!g) throw notFound('所选项目分类不存在，请刷新');
+    return { roomGroupId: g.id, category: g.name };
+  }
+  const trimmed = i.category.trim().slice(0, MAX_ITEM_ROOM_GROUP_NAME) || '按摩';
+  const [found] = await tx<{ id: number; name: string }[]>`SELECT id::int AS id, name FROM item_room_groups WHERE name = ${trimmed} FOR SHARE`;
+  if (found) return { roomGroupId: found.id, category: found.name };
+  await lockGroups(tx);
+  const [again] = await tx<{ id: number; name: string }[]>`SELECT id::int AS id, name FROM item_room_groups WHERE name = ${trimmed}`;
+  if (again) return { roomGroupId: again.id, category: again.name };
+  const [cnt] = await tx<{ n: number; next: number }[]>`SELECT count(*)::int AS n, coalesce(max(sort_order), 0)::int + 1 AS next FROM item_room_groups`;
+  if (cnt!.n >= MAX_ITEM_ROOM_GROUPS) {
+    const [fallback] = await tx<{ id: number; name: string }[]>`SELECT id::int AS id, name FROM item_room_groups ORDER BY sort_order, id LIMIT 1`;
+    if (fallback) return { roomGroupId: fallback.id, category: fallback.name };
+    throw badRequest(`项目分类已达上限（${MAX_ITEM_ROOM_GROUPS} 个），请先在「价目与套餐 → 项目分类」指定所属分类`);
+  }
+  const def = inferGroupDefaults(trimmed);
+  const [created] = await tx<{ id: number; name: string }[]>`
+    INSERT INTO item_room_groups (name, sort_order, venue_scope, guest_display_name, gift_eligible, product_category_code)
+    VALUES (${trimmed}, ${cnt!.next}, ${def.venueScope}, ${def.guestDisplayName}, true, ${def.productCategoryCode})
+    ON CONFLICT (name) DO NOTHING RETURNING id::int AS id, name`;
+  if (created) return { roomGroupId: created.id, category: created.name };
+  const [final] = await tx<{ id: number; name: string }[]>`SELECT id::int AS id, name FROM item_room_groups WHERE name = ${trimmed}`;
+  return final ? { roomGroupId: final.id, category: final.name } : { roomGroupId: null, category: trimmed };
+}
+
 /** 写入项目与各档价格（调用方开事务）；默认档价格同步写入 service_items.price */
 export async function writeItem(tx: Tx, id: number | null, i: Omit<ItemData, 'tiers'> & { tiers: TierPrice[] }): Promise<number> {
   const price = tierPrice(i.tiers, defaultTier(i.tiers)!)!;
   let itemId = id;
   if (itemId === null) {
+    const isTech = i.technicianRequired ?? isCareItem(i.category, i.name);
+    const resolved = await resolveItemRoomGroup(tx, i, isTech);
     const [row] = await tx<{ id: number }[]>`
-      INSERT INTO service_items (name, category, price, duration_minutes, clock_kind, prep_minutes, gender, strength, essential_oil, heat_therapy, popular,
+      INSERT INTO service_items (name, category, room_group_id, price, duration_minutes, clock_kind, prep_minutes, gender, strength, essential_oil, heat_therapy, popular,
                                  technician_required, note, active, sort_order, catalog_code, room_category_ids, room_space_ids, no_service_fee)
-      VALUES (${i.name}, ${i.category}, ${price}, ${i.durationMinutes}, ${i.clockKind ?? null}, ${i.prepMinutes ?? null}, ${i.gender}, ${i.strength}, ${i.essentialOil},
-              ${i.heatTherapy}, ${i.popular}, ${i.technicianRequired ?? isCareItem(i.category, i.name)}, ${i.note}, ${i.active}, ${i.sortOrder}, ${i.code ?? null},
+      VALUES (${i.name}, ${resolved.category}, ${resolved.roomGroupId}, ${price}, ${i.durationMinutes}, ${i.clockKind ?? null}, ${i.prepMinutes ?? null}, ${i.gender}, ${i.strength}, ${i.essentialOil},
+              ${i.heatTherapy}, ${i.popular}, ${isTech}, ${i.note}, ${i.active}, ${i.sortOrder}, ${i.code ?? null},
               ${i.roomCategoryIds ?? []}::bigint[], ${i.roomSpaceIds ?? []}::bigint[], ${i.noServiceFee ?? false})
       RETURNING id`;
     itemId = row!.id;
   } else {
+    const [cur] = await tx<{ technicianRequired: boolean; roomGroupId: number | null }[]>`
+      SELECT technician_required, room_group_id::int AS room_group_id FROM service_items WHERE id = ${itemId}`;
+    if (!cur) throw notFound('项目不存在');
+    const nextTech = i.technicianRequired ?? cur.technicianRequired;
+    let nextRoomGroupId = i.roomGroupId === undefined ? cur.roomGroupId : i.roomGroupId;
+    let nextCategory = i.category;
+    if (nextTech && ((i.roomGroupId !== undefined && i.roomGroupId !== null) || (i.active && nextRoomGroupId === null))) {
+      const resolved = await resolveItemRoomGroup(tx, { category: i.category, roomGroupId: nextRoomGroupId }, true);
+      nextRoomGroupId = resolved.roomGroupId;
+      nextCategory = resolved.category;
+    }
     const rows = await tx`
-      UPDATE service_items SET name = ${i.name}, category = ${i.category}, price = ${price}, duration_minutes = ${i.durationMinutes},
+      UPDATE service_items SET name = ${i.name}, category = ${nextCategory}, price = ${price}, duration_minutes = ${i.durationMinutes},
+             room_group_id = ${nextRoomGroupId},
              gender = ${i.gender}, strength = ${i.strength}, essential_oil = ${i.essentialOil}, heat_therapy = ${i.heatTherapy},
              popular = ${i.popular}, ${i.technicianRequired === undefined ? tx`` : tx`technician_required = ${i.technicianRequired},`}
              ${i.code === undefined ? tx`` : tx`catalog_code = ${i.code},`}
@@ -176,6 +226,8 @@ export async function createItemTx(tx: Tx, i: ItemData, by: { staffId: number; i
  * 锁：这个项目一行（FOR UPDATE；商品库导入已经按编号升序先锁好，这里再锁一次不用等）→ 查对接 → 写项目与各档价格 → 改价记录、审计。
  */
 export async function updateItemTx(tx: Tx, id: number, i: ItemData, by: { staffId: number; ip?: string; reason: string }): Promise<void> {
+  // 严格锁序（docs/LOCKING.md）：可能补建/读取 item_room_groups 时，先取项目分类咨询锁再锁 service_items，绝不反向等待
+  if (i.active && (i.technicianRequired !== false || (i.roomGroupId !== undefined && i.roomGroupId !== null))) await lockGroups(tx);
   await tx`SELECT id FROM service_items WHERE id = ${id} FOR UPDATE`;
   // 价目表第四批：对接了「全品类价目表」的项目改价拒绝（别的字段照常能改）
   const [cur] = await tx<{ prices: TierPrice[]; name: string; category: string; durationMinutes: number | null; gender: string | null; catalogCode: string | null }[]>`
@@ -244,7 +296,13 @@ const CategoryKeysInput = z
   .refine((v) => Object.keys(v).length <= CATEGORY_HOTKEYS.length, '最多设 9 个分类')
   .refine((v) => new Set(Object.values(v)).size === Object.values(v).length, '一个数字只能给一个分类');
 export async function loadCategoryKeys(db: Db): Promise<CategoryHotkeys> {
-  return (await settingRow<CategoryHotkeys>(db, 'item_category_keys'))?.value ?? {};
+  const [stored, groups] = await Promise.all([
+    settingRow<CategoryHotkeys>(db, 'item_category_keys'),
+    db<{ name: string; hotkey: string }[]>`SELECT name, hotkey FROM item_room_groups WHERE hotkey IS NOT NULL ORDER BY sort_order, id`,
+  ]);
+  const out: CategoryHotkeys = { ...stored?.value };
+  for (const g of groups) out[g.name] = g.hotkey;
+  return out;
 }
 
 export function registerCatalogRoutes(app: FastifyInstance, deps: Deps) {
@@ -311,14 +369,19 @@ export function registerCatalogRoutes(app: FastifyInstance, deps: Deps) {
     const { id } = parse(idParam, req.params);
     const rooms = parse(ItemRoomsInput, req.body);
     await sql.begin(async (tx) => {
-      const [cur] = await tx<{ name: string; technicianRequired: boolean }[]>`SELECT name, technician_required FROM service_items WHERE id = ${id} FOR UPDATE`;
+      const [cur] = await tx<{ name: string; technicianRequired: boolean; venueScope: string | null }[]>`
+        SELECT i.name, i.technician_required, g.venue_scope
+        FROM service_items i LEFT JOIN item_room_groups g ON g.id = i.room_group_id
+        WHERE i.id = ${id} FOR UPDATE OF i`;
       if (!cur) throw notFound('项目不存在，请刷新');
       if (!cur.technicianRequired) throw unprocessable('ITEM_NO_ROOMS', `「${cur.name}」不要技师，不用配能在哪些房间做`);
+      if (cur.venueScope && cur.venueScope !== 'room' && (rooms.roomCategoryIds.length > 0 || rooms.roomSpaceIds.length > 0)) {
+        throw unprocessable('ITEM_VENUE_BATH_ONLY', `「${cur.name}」是仅浴区项目，不能配置到房间`);
+      }
       await assertItemRooms(tx, rooms, id);
       await tx`UPDATE service_items SET room_category_ids = ${rooms.roomCategoryIds}::bigint[], room_space_ids = ${rooms.roomSpaceIds}::bigint[], updated_at = now() WHERE id = ${id}`;
       await writeAudit(tx, { staffId: req.actor.id, action: 'item_saved', targetType: 'item', targetId: id, detail: { name: cur.name, ...rooms }, ip: req.ip });
     });
-    await runMassageTypesSync(deps, ctxOf(req), '给单个项目设房间', { itemRooms: [id] });
     return loadCatalog(sql, true);
   });
 

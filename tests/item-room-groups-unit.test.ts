@@ -23,7 +23,9 @@ describe('排房按的项目分类', () => {
     expect(itemFitsRoom(moved, room(['足疗']))).toBe(true);
     expect(itemFitsRoom(moved, room(['足部疗愈']))).toBe(false);
     expect(roomFitLevel(moved, room(['足疗'], ['足疗']))).toBe('preferred');
-    expect(roomFitLevel(moved, room(null, ['足部疗愈']))).toBe('ok');
+    // MC4 取消隐式不限：itemCategories 为 null 默认不能做
+    expect(roomFitLevel(moved, room(null, ['足部疗愈']))).toBe('no');
+    expect(roomFitLevel(moved, room(['足疗'], []))).toBe('ok');
     // 没归的与升级前一样
     expect(roomFitLevel(item('足部疗愈'), room(['足部疗愈'], ['足部疗愈']))).toBe('preferred');
     // 不要技师的项目不管

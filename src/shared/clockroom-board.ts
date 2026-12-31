@@ -123,7 +123,7 @@ export function prepLook(
   return { stage, deadline, left, tone: over ? 'over' : left <= warn * MINUTE ? 'soon' : 'ok', progress: Math.min(1, Math.max(0, (now - from) / span)) };
 }
 
-type ShortTech = Pick<Technician, 'id' | 'kind' | 'active' | 'skills' | 'skillItems' | 'grade'> &
+type ShortTech = Pick<Technician, 'id' | 'kind' | 'active' | 'allItems' | 'skills' | 'skillItems' | 'grade'> &
   Partial<Pick<Technician, 'listed' | 'extraKinds'>> &
   Pick<BoardTechnician, 'state' | 'busy' | 'booking' | 'suspendedAt'>;
 type ShortItem = { id: number; category: string; prices: { tier: PriceTier }[] };

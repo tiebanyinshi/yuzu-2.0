@@ -13,7 +13,7 @@ import { createStaff } from '../src/server/modules/staff';
 import { api, login, PASSWORD, setup, type TestContext } from './helpers';
 import { pinBusinessDayAwayFromNow } from './business-day-pin';
 import { checkinTag, seqTag, addItem, addTechnician } from './desk-kit';
-import { importSpaces } from './room-kit';
+import { allowAllRoomMatrix, importSpaces } from './room-kit';
 
 let ctx: TestContext;
 const spaceId: Record<string, number> = {};
@@ -105,7 +105,7 @@ beforeAll(async () => {
     ['32', '合成乙'],
     ['33', '合成丙'],
   ] as const) {
-    const r = await api(ctx.app, ctx.owner, 'POST', '/api/admin/technicians', { techNo: no, name, gender: 'female', grade: 'professional', kind: 'SPA' });
+    const r = await api(ctx.app, ctx.owner, 'POST', '/api/admin/technicians', { techNo: no, name, gender: 'female', grade: 'professional', kind: 'SPA', allItems: true });
     expect(r.status, JSON.stringify(r.body)).toBe(200);
   }
   const techs = ((await api(ctx.app, ctx.owner, 'GET', '/api/admin/technicians')).body.technicians as { id: number; techNo: string }[]).filter((t) => ['31', '32', '33'].includes(t.techNo));
@@ -120,6 +120,7 @@ beforeAll(async () => {
   expect((await mobileApi(cookieB, 'POST', '/api/tech-mobile/device/bind', DEV_B, {})).status).toBe(200);
   for (const id of [techA, techB, techC]) expect((await api(ctx.app, ctx.clerk, 'POST', `/api/clockroom/technicians/${id}/state`, { action: 'sign_in' })).status).toBe(200);
   expect((await api(ctx.app, ctx.owner, 'PUT', '/api/admin/tech-mobile/settings', { dispatchAcceptEnabled: true })).status).toBe(200);
+  await allowAllRoomMatrix(ctx);
 }, 90_000);
 
 afterAll(async () => {

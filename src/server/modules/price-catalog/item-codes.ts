@@ -9,6 +9,7 @@
 // 再锁要取号的板块计数行（按板块名升序，FOR UPDATE），最后写登记。计数只在这里锁。
 
 import { PRICE_MOVED_KINDS, PRICE_SHEETS, priceItemCode, priceKindMoved, priceNameKey, type PriceCatalogEntry, type PriceSheet } from '@shared/price-catalog';
+import { officialNameKey } from '@shared/tangqi-items';
 import type { Sql, Tx } from '../../db';
 import { writeAudit } from '../../lib/audit';
 import { PRICE_MANAGED_SHEETS } from './read';
@@ -40,13 +41,55 @@ export async function assignItemCodes(
   );
   const out = [...entries];
   const fresh: { i: number; key: string; sheet: PriceSheet; reassign: boolean }[] = [];
+  const renamedRows: { store_id: number; entry_key: string; sheet: PriceSheet; item_code: string; source: string; created_by: number | null }[] = [];
+
+  // MC3：按摩及助浴改分类名或换分类再导入时，按去空格项目名称归并拿回原 AMxxxx 编码，绝不重发新 SKU
+  const needMassageFallback = todo.some(({ e }) => e.sheet === 'massage' && (!registered.has(priceNameKey(e)) || used.has(registered.get(priceNameKey(e))!)));
+  const massageByName = new Map<string, Set<string>>();
+  const batchMassageNameCount = new Map<string, number>();
+  if (needMassageFallback) {
+    for (const e of entries) {
+      if (e.sheet === 'massage' && e.active) {
+        const nk = officialNameKey(e.name);
+        batchMassageNameCount.set(nk, (batchMassageNameCount.get(nk) ?? 0) + 1);
+      }
+    }
+    const massageCodes = await tx<{ entryKey: string; itemCode: string }[]>`
+      SELECT entry_key, item_code FROM price_item_codes WHERE store_id = ${opts.storeId} AND sheet = 'massage'`;
+    for (const r of massageCodes) {
+      const namePart = r.entryKey.split('|').slice(3).join('|');
+      if (!namePart) continue;
+      const nk = officialNameKey(namePart);
+      const set = massageByName.get(nk) ?? massageByName.set(nk, new Set()).get(nk)!;
+      set.add(r.itemCode);
+    }
+  }
+
   for (const { e, i } of todo) {
     const key = priceNameKey(e);
     const code = registered.get(key);
     if (code && !used.has(code)) {
       out[i] = { ...e, itemCode: code };
       used.add(code);
-    } else fresh.push({ i, key, sheet: e.sheet, reassign: !!code });
+      continue;
+    }
+    if (e.sheet === 'massage') {
+      const nk = officialNameKey(e.name);
+      const candidates = batchMassageNameCount.get(nk) === 1 ? massageByName.get(nk) : undefined;
+      if (candidates && candidates.size === 1) {
+        const [reused] = candidates;
+        if (reused && !used.has(reused)) {
+          out[i] = { ...e, itemCode: reused };
+          used.add(reused);
+          const at = renamedRows.findIndex((r) => r.entry_key === key);
+          const r = { store_id: opts.storeId, entry_key: key, sheet: 'massage' as const, item_code: reused, source: 'rename', created_by: opts.staffId };
+          if (at >= 0) renamedRows[at] = r;
+          else renamedRows.push(r);
+          continue;
+        }
+      }
+    }
+    fresh.push({ i, key, sheet: e.sheet, reassign: !!code });
   }
   const created: string[] = [];
   if (fresh.length) {
@@ -58,7 +101,7 @@ export async function assignItemCodes(
         SELECT sheet, last_no FROM price_item_code_counters WHERE sheet IN ${tx(sheets)} ORDER BY sheet FOR UPDATE`
       ).map((r) => [r.sheet, Number(r.lastNo)]),
     );
-    const rows: { store_id: number; entry_key: string; sheet: PriceSheet; item_code: string; source: string; created_by: number | null }[] = [];
+    const rows: { store_id: number; entry_key: string; sheet: PriceSheet; item_code: string; source: string; created_by: number | null }[] = [...renamedRows];
     for (const f of fresh) {
       const next = (counters.get(f.sheet) ?? 0) + 1;
       counters.set(f.sheet, next);
@@ -75,6 +118,10 @@ export async function assignItemCodes(
     for (const sheet of sheets) await tx`UPDATE price_item_code_counters SET last_no = ${counters.get(sheet)!} WHERE sheet = ${sheet}`;
     await tx`
       INSERT INTO price_item_codes ${tx(rows as never[])}
+      ON CONFLICT (store_id, entry_key) DO UPDATE SET item_code = EXCLUDED.item_code, source = EXCLUDED.source, created_by = EXCLUDED.created_by, updated_at = now()`;
+  } else if (renamedRows.length) {
+    await tx`
+      INSERT INTO price_item_codes ${tx(renamedRows as never[])}
       ON CONFLICT (store_id, entry_key) DO UPDATE SET item_code = EXCLUDED.item_code, source = EXCLUDED.source, created_by = EXCLUDED.created_by, updated_at = now()`;
   }
   return { entries: out, created };

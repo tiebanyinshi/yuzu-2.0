@@ -235,14 +235,14 @@ export function leaveRequest(technicianId: number, a: { days: number; leaveType:
   return { url: `/api/clockroom/technicians/${technicianId}/state`, body: { action: 'leave', reason: `${typeName}${tail}` }, summary: `今天休假（${typeName}）${tail}` };
 }
 
-/** 筛选里的工种、项目分类（照旧版钟房：几样叠加，工种、项目各自可以多选，选中的任一样就算；没设可做分类的技师算全部都做） */
+/** 筛选里的工种、项目分类（MC1：几样叠加，工种、项目各自可以多选，选中的任一样就算；全能技师全部匹配，其余按可做单品归类） */
 export type TechScope = { kinds: readonly string[]; categories: readonly string[] };
-export const inScope = (t: Pick<BoardTechnician, 'kind' | 'skills'> & Partial<Pick<BoardTechnician, 'skillItems'>>, q: TechScope) =>
+export const inScope = (t: Pick<BoardTechnician, 'kind' | 'skills'> & Partial<Pick<BoardTechnician, 'skillItems' | 'allItems'>>, q: TechScope) =>
   (!q.kinds.length || q.kinds.includes(kindOf(t))) && (!q.categories.length || q.categories.some((c) => servesCategory(t, c)));
 export const toggled = (list: readonly string[], v: string) => (list.includes(v) ? list.filter((x) => x !== v) : [...list, v]);
-/** 项目分类的选项：后台清单里的，加上名册里实际在用的（清单里去掉了、还有技师会做的也列出来），同旧版 */
+/** 项目分类的选项：后台清单里的，加上名册里实际在用的（清单里去掉了、还有技师会做的也列出来） */
 export const categoriesOf = (board: Pick<ClockroomBoard, 'categories' | 'technicians'> | undefined) => [
-  ...new Set([...(board?.categories ?? []), ...(board?.technicians ?? []).flatMap((t) => t.skills)]),
+  ...new Set([...(board?.categories ?? []), ...(board?.technicians ?? []).flatMap((t) => [...t.skills, ...(t.skillItems ?? []).map((x) => x.category)])]),
 ];
 
 /** 按状态排（照旧版钟房「按状态」：空闲、已带、上钟、待中、暂离、休假、停牌、未上牌）；同一状态里保持原来的先后（各队排位） */

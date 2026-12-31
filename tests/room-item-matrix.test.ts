@@ -28,7 +28,7 @@ const SPACES_CSV = [
 ].join('\r\n');
 
 const admin = async () => (await api<RoomCategoriesAdmin>(ctx.app, ctx.owner, 'GET', '/api/admin/room-categories')).body;
-const matrix = (types: { categoryId: number; categories: string[] | null; preferred: string[] }[], cookie = ctx.owner) =>
+const matrix = (types: { categoryId: number; categories: string[]; preferred: string[] }[], cookie = ctx.owner) =>
   api<RoomCategoriesAdmin>(ctx.app, cookie, 'PUT', '/api/admin/room-item-matrix', { types });
 const catalogItem = async (id: number) => ((await api<Catalog>(ctx.app, ctx.owner, 'GET', '/api/catalog?all=1')).body as Catalog).items.find((i) => i.id === id)!;
 
@@ -52,39 +52,41 @@ beforeAll(async () => {
 afterAll(async () => ctx?.close());
 
 describe('项目与房间那张表', () => {
-  it('一次存几个房型；只改送来的；首选的一定要能做；客房不设、派对房能设（RF136）；只有能改经营规则的岗位能存；看板的房间带上首选', async () => {
+  it('一次存几个房型；只改送来的；首选的一定要能做；客房不设、派对房能设（RF136）；只有能改经营规则的岗位能存；看板的房间带上显式允许与首选（MC4）', async () => {
     expect((await matrix([{ categoryId: footRoom, categories: ['足部疗愈'], preferred: ['足部疗愈'] }], ctx.clerk)).status).toBe(403);
-    // 店主 2026-12-18（RF136）：开单即占用的轰趴房、派对房也能设（设过的照表）；改回没设（照价目表）
+    // MC4：不再接受 null（不限 / 照价目表）
+    expect((await api(ctx.app, ctx.owner, 'PUT', '/api/admin/room-item-matrix', { types: [{ categoryId: partyRoom, categories: null, preferred: [] }] })).status).toBe(400);
+    // 店主 2026-12-18（RF136）：开单即占用的轰趴房、派对房也能设；改回全部不能做（[]）
     const party = await matrix([{ categoryId: partyRoom, categories: ['足部疗愈'], preferred: [] }]);
     expect(party.status, JSON.stringify(party.body)).toBe(200);
     expect(party.body.itemCategories[String(partyRoom)]).toEqual(['足部疗愈']);
-    const back = await matrix([{ categoryId: partyRoom, categories: null, preferred: [] }]);
+    const back = await matrix([{ categoryId: partyRoom, categories: [], preferred: [] }]);
     expect(back.status, JSON.stringify(back.body)).toBe(200);
-    expect(back.body.itemCategories[String(partyRoom)]).toBeUndefined();
+    expect(back.body.itemCategories[String(partyRoom)]).toEqual([]);
     const hotel = await matrix([{ categoryId: hotelRoom, categories: ['足部疗愈'], preferred: [] }]);
     expect([hotel.status, code(hotel)]).toEqual([422, 'ROOM_CATEGORY_NO_ITEMS']);
     const off = await matrix([{ categoryId: footRoom, categories: ['足部疗愈'], preferred: ['SPA身体'] }]);
     expect([off.status, code(off)]).toEqual([422, 'PREFERRED_NOT_ALLOWED']);
-    expect((await matrix([{ categoryId: 999999, categories: null, preferred: [] }])).status).toBe(404);
+    expect((await matrix([{ categoryId: 999999, categories: [], preferred: [] }])).status).toBe(404);
     expect((await matrix([])).status).toBe(400);
     expect(
       (
         await matrix([
-          { categoryId: footRoom, categories: null, preferred: [] },
-          { categoryId: footRoom, categories: null, preferred: [] },
+          { categoryId: footRoom, categories: [], preferred: [] },
+          { categoryId: footRoom, categories: [], preferred: [] },
         ])
       ).status,
     ).toBe(400);
     // 存不了的一格都没存上
-    expect((await admin()).itemCategories).toEqual({});
+    expect((await admin()).itemCategories).toEqual({ [String(partyRoom)]: [] });
 
     const saved = await matrix([
       { categoryId: footRoom, categories: ['足部疗愈', '足部疗愈'], preferred: ['足部疗愈'] },
-      // 没设能做（不限）也能设首选
-      { categoryId: spaRoom, categories: null, preferred: ['SPA身体'] },
+      // MC4：首选必须同时在显式能做列表里
+      { categoryId: spaRoom, categories: ['SPA身体'], preferred: ['SPA身体'] },
     ]);
     expect(saved.status, JSON.stringify(saved.body)).toBe(200);
-    expect(saved.body.itemCategories).toEqual({ [String(footRoom)]: ['足部疗愈'] });
+    expect(saved.body.itemCategories).toEqual({ [String(partyRoom)]: [], [String(footRoom)]: ['足部疗愈'], [String(spaRoom)]: ['SPA身体'] });
     expect(saved.body.itemPreferred).toEqual({ [String(footRoom)]: ['足部疗愈'], [String(spaRoom)]: ['SPA身体'] });
     // 只送足浴房：SPA 房的首选照旧
     const again = await matrix([{ categoryId: footRoom, categories: ['足部疗愈', 'SPA身体'], preferred: ['足部疗愈'] }]);
@@ -93,7 +95,7 @@ describe('项目与房间那张表', () => {
 
     const b = (await api(ctx.app, ctx.clerk, 'GET', '/api/room-center')).body as RoomCenterBoard;
     expect(b.rooms.find((r) => r.code === 'F311')).toMatchObject({ itemCategories: ['足部疗愈', 'SPA身体'], preferredCategories: ['足部疗愈'] });
-    expect(b.rooms.find((r) => r.code === 'S301')).toMatchObject({ itemCategories: null, preferredCategories: ['SPA身体'] });
+    expect(b.rooms.find((r) => r.code === 'S301')).toMatchObject({ itemCategories: ['SPA身体'], preferredCategories: ['SPA身体'] });
   });
 
   it('房态规则卡保存不冲掉首选；旧的单个房型接口把能做里去掉的首选一起去掉', async () => {
@@ -104,9 +106,9 @@ describe('项目与房间那张表', () => {
     const old = await api<RoomCategoriesAdmin>(ctx.app, ctx.owner, 'PUT', `/api/admin/room-categories/${footRoom}/item-categories`, { categories: ['SPA身体'] });
     expect(old.status, JSON.stringify(old.body)).toBe(200);
     expect(old.body.itemPreferred[String(footRoom)]).toBeUndefined();
-    // 改回不限、去掉首选：两样都不记
-    const back = await matrix([{ categoryId: footRoom, categories: null, preferred: [] }]);
-    expect(back.body.itemCategories[String(footRoom)]).toBeUndefined();
+    // 改回全部不能做（[]）、去掉首选
+    const back = await matrix([{ categoryId: footRoom, categories: [], preferred: [] }]);
+    expect(back.body.itemCategories[String(footRoom)]).toEqual([]);
     expect(back.body.itemPreferred[String(footRoom)]).toBeUndefined();
   });
 });

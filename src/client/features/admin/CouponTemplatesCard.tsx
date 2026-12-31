@@ -578,20 +578,57 @@ function TermsFields({ draft, set, meta, locked }: { draft: Draft; set: (patch: 
               options={COUPON_SCOPES.map((s) => ({ value: s, label: <span data-testid={`coupon-template-scope-${s}`}>{COUPON_SCOPE_LABELS[s]}</span> }))}
             />
           </Field>
-          {draft.scope === 'categories' && (
-            <div className="flex flex-wrap gap-2" data-testid="coupon-template-categories">
-              {[...new Set([...meta.categories, ...draft.scopeCategories])].map((c) => (
-                <CheckChip
-                  key={c}
-                  checked={draft.scopeCategories.includes(c)}
-                  onChange={(on) => set({ scopeCategories: on ? [...draft.scopeCategories, c] : draft.scopeCategories.filter((x) => x !== c) })}
-                  testId={`coupon-template-category-${c}`}
-                >
-                  {c}
-                </CheckChip>
-              ))}
-            </div>
-          )}
+          {draft.scope === 'categories' &&
+            (() => {
+              const roomGroups = meta.itemRoomGroups ?? [];
+              const groupNames = new Set(roomGroups.map((g) => g.name));
+              const otherCats = [...new Set([...meta.categories, ...draft.scopeCategories])].filter((c) => !groupNames.has(c));
+              return (
+                <div className="space-y-3" data-testid="coupon-template-categories">
+                  {roomGroups.length > 0 && (
+                    <div className="space-y-1.5">
+                      <p className="text-[12px] font-semibold text-ink-3">按摩及助浴项目分类（按分类编号联动，改名不失效）</p>
+                      <div className="flex flex-wrap gap-2">
+                        {roomGroups.map((g) => {
+                          const checked = draft.scopeCategoryIds.includes(g.id);
+                          return (
+                            <CheckChip
+                              key={`group-${g.id}`}
+                              checked={checked}
+                              onChange={(on) =>
+                                set({
+                                  scopeCategoryIds: on ? [...new Set([...draft.scopeCategoryIds, g.id])] : draft.scopeCategoryIds.filter((x) => x !== g.id),
+                                  // 按 ID 关联后清理同名字符串镜像，避免取消勾选时被旧名称重新带回
+                                  scopeCategories: draft.scopeCategories.filter((x) => x !== g.name),
+                                })
+                              }
+                              testId={`coupon-template-category-${g.name}`}
+                            >
+                              {g.name}
+                            </CheckChip>
+                          );
+                        })}
+                      </div>
+                    </div>
+                  )}
+                  <div className="space-y-1.5">
+                    {roomGroups.length > 0 && <p className="text-[12px] font-semibold text-ink-3">其他部门与消费分类</p>}
+                    <div className="flex flex-wrap gap-2">
+                      {otherCats.map((c) => (
+                        <CheckChip
+                          key={c}
+                          checked={draft.scopeCategories.includes(c)}
+                          onChange={(on) => set({ scopeCategories: on ? [...draft.scopeCategories, c] : draft.scopeCategories.filter((x) => x !== c) })}
+                          testId={`coupon-template-category-${c}`}
+                        >
+                          {c}
+                        </CheckChip>
+                      ))}
+                    </div>
+                  </div>
+                </div>
+              );
+            })()}
           {draft.scope === 'items' && <ItemPicker items={meta.items} value={draft.scopeItems} onChange={(v) => set({ scopeItems: v })} />}
         </>
       )}

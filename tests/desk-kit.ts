@@ -19,9 +19,10 @@ export async function addItem(ctx: TestContext, item: { name: string } & Record<
   return r.body.items.find((i) => i.name === item.name)!.id;
 }
 
-/** 后台新建一位技师，返回编号 */
+/** 后台新建一位技师，返回编号（MC1：未显式指定技能/allItems 时默认 allItems: true，避免无关集成用例被新规则拦截） */
 export async function addTechnician(ctx: TestContext, technician: { techNo: string } & Record<string, unknown>): Promise<number> {
-  const r = await api<{ technicians: { id: number; techNo: string }[] }>(ctx.app, ctx.owner, 'POST', '/api/admin/technicians', technician);
+  const payload = 'allItems' in technician || 'skillItemIds' in technician || 'skills' in technician ? technician : { ...technician, allItems: true };
+  const r = await api<{ technicians: { id: number; techNo: string }[] }>(ctx.app, ctx.owner, 'POST', '/api/admin/technicians', payload);
   expect(r.status, JSON.stringify(r.body)).toBe(200);
   return r.body.technicians.find((t) => t.techNo === technician.techNo)!.id;
 }

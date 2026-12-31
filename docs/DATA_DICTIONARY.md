@@ -7,7 +7,7 @@
 「只追加」的表（账本、流水、审批动作、归档表）有触发器拒绝改删，改错走冲正或作废登记。
 列表里「键」：`PK` 主键；「引用」是外键指向的表。
 
-共 678 张表、8196 列。
+共 678 张表、8205 列。
 
 ## 目录
 
@@ -2214,6 +2214,7 @@ v0.7.28 ④（主线）：次卡（设计见 docs/SCHEDULE_FINISH.md 第 5 节�
 | store_ids | bigint[] |  |  | '{}'::bigint[] |  |  |
 | designated_only | boolean |  |  | false |  |  |
 | stackable | boolean |  |  | false |  | 2026-12-27 收银台优惠权限重构：是否可与收银台人工优惠（单项折/赠、门票折/赠、整单减免/打折）同单同享；false 不同享（默认），true 允许同单且严格不折上折 |
+| scope_category_ids | bigint[] |  |  | '{}'::bigint[] |  | 按项目分类限定（scope = categories）时对应的唯一项目分类 ID 列表（item_room_groups.id，MC3）；改名后老券与新券均按 ID 核销 |
 
 ### coupons
 
@@ -4136,15 +4137,20 @@ v0.7.15 · 飞书需求 RQ-004 第二段（docs/FLOORPLAN.md）：底图转换�
 
 ### item_room_groups
 
-按摩项目分类（店主 2026-12-18）：「房间 → 项目与房间」那张表的行，全公司一份；后台「价目与套餐 → 按摩项目分类」新增、改名、排顺序、删除空的。只管排房，不影响收银分类
+唯一按摩及助浴项目分类主表（店主 2026-12-31 统一收口，MC1–MC5，docs/MASSAGE_CATEGORY_UNIFICATION.md）：全公司一份，下游（房间矩阵、对客双 APK、各店按分钟提成、券适用分类、前台点单 Tab 与快捷键、按摩礼遇、商品库归类）一律按 id 关联，改名零断链
 
 | 列 | 类型 | 键 | 可空 | 默认 | 引用 | 说明 |
 | --- | --- | --- | --- | --- | --- | --- |
 | id | bigint | PK |  | nextval('item_room_groups_id_seq'::regclass) |  |  |
-| name | text |  |  |  |  | 项目分类名称（1–20 个字，不重名）；房态中心规则里房型能做、首选的项目分类按这个名字存，改名时一起改 |
+| name | text |  |  |  |  | 系统内统一显示的项目分类名称（1–20 个字，去首尾空格，不重名）；改名同事务同步刷新 service_items.category / catalog_category_name 只读镜像列 |
 | sort_order | integer |  |  | 0 |  | 在「项目与房间」表里的先后，小的在前 |
 | created_at | timestamp with time zone |  |  | now() |  |  |
 | updated_at | timestamp with time zone |  |  | now() |  |  |
+| venue_scope | text |  |  | 'room'::text |  | 三档场所属性：room 房厅可排房（进项目与房间矩阵）、pool_bath 泡池助浴（仅浴区，泡池工作台与 technician.pool 权限放行，不进房间）、bath_care 浴区护理（仅浴区，不进房间也不进泡池台） |
+| guest_display_name | text |  | 是 |  |  | 选填对客展示名（1–20 个字，如系统叫「中医」对客显示「中式理疗」）；空则对客端直接显示 name |
+| gift_eligible | boolean |  |  | true |  | 是否计入按摩礼遇（满额减裸票）与过夜消费门槛，默认 true |
+| hotkey | text |  | 是 |  |  | 收银台与房态选项目的数字快捷键（1–9，非空唯一） |
+| product_category_code | text |  |  | 'AM-99'::text |  | 对应的商品库康美类目编码（如 AM-01–AM-10 / AM-99），用于新建项目自动归档，不影响已有 SKU 编码 |
 
 ### kangmei_commission_rule_versions
 
@@ -7446,6 +7452,7 @@ Batch 2.3：消费项目多档价格与属性（店主 2026-10-27 #8） · 同�
 | duration_minutes | integer |  | 是 |  |  | 改之前的时长（分钟），没设过的为空 |
 | until_at | timestamp with time zone |  |  | clock_timestamp() |  | 用到什么时候为止：这个时刻以前挂的单（bill_lines.posted_at）按这一行算 |
 | created_at | timestamp with time zone |  |  | now() |  |  |
+| room_group_id | bigint |  | 是 |  |  | 变更前的唯一项目分类（item_room_groups.id，只追加历史快照，有意不挂外键以免删除已清空的空分类时触发 ON DELETE SET NULL 改写只追加历史记录） |
 
 ### service_item_store_prices
 
@@ -9160,6 +9167,7 @@ v0.7.0 S6 技师第一步（ROADMAP 第 10 节：先做技师名册和「挂技�
 | listed | boolean |  |  | true |  | 挂牌（1205-10，8.3.91）：true 挂牌（默认，与升级前一样）；false 未挂牌——不能上牌、排班、派钟（服务端核对） |
 | skill_item_ids | bigint[] |  |  | '{}'::bigint[] |  | 单独勾的能做的项目（1206-04，service_items.id）：只做某一类里的这几个；整类都做的记在 skills。skills 与这一列都空 = 全部需要技师的项目都能做 |
 | extra_kinds | text[] |  |  | '{}'::text[] |  | 兼做工种（技师板块第 4 批，JF1）：主工种 kind 之外还会做的工种，可多个、不含主工种；钟房排位里这位技师在这几个工种的队里都出现（一条总队按 technician_status.queue_key 排），提成照主工种 |
+| all_items | boolean |  |  | false |  | 显式全能开关（MC1，店主 2026-12-31）：true 表示全店在用需技师项目都能做（仍走等级价格档校验）；false 表示仅 skill_item_ids 中的单品可做（空数组 = 0 项可做） |
 
 ### ticket_types
 
@@ -12396,6 +12404,7 @@ OA-02 账号与批量开通（docs/OA.md 第 5 节）：后台「组织架构 �
 | room_module | text |  |  | ''::text |  | 房间价格新版式的「CRM模块」（房态中心 / 康美养生 / 休闲娱乐，最多 12 字）：切换生效写进房型的板块；为空不改 |
 | room_note | text |  |  | ''::text |  | 房间价格新版式的「房间备注」原文（「单人间：S301，S302（2间）」一行一种）：切换生效按它记每间几人间，导出照原样写回 |
 | massage_room_types | text[] |  | 是 |  |  | 按摩及助浴价目表明确指定的适用房型（业态列表）。空值按板块匹配，草稿不影响现行安排 |
+| room_group_id | bigint |  | 是 |  | item_room_groups | 按摩及助浴条目归属的唯一项目分类（item_room_groups.id，MC3）；section 列保留作导出与历史兼容镜像 |
 
 ### price_catalog_import_ops
 

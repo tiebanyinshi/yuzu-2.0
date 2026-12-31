@@ -891,12 +891,16 @@ export async function followGroupItems(deps: Deps, categoryId: number, ctx: OpCo
     ROOM_CENTER_RULES_KEY,
     loadStoredRoomCenterRules,
     (before) => {
+      const allowedIds = { ...before.itemCategoryIds };
+      const preferredIds = { ...before.itemPreferredIds };
       const allowed = { ...before.itemCategories };
       const preferred = { ...before.itemPreferred };
-      if (allowed[from] === undefined && preferred[from] === undefined) return before;
+      if (allowedIds[from] === undefined && preferredIds[from] === undefined && allowed[from] === undefined && preferred[from] === undefined) return before;
+      if (allowedIds[from] !== undefined) allowedIds[to] = [...allowedIds[from]!];
+      if (preferredIds[from] !== undefined) preferredIds[to] = [...preferredIds[from]!];
       if (allowed[from] !== undefined) allowed[to] = [...allowed[from]!];
       if (preferred[from] !== undefined) preferred[to] = [...preferred[from]!];
-      return normalizeRoomCenterRules({ ...before, itemCategories: allowed, itemPreferred: preferred });
+      return normalizeRoomCenterRules({ ...before, itemCategoryIds: allowedIds, itemPreferredIds: preferredIds, itemCategories: allowed, itemPreferred: preferred });
     },
     ctx,
   );

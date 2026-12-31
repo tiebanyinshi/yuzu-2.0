@@ -219,9 +219,14 @@ export interface ServiceItem {
   roomCategoryIds: number[];
   /** 按摩价目表明确指定的房型。 */
   massageRoomTypes?: string[] | null;
-  /** 按摩项目分类（店主 2026-12-18，迁移 1022）：归了的排房照它（「房间 → 项目与房间」的行）；没归的为 null，照 category。升级前的服务端不带 */
+  /** 按摩项目分类（店主 2026-12-31 统一收口 MC1–MC5，迁移 1022 / 1194）：唯一主表 item_room_groups 的 ID、名称及场所属性 */
   roomGroupId?: number | null;
   roomGroup?: string | null;
+  roomGroupVenueScope?: import('./item-room-groups').ItemVenueScope | null;
+  roomGroupSortOrder?: number | null;
+  roomGroupHotkey?: string | null;
+  roomGroupGuestDisplayName?: string | null;
+  roomGroupGiftEligible?: boolean;
   /** 可用房间（1206-05，spaces.id）：单独勾的房间、床位 */
   roomSpaceIds: number[];
   note: string;

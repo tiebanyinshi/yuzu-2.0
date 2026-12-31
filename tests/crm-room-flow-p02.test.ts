@@ -15,6 +15,7 @@ import { pinBusinessDayAwayFromNow } from './business-day-pin';
 import { api, login, PASSWORD, setup, type TestContext } from './helpers';
 import { addItem } from './desk-kit';
 import { crmRoomKit, SPA_ROOMS } from './crm-room-kit';
+import { allowAllRoomMatrix } from './room-kit';
 
 let ctx: TestContext;
 let foot = 0;
@@ -148,6 +149,7 @@ test('需求 6 重房检查', async ({ step }) => {
   await step('项目没写时长：按钟房规则的默认分钟数算这一单的时段（与派钟同一个），不按 60 分钟', async () => {
     const today = (await board()).businessDate;
     const loose = await addItem(ctx, { name: '推拿（不定时）', category: '推拿', technicianRequired: true, price: 9900 });
+    await allowAllRoomMatrix(ctx);
     expect((await api(ctx.app, ctx.owner, 'PUT', '/api/admin/technicians/clockroom-rules', { defaultMinutes: 90 })).status).toBe(200);
     await ctx.sql`
       INSERT INTO bookings (booking_no, kind, source, status, guest_name, guests, space_id, starts_at, ends_at, business_date, created_by, client_key, request_hash, confirmed_by, confirmed_at)

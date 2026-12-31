@@ -83,14 +83,11 @@ export function supersededBy(f: PriceSyncRedo, by: PriceSyncRedo): boolean {
   return f.kind === 'massage_types' && by.kind === 'rooms' && by.onlyEntryKeys === null && f.setId !== undefined && f.setId !== null && f.setId !== by.setId;
 }
 
-/** 记下的没同步的；换掉的那份价目表的正向同步不用再补，不列 */
+/** 记下的没同步的；MC2 下线已退出的 rooms / massage_types / draft_plan 旧记录，只保留仍在用的台位同步 */
 export async function storedSyncFailures(db: Db): Promise<StoredSyncFailure[]> {
   const row = await settingRow<StoredSyncFailure[]>(db, failuresKey());
   const list = Array.isArray(row?.value) ? row.value : [];
-  if (!list.some((f) => f.redo.kind === 'rooms' || f.redo.kind === 'draft_plan')) return list;
-  const sets = await db<{ id: number; status: string }[]>`SELECT id::int AS id, status FROM price_catalog_sets WHERE store_id = ${currentStoreId()} AND status IN ('active', 'draft')`;
-  const is = (id: number, status: string) => sets.some((s) => s.id === id && s.status === status);
-  return list.filter((f) => (f.redo.kind === 'rooms' ? is(f.redo.setId, 'active') : f.redo.kind === 'draft_plan' ? is(f.redo.setId, 'draft') : true));
+  return list.filter((f) => f.redo.kind === 'leisure');
 }
 
 /** 页面上亮的提示 */

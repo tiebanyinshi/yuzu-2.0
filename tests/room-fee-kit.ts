@@ -8,7 +8,7 @@ import type { RoomPricePlan } from '../src/shared/room-price-plan';
 import { pinBusinessDayAwayFromNow } from './business-day-pin';
 import { addItem, addTechnician, checkinTags, seqTag } from './desk-kit';
 import { api, type TestContext } from './helpers';
-import { importSpaces, roomKit } from './room-kit';
+import { allowAllRoomMatrix, importSpaces, roomKit } from './room-kit';
 
 /** 旧收费方案（第 3 批）：按小时 ¥88，起开 2 小时 */
 const LEGACY_PLAN: RoomFeePlan = {
@@ -44,6 +44,7 @@ export function roomFeeKit(ctx: () => TestContext) {
     for (const id of Object.values(tech)) expect((await api(ctx().app, ctx().clerk, 'POST', `/api/clockroom/technicians/${id}/state`, { action: 'sign_in' })).status).toBe(200);
     // 开房即上钟（技师到房核对另见 room-center-v8237.test.ts）
     await kit.roomRules({ tagCheck: false });
+    await allowAllRoomMatrix(ctx());
     const cats = ((await api(ctx().app, ctx().owner, 'GET', '/api/admin/room-categories')).body as RoomCategoriesAdmin).categories;
     const cat = cats.find((c) => c.active && c.businessTypes.includes('足浴'));
     expect(cat, JSON.stringify(cats.map((c) => [c.name, c.businessTypes]))).toBeTruthy();

@@ -246,14 +246,20 @@ test.describe('价目表录入 第三批：编辑与校验', () => {
     // 3c：生效的这一版里也没有零点菜品；按摩照旧能改
     await expect(row('蚝皇扣鲍鱼')).toHaveCount(0);
     await expect(row('古法中式').getByTestId('price-entry-edit')).toBeVisible();
-    // 「技师项目正式表」照生效中的价目表核对：都同步好了，没有要改、要新建的；不在表里的那个已经停了
-    await page.goto('/admin/catalog/official');
-    const official = page.getByTestId('official-table');
-    await expect(official).toContainText('按价目表核对技师项目');
-    await expect(official).toContainText(/已一致 [1-9]\d* · 要改 0 · 要新建 0/);
-    await expect(page.getByTestId(`official-row-${stray}`)).toHaveCount(0);
+    // MC5：下线「技师项目正式表」页签，保留只读核对接口 + 切到「项目分类」确认同步已一致
+    const official = (await (await page.request.get('/api/admin/catalog/official')).json()) as {
+      source: string;
+      counts: { same: number; update: number; create: number };
+      rows: { name: string }[];
+    };
+    expect(official.source).toBe('price');
+    expect(official.counts.same).toBeGreaterThan(0);
+    expect([official.counts.update, official.counts.create]).toEqual([0, 0]);
+    expect(official.rows.some((r) => r.name === stray)).toBe(false);
     const items = (await (await page.request.get('/api/catalog?all=1')).json()).items as { name: string; active: boolean }[];
     expect(items.find((i) => i.name === stray)!.active).toBe(false);
+    await page.goto('/admin/catalog/groups');
+    await expect(page.getByTestId('item-groups')).toBeVisible();
     await page.goto('/admin/catalog/full');
 
     // 再导一份、切换：刚才那份成了上一版；整体回滚回到它（改过的价还在）

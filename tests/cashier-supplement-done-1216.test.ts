@@ -55,7 +55,7 @@ beforeAll(async () => {
   expect(r.status, JSON.stringify(r.body)).toBe(200);
   foot = (r.body.items.find((i: { name: string }) => i.name === '足疗') as { id: number }).id;
   const addTech = async (techNo: string) => {
-    const t = await api(ctx.app, ctx.owner, 'POST', '/api/admin/technicians', { techNo, name: `技师${techNo}`, gender: 'female', grade: 'professional' });
+    const t = await api(ctx.app, ctx.owner, 'POST', '/api/admin/technicians', { techNo, name: `技师${techNo}`, gender: 'female', grade: 'professional', allItems: true });
     expect(t.status, JSON.stringify(t.body)).toBe(200);
     return (t.body.technicians as { id: number; techNo: string }[]).find((x) => x.techNo === techNo)!.id;
   };

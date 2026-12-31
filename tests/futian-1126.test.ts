@@ -15,7 +15,7 @@ import { DEFAULT_ROOM_CENTER_RULES, roomTimeFee, type RoomCenterRules } from '..
 import type { TechnicianReport } from '../src/shared/technicians';
 import { api, login, mapItems, PASSWORD, setup, type TestContext } from './helpers';
 import { checkinTags, seqTag, payInCash, addItem, addTechnician } from './desk-kit';
-import { roomKit, importSpaces } from './room-kit';
+import { allowAllRoomMatrix, roomKit, importSpaces } from './room-kit';
 
 let ctx: TestContext;
 let foot = 0;
@@ -94,6 +94,7 @@ beforeAll(async () => {
   // 8.2.37：技师到房核对手牌默认开（核对通过才计时）；这个文件测的是开房、续钟、撤房等原来的流程（开房即上钟），先关掉，核对另见 room-center-v8237.test.ts
   const rc = (await api(ctx.app, ctx.owner, 'GET', '/api/admin/room-center-rules')).body;
   expect((await api(ctx.app, ctx.owner, 'PUT', '/api/admin/room-center-rules', { ...rc, tagCheck: false })).status).toBe(200);
+  await allowAllRoomMatrix(ctx);
 });
 afterAll(async () => ctx.close());
 
@@ -616,7 +617,9 @@ describe('FT-13 / RF125 康美部房内明细与撤权', () => {
       expect(card.status).toBe('in_use');
       expect(card.guests.map((x) => x.tagCode)).toEqual([g!.tagCode]);
       expect(card.guestText).toBe(`手牌 ${g!.tagCode}`);
-      const text = JSON.stringify(card);
+      expect(card.guests.every((x) => x.sessions.length === 0)).toBe(true);
+      // 房间矩阵元数据（itemCategories/itemPreferred）属于房间能力配置而非客人点单明细，剥离后核验不泄露客人消费、技师与金额
+      const text = JSON.stringify({ ...card, itemCategories: null, itemCategoryIds: null, itemPreferred: null, itemPreferredIds: null });
       for (const secret of ['足疗', '技师03', '19800', '靠窗', 'clerk']) expect(text, secret).not.toContain(secret);
       expect([card.amount, card.techText, card.orders]).toEqual([null, null, null]);
       expect(b.todayBookings).toEqual([]);

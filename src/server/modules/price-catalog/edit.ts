@@ -50,12 +50,13 @@ import { erpOpAbandoned } from '../erp-ops';
 import { currentStoreId, DEFAULT_STORE_ID } from '../../lib/store-context';
 import { parse } from '../../lib/validate';
 import { replyCreated } from '../../lib/replies';
+import { inferGroupDefaults, MAX_ITEM_ROOM_GROUPS } from '@shared/item-room-groups';
 import { assignItemCodes, registerRenamedItemCode, usedItemCodes } from './item-codes';
-import { lockStoreCatalog, syncLinkedPrices } from './links';
-import { assertChoices, assertMassageListed, lockServiceItems, massageState, priceItemPlan } from './massage-sync';
-import { clearDraftRoomSyncPlan } from './room-sync';
+import { lockStoreCatalog, syncCatalogItems, syncLinkedPrices } from './links';
+import { assertChoices, assertMassageListed, ensureMassageGroups, lockServiceItems, massageState, priceItemPlan } from './massage-sync';
 import { ENTRY_COLUMNS, entriesOf, entryOf, PRICE_LIVE_ENTRY, priceCatalogOverview, rowOf } from './read';
 import { syncAfterEntry, syncAfterSwitch } from './sync-run';
+import { lockGroups } from '../item-room-groups';
 
 const KINDS = ['ticket', 'night_ticket', 'meal_ticket', 'service_fee', 'play_pass', 'entertainment', 'room_type', 'party_room', 'dining_room', 'massage'] as const satisfies readonly PriceKind[];
 const int = z.number().int('要是整数').nullable().default(null);
@@ -69,8 +70,21 @@ const Variant = z.object({
   seats: z.number().int().min(1).max(999).optional(),
   note: z.string().trim().max(200).optional(),
 });
+const AuxInput = z
+  .object({
+    clockKind: z.enum(['single', 'double']).nullable().optional(),
+    prepMinutes: z.number().int().min(0).max(180).nullable().optional(),
+    strength: z.enum(['light', 'medium', 'strong']).nullable().optional(),
+    essentialOil: z.boolean().optional(),
+    heatTherapy: z.boolean().optional(),
+    popular: z.boolean().optional(),
+    noServiceFee: z.boolean().optional(),
+  })
+  .optional();
+
 const EntryFields = z.object({
   section: text(20),
+  roomGroupId: z.number().int().positive().nullable().optional(),
   category: text(20),
   code: text(12),
   name: z.string().trim().min(1, '请填名称').max(48, '名称最多 48 个字'),
@@ -112,8 +126,10 @@ const CreateInput = EntryFields.extend({
   opKey: OpKey,
   /** 已经看过同名提醒、仍然新增（CY4）：不带时有同名的回 PRICE_NAME_SAME */
   confirmSameName: z.boolean().optional(),
+  /** MC5：并入全品类价目表按摩编辑弹窗的辅助属性 */
+  aux: AuxInput,
 });
-const UpdateInput = EntryFields.extend({ version: z.number().int().positive(), reason: Reason, opKey: OpKey });
+const UpdateInput = EntryFields.extend({ version: z.number().int().positive(), reason: Reason, opKey: OpKey, aux: AuxInput });
 const ActiveInput = z.object({ version: z.number().int().positive(), active: z.boolean(), reason: Reason, opKey: OpKey });
 const ActivateInput = z.object({
   draftId: z.number().int().positive(),
@@ -138,8 +154,54 @@ type Fields = z.infer<typeof EntryFields>;
 const fieldsOf = (f: Fields): Omit<PriceCatalogEntry, 'sheet' | 'kind' | 'active' | 'sourceRow' | 'sortOrder' | 'id' | 'version'> => {
   const picked = Object.fromEntries(Object.keys(EntryFields.shape).map((k) => [k, f[k as keyof Fields]])) as Fields;
   if (picked.massageRoomTypes === undefined) delete picked.massageRoomTypes;
+  if (picked.roomGroupId === undefined) delete picked.roomGroupId;
   return { ...picked, variants: f.variants.map((v) => ({ ...v, unit: v.unit ?? '' })) };
 };
+
+/** MC3：解析按摩条目的唯一项目分类（优先 roomGroupId，其次按名称匹配，缺失时在 item_room_groups 补建） */
+async function resolveMassageCategory(tx: Tx, sheet: PriceSheet, section: string, roomGroupId?: number | null): Promise<{ section: string; roomGroupId: number | null }> {
+  if (sheet !== 'massage') return { section, roomGroupId: null };
+  if (roomGroupId != null) {
+    const [g] = await tx<{ id: number; name: string }[]>`SELECT id::int AS id, name FROM item_room_groups WHERE id = ${roomGroupId} FOR SHARE`;
+    if (!g) throw unprocessable('ITEM_GROUP_NOT_FOUND', '所选项目分类不存在或已被删除，请刷新后重选');
+    return { section: g.name, roomGroupId: g.id };
+  }
+  const name = section.trim();
+  if (!name) return { section: '', roomGroupId: null };
+  const [byName] = await tx<{ id: number; name: string }[]>`SELECT id::int AS id, name FROM item_room_groups WHERE name = ${name} FOR SHARE`;
+  if (byName) return { section: byName.name, roomGroupId: byName.id };
+  await lockGroups(tx);
+  const [again] = await tx<{ id: number; name: string }[]>`SELECT id::int AS id, name FROM item_room_groups WHERE name = ${name}`;
+  if (again) return { section: again.name, roomGroupId: again.id };
+  const [meta] = await tx<{ n: number; maxSort: number }[]>`SELECT count(*)::int AS n, coalesce(max(sort_order), 0)::int AS max_sort FROM item_room_groups`;
+  if ((meta?.n ?? 0) >= MAX_ITEM_ROOM_GROUPS) throw unprocessable('ITEM_GROUP_LIMIT', `项目分类最多 ${MAX_ITEM_ROOM_GROUPS} 个，请先在「项目分类」中整理后再新增`);
+  const def = inferGroupDefaults(name);
+  const [created] = await tx<{ id: number; name: string }[]>`
+    INSERT INTO item_room_groups (name, sort_order, venue_scope, guest_display_name, gift_eligible, product_category_code)
+    VALUES (${name}, ${(meta?.maxSort ?? 0) + 1}, ${def.venueScope}, ${def.guestDisplayName}, ${def.giftEligible}, ${def.productCategoryCode})
+    RETURNING id::int AS id, name`;
+  return { section: created!.name, roomGroupId: created!.id };
+}
+
+/** MC5：把合并进价目表编辑弹窗的按摩辅助属性写到关联的收银项目上 */
+async function applyMassageAux(tx: Tx, itemId: number, aux: NonNullable<z.infer<typeof AuxInput>>) {
+  const patch: Record<string, unknown> = {};
+  if (aux.clockKind !== undefined) patch.clock_kind = aux.clockKind;
+  if (aux.prepMinutes !== undefined) patch.prep_minutes = aux.prepMinutes;
+  if (aux.strength !== undefined) patch.strength = aux.strength;
+  if (aux.essentialOil !== undefined) patch.essential_oil = aux.essentialOil;
+  if (aux.heatTherapy !== undefined) patch.heat_therapy = aux.heatTherapy;
+  if (aux.popular !== undefined) patch.popular = aux.popular;
+  if (aux.noServiceFee !== undefined) patch.no_service_fee = aux.noServiceFee;
+  if (!Object.keys(patch).length) return;
+  await tx`UPDATE service_items SET ${tx(patch as never)}, updated_at = clock_timestamp() WHERE id = ${itemId}`;
+}
+
+async function linkedItemIdOf(tx: Tx, entry: PriceCatalogEntry): Promise<number | null> {
+  const [row] = await tx<{ itemId: number }[]>`
+    SELECT item_id::int AS item_id FROM price_catalog_links WHERE store_id = ${currentStoreId()} AND entry_key = ${priceNameKey(entry)}`;
+  return row?.itemId ?? null;
+}
 
 /** 比较用：键排序后再转字符串（jsonb 会重排键的顺序；值为 undefined 的键不算） */
 const stable = (v: unknown): string =>
@@ -254,9 +316,25 @@ export async function createPriceEntry(deps: Deps, setId: number, raw: unknown, 
   if (!PRICE_SHEET_KINDS[f.sheet].includes(f.kind)) throw unprocessable('PRICE_INVALID', `${PRICE_SHEET_NAMES[f.sheet]}里不能新增「${PRICE_KIND_LABELS[f.kind]}」`);
   return deps.sql.begin(async (tx) => {
     const again = await replayed(tx, f.opKey);
-    if (again) return again;
+    if (again) {
+      const linked = again.sheet === 'massage' ? await linkedItemIdOf(tx, again) : null;
+      return linked ? { ...again, linkedItemId: linked } : again;
+    }
     const set = await lockSet(tx, setId);
-    const draft: PriceCatalogEntry = withDerivedPrice({ ...fieldsOf(f), sheet: f.sheet, kind: f.kind, active: true, sourceRow: null, sortOrder: 0 });
+    const baseFields = fieldsOf(f);
+    // MC2：不再接收价目表层的支持房型
+    delete baseFields.massageRoomTypes;
+    const resolved = await resolveMassageCategory(tx, f.sheet, baseFields.section, baseFields.roomGroupId);
+    const draft: PriceCatalogEntry = withDerivedPrice({
+      ...baseFields,
+      section: resolved.section,
+      ...(resolved.roomGroupId != null ? { roomGroupId: resolved.roomGroupId } : {}),
+      sheet: f.sheet,
+      kind: f.kind,
+      active: true,
+      sourceRow: null,
+      sortOrder: 0,
+    });
     assertValid(draft);
     await assertUniqueName(tx, set.id, draft, null);
     await assertSameNameConfirmed(tx, set.id, draft, f.confirmSameName === true);
@@ -268,9 +346,16 @@ export async function createPriceEntry(deps: Deps, setId: number, raw: unknown, 
     const [created] = await tx<{ id: number }[]>`INSERT INTO price_catalog_entries ${tx(row as never)} RETURNING id`;
     const after = await readEntry(tx, Number(created!.id));
     await logChange(tx, ctx, { set, action: 'create', before: null, after, reason: f.reason, opKey: f.opKey });
+    let linkedItemId: number | null = null;
     // 生效中的价目表新增一项：同名的已有对接（原来那项停用了）对上它，收银项目换成这一项的价
-    if (set.status === 'active') await syncLinkedPrices(tx, ctx, { keys: [priceNameKey(after)], why: `新增「${after.name}」` });
-    return after;
+    if (set.status === 'active') {
+      const synced = await syncCatalogItems(tx, ctx, { keys: [priceNameKey(after)], why: `新增「${after.name}」` });
+      if (after.sheet === 'massage') {
+        linkedItemId = synced.made?.itemIdByKey[priceNameKey(after)] ?? (await linkedItemIdOf(tx, after));
+        if (linkedItemId && f.aux && currentStoreId() === DEFAULT_STORE_ID) await applyMassageAux(tx, linkedItemId, f.aux);
+      }
+    }
+    return linkedItemId ? { ...after, linkedItemId } : after;
   });
 }
 
@@ -316,13 +401,38 @@ export async function updatePriceEntry(deps: Deps, entryId: number, raw: unknown
   const f = parse(UpdateInput, raw);
   return deps.sql.begin(async (tx) => {
     const again = await replayed(tx, f.opKey);
-    if (again) return again;
+    if (again) {
+      const linked = again.sheet === 'massage' ? await linkedItemIdOf(tx, again) : null;
+      return linked ? { ...again, linkedItemId: linked } : again;
+    }
     const { set, before } = await lockEntry(tx, entryId, f.version);
+    const baseFields = fieldsOf(f);
+    delete baseFields.massageRoomTypes;
+    // 若调用方显式更换了 roomGroupId 则按新 ID；否则若改动了 section 文本（如把板块从「头疗房」改为「SPA」），则按新 section 重新解析唯一分类，不沿用旧 roomGroupId
+    const groupIdChanged = baseFields.roomGroupId != null && baseFields.roomGroupId !== before.roomGroupId;
+    const sectionChanged = baseFields.section.trim() !== before.section.trim();
+    const effectiveGroupId = groupIdChanged ? baseFields.roomGroupId : sectionChanged ? null : (baseFields.roomGroupId ?? before.roomGroupId);
+    const resolved = await resolveMassageCategory(tx, before.sheet, baseFields.section, effectiveGroupId);
     // 主价格由分档推出来的（轰趴房、餐饮包房、客房）按分档重算；项目编码照旧（改名、改价都不变，页面上改不了）
-    const next: PriceCatalogEntry = withDerivedPrice({ ...before, ...fieldsOf(f), itemCode: before.itemCode ?? null });
+    const next: PriceCatalogEntry = withDerivedPrice({
+      ...before,
+      ...baseFields,
+      section: resolved.section,
+      ...(resolved.roomGroupId != null ? { roomGroupId: resolved.roomGroupId } : {}),
+      itemCode: before.itemCode ?? null,
+    });
     assertValid(next);
     const same = stable({ ...next, version: 0 }) === stable({ ...before, version: 0 });
-    if (same) return before;
+    const hasAux = before.sheet === 'massage' && set.status === 'active' && f.aux !== undefined && currentStoreId() === DEFAULT_STORE_ID;
+    if (same && !hasAux) return before;
+    if (same && hasAux) {
+      const linkedItemId = await linkedItemIdOf(tx, before);
+      if (linkedItemId && f.aux) {
+        await applyMassageAux(tx, linkedItemId, f.aux);
+        await logChange(tx, ctx, { set, action: 'update', before, after: before, reason: f.reason || '更新项目辅助属性', opKey: f.opKey });
+      }
+      return linkedItemId ? { ...before, linkedItemId } : before;
+    }
     await assertUniqueName(tx, set.id, next, entryId);
     const { set_id: _s, sheet: _sh, kind: _k, active: _a, source_row: _r, sort_order: _o, ...cols } = rowOf(set.id, next);
     await tx`
@@ -333,7 +443,12 @@ export async function updatePriceEntry(deps: Deps, entryId: number, raw: unknown
     // 改了名称 / 板块 / 分类：新名称也登记到这一项的编码（以后按新名称导入拿回同一个编码）
     if (priceNameKey(before) !== priceNameKey(after) && after.active) await registerRenamedItemCode(tx, currentStoreId(), after, ctx.actor.id);
     await syncEntry(tx, ctx, set, before, after);
-    return after;
+    let linkedItemId: number | null = null;
+    if (after.sheet === 'massage' && set.status === 'active') {
+      linkedItemId = await linkedItemIdOf(tx, after);
+      if (linkedItemId && f.aux && currentStoreId() === DEFAULT_STORE_ID) await applyMassageAux(tx, linkedItemId, f.aux);
+    }
+    return linkedItemId ? { ...after, linkedItemId } : after;
   });
 }
 
@@ -403,8 +518,9 @@ export async function activatePriceCatalog(deps: Deps, raw: unknown, ctx: OpCont
     if (mismatches.length && (f.countReason ?? '').length < 2) {
       throw unprocessable('PRICE_COUNT_MISMATCH', `条数与表格对不上，核对后写明原因再切换：${mismatches.join('；')}`, { mismatches });
     }
-    // 技师项目照这一份的「按摩及助浴」同步（第 19 节）：空表会把技师项目全停掉，直接拦下；看过的那一份之后有变化的再看一眼；分类认不准的要选好
+    // 技师项目照这一份的「按摩及助浴」同步（第 19 节）：空表会把技师项目全停掉，直接拦下；看过的那一份之后有变化的再看一眼
     if (currentStoreId() === DEFAULT_STORE_ID) {
+      await ensureMassageGroups(tx, entries);
       await lockServiceItems(tx);
       const { plan } = await massageState(tx, entries);
       assertMassageListed(plan);
@@ -454,7 +570,12 @@ export async function rollbackPriceCatalog(deps: Deps, raw: unknown, ctx: OpCont
     if (!current.active || current.active.id !== f.activeId) throw conflict('PRICE_SET_CHANGED', '生效中的价目表已经变了，刷新后再看');
     const prev = current.previous;
     if (!prev) throw unprocessable('PRICE_NO_PREVIOUS', '没有上一版可以回滚');
-    if (currentStoreId() === DEFAULT_STORE_ID) assertMassageListed((await massageState(tx, await entriesOf(tx, prev.id))).plan);
+    if (currentStoreId() === DEFAULT_STORE_ID) {
+      const prevEntries = await entriesOf(tx, prev.id);
+      await ensureMassageGroups(tx, prevEntries);
+      await lockServiceItems(tx);
+      assertMassageListed((await massageState(tx, prevEntries)).plan);
+    }
     await tx`UPDATE price_catalog_sets SET status = 'retired', retired_at = now() WHERE id = ${current.active.id}`;
     await tx`UPDATE price_catalog_sets SET status = 'active', activated_at = now(), activated_by = ${ctx.actor.id}, retired_at = NULL WHERE id = ${prev.id}`;
     await tx`
@@ -545,11 +666,5 @@ export function registerPriceCatalogEditRoutes(app: FastifyInstance, deps: Deps)
       ...(await syncAfterSwitch(deps, ctx, { source: `回滚到${overview.active ? `「${overview.active.title}」` : '上一版'}`, opKey, activeId: overview.active?.id ?? null, useSavedDraftPlan: false })),
     };
   });
-  app.post('/api/admin/price-catalog/discard', { preHandler: manage }, async (req) => {
-    const overview = await discardPriceDraft(deps, req.body, ctxOf(req));
-    const { draftId } = parse(DiscardInput, req.body);
-    // 草稿已经放弃了：暂存的分类清不掉也不影响（按数据集编号认，下一份草稿用不到）
-    await clearDraftRoomSyncPlan(deps.sql, draftId).catch((err) => req.log.error({ err }, 'price catalog discard: draft plan not cleared'));
-    return overview;
-  });
+  app.post('/api/admin/price-catalog/discard', { preHandler: manage }, async (req) => discardPriceDraft(deps, req.body, ctxOf(req)));
 }

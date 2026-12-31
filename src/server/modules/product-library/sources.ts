@@ -60,6 +60,7 @@ interface ItemRow {
   catalogKey: string | null;
   catalogManaged: boolean;
   catalogCategoryCode: string | null;
+  roomGroupProductCategoryCode: string | null;
   catalogCode: string | null;
   priceMode: PriceMode;
   tiers: { tier: PriceTier; price: number }[];
@@ -93,6 +94,7 @@ function itemSource(r: ItemRow, priceCode: string | null, clockRules: Pick<Clock
       kind: 'service_item',
       category: r.category,
       catalogCategoryCode: r.catalogCategoryCode,
+      roomGroupProductCategoryCode: r.roomGroupProductCategoryCode,
       technicianRequired: r.technicianRequired,
       dish,
       diningOutlet: r.diningOutlet,
@@ -150,9 +152,11 @@ async function readSources(db: Db): Promise<SourceProduct[]> {
   const clockRules: ClockroomRules = { ...DEFAULT_CLOCKROOM_RULES, ...(await settingRow<Partial<ClockroomRules>>(db, 'clockroom_rules'))?.value };
   const items = await db<ItemRow[]>`
     SELECT i.id, i.name, i.category, i.price, i.active, i.duration_minutes, i.clock_kind, i.technician_required, i.station_id, i.dining_outlet, i.dining_group,
-      i.dish_deleted_at, i.catalog_key, i.catalog_managed, i.catalog_category_code, i.catalog_code, i.price_mode,
+      i.dish_deleted_at, i.catalog_key, i.catalog_managed, i.catalog_category_code, g.product_category_code AS room_group_product_category_code, i.catalog_code, i.price_mode,
       COALESCE((SELECT json_agg(json_build_object('tier', p.tier, 'price', p.price)) FROM service_item_prices p WHERE p.item_id = i.id), '[]'::json) AS tiers
-    FROM service_items i ORDER BY (i.dish_deleted_at IS NULL) DESC, i.active DESC, i.id`;
+    FROM service_items i
+    LEFT JOIN item_room_groups g ON g.id = i.room_group_id
+    ORDER BY (i.dish_deleted_at IS NULL) DESC, i.active DESC, i.id`;
   for (const r of items) {
     const code = r.catalogKey ? (registered.get(r.catalogKey) ?? null) : null;
     const mine = code !== null && !claimed.has(code) ? code : null;

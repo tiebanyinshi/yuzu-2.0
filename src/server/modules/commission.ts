@@ -28,6 +28,7 @@ import { badRequest } from '../lib/errors';
 import { cents, parse } from '../lib/validate';
 import { lockSettings } from '../lib/rule-settings';
 import { currentStoreId, storeIn } from '../lib/store-context';
+import { itemRoomGroupOptions } from './item-room-groups';
 
 interface VersionRow {
   id: number;
@@ -69,7 +70,8 @@ export function rulesAt(list: VersionRow[], at: Date): { rules: CommissionRules;
 }
 
 export async function commissionSettings(db: Db): Promise<CommissionSettings> {
-  const list = storeVersions(await versions(db, currentStoreId()), currentStoreId());
+  const [allVersions, itemRoomGroups] = await Promise.all([versions(db, currentStoreId()), itemRoomGroupOptions(db)]);
+  const list = storeVersions(allVersions, currentStoreId());
   const toVersion = (v: VersionRow): CommissionVersion => ({
     id: v.id,
     rules: normalize(v.rules),
@@ -81,6 +83,7 @@ export async function commissionSettings(db: Db): Promise<CommissionSettings> {
   return {
     current: latest ? toVersion(latest) : { id: null, rules: DEFAULT_COMMISSION_RULES, effectiveAt: null, note: '默认规则（待确认）', createdByName: null },
     history: list.slice(-20).reverse().map(toVersion),
+    itemRoomGroups,
   };
 }
 
@@ -110,6 +113,8 @@ export interface CommissionLine {
   sessionId: number | null;
   /** 项目分类（12.08：按分钟的规则按分类归板块） */
   category: string | null;
+  /** 唯一项目分类 ID（MC3：主关联键，改名不掉板块；挂单前被改类时取 service_item_spec_history 快照） */
+  roomGroupId?: number | null;
   /** 项目每钟时长（分钟）；没设为空 */
   duration: number | null;
   /** 明细显式计划时长（迁移 686：双钟加单钟半时长等）；空时按 duration × quantity */
@@ -127,10 +132,11 @@ export interface CommissionLine {
  * 明细那个项目挂单时的分类、时长（店主 2026-12-26，docs/PRICE_CATALOG.md 第 19 节，PC44）：照价目表改过时长、分类的，改之前挂的单按改之前的算
  * （service_item_spec_history 里用到挂单以后的最早一行）；没改过的就是项目现在的。查询里明细叫 l、项目叫 i
  */
-export const itemSpecColumns = (db: Db) => db`coalesce(spec.category, i.category) AS category, CASE WHEN spec.id IS NULL THEN i.duration_minutes ELSE spec.duration_minutes END AS duration`;
+export const itemSpecColumns = (db: Db) =>
+  db`coalesce(spec.category, i.category) AS category, CASE WHEN spec.id IS NULL THEN i.room_group_id::int ELSE spec.room_group_id::int END AS room_group_id, CASE WHEN spec.id IS NULL THEN i.duration_minutes ELSE spec.duration_minutes END AS duration`;
 export const itemSpecJoin = (db: Db) => db`
     LEFT JOIN LATERAL (
-      SELECT h.id, h.category, h.duration_minutes FROM service_item_spec_history h
+      SELECT h.id, h.category, h.duration_minutes, h.room_group_id FROM service_item_spec_history h
       WHERE h.item_id = l.item_id AND h.until_at > l.posted_at ORDER BY h.until_at, h.id LIMIT 1
     ) spec ON true`;
 
@@ -235,6 +241,7 @@ export async function withCommission(db: Db, lines: CommissionLine[]) {
     const { rules, versionId } = rulesAt(listOf(Number(l.storeId)), new Date(l.checkoutAt));
     const c = lineCommission(rules, {
       itemId: l.itemId,
+      roomGroupId: l.roomGroupId ?? null,
       tier: l.tier,
       quantity: l.quantity,
       amount: l.amount,
@@ -297,6 +304,7 @@ const perMinuteInput = z
       .array(z.object({ key: boardKey, name: z.string().trim().min(1, '板块请写名称').max(20, '板块名称最多 20 字'), professional: minuteRate('专业每分钟'), premium: minuteRate('资深每分钟') }))
       .min(1, '按分钟至少要一个板块')
       .max(MAX_MINUTE_BOARDS, `板块最多 ${MAX_MINUTE_BOARDS} 个`),
+    categoryIds: z.record(z.string().regex(/^[1-9]\d*$/, '项目分类编号不正确'), boardKey).optional(),
     categories: z.record(z.string().trim().min(1).max(40), boardKey).default({}),
     items: z.record(z.string().regex(/^\d+$/, '项目编号不正确'), boardKey).default({}),
   })
@@ -304,7 +312,9 @@ const perMinuteInput = z
     const keys = new Set(p.boards.map((b) => b.key));
     if (keys.size !== p.boards.length) ctx.addIssue({ code: 'custom', message: '板块编号重复' });
     if (new Set(p.boards.map((b) => b.name)).size !== p.boards.length) ctx.addIssue({ code: 'custom', message: '板块名称重复' });
-    for (const k of [...Object.values(p.categories), ...Object.values(p.items)]) if (!keys.has(k)) ctx.addIssue({ code: 'custom', message: `归到了不存在的板块「${k}」` });
+    for (const k of [...Object.values(p.categoryIds ?? {}), ...Object.values(p.categories), ...Object.values(p.items)]) {
+      if (!keys.has(k)) ctx.addIssue({ code: 'custom', message: `归到了不存在的板块「${k}」` });
+    }
   });
 
 export const CommissionInput = z.object({
@@ -334,8 +344,31 @@ export function registerCommissionRoutes(app: FastifyInstance, deps: Deps) {
       const found = await sql<{ id: number }[]>`SELECT id FROM service_items WHERE id IN ${sql(itemIds)}`;
       if (found.length !== itemIds.length) throw badRequest('有项目不存在，请刷新后重试');
     }
+    // MC3：按分钟提成补齐 categoryIds ↔ categories 双向对齐（主关联键为唯一分类 ID，改名不断链）
+    let perMinute = rules.perMinute;
+    if (perMinute) {
+      const allGroups = await itemRoomGroupOptions(sql);
+      const byId = new Map(allGroups.map((g) => [g.id, g.name]));
+      const byName = new Map(allGroups.map((g) => [g.name, g.id]));
+      const catIds: Record<string, string> = {};
+      const cats: Record<string, string> = { ...perMinute.categories };
+      if (perMinute.categoryIds) {
+        const reqIds = Object.keys(perMinute.categoryIds).map(Number);
+        if (reqIds.some((id) => !byId.has(id))) throw badRequest('有项目分类不存在，请刷新后重试');
+        for (const [idStr, bk] of Object.entries(perMinute.categoryIds)) {
+          catIds[idStr] = bk;
+          cats[byId.get(Number(idStr))!] = bk;
+        }
+      } else {
+        for (const [name, bk] of Object.entries(perMinute.categories)) {
+          const gid = byName.get(name);
+          if (gid !== undefined) catIds[String(gid)] = bk;
+        }
+      }
+      perMinute = { ...perMinute, categoryIds: catIds, categories: cats };
+    }
     // 新保存的版本显式打上 calcVersion: 2（按分钟扩钟叠加 callBonus + 两档优先序），历史版本不改写
-    const savedRules: CommissionRules = { ...rules, calcVersion: 2 };
+    const savedRules: CommissionRules = { ...rules, perMinute, calcVersion: 2 };
     await sql.begin(async (tx) => {
       await lockSettings(tx);
       const before = (await commissionSettings(tx)).current.rules;

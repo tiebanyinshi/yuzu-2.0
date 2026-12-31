@@ -16,7 +16,7 @@ import { sweepRoomReminders } from '../src/server/modules/room-reminders';
 import { createStaff } from '../src/server/modules/staff';
 import { api, setup, type TestContext, waitForLockWaiters as lockWaiters } from './helpers';
 import { payInCash, addItem, addTechnician } from './desk-kit';
-import { roomKit, importSpaces } from './room-kit';
+import { allowAllRoomMatrix, roomKit, importSpaces } from './room-kit';
 
 let ctx: TestContext;
 let foot = 0;
@@ -84,6 +84,7 @@ beforeAll(async () => {
   for (const no of Object.keys(tech)) expect((await api(ctx.app, ctx.clerk, 'POST', `/api/clockroom/technicians/${tech[no]}/state`, { action: 'sign_in' })).status).toBe(200);
   // 到房核对（8.2.37）关掉：这里测的是开房即上钟的流程
   await rules({ tagCheck: false });
+  await allowAllRoomMatrix(ctx);
 });
 afterAll(async () => ctx.close());
 

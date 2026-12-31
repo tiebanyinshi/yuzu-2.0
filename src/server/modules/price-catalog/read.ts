@@ -8,7 +8,7 @@ import { toColumns } from '../../lib/columns';
 
 type SetRow = Omit<PriceCatalogSetSummary, 'counts' | 'total'>;
 
-export const ENTRY_COLUMNS = `id, sheet, kind, section, category, code, item_code, name, price_mode, price_cents, price2_cents, rate_bp, unit, duration_minutes,
+export const ENTRY_COLUMNS = `id, sheet, kind, section, room_group_id, category, code, item_code, name, price_mode, price_cents, price2_cents, rate_bp, unit, duration_minutes,
   extra_price_cents, extra_minutes, cap_cents, units_count, room_numbers, window_start, window_end, includes_meal, venues, gender,
   audience, content, highlight, note, variants, orderable, active, source_row, sort_order, version,
   room_area, room_module, room_note, massage_room_types`;
@@ -40,8 +40,12 @@ export async function retiredRoomCodes(db: Db | Tx): Promise<Map<string, { code:
   return out;
 }
 
-/** 库里的一行 → 条目：没逐项设过技师房业态的不带这一项（导入预览里的条目也没有，两边才比得上） */
-export const entryOf = ({ massageRoomTypes, ...e }: PriceCatalogEntry): PriceCatalogEntry => (massageRoomTypes ? { ...e, massageRoomTypes } : e);
+/** 库里的一行 → 条目：没逐项设过技师房业态或唯一分类 ID 的不带空键（导入预览里的条目也没有，两边才比得上） */
+export const entryOf = ({ massageRoomTypes, roomGroupId, ...e }: PriceCatalogEntry): PriceCatalogEntry => ({
+  ...e,
+  ...(massageRoomTypes ? { massageRoomTypes } : {}),
+  ...(roomGroupId != null ? { roomGroupId: Number(roomGroupId) } : {}),
+});
 
 async function setRows(db: Db | Tx, where: { id?: number; status?: 'draft' | 'active' | 'retired' }): Promise<SetRow[]> {
   return db<SetRow[]>`
@@ -93,9 +97,10 @@ export async function priceCatalogSet(db: Db | Tx, id: number): Promise<PriceCat
 }
 
 /** 条目 → 表里的一行（导入、新增用；postgres.js 插入要写列名） */
-export const rowOf = (setId: number, { id: _id, version: _v, ...e }: PriceCatalogEntry): Record<string, unknown> => ({
+export const rowOf = (setId: number, { id: _id, version: _v, linkedItemId: _li, aux: _aux, ...e }: PriceCatalogEntry): Record<string, unknown> => ({
   set_id: setId,
   ...toColumns(e),
+  room_group_id: e.roomGroupId ?? null,
   item_code: e.itemCode ?? null,
   massage_room_types: e.massageRoomTypes ?? null,
   room_area: e.roomArea ?? '',

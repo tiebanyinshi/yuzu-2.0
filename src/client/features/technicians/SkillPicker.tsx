@@ -1,6 +1,6 @@
-// 编辑技师「能做的项目」（1206-04，店主 2026-12-06）：只列要技师的项目（按摩及助浴板块），按分类分组；
-// 一类可以整类勾，也可以只勾里面的几个项目。等级做不了的项目（只有专业 / 优选价、他是标准技师……）灰掉并写明原因。
-// 勾选的状态是一组项目编号；保存时一类全勾的记整类、其余逐个记（@shared/technicians 的 skillsFromPicked）。
+// 编辑技师「能做的项目」（MC1，店主 2026-12-31）：按唯一项目分类分组列出在用需技师单品，
+// 提供「全选本类 / 清空本类」快捷勾选；底层纯存 skill_item_ids，新上架单品不会自动误开通。
+// 等级做不了的项目（只有专业 / 资深价、他是旧标准技师……）灰掉并写明原因。
 
 import { Check } from 'lucide-react';
 import type { PriceTier } from '@shared/catalog';
@@ -41,19 +41,19 @@ export function SkillPicker({
       {groups.map((g) => {
         const ids = g.items.map((i) => i.id);
         const on = ids.filter((id) => picked.has(id)).length;
-        const whole = on === ids.length;
+        const whole = on === ids.length && ids.length > 0;
         return (
           <section key={g.category} className="px-3 py-2" data-testid={`skill-group-${g.category}`}>
             <div className="flex items-center gap-2">
               <span className="text-[13px] font-semibold text-ink">{g.category}</span>
-              <span className={cn('num text-[12px]', on ? 'font-semibold text-pine' : 'text-ink-3')}>{whole ? '整类都做' : on ? `勾了 ${on} / ${ids.length}` : `${ids.length} 项`}</span>
+              <span className={cn('num text-[12px]', on ? 'font-semibold text-pine' : 'text-ink-3')}>{whole ? `已全选 ${ids.length} 项` : on ? `已选 ${on} / ${ids.length}` : `${ids.length} 项`}</span>
               <button
                 type="button"
                 className="tap relative ml-auto rounded px-1 text-[12.5px] font-semibold text-pine hover:underline"
                 onClick={() => toggle(ids, !whole)}
                 data-testid={`skill-whole-${g.category}`}
               >
-                {whole ? '取消整类' : '整类都做'}
+                {whole ? '清空本类' : '全选本类'}
               </button>
             </div>
             <div className="mt-1.5 flex flex-wrap gap-1.5">

@@ -156,6 +156,8 @@ describe('看不到单号的预约在页面上怎么写（RF157）', () => {
     hotel: null,
     maintenance: null,
     blocked: null,
+    itemCategories: ['足疗'],
+    preferredCategories: [],
     booking: { id: 1, bookingNo: 'YY-SYN-1', guest: '合成预约客', guests: 2, startsAt: '2026-12-24T10:00:00.000Z', endsAt: '2026-12-24T12:00:00.000Z' },
   } as unknown as RoomCard;
   const cut = sessionDetailCard(full);

@@ -53,6 +53,7 @@ async function couponLineRows(db: Db, billIds: number[]): Promise<CouponLine[]> 
                 WHEN l.source = 'room' THEN coalesce(l.room_department, '客房')
                 WHEN l.item_id IS NULL THEN '其他（手动金额、赔偿等）'
                 ELSE coalesce(nullif(si.category, ''), '未分类') END AS category,
+           si.room_group_id::int AS room_group_id,
            l.item_id, l.ticket_type_id, l.name, l.unit_price, l.quantity, l.amount, l.call_type,
            -- 按价格表收的房费（5e-1）是哪个房间类型：包房房费折扣按它认（JG20）；别的明细为空
            (SELECT coalesce(g.name, c.name) FROM room_categories c LEFT JOIN room_groups g ON g.id = c.group_id WHERE c.id = l.room_category_id) AS room_group,
@@ -105,17 +106,25 @@ interface CouponRowForCheckout extends CouponTerms {
   giftIssuerName: string | null;
   /** 限门店的券（8.1.40）：门店编号 → 名称，提示用 */
   storeNames: Record<string, string>;
+  /** 唯一项目分类 ID → 名称（MC3：券说明实时展示改名后的分类名） */
+  groupNames?: Record<string, string>;
+  nonGroupCategories?: string[];
 }
 
 const COUPON_FOR_CHECKOUT = (db: Db) => db`
   SELECT c.id, c.code, c.status, c.member_id, m.name AS member_name, c.valid_from, c.valid_to, t.name AS template_name,
-         t.kind, t.face_value, t.rate_percent, t.max_off, t.threshold, t.scope, t.scope_categories, t.scope_items,
+         t.kind, t.face_value, t.rate_percent, t.max_off, t.threshold, t.scope, t.scope_categories, t.scope_category_ids, t.scope_items,
          t.exchange_item_id, t.exchange_ticket_type_id, xi.name AS exchange_item_name, xt.name AS exchange_ticket_name, ck.checkout_no,
          t.buy_item_id, bi.name AS buy_item_name, t.gift_material_id, t.gift_qty_milli, t.gift_warehouse_id,
          t.gift, t.gift_segment, au.display_name AS gift_authorizer_name, ci.gift_channel, CASE WHEN t.gift THEN ci.reason END AS gift_reason,
          CASE WHEN t.gift THEN isu.display_name END AS gift_issuer_name,
          t.weekdays, t.time_from, t.time_to, t.store_ids, t.designated_only, t.stackable,
-         (SELECT coalesce(json_object_agg(st.id, st.name), '{}'::json) FROM stores st WHERE st.id = ANY (t.store_ids)) AS store_names
+         (SELECT coalesce(json_object_agg(st.id, st.name), '{}'::json) FROM stores st WHERE st.id = ANY (t.store_ids)) AS store_names,
+         (SELECT coalesce(json_object_agg(g.id, g.name), '{}'::json) FROM item_room_groups g) AS group_names,
+         (SELECT coalesce(array_agg(DISTINCT x), '{}'::text[]) FROM (
+           SELECT unnest(ARRAY['门票', '客房', '未分类', '其他（手动金额、赔偿等）']) AS x
+           UNION SELECT category FROM service_items WHERE NOT technician_required AND room_group_id IS NULL AND btrim(category) <> ''
+         ) s) AS non_group_categories
   FROM coupons c JOIN coupon_templates t ON t.id = c.template_id LEFT JOIN members m ON m.id = c.member_id
   LEFT JOIN service_items xi ON xi.id = t.exchange_item_id LEFT JOIN ticket_types xt ON xt.id = t.exchange_ticket_type_id
   LEFT JOIN service_items bi ON bi.id = t.buy_item_id
@@ -130,6 +139,7 @@ const termsOf = (r: CouponRowForCheckout): CouponTerms => ({
   threshold: Number(r.threshold),
   scope: r.scope,
   scopeCategories: r.scopeCategories,
+  scopeCategoryIds: (r.scopeCategoryIds ?? []).map(Number),
   scopeItems: r.scopeItems.map(Number),
   exchangeItemId: r.exchangeItemId === null ? null : Number(r.exchangeItemId),
   exchangeTicketTypeId: r.exchangeTicketTypeId === null ? null : Number(r.exchangeTicketTypeId),
@@ -148,14 +158,18 @@ export function couponMomentOf(date: string, at: Date, timeZone: string): Coupon
   const dow = new Date(`${date}T00:00:00Z`).getUTCDay();
   return { weekday: dow === 0 ? 7 : dow, minute: minuteOfDay(at, timeZone), storeId: currentStoreId() };
 }
-const summaryOf = (r: CouponRowForCheckout) =>
-  couponTermsText(termsOf(r), {
+const summaryOf = (r: CouponRowForCheckout) => {
+  const gMap = r.groupNames ? Object.fromEntries(Object.entries(r.groupNames).map(([k, v]) => [Number(k), v])) : undefined;
+  return couponTermsText(termsOf(r), {
     items: {
       ...(r.exchangeItemId !== null && r.exchangeItemName ? { [Number(r.exchangeItemId)]: r.exchangeItemName } : {}),
       ...(r.buyItemId !== null && r.buyItemName ? { [Number(r.buyItemId)]: r.buyItemName } : {}),
     },
     ticketTypes: r.exchangeTicketTypeId !== null && r.exchangeTicketName ? { [Number(r.exchangeTicketTypeId)]: r.exchangeTicketName } : {},
+    ...(gMap ? { groupNames: gMap } : {}),
+    ...(r.nonGroupCategories ? { nonGroupCategories: new Set(r.nonGroupCategories) } : {}),
   });
+};
 
 /** 这张券在这次结账里能不能用、能抵多少（不加锁，结账前核对用；结账事务里由 redeemCoupon 再核对一遍） */
 function judge(

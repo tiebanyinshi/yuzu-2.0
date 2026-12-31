@@ -65,26 +65,42 @@ export const SEAT_CANCEL_REASON_MAX = 60;
 export const SEAT_CANCEL_REASONS = ['客人说不是本人下的', '客人改主意了', '技师今天做不了', '项目做不了'] as const;
 
 /** 未手工配置分类映射时的智能默认关键字（按系统项目分类名称匹配） */
-export const DEFAULT_ROOM_GROUP_KEYWORDS = ['SPA', 'spa', '康美', '康养', '康疗', '中医', '中式理疗', '面护', '头疗', '足浴包房'] as const;
+export const DEFAULT_ROOM_GROUP_KEYWORDS = ['SPA', 'spa', '康美', '康养', '康疗', '中医', '中式理疗', '面护', '头疗', '包房足浴', '足浴包房'] as const;
 export const DEFAULT_LOUNGE_GROUP_KEYWORDS = ['足浴', '足疗', '足部', '采耳', '大堂按摩', '修脚'] as const;
 const LOUNGE_STRICT_ITEM_RE = /足|脚|腿|修脚|采耳|耳道|耳烛|耳/;
 
-/** 仅限包房按摩 APK 展示的系统分类（如「足浴包房」等带「包房」字样的分类；休息按摩对应休息沙发，不展示包房按摩） */
+/** 唯一项目分类的轻量引用（供对客双 APK 按 category_id 关联与读取 guestDisplayName） */
+export interface GuestMassageGroupRef {
+  id: number;
+  name: string;
+  venueScope?: import('./item-room-groups').ItemVenueScope;
+  guestDisplayName?: string | null;
+}
+
+/** 仅限包房按摩 APK 展示的系统分类（未按 ID 显式配置时的默认关键字兜底） */
 export function isRoomOnlyMassageGroup(groupName: string): boolean {
   return groupName.trim().includes('包房');
 }
 
-/** 对客按摩 APK 项目分类展示名映射（包房按摩中将系统分类「中医」对客显示为「中式理疗」，不影响系统排房与价目口径） */
-export function guestDisplayGroupLabel(groupName: string, mode: GuestMassageMode): string {
-  const name = groupName.trim();
+/** 对客按摩 APK 项目分类展示名：优先读唯一分类的 guestDisplayName（如「中医 → 中式理疗」），空则显示系统分类名 */
+export function guestDisplayGroupLabel(group: string | Pick<GuestMassageGroupRef, 'name' | 'guestDisplayName'>, mode: GuestMassageMode = 'room'): string {
+  if (typeof group !== 'string') {
+    const custom = group.guestDisplayName?.trim();
+    return custom || group.name.trim();
+  }
+  const name = group.trim();
   if (mode === 'room' && name === '中医') return '中式理疗';
   return name;
 }
 
 export interface GuestMassageConfig {
-  /** 包房按摩勾选的系统项目分类（空数组 = 按默认关键字自动匹配） */
+  /** 包房按摩勾选的唯一项目分类 ID（MC3 主键关联，空数组时兼容读 roomGroups 或按默认关键字匹配） */
+  roomGroupIds?: number[];
+  /** 休息按摩勾选的唯一项目分类 ID（MC3 主键关联） */
+  loungeGroupIds?: number[];
+  /** 包房按摩勾选的系统项目分类名（兼容历史读取） */
   roomGroups: string[];
-  /** 休息按摩勾选的系统项目分类（空数组 = 按默认关键字自动匹配） */
+  /** 休息按摩勾选的系统项目分类名（兼容历史读取） */
   loungeGroups: string[];
   /** 权限卡单次解锁有效期（秒） */
   unlockTtlSeconds: number;
@@ -93,10 +109,23 @@ export interface GuestMassageConfig {
 }
 
 export const DEFAULT_GUEST_MASSAGE_CONFIG: GuestMassageConfig = {
+  roomGroupIds: [],
+  loungeGroupIds: [],
   roomGroups: [],
   loungeGroups: [],
   unlockTtlSeconds: GUEST_MASSAGE_UNLOCK_TTL_DEFAULT,
   showPriceOnConfirm: true,
+};
+
+const cleanGroupIdList = (raw: unknown): number[] => {
+  if (!Array.isArray(raw)) return [];
+  const out: number[] = [];
+  for (const x of raw) {
+    const n = typeof x === 'number' ? x : typeof x === 'string' && /^[1-9]\d*$/.test(x) ? Number(x) : NaN;
+    if (Number.isInteger(n) && n > 0 && !out.includes(n)) out.push(n);
+    if (out.length >= 40) break;
+  }
+  return out;
 };
 
 const cleanGroupList = (raw: unknown): string[] => {
@@ -116,6 +145,8 @@ export function normalizeGuestMassageConfig(raw: unknown): GuestMassageConfig {
   const r = raw as Record<string, unknown>;
   const ttlRaw = typeof r.unlockTtlSeconds === 'number' && Number.isFinite(r.unlockTtlSeconds) ? Math.round(r.unlockTtlSeconds) : GUEST_MASSAGE_UNLOCK_TTL_DEFAULT;
   const unlockTtlSeconds = Math.min(GUEST_MASSAGE_UNLOCK_TTL_MAX, Math.max(GUEST_MASSAGE_UNLOCK_TTL_MIN, ttlRaw));
+  const roomGroupIds = cleanGroupIdList(r.roomGroupIds);
+  const loungeGroupIds = cleanGroupIdList(r.loungeGroupIds);
   const roomGroups = cleanGroupList(r.roomGroups);
   const rawLoungeGroups = cleanGroupList(r.loungeGroups);
   const loungeGroups: string[] = [];
@@ -131,6 +162,8 @@ export function normalizeGuestMassageConfig(raw: unknown): GuestMassageConfig {
     }
   }
   return {
+    roomGroupIds,
+    loungeGroupIds,
     roomGroups,
     loungeGroups,
     unlockTtlSeconds,
@@ -138,7 +171,15 @@ export function normalizeGuestMassageConfig(raw: unknown): GuestMassageConfig {
   };
 }
 
-/** 某个系统项目分类名归属哪种 APK 模式（休息按摩硬性排除带「包房」的分类；其余优先按后台勾选，未配置时按关键字默认识别） */
+/** 按唯一项目分类对象判断归属哪种 APK 模式（MC3：优先按 category_id 匹配，排除非 room 浴区分类，改名零断链） */
+export function groupObjMatchesMode(g: GuestMassageGroupRef, mode: GuestMassageMode, config: GuestMassageConfig): boolean {
+  if (g.venueScope && g.venueScope !== 'room') return false;
+  const configuredIds = mode === 'room' ? (config.roomGroupIds ?? []) : (config.loungeGroupIds ?? []);
+  if (configuredIds.length > 0) return configuredIds.includes(g.id);
+  return groupMatchesMode(g.name, mode, config);
+}
+
+/** 某个系统项目分类名归属哪种 APK 模式（未按 ID 配置时的兼容判断） */
 export function groupMatchesMode(groupName: string, mode: GuestMassageMode, config: GuestMassageConfig): boolean {
   const name = groupName.trim();
   if (!name) return false;
@@ -151,26 +192,35 @@ export function groupMatchesMode(groupName: string, mode: GuestMassageMode, conf
 
 /**
  * 休息按摩未手工指定分类映射时，在大堂通用分类（如「大堂按摩」）内只保留足浴/采耳相关项目；
- * 后台手工勾选了分类则完全按勾选分类展示。
+ * 后台手工勾选了分类（ID 或名称）则完全按勾选分类展示。
  */
 export function itemMatchesMode(item: { groupName: string; name: string }, mode: GuestMassageMode, config: GuestMassageConfig): boolean {
-  if (mode !== 'lounge' || config.loungeGroups.length > 0) return true;
+  if (mode !== 'lounge' || (config.loungeGroupIds?.length ?? 0) > 0 || config.loungeGroups.length > 0) return true;
   if (item.groupName.includes('足') || item.groupName.includes('耳')) return true;
   return LOUNGE_STRICT_ITEM_RE.test(item.name);
 }
 
-/** 对客展示分类名：包房按摩中将「中医」展示为「中式理疗」；休息按摩未手工指定时归为直观的「足浴 / 采耳」 */
-export function displayGroupNameFor(item: { groupName: string; name: string }, mode: GuestMassageMode, config: GuestMassageConfig): string {
-  if (mode === 'room') return guestDisplayGroupLabel(item.groupName, mode);
-  if (config.loungeGroups.length > 0) return item.groupName;
+/** 对客展示分类名：优先读唯一分类的 guestDisplayName；休息按摩未手工指定时归为直观的「足浴 / 采耳」 */
+export function displayGroupNameFor(item: { groupName: string; guestDisplayName?: string | null; name: string }, mode: GuestMassageMode, config: GuestMassageConfig): string {
+  const custom = item.guestDisplayName?.trim();
+  if (mode === 'room') return custom || guestDisplayGroupLabel(item.groupName, mode);
+  if ((config.loungeGroupIds?.length ?? 0) > 0 || config.loungeGroups.length > 0) return custom || item.groupName;
   if (item.groupName.includes('采耳') || item.groupName.includes('耳')) return '采耳';
   if (item.groupName.includes('足') || item.groupName.includes('修脚')) return '足浴';
   if (/采耳|耳道|耳烛|耳/.test(item.name)) return '采耳';
   if (/足|脚|腿|修脚/.test(item.name)) return '足浴';
-  return item.groupName;
+  return custom || item.groupName;
 }
 
-/** 在给定系统项目分类清单中，筛选出当前模式展示的大类列表（保持系统原排序；休息按摩兜底同样排除包房类） */
+/** 在给定系统项目分类对象清单中筛选出当前模式展示的大类列表（MC3：按 ID 关联 + 排除浴区分类） */
+export function groupRefsForMode(allGroups: readonly GuestMassageGroupRef[], mode: GuestMassageMode, config: GuestMassageConfig): GuestMassageGroupRef[] {
+  const roomOnly = allGroups.filter((g) => !g.venueScope || g.venueScope === 'room');
+  const matched = roomOnly.filter((g) => groupObjMatchesMode(g, mode, config));
+  if (matched.length > 0) return matched;
+  return mode === 'lounge' ? roomOnly.filter((g) => !isRoomOnlyMassageGroup(g.name)) : [...roomOnly];
+}
+
+/** 在给定系统项目分类名称清单中筛选出当前模式展示的大类列表（兼容旧调用） */
 export function groupsForMode(allGroups: readonly string[], mode: GuestMassageMode, config: GuestMassageConfig): string[] {
   const matched = allGroups.filter((g) => groupMatchesMode(g, mode, config));
   if (matched.length > 0) return matched;
@@ -432,6 +482,8 @@ export interface MassageUnlockCardRow {
 export interface GuestMassageAdminView {
   config: GuestMassageConfig;
   allGroups: string[];
+  /** 仅房厅（venueScope === 'room'）的唯一项目分类完整选项（MC3 按 ID 勾选与展示对客名） */
+  groups?: import('./item-room-groups').ItemRoomGroupOption[];
   cards: MassageUnlockCardRow[];
   staffOptions: { id: number; displayName: string; roleLabel: string }[];
   canManageCards: boolean;

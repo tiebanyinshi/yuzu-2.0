@@ -373,8 +373,9 @@ describe('业态跟着房间类型、项目与房间跟着那一列（5d-4，JG9
       });
     };
     expect((await cell(r1, 'T601、T602')).status).toBe(200);
-    // 组里第一行设了能做的项目分类；新加的行跟着这一列
-    await api(ctx.app, ctx.owner, 'PUT', '/api/admin/room-item-matrix', { types: [{ categoryId: r1, categories: ['泰式按摩'], preferred: ['泰式按摩'] }] });
+    // 组里第一行设了能做的项目分类；新加的行跟着这一列（先建唯一项目分类「泰式按摩」）
+    expect((await api(ctx.app, ctx.owner, 'POST', '/api/admin/item-room-groups', { name: '泰式按摩' })).status).toBe(200);
+    expect((await api(ctx.app, ctx.owner, 'PUT', '/api/admin/room-item-matrix', { types: [{ categoryId: r1, categories: ['泰式按摩'], preferred: ['泰式按摩'] }] })).status).toBe(200);
     const r2 = (await api<{ id: number }>(ctx.app, ctx.owner, 'POST', '/api/admin/room-price-table/rows', { groupId: gid, name: '泰式房 · 双人', capacity: 2, remark: '', plan })).body.id;
     const admin = (await api<RoomCategoriesAdmin>(ctx.app, ctx.owner, 'GET', '/api/admin/room-categories')).body;
     expect([admin.itemCategories[String(r2)], admin.itemPreferred[String(r2)]]).toEqual([['泰式按摩'], ['泰式按摩']]);

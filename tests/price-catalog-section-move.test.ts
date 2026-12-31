@@ -94,13 +94,13 @@ describe('按摩及助浴的收银项目类别跟着板块走', () => {
     expect((await itemNamed('合成改板块套餐')).category).toBe('康疗');
   });
 
-  it('以前没跟上的启动时对齐、记审计，再跑不改；门店原有、按名称对上的类别不动', async () => {
-    // 门店原有的同名项目（不是价目表建的）：对上以后类别照旧（PC28）
+  it('以前没跟上的启动时对齐、记审计，再跑不改；门店原有、按名称对上的在 MC3 下同步对齐唯一分类镜像', async () => {
+    // MC3：所有按摩项目（含门店原有同名项目）都统一绑定唯一项目分类，只读镜像 category 与 item_room_groups.name 对齐
     const own = await api<Catalog>(ctx.app, ctx.owner, 'POST', '/api/items', { name: '合成原有头疗', category: '头疗', durationMinutes: 60, technicianRequired: true, price: 19800 });
     expect(own.status, JSON.stringify(own.body)).toBe(200);
     await add({ name: '合成原有头疗', section: 'SPA' });
     const ownItem = await itemNamed('合成原有头疗');
-    expect([ownItem.category, ownItem.catalogManaged, ownItem.catalogCategory?.name]).toEqual(['头疗', false, 'SPA']);
+    expect([ownItem.category, ownItem.catalogManaged, ownItem.catalogCategory?.name]).toEqual(['SPA', false, 'SPA']);
     // 升级前改了板块、类别还停在原来那一类的样子
     const stale = await itemNamed('合成头疗入静 SPA 套餐');
     await ctx.sql`UPDATE service_items SET category = '头疗房' WHERE id = ${stale.id}`;
@@ -109,7 +109,7 @@ describe('按摩及助浴的收银项目类别跟着板块走', () => {
     expect(await alignPriceItemCategories(ctx.sql, (m) => logs.push(m))).toBe(1);
     expect(logs.join('')).toContain('「合成头疗入静 SPA 套餐」头疗房 → SPA');
     expect(await rowItems('SPA')).toContain('合成头疗入静 SPA 套餐');
-    expect((await itemNamed('合成原有头疗')).category).toBe('头疗');
+    expect((await itemNamed('合成原有头疗')).category).toBe('SPA');
     const audits = await ctx.sql<{ detail: { items: { itemId: number; from: string; to: string }[] } }[]>`
       SELECT detail FROM audit_logs WHERE action = 'price_catalog' AND detail->>'action' = 'align_item_categories'`;
     expect(audits.map((a) => a.detail.items)).toEqual([[{ itemId: stale.id, name: '合成头疗入静 SPA 套餐', from: '头疗房', to: 'SPA' }]]);

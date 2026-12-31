@@ -26,7 +26,7 @@ import type {
 import { createStaff } from '../src/server/modules/staff';
 import { api, login, PASSWORD, setup, type TestContext } from './helpers';
 import { checkinTag, seqTag, addItem, addTechnician } from './desk-kit';
-import { importSpaces } from './room-kit';
+import { allowAllRoomMatrix, importSpaces } from './room-kit';
 import { pairTv } from './guest-massage-pair';
 
 let ctx: TestContext;
@@ -98,6 +98,7 @@ beforeAll(async () => {
   termCoBound = await pairTv(ctx.app, ctx.owner, 'lounge', spaceId.L101!);
   // 休息大厅床位 L105 的休息按摩（测试方式 C 休息按摩直连挂账派钟）
   termLoungeBed = await pairTv(ctx.app, ctx.owner, 'lounge', spaceId.L105!);
+  await allowAllRoomMatrix(ctx);
 });
 
 afterAll(async () => ctx?.close());
@@ -373,7 +374,7 @@ test('对客按摩双 APK 全链路：权限卡绑定、同房共绑、解锁下
   });
 
   await step('床位占用中、技师有预约：客人的屏上照样拦，不写员工填的占用原因，也不写下一位客人的称呼与预约单号（RF158）', async () => {
-    const created = await api(ctx.app, ctx.owner, 'POST', '/api/admin/technicians', { techNo: '96', name: '宋六', gender: 'female', grade: 'professional' });
+    const created = await api(ctx.app, ctx.owner, 'POST', '/api/admin/technicians', { techNo: '96', name: '宋六', gender: 'female', grade: 'professional', allItems: true });
     const id = created.body.technicians.find((t: { techNo: string }) => t.techNo === '96').id as number;
     expect((await api(ctx.app, ctx.clerk, 'POST', `/api/clockroom/technicians/${id}/state`, { action: 'sign_in' })).status).toBe(200);
     const guest = await enterGuest();
@@ -419,7 +420,7 @@ test('对客按摩双 APK 全链路：权限卡绑定、同房共绑、解锁下
   await step('没开「对客展示」的技师（GM16）：人照旧在墙上、照旧能选，照片和图片地址都不给；开了马上有，关了马上没', async () => {
     // 照片按内容去重，图片接口按「有没有一位同意的技师在用这张」认：95 号要用自己的一张，不能与已同意的 38、82 号同图
     const ownPhoto = Buffer.concat([Buffer.from(PNG, 'base64'), Buffer.from([0])]).toString('base64');
-    const created = await api(ctx.app, ctx.owner, 'POST', '/api/admin/technicians', { techNo: '95', name: '宋九', gender: 'female', grade: 'professional' });
+    const created = await api(ctx.app, ctx.owner, 'POST', '/api/admin/technicians', { techNo: '95', name: '宋九', gender: 'female', grade: 'professional', allItems: true });
     const id = created.body.technicians.find((t: { techNo: string }) => t.techNo === '95').id as number;
     const up = await api(ctx.app, ctx.owner, 'PUT', `/api/admin/technicians/${id}/photo`, { mime: 'image/png', data: ownPhoto, version: 0 });
     expect(up.status, JSON.stringify(up.body)).toBe(200);
@@ -429,7 +430,7 @@ test('对客按摩双 APK 全链路：权限卡绑定、同房共绑、解锁下
     const guestPhotoUrl = `/api/room-terminal/guest-massage/photos/${photoId}`;
     const guestPhoto = (url = guestPhotoUrl) => ctx.app.inject({ method: 'GET', url, headers: { cookie: termPrimary } });
     const setVisible = async (customerVisible: boolean) =>
-      expect((await api(ctx.app, ctx.owner, 'PUT', `/api/admin/technicians/${id}`, { name: '宋九', gender: 'female', grade: 'professional', customerVisible })).status).toBe(200);
+      expect((await api(ctx.app, ctx.owner, 'PUT', `/api/admin/technicians/${id}`, { name: '宋九', gender: 'female', grade: 'professional', allItems: true, customerVisible })).status).toBe(200);
     const live = async (since?: string) =>
       (await api(ctx.app, termPrimary, 'GET', `/api/room-terminal/guest-massage/live?mode=room&${since === undefined ? 'wait=0' : `wait=1&since=${encodeURIComponent(since)}`}`))
         .body as GuestMassageCatalogLivePayload;

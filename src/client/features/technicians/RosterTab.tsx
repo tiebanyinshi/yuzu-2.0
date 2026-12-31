@@ -7,7 +7,7 @@ import { useQueryClient } from '@tanstack/react-query';
 import { Plus, Tags, X } from 'lucide-react';
 import { normalizeQuery } from '@shared/pinyin-initials';
 import { LEAVE_TYPE_LABELS, matchesTechnician, MAX_TECH_KIND, MAX_TECH_KINDS, shiftTimeText, type RosterTechnician, type TechnicianAdminView } from '@shared/technician-admin';
-import { gradeName, skillsLimited, skillsText } from '@shared/technicians';
+import { gradeName, skillsText } from '@shared/technicians';
 import { api } from '../../lib/api';
 import { useSubmit } from '../../lib/useSubmit';
 import { useResetOnOpen } from '../../lib/useResetOnOpen';
@@ -125,10 +125,12 @@ export function RosterTab({ view }: { view: TechnicianAdminView }) {
                     <span data-testid={`tech-unlisted-${t.techNo}`}>
                       <Badge tone="clay">未挂牌</Badge>
                     </span>
-                  ) : skillsLimited(t) ? (
-                    skillsText(t)
-                  ) : (
+                  ) : t.allItems ? (
                     '全部需要技师的项目'
+                  ) : t.skillItems.length === 0 ? (
+                    <span className="text-ember-deep">未配置（0 项）</span>
+                  ) : (
+                    skillsText(t)
                   )}
                 </span>
                 <span className="text-[13px] text-ink-2">{t.groupName ?? <span className="text-ink-4">未分组</span>}</span>
