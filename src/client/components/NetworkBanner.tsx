@@ -133,7 +133,7 @@ export function NetworkBanner({ path, openNetwork }: { path: string; openNetwork
         data-testid="network-banner"
         data-state="recovered"
         className={cn(
-          'fixed z-[80] flex animate-notice-in items-center gap-2 rounded-full bg-pine px-4 py-2 text-[13.5px] font-bold text-paper shadow-pop print:hidden',
+          'fixed z-[80] flex w-max max-w-[94vw] animate-notice-in items-center gap-2 rounded-full bg-pine px-4 py-2 text-[13.5px] font-bold text-paper shadow-pop print:hidden',
           compact ? 'right-3 bottom-3' : 'top-2 left-1/2 -translate-x-1/2',
         )}
       >
