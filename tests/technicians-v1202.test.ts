@@ -265,10 +265,13 @@ test('员工端休假申请', async ({ step }) => {
     const templates = (await api(ctx.app, me.cookie, 'GET', '/api/oa/approval/templates')).body as ApprovalTemplate[];
     const types = (await api(ctx.app, me.cookie, 'GET', '/api/oa/leave/types')).body as OaLeaveType[];
     const sick = types.find((t) => t.name === '事假')!;
+    // 12 月 31 日加 1 天会跨年，命中 OA「一张请假单不能跨年」校验；跨年日改为请当天全天，其余日子仍测跨天
+    const tomorrow = shiftDate(today, 1);
+    const leaveEnd = tomorrow.slice(0, 4) === today.slice(0, 4) ? tomorrow : today;
     const submitted = await api<ApprovalSaved>(ctx.app, me.cookie, 'POST', '/api/oa/approvals', {
       clientKey: randomUUID(),
       templateId: templates.find((t) => t.code === 'leave')!.id,
-      form: { leaveTypeId: sick.id, start: { date: today, half: 'am' }, end: { date: shiftDate(today, 1), half: 'pm' }, reason: '发烧' },
+      form: { leaveTypeId: sick.id, start: { date: today, half: 'am' }, end: { date: leaveEnd, half: 'pm' }, reason: '发烧' },
     });
     expect(submitted.status, JSON.stringify(submitted.body)).toBe(201);
     const a: ApprovalDetail = submitted.body.approval;
@@ -277,7 +280,7 @@ test('员工端休假申请', async ({ step }) => {
     expect(ok.body.approval.status).toBe('approved');
     const leaves = await ctx.sql<{ fromDate: string; toDate: string; status: string; leaveType: string }[]>`
       SELECT from_date::text AS from_date, to_date::text AS to_date, status, leave_type FROM technician_leaves WHERE technician_id = ${tech['06']!}`;
-    expect(leaves).toEqual([{ fromDate: today, toDate: shiftDate(today, 1), status: 'approved', leaveType: techLeaveTypeOf(sick.name) }]);
+    expect(leaves).toEqual([{ fromDate: today, toDate: leaveEnd, status: 'approved', leaveType: techLeaveTypeOf(sick.name) }]);
     expect(await techOf('06')).toMatchObject({ state: 'leave' });
     expect((await techOf('06')).approvedLeave).not.toBeNull();
     // 解绑
