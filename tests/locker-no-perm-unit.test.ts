@@ -2,12 +2,16 @@
 // 写卡、远程开手机柜都要这一项，出厂默认的前厅部负责人、总经办没有，页面却写「请值班经理用自己的账号来做」。
 // 现在只写权限的名字和在哪里给，看不到按钮的也写一句。
 import { readdirSync, readFileSync } from 'node:fs';
+import { QueryClient, QueryClientProvider } from '@tanstack/react-query';
 import { createElement } from 'react';
 import { renderToStaticMarkup } from 'react-dom/server';
 import { expect } from 'vitest';
 import { test } from './steps';
 import type { BoardTag } from '../src/shared/frontdesk';
 import { PERMISSION_LABELS } from '../src/shared/permissions';
+import type { SessionInfo } from '../src/shared/types';
+import { SessionProvider } from '../src/client/lib/session';
+import { CashierFaultReturnBox } from '../src/client/features/frontline/cashierDeskLockerFault';
 import { buildFaultTagAsk } from '../src/client/features/frontline/issueDeskFault';
 import { LockerTriagePanel } from '../src/client/features/frontline/lockerDeskTriage';
 import { ASK_TAGS, NEED_TAGS, TAG_POOL_NAME } from '../src/client/features/frontline/tagPoolAccess';
@@ -36,6 +40,19 @@ test('标待修、报修这些要「维护手牌池」：写权限的名字和�
     expect(html(false)).not.toContain('triage-batch-repair');
     expect(html(true)).toContain('triage-batch-repair');
     expect(html(true)).not.toContain('locker-triage-no-perm');
+  });
+  await step('收银台结账后收回的故障牌：没有这项权限的写清只管放进待修盒、请谁标；有的给「顺手标为待修」', () => {
+    const html = (permissions: string[]) => {
+      const value = { permissions, store: { id: 1 }, staff: { id: 1, displayName: '前台' } } as unknown as SessionInfo;
+      const items = [{ tagId: 1, code: 'A8110', fault: 'comm_fault', serviceStatus: 'normal' }] as Parameters<typeof CashierFaultReturnBox>[0]['items'];
+      const box = createElement(CashierFaultReturnBox, { items });
+      return renderToStaticMarkup(createElement(QueryClientProvider, { client: new QueryClient() }, createElement(SessionProvider, { value } as Parameters<typeof SessionProvider>[0], box)));
+    };
+    expect(html(['frontdesk.operate'])).toContain('data-testid="pay-done-repair-no-perm"');
+    expect(html(['frontdesk.operate'])).toContain(`标为待修${NEED_TAGS}`);
+    expect(html(['frontdesk.operate'])).not.toContain('pay-done-mark-repair-A8110');
+    expect(html(['frontdesk.tags'])).toContain('pay-done-mark-repair-A8110');
+    expect(html(['frontdesk.tags'])).not.toContain('pay-done-repair-no-perm');
   });
   await step('柜况、发卡台、收银台的源码里不再写「请值班经理用自己的账号」「（店长、值班经理）」', () => {
     const dir = new URL('../src/client/features/frontline/', import.meta.url);
