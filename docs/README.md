@@ -117,6 +117,7 @@
 - [`FINANCE_V8021.md`](FINANCE_V8021.md)：8.0.21 设计 · 财务与合同做深
 - [`FLOORPLAN.md`](FLOORPLAN.md)：底图转换（RQ-004 第二段，v0.7.15）
 - [`FLOORPLAN_FINISH.md`](FLOORPLAN_FINISH.md)：平面图收尾（v0.7.19，定稿）：开单即占用、对客导览、PDF 底图、图纸治理
+- [`FLOW_MAP.md`](FLOW_MAP.md)：功能地图 · 收银结账、会员充值、仓库入库与 ERP SKU
 - [`FLOW_V8017.md`](FLOW_V8017.md)：ERP 流程图 · 采购从提需求到付款（8.0.17）
 - [`FRONTDESK_RISK_V8115.md`](FRONTDESK_RISK_V8115.md)：8.1.15 追加 · 前台：NFC 发牌、发牌前风控、发牌后异常处置（块 A）
 - [`FRONTDESK_TAGS_V8127.md`](FRONTDESK_TAGS_V8127.md)：手牌管理：批量规则、修改删除、暂停 / 维修（店主 2026-11-24）

@@ -40,6 +40,9 @@ test('岗位职权数据（P04）', async ({ step }) => {
     const log = await ctx.sql<{ action: string; positionKey: string | null }[]>`SELECT action, position_key FROM position_config_log ORDER BY id`;
     expect(log.slice(0, 2).map((l) => l.action)).toEqual(['init', 'legacy_migrate']);
     const announce = rows.filter((r) => r.permission === 'technician.announce').map((r) => r.positionKey);
+    expect([...announce].sort()).toEqual(['ent.lead', 'ent.staff', 'gmo', 'wellness.lead', 'wellness.staff']);
+    // 203 迁移执行当时，前厅部两个岗位尚在其中（1188 起收回）
+    const announce203 = ['ent.lead', 'ent.staff', 'front.lead', 'front.staff', 'gmo', 'wellness.lead', 'wellness.staff'];
     // 280（8.1.37 餐饮台账）给总经办与前厅、餐饮、康美负责人各记一条
     const ledger = rows.filter((r) => r.permission === 'dining.ledger').map((r) => r.positionKey);
     expect([...ledger].sort()).toEqual(['dining.lead', 'front.lead', 'gmo', 'kangmei.lead']);
@@ -47,22 +50,26 @@ test('岗位职权数据（P04）', async ({ step }) => {
     const pettyUse = rows.filter((r) => r.permission === 'petty.use').map((r) => r.positionKey);
     expect([...pettyUse].sort()).toEqual(['gmo', 'outreach.lead', 'outreach.staff']);
     expect(rows.some((r) => r.permission.startsWith('pool.'))).toBe(false);
-    // 540（8.2.2）给前厅、娱乐、康养负责人与总经办加「超时退技师」，财务部负责人加「看技师业绩」
+    // 540（8.2.2）给前厅、娱乐、康养负责人与总经办加「超时退技师」，财务部负责人加「看技师业绩」；1188 起前厅部负责人收回
+    const voidLate540 = ['ent.lead', 'front.lead', 'gmo', 'wellness.lead'];
     const voidLate = rows.filter((r) => r.permission === 'technician.voidLate').map((r) => r.positionKey);
-    expect([...voidLate].sort()).toEqual(['ent.lead', 'front.lead', 'gmo', 'wellness.lead']);
+    expect([...voidLate].sort()).toEqual(['ent.lead', 'gmo', 'wellness.lead']);
+    // 793（技师 12.02）：1188 起前厅部负责人收回「看技师电话」
+    const phone793 = ['ent.lead', 'front.lead', 'gmo', 'wellness.lead'];
     const phone = rows.filter((r) => r.permission === 'technician.phone').map((r) => r.positionKey);
-    expect([...phone].sort()).toEqual(['ent.lead', 'front.lead', 'gmo', 'wellness.lead']);
+    expect([...phone].sort()).toEqual(['ent.lead', 'gmo', 'wellness.lead']);
     // 820（8.3.38 团队接待）：「团队预订」给前厅负责人与总经办
     const groupManage = rows.filter((r) => r.permission === 'group.manage').map((r) => r.positionKey);
     expect([...groupManage].sort()).toEqual(['front.lead', 'gmo']);
     // 560（8.2.4 餐饮）：包房返台、公司承担授权，给餐饮部负责人、前厅负责人与总经办各记一条
-    // 550（8.2.3 前台）：技师预约单独一项（前厅部员工没有）、补单、客诉台账，给总经办与前厅负责人各记一条；
-    // 976（店主 2026-12-14 技师预约挪到钟房，TB2）：「技师预约」再给保健部负责人，保健部员工没有
+    // 550（8.2.3 前台）：技师预约单独一项（当时前厅部员工没有）、补单、客诉台账，给总经办与前厅负责人各记一条；
+    // 976（店主 2026-12-14 技师预约挪到钟房，TB2）：「技师预约」再给保健部负责人，保健部员工没有；
+    // 1188（店主 2026-12-30）：前厅部技师板块仅保留并向员工开放「技师预约」
     const v8223 = ['front.lead', 'gmo'];
     const techBooking = rows.filter((r) => r.permission === 'booking.technician').map((r) => r.positionKey);
-    expect([...techBooking].sort()).toEqual(['front.lead', 'gmo', 'wellness.lead']);
+    expect([...techBooking].sort()).toEqual(['front.lead', 'front.staff', 'gmo', 'wellness.lead']);
     expect(rows.some((r) => r.positionKey === 'wellness.staff' && r.permission === 'booking.technician')).toBe(false);
-    expect(rows.some((r) => r.positionKey === 'front.staff' && r.permission === 'booking.technician')).toBe(false);
+    expect(rows.some((r) => r.positionKey === 'front.staff' && r.permission === 'booking.technician')).toBe(true);
     // 883（成本卡按店主样稿重做）：「成本卡：全部」只留总经办
     const costAll = rows.filter((r) => r.permission === 'costcard.all').map((r) => r.positionKey);
     expect([...costAll].sort()).toEqual(['gmo']);
@@ -73,10 +80,10 @@ test('岗位职权数据（P04）', async ({ step }) => {
     // 781（8.2.44 柚子饭堂职责）：改菜单、核餐给出品部两个岗位，柚子信箱给人力行政部两个岗位，总经办三项各记一条
     expect(log.slice(2).map((l) => [l.action, l.positionKey])).toEqual(
       [
-        ...[...announce].sort(),
+        ...[...announce203].sort(),
         ...[...ledger].sort(),
         ...[...pettyUse].sort(),
-        ...[...voidLate].sort(),
+        ...[...voidLate540].sort(),
         'finance.lead',
         ...[...v8223].sort(),
         'dining.lead',
@@ -120,8 +127,8 @@ test('岗位职权数据（P04）', async ({ step }) => {
         'gmo',
         // 781 第二段：人力行政部负责人加「管理员工账号」「岗位权限」
         'hr.lead',
-        // 793（技师 12.02）：「看技师电话」给前厅、娱乐、康养负责人与总经办
-        ...[...phone].sort(),
+        // 793（技师 12.02）：「看技师电话」给前厅、娱乐、康养负责人与总经办（1188 起前厅部负责人收回）
+        ...[...phone793].sort(),
         // 820（8.3.38）：「团队预订」给前厅负责人与总经办
         ...[...groupManage].sort(),
         // 836（8.3.64）：「新建审批模板」给总经办、人力行政部负责人与员工
@@ -237,8 +244,19 @@ test('岗位职权数据（P04）', async ({ step }) => {
         // 1187（店主 2026-12-30 娱乐部开放水吧、果吧出品沽清与商品管理权限）：dining.kitchen、dish.water、dish.fruit、dish.price 给娱乐部负责人与员工
         'ent.lead',
         'ent.staff',
+        // 1188（店主 2026-12-30 前厅部技师权限收紧）：仅保留并向员工开放「技师预约」，移除钟房/播报/大屏及超时退技师与看电话
+        'front.lead',
+        'front.staff',
       ].map((k) => ['suggestions', k]),
     );
+    // 1188：前厅部两个岗位仅保留/开放 booking.technician，不含其他技师权限
+    for (const key of ['front.lead', 'front.staff']) {
+      const perms = rows.filter((r) => r.positionKey === key).map((r) => r.permission);
+      expect(perms, key).toContain('booking.technician');
+      for (const removed of ['technician.dispatch', 'technician.announce', 'technician.board', 'technician.voidLate', 'technician.phone']) {
+        expect(perms, `${key} ${removed}`).not.toContain(removed);
+      }
+    }
     expect(
       rows
         .filter((r) => r.permission === 'hr.importCrossDept')

@@ -113,3 +113,15 @@
   - `kangmei.staff` 与 `kangmei.lead` 均新增 `dining.orderRestaurant`、`dining.voidRestaurant`（同时旧职责 `duties: ['kangmei']` 保持同步），在无 `frontdesk.operate` 下点单与按出品口退菜链路全通；侧栏仍由 `store-sections.ts` 隔离，不误暴露餐饮大模块。
 
 部门资产（店主 2026-12-25，`docs/DEPT_ASSETS.md` 第 3 节，迁移 `1099`、`1101`）：财务部负责人加「维护物品分类与编码」，外联部两个岗位加「维护 SKU 与供应商档案」，总经办与财务部负责人加「看全部部门的每月使用成本」；外联部负责人去掉「看成本」，跨部门数据一列随之空出。
+
+## 8. 前厅部技师权限收紧与包房终端准入收敛（店主 2026-12-30，迁移 1188）
+
+店主 2026-12-30 确认将前厅部的「技师」板块权限收紧至仅保留/开放「技师预约」，并统一收窄「包房终端」的准入范围（代码默认模板 + 迁移 `1188_front_tech_permissions.sql` 同步存量岗位建议权限，回滚见 `docs/rollback/1188_front_tech_permissions.down.sql`）：
+
+- **前厅部技师权限调整**：
+  - 前厅部负责人（`front.lead`）：移除 `technician.dispatch`、`technician.announce`、`technician.board`、`technician.voidLate`、`technician.phone`，保留 `booking.technician`；
+  - 前厅部员工（`front.staff`）：移除 `technician.dispatch`、`technician.announce`、`technician.board`，开放 `booking.technician`；
+  - 调整后前厅部负责人与员工在门店侧栏「技师」板块均只保留「技师预约」（`/crm/tech-bookings`）一项，钟房、上钟播报、泡池、候钟大屏、技师管理与包房终端均不可见、不可进入；旧岗位规则、后台手工岗位调整与员工个人微调保持不动。
+- **包房终端准入收敛（去掉 `frontdesk.operate` / `room.operate`）**：
+  - 门店导航（`storeNav.ts`）、包房终端管理页（`/crm/room-terminals`）、呼叫弹窗（`callAlertSound.ts`）与后端接口（`/api/room-terminals`、`/api/room-terminals/calls/*`、`/api/guest-massage/devices`、`/api/guest-massage/admin`）统一去掉 `frontdesk.operate` 与 `room.operate` 准入；
+  - 仅保留钟房与包房业务相关权限（`technician.dispatch`、`technician.manage`、`room.arrange`、`room.dispatch`；双 APK 管理卡片另含 `settings.manage`、`staff.manage`），即仅保健部、康美部、娱乐部、总经办、总裁、技术支持部可查看包房终端与响应服务呼叫；前厅部、餐饮部、男宾部与女宾部均不再露出「包房终端」入口。

@@ -23,13 +23,14 @@ export { collectChanges };
 export const MAX_HITS = 3;
 
 /**
- * 改动里新增的行：[{ n: 新文件里的行号, text }]。
+ * 新增行带新文件里的行号。删除行没有对应的新行号，只保留内容。
  * 认三种来源：git diff（带文件头与 @@）、GitHub 接口的 patch（只有 @@ 起的内容）、没跟踪的新文件（整份内容每行前面加 +，没有 @@）。
  */
-export function addedLines(patch = '') {
+function patchLines(patch = '') {
   const lines = patch.split('\n');
   const hasHunks = lines.some((l) => l.startsWith('@@'));
-  const out = [];
+  const added = [];
+  const removed = [];
   let n = hasHunks ? 0 : 1;
   let inHunk = !hasHunks;
   for (const line of lines) {
@@ -40,12 +41,16 @@ export function addedLines(patch = '') {
     } else if (!inHunk) {
       // 文件头（diff --git、index、---、+++）：不是内容
     } else if (line.startsWith('+')) {
-      out.push({ n, text: line.slice(1) });
+      added.push({ n, text: line.slice(1) });
       n += 1;
+    } else if (line.startsWith('-')) {
+      removed.push(line.slice(1));
     } else if (line.startsWith(' ')) n += 1;
   }
-  return out;
+  return { added, removed };
 }
+
+export const addedLines = (patch) => patchLines(patch).added;
 
 /** 是不是这次新加的文件（GitHub 接口给 status；git diff 的文件头有 new file mode；没跟踪的文件整份内容每行前面加 +，没有文件头也没有 @@） */
 export function isNewFile(file) {
@@ -60,16 +65,18 @@ export const isCommentLine = (text) => /^\s*(\/\/|\/\*|\*|--|#)/.test(text);
 const isRemoved = (file) => file.status === 'removed' || /^deleted file mode /m.test(file.patch ?? '');
 
 /** 一条清单在一个文件上命中的位置；没命中返回 null。只写了路径的条目命中时位置是 [{ path }] */
-function hitsIn(item, file) {
-  if (isRemoved(file)) return null;
+function hitsIn(item, file, readLines) {
   if (item.paths && !matchAny(file.path, item.paths)) return null;
   if (item.except && matchAny(file.path, item.except)) return null;
   if (item.newFile && !isNewFile(file)) return null;
-  if (!item.added) return [{ path: file.path }];
-  const hits = addedLines(file.patch)
-    .filter((l) => (item.comments || !isCommentLine(l.text)) && item.added.some((re) => re.test(l.text)))
-    .map((l) => ({ path: file.path, line: l.n }));
-  return hits.length ? hits : null;
+  if (!item.added && !item.changed) return [{ path: file.path }];
+  const changed = item.changed && Object.hasOwn(item.changed, file.path) ? item.changed[file.path] : null;
+  if (!item.added && !changed) return null;
+  const { added, removed } = readLines();
+  const code = (text) => item.comments || !isCommentLine(text);
+  const hits = added.filter((l) => code(l.text) && (changed?.test(l.text) || item.added?.some((re) => re.test(l.text)))).map((l) => ({ path: file.path, line: l.n }));
+  if (hits.length) return hits;
+  return changed && removed.some((text) => code(text) && changed.test(text)) ? [{ path: file.path }] : null;
 }
 
 /**
@@ -77,19 +84,20 @@ function hitsIn(item, file) {
  * files：[{ path, patch, status?, untracked? }]（scripts/review-tier.mjs 的 collectFiles、scripts/review-budget.mjs 的 loadPr 交回来的就是这个样子）
  */
 export function matchItems(files, items = RELIABILITY) {
-  const out = [];
-  for (const item of items) {
-    const hits = [];
-    let count = 0;
-    for (const file of files) {
-      const found = hitsIn(item, file);
+  const out = items.map((item) => ({ item, hits: [], files: 0 }));
+  for (const file of files) {
+    if (isRemoved(file)) continue;
+    // 同一份补丁供各条规则共用，只有路径命中才拆行，处理下一文件时即可释放。
+    let lines;
+    const readLines = () => (lines ??= patchLines(file.patch));
+    for (const match of out) {
+      const found = hitsIn(match.item, file, readLines);
       if (!found) continue;
-      count += 1;
-      hits.push(...found);
+      match.files += 1;
+      match.hits.push(...found);
     }
-    if (count) out.push({ item, hits, files: count });
   }
-  return out;
+  return out.filter((m) => m.files);
 }
 
 /** 「在哪」：前几处位置，多的写个数 */

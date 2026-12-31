@@ -7,7 +7,8 @@
 //   line    归哪条线维护（代码归谁，这条就归谁；各条线可以给自己的目录加条目）
 //   paths   改到这些路径才看（** 跨目录，* 不跨目录）；不写 = 任何路径
 //   except  这些路径不算
-//   added   新增的行里有这些写法之一才算（正则）；不写 = 改到就算。整行都是注释的不算（comments: true 的条目连注释也看）
+//   added   新增的行里有这些写法之一才算（正则）。整行都是注释的不算（comments: true 的条目连注释也看）
+//   changed 指定文件中新增或删除的代码（精确路径 → 正则）。与 added 任一命中即可，两者都不写则只看文件
 //   newFile 只在新加文件时算
 //   check   要核对什么（写具体：用哪个公共部件、跑哪条用例）
 //   source  来源：哪条规则、哪次事故或哪个 PR（没有来源的不收）
@@ -226,9 +227,10 @@ export const RELIABILITY = [
     line: '主线',
     paths: CLIENT,
     added: [/\bapi\.(post|put|patch|delete|del)\b|useMutation\(|sendErpOp\(|savePending\(/],
+    changed: { 'src/client/lib/api.ts': /\b(?:writesInFlight|requestWithRetries|RESEND_BUDGET_MS)\b|\bredirect:\s*write\b/ },
     check:
-      '超时、断网、5xx 一律按结果不确定处理：提交前本机保存原编号与原请求并读回核对，保存不了就不发请求；只读查回查不到不能断定没生效，只能原样重提或经服务端确认作废。判断「服务端明确没处理」用 `lib/api` 的 `isRejected`；重提不用 `notSentAsRejection`。ERP 类单据用 `sendErpOp` + `ErpPendingPanel`。',
-    source: 'AGENTS.md「开发约定」（v0.7.23）；docs/CONVENTIONS.md 第 3 节；Codex 审查里最常见的一类（#94、#131、#170、#173、#196、#205：结果不确定时没留住原请求）',
+      '提交前本机保存并读回核对原编号与请求，存不了就不发。超时、断网、5xx、回包中断或查不到结果都保留待确认，只能原样重提或经服务端确认作废。明确拒绝用 `lib/api` 的 `isRejected`，重提不用 `notSentAsRejection`。ERP 用 `sendErpOp` + `ErpPendingPanel`。改请求层时对照 `tests/client-api.test.ts`，等待期间不自动刷新，超期或跳转不补发。',
+    source: 'AGENTS.md「开发约定」（v0.7.23）、docs/CONVENTIONS.md 第 3 节、#94、#131、#170、#173、#196、#205（结果不确定时没留住原请求）、#1186（弱网重试）',
   },
   {
     id: 'R37',
@@ -246,8 +248,24 @@ export const RELIABILITY = [
     line: '主线',
     paths: CLIENT,
     added: [/createLocalOps|localOps|pendingOps|erpPending|localStorage\.(get|set)Item/],
-    check: '本机存着的待确认记录重提前核对是不是本页的操作：`lib/localOps.ts` 的 `accept` 只认封闭格式，不照存着的方法、地址、内容原样发（共用电脑上能伪造一条、借别人的登录发出去）。',
-    source: 'docs/REVIEW.md 第 8 节台账第 4 行（#173 安全审查）',
+    changed: {
+      'src/client/lib/pendingStorage.ts': /\bwritable\b|\b(?:sameRequest|match|remember|persist)\s*\(/,
+      'src/client/features/frontdesk/pending.tsx': /\b(?:checkinRetry|reconcileOnce|match)\s*\(/,
+    },
+    check:
+      '重提前只认本页允许的方法、地址与内容（见 `lib/localOps.ts` 的 `accept`），防止伪造请求。对照 `tests/pending-storage.test.ts`，读取失败不覆盖旧单，查回后再核对原编号和内容，另一页已处理或改动的单不重发、不误删。',
+    source: 'docs/REVIEW.md 第 8 节台账第 4 行（#173 安全审查）、docs/VERIFICATION.md 第 6 节（#1058 多页重提）',
+  },
+  {
+    id: 'R45',
+    title: '断网或升级后恢复查询和待确认查回',
+    line: '主线',
+    changed: {
+      'src/client/lib/connection.ts': /\b(?:pendingReconnect|pending\.timer|rqSetOnline|RECONNECT_SPREAD_MS|signalSeq|reconnectListeners)\b|\b(?:pauseQueries|scheduleReconnect|probing\.then)\s*\(/,
+    },
+    check:
+      '对照 `tests/upgrade-screen.test.ts`，错峰到点仍在检查连接时，下次连通要恢复暂停的查询。再次中断让旧计时失效，迟到的旧回应不能提前放行。沿 `onReconnect` 核对前台和餐饮按原编号查回一次、不重复写入，轮询和工作台同步能继续。',
+    source: 'docs/VERIFICATION.md 第 6 节（#1195 页面已在线，查询仍暂停）',
   },
   {
     id: 'R16',

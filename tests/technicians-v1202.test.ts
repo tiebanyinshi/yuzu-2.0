@@ -265,9 +265,8 @@ test('员工端休假申请', async ({ step }) => {
     const templates = (await api(ctx.app, me.cookie, 'GET', '/api/oa/approval/templates')).body as ApprovalTemplate[];
     const types = (await api(ctx.app, me.cookie, 'GET', '/api/oa/leave/types')).body as OaLeaveType[];
     const sick = types.find((t) => t.name === '事假')!;
-    // 12 月 31 日加 1 天会跨年，命中 OA「一张请假单不能跨年」校验；跨年日改为请当天全天，其余日子仍测跨天
-    const tomorrow = shiftDate(today, 1);
-    const leaveEnd = tomorrow.slice(0, 4) === today.slice(0, 4) ? tomorrow : today;
+    // 一张请假单不能跨年：12 月 31 日时结束日取当天（全天），其余日子照旧测两天
+    const leaveEnd = shiftDate(today, 1).slice(0, 4) === today.slice(0, 4) ? shiftDate(today, 1) : today;
     const submitted = await api<ApprovalSaved>(ctx.app, me.cookie, 'POST', '/api/oa/approvals', {
       clientKey: randomUUID(),
       templateId: templates.find((t) => t.code === 'leave')!.id,

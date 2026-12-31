@@ -222,6 +222,27 @@ describe('权限模板（表 3 逐列）', () => {
         expect(perms, `ent.${r}`).toContain('technician.dispatch');
       }
     });
+    await step('前厅部技师板块仅保留并向员工开放「技师预约」，其余技师权限全部移除（店主 2026-12-30，迁移 1188）', () => {
+      for (const key of ['front.lead', 'front.staff'] as const) {
+        const perms = positionDefaults(key, ALL_PERMISSIONS);
+        expect(perms, key).toContain('booking.technician');
+        for (const removed of [
+          'technician.dispatch',
+          'technician.announce',
+          'technician.board',
+          'technician.pool',
+          'technician.manage',
+          'technician.performance',
+          'technician.voidLate',
+          'technician.phone',
+        ] as Permission[]) {
+          expect(perms, `${key} ${removed}`).not.toContain(removed);
+        }
+      }
+      // 旧岗位规则不受影响
+      expect(permissionsOf({ role: 'clerk', position: null })).toContain('technician.dispatch');
+      expect(permissionsOf({ role: 'duty_manager', position: null })).toEqual(expect.arrayContaining(['technician.dispatch', 'technician.voidLate', 'technician.phone', 'booking.technician']));
+    });
   });
 
   test('岗位确认、出品口退菜与跨部门权限', async ({ step }) => {

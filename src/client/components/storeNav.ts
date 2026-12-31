@@ -217,13 +217,14 @@ const STORE_NAV: StoreNavDomain[] = [
       // 技师板块第 5 批（JF18）：「技师榜单」页签移走，只有「技师上钟轮播」的不再进这一页（看上钟轮播；对客的榜单在后台「对客屏」与座位屏）
       { to: '/crm/technicians', label: '技师管理', icon: IdCard, perm: ['technician.manage', 'technician.dispatch'], when: (s) => s.technicians },
       // 包房终端（店主 2026-12-09，docs/ROOM_TERMINAL.md 第 6 节）：技师房平板的后台——在线、申请、呼叫、暂停、绑定。
-      // 平时从「技师管理」页头进（技师组再多一项，1280 × 720 上主导航要滚动，DEVICES.md）；这里只给进不了技师管理的留一个入口
-      // （只管前台接待、客房的岗位来响应呼叫，BT8；打扫不算——后勤都带打扫权限，不多出门店入口）。登记在这里，地址的准入（与 GET /api/room-terminals 同一组权限）与所在的组（技师）照旧
+      // 平时从「技师管理」页头进（技师组再多一项，1280 × 720 上主导航要滚动，DEVICES.md）；这里只给进不了技师管理但需看管包房与响应呼叫的岗位留一个入口
+      // （店主 2026-12-30 收窄准入：去掉 frontdesk.operate / room.operate，仅保留钟房、名册维护与康美房态调度/项目安排，避免前厅/餐饮/男宾/女宾误露入口）。
+      // 登记在这里，地址的准入（与 GET /api/room-terminals 同一组权限）与所在的组（技师）照旧
       {
         to: '/crm/room-terminals',
         label: '包房终端',
         icon: TabletSmartphone,
-        perm: ['technician.dispatch', 'technician.manage', 'frontdesk.operate', 'room.operate', 'room.arrange', 'room.dispatch'],
+        perm: ['technician.dispatch', 'technician.manage', 'room.arrange', 'room.dispatch'],
         when: (s) => s.technicians && !canEnter('/crm/technicians', s.permissions),
       },
     ],
