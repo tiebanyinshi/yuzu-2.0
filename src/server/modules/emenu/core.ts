@@ -17,6 +17,7 @@ import { minuteOfDay } from '@shared/business-date';
 import { defaultTier, type TierPrice } from '@shared/catalog';
 import { diningOutletsOf, diningSlotOf, MAX_BILL_LINE_QUANTITY, MAX_TABLE_NAME, type DiningOutlet, type DiningOutletDef } from '@shared/dining';
 import { canOrderSlot } from '@shared/dining-v8115';
+import { cupLines } from '@shared/drink-cups';
 import { inWindow, type DishWindow } from '@shared/dining-v8139';
 import { BAR_OUTLETS, isSalePeriod, normalizeSalePeriods, type BarHours } from '@shared/menu-rules';
 import type { MealPeriod } from '@shared/dining-meals';
@@ -67,6 +68,7 @@ import { parse, positiveCents } from '../../lib/validate';
 import { loadDiningRules, saleFields } from '../dining';
 import { cleanupQuarantinedAfterCommit, placeBufferBlob, readBlobBuffer, registerBlobObject, withBlobGcSharedLock } from '../blobs';
 import { assertOrderOutlets } from '../dining-order-v8115';
+import { waterItemIds } from '../dining-pickup';
 import { DishLineFields } from '../dish-lines';
 import { comboRemainingOf, dishOptionsOf } from '../dish-options';
 import { postChargesTx } from '../frontdesk/bills';
@@ -770,13 +772,15 @@ export async function placeEmenuOrder(deps: Deps, raw: unknown, from: OpContext)
     // 开着「点单密码」时输密码确认的服务员是经办人，也要能在那一处下单（与他在点单页下单一样）
     await assertTabletOutlets(tx, device, itemIds, 'tablet');
     if (waiter.id !== device.id) await assertTabletOutlets(tx, waiter, itemIds, 'waiter');
+    // 水吧的饮品一杯一行（平板不知道哪些是饮品，在这里拆；和点单页下单拆的一样）
+    const cups = await waterItemIds(tx, itemIds);
     const posted = await postChargesTx(
       tx,
       deps,
       input.visitId,
       {
         clientKey: key,
-        lines: input.lines.map((l) => ({
+        lines: cupLines(input.lines, (l) => cups.has(l.itemId)).map((l) => ({
           itemId: l.itemId,
           quantity: l.quantity,
           note: l.note || undefined,

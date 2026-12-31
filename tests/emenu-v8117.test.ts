@@ -157,6 +157,31 @@ describe('BW9 平板上选做法、加料', () => {
     expect(stale.status).toBe(409);
     expect(stale.body.error.code).toBe('PRICE_CHANGED');
   });
+
+  // 试营业前排查（2026-12-31）：水吧赠饮、团队套餐都是一行抵一次，两杯并成一行，赠了一杯，剩下那杯抵不到套餐、照价多收
+  it('水吧的饮品一杯记一行（和点单页一样），菜照旧一行几份；价钱、份数不变', async () => {
+    const before = (await linesOf()).length;
+    const r = await order(
+      [
+        { itemId: item['柠檬茶']!, quantity: 3 },
+        { itemId: item['水煮鱼']!, quantity: 2, methods: ['微辣'] },
+        { itemId: item['加蛋']!, quantity: 2, addonOf: 1 },
+      ],
+      4500 + 7600 + 600,
+    );
+    expect(r.status, JSON.stringify(r.body)).toBe(200);
+    expect(r.body.total).toBe(12_700);
+    const made = (await linesOf()).slice(before);
+    expect(made.map((l) => [l.name, l.quantity, l.amount])).toEqual([
+      ['柠檬茶', 1, 1500],
+      ['柠檬茶', 1, 1500],
+      ['柠檬茶', 1, 1500],
+      ['水煮鱼', 2, 7600],
+      ['加蛋', 2, 600],
+    ]);
+    // 饮品拆开以后，加料照样挂在那份鱼上
+    expect(made[4]!.addonOf).toBe(made[3]!.id);
+  });
 });
 
 describe('BW3 平板下单按出品口核对', () => {

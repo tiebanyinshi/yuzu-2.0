@@ -252,7 +252,7 @@ export function useRoomExtras(c: ExtrasCtx) {
     const { orderNote } = cart;
     const done = await c.order.submit((key) => ({
       url: `/api/room-center/rooms/${r.key}/orders`,
-      body: { clientKey: key, outlet, lines: orderLinesOf(cart.lines), expectedTotal: total, ...(orderNote ? { orderNote } : {}) },
+      body: { clientKey: key, outlet, lines: orderLinesOf(cart.lines, outlet), expectedTotal: total, ...(orderNote ? { orderNote } : {}) },
       tagCodes: [target.tagCode],
       summary: `${ROOM_ORDER_OUTLET_LABELS[outlet]} ${names}`,
       amount: total,

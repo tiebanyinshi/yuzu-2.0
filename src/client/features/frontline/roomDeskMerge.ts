@@ -7,6 +7,7 @@ import type { BoardTechnician } from '@shared/clockroom';
 import { OUTLET_VOID_PERMISSIONS } from '@shared/frontdesk-v8117';
 import type { Permission } from '@shared/permissions';
 import type { BookingDetail } from '@shared/bookings';
+import { cupLines } from '@shared/drink-cups';
 import { shiftDate } from '@shared/labels';
 import { ROOM_START_LABELS, ROOM_STATUSES, type RoomCard, type RoomCategoryView, type RoomOrder, type RoomStartMode, type RoomStatus } from '@shared/room-center';
 import type { RoomOrderHistory, RoomOrderLineView, RoomOrderView } from '@shared/room-orders';
@@ -21,8 +22,12 @@ export type CartLine = { id: number; name: string; price: number; qty: number; n
 /** 「可乐×2（少冰）、雪碧×1」 */
 export const cartText = (lines: readonly CartLine[]) => lines.map((l) => `${l.name}×${l.qty}${l.note ? `（${l.note}）` : ''}`).join('、');
 
-/** 房态点单的明细：备注空着的不带（照柚子旧版点单面板） */
-export const orderLinesOf = (lines: readonly CartLine[]) => lines.map((l) => ({ itemId: l.id, quantity: l.qty, ...(l.note ? { note: l.note } : {}) }));
+/** 房态点单的明细：备注空着的不带（照柚子旧版点单面板）；水吧的饮品一杯一行 */
+export const orderLinesOf = (lines: readonly CartLine[], outlet: string) =>
+  cupLines(
+    lines.map((l) => ({ itemId: l.id, quantity: l.qty, ...(l.note ? { note: l.note } : {}) })),
+    () => outlet === 'water',
+  );
 
 /** 派对房开单的人数：1 到 MAX_USAGE_GUESTS 的整数，认全角数字，后面可以带「人」「位」；没看懂为 null */
 export function parseGuests(raw: string): number | null {
