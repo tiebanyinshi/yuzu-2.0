@@ -174,6 +174,33 @@ test('跨钱箱退款', async ({ step }) => {
       expect((await closeShift(cookie, id, (await current(cookie))!.summary.cash.expected)).status).toBe(200);
     }
   });
+  await step('批准收银申请一样选钱箱（2026-12-31）：没开班的值班经理批得了反结账、退款，现金记到收银员收钱的那个班', async () => {
+    const s = await openShift(ctx.clerk, 10000);
+    const [toVoid, toRefund] = [await cashCheckout(ctx.clerk), await cashCheckout(ctx.clerk)];
+    const request = async (body: Record<string, unknown>) => {
+      const r = await api(ctx.app, ctx.clerk, 'POST', '/api/cashier-requests', { clientKey: randomUUID(), ...body });
+      expect(r.status, JSON.stringify(r.body)).toBe(200);
+      return r.body.id as number;
+    };
+    const approve = (id: number, more: Record<string, unknown>) => api(ctx.app, duty2, 'POST', `/api/cashier-requests/${id}/approve`, { clientKey: randomUUID(), ...more });
+    const voidId = await request({ kind: 'void', checkoutId: toVoid.id, reason: '收款方式记错' });
+    expect(await current(duty2)).toBeNull();
+    // 不选钱箱：记到批准人自己的班次，没开班就批不了，申请留着
+    expect((await approve(voidId, {})).body.error.code).toBe('SHIFT_REQUIRED');
+    // 批准页照直接反结账、开退款单取可选的钱箱与默认：原单收款、还开着的那个班
+    expect((await options(duty2, toVoid.id)).suggested).toBe(s.id);
+    expect((await approve(voidId, { refundShiftId: s.id })).status).toBe(200);
+    const opts = (await api(ctx.app, duty2, 'GET', `/api/frontdesk/checkouts/${toRefund.id}/refund-options`)).body as { items: { category: string; name: string }[]; drawers: Options };
+    expect(opts.drawers.suggested).toBe(s.id);
+    const item = { category: opts.items[0]!.category, name: opts.items[0]!.name, quantity: 0, amount: 1000 };
+    const refundId = await request({ kind: 'refund', checkoutId: toRefund.id, refund: { items: [item], payments: [{ method: 'cash', amount: 1000 }], reason: '多收了' } });
+    expect((await approve(refundId, { refundShiftId: s.id })).status).toBe(200);
+    // 钱是从收银员的钱箱拿的：扣在他的班上，照实交班没有长短款
+    const expected = 10000 + toRefund.totalAmount - 1000;
+    expect((await current(ctx.clerk))!.summary.cash.expected).toBe(expected);
+    const closed = await closeShift(ctx.clerk, s.id, expected);
+    expect(closed.body).toMatchObject({ status: 'closed', expectedCash: expected, countedCash: expected });
+  });
   await step('只有能反结账的岗位能看可选的钱箱；前台自检与日结核对照常通过', async () => {
     const s = await openShift(ctx.clerk, 0);
     const c = await cashCheckout(ctx.clerk);
