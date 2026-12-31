@@ -67,8 +67,9 @@ test('分区页签', async ({ step }) => {
     expect(c.repair).toBe(1);
     expect(c.free).toBe(5);
   });
-  await step('柜子三类型计数（单号下柜、双号上柜、VIP 柜默认通柜）', () => {
+  await step('柜子三类型计数（默认单号上柜、双号下柜，VIP 柜默认通柜）', () => {
     const male = TAGS.filter((t) => t.zone === 'male');
+    expect(countTiers(male, 'odd_upper')).toEqual({ upper: 1, lower: 2, full: 2 });
     expect(countTiers(male, 'even_upper')).toEqual({ upper: 2, lower: 1, full: 2 });
     expect(countTiers(male, 'none')).toEqual({ upper: 0, lower: 0, full: 0 });
   });

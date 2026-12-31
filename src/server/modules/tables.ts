@@ -42,8 +42,9 @@ import { previewLots } from './wallet-lots';
 import { spendRuleOf } from '@shared/spend-quota';
 import { expireMemberBonus } from './bonus';
 import { cancelKitchenItem, createKitchenItems, kitchenStationsOf, loadDiningRules, takeDishLimits, type KitchenLine } from './dining';
-import { diningOutletsOf, diningSlotOf } from '@shared/dining';
+import { applyFruitFree } from './dining-meals';
 import { authorizeLineVoid } from './dining-808';
+import { lineDiscountInfoOf, lineDiscountsOf } from './frontdesk/line-discount-read';
 import { absorbOverScan, assertSettled, getCheckout, Payment, recordCheckoutPayments, snapshotCheckoutItems, splitPayments } from './frontdesk/checkout';
 import { assertNoRepeat, assertNotSettling, assertTableNotClosedBy, recentBillChanges, verifyPayPinsForOp, walletPinsOf, withoutPins } from './frontdesk';
 import { computeTableDiscountPool, perkCoveredBaseCentsOf } from './frontdesk';
@@ -151,6 +152,13 @@ async function saveTable(deps: Deps, id: number | null, raw: unknown, ctx: OpCon
 
 // ───────────────────────── 看板、详情 ─────────────────────────
 
+/** 桌台账单扣掉有效单项折扣（含免费水果自动折零）后的应收小计（分） */
+const netTableBillAmountSql = (db: Db) => db`
+  (b.amount_cents - coalesce((
+    SELECT sum(d.list_amount - d.final_amount) FROM bill_line_discounts d JOIN bill_lines l ON l.id = d.line_id
+    WHERE d.bill_id = b.id AND d.status = 'active' AND l.status = 'active'
+  ), 0))::bigint`;
+
 export async function tablesBoard(db: Db, deps: Deps): Promise<TablesBoard> {
   const now = new Date();
   // 停用的桌台还有没结的开台时照样显示，结完为止
@@ -166,7 +174,7 @@ export async function tablesBoard(db: Db, deps: Deps): Promise<TablesBoard> {
     ORDER BY t.sort_order, t.id`;
   // 拼台（8.1.39）：同一张桌上另外几拨客人的单
   const sharedRows = await db<{ tableId: number; id: number; sessionNo: string; guests: number; guestLabel: string; amount: number }[]>`
-    SELECT s.table_id, s.id, s.session_no, s.guests, s.guest_label, b.amount_cents AS amount
+    SELECT s.table_id, s.id, s.session_no, s.guests, s.guest_label, ${netTableBillAmountSql(db)} AS amount
     FROM table_sessions s JOIN bills b ON b.id = s.bill_id
     WHERE s.status = 'open' AND s.parked_at IS NULL AND s.store_id = ${currentStoreId()}
       AND s.id NOT IN (SELECT y.id FROM table_sessions y WHERE y.table_id = s.table_id AND y.status = 'open' AND y.parked_at IS NULL ORDER BY y.shared, y.id LIMIT 1)
@@ -175,7 +183,7 @@ export async function tablesBoard(db: Db, deps: Deps): Promise<TablesBoard> {
   const sessions = ids.length
     ? await db<NonNullable<TablesBoard['tables'][number]['session']>[]>`
         SELECT s.id, s.session_no, s.table_id, s.guests, s.guest_label, s.member_id, m.name AS member_name, s.opened_at, s.kind,
-               st.display_name AS opened_by_name, b.amount_cents AS amount, b.line_count,
+               st.display_name AS opened_by_name, ${netTableBillAmountSql(db)} AS amount, b.line_count,
                (SELECT coalesce(sum(k.quantity), 0) FROM kitchen_items k
                 WHERE k.table_session_id = s.id AND k.status IN ('queued', 'cooking', 'done'))::int AS pending_dishes, s.merged_into,
                -- 8.2.30 待催：最早一道下了单、还没出餐的菜（等叫的不算）
@@ -205,24 +213,28 @@ export async function getTableSession(db: Db, id: number): Promise<TableSessionD
   >`
     SELECT s.id, s.session_no, s.status, s.table_id, t.name AS table_name, t.area, s.guests, s.guest_label, s.member_id, m.member_no,
            m.name AS member_name, s.opened_at, st.display_name AS opened_by_name, s.closed_at, s.close_reason, s.bill_id, b.bill_no,
-           b.amount_cents AS amount, s.merged_into, s.parked_at, s.park_reason, s.park_kind, s.kind
+           ${netTableBillAmountSql(db)} AS amount, s.merged_into, s.parked_at, s.park_reason, s.park_kind, s.kind
     FROM table_sessions s JOIN dining_tables t ON t.id = s.table_id JOIN bills b ON b.id = s.bill_id JOIN staff st ON st.id = s.opened_by
     LEFT JOIN members m ON m.id = s.member_id
     WHERE s.id = ${id} AND s.store_id = ${currentStoreId()}`;
   if (!s) throw notFound('开台记录不存在');
-  const lines = await db<BillLine[]>`
+  const rawLines = await db<BillLine[]>`
     SELECT l.id, l.source, l.item_id, l.tier, l.name, l.unit_price, l.quantity, l.amount, l.status, l.post_key, l.business_date,
            l.posted_by AS posted_by_id, p.display_name AS posted_by_name, l.posted_at, l.void_reason, vs.display_name AS voided_by_name,
            l.voided_at, NULL AS backfill, NULL AS technician, l.session_id, l.addon_of, ${lineSkuCodeSql(db, 'l')} AS sku_code,
            (SELECT json_build_object('status', k.status, 'note', k.note, 'orderNo', k.order_no) FROM kitchen_items k WHERE k.bill_line_id = l.id) AS kitchen
     FROM bill_lines l JOIN staff p ON p.id = l.posted_by LEFT JOIN staff vs ON vs.id = l.voided_by
     WHERE l.bill_id = ${s.billId} ORDER BY l.id`;
+  const discounts = await lineDiscountInfoOf(db, s.billId);
+  const lines: BillLine[] = rawLines.map((l) => ({ ...l, discount: discounts.get(Number(l.id)) ?? null }));
   // 8.1.17：写账单那一行的名字（多档的带档名）；带上它的加料（退菜时问要不要一起退）
   // 厨房屏停用（菜品 SKU 表第 2 批 2c，SM22）：在厨房做的菜出单就算已出餐，标出来，催菜打「催单」
   const pending: PendingDish[] = await markPaper(
     db,
     await db<PendingDish[]>`
-      SELECT k.id, k.bill_line_id, k.item_id, l.name, k.quantity, k.note, k.status, k.rush_count, k.created_at, l.amount, l.posted_by, l.posted_at,
+      SELECT k.id, k.bill_line_id, k.item_id, l.name, k.quantity, k.note, k.status, k.rush_count, k.created_at,
+             coalesce((SELECT d.final_amount FROM bill_line_discounts d WHERE d.line_id = l.id AND d.status = 'active' ORDER BY d.id DESC LIMIT 1), l.amount)::bigint AS amount,
+             l.posted_by, l.posted_at,
              l.addon_of, ${pendingAddonsColumn(db)}, k.hold, k.urgent, k.takeaway, k.served_qty, ${pendingPartsColumn(db)}
       FROM kitchen_items k JOIN bill_lines l ON l.id = k.bill_line_id
       WHERE k.table_session_id = ${id} AND (k.status IN ('queued', 'cooking', 'done') OR ${servedWithHeldParts(db)}) ORDER BY k.id`,
@@ -697,26 +709,7 @@ export async function postSessionLinesTx(
   if (s.kind === 'buffet') {
     await zeroBuffetLines(tx, { billId: s.billId, lines: written, opKey: key, staffId: ctx.actor.id, date, at });
   } else {
-    const diningRules = await loadDiningRules(tx);
-    if (diningRules.fruitFree && written.length > 0) {
-      const outlets = diningOutletsOf(diningRules);
-      const itemMeta = await tx<{ id: number; category: string; diningOutlet: string | null; diningGroup: string; stationName: string | null }[]>`
-        SELECT i.id, i.category, i.dining_outlet, i.dining_group, st.name AS station_name
-        FROM service_items i LEFT JOIN kitchen_stations st ON st.id = i.station_id
-        WHERE i.id IN ${tx([...new Set(written.map((w) => w.itemId))])}`;
-      const fruitIds = new Set(
-        itemMeta.filter((i) => diningSlotOf({ outlet: i.diningOutlet, group: i.diningGroup, category: i.category, stationName: i.stationName }, outlets).outlet === 'fruit').map((i) => Number(i.id)),
-      );
-      const freeLines = written.filter((w) => fruitIds.has(w.itemId));
-      if (freeLines.length > 0) {
-        const freeIds = freeLines.map((w) => w.lineId);
-        const freeSum = freeLines.reduce((sum, w) => sum + w.amount, 0);
-        await tx`
-          UPDATE bill_lines SET status = 'voided', void_reason = '赠送：免费水果', voided_by = ${ctx.actor.id}, voided_at = ${at}
-          WHERE id IN ${tx(freeIds)}`;
-        await tx`UPDATE bills SET amount_cents = amount_cents - ${freeSum}, line_count = line_count - ${freeLines.length} WHERE id = ${s.billId}`;
-      }
-    }
+    await applyFruitFree(tx, { billId: s.billId, date, at, opKey: key, staffId: ctx.actor.id, lines: written });
   }
   return { total, lines, orderNo, pricedOnSite, date };
 }
@@ -754,28 +747,28 @@ export async function voidTableLine(deps: Deps, lineId: number, raw: unknown, ct
         source: string;
         quantity: number;
         amount: number;
+        netAmount: number;
         status: string;
-        voidReason: string | null;
         postedBy: number;
         postedAt: string;
         voidedByName: string | null;
       }[]
     >`
-      SELECT l.id, l.name, l.source, l.quantity, l.amount, l.status, l.void_reason, l.posted_by, l.posted_at, vs.display_name AS voided_by_name
+      SELECT l.id, l.name, l.source, l.quantity, l.amount,
+             coalesce((SELECT d.final_amount FROM bill_line_discounts d WHERE d.line_id = l.id AND d.status = 'active' ORDER BY d.id DESC LIMIT 1), l.amount)::bigint AS net_amount,
+             l.status, l.posted_by, l.posted_at, vs.display_name AS voided_by_name
       FROM bill_lines l LEFT JOIN staff vs ON vs.id = l.voided_by WHERE l.id = ${lineId} FOR UPDATE OF l`;
-    const freeFruitLine = line!.status === 'voided' && line!.voidReason === '赠送：免费水果' && !input.gift;
-    if (line!.status === 'voided' && !freeFruitLine) throw conflict('ALREADY_VOIDED', `这项明细已由${line!.voidedByName ?? '其他人'}作废，不会重复冲减`);
+    if (line!.status === 'voided') throw conflict('ALREADY_VOIDED', `这项明细已由${line!.voidedByName ?? '其他人'}作废，不会重复冲减`);
     // 8.1.17（BW8）：退主菜带加料——主菜那一行之后按 id 升序锁它没退的加料行
     const addons = input.withAddons ? await lockAddonLines(tx, line!.id) : [];
-    // 8.0.8（B02）：小额直接退、经理、当场授权、本人 15 分钟内
-    const approval = await authorizeLineVoid(tx, { line: line!, actor: ctx.actor, at, grantId: input.grantId, what: '这项明细' });
+    // 8.0.8（B02）：小额直接退、经理、当场授权、本人 15 分钟内（未带授权编号时，已自动免单的水果按实收 0 核对小额门槛；带了授权编号按授权记的原价核销）
+    const voidCheckAmount = input.grantId ? line!.amount : Number(line!.netAmount);
+    const approval = await authorizeLineVoid(tx, { line: { ...line!, amount: voidCheckAmount }, actor: ctx.actor, at, grantId: input.grantId, what: '这项明细' });
     if (input.gift && line!.source !== 'dining') throw conflict('GIFT_NOT_DISH', `「${line!.name}」不是点的菜，不能赠送`);
     const reason = input.gift ? `赠送：${input.reason}` : input.reason;
     await tx`
       UPDATE bill_lines SET status = 'voided', void_reason = ${reason}, voided_by = ${ctx.actor.id}, voided_at = ${at} WHERE id = ${line!.id}`;
-    if (!freeFruitLine) {
-      await tx`UPDATE bills SET amount_cents = amount_cents - ${line!.amount}, line_count = line_count - 1 WHERE id = ${s.billId}`;
-    }
+    await tx`UPDATE bills SET amount_cents = amount_cents - ${line!.amount}, line_count = line_count - 1 WHERE id = ${s.billId}`;
     // 赠送的菜照出，出品单不撤
     if (!input.gift) await cancelKitchenItem(tx, line!.id, `退菜：${input.reason}`, ctx.actor, at);
     await auditOp(tx, ctx, {
@@ -854,8 +847,9 @@ export async function previewTableCheckout(deps: Deps, sessionIds: number[], at 
     assertNotBuffet(rows, '结账');
     // 8.1.39：结账时自动记的服务费、低消补足（反结账回来的）不列，按此刻重算
     const lines = await tx<{ id: number; billId: number; name: string; quantity: number; amount: number }[]>`
-      SELECT id, bill_id, name, quantity, amount FROM bill_lines
-      WHERE status = 'active' AND charge_kind IS NULL AND bill_id IN ${tx(rows.map((r) => r.billId))} ORDER BY id`;
+      SELECT l.id, l.bill_id, l.name, l.quantity, coalesce(d.final_amount, l.amount)::bigint AS amount
+      FROM bill_lines l LEFT JOIN bill_line_discounts d ON d.line_id = l.id AND d.status = 'active'
+      WHERE l.status = 'active' AND l.charge_kind IS NULL AND l.bill_id IN ${tx(rows.map((r) => r.billId))} ORDER BY l.id`;
     const charges = await tableChargesOf(tx, ids, deps.config.timezone);
     const memberRows = rows.some((r) => r.memberId)
       ? await tx<Omit<TableCheckoutPreview['members'][number], 'spendQuota'>[]>`
@@ -999,14 +993,16 @@ export async function checkoutTables(deps: Deps, raw: unknown, ctx: OpContext): 
       SELECT s.id, s.bill_id, b.amount_cents AS amount, s.guests, s.opened_at, t.name AS table_name
       FROM table_sessions s JOIN bills b ON b.id = s.bill_id JOIN dining_tables t ON t.id = s.table_id
       WHERE s.id IN ${tx(ids)} ORDER BY t.name`;
-    const total = rows.reduce((sum, r) => sum + r.amount, 0);
-    if (total !== input.expectedTotal) {
+    const lineDiscount = await lineDiscountsOf(tx, billIds);
+    const total = rows.reduce((sum, r) => sum + Number(r.amount), 0);
+    const due = total - lineDiscount.total;
+    if (due !== input.expectedTotal) {
       const changes = await recentBillChanges(tx, billIds, ctx, { at, timeZone: deps.config.timezone });
-      throw conflict('PRICE_CHANGED', `应收合计刚刚变为 ${formatYuan(total)}（${changes || '这几桌的明细有变化'}），请核对后重新确认`, { total });
+      throw conflict('PRICE_CHANGED', `应收合计刚刚变为 ${formatYuan(due)}（${changes || '这几桌的明细有变化'}），请核对后重新确认`, { total: due });
     }
-    const scan = absorbOverScan(input.payments, total, input.scanRefund);
+    const scan = absorbOverScan(input.payments, due, input.scanRefund);
     const payments = scan.payments;
-    const paid = assertSettled(payments, total);
+    const paid = assertSettled(payments, due) + lineDiscount.total;
     const d0 = discounts[0];
     // 整单调整（8.3.30）只挂在手牌上，桌台结账照旧当场授权
     if (d0 && !d0.grantId) throw badRequest('桌台结账的优惠 / 免单要当场授权');
@@ -1065,6 +1061,11 @@ export async function checkoutTables(deps: Deps, raw: unknown, ctx: OpContext): 
         INSERT INTO checkout_payments (checkout_id, method, amount, ref, approved_by, grant_id)
         VALUES (${checkoutId}, 'discount', ${d0.amount}, ${discount.reason}, ${discount.approverId}, ${discount.grantId})`;
     }
+    if (lineDiscount.total > 0) {
+      await tx`
+        INSERT INTO checkout_payments (checkout_id, method, amount, ref)
+        VALUES (${checkoutId}, 'line_discount', ${lineDiscount.total}, ${`单项折扣 ${lineDiscount.lineIds.size} 项`})`;
+    }
     await snapshotCheckoutItems(tx, checkoutId);
     // 扣库存（8.0.20）：不进厨房的明细按用料记「该扣多少」（与手牌结账同一个做法）
     await recordSaleUsage(tx, checkoutId, billIds, date);
@@ -1088,6 +1089,7 @@ export async function checkoutTables(deps: Deps, raw: unknown, ctx: OpContext): 
         ...(charged.roomFee ? { roomFee: charged.roomFee } : {}),
         payments: payments.map((p) => ({ method: p.method, amount: p.amount })),
         ...(discount ? { discount: { amount: discounts[0]!.amount, reason: discount.reason, approverId: discount.approverId, approverName: discount.approverName } } : {}),
+        ...(lineDiscount.total ? { lineDiscount: { amount: lineDiscount.total, lineIds: [...lineDiscount.lineIds] } } : {}),
         ...(scan.scanOver.size ? { scanRefund: input.scanRefund } : {}),
       },
       businessDate: date,

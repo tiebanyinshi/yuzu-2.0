@@ -1,10 +1,15 @@
 // 店主 2026-12-30：水吧双出单机（咖啡 / 奶茶分档）、果吧 0 元免费供应，以及包房/平板/桌台下单时的「水吧果吧 · 总单」。
 import { randomUUID } from 'node:crypto';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
-import type { DiningAdmin } from '../src/shared/dining';
+import { minuteOfDay } from '../src/shared/business-date';
+import type { DiningAdmin, TableSessionDetail } from '../src/shared/dining';
 import type { DishesBoard } from '../src/shared/dishes';
+import { BAR_MASTER_AREA, BAR_MASTER_STATION_NAME } from '../src/shared/kitchen-print';
 import type { RoomOrderHistory } from '../src/shared/room-orders';
+import { lineState } from '../src/client/features/frontline/tableDeskModel';
 import { checkDevicesOnce, waitForDeviceJobs } from '../src/server/modules/devices';
+import { frontdeskChecks } from '../src/server/modules/frontdesk/checks';
+import { insertAutoDiscount } from '../src/server/modules/frontdesk/line-discounts';
 import { dispatchKitchenTickets, kitchenTicketDoc } from '../src/server/modules/kitchen-print';
 import { startMockPrinter, type MockPrinter } from '../src/server/devices/mock-printer';
 import { createStaff } from '../src/server/modules/staff';
@@ -17,6 +22,7 @@ let entLead: string;
 let diningSetter: string;
 let coffeePrinter: MockPrinter;
 let milkTeaPrinter: MockPrinter;
+let passPrinter: MockPrinter | null = null;
 let tagSeq = 0;
 
 const station: Record<string, number> = {};
@@ -50,7 +56,7 @@ const ticketDocsOf = async (orderNo: string) => {
     }[]
   >`
     SELECT t.id, t.store_id, t.order_no, t.kind, t.route, t.station_id,
-           CASE WHEN t.route = 'pass' THEN '水吧果吧' ELSE s.name END AS station_name,
+           CASE WHEN t.route = 'area' AND t.area = ${BAR_MASTER_AREA} THEN ${BAR_MASTER_STATION_NAME} ELSE s.name END AS station_name,
            t.station_ids, t.item_id, t.kitchen_item_id, t.area,
            (SELECT j.device_id FROM kitchen_ticket_prints p JOIN device_jobs j ON j.id = p.job_id WHERE p.ticket_id = t.id ORDER BY p.id DESC LIMIT 1) AS device_id
     FROM kitchen_tickets t LEFT JOIN kitchen_stations s ON s.id = t.station_id
@@ -75,6 +81,7 @@ const ticketDocsOf = async (orderNo: string) => {
     out.push({
       kind: r.kind,
       route: r.route,
+      area: r.area,
       deviceId: r.deviceId == null ? null : Number(r.deviceId),
       stationName: doc?.stationName,
       title: doc?.title,
@@ -151,6 +158,7 @@ afterAll(async () => {
   await waitForDeviceJobs();
   await coffeePrinter?.close();
   await milkTeaPrinter?.close();
+  await passPrinter?.close();
   await ctx?.close();
 });
 
@@ -299,7 +307,8 @@ describe('果吧免费供应与水吧果吧送房/平板总单', () => {
     expect(docs).toHaveLength(1);
     expect(docs[0]).toMatchObject({
       kind: 'master',
-      route: 'pass',
+      route: 'area',
+      area: BAR_MASTER_AREA,
       deviceId: printerId['水吧-奶茶出单机'],
       stationName: '水吧果吧',
       title: '总单',
@@ -338,7 +347,7 @@ describe('果吧免费供应与水吧果吧送房/平板总单', () => {
 
     const [mixOrd] = await ctx.sql<{ orderNo: string }[]>`SELECT order_no FROM kitchen_items WHERE visit_id = ${v.id} ORDER BY id DESC LIMIT 1`;
     const mixDocs = await ticketDocsOf(mixOrd!.orderNo);
-    const masterDoc = mixDocs.find((d) => d.kind === 'master' && d.route === 'pass');
+    const masterDoc = mixDocs.find((d) => d.kind === 'master' && d.route === 'area' && d.area === BAR_MASTER_AREA);
     expect(masterDoc).toMatchObject({
       deviceId: printerId['水吧-奶茶出单机'],
       stationName: '水吧果吧',
@@ -403,5 +412,307 @@ describe('果吧免费供应与水吧果吧送房/平板总单', () => {
     const preview = await api(ctx.app, ctx.owner, 'GET', `/api/dining/tables/checkout-preview?ids=${sessionId}`);
     expect(preview.status, JSON.stringify(preview.body)).toBe(200);
     expect(preview.body.totalAmount).toBe(dishPrice['杨枝甘露']);
+    expect(preview.body.sessions[0].lines).toEqual([expect.objectContaining({ name: '杨枝甘露', amount: dishPrice['杨枝甘露'] }), expect.objectContaining({ name: '时令鲜切果盘', amount: 0 })]);
+
+    // 桌台免费水果保持 active，可正常催菜、出餐、划菜并结账，账务自检全绿（回归 P1 #3）
+    const detail = await api<TableSessionDetail>(ctx.app, ctx.clerk, 'GET', `/api/dining/tables/sessions/${sessionId}`);
+    expect(detail.status).toBe(200);
+    expect(detail.body.amount).toBe(dishPrice['杨枝甘露']);
+    const fruitLine = detail.body.lines.find((l) => l.name === '时令鲜切果盘')!;
+    const fruitPending = detail.body.pending.find((p) => p.billLineId === fruitLine.id)!;
+    expect(fruitLine.status).toBe('active');
+    expect(fruitLine.discount).toMatchObject({ finalAmount: 0, reason: '免费水果' });
+    expect(lineState(fruitLine, fruitPending, true, Date.now(), 15).text).toContain('排队中');
+
+    const rushed = await api(ctx.app, ctx.clerk, 'POST', `/api/dining/items/${fruitPending.id}/rush`, { clientKey: randomUUID(), staffId: 1 });
+    expect(rushed.status, JSON.stringify(rushed.body)).toBe(200);
+    const done = await api(ctx.app, ctx.clerk, 'POST', `/api/kitchen/items/${fruitPending.id}/done`, { from: 'queued' });
+    expect(done.status, JSON.stringify(done.body)).toBe(200);
+    const served = await api(ctx.app, ctx.clerk, 'POST', `/api/kitchen/items/${fruitPending.id}/serve`, { from: 'done', quantity: 1, servedQty: 0 });
+    expect(served.status, JSON.stringify(served.body)).toBe(200);
+
+    // 再点一份名义价超过小额上限（¥68 > 默认 ¥50）的免费果盘：非下单人普通店员无授权也能按实收 ¥0 直接退菜
+    const board = await api<DishesBoard>(ctx.app, entLead, 'GET', '/api/dining/dishes');
+    const zones = (board.body.zones ?? []).filter((z) => z.active && !z.buffet).map((z) => z.id);
+    const bigFruit = await api(ctx.app, entLead, 'POST', '/api/dining/dishes', {
+      clientKey: randomUUID(),
+      name: '豪华鲜果船',
+      group: '',
+      stationId: station['果吧'],
+      prices: { standard: 6800 },
+      locations: { zones, rooms: true },
+    });
+    expect(bigFruit.status, JSON.stringify(bigFruit.body)).toBe(201);
+    const bigFruitId = Number(bigFruit.body.dish.id);
+
+    const addBig = await api<TableSessionDetail>(ctx.app, entLead, 'POST', `/api/dining/tables/sessions/${sessionId}/orders`, {
+      clientKey: randomUUID(),
+      lines: [{ itemId: bigFruitId, quantity: 1 }],
+      expectedTotal: 6800,
+    });
+    expect(addBig.status, JSON.stringify(addBig.body)).toBe(200);
+    expect(addBig.body.amount).toBe(dishPrice['杨枝甘露']);
+    const bigLine = addBig.body.lines.find((l) => l.itemId === bigFruitId)!;
+    expect(bigLine.status).toBe('active');
+
+    const voidBig = await api<TableSessionDetail>(ctx.app, ctx.clerk, 'POST', `/api/dining/tables/lines/${bigLine.id}/void`, {
+      reason: '客人吃不下了',
+      blame: 'guest',
+    });
+    expect(voidBig.status, JSON.stringify(voidBig.body)).toBe(200);
+    expect(voidBig.body.amount).toBe(dishPrice['杨枝甘露']);
+    expect(voidBig.body.lines.find((l) => l.id === bigLine.id)?.status).toBe('voided');
+
+    // 开班并结清该桌（实收只收杨枝甘露），核对 99 项前台账务自检 0 异常
+    await api(ctx.app, ctx.owner, 'POST', '/api/shifts/open', { openingCash: 0 });
+    const settled = await api(ctx.app, ctx.owner, 'POST', '/api/dining/tables/checkout', {
+      clientKey: randomUUID(),
+      sessionIds: [sessionId],
+      expectedTotal: dishPrice['杨枝甘露'],
+      payments: [{ method: 'cash', amount: dishPrice['杨枝甘露'], ref: '' }],
+    });
+    expect(settled.status, JSON.stringify(settled.body)).toBe(200);
+
+    const checks = await frontdeskChecks(ctx.sql);
+    expect(checks.filter((c) => !c.ok)).toEqual([]);
+  });
+
+  it('客人先登记进餐再点免费水果，随后作废餐费：仅撤下该餐「自助」折扣，「免费水果」自动折扣保持有效（回归 P1 #1）', async () => {
+    // 配一个全天供餐时段与一道中厨菜品
+    const st = await api<DiningAdmin>(ctx.app, ctx.owner, 'POST', '/api/admin/dining/stations', { name: '中厨热菜', outlet: 'restaurant', printerDeviceId: null });
+    expect(st.status).toBe(200);
+    const kitchenId = st.body.stations.find((s) => s.name === '中厨热菜')!.id;
+    const nowMin = minuteOfDay(new Date(), ctx.config.timezone);
+    const lunchStart = (nowMin + 1380) % 1440;
+    const lunchEnd = (nowMin + 60) % 1440;
+    const mealRules = await api(ctx.app, ctx.owner, 'PUT', '/api/admin/dining/rules', {
+      mealPeriods: [
+        { key: 'breakfast', start: 420, end: 540, price: 0, sellAlone: true },
+        { key: 'lunch', start: lunchStart, end: lunchEnd, price: 5800, sellAlone: true },
+        { key: 'dinner', start: 1050, end: 1200, price: 0, sellAlone: true },
+        { key: 'supper', start: 1260, end: 1380, price: 0, sellAlone: true },
+      ],
+    });
+    expect(mealRules.status, JSON.stringify(mealRules.body)).toBe(200);
+    // 部分更新 mealPeriods 不应把已开启的 fruitFree 重置回 false
+    expect(mealRules.body.rules.fruitFree).toBe(true);
+
+    const board = await api<DishesBoard>(ctx.app, ctx.owner, 'GET', '/api/dining/dishes');
+    const zones = (board.body.zones ?? []).filter((z) => z.active).map((z) => z.id);
+    const dishRes = await api(ctx.app, ctx.owner, 'POST', '/api/dining/dishes', {
+      clientKey: randomUUID(),
+      name: '清蒸海鲈鱼',
+      group: '热菜',
+      stationId: kitchenId,
+      prices: { standard: 8800 },
+      locations: { zones, rooms: true },
+    });
+    expect(dishRes.status, JSON.stringify(dishRes.body)).toBe(201);
+    const fishId = Number(dishRes.body.dish.id);
+
+    const tag = seqTag('B', ++tagSeq);
+    const v = await checkinTag(ctx, tag);
+
+    const pv = await api(ctx.app, ctx.owner, 'GET', `/api/dining/meal-entries/preview?tag=${tag}`);
+    expect(pv.status, JSON.stringify(pv.body)).toBe(200);
+    const entered = await api(ctx.app, ctx.owner, 'POST', '/api/dining/meal-entries', {
+      clientKey: randomUUID(),
+      tagCode: tag,
+      visitId: v.id,
+      expected: { period: pv.body.period.key, kind: pv.body.kind, price: pv.body.period.price },
+    });
+    expect(entered.status, JSON.stringify(entered.body)).toBe(200);
+
+    const [mealRow] = await ctx.sql<{ lineId: number }[]>`SELECT line_id FROM meal_entries WHERE visit_id = ${v.id} ORDER BY id DESC LIMIT 1`;
+    expect(mealRow?.lineId).toBeGreaterThan(0);
+
+    // 进餐后点一道餐厅菜（补一条该餐「自助」自动折扣）+ 一份果吧果盘（自动享「免费水果」折扣）
+    const ordered = await api(ctx.app, ctx.owner, 'POST', '/api/dining/orders', {
+      clientKey: randomUUID(),
+      visitId: v.id,
+      deliverRoom: 'F301',
+      lines: [
+        { itemId: fishId, quantity: 1 },
+        { itemId: dishId['时令鲜切果盘']!, quantity: 1 },
+      ],
+      expectedTotal: 8800 + dishPrice['时令鲜切果盘']!,
+    });
+    expect(ordered.status, JSON.stringify(ordered.body)).toBe(200);
+
+    const [fishLine] = await ctx.sql<{ id: number; billId: number; businessDate: string }[]>`
+      SELECT l.id, l.bill_id, l.business_date::text AS business_date
+      FROM bill_lines l JOIN visits vis ON vis.bill_id = l.bill_id
+      WHERE vis.id = ${v.id} AND l.item_id = ${fishId} ORDER BY l.id DESC LIMIT 1`;
+    await ctx.sql.begin((tx) =>
+      insertAutoDiscount(tx, {
+        lineId: Number(fishLine!.id),
+        billId: Number(fishLine!.billId),
+        amount: 8800,
+        rule: 'buffet',
+        reason: '自助',
+        staffId: 1,
+        opKey: randomUUID(),
+        date: fishLine!.businessDate,
+        at: new Date(),
+      }),
+    );
+
+    // 作废这笔餐费明细
+    const voidMeal = await api(ctx.app, ctx.owner, 'POST', `/api/frontdesk/lines/${mealRow!.lineId}/void`, {
+      clientKey: randomUUID(),
+      reason: '刷错手牌作废餐费',
+    });
+    expect(voidMeal.status, JSON.stringify(voidMeal.body)).toBe(200);
+
+    const discounts = await ctx.sql<{ itemId: number; status: string; reason: string; finalAmount: number }[]>`
+      SELECT l.item_id, d.status, d.reason, d.final_amount
+      FROM bill_line_discounts d JOIN bill_lines l ON l.id = d.line_id JOIN visits vis ON vis.bill_id = l.bill_id
+      WHERE vis.id = ${v.id} AND l.item_id IN (${fishId}, ${dishId['时令鲜切果盘']!})
+      ORDER BY l.item_id = ${fishId} DESC`;
+    expect(discounts).toEqual([
+      { itemId: fishId, status: 'revoked', reason: '自助', finalAmount: 0 },
+      { itemId: dishId['时令鲜切果盘']!, status: 'active', reason: '免费水果', finalAmount: 0 },
+    ]);
+  });
+
+  it('独立水吧档口已配传菜口打印机（route=pass）时：不劫持原有传菜单，送房总单与传菜单并存；清空总单机后原有传菜单照常出纸（回归 P1 #2）', async () => {
+    passPrinter = await startMockPrinter();
+    const devRes = await api(ctx.app, ctx.owner, 'POST', '/api/devices', {
+      clientKey: randomUUID(),
+      code: 'PRN-WB-PASS',
+      name: '水吧传菜口打印机',
+      kind: 'printer',
+      area: '水吧',
+      connection: 'network',
+      host: passPrinter.host,
+      port: passPrinter.port,
+      options: { touchill: false },
+    });
+    expect(devRes.status, JSON.stringify(devRes.body)).toBe(200);
+    const passPrinterId = Number(devRes.body.id);
+    await checkDevicesOnce(ctx);
+
+    const curAdmin = await api<DiningAdmin>(ctx.app, ctx.owner, 'GET', '/api/admin/dining');
+    const passVer = curAdmin.body.pass?.version ?? 0;
+    const savedPass = await api<DiningAdmin>(ctx.app, diningSetter, 'PUT', '/api/admin/dining/pass', {
+      clientKey: randomUUID(),
+      expectedVersion: passVer,
+      mode: 'pass',
+      passPrinters: [{ stationId: station['水吧-咖啡'], deviceId: passPrinterId }],
+      areaPrinters: [],
+    });
+    expect(savedPass.status, JSON.stringify(savedPass.body)).toBe(200);
+
+    await flushPrints();
+    const v = await checkinTag(ctx, seqTag('B', ++tagSeq));
+    const c0 = coffeePrinter.jobs.length;
+    const p0 = passPrinter.jobs.length;
+    const m0 = milkTeaPrinter.jobs.length;
+
+    // 1) 送房同时点咖啡 + 水果：咖啡机出制作单、传菜口打印机出「水吧-咖啡 · 传菜单」、奶茶机出「水吧果吧 · 总单」
+    const r1 = await api(ctx.app, entLead, 'POST', '/api/dining/orders', {
+      clientKey: randomUUID(),
+      visitId: v.id,
+      deliverRoom: 'F301',
+      lines: [
+        { itemId: dishId['美式咖啡']!, quantity: 1 },
+        { itemId: dishId['时令鲜切果盘']!, quantity: 1 },
+      ],
+      expectedTotal: dishPrice['美式咖啡']! + dishPrice['时令鲜切果盘']!,
+    });
+    expect(r1.status, JSON.stringify(r1.body)).toBe(200);
+    await flushPrints();
+
+    expect(coffeePrinter.jobs.length - c0).toBe(1);
+    expect(passPrinter.jobs.length - p0).toBe(1);
+    expect(milkTeaPrinter.jobs.length - m0).toBe(1);
+
+    const [ord1] = await ctx.sql<{ orderNo: string }[]>`SELECT order_no FROM kitchen_items WHERE visit_id = ${v.id} ORDER BY id DESC LIMIT 1`;
+    const docs1 = await ticketDocsOf(ord1!.orderNo);
+    expect(docs1).toEqual(
+      expect.arrayContaining([
+        expect.objectContaining({ kind: 'station', route: 'station', deviceId: printerId['水吧-咖啡出单机'], stationName: '水吧-咖啡' }),
+        expect.objectContaining({ kind: 'master', route: 'pass', deviceId: passPrinterId, stationName: '水吧-咖啡', title: '传菜单' }),
+        expect.objectContaining({ kind: 'master', route: 'area', area: BAR_MASTER_AREA, deviceId: printerId['水吧-奶茶出单机'], stationName: '水吧果吧', title: '总单' }),
+      ]),
+    );
+
+    // 2) 清空水吧果吧送房总单机后，原有独立档口的传菜口打印机仍照常出传菜单
+    const curBarVer = savedPass.body.barMaster!.version;
+    const cleared = await api<DiningAdmin>(ctx.app, diningSetter, 'PUT', '/api/admin/dining/bar-master-printer', {
+      clientKey: randomUUID(),
+      expectedVersion: curBarVer,
+      deviceId: null,
+    });
+    expect(cleared.status).toBe(200);
+
+    const p1 = passPrinter.jobs.length;
+    const m1 = milkTeaPrinter.jobs.length;
+    const r2 = await api(ctx.app, entLead, 'POST', '/api/dining/orders', {
+      clientKey: randomUUID(),
+      visitId: v.id,
+      deliverRoom: 'F301',
+      lines: [{ itemId: dishId['美式咖啡']!, quantity: 1 }],
+      expectedTotal: dishPrice['美式咖啡']!,
+    });
+    expect(r2.status).toBe(200);
+    await flushPrints();
+
+    expect(passPrinter.jobs.length - p1).toBe(1);
+    expect(milkTeaPrinter.jobs.length - m1).toBe(0);
+
+    // 恢复配置
+    await api(ctx.app, diningSetter, 'PUT', '/api/admin/dining/bar-master-printer', {
+      clientKey: randomUUID(),
+      expectedVersion: cleared.body.barMaster!.version,
+      deviceId: printerId['水吧-奶茶出单机'],
+    });
+    await api(ctx.app, diningSetter, 'PUT', '/api/admin/dining/pass', {
+      clientKey: randomUUID(),
+      expectedVersion: savedPass.body.pass!.version,
+      mode: 'none',
+      passPrinters: [],
+      areaPrinters: [],
+    });
+  });
+
+  it('混合送房单同时含收费饮品与免费水果时：历史记录 postedTotal 与 total 均按行扣除免费水果名义原价（回归 P2 #4）', async () => {
+    const v = await checkinTag(ctx, seqTag('B', ++tagSeq));
+    const spaceNum = Number(roomSpaceKey.slice(1));
+    await ctx.sql`INSERT INTO room_registrations (space_id, visit_id, seller_no, seller_name, status, opened_at, opened_by, open_key, kind)
+                  VALUES (${spaceNum}, ${v.id}, 'clerk', '前台', 'open', now(), 1, ${randomUUID()}, 'room')`;
+
+    const ordered = await api(ctx.app, entLead, 'POST', '/api/dining/orders', {
+      clientKey: randomUUID(),
+      visitId: v.id,
+      deliverRoom: 'F301',
+      lines: [
+        { itemId: dishId['杨枝甘露']!, quantity: 1 },
+        { itemId: dishId['时令鲜切果盘']!, quantity: 2 },
+      ],
+      expectedTotal: dishPrice['杨枝甘露']! + dishPrice['时令鲜切果盘']! * 2,
+    });
+    expect(ordered.status, JSON.stringify(ordered.body)).toBe(200);
+
+    const billLines = await ctx.sql<{ id: number; amount: number; orderNo: string }[]>`
+      SELECT l.id, l.amount, k.order_no
+      FROM bill_lines l JOIN kitchen_items k ON k.bill_line_id = l.id JOIN visits vis ON vis.bill_id = l.bill_id
+      WHERE vis.id = ${v.id} ORDER BY l.id`;
+    expect(billLines).toHaveLength(2);
+    const grossSum = billLines.reduce((s, l) => s + Number(l.amount), 0);
+
+    const [ro] = await ctx.sql<{ id: number }[]>`
+      INSERT INTO room_orders (op_key, space_id, room_id, room_code, visit_id, outlet, order_no, note, total_cents, staff_id, created_at)
+      VALUES (${randomUUID()}, ${spaceNum}, NULL, 'F301', ${v.id}, 'water', ${billLines[0]!.orderNo}, '混合送房单', ${grossSum}, 1, now())
+      RETURNING id`;
+    for (const l of billLines) {
+      await ctx.sql`INSERT INTO room_order_lines (room_order_id, bill_line_id) VALUES (${ro!.id}, ${l.id})`;
+    }
+
+    const hist = await api<RoomOrderHistory>(ctx.app, entLead, 'GET', `/api/room-center/rooms/${roomSpaceKey}/orders`);
+    expect(hist.status, JSON.stringify(hist.body)).toBe(200);
+    const mixEntry = hist.body.orders.find((o) => o.id === Number(ro!.id))!;
+    expect(mixEntry.postedTotal).toBe(dishPrice['杨枝甘露']);
+    expect(mixEntry.total).toBe(dishPrice['杨枝甘露']);
   });
 });

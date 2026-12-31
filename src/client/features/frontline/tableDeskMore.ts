@@ -142,7 +142,7 @@ export async function moreFlow(
       add('合并结账', '和别的桌一张结账单（敲桌号，一次最多 10 桌）', () => mergeCheckoutFlow(c, t));
     } else add('结账（没有权限）', '要收银员或值班经理来结（结账收款权限）', () => c.say(`${c.postName}没有结账收款权限`, '要收银员或值班经理来结（结账收款权限）', t.id, 'error'));
   }
-  if (s && ctx.cur && ctx.cur.line.status === 'active') {
+  if (s && ctx.cur && ctx.cur.line.status === 'active' && ctx.cur.line.discount?.finalAmount !== 0) {
     // 赠送按出品口核对（同退菜，服务端 assertLineVoidPermission）：没有那个出品口权限的写明原因
     const outlet = c.menu?.dishes.find((d) => d.id === ctx.cur!.line.itemId)?.outlet;
     const where = outlet && voidBlockedText(outlet, voidOutletsOf(c.can)) ? DINING_OUTLET_LABELS[outlet] : null;

@@ -107,9 +107,9 @@ export interface FrontdeskRules {
    */
   invoiceQrBaseUrl: string;
   /**
-   * 柜子类型提示（8.3.36 I10，店主 2026-12-04 扩为上柜 / 下柜 / 通柜）：手牌没单独设类型时，
-   * VIP 柜默认按通柜提示，普通柜按牌号末位单双号提示（odd_upper 单号上柜 / even_upper 双号上柜），none 不提示（默认）。
-   * 只做提示，发牌不按它自动分
+   * 柜子类型提示（8.3.36 I10，店主 2026-12-04 扩为上柜 / 下柜 / 通柜，2026-12-30 调整为单号上柜、双号下柜，迁移 1191）：
+   * 手牌没单独设类型时，VIP 柜默认按通柜提示，普通柜按牌号末位单双号提示（odd_upper 单号上柜 / even_upper 双号上柜），
+   * 默认 odd_upper（单号上柜、双号下柜）；none 不提示。只做提示，发牌不按它自动分
    */
   cabinetParity: CabinetParity;
   /**
@@ -194,7 +194,7 @@ export const DEFAULT_FRONTDESK_RULES: FrontdeskRules = {
   manualScanPayBlock: true,
   walletProofRequired: true,
   invoiceQrBaseUrl: '',
-  cabinetParity: 'none',
+  cabinetParity: 'odd_upper',
   serviceFeeBp: 0,
   repeatOrderMinutes: DEFAULT_REPEAT_MINUTES,
   deskPresence: true,
