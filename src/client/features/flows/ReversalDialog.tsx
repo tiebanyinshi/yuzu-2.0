@@ -5,6 +5,7 @@ import { DEDUCTION_RULE_LABELS, describeHours } from '@shared/labels';
 import type { ConsumptionDoc } from '@shared/types';
 import { api, errorMessage } from '../../lib/api';
 import { findPending } from '../../lib/pendingOps';
+import { serverNowMs } from '../../lib/serverClock';
 import { useReasons, useSession } from '../../lib/session';
 import { cn, formatDateTime } from '../../lib/utils';
 import { useResetOnOpen } from '../../lib/useResetOnOpen';
@@ -75,7 +76,7 @@ export function ReversalDialog({ target, onClose }: { target: ReversalTarget | n
   const c = doc.data;
   // 撤销时限（#10，待确认）：超过时限只有店主可以撤销（服务端同样核对）
   const windowHours = session.rules.reversalWindowHours;
-  const pastWindow = !!c && windowHours !== null && Date.now() - new Date(c.createdAt).getTime() > windowHours * 3_600_000;
+  const pastWindow = !!c && windowHours !== null && serverNowMs() - new Date(c.createdAt).getTime() > windowHours * 3_600_000;
   const blockedByWindow = pastWindow && session.staff.role !== 'owner';
 
   return (
