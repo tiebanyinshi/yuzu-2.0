@@ -15,7 +15,7 @@ import type { AppConfig } from '../../config';
 import type { Sql } from '../../db';
 import type { Deps } from '../../lib/context';
 import { AppError } from '../../lib/errors';
-import { baseServerOptions, installErrorHandler, installRequestId } from '../../lib/http-kit';
+import { baseServerOptions, installCompression, installErrorHandler, installRequestId } from '../../lib/http-kit';
 import { decodedPath } from '../../lib/paths';
 import { createProtection, TokenBuckets } from '../../lib/protect';
 import { DEFAULT_STORE_ID, runInStore } from '../../lib/store-context';
@@ -170,6 +170,7 @@ export async function buildStaffMpApp(sql: Sql, config: AppConfig, opts: StaffMp
   });
 
   installRequestId(app);
+  installCompression(app);
   // 错误文字面向员工（lib/http-kit.ts 统一的错误出口；各模块原来的错误文字原样给出）
   installErrorHandler(app, {
     busy: () => '这一项正在被别人操作，这次没有生效，请稍后再试',

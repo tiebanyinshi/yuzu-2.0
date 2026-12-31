@@ -172,4 +172,15 @@ describe.skipIf(!hasCompose && !process.env.CI)('compose.yaml：已有实例的 
     const on = app(set).environment;
     expect(Object.fromEntries(Object.keys(set).map((k) => [k, on[k]]))).toEqual(set);
   });
+
+  it('通用服务器出站 DNS 优先级与网口打印机隔离开关传进容器；默认 ipv4first、不屏蔽', () => {
+    const off = services({});
+    expect(off.app.environment.YUZU_DNS_ORDER).toBe('ipv4first');
+    expect(off.backup.environment.YUZU_DNS_ORDER).toBe('ipv4first');
+    expect(off.app.environment.PRINTER_NETWORK_DISABLED).toBe('false');
+    const on = services({ YUZU_DNS_ORDER: 'verbatim', PRINTER_NETWORK_DISABLED: 'true' });
+    expect(on.app.environment.YUZU_DNS_ORDER).toBe('verbatim');
+    expect(on.backup.environment.YUZU_DNS_ORDER).toBe('verbatim');
+    expect(on.app.environment.PRINTER_NETWORK_DISABLED).toBe('true');
+  });
 });

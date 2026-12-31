@@ -684,3 +684,14 @@ TAILSCALE_BE_CLI=1 /Applications/Tailscale.app/Contents/MacOS/Tailscale status
 - 安全组对公网只放行 HTTPS 443。登录这台服务器走 Tailscale，不要把 22 端口对所有地址开放。
 - 管理后台的访问方式保持不变：店内走局域网，店外走 Tailscale，都不经过这台公网服务器。
 - 微信小程序的网关就放在这台上，部署见 [小程序网关部署手册](DEPLOY_GATEWAY.md)；门店正式服的小程序端口等 yuzu 正式切换时再开（那份手册第 8 节）。
+
+### 11.1 门店局域网直连同一域名（Split-DNS + 本地 HTTPS + 证书同步）
+
+如果门店同时挂了公网域名（例如 `sys.example.com`，经云服务器反代回门店）又希望店内收银机、点餐平板、员工 Wi-Fi 手机免绕公网直接低延迟访问本机，可在门店主路由配 **Split-DNS（内网静态域名绑定）**：
+
+1. **固定服务器局域网 IP**：在门店 DHCP 服务器将本机有线网卡 MAC 静态绑定到固定局域网 IP（如 `192.168.1.20`）。
+2. **本机本地 HTTPS 网关（443）与多网段放行**：
+   - 在本机跑本地 Caddy 挂载有效证书，对 `sys.example.com` 开启 `encode zstd gzip`，将 `/api/staffmp/*` 转至本机员工小程序端口、业务路径转至本机主端口，`/v1/*` 与 `/trial/*` 透传回公网小程序网关（配 `lb_try_duration 5s`）；
+   - 如使用宿主机转发守护接入 443，确保启动配置提高文件句柄上限（例如 `SoftResourceLimits.NumberOfFiles >= 16384`，避开 macOS LaunchAgent 默认 256 上限）、开启 `TCP_NODELAY` 与空闲 Keepalive 回收，并放行门店全部业务 VLAN（含收银有线网段与员工 Wi-Fi 网段）；若宿主机同时开启代理虚拟网卡，需将各业务 VLAN 路由固定指回有线网关并做好开机自愈。
+3. **先放行本机、再切路由器 DNS**：确认门店各业务 VLAN 均可直连本机 443 后，再在门店主路由（启用内网 DNS 解析服务、核心交换机上游 DNS 指向主路由并保留公网兜底）添加静态域名绑定 `sys.example.com -> 192.168.1.20`（建议短 TTL 如 `60` 秒，便于随时回退）。
+4. **证书自动同步**：本地 HTTPS 网关使用公网 Caddy 自动续签的 Let's Encrypt 证书时，建议配置每日定时任务经 Tailscale 内网以最小权限只读强制命令同步最新证书、校验域名与密钥匹配后原子替换（权限 `600`）并重载本地网关，避免 90 天证书到期导致店内断连。

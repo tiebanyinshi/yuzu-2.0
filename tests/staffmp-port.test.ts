@@ -2,6 +2,7 @@
 // 换绑要员工明确确认（SP05）、退出与解绑、改密码、停用与专用账号、开关（SP12）、后台的绑定名单与解开。
 
 import { randomUUID } from 'node:crypto';
+import { gunzipSync } from 'node:zlib';
 import type { FastifyInstance } from 'fastify';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import { staffMpPath } from '../src/shared/staffmp';
@@ -433,5 +434,31 @@ describe('我的排班的班次信息（WCP RD-06，员工小程序 1.2.2）', (
     expect(r.status).toBe(200);
     expect(Array.isArray(r.body)).toBe(true);
     expect((await s('GET', '/api/staffmp/oa/me/shifts')).status).toBe(401);
+  });
+});
+
+describe('员工小程序端口大 JSON 压缩（通用服务器直连加速）', () => {
+  it('大 JSON 回复按 Accept-Encoding 压缩，解开与原包一致；小包不压', async () => {
+    const { body } = await pwLogin('owner');
+    const longBody = '通用服务器局域网直连压测正文。'.repeat(260);
+    const created = await admin('POST', '/api/admin/oa/announcements', { clientKey: randomUUID(), title: '大响应压缩核对', body: longBody, scope: 'all' });
+    expect(created.status).toBe(201);
+    const get = (url: string, encoding?: string) =>
+      staffApp.inject({
+        method: 'GET',
+        url,
+        headers: { authorization: `Bearer ${body.token}`, ...(encoding ? { 'accept-encoding': encoding } : {}) },
+      });
+    const plain = await get('/api/staffmp/oa/announcements');
+    expect(plain.statusCode).toBe(200);
+    expect(plain.headers['content-encoding']).toBeUndefined();
+    expect(plain.body.length).toBeGreaterThan(4096);
+    const packed = await get('/api/staffmp/oa/announcements', 'gzip, deflate, br');
+    expect(packed.statusCode).toBe(200);
+    expect(packed.headers).toMatchObject({ 'content-encoding': 'gzip', vary: 'accept-encoding' });
+    expect(packed.rawPayload.length).toBeLessThan(plain.rawPayload.length / 2);
+    expect(JSON.parse(gunzipSync(packed.rawPayload).toString())).toEqual(plain.json());
+    const small = await staffApp.inject({ method: 'GET', url: '/api/staffmp/info', headers: { 'accept-encoding': 'gzip' } });
+    expect(small.headers['content-encoding']).toBeUndefined();
   });
 });
