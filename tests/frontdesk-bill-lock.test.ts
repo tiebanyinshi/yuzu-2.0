@@ -7,7 +7,7 @@ import { randomUUID } from 'node:crypto';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import { test } from './steps';
 import type { CheckoutPreview } from '../src/shared/checkout';
-import type { VisitDetail } from '../src/shared/frontdesk';
+import { MAX_GROUP_CHECKOUT_VISITS, type VisitDetail } from '../src/shared/frontdesk';
 import { createStaff } from '../src/server/modules/staff';
 import { api, login, PASSWORD, setup, type TestContext, errCode as code } from './helpers';
 import { checkinTag, seqTag, frontdeskChecksOk, addItem } from './desk-kit';
@@ -122,7 +122,7 @@ test('结账锁单', async ({ step }) => {
     expect((await lock([a.id], randomUUID(), designer)).status).toBe(403);
     expect((await unlock([a.id], '客人要加点', randomUUID(), designer)).status).toBe(403);
     expect((await lock([])).status).toBe(400);
-    expect((await lock(Array.from({ length: 31 }, (_, i) => i + 1))).status).toBe(400);
+    expect((await lock(Array.from({ length: MAX_GROUP_CHECKOUT_VISITS + 1 }, (_, i) => i + 1))).status).toBe(400);
     expect((await unlock([a.id], 'x'.repeat(61))).status).toBe(400);
   });
   await step('确认作废过的编号：原请求再到不锁；锁成功的编号能查回', async () => {
