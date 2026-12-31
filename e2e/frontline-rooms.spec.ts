@@ -1171,17 +1171,19 @@ test.describe('前端线 · 房态（新版）· 8.3.23 换到原地址之前补
     }
   });
 
-  // 店主 2026-12-31：娱乐部员工在轰趴房点餐饮（点单页不因缺 dish.restaurant 隐藏「餐厅」页签），下完自动回到轰趴房；
+  // 店主 2026-12-31（issue #1230）：娱乐部员工在餐厅只点酒水——轰趴房点单多一项「酒水」，点单页停在「酒水」页签、餐品不列也搜不到，下完自动回到轰趴房；
+  // 从侧栏「水吧果吧 → 点单」进来也多「酒水」页签，默认停在水吧；
   // 同步核对 iPad 竖屏右侧滑出抽屉与免回车开房登记（手牌「加入」按钮、自动首张主手牌、快捷人数、底部「确定」按钮）
-  test('iPad 竖屏与娱乐部轰趴房点餐饮：右侧滑出抽屉、免回车开房登记、餐厅页签可见并下完自动回房', async ({ page: owner, browser }, testInfo) => {
+  test('iPad 竖屏与娱乐部轰趴房点酒水：右侧滑出抽屉、免回车开房登记、只见酒水不见餐品、下完自动回房', async ({ page: owner, browser }, testInfo) => {
     test.skip(testInfo.project.name !== '门店电脑', '另开 iPad 竖屏窗口并新建娱乐部账号，只在门店电脑尺寸跑一次');
     await login(owner, 'linlan');
     const spaceId = await ensureParty(owner);
-    const tag = await checkin(owner, '合成轰趴餐饮客人');
-    // 准备一道餐厅菜：挂到热菜 / 餐厅档口
+    const tag = await checkin(owner, '合成轰趴酒水客人');
+    // 准备餐厅的一样酒水、一道名字里带「啤酒」的热菜（按小分类认，热菜算餐品）
     const dining = await getJson<DiningAdmin>(owner, '/api/admin/dining');
     const restStationId = dining.stations.find((s) => s.active && !s.name.includes('水吧') && !s.name.includes('果吧'))?.id ?? (await ensureStation(owner.request, 'E2E热菜档'));
-    const restDishId = await ensureDish(owner.request, { name: 'E2E轰趴干炒牛河', category: '中式零点', slot: 'restaurant:餐饮', stationId: restStationId, price: 5800 });
+    const drinkId = await ensureDish(owner.request, { name: 'E2E轰趴精酿啤酒', category: '酒水', slot: 'restaurant:酒水', stationId: restStationId, price: 2800 });
+    const foodId = await ensureDish(owner.request, { name: 'E2E轰趴啤酒鸭', category: '中式零点', slot: 'restaurant:餐饮', stationId: restStationId, price: 5800 });
     // 确保专用轰趴房开放了餐饮点单
     if (!(await cardBySpace(owner, spaceId)).orderOutlets.includes('restaurant')) {
       await send(owner, 'put', `/api/admin/room-categories/spaces/${spaceId}/order-outlets`, { outlets: ['restaurant', 'water', 'fruit'] });
@@ -1225,17 +1227,27 @@ test.describe('前端线 · 房态（新版）· 8.3.23 换到原地址之前补
       await expect(page.getByTestId('open-reg-go')).toBeEnabled();
       await page.getByTestId('open-reg-go').click();
       await expect(page.getByTestId('room-recent')).toContainText(`主手牌 ${tag} · 4 位`);
-      // 点「点单」→ 选「餐饮」→ 到点单页：娱乐部账号能看到并默认停在「餐厅」页签
+      // 点「点单」→ 选「酒水」（没有「餐饮」）→ 到点单页：默认停在「酒水」页签，只有酒水
       await page.getByTestId('room-lead-dd').click();
       const ask = page.getByTestId('room-ask');
       await expect(ask).toContainText('点哪一处');
-      await ask.getByRole('button', { name: /餐饮/ }).click();
+      await ask.getByRole('button', { name: /餐饮酒水 · 去点单页/ }).click();
       await expect(page.getByTestId('order-desk')).toBeVisible({ timeout: 30_000 });
       await expect(page.getByTestId('order-back-room')).toBeVisible();
-      await expect(page.getByTestId('order-outlets').getByRole('tab', { name: '餐厅' })).toHaveAttribute('aria-selected', 'true');
+      const tabs = page.getByTestId('order-outlets').getByRole('tab');
+      await expect(tabs).toHaveText(['酒水', '水吧', '果吧']);
+      await expect(tabs.filter({ hasText: '酒水' })).toHaveAttribute('aria-selected', 'true');
       await expect(page.getByTestId('order-target')).toContainText(tag);
-      await expect(page.getByTestId(`dish-${restDishId}`)).toBeVisible();
-      await page.getByTestId(`dish-${restDishId}`).click();
+      await expect(page.getByTestId(`dish-${drinkId}`)).toBeVisible();
+      await expect(page.getByTestId(`dish-${foodId}`)).toHaveCount(0);
+      // 搜菜不分出品口，餐品照样搜不到
+      await page.getByTestId('order-input').fill('轰趴啤酒鸭');
+      await expect(page.getByTestId('order-groups')).toContainText('正在搜');
+      await expect(page.getByTestId(`dish-${foodId}`)).toHaveCount(0);
+      await page.getByTestId('order-input').fill('轰趴精酿');
+      await expect(page.getByTestId(`dish-${drinkId}`)).toBeVisible();
+      await page.getByTestId('order-input').fill('');
+      await page.getByTestId(`dish-${drinkId}`).click();
       await page.getByTestId('order-go').click();
       // 下单成功后自动回到轰趴房页并打开这间房的右侧抽屉
       await expect(page).toHaveURL(/\/crm\/leisure\/rooms/, { timeout: 30_000 });
@@ -1246,11 +1258,19 @@ test.describe('前端线 · 房态（新版）· 8.3.23 换到原地址之前补
       await page.getByTestId('room-input').fill(PARTY);
       await page.getByTestId('room-input-go').click();
       await expect(page.getByTestId('room-side')).toBeVisible();
+      // 侧栏「水吧果吧 → 点单」：默认停在水吧，换到「酒水」只有酒水
+      await page.goto('/crm/dining/order');
+      await expect(tabs).toHaveText(['酒水', '水吧', '果吧']);
+      await expect(tabs.filter({ hasText: '水吧' })).toHaveAttribute('aria-selected', 'true');
+      await tabs.filter({ hasText: '酒水' }).click();
+      await expect(page.getByTestId(`dish-${drinkId}`)).toBeVisible();
+      await expect(page.getByTestId(`dish-${foodId}`)).toHaveCount(0);
     } finally {
       await ctx.close();
       const r = await cardBySpace(owner, spaceId);
       if (r.usage) await send(owner, 'post', `/api/usages/${r.usage.id}/cancel`, { clientKey: randomUUID(), reason: 'E2E 收尾' });
-      await offDish(owner.request, 'E2E轰趴干炒牛河');
+      await offDish(owner.request, 'E2E轰趴精酿啤酒');
+      await offDish(owner.request, 'E2E轰趴啤酒鸭');
       await releaseGuest(owner, tag);
     }
   });

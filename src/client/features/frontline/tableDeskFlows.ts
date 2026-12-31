@@ -8,7 +8,7 @@ import type { CheckoutDetail } from '@shared/checkout';
 import type { DeductionRule } from '@shared/deduction';
 import { DINING_OUTLET_LABELS, type DiningMenu, type PendingDish, type TableSessionDetail } from '@shared/dining';
 import { MAX_TABLE_ACTION_REASON, TABLE_HISTORY_LABELS, VOID_BLAME_LABELS, VOID_BLAMES, type TableHistory, type VoidBlame } from '@shared/dining-v8115';
-import { voidBlockedText, voidOutletsOf } from '@shared/frontdesk-v8117';
+import { voidBlockedText } from '@shared/frontdesk-v8117';
 import type { LineVoidGrantRequest } from '@shared/grants';
 import { formatYuan } from '@shared/money';
 import type { Permission } from '@shared/permissions';
@@ -105,10 +105,9 @@ export async function voidFlow(c: FlowCtx, x: ViewLine | undefined, gift = false
   if (!canOrder(c)) return c.no(`${gift ? '赠送' : '退菜'}${ORDER_PERM}`);
   const { line: l, p } = x;
   if (l.status === 'voided') return c.no(isGiftLine(l) ? `「${l.name}」已经是赠送的了` : `「${l.name}」已经退了`);
-  const outlet = c.menu?.dishes.find((d) => d.id === l.itemId)?.outlet;
-  const blockedText = voidBlockedText(outlet, voidOutletsOf(c.can));
-  if (blockedText && outlet) {
-    const where = DINING_OUTLET_LABELS[outlet];
+  const slot = c.menu?.dishes.find((d) => d.id === l.itemId);
+  if (slot && voidBlockedText(slot, c.can)) {
+    const where = DINING_OUTLET_LABELS[slot.outlet];
     return c.say(`${c.postName}没有${where}的${gift ? '赠送' : '退菜'}权限`, `「${l.name}」在${where}：请${where}的同事或值班经理来${gift ? '送' : '退'}`, null, 'error');
   }
   const verb = gift ? '赠送' : '退';

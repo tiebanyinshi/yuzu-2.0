@@ -540,6 +540,11 @@ export const PERMISSIONS = {
   'dining.orderWater': { roles: ['owner', 'store_manager', 'duty_manager', 'clerk', 'tablet'], duties: ['kangmei'] },
   'dining.orderFruit': { roles: ['owner', 'store_manager', 'duty_manager', 'clerk', 'tablet'], duties: ['kangmei'] },
   /**
+   * 在餐厅只点酒水（店主 2026-12-31，issue #1230，迁移 1198，给娱乐部）：按小分类认酒水（@shared/dining 的 isRestaurantDrinkSlot）。
+   * 有「在餐厅下单」的本来就能点酒水，不用另给；旧岗位只写店主，免得店里去掉了「在餐厅下单」的岗位又从这一项点到酒水
+   */
+  'dining.orderRestaurantDrinks': { roles: ['owner'] },
+  /**
    * 菜品管理（8.1.15，docs/DISHES_V8115.md，CP6、CP7 待确认：店主、店总）：维护权限按出品口分三项——新增、编辑、上下架、做法、加料、套餐、图片；
    * 没有某个出品口权限的看得到、改不了。有任一项（或改价）就看得到餐饮里的「菜品管理」
    */
@@ -558,6 +563,8 @@ export const PERMISSIONS = {
   'dining.voidRestaurant': { roles: ['owner', 'store_manager', 'duty_manager', 'clerk'], duties: ['kangmei'] },
   'dining.voidWater': { roles: ['owner', 'store_manager', 'duty_manager', 'clerk'], duties: ['kangmei'] },
   'dining.voidFruit': { roles: ['owner', 'store_manager', 'duty_manager', 'clerk'], duties: ['kangmei'] },
+  /** 只退餐厅的酒水（店主 2026-12-31，迁移 1198，给娱乐部）：有「退菜：餐厅的菜」的本来就能退酒水，不用另给 */
+  'dining.voidRestaurantDrinks': { roles: ['owner'] },
 } as const satisfies Record<string, Rule>;
 
 export type Permission = keyof typeof PERMISSIONS;
@@ -885,6 +892,7 @@ export const PERMISSION_LABELS: Record<Permission, string> = {
   'dining.orderRestaurant': '点单：在餐厅下单',
   'dining.orderWater': '点单：在水吧下单',
   'dining.orderFruit': '点单：在果吧下单',
+  'dining.orderRestaurantDrinks': '点单：在餐厅下单（仅酒水）',
   'dish.restaurant': '菜品管理：维护餐厅的菜品（新增、编辑、上下架、做法、加料、套餐）',
   'dish.water': '菜品管理：维护水吧的菜品（新增、编辑、上下架、做法、加料、套餐）',
   'dish.fruit': '菜品管理：维护果吧的菜品（新增、编辑、上下架、做法、加料、套餐）',
@@ -893,6 +901,7 @@ export const PERMISSION_LABELS: Record<Permission, string> = {
   'dining.voidRestaurant': '退菜：餐厅的菜',
   'dining.voidWater': '退菜：水吧的菜',
   'dining.voidFruit': '退菜：果吧的菜',
+  'dining.voidRestaurantDrinks': '退菜：餐厅酒水（不含餐品）',
 };
 
 export const PERMISSION_GROUPS: { title: string; items: Permission[] }[] = [
@@ -1092,7 +1101,7 @@ export const PERMISSION_GROUPS: { title: string; items: Permission[] }[] = [
   { title: '管理后台', items: ['staff.manage', 'staff.dept', 'positions.manage', 'catalog.manage', 'dining.settings', 'emenu.manage', 'technician.manage', 'settings.manage', 'audit.read'] },
   { title: 'UI 工作台', items: ['studio.edit', 'studio.publish'] },
   { title: '前台风控', items: ['frontdesk.blacklist', 'auth.checkinRisk'] },
-  { title: '餐饮：按出品口下单', items: ['dining.orderRestaurant', 'dining.orderWater', 'dining.orderFruit'] },
+  { title: '餐饮：按出品口下单', items: ['dining.orderRestaurant', 'dining.orderRestaurantDrinks', 'dining.orderWater', 'dining.orderFruit'] },
   { title: '菜品管理', items: ['dish.restaurant', 'dish.water', 'dish.fruit', 'dish.price', 'dish.import'] },
-  { title: '餐饮：按出品口退菜', items: ['dining.voidRestaurant', 'dining.voidWater', 'dining.voidFruit'] },
+  { title: '餐饮：按出品口退菜', items: ['dining.voidRestaurant', 'dining.voidRestaurantDrinks', 'dining.voidWater', 'dining.voidFruit'] },
 ];

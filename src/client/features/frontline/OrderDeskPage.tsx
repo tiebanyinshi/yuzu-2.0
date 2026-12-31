@@ -21,7 +21,6 @@ import { useEffect, useMemo, useRef, useState } from 'react';
 import { useQuery, useQueryClient } from '@tanstack/react-query';
 import { Navigate, useNavigate, useSearchParams } from 'react-router';
 import {
-  DINING_OUTLET_LABELS,
   diningOutletsOf,
   MAX_DISH_NOTE,
   type DiningOutlet,
@@ -34,11 +33,11 @@ import {
 } from '@shared/dining';
 import { pickupLabel } from '@shared/dining-meals';
 import { roomSetGuestsHint } from '@shared/room-sets';
-import { MAX_ORDER_NOTE, outletBlockedText, VOID_BLAME_LABELS, VOID_BLAMES, type VoidBlame } from '@shared/dining-v8115';
+import { canOrderSlot, MAX_ORDER_NOTE, orderOutletLabel, outletBlockedText, VOID_BLAME_LABELS, VOID_BLAMES, type VoidBlame } from '@shared/dining-v8115';
 import { MAX_OPEN_PRICE, parseWeight, weighedAmount, weightText } from '@shared/dish-price-mode';
 import { comboChoice, composeLineNote, methodChoiceProblem, methodsExtra, pickedMethods, type DishSwapChoice } from '@shared/dishes';
 import { windowsText } from '@shared/dining-v8139';
-import { voidBlockedText, voidOutletsOf } from '@shared/frontdesk-v8117';
+import { voidBlockedText } from '@shared/frontdesk-v8117';
 import { isEntBarStaff } from '@shared/store-sections';
 import type { LineVoidGrantRequest } from '@shared/grants';
 import { formatYuan, parseYuan } from '@shared/money';
@@ -106,10 +105,16 @@ export function OrderDeskPage() {
   const kit = useAsk(inputRef);
   const menu = useDiningMenu(session.dining);
   const can = useCan();
-  // 娱乐部日常从「水吧果吧」进入无房单时默认停在水吧，但不隐藏其已授权的「餐厅」下单页签（轰趴房餐饮点单需用）
+  // 娱乐部日常从「水吧果吧」进入无房单时默认停在水吧；餐厅那一处只点酒水（店主 2026-12-31），页签叫「酒水」、餐品不列也搜不到
   const preferWater = isEntBarStaff(session.staff) && !can('dish.restaurant');
   const allowed = useOrderOutlets();
-  const allOutlets = useMemo(() => diningOutletsOf(menu.data?.rules).filter((o) => allowed.includes(o.key)), [menu.data?.rules, allowed]);
+  const allOutlets = useMemo(
+    () =>
+      diningOutletsOf(menu.data?.rules)
+        .filter((o) => allowed.includes(o.key))
+        .map((o) => ({ ...o, label: orderOutletLabel(o.key, can) })),
+    [menu.data?.rules, allowed, can],
+  );
   const tablesOn = !!menu.data?.rules.tablesEnabled;
   const board = useTablesBoard(session.dining && tablesOn);
 
@@ -152,8 +157,11 @@ export function OrderDeskPage() {
   const hasRoomDelivery = !!spot || (target?.kind === 'guest' && !!target.g.deliverRoom);
   const atOutlet = (outlet && outlets.some((o) => o.key === outlet) ? outlet : null) ?? defaultOrderOutlet(outlets, { preferWater, hasRoomDelivery });
   const dishes = useMemo(() => menu.data?.dishes ?? [], [menu.data]);
-  /** 列出来能点的菜（房间点单只列这间房能点的；菜篮里认菜照全部的 dishes） */
-  const listed = useMemo(() => (spot ? dishes.filter(roomDishFilter(spot, roomIds)) : dishes), [dishes, spot, roomIds]);
+  /** 列出来能点的菜：这个岗位点得了的（只点酒水的不列餐品，搜菜也从这里搜），房间点单再只列这间房能点的；菜篮里认菜照全部的 dishes */
+  const listed = useMemo(() => {
+    const mine = dishes.filter((d) => canOrderSlot(can, d));
+    return spot ? mine.filter(roomDishFilter(spot, roomIds)) : mine;
+  }, [dishes, spot, roomIds, can]);
   const dishOf = (id: number) => dishes.find((d) => d.id === id) ?? null;
   const unsellable = (d: MenuDish) => {
     if (d.offSale) return `现在不卖${d.saleWindows?.length ? `（${windowsText(d.saleWindows)}供应）` : ''}`;
@@ -191,9 +199,9 @@ export function OrderDeskPage() {
     if (!searching) return [];
     const head = (d: MenuDish) => pinyinInitials(d.name).startsWith(word) || normalizeQuery(d.name).startsWith(word);
     // 搜菜不分出品口（这个岗位能下单的都搜）；能卖的排前面，开头对上的排前面
-    return visible.filter((d) => allowed.includes(d.outlet) && matchesQuery(word, [d.name])).sort((a, b) => Number(!!unsellable(a)) - Number(!!unsellable(b)) || Number(!head(a)) - Number(!head(b)));
+    return visible.filter((d) => matchesQuery(word, [d.name])).sort((a, b) => Number(!!unsellable(a)) - Number(!!unsellable(b)) || Number(!head(a)) - Number(!head(b)));
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [visible, searching, word, allowed]);
+  }, [visible, searching, word]);
   const passes = (d: MenuDish) => atGroup === ALL || d.group === atGroup;
   const shown = searching ? hits : inTab.filter((d) => passes(d) && (browsing || !unsellable(d)));
   const hidden = searching || browsing ? [] : inTab.filter((d) => passes(d) && unsellable(d));
@@ -414,7 +422,7 @@ export function OrderDeskPage() {
         ],
       });
     }
-    steps.push(...addonSteps(d, '加料', (id) => outletBlockedText(dishOf(id)?.outlet, allowed)));
+    steps.push(...addonSteps(d, '加料', (id) => outletBlockedText(dishOf(id), can)));
     const chosen = steps.map((st) => (st.kind === 'swap' ? [(st.opts.find((o) => !o.off) ?? st.opts[0]!).value] : st.kind === 'group' && st.required ? [st.opts[0]!.value] : []));
     return { dish: d, qty, steps, at: 0, chosen };
   };
@@ -604,7 +612,7 @@ export function OrderDeskPage() {
     if (!row) return;
     const { line } = row;
     if (line.state === 'voided') return toast({ tone: 'info', title: `「${line.name}」已经退过了` });
-    const blocked = voidBlockedText(line.outlet, voidOutletsOf(can));
+    const blocked = voidBlockedText(line, can);
     if (blocked) return toast({ tone: 'error', title: `「${line.name}」你的岗位退不了`, body: blocked });
     const p = sheet.pending.find((x) => x.billLineId === line.billLineId) ?? null;
     let keep = 0;
@@ -687,14 +695,14 @@ export function OrderDeskPage() {
     if (v !== null) setOrderNote(v.trim().slice(0, MAX_ORDER_NOTE));
   };
 
-  const badLine = lines.find((l) => !l.dish || unsellable(l.dish) || !allowed.includes(l.dish.outlet));
+  const badLine = lines.find((l) => !l.dish || unsellable(l.dish) || !canOrderSlot(can, l.dish));
   const lineProblem = !badLine
     ? null
     : !badLine.dish
       ? '单里有一道菜已经下架，请去掉'
       : unsellable(badLine.dish)
         ? `「${badLine.dish.name}」${unsellable(badLine.dish)}，请去掉`
-        : `「${badLine.dish.name}」在${DINING_OUTLET_LABELS[badLine.dish.outlet]}，你的岗位不能在这里下单，请去掉`;
+        : `「${badLine.dish.name}」你的岗位${outletBlockedText(badLine.dish, can)}，请去掉`;
   const problem = picking
     ? `先选完${picking.dish.name}的做法`
     : !target
@@ -1148,7 +1156,7 @@ export function OrderDeskPage() {
                               : needsOptions(d)
                                 ? [...(d.methodGroups ?? []).map((g) => g.name), d.addons?.length ? '加料' : ''].filter(Boolean).join(' · ') || '可选做法'
                                 : searching
-                                  ? DINING_OUTLET_LABELS[d.outlet]
+                                  ? orderOutletLabel(d.outlet, can)
                                   : d.group);
                     return (
                       <button

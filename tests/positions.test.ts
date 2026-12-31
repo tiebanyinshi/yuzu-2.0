@@ -2,7 +2,7 @@
 
 import { describe, expect, it } from 'vitest';
 import { test } from './steps';
-import { ALL_PERMISSIONS, LOCKED_PERMISSIONS, permissionsOf, type Permission } from '../src/shared/permissions';
+import { ALL_PERMISSIONS, LOCKED_PERMISSIONS, PERMISSIONS, permissionsOf, type Permission } from '../src/shared/permissions';
 import { ERP_MODULES } from '../src/shared/erp';
 import {
   CUSTOM_DEFAULTS,
@@ -269,6 +269,7 @@ describe('权限模板（表 3 逐列）', () => {
           ['dining.orderRestaurant', 'dining.voidRestaurant'],
           ['dining.orderWater', 'dining.voidWater'],
           ['dining.orderFruit', 'dining.voidFruit'],
+          ['dining.orderRestaurantDrinks', 'dining.voidRestaurantDrinks'],
         ] as [Permission, Permission][])
           expect(perms.includes(voids), `${pos.title} ${voids}`).toBe(perms.includes(order));
       }
@@ -279,6 +280,23 @@ describe('权限模板（表 3 逐列）', () => {
         expect(perms, key).not.toContain('frontdesk.operate');
         expect(perms, key).not.toContain('frontdesk.correct');
       }
+    });
+    await step('娱乐部在餐厅只点、只退酒水（店主 2026-12-31，迁移 1198）：不带整个餐厅的下单、退菜；别的岗位一项不动，也不带「仅酒水」', () => {
+      const drinks: Permission[] = ['dining.orderRestaurantDrinks', 'dining.voidRestaurantDrinks'];
+      const whole: Permission[] = ['dining.orderRestaurant', 'dining.voidRestaurant'];
+      for (const key of ['ent.lead', 'ent.staff'] as const) {
+        const perms = positionDefaults(key, ALL_PERMISSIONS);
+        expect(perms, key).toEqual(
+          expect.arrayContaining([...drinks, 'dining.order', 'dining.orderWater', 'dining.orderFruit', 'dining.voidWater', 'dining.voidFruit', 'dining.kitchen', 'room.operate']),
+        );
+        for (const p of [...whole, 'dish.restaurant'] as Permission[]) expect(perms, `${key} ${p}`).not.toContain(p);
+      }
+      const holders = (perm: Permission) => POSITIONS.filter((p) => !hasAllPermissions(p.key) && positionDefaults(p.key, ALL_PERMISSIONS).includes(perm)).map((p) => p.key);
+      for (const p of drinks) expect(holders(p).sort(), p).toEqual(['ent.lead', 'ent.staff']);
+      for (const key of ['male.lead', 'male.staff', 'female.lead', 'female.staff', 'front.staff', 'dining.staff', 'kangmei.staff', 'gmo'] as const)
+        expect(positionDefaults(key, ALL_PERMISSIONS), key).toEqual(expect.arrayContaining(whole));
+      // 旧岗位里只有店主：店里从收银、平板上去掉了「在餐厅下单」的，不会又从「仅酒水」点到餐厅的酒水
+      for (const p of drinks) expect(PERMISSIONS[p].roles, p).toEqual(['owner']);
     });
     await step('能点单的岗位除康美部外都能在平板上确认下单（要「餐饮点单」+「前台挂账」；康美部 2026-12-19 去掉前台与挂账权限，只在房态/点单页点餐）', () => {
       for (const pos of POSITIONS) {

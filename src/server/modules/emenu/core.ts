@@ -15,8 +15,8 @@ import { createHash } from 'node:crypto';
 import { z } from 'zod';
 import { minuteOfDay } from '@shared/business-date';
 import { defaultTier, type TierPrice } from '@shared/catalog';
-import { DINING_OUTLET_KEYS, diningSlotOf, MAX_BILL_LINE_QUANTITY, MAX_TABLE_NAME, type DiningOutlet } from '@shared/dining';
-import { OUTLET_ORDER_PERMISSIONS } from '@shared/dining-v8115';
+import { diningOutletsOf, diningSlotOf, MAX_BILL_LINE_QUANTITY, MAX_TABLE_NAME, type DiningOutlet, type DiningOutletDef } from '@shared/dining';
+import { canOrderSlot } from '@shared/dining-v8115';
 import { inWindow, type DishWindow } from '@shared/dining-v8139';
 import { BAR_OUTLETS, isSalePeriod, normalizeSalePeriods, type BarHours } from '@shared/menu-rules';
 import type { MealPeriod } from '@shared/dining-meals';
@@ -210,15 +210,18 @@ const nextOpen = (windows: readonly DishWindow[] | undefined, minute: number): n
 };
 
 /** 一个价目项目在哪个出品口（后台没设的按默认归，与点单页同一个口径） */
-const outletOf = (r: Pick<SpecRow, 'category' | 'diningOutlet' | 'diningGroup' | 'stationName'>): DiningOutlet =>
-  diningSlotOf({ outlet: r.diningOutlet, group: r.diningGroup, category: r.category, stationName: r.stationName }).outlet;
+const outletOf = (r: SlotRow): DiningOutlet => slotOf(r).outlet;
+type SlotRow = Pick<SpecRow, 'category' | 'diningOutlet' | 'diningGroup' | 'stationName'>;
+const slotOf = (r: SlotRow, outlets?: readonly DiningOutletDef[]) => diningSlotOf({ outlet: r.diningOutlet, group: r.diningGroup, category: r.category, stationName: r.stationName }, outlets);
 
+/** 这台平板能不能点这道菜；null 为不限 */
+type OrderCheck = ((r: SlotRow) => boolean) | null;
 /**
- * 这台平板能在哪几处下单（8.1.17 BW3）：打开平板点餐的账号（「点餐平板」岗位，或在平板上登录的员工）按自己的三项下单权限；
- * 后台预览、工作台看菜单的不限（null）
+ * 这台平板能点哪些菜（8.1.17 BW3）：打开平板点餐的账号（「点餐平板」岗位，或在平板上登录的员工）按自己的下单权限，
+ * 与下单核对（assertOrderOutlets）同一个判断——在餐厅只能点酒水的岗位，餐品点不了、酒水能点；后台预览、工作台看菜单的不限（null）
  */
-export const tabletOutlets = (actor: Actor | null | undefined): DiningOutlet[] | null =>
-  actor && can(actor, 'emenu.view') ? DINING_OUTLET_KEYS.filter((o) => can(actor, OUTLET_ORDER_PERMISSIONS[o])) : null;
+const tabletOrderCheck = (actor: Actor | null | undefined, outlets: readonly DiningOutletDef[]): OrderCheck =>
+  actor && can(actor, 'emenu.view') ? (r) => canOrderSlot((p) => can(actor, p), slotOf(r, outlets)) : null;
 
 /** 菜单上显示的价：默认价格档的，没有这一档的取第一档 */
 export const defaultPrice = (prices: TierPrice[]) => {
@@ -229,7 +232,7 @@ export const defaultPrice = (prices: TierPrice[]) => {
 /**
  * 这几道菜在平板上的样子：图文、每个规格的价格（默认价格档）与现在能不能点。
  * 已下架：菜品图文停用、价目项目停用、不挂在启用的出品档口上、改成了需要技师，或餐饮功能关着；已售罄：今天的沽清为 0；
- * 请找服务员点（8.1.17）：allowed 给了的，这道菜的出品口不在里面（这台平板的岗位不能在那一处下单）。
+ * 请找服务员点（8.1.17）：orderable 给了的，这台平板的岗位不能点这道菜（tabletOrderCheck）。
  * 8.1.17（BW9）：有做法、加料的规格带上做法（分组、加价、必选）与加料（各自的价、能不能点）
  */
 /**
@@ -256,7 +259,7 @@ export async function dishViews(
   dishIds: number[],
   today: string,
   diningOn: boolean,
-  allowed: readonly DiningOutlet[] | null = null,
+  orderable: OrderCheck = null,
   barClosed: ReadonlySet<DiningOutlet> = new Set(),
   place: DishPlace | null = null,
 ): Promise<Map<number, EmenuDishView>> {
@@ -281,7 +284,7 @@ export async function dishViews(
     db,
     specs.map((s) => Number(s.itemId)),
     today,
-    allowed,
+    orderable,
   );
   // 套餐（8.1.17 BW7）：今天还能卖几份按子项里最少的（与点单页的菜单同一个算法）
   const comboLeft = await comboRemainingOf(
@@ -306,7 +309,7 @@ export async function dishViews(
           // 现在不在出餐时间（与下单核对的 assertOnSale 同一套：勾的餐段、自己的售卖时段、水吧果吧的供应时间）
           const sale = place ? saleFields({ salePeriods: normalizeSalePeriods((s.salePeriods ?? []).filter(isSalePeriod)), saleWindows: s.saleWindows }, outletOf(s), place.rules, place.minute) : null;
           const closed = !!sale && 'offSale' in sale && sale.offSale === true;
-          const state: EmenuSpecState = off ? 'off' : closed ? 'closed' : allowed && !allowed.includes(outletOf(s)) ? 'unavailable' : remaining === 0 ? 'sold_out' : 'ok';
+          const state: EmenuSpecState = off ? 'off' : closed ? 'closed' : orderable && !orderable(s) ? 'unavailable' : remaining === 0 ? 'sold_out' : 'ok';
           const opensAt = state === 'closed' && sale && 'saleWindows' in sale ? nextOpen(sale.saleWindows, place!.minute) : undefined;
           const o = options.get(Number(s.itemId))?.view;
           return {
@@ -329,7 +332,7 @@ export async function dishViews(
  * 规格的做法与加料（8.1.17 BW9）：做法照菜品管理里设的（分组、加价、必选）；加料只列现在能点的（在售、挂在启用的档口上），
  * 带上各自的价（默认档）、今天的沽清与这台平板能不能点（出品口）。没有做法、加料的规格不在返回里
  */
-async function specOptions(db: Db, itemIds: number[], today: string, allowed: readonly DiningOutlet[] | null): Promise<Map<number, { view: EmenuSpecOptions | null; comboIds: boolean }>> {
+async function specOptions(db: Db, itemIds: number[], today: string, orderable: OrderCheck): Promise<Map<number, { view: EmenuSpecOptions | null; comboIds: boolean }>> {
   const sets = await dishOptionsOf(db, itemIds);
   const addonIds = [...new Set([...sets.values()].flatMap((o) => o.addons.map((a) => a.id)))];
   // 套餐可换的子项（8.1.17 BW7）：原来的与能换成的今天的沽清（不够一份套餐的算售罄）
@@ -374,7 +377,7 @@ async function specOptions(db: Db, itemIds: number[], today: string, allowed: re
         groups: o.groups,
         addons: o.addons.map((a) => {
           const r = addonRows.find((x) => Number(x.id) === a.id);
-          const state: EmenuSpecState = r && allowed && !allowed.includes(outletOf(r)) ? 'unavailable' : r?.remaining === 0 ? 'sold_out' : 'ok';
+          const state: EmenuSpecState = r && orderable && !orderable(r) ? 'unavailable' : r?.remaining === 0 ? 'sold_out' : 'ok';
           return { itemId: a.id, name: a.name, price: a.price, state, remaining: r?.remaining ?? null };
         }),
         ...(swaps.length ? { swaps } : {}),
@@ -421,7 +424,7 @@ export async function emenuMenu(db: Db, deps: Deps, actor?: Actor, opts: { menuI
     slots.map((s) => Number(s.dishId)),
     today,
     diningOn,
-    tabletOutlets(actor),
+    tabletOrderCheck(actor, diningOutletsOf(diningRules)),
     barClosed,
     // 平板上（工作台的画布不算）：按 SKU 表的出餐时间灰显；选好桌的按这张桌的出餐位置只显示卖的（MU30）
     !opts.studio
