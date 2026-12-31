@@ -165,22 +165,27 @@ export const LINE_TONE_TEXT: Record<LineTone, string> = {
 export const isGiftLine = (l: Line) => l.status === 'voided' && (l.voidReason ?? '').startsWith('赠送');
 const minsSince = (at: string, now: number) => Math.max(0, Math.floor((now - new Date(at).getTime()) / 60_000));
 
+/** 一张还没上齐的出品单到哪一步了；已经上齐的为 null */
+export function pendingState(p: PendingDish, water: boolean, now: number, warnMinutes: number): { text: string; tone: LineTone } | null {
+  const m = minsSince(p.createdAt, now);
+  const late = !p.hold && (p.status === 'queued' || p.status === 'cooking') && m >= warnMinutes;
+  if (p.status === 'queued' && p.hold) return { text: '等叫', tone: 'hold' };
+  if (p.status === 'queued') return { text: `${water ? '排队中' : '待做'} ${m} 分钟`, tone: late ? 'late' : 'wait' };
+  if (p.status === 'cooking') return { text: `${water ? '制作中' : '在做'} ${m} 分钟`, tone: late ? 'late' : 'wait' };
+  // 厨房屏停用、这一单又没出纸单（档口没绑打印机）：系统记了「已出餐」，其实厨房不知道有这道
+  if (p.status === 'done' && p.noTicket && !p.servedQty) return { text: '厨房没收到纸单', tone: 'late' };
+  if (p.status === 'done') return { text: water ? '待取餐' : (p.servedQty ?? 0) > 0 ? `已上 ${p.servedQty}/${p.quantity}` : '已出餐，待上', tone: 'done' };
+  return null;
+}
+
 /**
  * 一道菜现在的出品状态（照 demo）：等叫、待做 / 在做 N 分钟、已出餐待上、已上 x/y、已上、已退；水吧的写排队中、制作中、待取餐、已取。
  * 待做、在做超过待催分钟数的标红
  */
 export function lineState(l: Line, p: PendingDish | undefined, water: boolean, now: number, warnMinutes: number): { text: string; tone: LineTone } {
   if (l.status === 'voided') return { text: isGiftLine(l) ? '赠送' : '已退', tone: 'void' };
-  if (p) {
-    const m = minsSince(p.createdAt, now);
-    const late = !p.hold && (p.status === 'queued' || p.status === 'cooking') && m >= warnMinutes;
-    if (p.status === 'queued' && p.hold) return { text: '等叫', tone: 'hold' };
-    if (p.status === 'queued') return { text: `${water ? '排队中' : '待做'} ${m} 分钟`, tone: late ? 'late' : 'wait' };
-    if (p.status === 'cooking') return { text: `${water ? '制作中' : '在做'} ${m} 分钟`, tone: late ? 'late' : 'wait' };
-    // 厨房屏停用、这一单又没出纸单（档口没绑打印机）：系统记了「已出餐」，其实厨房不知道有这道
-    if (p.status === 'done' && p.noTicket && !p.servedQty) return { text: '厨房没收到纸单', tone: 'late' };
-    if (p.status === 'done') return { text: water ? '待取餐' : (p.servedQty ?? 0) > 0 ? `已上 ${p.servedQty}/${p.quantity}` : '已出餐，待上', tone: 'done' };
-  }
+  const own = p && pendingState(p, water, now, warnMinutes);
+  if (own) return own;
   const k = l.kitchen?.status;
   if (k === 'served') return { text: water ? '已取' : '已上', tone: 'up' };
   if (k === 'cancelled') return { text: '已退', tone: 'void' };

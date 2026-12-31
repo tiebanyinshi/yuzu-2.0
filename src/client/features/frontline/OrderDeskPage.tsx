@@ -78,6 +78,7 @@ import { askCustom, customBlocked, customDishOf, customLinesOf, putCustom, stati
 import { autoFocusField } from '../../lib/keysMode';
 import { askSeat, isTableDish, lacksSeat, SeatLine, seatOf, whoText } from './orderDeskSeat';
 import { OrderBar } from './orderDeskBar';
+import { holdAllBody, markBody } from './tableDeskAddons';
 import { defaultOrderOutlet, orderBackOf, orderOutletOf, roomDishFilter, roomRoute, roomSpotOf, ROOM_SPOT_PARAMS } from './orderDeskRoom';
 
 /** 一次退菜：退哪一行、留几份（只退其中几份时）、责任岗位、原因 */
@@ -594,7 +595,7 @@ export function OrderDeskPage() {
       // 包房套餐拆分等叫（RS4）：整套，还是其中一道（orderDeskRoomSet.ts）
       if (f === 'hold' && p.parts?.length && (await sheetHold(kit.askFor, toast, row.line.name, p)) === 'done') return loadSheet(sheet.t, sheet);
       try {
-        await api.post('/api/dining/items/flags', { ids: [p.id], [f]: !p[f] });
+        await api.post('/api/dining/items/flags', markBody(p, sheet.pending, f)); // 名下的加料跟着主菜（tableDeskAddons.ts）
         toast({ tone: 'success', title: `「${row.line.name}」${p[f] ? (f === 'hold' ? '起菜了' : `不${FLAG_LABELS[f]}了`) : `标上${FLAG_LABELS[f]}`}` });
       } catch (e) {
         toast({ tone: 'error', title: `${FLAG_LABELS[f]}没标上`, body: errorMessage(e) });
@@ -611,12 +612,11 @@ export function OrderDeskPage() {
   const holdAll = async () => {
     if (frozen()) return;
     if (sheet) {
-      const queued = sheet.pending.filter((p) => p.status === 'queued' && !p.addonOf);
-      if (!queued.length) return toast({ tone: 'info', title: '没有还没开始做的菜' });
-      const on = !queued.every((p) => p.hold);
+      const all = holdAllBody(sheet.pending);
+      if (!all) return toast({ tone: 'info', title: '没有还没开始做的菜' });
       try {
-        await api.post('/api/dining/items/flags', { ids: queued.map((p) => p.id), hold: on });
-        toast({ tone: 'success', title: on ? `${queued.length} 道都标上等叫` : `${queued.length} 道都起菜了` });
+        await api.post('/api/dining/items/flags', all.body);
+        toast({ tone: 'success', title: all.body.hold ? `${all.count} 道都标上等叫` : `${all.count} 道都起菜了` });
       } catch (e) {
         toast({ tone: 'error', title: '没标上', body: errorMessage(e) });
       }

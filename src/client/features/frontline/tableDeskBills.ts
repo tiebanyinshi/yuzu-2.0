@@ -9,6 +9,7 @@ import { MAX_TABLES_PER_CHECKOUT, type PendingDish, type TableCheckoutPreview, t
 import { formatYuan } from '@shared/money';
 import { serviceFeeText } from '@shared/table-charges';
 import type { FrontdeskPendingOp } from '../frontdesk/pending';
+import { markIds } from './tableDeskAddons';
 import { guestOf, matchTable, type Tile } from './tableDeskModel';
 
 /** 转挂账、还没结的单（GET /api/dining/tables/parked，旧版「挂账中」同一个接口） */
@@ -202,19 +203,19 @@ export interface MarkOption {
 
 /**
  * 选中这道菜能改的标记：还没开始做的能等叫 / 起菜，没出餐的能加急 / 取消加急，都能打包 / 不打包；套餐里单独出的还有没开始做的，
- * 能其中一道等叫 / 起菜；这张单还没开始做的有两道以上时，整单等叫（都在等叫时是整单起菜）。只是标记，不动金额
+ * 能其中一道等叫 / 起菜；这张单还没开始做的有两道以上时，整单等叫（都在等叫时是整单起菜）。只是标记，不动金额。
+ * addons 是挂在这道菜上、还没上的加料：标记跟着主菜一起改（试营业前排查，2026-12-31：原来只改主菜，起了菜加料还在等叫）
  */
-export function markOptions(p: PendingDish | undefined, pending: readonly PendingDish[]): MarkOption[] {
+export function markOptions(p: PendingDish | undefined, pending: readonly PendingDish[], addons: readonly PendingDish[] = []): MarkOption[] {
   const out: MarkOption[] = [];
   if (p) {
-    if (p.status === 'queued')
-      out.push(
-        p.hold
-          ? { label: '起菜', sub: '去掉等叫，厨房开始做', ids: [p.id], patch: { hold: false }, done: `${p.name} 已起菜` }
-          : { label: '等叫', sub: '先不做，客人叫了再按 F2 起菜', ids: [p.id], patch: { hold: true }, done: `${p.name} 等叫` },
-      );
-    if (p.status !== 'done') out.push({ label: p.urgent ? '取消加急' : '加急', sub: '厨房屏上标出来', ids: [p.id], patch: { urgent: !p.urgent }, done: `${p.name} ${p.urgent ? '取消加急' : '加急'}` });
-    out.push({ label: p.takeaway ? '不打包' : '打包', sub: '出品时装打包盒', ids: [p.id], patch: { takeaway: !p.takeaway }, done: `${p.name} ${p.takeaway ? '不打包' : '打包'}` });
+    const mark = (label: string, sub: string, patch: MarkPatch, done: string) => out.push({ label, sub, ids: markIds(p, addons, patch), patch, done: `${p.name} ${done}` });
+    if (p.status === 'queued') {
+      if (p.hold) mark('起菜', '去掉等叫，厨房开始做', { hold: false }, '已起菜');
+      else mark('等叫', '先不做，客人叫了再按 F2 起菜', { hold: true }, '等叫');
+    }
+    if (p.status !== 'done') mark(p.urgent ? '取消加急' : '加急', '厨房屏上标出来', { urgent: !p.urgent }, p.urgent ? '取消加急' : '加急');
+    mark(p.takeaway ? '不打包' : '打包', '出品时装打包盒', { takeaway: !p.takeaway }, p.takeaway ? '不打包' : '打包');
     // 套餐里单独出的那几道（包房套餐的每一道、普通套餐在别的档口的）：一道道等叫 / 起菜
     const waiting = (p.parts ?? []).filter((x) => x.status === 'queued');
     if (waiting.length) out.push({ label: '套餐里的一道：等叫 / 起菜', sub: `单独出的还有 ${waiting.length} 道没开始做，其余照常`, ids: waiting.map((x) => x.id), patch: {}, parts: true, done: '' });

@@ -32,6 +32,8 @@ export interface ViewLine {
   water: boolean;
   /** 挂在这道菜上、还没退的加料（退主菜时照柚子默认一起退） */
   addons: Line[];
+  /** 名下还没上的加料：各有一张出品单，划菜、起菜、标记跟着主菜走（tableDeskAddons.ts，试营业前排查，2026-12-31） */
+  waiting: PendingDish[];
 }
 
 export interface FlowCtx {
