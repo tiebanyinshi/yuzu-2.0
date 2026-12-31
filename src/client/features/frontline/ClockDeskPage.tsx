@@ -476,6 +476,7 @@ export function ClockDeskPage() {
       prompt: `${toEndInstead ? '调到队尾' : `调到 ${target!.techNo} 号前面`}（总第 ${at} 位 → 第 ${to} 位，${kindsText(t)}各队跟着变）：写原因（至少 2 个字）就调，Esc 不调；可以按数字键选`,
       options: moveReasons.slice(0, 9).map((r) => ({ label: r, value: r })),
       placeholder: '原因',
+      tooShort: '原因至少写 2 个字',
     });
     if (reason === null) return;
     if (reason.trim().length < 2) return toast({ tone: 'error', title: '原因至少写 2 个字' });
@@ -502,7 +503,7 @@ export function ClockDeskPage() {
   /** F7 排到队尾 */
   const toEnd = async (t: BoardTechnician) => {
     if (t.position === null) return no(`${t.techNo} 号现在不在排位里（${TECH_FILTER_LABELS[stateOf(t)]}）`, '上牌时本来就排队尾');
-    const reason = await kit.askFor({ title: `排到队尾 · ${label(t)}`, prompt: '写原因（至少 2 个字），例如 叫了没到', placeholder: '原因' });
+    const reason = await kit.askFor({ title: `排到队尾 · ${label(t)}`, prompt: '写原因（至少 2 个字），例如 叫了没到', placeholder: '原因', tooShort: '原因至少写 2 个字' });
     if (reason === null) return;
     if (reason.trim().length < 2) return toast({ tone: 'error', title: '原因至少写 2 个字' });
     try {
@@ -567,6 +568,7 @@ export function ClockDeskPage() {
       prompt: `写原因（选填，至少 2 个字）；空着回车 = 记「${typeName}」`,
       placeholder: '例如 家里有事',
       fallback: '',
+      tooShort: '原因至少写 2 个字',
     });
     if (reason === null) return;
     const problem = leaveReasonProblem(reason, leaveType, days);
@@ -612,6 +614,7 @@ export function ClockDeskPage() {
       title: `停牌 · ${label(t)}`,
       prompt: `写原因（至少 2 个字）。停牌后不进排位、不能派钟，一直停到复牌${t.state === 'leave' ? '；他在休假，停牌后回到未上牌' : ''}`,
       placeholder: '例如 迟到',
+      tooShort: '原因至少写 2 个字',
     });
     if (reason === null) return;
     if (reason.trim().length < 2) return toast({ tone: 'error', title: '原因至少写 2 个字' });

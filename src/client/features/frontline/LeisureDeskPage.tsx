@@ -485,9 +485,9 @@ export function LeisureDeskPage() {
       title: `撤单 · ${s.code} · 手牌 ${u.tagCode}`,
       prompt: '开错了才撤：写一下原因（至少 2 个字），回车。不收费，台位空出来',
       placeholder: '例如 刷错台，客人要旁边那台',
+      tooShort: '撤单原因至少写 2 个字',
     });
     if (reason === null) return;
-    if (reason.trim().length < 2) return toast({ tone: 'error', title: '撤单原因至少写 2 个字' });
     // 键盘式读卡器在问原因时刷了一下：打进来的是牌号或芯片号加回车，不能当原因撤掉（会漏收钱）
     if (looksLikeScan(reason)) return toast({ tone: 'error', title: '这像是刷到的卡号，不是撤单原因', body: keyed('没有撤单。要撤单再按 F8，用字写原因', '没有撤单。要撤单再点「撤单」，用字写原因') });
     await focusOn(null, u.id);
@@ -521,9 +521,9 @@ export function LeisureDeskPage() {
         title: `${a.name} · ${s.code}`,
         prompt: `哪里坏了？至少 2 个字。维修期间这一台不能开台${room.maintenance ? `（现在：${room.maintenance.reason}）` : ''}`,
         placeholder: '原因',
+        tooShort: '维修原因至少写 2 个字',
       });
       if (reason === null) return;
-      if (reason.trim().length < 2) return no('写一下原因，至少 2 个字', keyed('没有设维修：要设再按 F11', '没有设维修：要设再点「维修」'));
       if (looksLikeScan(reason))
         return toast({ tone: 'error', title: '这像是刷到的卡号，不是维修原因', body: keyed('没有设维修：要设再按 F11，用字写原因', '没有设维修：要设再点「维修」，用字写原因') });
       const expectedAt = await askRepairUntil(kit, s.code, serverNowMs, (t) => no(t, '没有设维修'));

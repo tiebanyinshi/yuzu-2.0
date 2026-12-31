@@ -91,7 +91,7 @@ async function pickTech(c: Ctx, item: ServiceItem, tier: PriceTier | null, head:
   });
   if (how === 'designated' || how === 'call') return { tech, call: how };
   if (how !== 'rotation') return null;
-  const r = await kit.askFor({ title: `轮钟改派 · ${techLabel(tech)}`, prompt: `为什么不派 ${techLabel(queue[0])}？至少 2 个字`, placeholder: '改派原因' });
+  const r = await kit.askFor({ title: `轮钟改派 · ${techLabel(tech)}`, prompt: `为什么不派 ${techLabel(queue[0])}？至少 2 个字`, placeholder: '改派原因', tooShort: '改派原因至少写 2 个字' });
   if (r === null) return null;
   if (c.board?.rules.skipNeedsReason && r.trim().length < 2) {
     toast({ tone: 'error', title: '写一下原因，至少 2 个字' });

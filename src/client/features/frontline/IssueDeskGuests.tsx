@@ -399,7 +399,13 @@ export function guestCardActs({
       toast({ tone: 'info', title: `${c} 是 VIP 柜，这位客人的档级不够`, body: '要值班经理授权，在换牌框里办' });
       return setSwapDlg(true);
     }
-    const reason = await kit.askFor({ title: '换手牌', prompt: `${x.tag.code} → ${c}，为什么换？`, options: swapReasons.map((r) => ({ label: r, value: r })), placeholder: '也可以直接敲原因' });
+    const reason = await kit.askFor({
+      title: '换手牌',
+      prompt: `${x.tag.code} → ${c}，为什么换？`,
+      options: swapReasons.map((r) => ({ label: r, value: r })),
+      placeholder: '也可以直接敲原因',
+      tooShort: '换牌原因至少写 2 个字',
+    });
     if (!reason) return;
     const fee = board.data?.rules.lostTagFeeCents ?? 0;
     const old = await kit.askFor({
@@ -477,6 +483,7 @@ export function guestCardActs({
       title: k === 'report' ? '上报' : '未结离店',
       prompt: '写清情况（至少 2 个字），回车记进「客人待处理」',
       placeholder: k === 'report' ? '例如 客人醉酒，需要有人陪同' : '例如 客人说回头来结',
+      tooShort: '至少写 2 个字',
     });
     if (!note || note.trim().length < 2) return note === null ? undefined : toast({ tone: 'error', title: '至少写 2 个字' });
     if (k === 'report') return incident(x, 'report', { note: note.trim(), assigneeId: null }, `上报（${note.trim()}）`, null, '已通知前厅部负责人');

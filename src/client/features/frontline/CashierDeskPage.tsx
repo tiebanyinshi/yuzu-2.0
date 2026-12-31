@@ -47,7 +47,7 @@ import { usePayFollow } from './cashierDeskDue';
 import { CashierDeskBill, checkoutCompletion, type CheckoutSnapshot } from './CashierDeskBill';
 import { CashierDeskCheckout, CashierDeskCommandBar } from './CashierDeskFooter';
 import { returnedFaultTagsOf } from './cashierDeskLockerFault';
-import { askTakesText, type DeskField } from './cashierDeskPayField';
+import { askTakesText, askTooShort, type DeskField } from './cashierDeskPayField';
 import { useOnAccountPay } from './cashierDeskOnAccount';
 import { reviewChecksOf, useDepositAnswer, type OkMarks } from './cashierDeskPreSettle';
 import { useCashierDeskPos } from './cashierDeskPos';
@@ -595,7 +595,7 @@ export function CashierDeskPage() {
   const askEnter = () => {
     if (!ask) return;
     const t = askText.trim();
-    if (t) return askDone(t);
+    if (t) return askTooShort(ask, t) ? toast({ tone: 'error', title: ask.tooShort!, body: '接着敲就行' }) : askDone(t);
     const o = ask.options?.[askCur];
     if (o) askDone(o.value);
     else if (ask.fallback !== undefined) askDone(ask.fallback);

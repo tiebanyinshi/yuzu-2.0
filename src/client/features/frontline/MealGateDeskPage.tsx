@@ -415,6 +415,7 @@ export function MealGateDeskPage() {
           : `不是你本人 ${selfMinutes} 分钟内登记的${rules && rules.voidFreeCents > 0 ? `，超过小额退菜上限 ${formatYuan(rules.voidFreeCents)}` : ''}：写完原因要值班经理及以上当场授权`
       }`,
       placeholder: '作废原因，例如：刷错了牌',
+      tooShort: '作废原因至少写 2 个字',
     });
     if (reason === null) return;
     if (reason.trim().length < 2) return toast({ tone: 'error', title: '作废原因至少写 2 个字' });

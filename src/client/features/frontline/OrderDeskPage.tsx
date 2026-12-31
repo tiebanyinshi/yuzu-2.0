@@ -659,9 +659,9 @@ export function OrderDeskPage() {
       prompt: '退菜原因（至少 2 个字）：按数字键选，或自己敲一句',
       options: voidReasons.slice(0, 9).map((r) => ({ label: r, value: r })),
       placeholder: '退菜原因',
+      tooShort: '退菜原因至少写 2 个字',
     });
     if (reason === null) return;
-    if (reason.trim().length < 2) return toast({ tone: 'error', title: '退菜原因至少写 2 个字' });
     await doVoid({ t: sheet.t, line, p, keep, blame: blame as VoidBlame, reason: reason.trim() });
   };
   const doVoid = async (v: Voiding, grantId?: string) => {

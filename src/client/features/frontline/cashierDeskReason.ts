@@ -7,7 +7,8 @@ export async function askWhy(
   toast: ReturnType<typeof useToast>,
   a: { title: string; prompt: string; placeholder: string; picks: readonly string[] },
 ): Promise<string> {
-  const why = (await askFor({ title: a.title, prompt: a.prompt, placeholder: a.placeholder, options: a.picks.map((p) => ({ label: p, value: p })) }))?.trim() ?? '';
+  const why =
+    (await askFor({ title: a.title, prompt: a.prompt, placeholder: a.placeholder, options: a.picks.map((p) => ({ label: p, value: p })), tooShort: '原因写清楚一点，至少 2 个字' }))?.trim() ?? '';
   if (why.length >= 2) return why;
   if (why) toast({ tone: 'error', title: '原因写清楚一点', body: '至少 2 个字' });
   return '';

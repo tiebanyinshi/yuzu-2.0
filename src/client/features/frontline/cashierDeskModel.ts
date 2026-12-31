@@ -277,6 +277,8 @@ export type Ask = {
   swipe?: 'tag' | 'option' | 'off';
   /** 问的那一句下面跟着敲的字变的一行（前台体验 07：F4 减免敲了金额当场写减免后的应收）；不写就没有这一行 */
   live?: (text: string) => string;
+  /** 同 deskKit 的 Ask.tooShort：敲的字不够 2 个时留在这一问、提示这一句 */
+  tooShort?: string;
   resolve: (v: string | null) => void;
 };
 

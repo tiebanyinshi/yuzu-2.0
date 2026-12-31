@@ -28,6 +28,7 @@ import { spaceLabel } from '@shared/spaces';
 import { usageOthers, usagePrimary } from '@shared/usages';
 import { bookingInWay, canServe, gradeLabel, gradeTier, tierFor, tierLabelsOf, type TechnicianRules } from '@shared/technicians';
 import type { ServiceItem } from '@shared/types';
+import { errorMessage, OfflineError, UncertainError } from '../../lib/api';
 import { serverNowMs } from '../../lib/serverClock';
 import { formatDateTime, formatTime } from '../../lib/utils';
 import { genderText } from './clockDeskModel';
@@ -541,8 +542,18 @@ export interface RoomTalk {
   kit: ReturnType<typeof useAsk>;
   say: (title: string, body: string | undefined, roomKey: string | null) => void;
   no: (title: string, body?: string) => void;
-  fail: (title: string, e: unknown) => void;
+  /** act 是刚才那一下叫什么（上钟、下钟）：没收到回话的写不确定，不写没做成（failText） */
+  fail: (title: string, e: unknown, act?: string) => void;
 }
+
+/**
+ * 没做成写哪一句。上钟、下钟这样的动作（act）网断了没收到回话的，多半已经生效：写「没上钟」，照原来的键再按一遍就反过来下了钟
+ * （试营业前排查，2026-12-31；钟房页上牌、下牌同一条）。根本没发出去的（OfflineError）照旧写没做成
+ */
+export const failText = (title: string, e: unknown, act?: string): { title: string; body: string } =>
+  act && e instanceof UncertainError && !(e instanceof OfflineError)
+    ? { title: `没收到回话，不确定${act}了没有`, body: '先看这间房现在的样子：已经是要的就不用再按，没变再按一次' }
+    : { title, body: errorMessage(e) };
 
 /** 设维修：问预计多久修好（选一档，或输小时数、天数）。Esc、看不懂的（用 no 提示一句）为 null */
 export async function askRepairUntil(kit: ReturnType<typeof useAsk>, what: string, now: () => number, no: (title: string) => void): Promise<Date | null> {

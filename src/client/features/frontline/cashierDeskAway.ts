@@ -537,6 +537,7 @@ export function useCashierDeskAway(o: {
       title: '取消超时提醒',
       prompt: `手牌 ${x.tagCode} 第 ${over.ticketNo} 张浴票（满 ${over.hours} 小时）的提醒：为什么取消？（至少 2 个字，进日报）`,
       placeholder: '例如 客人已续住，明早结',
+      tooShort: '原因至少写 2 个字',
     });
     if (!reason) return;
     if (reason.trim().length < 2) return toast({ tone: 'error', title: '原因至少写 2 个字' });

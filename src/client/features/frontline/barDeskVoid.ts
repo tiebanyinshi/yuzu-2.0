@@ -93,7 +93,7 @@ export function useBarVoid(o: { kit: ReturnType<typeof useAsk>; say: VoidSay; bu
 
   const reasons = [...new Set([...BAR_VOID_REASONS, ...voidReasons])].slice(0, 9);
   const askReason = async (title: string, prompt: string) => {
-    const v = await kit.askFor({ title, prompt, options: reasons.map((r) => ({ label: r, value: r })), placeholder: '撤单原因（至少 2 个字）' });
+    const v = await kit.askFor({ title, prompt, options: reasons.map((r) => ({ label: r, value: r })), placeholder: '撤单原因（至少 2 个字）', tooShort: '撤单原因至少写 2 个字' });
     if (v === null) return null;
     if (v.trim().length < 2) {
       toast({ tone: 'error', title: '撤单原因至少写 2 个字', body: '这一杯没撤' });

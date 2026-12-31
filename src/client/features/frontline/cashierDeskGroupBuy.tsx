@@ -215,6 +215,7 @@ export function useGroupBuy(o: { v: VisitDetail | null; p: CheckoutPreview | und
       prompt: `撤掉 ${COUPON_PLATFORM_LABELS[c.platform]}券 尾号 ${c.code.slice(-4)}（${c.coverText}），原因是？${c.verified ? '已经在平台核销的，撤掉以后要去平台撤销核销' : ''}`,
       options: removeReasons.map((y) => ({ label: y, value: y })),
       placeholder: '也可以直接敲原因',
+      tooShort: '撤掉的原因至少写 2 个字',
     });
     if (!reason?.trim()) return;
     const done = await removeOp.submit((key) => ({

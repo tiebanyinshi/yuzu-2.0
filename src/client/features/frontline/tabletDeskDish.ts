@@ -282,6 +282,7 @@ export async function voidFlow(c: DishCtx, r: DeskRow, grant: GrantAsk) {
     prompt: '按数字键选，或自己敲一句（至少 2 个字）',
     options: c.reasons.slice(0, 9).map((x) => ({ label: x, value: x })),
     placeholder: '退菜原因',
+    tooShort: '退菜原因至少写 2 个字',
   });
   if (reason === null) return;
   const why = reason.trim();

@@ -67,7 +67,7 @@ export function clockToggle(c: ClockToggleCtx) {
       } catch (e) {
         refresh();
         if (e instanceof ApiError && e.code === 'TAG_MISMATCH') return c.bad('手牌号对不上，没有开始计时', `${errorMessage(e)}（已记一条异常，前台在页面顶上核实）`);
-        return fail('没核对上', e);
+        return fail('没核对上', e, '核对');
       }
     }
     const start = s.status === 'waiting';
@@ -92,7 +92,8 @@ export function clockToggle(c: ClockToggleCtx) {
         r.key,
       );
     } catch (e) {
-      fail(start ? '没上钟' : '没下钟', e);
+      refresh();
+      fail(start ? '没上钟' : '没下钟', e, start ? '上钟' : '下钟');
     }
   };
 }

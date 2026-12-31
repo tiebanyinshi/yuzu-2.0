@@ -195,6 +195,7 @@ export function useHotelOps(sel: Room | null, c: HotelCtx) {
       title: `撤单 · ${roomName(r)} · ${u0.usageNo}`,
       prompt: `只用于开错了：房间变空闲，使用单留档；手牌 ${u0.tagCode} 上已经挂的费用不会自动作废，要到收银台按明细作废。写原因（至少 2 个字）`,
       placeholder: '例如 开错了房间',
+      tooShort: '撤单原因至少写 2 个字',
     });
     if (reason === null) return;
     if (reason.trim().length < 2) return c.no('写一下原因，至少 2 个字');
@@ -415,7 +416,12 @@ export function useHotelOps(sel: Room | null, c: HotelCtx) {
     if (status === 'maintenance' && occupied) return c.no(`${roomName(r)}有人住`, '换房或退房后再设为维修');
     let note: string | null;
     if (status === 'maintenance') {
-      const why = await c.kit.askFor({ title: `维修 · ${roomName(r)}`, prompt: `哪里坏了？至少 2 个字，最多 ${MAX_HOUSEKEEPING_NOTE} 个字。维修期间不能入住`, placeholder: '例如 空调不制冷' });
+      const why = await c.kit.askFor({
+        title: `维修 · ${roomName(r)}`,
+        prompt: `哪里坏了？至少 2 个字，最多 ${MAX_HOUSEKEEPING_NOTE} 个字。维修期间不能入住`,
+        placeholder: '例如 空调不制冷',
+        tooShort: '维修原因至少写 2 个字',
+      });
       if (why === null) return;
       if (why.trim().length < 2) return c.no('写一下维修原因，至少 2 个字');
       if (why.trim().length > MAX_HOUSEKEEPING_NOTE) return c.no(`维修原因最多 ${MAX_HOUSEKEEPING_NOTE} 个字`);

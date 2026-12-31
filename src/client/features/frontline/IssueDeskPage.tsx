@@ -555,6 +555,7 @@ export function IssueDeskPage() {
           prompt: `${what}发出超过 ${limit} 分钟了，为什么取消？`,
           options: ['客人临时不进场', '发错手牌', '重复登记', '客人要求退票'].map((r) => ({ label: r, value: r })),
           placeholder: '也可以直接敲原因',
+          tooShort: '取消原因至少写 2 个字',
         })
       : (await kit.askFor({ title: '取消发牌', prompt: `取消${what}？`, options: [{ label: '取消', sub: '不产生费用，手牌回到空闲', value: 'yes' }] })) === 'yes'
         ? `${limit} 分钟内取消`
@@ -633,8 +634,8 @@ export function IssueDeskPage() {
     if (!t?.visit) return toast({ tone: 'error', title: `在店的手牌里没有「${normalizeTagCode(raw)}」`, body: '牌不在场的补记暂未开放' });
     const tag = await kit.askFor({ title: '快记', prompt: `手牌 ${t.code}：记哪一种？`, options: remarkTags.map((y) => ({ label: y, value: y })) });
     if (!tag) return;
-    const note = await kit.askFor({ title: tag, prompt: '写清楚是什么事（至少 2 个字），回车记下', placeholder: '例如 嫌水温低，已道歉' });
-    if (!note || note.trim().length < 2) return note === null ? undefined : toast({ tone: 'error', title: '至少写 2 个字' });
+    const note = await kit.askFor({ title: tag, prompt: '写清楚是什么事（至少 2 个字），回车记下', placeholder: '例如 嫌水温低，已道歉', tooShort: '至少写 2 个字' });
+    if (!note) return;
     try {
       await retryPost<VisitDetail>(`/api/frontdesk/visits/${t.visit.id}/remarks`, { scope: 'single', tag, note: note.trim().slice(0, 200) });
       refresh([t.visit.id]);
@@ -759,9 +760,9 @@ export function IssueDeskPage() {
         prompt: `${freeItems.map((f) => f.tagCode).join('、')} 选了免票，要值班经理及以上当场授权。选原因，或自己敲一句`,
         options: [{ label: '1 米以下儿童', value: '1 米以下儿童' }],
         placeholder: '免票原因（至少 2 个字）',
+        tooShort: '免票原因至少写 2 个字',
       });
       if (reason === null) return;
-      if (reason.trim().length < 2) return toast({ tone: 'error', title: '免票原因至少写 2 个字' });
       return setTicketAuth({ items: freeItems, reason: reason.trim(), vip: grant });
     }
     if (owingCodes.length && !grants.risk) {
@@ -771,9 +772,9 @@ export function IssueDeskPage() {
         prompt: `${owingCodes.map((c) => `「${memberOf[c]!.name}」${memberOf[c]!.owing}`).join('；')}。要值班经理及以上授权放行，先选放行原因（或自己敲一句）`,
         options: riskReasons.map((r) => ({ label: r, value: r })),
         placeholder: '放行原因（至少 2 个字）',
+        tooShort: '放行原因至少写 2 个字',
       });
       if (reason === null) return;
-      if (reason.trim().length < 2) return toast({ tone: 'error', title: '放行原因至少写 2 个字' });
       return setRiskAuth({
         memberIds: owingCodes.map((c) => memberOf[c]!.id),
         reason: reason.trim(),

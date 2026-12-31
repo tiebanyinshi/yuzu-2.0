@@ -226,6 +226,7 @@ export async function askDepositReturns(
     title: '多出的预付退给谁',
     prompt: `${returns.map((r) => `${r.depositNo}（${r.payerNote}）多 ${formatYuan(r.surplus)}`).join('；')}：当面退现金，写一句退给了谁`,
     placeholder: '例如：退给 A8075 本人',
+    tooShort: '写一句退给了谁，至少 2 个字',
   });
   if (!t || t.trim().length < 2) {
     toast({ tone: 'info', title: '没写退给谁，先不结', body: '多出的预付是别人付的，要写一句退给了谁（至少 2 个字）' });

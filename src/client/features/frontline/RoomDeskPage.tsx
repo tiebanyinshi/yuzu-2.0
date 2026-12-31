@@ -109,6 +109,7 @@ import {
   canKeepRooms,
   chargeableRoom,
   enterEndsUsageDirectly,
+  failText,
   feeActionsOf,
   HOTEL_NO_ITEMS,
   hotelBlocks,
@@ -208,7 +209,7 @@ export function RoomDeskPage({ dept = 'kangmei' }: { dept?: RoomDepartment }) {
   /** 留给排队等房客人的房间（1206-05）：房间卡片上写「留给 H012」 */
   const heldTags = useMemo(() => new Map((board?.waits ?? []).flatMap((w) => (w.heldSpaceId === null ? [] : [[w.heldSpaceId, w.tagCode] as const]))), [board?.waits]);
   const no = (title: string, body?: string) => toast({ tone: 'info', title, body });
-  const fail = (title: string, e: unknown) => toast({ tone: 'error', title, body: errorMessage(e) });
+  const fail = (title: string, e: unknown, act?: string) => toast({ tone: 'error', ...failText(title, e, act) });
   const bad = (title: string, body?: string) => toast({ tone: 'error', title, body });
 
   const rooms = useMemo(() => board?.rooms ?? [], [board]);

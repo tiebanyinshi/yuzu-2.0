@@ -697,7 +697,7 @@ export function useArrange(c: ArrangeCtx) {
     });
     if (how === 'designated' || how === 'call') return setOrder({ ...order, techId: t.id, call: how, skipReason: null, awaitTech: false, back: null });
     if (how !== 'rotation') return;
-    const reason = await kit.askFor({ title: `轮钟改派 · ${techLabel(t)}`, prompt: `为什么不派 ${techLabel(queue[0])}？至少 2 个字`, placeholder: '改派原因' });
+    const reason = await kit.askFor({ title: `轮钟改派 · ${techLabel(t)}`, prompt: `为什么不派 ${techLabel(queue[0])}？至少 2 个字`, placeholder: '改派原因', tooShort: '改派原因至少写 2 个字' });
     if (reason === null) return;
     if (c.clock?.rules.skipNeedsReason && reason.trim().length < 2) return c.bad('写一下原因，至少 2 个字');
     setOrder({ ...order, techId: t.id, call: 'rotation', skipReason: reason.trim() || null, awaitTech: false, back: null });
