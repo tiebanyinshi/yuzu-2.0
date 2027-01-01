@@ -2672,7 +2672,8 @@ test.describe('前端线 · 收银台（新版）· 收款方式与 ⌥ 键（�
       await expect(scan).toHaveAttribute('title', /扫码通道没开/);
       await expect(page.getByTestId('pay-scan-off')).toHaveText('扫码通道没开：用收款机或扫码牌收，到账后选微信或支付宝登记');
       await expect(methods.locator('button')).toHaveCount(9);
-      await expect(page.getByTestId('pay-go')).toContainText(/人民币现金 收 ¥[\d,]+\.\d{2}/);
+      // 已挂开瓶费，等应收取回再回车，不能把加载中的 ¥0.00 当作准备就绪。
+      await expect(page.getByTestId('pay-go')).toContainText(/人民币现金 收 ¥[1-9][\d,]*\.\d{2}/);
       // 没自己选过、空着回车（= 整单按默认现金收齐）：第一次只提示确认，不收（不会「F12、回车」一下结成现金）
       await page.keyboard.press('Enter');
       await expect(page.getByText('确认用「人民币现金」收：再按一次回车').first()).toBeVisible();
