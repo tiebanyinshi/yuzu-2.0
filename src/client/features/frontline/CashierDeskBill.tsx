@@ -554,9 +554,9 @@ export function CashierDeskBill({
         </div>
       ) : (
         <>
-          {/* 开班的提示单独一块，不放进下面标了 data-no-swipe 的：光标一上来就在备用金框里，这时滴手牌，卡号会打进备用金、读卡器的回车按那个数开了班 */}
+          {/* 备用金由 ShiftGate 自己认整串与断开的卡号。整页识别器若先收了后半串，会拦下回车并把前半串还原进框。 */}
           {paying && (
-            <div className="shrink-0 border-b border-line px-5 py-3 empty:hidden" data-testid="pay-shift">
+            <div className="shrink-0 border-b border-line px-5 py-3 empty:hidden" data-testid="pay-shift" data-no-swipe>
               <ShiftGate action="结账" focus />
             </div>
           )}

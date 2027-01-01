@@ -489,6 +489,11 @@ export async function getShift(db: Db, id: number, now = new Date()): Promise<Sh
   const [row] = await db<ShiftRow[]>`
     SELECT s.id, s.shift_no, s.staff_id, st.display_name AS staff_name, s.status, s.business_date, s.started_at, s.opening_cash,
            s.ended_at, s.expected_cash, s.counted_cash, s.expected_hkd, s.counted_hkd, s.note, h.display_name AS handed_to_name, c.display_name AS closed_by_name, s.summary,
+           -- 按钱箱时，交班触发器把当时还在的成员一起记为离开（059）。不能用姓名、开班人或曾经加入来判定代交。
+           s.status = 'closed' AND CASE WHEN s.drawer_name IS NULL THEN s.closed_by <> s.staff_id ELSE NOT EXISTS (
+             SELECT 1 FROM shift_members m WHERE m.shift_id = s.id AND m.staff_id = s.closed_by
+               AND m.left_at = greatest(s.ended_at, m.joined_at) AND m.left_by = s.closed_by
+           ) END AS closed_on_behalf,
            s.legacy_window, s.legacy_refund, s.drawer_name,
            b.counted_cash AS blind_counted_cash, b.counted_hkd AS blind_counted_hkd, b.counted_at AS blind_counted_at
     FROM shifts s JOIN staff st ON st.id = s.staff_id LEFT JOIN staff h ON h.id = s.handed_to LEFT JOIN staff c ON c.id = s.closed_by

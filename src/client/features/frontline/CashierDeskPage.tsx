@@ -330,7 +330,7 @@ export function CashierDeskPage() {
     // CX12：留下的几张按开始收款这一刻重新取一次全额
     if (stayIds.length > 0) void qc.invalidateQueries({ queryKey: STAY_QUOTES_KEY });
     setPaying(true);
-    window.setTimeout(() => autoFocusField(inputRef.current), 30);
+    if (shiftReady.ready) window.setTimeout(() => autoFocusField(inputRef.current), 30); // 未开班时由备用金框接住输入，不能再抢回金额框
   };
   useCashierDeskResume({ selectedId, v, open, ticked: opened, paying, startPay, setRecordsId }); // 带着 resume 过来（cashierDeskResume.ts）
   const submit = async () => {

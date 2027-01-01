@@ -611,6 +611,7 @@ export function RoomDeskPage({ dept = 'kangmei' }: { dept?: RoomDepartment }) {
     fail,
     refresh,
     refetchClock: () => void clock.refetch(),
+    loadAssignClock: async () => (await clock.refetch({ throwOnError: true })).data,
     startJoin: (r) => {
       // 开着的轰趴房（店主 2026-12-16，第 59 节）：房间由使用单占着，不按核定人数拦；刷哪位客人的手牌就给他安排
       if (isPartyHost(r)) return side.arrange(r); // 店主 2026-12-21（第 76 节）：右栏直接列出房里登记的客人，选一位

@@ -105,6 +105,7 @@ import {
 import { moveGuest } from './room-center-guest-move';
 import { othersInRoomSql, queuedClockSql } from './room-center-leave';
 import { loadRoomRules, roomsBoard } from './rooms';
+import { roomDocumentVisitSql } from './usage-payer';
 import { loadUsageRules, usageBoard } from './usages';
 import { lockCategories } from './table-types';
 import { loadFeePlans, saveFeePlan, saveFeePlans } from './room-fee-plans';
@@ -1042,6 +1043,7 @@ export async function roomHistory(deps: Deps, spaceId: number): Promise<RoomHist
       id: number;
       usageNo: string;
       tagCode: string;
+      openingTag: string;
       guests: number;
       status: string;
       openedAt: string;
@@ -1052,12 +1054,15 @@ export async function roomHistory(deps: Deps, spaceId: number): Promise<RoomHist
       closedBy: string | null;
     }[]
   >`
-    SELECT u.id, u.usage_no, h.code AS tag_code, u.guests, u.status, u.opened_at, u.closed_at, u.close_kind, u.close_reason, so.display_name AS opened_by, sc.display_name AS closed_by
-    FROM space_usages u JOIN visits v ON v.id = u.visit_id JOIN hand_tags h ON h.id = v.tag_id JOIN staff so ON so.id = u.opened_by LEFT JOIN staff sc ON sc.id = u.closed_by
+    SELECT u.id, u.usage_no, h.code AS tag_code, original.code AS opening_tag, u.guests, u.status, u.opened_at, u.closed_at, u.close_kind, u.close_reason, so.display_name AS opened_by, sc.display_name AS closed_by
+    FROM space_usages u JOIN visits v ON v.id = ${roomDocumentVisitSql(db)} JOIN hand_tags h ON h.id = v.tag_id
+    JOIN visits opener ON opener.id = u.visit_id JOIN hand_tags original ON original.id = opener.tag_id
+    JOIN staff so ON so.id = u.opened_by LEFT JOIN staff sc ON sc.id = u.closed_by
     WHERE u.space_id = ${spaceId} AND u.store_id = ${currentStoreId()} ORDER BY u.id DESC LIMIT 100`;
   const CLOSE_LABEL: Record<string, string> = { end: '结束使用', checkout: '结账时结束', visit_cancel: '撤销来访时结束', cancel: '撤单' };
   for (const u of usages) {
-    const what = `${u.usageNo} · 手牌 ${u.tagCode} · ${u.guests} 人`;
+    const tags = u.openingTag === u.tagCode ? `手牌 ${u.tagCode}` : `开单手牌 ${u.openingTag} · 主手牌 ${u.tagCode}`;
+    const what = `${u.usageNo} · ${tags} · ${u.guests} 人`;
     rows.push({ key: `uo${u.id}`, at: u.openedAt, label: '开单', text: what, staffName: u.openedBy, kind: null });
     if (u.closedAt) {
       const minutes = Math.max(0, Math.floor((new Date(u.closedAt).getTime() - new Date(u.openedAt).getTime()) / 60_000));
