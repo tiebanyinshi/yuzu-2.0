@@ -250,7 +250,7 @@ jobs:
     timeout-minutes: 10
     steps:
       - uses: actions/checkout@v5
-      - uses: actions/setup-node@v5
+      - uses: actions/setup-node@v6
         with:
           node-version: 22
       - name: 测试计划与静态检查都通过
@@ -262,16 +262,14 @@ jobs:
             echo "::error::集成测试有分组没成功（${{ needs.integration.result }}）"; exit 1
           fi
       - name: 取回测试计划
-        uses: actions/download-artifact@v7
+        uses: ./.github/actions/ci-reports
         with:
-          name: test-plan
+          report: test-plan
       - name: 取回各组的结果
         if: needs.plan.outputs.integration_count != '0'
-        uses: actions/download-artifact@v7
+        uses: ./.github/actions/ci-reports
         with:
-          pattern: vitest-results-*
-          path: vitest-results
-          merge-multiple: true
+          report: vitest-results
       - name: 核对
         run: |
           if [ "${{ needs.plan.outputs.integration_count }}" = 0 ]; then
@@ -325,9 +323,9 @@ jobs:
       - name: 构建前后端（回环验收跳过 Brotli 预压缩；完整构建与压缩在 static job 核对）
         run: npx vite build && npm run build:server
       - name: 取回测试计划（各条通道跑哪些用例）
-        uses: actions/download-artifact@v7
+        uses: ./.github/actions/ci-reports
         with:
-          name: test-plan
+          report: test-plan
       - uses: ./.github/actions/chromium
       - name: 这台机器的通道同时跑（各自：写入合成演示数据并自检 → 起应用 → 浏览器验收 → 改过数据之后再自检）
         run: node scripts/ci/e2e-lanes.mjs test-plan.json ${{ matrix.id }}
@@ -363,7 +361,7 @@ jobs:
     if: ${{ !cancelled() }}
     steps:
       - uses: actions/checkout@v5
-      - uses: actions/setup-node@v5
+      - uses: actions/setup-node@v6
         with:
           node-version: 22
       - name: 测试计划算出来了，计划里的各台机器都成功（通道的结果文件齐全，但通道里浏览器验收之后的 cli check 没过也算失败）
@@ -373,16 +371,14 @@ jobs:
             echo "::error::浏览器验收有机器没成功（${{ needs.e2e.result }}）"; exit 1
           fi
       - name: 取回测试计划
-        uses: actions/download-artifact@v7
+        uses: ./.github/actions/ci-reports
         with:
-          name: test-plan
+          report: test-plan
       - name: 取回各组的结果
         if: needs.plan.outputs.e2e_count != '0'
-        uses: actions/download-artifact@v7
+        uses: ./.github/actions/ci-reports
         with:
-          pattern: e2e-results-*
-          path: e2e-results
-          merge-multiple: true
+          report: e2e-results
       - name: 核对
         run: |
           if [ "${{ needs.plan.outputs.e2e_count }}" = 0 ]; then

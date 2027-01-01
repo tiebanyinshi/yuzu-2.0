@@ -1,16 +1,12 @@
 // 动效套件（8.0.16，docs/UI_V8016.md）里纯的部分与几条静态的规矩。
-import { readdirSync, readFileSync, statSync } from 'node:fs';
+import { readFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { describe, expect, it } from 'vitest';
 import { test } from './steps';
+import { readTsSources } from './read-ts-sources';
 import { dwellMs, GHOST_MS } from '../src/client/lib/motion';
 
 const ROOT = join(__dirname, '..', 'src', 'client');
-const files = (dir: string): string[] =>
-  readdirSync(dir).flatMap((name) => {
-    const path = join(dir, name);
-    return statSync(path).isDirectory() ? files(path) : /\.(tsx?|css)$/.test(name) ? [path] : [];
-  });
 const css = readFileSync(join(ROOT, 'styles.css'), 'utf8');
 
 describe('提示条停留多久（UI7）', () => {
@@ -55,19 +51,18 @@ test('动效的规矩（静态检查）', async ({ step }) => {
     // 进场：弹窗、提示条 260，抽屉 380
     expect(Number.parseFloat(/--dur-base:\s*(\d+)ms/.exec(css)![1]!)).toBeGreaterThan(Number.parseFloat(/--dur-fast:\s*(\d+)ms/.exec(css)![1]!));
   });
-  await step('页面上写的每一种退场（data-mo-out）在样式表里都有；用了影子的组件都标了怎么退', () => {
+  await step('页面上写的每一种退场（data-mo-out）在样式表里都有；用了影子的组件都标了怎么退', async () => {
     const kinds = new Set<string>();
-    const users: string[] = [];
-    for (const f of files(ROOT)) {
-      if (f.endsWith('.css') || f.includes(`${join('features', 'emenu')}`)) continue;
-      const text = readFileSync(f, 'utf8');
+    const emenu = join('features', 'emenu');
+    const sources = await readTsSources([ROOT], (path) => !path.includes(emenu));
+    for (const { text } of sources) {
       for (const m of text.matchAll(/data-mo-out="([a-z]+)"/g)) kinds.add(m[1]!);
-      if (/useExitGhost</.test(text) && !f.endsWith(join('lib', 'motion.tsx'))) users.push(f);
     }
     expect([...kinds].sort()).toEqual(['dialog', 'fade', 'menu', 'sheet', 'toast']);
     for (const k of kinds) expect(css, k).toContain(`.mo-ghost [data-mo-out='${k}']`);
+    const users = sources.filter(({ path, text }) => /useExitGhost</.test(text) && !path.endsWith(join('lib', 'motion.tsx')));
     expect(users.length).toBeGreaterThanOrEqual(3);
-    for (const f of users) expect(readFileSync(f, 'utf8'), f).toMatch(/data-mo-out="/);
+    for (const { path, text } of users) expect(text, path).toMatch(/data-mo-out="/);
   });
   await step('系统「减少动态效果」时全部关掉；影子不能点', () => {
     const reduce = css.slice(css.indexOf('@media (prefers-reduced-motion: reduce)'));

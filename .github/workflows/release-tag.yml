@@ -65,7 +65,7 @@ jobs:
           # 固定检出本次通过全量 CI 的提交（不检出可能尚未过 CI 的更新 main 提交）；保留完整标签与历史
           ref: ${{ github.event.workflow_run.head_sha || github.sha }}
           fetch-depth: 0
-      - uses: actions/setup-node@v5
+      - uses: actions/setup-node@v6
         with:
           node-version: 22
       - name: 创建或自动递增版本标签
