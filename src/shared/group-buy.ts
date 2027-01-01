@@ -7,7 +7,7 @@
 //   · 抵扣不让收银员改小（不截断面值）：面值比能抵的多，多出来的不找零，这张券抵到 0 为止；
 //   · 整单打折、减免的基数 = 应收 − 单项打折 − 团购券抵掉的（团购券抵过的不再打折、减免）。
 
-import type { CouponPlatform } from './checkout';
+import type { CheckoutPreview, CouponPlatform } from './checkout';
 
 /** 一张登记着的团购券（金额单位分） */
 export interface GroupBuyHold {
@@ -86,6 +86,21 @@ export function applyGroupBuys(
     });
   }
   return fillGeneral(byId, out, total, o.due - (o.benefit ?? 0));
+}
+
+/**
+ * 通用团购券能抵的基数：应收（不含服务费）减单项打折后，再扣掉不进通用团购券抵扣的团队套餐成交价 / 保底差额（TD10）
+ * 与收银台一步退房、一步结束挂的房费（JG52），与服务端 checkout-preview.ts / checkout.ts 同一口径。收银台与预结单（checkout-payable.ts）共用
+ */
+export function groupBuyDueOf(p: Pick<CheckoutPreview, 'visits'> | undefined, due: number): number {
+  if (!p) return due;
+  let excluded = 0;
+  for (const v of p.visits) {
+    if (v.deal) excluded += v.deal.price + v.deal.shortfall;
+    for (const f of v.stayFees ?? []) excluded += f.amount;
+    for (const f of v.usageFees ?? []) excluded += f.amount;
+  }
+  return Math.max(0, due - excluded);
 }
 
 /**

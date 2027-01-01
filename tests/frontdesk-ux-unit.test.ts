@@ -19,7 +19,8 @@ import { heldRowsOf, heldText, heldTotal } from '../src/client/features/frontlin
 import { isKid, kidTicketNote } from '../src/client/features/frontline/cashierDeskKid';
 import { DEFAULT_WCP_DISCOUNT_POLICY } from '../src/shared/line-discount';
 import { dueSplitText, reduceAuthLines, reduceLiveText, reducePreviewOf, wcpApproversText, type DueSplit } from '../src/client/features/frontline/cashierDeskReduce';
-import { groupBuyDueOf, stagedHolds } from '../src/client/features/frontline/cashierDeskGroupBuy';
+import { stagedHolds } from '../src/client/features/frontline/cashierDeskGroupBuy';
+import { groupBuyDueOf } from '../src/shared/group-buy';
 import { collectSplitOf, doneSplitOf, skipCodesOf } from '../src/client/features/frontline/cashierDeskStay';
 import { billGate, settledOf, staleAfterSettle } from '../src/client/features/frontline/cashierDeskTeam';
 import { complaintsPrintUrl, narrowText } from '../src/client/features/frontline/complaintDeskModel';
