@@ -1,11 +1,12 @@
 import { useState } from 'react';
-import { useQuery } from '@tanstack/react-query';
+import { useQuery, type UseQueryResult } from '@tanstack/react-query';
 import { Navigate, NavLink, useParams } from 'react-router';
 import { Banknote, BedDouble, ClipboardCheck, Clock3, Star, Ticket, TrendingUp, UsersRound } from 'lucide-react';
 import { CHECKOUT_METHOD_LABELS, type DashboardData } from '@shared/checkout';
 import type { Permission } from '@shared/permissions';
 import type { DutyExtras } from '@shared/reports';
 import { api } from '../../lib/api';
+import { serverNowMs } from '../../lib/serverClock';
 import { useCan, useSession } from '../../lib/session';
 import { cn, formatTime } from '../../lib/utils';
 import { Money } from '../../components/Money';
@@ -74,6 +75,12 @@ export function DashboardPage() {
   );
   const current = tabs.find((t) => t.key === tab) ?? (tab ? undefined : (tabs.find((t) => t.key === pref) ?? tabs[0]));
   const scope = useReportScope();
+  const today = useQuery({
+    queryKey: ['dashboard', scope.merged],
+    queryFn: () => api.get<DashboardData>(`/api/dashboard${scope.qs}`),
+    enabled: current?.key === 'today',
+    refetchInterval: 60_000,
+  });
   if (!current) return <Navigate to={tabs.length ? DASHBOARD_PATH : '/'} replace />;
   // 合并看（8.0.22）：能进几家店的人看这几家店的合计；只有一家店时没有这个开关
   const scopeToggle = scope.multi && current.key !== 'revenue' && current.key !== 'data-center' && current.key !== 'board' && current.key !== 'ask' && (
@@ -101,7 +108,7 @@ export function DashboardPage() {
       wide={current.key === 'kangmei-sales' ? 'xl' : undefined}
       description={
         current.key === 'today'
-          ? `营业日 ${session.today} · 每分钟刷新`
+          ? `营业日 ${today.data?.today ?? session.today} · 每分钟刷新${today.data?.inStore?.differentDates ? ' · 客流按各店当前营业日，其余按所示日期' : ''}`
           : current.key === 'kangmei-sales'
             ? '按开单员归集康美项目出单与提成 · 仅统计康美部 · 独立岗位权限（仅部门负责人及以上可见）'
             : current.key === 'board'
@@ -162,7 +169,7 @@ export function DashboardPage() {
         ) : current.key === 'ask' ? (
           <AskTab />
         ) : (
-          <TodayTab />
+          <TodayTab q={today} />
         )}
       </div>
     </AdminPage>
@@ -170,10 +177,9 @@ export function DashboardPage() {
 }
 
 /** 今日：在店、营业额与收款、近 7 个营业日、分时、部门、在店最久、当班中（口径与日结一致） */
-function TodayTab() {
+function TodayTab({ q }: { q: UseQueryResult<DashboardData> }) {
   const session = useSession();
   const scope = useReportScope();
-  const q = useQuery({ queryKey: ['dashboard', scope.merged], queryFn: () => api.get<DashboardData>(`/api/dashboard${scope.qs}`), refetchInterval: 60_000 });
   const duty = useQuery({ queryKey: ['dashboard', 'duty', scope.merged], queryFn: () => api.get<DutyExtras>(`/api/reports/duty${scope.qs}`), refetchInterval: 60_000 });
   const d = q.data;
   return (
@@ -186,7 +192,7 @@ function TodayTab() {
         d && (
           <>
             <div className="grid grid-cols-2 gap-3 md:grid-cols-4">
-              <Kpi icon={<TrendingUp className="size-4" />} label="今日净营业额（应收 − 优惠 − 券抵扣 − 会员折扣 − 退款）" tone="pine">
+              <Kpi icon={<TrendingUp className="size-4" />} label="今日净营业额" tone="pine">
                 <Money cents={d.todayStats.net - d.todayStats.discount - (d.todayStats.coupon ?? 0) - (d.todayStats.memberDiscount ?? 0) - (d.todayStats.refund ?? 0)} />
                 {(d.todayStats.discount !== 0 || !!d.todayStats.coupon || !!d.todayStats.memberDiscount || !!d.todayStats.refund) && (
                   <span className="block text-[12px] font-semibold text-ink-3" data-testid="dashboard-discount">
@@ -217,13 +223,31 @@ function TodayTab() {
                     )}
                   </span>
                 )}
+                <span className="num mt-1 block text-[13px] font-semibold text-ink-2">
+                  已结 {d.todayStats.guests} 位 · {d.todayStats.checkouts} 张
+                </span>
+                <span className="block text-[12px] font-medium text-ink-3">含桌台，反结账冲回</span>
               </Kpi>
-              <Kpi icon={<UsersRound className="size-4" />} label="已结账客人">
-                {d.todayStats.guests} 位 · {d.todayStats.checkouts} 张
+              <Kpi icon={<UsersRound className="size-4" />} label="当前在店（按手牌）">
+                {d.inStore ? (
+                  <span className="num block" data-testid="dashboard-visit-flow">
+                    {d.inStore.hereToday + d.inStore.hereEarlier} 位
+                    <span className="mt-1 block text-[13px] font-semibold text-ink-2">
+                      本日 {d.inStore.hereToday} · 跨日 {d.inStore.hereEarlier}
+                      {d.inStore.away > 0 && ` · 另有 ${d.inStore.away} 位外出`}
+                    </span>
+                    <span className="mt-1 block text-[13px] font-semibold text-ink-2">本日到店 {d.inStore.arrivals} 人次</span>
+                    <span className="block text-[12px] font-medium text-ink-3">
+                      累计 {d.inStore.personHours > 0 && d.inStore.personHours < 0.1 ? '不足 0.1' : Number(d.inStore.personHours.toFixed(1))} 人时（含外出）
+                    </span>
+                  </span>
+                ) : (
+                  <span className="text-[14px] font-semibold text-ink-3">前台岗位可见</span>
+                )}
               </Kpi>
               {d.inStore ? (
-                <Kpi icon={<BedDouble className="size-4" />} label="在店（未结）">
-                  {d.inStore.count} 位 · <Money cents={d.inStore.unsettled + d.inStore.ticketEstimate} />
+                <Kpi icon={<BedDouble className="size-4" />} label={`未结估算 · ${d.inStore.count} 张手牌`}>
+                  <Money cents={d.inStore.unsettled + d.inStore.ticketEstimate} />
                   {d.inStore.count > 0 && (
                     <span className="block text-[12px] font-semibold text-ink-3" data-testid="dashboard-instore-estimate">
                       已挂 <Money cents={d.inStore.unsettled} /> + 门票估算 <Money cents={d.inStore.ticketEstimate} />
@@ -232,7 +256,7 @@ function TodayTab() {
                   )}
                 </Kpi>
               ) : (
-                <Kpi icon={<BedDouble className="size-4" />} label="在店（未结）">
+                <Kpi icon={<BedDouble className="size-4" />} label="未结估算">
                   <span className="text-[14px] font-semibold text-ink-3">前台岗位可见</span>
                 </Kpi>
               )}
@@ -321,7 +345,7 @@ function TodayTab() {
 /** 值班数据：分时到店与结账、今日部门构成、在店最久的客人 */
 function DutyCards({ duty, startHour }: { duty: DutyExtras; startHour: number }) {
   const hh = (h: number) => String(h).padStart(2, '0');
-  const now = Date.now();
+  const now = serverNowMs();
   return (
     <>
       <div className="grid grid-cols-1 gap-4 lg:grid-cols-2">
@@ -334,7 +358,7 @@ function DutyCards({ duty, startHour }: { duty: DutyExtras; startHour: number })
             format={String}
             items={duty.hourly.map((h) => ({ key: `a${h.hour}`, label: hh(h.hour), value: h.arrivals, title: `${hh(h.hour)}:00 起到店 ${h.arrivals} 位` }))}
           />
-          <p className="mt-3 text-[12.5px] font-semibold text-ink-3">结账（张）</p>
+          <p className="mt-3 text-[12.5px] font-semibold text-ink-3">有效结账（张）</p>
           <Columns
             label="今日各小时结账张数"
             height="h-20"

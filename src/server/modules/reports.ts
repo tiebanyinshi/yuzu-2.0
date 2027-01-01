@@ -466,7 +466,8 @@ export async function dutyExtras(db: Db, today: string, c: Clock, opts: { inStor
     ? await db<NonNullable<DutyExtras['longStays']>>`
         SELECT v.id AS visit_id, t.code AS tag_code, coalesce(m.name, nullif(v.guest_label, ''), '散客') AS guest, v.checked_in_at, b.amount_cents
         FROM visits v JOIN hand_tags t ON t.id = v.tag_id JOIN bills b ON b.id = v.bill_id LEFT JOIN members m ON m.id = v.member_id
-        WHERE v.status = 'open' AND ${storeIn(db, 'v.store_id')} ORDER BY v.checked_in_at, v.id LIMIT 8`
+        WHERE v.status = 'open' AND v.team_left_at IS NULL AND v.ticket_end_at IS NULL AND v.away_since IS NULL AND v.checked_in_at <= now()
+          AND ${storeIn(db, 'v.store_id')} ORDER BY v.checked_in_at, v.id LIMIT 8`
     : null;
   return { hourly, departments: byCategory(await itemLines(db, today, today)), longStays };
 }

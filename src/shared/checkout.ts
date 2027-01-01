@@ -1032,12 +1032,21 @@ export interface ShiftRecord {
 /** 经营看板（S3.5） */
 export interface DashboardData {
   today: string;
-  /**
-   * 在店未结：unsettled 是已挂明细；ticketEstimate 是按此刻在店时长估算的门票（结账时才挂到账单），
-   * noTicket 是还没选票种、没有计入估算的人数
-   */
-  /** 在店客人：人数、已挂未结、门票估算；没有「查看在店手牌」权限的岗位为 null（v0.7.1，测试会话 PR #15 问题 1） */
-  inStore: { count: number; unsettled: number; ticketEstimate: number; noTicket: number } | null;
+  /** 仅有「查看在店手牌」权限可见。未结包括已先离场和反结账待更正的手牌。 */
+  inStore: {
+    count: number;
+    unsettled: number;
+    ticketEstimate: number;
+    noTicket: number;
+    /** 每次有效来访算一人次。人时按各店本营业日内来访区间累加，包含临时外出。 */
+    arrivals: number;
+    personHours: number;
+    /** 仍在店的本日 / 跨日手牌，已标外出的另列。 */
+    hereToday: number;
+    hereEarlier: number;
+    away: number;
+    differentDates: boolean;
+  } | null;
   todayStats: {
     checkouts: number;
     guests: number;

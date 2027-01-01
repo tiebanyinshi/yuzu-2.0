@@ -1,7 +1,7 @@
 // 经营看板（S3.5）：今天的在店、营业额与收款，近 7 个营业日走势。只读汇总，口径与日结一致。
 
 import type { FastifyInstance } from 'fastify';
-import { businessDateOf } from '@shared/business-date';
+import { businessDateOf, businessDayStart } from '@shared/business-date';
 import type { CheckoutMethod, DashboardData } from '@shared/checkout';
 import { shiftDate } from '@shared/labels';
 import { can } from '@shared/permissions';
@@ -10,9 +10,9 @@ import { guard } from '../auth/guard';
 import type { Deps } from '../lib/context';
 import { loadFrontdeskRules } from './frontdesk/common';
 import { loadTicketPick, pickVisitTicket } from './frontdesk/index';
-import { loadSettings } from './settings';
+import { DEFAULT_SETTINGS } from './settings';
 import { memberTicketExtensions } from './ticket-extensions';
-import { storeIn } from '../lib/store-context';
+import { currentStoreId, DEFAULT_STORE_ID, storeIn } from '../lib/store-context';
 import { withReportScope } from './stores';
 import { blindRestricted } from './shifts';
 
@@ -28,10 +28,49 @@ async function dayNet(db: Db, date: string) {
   return row!;
 }
 
-export async function dashboard(db: Db, today: string, days: number, opts: { inStore: boolean; timeZone: string }): Promise<DashboardData> {
-  const [store] = await db<{ count: number; unsettled: number }[]>`
-    SELECT count(*)::int AS count, coalesce(sum(b.amount_cents), 0) AS unsettled
-    FROM visits v JOIN bills b ON b.id = v.bill_id WHERE v.status = 'open' AND ${storeIn(db, 'v.store_id')}`;
+// 金额与结账沿用看板所选的营业日期。合并看客流时，各店分别从自己的切换点算起。
+async function storeDays(db: Db, at: Date, timeZone: string) {
+  const rows = await db<{ id: number; hour: number | null }[]>`
+    SELECT s.id, coalesce(local.value, base.value)::int AS hour
+    FROM stores s LEFT JOIN settings base ON base.key = 'business_day_start_hour'
+    LEFT JOIN store_settings local ON local.store_id = s.id AND s.id <> ${DEFAULT_STORE_ID} AND local.key = 'business_day_start_hour'
+    WHERE ${storeIn(db, 's.id')}`;
+  return rows.map(({ id, hour }) => {
+    const startHour = hour ?? DEFAULT_SETTINGS.businessDayStartHour;
+    const date = businessDateOf(at, timeZone, startHour);
+    return { id, date, start: businessDayStart(date, timeZone, startHour).toISOString() };
+  });
+}
+
+async function inStoreStats(db: Db, at: Date, today: string, clocks: Awaited<ReturnType<typeof storeDays>>, timeZone: string) {
+  // 本日来访与未结手牌直接取 visits。跨日且已结的用本日有效结账单定位，避免每分钟扫描来访历史。
+  // 反结重结、团员或代付先离场都按首次离场截断。买单不离场仍继续累计；外出返回会清标记，无法回扣历次外出。
+  type Stats = Omit<NonNullable<DashboardData['inStore']>, 'ticketEstimate' | 'noTicket' | 'differentDates'>;
+  const [store] = await db<Stats[]>`
+    WITH days AS (
+      SELECT * FROM unnest(${clocks.map((c) => c.id)}::bigint[], ${clocks.map((c) => c.date)}::date[], ${clocks.map((c) => c.start)}::timestamptz[]) AS d(store_id, day, start_at)
+    ), relevant AS (
+      SELECT v.id, d.day, d.start_at FROM days d JOIN visits v ON v.store_id = d.store_id
+      WHERE v.business_date = d.day AND v.status <> 'cancelled'
+      UNION ALL
+      SELECT v.id, d.day, d.start_at FROM days d JOIN visits v ON v.store_id = d.store_id
+      WHERE v.business_date <> d.day AND v.status = 'open'
+      UNION ALL
+      SELECT v.id, d.day, d.start_at FROM days d JOIN checkouts c ON c.store_id = d.store_id AND c.business_date = d.day
+      JOIN checkout_bills cb ON cb.checkout_id = c.id JOIN visits v ON v.id = cb.visit_id AND v.store_id = d.store_id
+      WHERE c.status = 'completed' AND v.business_date <> d.day AND v.status = 'settled'
+    ), spans AS (
+      SELECT v.status = 'open' AS unpaid, b.amount_cents, v.business_date = r.day AS arrived_today,
+             v.checked_in_at, r.start_at, v.away_since, coalesce(v.team_left_at, v.ticket_end_at, v.closed_at) AS left_at
+      FROM relevant r JOIN visits v ON v.id = r.id LEFT JOIN bills b ON b.id = v.bill_id AND v.status = 'open'
+    )
+    SELECT count(*) FILTER (WHERE unpaid)::int AS count, coalesce(sum(amount_cents), 0) AS unsettled,
+           count(*) FILTER (WHERE arrived_today AND checked_in_at <= ${at})::int AS arrivals,
+           count(*) FILTER (WHERE left_at IS NULL AND away_since IS NULL AND checked_in_at <= ${at} AND arrived_today)::int AS here_today,
+           count(*) FILTER (WHERE left_at IS NULL AND away_since IS NULL AND checked_in_at <= ${at} AND NOT arrived_today)::int AS here_earlier,
+           count(*) FILTER (WHERE left_at IS NULL AND away_since IS NOT NULL AND checked_in_at <= ${at})::int AS away,
+           coalesce(sum(greatest(0, extract(epoch FROM least(left_at, ${at}::timestamptz) - greatest(checked_in_at, start_at)))), 0) / 3600 AS person_hours
+    FROM spans`;
   // 在店客人的门票按此刻（反结账后重结的按第一次结账的时刻）估算，与结账前核对同一算法（含会员的浴票延迟，v0.7.25 续）；没选票种的不计入
   const { overtimeGraceMinutes } = await loadFrontdeskRules(db);
   const open = await db<
@@ -45,11 +84,10 @@ export async function dashboard(db: Db, today: string, days: number, opts: { inS
       ticketEndAt: string | null;
       memberId: number | null;
       ticketSegmentsDelta: number;
-      now: string;
     }[]
   >`
     SELECT v.id, v.ticket_type_id, t.name AS ticket_name, v.checked_in_at, v.ticket_price_12h AS price12h, v.ticket_price_24h AS price24h, v.ticket_end_at,
-           v.member_id, v.ticket_segments_delta, now() AS now
+           v.member_id, v.ticket_segments_delta
     FROM visits v LEFT JOIN ticket_types t ON t.id = v.ticket_type_id WHERE v.status = 'open' AND ${storeIn(db, 'v.store_id')}`;
   const extensions = await memberTicketExtensions(
     db,
@@ -60,15 +98,22 @@ export async function dashboard(db: Db, today: string, days: number, opts: { inS
   const pickCtx = await loadTicketPick(
     db,
     open.map((v) => Number(v.id)),
-    opts.timeZone,
+    timeZone,
   );
   let ticketEstimate = 0;
   for (const v of open) {
-    const end = new Date(v.ticketEndAt ?? v.now);
+    const end = new Date(v.ticketEndAt ?? at);
     const extra = v.memberId ? (extensions.get(Number(v.memberId))?.minutes ?? 0) : 0;
     ticketEstimate += pickVisitTicket(pickCtx, v, end, overtimeGraceMinutes + extra)?.amount ?? 0;
   }
   const noTicket = open.filter((v) => v.price12h === null).length;
+  return { ...store!, ticketEstimate, noTicket, differentDates: clocks.some((c) => c.date !== today) };
+}
+
+export async function dashboard(db: Db, at: Date, days: number, opts: { inStore: boolean; timeZone: string }): Promise<DashboardData> {
+  const clocks = await storeDays(db, at, opts.timeZone);
+  const today = clocks.find((c) => c.id === currentStoreId())!.date;
+  const inStore = opts.inStore ? await inStoreStats(db, at, today, clocks, opts.timeZone) : null;
   const t = await dayNet(db, today);
   // 结账客人、门票、收款构成与日结同一营业口径（v0.7.1，测试会话 PR #15 问题 2）：当天结的计正数、当天反结账的计负数，
   // 前一营业日的单今天反结账时，原营业日不变、今天冲回
@@ -138,8 +183,7 @@ export async function dashboard(db: Db, today: string, days: number, opts: { inS
     WHERE s.status = 'open' AND ${storeIn(db, 's.store_id')} ORDER BY s.started_at`;
   return {
     today,
-    // 在店客人只给能看前台的岗位（v0.7.1）
-    inStore: opts.inStore ? { ...store!, ticketEstimate, noTicket } : null,
+    inStore,
     todayStats: {
       checkouts: t.checkouts,
       guests: guests!.n,
@@ -165,12 +209,10 @@ export async function dashboard(db: Db, today: string, days: number, opts: { inS
 
 export function registerDashboardRoutes(app: FastifyInstance, deps: Deps) {
   app.get('/api/dashboard', { preHandler: guard('ledger.readToday') }, async (req) => {
-    const settings = await loadSettings(deps.sql);
-    const today = businessDateOf(new Date(), deps.config.timezone, settings.businessDayStartHour);
     // 历史营业日需要对应权限；没有时只看今天
     const days = can(req.actor, 'ledger.readHistory') ? 7 : 1;
     // 合并看（?scope=all，8.0.22 MD18）：店主与挂着几家店的人看自己能进的几家店的合计
-    const data = await withReportScope(deps.sql, req, () => readSnapshot(deps.sql, (tx) => dashboard(tx, today, days, { inStore: can(req.actor, 'frontdesk.read'), timeZone: deps.config.timezone })));
+    const data = await readSnapshot(deps.sql, (tx) => withReportScope(tx, req, () => dashboard(tx, new Date(), days, { inStore: can(req.actor, 'frontdesk.read'), timeZone: deps.config.timezone })));
     // 交班盲点（8.2.30）：还没提交实点的当班的人看不到今天按收款方式的合计（推得出应有现金），标 blind
     if (await blindRestricted(deps.sql, req.actor)) return { ...data, todayStats: { ...data.todayStats, byMethod: [], blind: true } };
     return data;
