@@ -3036,7 +3036,7 @@ test.describe('前端线 · 收银台（新版）· 刷卡', () => {
       // 读卡器的回车没开班；手输后回车恰好发一次，金额正确。
       await float.fill('300');
       await float.press('Enter');
-      await expect.poll(() => opened).toEqual([{ openingCash: 30000, drawer: null }]);
+      await expect.poll(() => opened).toEqual([{ openingCash: 30000 }]);
       await expect(page.getByTestId('pay-dock')).toBeVisible();
       await page.keyboard.press('Escape');
 

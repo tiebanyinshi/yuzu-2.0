@@ -4,7 +4,6 @@
  * 记账的动作走「结果待确认」（bill_post 按客人、房间动作 space_dispatch / space_state 按房间，frontdesk/pending.tsx）。
  * 8.3.23 补（照柚子旧版加钟框、排技师框）：加钟问过夜；候排的客人补排技师时可以选人、点钟（加钟换别的项目 2026-12-15 起取消，做别的按加项目）。
  */
-import { useRef } from 'react';
 import { itemDurationText, itemsByHotkey, type CategoryHotkeys, type PriceTier } from '@shared/catalog';
 import { clockCategoryText, DEFAULT_SINGLE_CLOCK_MAX_MINUTES, EXTEND_MODE_LABELS, extensionOptionsFor, type BoardTechnician, type ClockroomBoard, type ExtendMode } from '@shared/clockroom';
 import { formatYuan } from '@shared/money';
@@ -39,7 +38,7 @@ import { useToast } from '../../components/Toast';
 import { formatDateTime, formatTime } from '../../lib/utils';
 import type { useFrontdeskOp } from '../frontdesk/pending';
 import { triggerRoomAutoPrint } from '../print/silentPrint';
-import { roomUrl, type useRoomAction } from './roomQueries';
+import { roomUrl, useAssignClock, type useRoomAction } from './roomQueries';
 import { stateTargets } from './roomDeskMerge';
 import type { RoomHolds } from './roomDeskHolds';
 import type { TechPick } from './techHolds';
@@ -144,7 +143,7 @@ export function useRoomOps(c: RoomOpsCtx) {
   /** 退房、换房、撤房：钟房派钟，或「房间调度」（店主 2026-12-16 给康美部，docs/CRM_ROOM_FLOW.md 第 60、61 节） */
   const canTurnover = c.can('technician.dispatch') || c.can('room.dispatch');
   const rules = c.clock?.techRules;
-  const loadingAssign = useRef(false);
+  const assignClock = useAssignClock(c, c.loadAssignClock);
   const reasonOk = (v: string | null): v is string => {
     if (v === null) return false;
     if (v.trim().length < 2) {
@@ -357,21 +356,6 @@ export function useRoomOps(c: RoomOpsCtx) {
       `${modeTag} · ${extMinutes} 分钟 · ${formatYuan(unit)} 挂到手牌，${x.s.techNo} 号接着做${overnight !== undefined && overnight !== x.g.overnight ? (overnight ? '；记为过夜' : '；改成不过夜') : ''}`,
       r.key,
     );
-  };
-
-  // 别台签到不会改变钟单。开始补排时查一次，筛客人、排位、按工号选人和核价共用本次结果。
-  const assignClock = async () => {
-    if (loadingAssign.current) return;
-    loadingAssign.current = true;
-    try {
-      const clock = await c.loadAssignClock();
-      if (!clock) no('技师名单刷新失败', '请重新排技师');
-      return clock;
-    } catch (e) {
-      fail('技师名单刷新失败', e);
-    } finally {
-      loadingAssign.current = false;
-    }
   };
 
   /**
