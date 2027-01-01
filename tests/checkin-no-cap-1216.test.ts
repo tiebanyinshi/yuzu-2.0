@@ -57,6 +57,10 @@ test('发卡台一次发牌不限 12 张', async ({ step }) => {
       SELECT DISTINCT v.group_id FROM visits v WHERE v.id IN ${ctx.sql(r.body.visits.map((v) => v.id))}`;
     expect(groups).toHaveLength(1);
     expect(groups[0]!.groupId).not.toBeNull();
+    // 发完当场放进发卡台的看板要用（2027-01-01）：哪一组、哪张账单、几点发的，回话里就有
+    const rows = await ctx.sql<{ billId: number; groupId: number; checkedInAt: string }[]>`
+      SELECT v.bill_id, v.group_id, v.checked_in_at FROM visits v WHERE v.id IN ${ctx.sql(r.body.visits.map((v) => v.id))} ORDER BY v.id`;
+    expect(r.body.visits.map(({ billId, groupId, checkedInAt }) => ({ billId, groupId, checkedInAt }))).toEqual([...rows]);
   });
 
   await step('一单 20 位、其中一张已在店：整单不发，说是哪一张', async () => {

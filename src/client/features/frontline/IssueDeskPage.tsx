@@ -96,7 +96,8 @@ import { assignCats, catRoom, catTally, cycleTagCat, EMPTY_CATS, setAllCat, setC
 import { handlePendingGuest } from './guestHandle';
 import { currentIssueTags } from './issueDeskLockers';
 import { faultSwipeAction, lockerFaultLabel, resolveFaultTagDecision } from './issueDeskFault';
-import { useGroupCursor } from './issueDeskGroupCursor';
+import { useShowIssued } from './deskFresh';
+import { PICK_FIRST, useGroupCursor } from './issueDeskGroupCursor';
 import { TagServicePendingBox } from './tagServicePending';
 import { useVisitOp } from './visitOps';
 import { CASHIER_OPS, PendingPanel, useFrontdeskOp, type FrontdeskOpType } from '../frontdesk/pending';
@@ -162,6 +163,7 @@ export function IssueDeskPage() {
   const toast = useToast();
   const board = useBoard();
   const refresh = useRefreshFrontdesk();
+  const showIssued = useShowIssued();
   // 取整到 10 秒：useServerNow 每次渲染都是新的毫秒数，区域状态、上面两块会跟着每一个按键重算重画（见 AreasPane）。在场几分钟、可取消剩几分照样准到分
   const rawNow = useServerNow(board.data?.serverTime);
   const now = Math.floor(rawNow / 10_000) * 10_000;
@@ -578,7 +580,6 @@ export function IssueDeskPage() {
     if (okCodes.length) toast({ tone: 'success', title: `已取消 ${okCodes.join('、')}`, body: failed ? undefined : '手牌回到空闲' });
     if (failed) toast({ tone: 'error', title: okCodes.length ? '后面的没取消成' : '没取消成', body: failed });
   };
-  /** 加人：之后发的牌并进这一组 */
   const fail = (e: unknown, title: string) => toast({ tone: 'error', title, body: errorMessage(e) });
   const after = (x: { id: number }, title: string, body?: string) => {
     refresh([x.id]);
@@ -588,7 +589,7 @@ export function IssueDeskPage() {
   /** F8 客人卡：右边选中的组只有一张牌就直接开，多张先问哪一张 */
   const openCard = async () => {
     if (serving) return toast({ tone: 'info', title: '先把这一单发完，或按 Esc 清空，再看客人卡' });
-    if (!group) return toast({ tone: 'info', title: '右边还没有在店的组', body: '发过牌以后，↑ ↓ 选中一组再按 F8' });
+    if (!group) return toast(groups.length ? PICK_FIRST : { tone: 'info', title: '右边还没有在店的组', body: '发过牌以后，↑ ↓ 选中一组再按 F8' });
     const code =
       group.tags.length === 1
         ? group.tags[0]!.code
@@ -834,7 +835,8 @@ export function IssueDeskPage() {
   };
   /** 发完之后：全发出去了就清空这一单；只发出去一部分（一单超过 MAX_GUESTS 位分几次提交、后面几次没成）就把没发的留在接待单里，再按 Enter 接着发，并进同一组 */
   const settle = (sent: CheckinResult['visits'], joined: typeof join) => {
-    refresh(sent.map((x) => x.id));
+    const who = (c: string) => ({ memberId: memberOf[c]?.id ?? null, memberName: memberOf[c]?.name ?? null, guestLabel: labelOf[c] ?? '', guestCategory: catFor(c), kids: hosts[c] });
+    cursor.follow(showIssued(sent, joined?.visitId ?? null, who));
     const got = new Set(sent.map((x) => x.tagCode));
     const codes = sent.map((x) => x.tagCode);
     const lead = [...codes].sort(byCode)[0]!;
@@ -846,7 +848,6 @@ export function IssueDeskPage() {
         body: [joined ? `加到主牌 ${joined.lead} 这一组` : codes.length > 1 ? `同一组，主牌 ${lead}` : '', kidsSaid].filter(Boolean).join('；') || undefined,
       });
       clear();
-      cursor.follow(sent.map((x) => x.id));
       return;
     }
     const left = leftAfterPartial(plan, got);
@@ -861,7 +862,6 @@ export function IssueDeskPage() {
     setSmall(kidsLeftAfterPartial(hosts, got));
     setPref({ male: null, female: null });
     setJoin({ visitId: joined?.visitId ?? sent[0]!.id, lead: joined?.lead ?? lead });
-    cursor.follow(sent.map((x) => x.id));
     toast({ tone: 'error', title: `已发 ${codes.length} 张，还有 ${rest.male.length + rest.female.length} 张没发出去`, body: '没发的还在接待单里；看清原因后再按 Enter 接着发，会并进同一组' });
   };
   /**
@@ -1102,12 +1102,12 @@ export function IssueDeskPage() {
       } else if ((e.key === 'ArrowDown' || e.key === 'ArrowUp') && serving) {
         e.preventDefault();
         shiftAllCat(e.key === 'ArrowDown' ? 1 : -1);
-      } else if (e.key === 'Delete' && !serving && !join && group) {
+      } else if (e.key === 'Delete' && !serving && !join && groups.length) {
         e.preventDefault();
-        void cmdCancel(group);
-      } else if ((e.key === '+' || e.key === '=') && !serving && group) {
+        void (group ? cmdCancel(group) : toast(PICK_FIRST));
+      } else if ((e.key === '+' || e.key === '=') && !serving && groups.length) {
         e.preventDefault();
-        cmdJoin(group);
+        void (group ? cmdJoin(group) : toast(PICK_FIRST));
       } else if ((e.key === 'ArrowDown' || e.key === 'ArrowUp') && !serving) {
         e.preventDefault();
         cursor.move(e.key === 'ArrowDown' ? 1 : -1);

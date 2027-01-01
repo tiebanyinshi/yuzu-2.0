@@ -389,6 +389,7 @@ CI 里「重试后才通过」本来就算失败（[`docs/TESTING.md`](TESTING.m
 | 2026-12-31 | 试营业前最后一遍核对：房里点水赠了一瓶，房间卡片与点单记录仍按菜单价写，和账单对不上 | `tests/room-orders.test.ts` 把菜单价写死成对的数，没有拿账单对过 | `tests/room-orders.test.ts`、`tests/fruit-free-bar-master.test.ts`、`tests/frontline-bar-steps-unit.test.ts`、`e2e/kangmei-room.spec.ts` | 本次 |
 | 2026-12-31 | 试营业前最后一遍核对：康美部不给看的消费与前台备注写成「0 项」「无」；反结账申请没收到回话，同时写「已提交退款申请」 | 用例只核对不漏内容，没有核对写的话对不对；待确认的用例只断普通结账 | `tests/room-guest-notes.test.ts`、`e2e/kangmei-room.spec.ts`、`tests/frontline-bar-steps-unit.test.ts`、`e2e/frontline-cashier.spec.ts`「反结账申请没收到回话」 | 本次 |
 | 2027-01-01 | 试营业前最后一遍核对：点单页问「客人坐哪桌」，去桌台页开好台回来，问的那一道不在单里（第一道就问的整单是空的） | 用例只核对去桌台页带了桌号、手牌，没有走到回来那一步 | `tests/order-desk-seat-unit.test.ts`「问的那一道也留着」、`e2e/frontline-order.spec.ts` 下单那一条的最后一段 | 本次 |
+| 2027-01-01 | 1 月 1 日内测复盘：发完牌、看板还没刷新时按 F8 打开上一位客人的卡，按 + 把下一位并进上一位那一组（串单），按 Delete 问的是取消上一位；开完台马上按 F5 说「没有在用餐」，客房入住完马上按 F6 说「现在空闲」。看板拖慢 400 毫秒时发牌后 300 毫秒内按 F8 九次全错 | 单元用例把「清单还没取回来先停在最上面」写成了预期；浏览器用例都等看板刷新好了才按下一个键，演示库就在本机、刷新几十毫秒，看不出来。12-22 的流程探针报过后两处，改法没推上来 | `e2e/hold-board.ts` 压住看板再按键：`e2e/frontline-frontdesk.spec.ts`、`e2e/frontline-tables.spec.ts`、`e2e/frontline-rooms.spec.ts`「看板还没刷新就按」三条；`tests/desk-fresh-unit.test.ts`、`tests/issue-desk-group-cursor-unit.test.ts` | 本次 |
 
 补哪一样，按这个顺序选：能机械判断的写成检查脚本（`check:*`）；有明确输入输出的写成用例；是「PR 绿了、`main` 全量才红」的，补测试计划的对应关系（`scripts/test-plan.config.mjs` 的 `AREAS` / `HUBS`，让下次改到这里会挑到那条用例）；要读代码才能判断的写成可靠性清单条目。只写进文档不算补。
 

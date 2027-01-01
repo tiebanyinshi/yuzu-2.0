@@ -841,7 +841,8 @@ export type FrontdeskOpLookup =
 
 export interface CheckinResult {
   replayed: boolean;
-  visits: { id: number; visitNo: string; tagCode: string; zone: TagZone }[];
+  /** billId 起的三项（2027-01-01）：发卡台发完先把这几位放进看板，不等下一次取（client deskFresh.ts） */
+  visits: { id: number; visitNo: string; tagCode: string; zone: TagZone; billId: number; groupId: number | null; checkedInAt: string }[];
   groupNo: string | null;
   /** 这次发牌顺带标成「已到店」的预约（8.1.15 发牌前风控；没有为空） */
   arrivedBookings: { bookingNo: string; tagCode: string }[];
