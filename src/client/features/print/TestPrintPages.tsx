@@ -14,7 +14,7 @@ import { useLocalPrint } from './localPrint';
 export function TestReceiptPrintPage() {
   const session = useSession();
   return (
-    <PrintFrame title="测试小票" ready error={null}>
+    <PrintFrame receipt={{ template: 'test' }} title="测试小票" ready error={null}>
       <div data-testid="print-test-receipt">
         <TouchillBrandHead pill="打印测试" />
         <Rule />

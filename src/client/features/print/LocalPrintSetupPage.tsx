@@ -10,7 +10,10 @@ import { useSession } from '../../lib/session';
 import { Button, Card, Field, Input, Notice, Options, Segmented, Select } from '../../components/ui';
 import { localPrintActions, openPrintWindow, useLocalPrint } from './localPrint';
 import { checkMacUsbPrinter, isMacDesktopBrowser, isSafariBrowser, printTestToMacUsb, probeMacUsbReady } from './macUsbClient';
+import { androidUsb } from './webUsb';
+import { UsbPrinterSettings } from './UsbPrinterSettings';
 
+const narrowOptions = 'max-sm:w-full max-sm:[&>button]:h-auto max-sm:[&>button]:min-h-11 max-sm:[&>button]:px-1 max-sm:[&>button]:whitespace-normal';
 const keyOf = (p: { widthMm: number; heightMm: number }) => `${p.widthMm}x${p.heightMm}`;
 
 export function LocalPrintSetupPage() {
@@ -155,6 +158,7 @@ export function LocalPrintSetupPage() {
           </div>
         </div>
 
+        {androidUsb() && <UsbPrinterSettings />}
         <Card className="space-y-3 p-4">
           <Field label="浏览器打印样式">
             <Select
@@ -201,6 +205,7 @@ export function LocalPrintSetupPage() {
           <div className="space-y-1.5" data-testid="local-print-mac-usb-mode">
             <p className="text-[12.5px] font-medium text-ink">Mac USB 小票直连（PyUSB 576 点宽位图 + GS V B 0 自适应半切）</p>
             <Segmented<MacUsbReceiptMode>
+              className={narrowOptions}
               ariaLabel="Mac USB 小票直连模式"
               value={macUsbMode}
               onChange={(v) => localPrintActions.setMacUsbMode(v)}
@@ -284,6 +289,7 @@ export function LocalPrintSetupPage() {
           <div className="space-y-1.5 border-t border-line pt-3" data-testid="local-print-auto-room">
             <p className="text-[12.5px] font-medium text-ink">康美开房与排队成功自动出单</p>
             <Segmented<AutoPrintRoomMode>
+              className={narrowOptions}
               ariaLabel="康美开房与排队成功自动出单"
               value={autoPrintRoom}
               onChange={(v) => localPrintActions.setAutoPrintRoom(v)}
