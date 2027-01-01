@@ -37,7 +37,7 @@ export function CheckoutPrintPage() {
     refetchOnWindowFocus: false,
   });
   return (
-    <PrintFrame title={q.data ? `结账单 ${q.data.checkoutNo}` : '结账单'} ready={!!q.data} error={q.error ? errorMessage(q.error) : null}>
+    <PrintFrame receipt={q.data && { template: 'checkout', data: q.data }} title={q.data ? `结账单 ${q.data.checkoutNo}` : '结账单'} ready={!!q.data} error={q.error ? errorMessage(q.error) : null}>
       {q.data && <CheckoutSlip d={q.data} />}
     </PrintFrame>
   );

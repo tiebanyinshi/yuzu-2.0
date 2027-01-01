@@ -10,6 +10,8 @@ import { useSession } from '../../lib/session';
 import { Button, Card, Field, Input, Notice, Options, Segmented, Select } from '../../components/ui';
 import { localPrintActions, openPrintWindow, useLocalPrint } from './localPrint';
 import { checkMacUsbPrinter, isMacDesktopBrowser, isSafariBrowser, printTestToMacUsb, probeMacUsbReady } from './macUsbClient';
+import { androidUsb } from './webUsb';
+import { UsbPrinterSettings } from './UsbPrinterSettings';
 
 const keyOf = (p: { widthMm: number; heightMm: number }) => `${p.widthMm}x${p.heightMm}`;
 
@@ -155,6 +157,7 @@ export function LocalPrintSetupPage() {
           </div>
         </div>
 
+        {androidUsb() && <UsbPrinterSettings />}
         <Card className="space-y-3 p-4">
           <Field label="浏览器打印样式">
             <Select

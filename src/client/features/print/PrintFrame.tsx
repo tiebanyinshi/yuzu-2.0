@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useRef, useState, type CSSProperties, type ReactNode } from 'react';
+import { useCallback, useEffect, useEffectEvent, useRef, useState, type CSSProperties, type ReactNode } from 'react';
 import { Link, useSearchParams } from 'react-router';
 import { Printer } from 'lucide-react';
 import { stampTextOf } from '@shared/business-date';
@@ -8,6 +8,7 @@ import { useSession } from '../../lib/session';
 import { cn } from '../../lib/utils';
 import { Button } from '../../components/ui';
 import { renderPaperToMonoSlips } from './domToMonoBitmap';
+import { hasReceiptPrinter, printReceipt, type Receipt } from './receiptPrinter';
 import { useLocalPrint } from './localPrint';
 import { isMacDesktopBrowser, printSlipsToMacUsb, probeMacUsbReady } from './macUsbClient';
 
@@ -31,6 +32,7 @@ export function PrintFrame({
   paper = '80mm',
   actions,
   autoPrint = true,
+  receipt,
 }: {
   title: string;
   ready: boolean;
@@ -39,6 +41,7 @@ export function PrintFrame({
   paper?: '80mm' | 'a4' | LabelPaper;
   actions?: ReactNode;
   autoPrint?: boolean;
+  receipt?: Receipt;
 }) {
   const a4 = paper === 'a4';
   const label = typeof paper === 'object' ? paper : null;
@@ -51,6 +54,8 @@ export function PrintFrame({
   const auto = params.has('auto') && autoPrint;
   const silent = params.has('silent');
   const silentId = params.get('silentId') ?? '';
+  const session = useSession();
+  const direct = !!receipt && !silent && !a4 && !label && hasReceiptPrinter();
   const popup = typeof window !== 'undefined' && window.opener !== null;
   const paperRef = useRef<HTMLDivElement>(null);
   const autoFiredRef = useRef(false);
@@ -83,6 +88,26 @@ export function PrintFrame({
       cancelled = true;
     };
   }, [shouldAutoProbe, macUsbUrl]);
+
+  const printDirect = useCallback(
+    async (closeAfter: boolean) => {
+      if (!receipt) return;
+      setUsbBusy(true);
+      setUsbMessage(null);
+      try {
+        await printReceipt(receipt, session);
+        setUsbMessage({ tone: 'ok', text: '小票已发送，请核对出纸' });
+        if (closeAfter && window.opener) window.close();
+      } catch (err) {
+        setUsbMessage({ tone: 'error', text: err instanceof Error ? err.message : '发送失败，请检查打印机' });
+      } finally {
+        setUsbBusy(false);
+      }
+    },
+    [receipt, session],
+  );
+
+  const autoPrintDirect = useEffectEvent(() => printDirect(true));
 
   const printViaMacUsb = useCallback(
     async (closeAfter: boolean) => {
@@ -117,10 +142,11 @@ export function PrintFrame({
       return;
     }
     if (!auto || !ready || waitingAutoProbe) return;
-    if (useMacUsb) {
-      if (autoFiredRef.current) return;
+    if (autoFiredRef.current) return;
+    if (direct || useMacUsb) {
       autoFiredRef.current = true;
-      void printViaMacUsb(!silent);
+      if (direct) void autoPrintDirect();
+      else void printViaMacUsb(!silent);
       return;
     }
     if (silent) {
@@ -140,7 +166,7 @@ export function PrintFrame({
       cancelled = true;
       window.removeEventListener('afterprint', done);
     };
-  }, [auto, ready, error, waitingAutoProbe, useMacUsb, silent, printViaMacUsb, postSilentResult]);
+  }, [auto, ready, error, waitingAutoProbe, useMacUsb, silent, printViaMacUsb, postSilentResult, direct]);
 
   return (
     <div className="min-h-dvh bg-paper-2 py-6 print:min-h-0 print:bg-white print:py-0">
@@ -152,14 +178,14 @@ export function PrintFrame({
           icon={<Printer className="size-4" />}
           loading={usbBusy}
           disabled={!ready || !!error}
-          onClick={() => (useMacUsb ? void printViaMacUsb(false) : window.print())}
+          onClick={() => (direct ? void printDirect(false) : useMacUsb ? void printViaMacUsb(false) : window.print())}
           data-testid="print-now"
         >
-          {useMacUsb ? 'USB 直连打印' : '打印'}
+          {direct || useMacUsb ? 'USB 直连打印' : '打印'}
         </Button>
-        {useMacUsb && (
+        {(direct || useMacUsb) && (
           <Button variant="ghost" disabled={!ready || usbBusy} onClick={() => window.print()} data-testid="print-browser-fallback">
-            浏览器打印
+            {direct ? '改用系统打印' : '浏览器打印'}
           </Button>
         )}
         {actions}
@@ -170,7 +196,7 @@ export function PrintFrame({
           <p
             className={cn('w-full text-[12px] font-medium', usbMessage.tone === 'error' ? 'text-clay' : 'text-pine')}
             role={usbMessage.tone === 'error' ? 'alert' : 'status'}
-            data-testid="mac-usb-print-status"
+            data-testid={direct ? 'usb-print-status' : 'mac-usb-print-status'}
           >
             {usbMessage.text}
           </p>
@@ -185,6 +211,13 @@ export function PrintFrame({
                 改
               </Link>
               ）。打印机选标签机，驱动里的纸张也设成这个尺寸，边距选「无」，缩放 100%。
+            </>
+          ) : direct ? (
+            <>
+              USB 使用 80 mm 文字小票。
+              <Link className="font-semibold text-pine underline" to="/print/setup">
+                本机打印设置
+              </Link>
             </>
           ) : useMacUsb ? (
             <>
