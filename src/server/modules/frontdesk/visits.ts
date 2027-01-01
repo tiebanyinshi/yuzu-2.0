@@ -65,7 +65,7 @@ import { closeUsagesOfVisits, getUsage } from '../usages';
 import { assertTicketWindow, resolveTicketType, ticketAuthRequired, visitTicket } from './tickets';
 import { lineTechnicianSql } from '../technicians';
 import { loadVipLockerRules } from '../vip-lockers';
-import { dispatchClothesSync, liveRunStatusSql, lockerMarksOf, lockerSyncLive, stageClothesSyncTx, type LockerBoardRow } from '../locker-sync';
+import { dispatchClothesSync, reportedStatusSql, lockerMarksOf, lockerSyncLive, stageClothesSyncTx, type LockerBoardRow } from '../locker-sync';
 import { assertVipAllowed, consumeVipShortfalls, memberLockerGrades, vipShortfalls } from './vip';
 import { currentStoreId } from '../../lib/store-context';
 import { debtAckSql, openIncidents, prepaidSql, tagsToRecoverCount, visitHandlings } from './guest-pending-read';
@@ -864,7 +864,7 @@ export async function getBoard(db: Db, config?: Deps['config']): Promise<Frontde
     })[]
   >`
     SELECT t.id, t.code, t.zone, t.kind, t.vip_level, t.locked, t.lock_reason, t.active, t.is_synthetic, t.service_status, t.service_note,
-           t.cabinet_tier,
+           t.cabinet_tier, CASE WHEN t.service_status <> 'normal' THEN extract(epoch FROM t.updated_at)::text END AS service_version,
            -- 空闲的牌最后一次空出来（8.3.36 I10）：这张牌上来访离场的最晚时刻、从这张牌换走的最晚时刻（索引 visits_tag_closed_idx）
            CASE WHEN v.id IS NULL THEN greatest(
              (SELECT pv.closed_at FROM visits pv WHERE pv.tag_id = t.id AND pv.closed_at IS NOT NULL ORDER BY pv.closed_at DESC LIMIT 1),
@@ -890,7 +890,7 @@ export async function getBoard(db: Db, config?: Deps['config']): Promise<Frontde
            -- 1 米以下儿童（店主 2026-12-17）：记在这张牌上的男童、女童现在几位（visit_kids 的增减相加，索引 visit_kids_visit_id_idx）
            kids.boys AS kid_boys, kids.girls AS kid_girls,
            -- 柜锁此刻的状态、上一位用过还没打扫（店主 2026-12-31，lockerMarksOf）：发卡台自动分牌的先后
-           ${liveRunStatusSql(db, !!config && lockerSyncLive(config))} AS locker_run_status, s.desired_source AS locker_source
+           ${reportedStatusSql(db)} AS locker_run_status, s.remote_reported_at AS locker_reported_at, s.desired_source AS locker_source
     FROM hand_tags t
     LEFT JOIN locker_sync_states s ON s.tag_id = t.id AND s.store_id = t.store_id
     LEFT JOIN visits v ON v.tag_id = t.id AND v.status = 'open'
@@ -904,6 +904,8 @@ export async function getBoard(db: Db, config?: Deps['config']): Promise<Frontde
     WHERE t.store_id = ${currentStoreId()} AND (t.active OR v.id IS NOT NULL)
     ORDER BY ${tagOrder(db)}`;
   const incidents = await openIncidents(db);
+  const lockerEnabled = !!config && lockerSyncLive(config);
+  const lockerNow = Date.now();
   const tags = rows.map((r) => ({
     id: r.id,
     code: r.code,
@@ -918,7 +920,8 @@ export async function getBoard(db: Db, config?: Deps['config']): Promise<Frontde
     serviceNote: r.serviceNote,
     cabinetTier: r.cabinetTier,
     lastReleasedAt: r.lastReleasedAt ? new Date(r.lastReleasedAt).toISOString() : null,
-    ...lockerMarksOf(r),
+    serviceVersion: r.serviceVersion ?? undefined,
+    ...lockerMarksOf(r, lockerEnabled, lockerNow),
     visit: r.visitId
       ? {
           id: r.visitId,

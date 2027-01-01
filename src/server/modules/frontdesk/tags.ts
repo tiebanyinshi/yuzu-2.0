@@ -26,7 +26,8 @@ import {
 } from '@shared/frontdesk';
 import { HAND_TAG_IMPORT_MAX_ROWS, type HandTagImportReport } from '@shared/hand-tag-import';
 import { CARD_UID_PATTERN, normalizeCardUid, type TagByCard } from '@shared/frontdesk-risk';
-import { isLockerReleaseReserved } from '@shared/lockers';
+import { isLockerFaultNote, isLockerReleaseReserved, lockerHealth, type LockerRemoteRunStatus } from '@shared/lockers';
+import { lockerSyncLive, reportedStatusSql } from '../locker-sync';
 import { isUniqueViolation, type Db, type Sql } from '../../db';
 import { writeAudit } from '../../lib/audit';
 import type { OpContext } from '../../lib/context';
@@ -125,10 +126,11 @@ async function lockTag(tx: Db, id: number) {
       active: boolean;
       serviceStatus: string;
       serviceNote: string | null;
+      serviceVersion: string;
       cabinetTier: CabinetTier | null;
     }[]
   >`
-    SELECT id, code, zone, kind, vip_level, locked, active, service_status, service_note, cabinet_tier FROM hand_tags
+    SELECT id, code, zone, kind, vip_level, locked, active, service_status, service_note, cabinet_tier, extract(epoch FROM updated_at)::text AS service_version FROM hand_tags
     WHERE id = ${id} AND store_id = ${currentStoreId()} AND deleted_at IS NULL FOR UPDATE`;
   if (!tag) throw notFound('手牌不存在（可能刚被删除），请刷新');
   const [use] = await tx<{ inUse: boolean }[]>`
@@ -379,9 +381,15 @@ export async function deleteHandTag(deps: Deps, id: number, ctx: OpContext) {
 export const ServiceInput = z
   .object({
     status: z.enum(TAG_SERVICE_STATUSES, '状态不对'),
+    // 批量操作逐张核对勾选时的版本，照旧走原权限与单张审计。
+    expectedVersion: z
+      .string()
+      .max(32)
+      .regex(/^(normal|[0-9]+(\.[0-9]+)?)$/)
+      .optional(),
     note: z.string().trim().max(100, '说明最多 100 字').default(''),
   })
-  .transform((v) => ({ status: v.status, note: v.status === 'normal' ? null : v.note || null }));
+  .transform((v) => ({ ...v, restoreReason: v.note, note: v.status === 'normal' ? null : v.note || null }));
 
 /** 手牌柜标「暂停使用 / 维修中」或恢复正常：在店的不能标（先换牌）；恢复正常随时可以 */
 export async function setTagService(deps: Deps, id: number, raw: unknown, ctx: OpContext) {
@@ -389,6 +397,20 @@ export async function setTagService(deps: Deps, id: number, raw: unknown, ctx: O
   await deps.sql.begin(async (tx) => {
     await setTxTimeouts(tx);
     const tag = await lockTag(tx, id);
+    if (input.expectedVersion) {
+      const marking = input.expectedVersion === 'normal';
+      const changed = marking ? tag.serviceStatus !== 'normal' : tag.serviceVersion !== input.expectedVersion;
+      if (changed || tag.locked || !tag.active || tag.inUse || isLockerReleaseReserved(tag)) {
+        throw conflict('TAG_SERVICE_CHANGED', `手牌 ${tag.code} 状态已变，请重新核对`);
+      }
+      const [r] = await tx<{ status: LockerRemoteRunStatus | null; reportedAt: string | null }[]>`
+        SELECT ${reportedStatusSql(tx)} AS status, s.remote_reported_at AS reported_at
+        FROM locker_sync_states s WHERE s.tag_id = ${id} AND s.store_id = ${currentStoreId()}`;
+      const health = lockerHealth(lockerSyncLive(deps.config), { remoteRunStatus: r?.status ?? null, remoteReportedAt: r?.reportedAt ?? null }, Date.now());
+      const fault = health === 'comm_fault' || health === 'lock_fault';
+      const matches = marking ? fault : isLockerFaultNote(tag.serviceNote) ? health === 'ok' : tag.serviceStatus === 'repair' && !fault;
+      if (!matches) throw conflict('TAG_LOCKER_CHANGED', `手牌 ${tag.code} 柜锁状态已变，请重新核对`);
+    }
     if (tag.serviceStatus === input.status && tag.serviceNote === input.note) return;
     if (input.status !== 'normal' && tag.inUse) throw conflict('TAG_IN_USE', `手牌 ${tag.code} 上有在店客人，不能标「${TAG_SERVICE_LABELS[input.status]}」；请先在前台给客人换牌`);
     await tx`
@@ -403,6 +425,7 @@ export async function setTagService(deps: Deps, id: number, raw: unknown, ctx: O
       detail: {
         summary: `手牌 ${tag.code}：${TAG_SERVICE_LABELS[tag.serviceStatus as keyof typeof TAG_SERVICE_LABELS] ?? tag.serviceStatus} → ${TAG_SERVICE_LABELS[input.status]}${input.note ? `（${input.note}）` : ''}`,
         code: tag.code,
+        ...(input.expectedVersion && input.status === 'normal' ? { restoreReason: input.restoreReason } : {}),
         before: { serviceStatus: tag.serviceStatus, serviceNote: tag.serviceNote },
         after: { serviceStatus: input.status, serviceNote: input.note },
       },

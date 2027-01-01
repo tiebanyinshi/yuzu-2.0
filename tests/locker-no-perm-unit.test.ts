@@ -32,15 +32,27 @@ test('标待修、报修这些要「维护手牌池」：写权限的名字和�
   await step('红牌清池：没有这项权限的没有批量按钮，写清要什么、他还能做什么；有的照旧有按钮、没有这一句', () => {
     const tag = { id: 1, code: 'A8110', lockerFault: 'comm_fault' } as BoardTag;
     const groups = [{ groupKey: 'a', groupLabel: '男宾 A 区', items: [{ tag, fault: 'comm_fault', inUse: false }], idleCount: 1, inUseCount: 0 }];
-    const html = (canTags: boolean) =>
+    const html = (canTags: boolean, tab = 'off_shelf') =>
       renderToStaticMarkup(
-        createElement(LockerTriagePanel, { storeName: '店', tab: 'off_shelf', groups, recovered: [], scans: [], canTags, busy: false } as unknown as Parameters<typeof LockerTriagePanel>[0]),
+        createElement(LockerTriagePanel, {
+          storeName: '店',
+          tab,
+          groups,
+          recovered: [],
+          manualGroups: [{ key: 'male:A', tags: [tag] }],
+          restoreResults: [],
+          scans: [],
+          canTags,
+          busy: false,
+        } as unknown as Parameters<typeof LockerTriagePanel>[0]),
       );
     expect(html(false)).toContain('data-testid="locker-triage-no-perm"');
     expect(html(false)).toContain(`标为待修、恢复上架${NEED_TAGS}`);
     expect(html(false)).not.toContain('triage-batch-repair');
     expect(html(true)).toContain('triage-batch-repair');
     expect(html(true)).not.toContain('locker-triage-no-perm');
+    expect(html(false, 'manual')).not.toContain('triage-restore-male:A');
+    expect(html(true, 'manual')).toContain('triage-restore-male:A');
   });
   await step('收银台结账后收回的故障牌：没有这项权限的写清只管放进待修盒、请谁标；有的给「顺手标为待修」', () => {
     const html = (permissions: string[]) => {

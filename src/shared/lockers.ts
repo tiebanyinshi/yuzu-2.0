@@ -366,6 +366,22 @@ export const LOCKER_REMOTE_RUN_LABELS: Record<LockerRemoteRunStatus, string> = {
  */
 export const LOCKER_REMOTE_FRESH_MINUTES = 15;
 
+export type LockerHealth = LockerRemoteRunStatus | 'missing' | 'stale' | 'disabled';
+export type LockerReport = Pick<LockerSyncItemView, 'remoteRunStatus' | 'remoteReportedAt'>;
+
+/** 只有这家店接了桥、且锁在有效期内明确报过好坏才算数。指令结果、模式、芯片号都不能代替回报。 */
+export function lockerHealth(enabled: boolean, report: LockerReport | undefined, now: number): LockerHealth {
+  if (!enabled) return 'disabled';
+  const at = Date.parse(report?.remoteReportedAt ?? '');
+  if (!Number.isFinite(at)) return 'missing';
+  if (now - at >= LOCKER_REMOTE_FRESH_MINUTES * 60_000) return 'stale';
+  return report?.remoteRunStatus ?? 'missing';
+}
+
+export function liveLockerStatus(health: LockerHealth): LockerRemoteRunStatus | null {
+  return health === 'ok' || health === 'comm_fault' || health === 'lock_fault' ? health : null;
+}
+
 /**
  * 因为锁离线、锁具异常标「维修中」时的说明，都以这几句开头（柜况页红牌清池、发卡台、收银台离场收牌三处写，都从这里拿）。
  * 锁报正常了，只有这样标的才算「已修好待上架」；门坏、漏水报修的锁一直在线，不能跟着放回去（试营业前排查，2026-12-31）
@@ -466,6 +482,8 @@ export interface LockerSyncItemView {
   code: string;
   inStore: boolean;
   needsCleaning: boolean;
+  /** 补录早于此柜上次离场，接桥后须人工核对的来访，供页面核对仍是同一位客人。 */
+  manualEntryVisitId?: number | null;
   expectedMode: LockerClothesMode;
   desiredMode: LockerClothesMode | null;
   desiredSeq: number;
@@ -494,6 +512,9 @@ export interface LockerSyncSummary {
   synced: number;
   pending: number;
   failed: number;
+  ok: number;
+  missing: number;
+  stale: number;
   fault: number;
   commFault: number;
   lockFault: number;
@@ -517,6 +538,40 @@ export interface LockerSyncOverview {
   items: LockerSyncItemView[];
 }
 
+/** 从逐柜快照重算。指令与硬件各数一次，缺报、过期、没有接桥都不能靠相减推断正常。 */
+export function summarizeLockerSync(items: readonly LockerSyncItemView[], enabled: boolean, now: number): LockerSyncSummary {
+  const s: LockerSyncSummary = {
+    total: items.length,
+    synced: 0,
+    pending: 0,
+    failed: 0,
+    ok: 0,
+    missing: 0,
+    stale: 0,
+    commFault: 0,
+    lockFault: 0,
+    fault: 0,
+    modeMismatch: 0,
+    needsCleaning: 0,
+    consumptionLocked: 0,
+  };
+  for (const item of items) {
+    if (item.needsCleaning) s.needsCleaning++;
+    if (!enabled) continue;
+    if (item.syncStatus === 'synced') s.synced++;
+    else if (item.syncStatus === 'pending') s.pending++;
+    else if (item.syncStatus === 'failed' || item.syncStatus === 'uncertain') s.failed++;
+    const health = lockerHealth(enabled, item, now);
+    if (health === 'comm_fault') s.commFault++;
+    else if (health === 'lock_fault') s.lockFault++;
+    else if (health !== 'disabled') s[health]++;
+    if (item.issues.includes('mode_mismatch')) s.modeMismatch++;
+    if (item.inStore && (item.desiredMode === 'consumption' || item.remoteMode === 'consumption')) s.consumptionLocked++;
+  }
+  s.fault = s.commFault + s.lockFault;
+  return s;
+}
+
 /** 计算单柜存在的同步异常（用于柜况页告警与对账汇总；不比对芯片号字节序差异） */
 export function computeLockerSyncIssues(input: {
   inStore: boolean;
@@ -536,6 +591,6 @@ export function computeLockerSyncIssues(input: {
 }
 
 /** 柜况页手动同步衣柜解锁/关锁的常用原因 */
-export const LOCKER_MANUAL_SYNC_REASONS = ['反结账恢复解锁', '解除消费禁开', '异常状态校准', '锁具断网补同步', '前台应急关锁'] as const;
+export const LOCKER_MANUAL_SYNC_REASONS = ['反结账恢复解锁', '补录进场核对解锁', '解除消费禁开', '异常状态校准', '锁具断网补同步', '前台应急关锁'] as const;
 /** 柜况页设为消费禁开（临时锁柜）的常用原因 */
 export const LOCKER_CONSUMPTION_REASONS = ['风控暂禁', '催结账暂锁', '异常待核实'] as const;

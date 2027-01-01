@@ -204,11 +204,11 @@ export function tagOpDone(op: TagOp, t: Pick<BoardTag, 'locked' | 'serviceStatus
 }
 
 /** 这一笔请求（接口与请求体）：锁定、解锁都带原因（解锁的 2026-12-27 起服务端必填）；报修、暂停的原因写进说明 */
-export function tagOpRequest(op: TagOp, tagId: number, reason: string): { url: string; body: Record<string, unknown> } {
+export function tagOpRequest(op: TagOp, tagId: number, reason: string, expectedVersion?: string): { url: string; body: Record<string, unknown> } {
   if (op === 'lock') return { url: `/api/frontdesk/tags/${tagId}/lock`, body: { reason } };
   if (op === 'unlock') return { url: `/api/frontdesk/tags/${tagId}/unlock`, body: { reason } };
   const status = op === 'repair' ? 'repair' : op === 'pause' ? 'paused' : 'normal';
-  return { url: `/api/frontdesk/tags/${tagId}/service`, body: { status, note: reason } };
+  return { url: `/api/frontdesk/tags/${tagId}/service`, body: { status, note: reason, ...(expectedVersion && { expectedVersion }) } };
 }
 
 // ───────────── 显示 ─────────────

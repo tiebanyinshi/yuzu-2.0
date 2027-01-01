@@ -12,6 +12,7 @@ import {
   LOCKER_CONSUMPTION_REASONS,
   LOCKER_MANUAL_SYNC_REASONS,
   releaseTargetFor,
+  summarizeLockerSync,
   settleLockerCardPending,
   settleLockerSelectPending,
   type LockerCardPending,
@@ -32,6 +33,7 @@ import { api, errorMessage, UncertainError } from '../../lib/api';
 import { sendErpOp, useErpPending } from '../../lib/erpPending';
 import { PENDING_STORAGE_HELP } from '../../lib/pendingStorage';
 import { useLivePoll } from '../../lib/livePoll';
+import { serverNowMs } from '../../lib/serverClock';
 import { uuid } from '../../lib/utils';
 import { lockerPending, useLockerPending } from '../frontdesk/lockerPending';
 import type { useAsk } from './deskKit';
@@ -411,11 +413,11 @@ export function useLockerHardware(o: {
         const r = await api.post<LockerSyncOverview>('/api/lockers/sync/reconcile', { pullCards });
         setSyncOverview(r);
         setSyncFailed(null);
-        const s = r.summary;
-        const actionable = s.modeMismatch + s.failed + s.pending;
+        const s = summarizeLockerSync(r.items, r.enabled, serverNowMs());
+        const actionable = s.modeMismatch + s.failed + s.pending + s.fault + s.stale + s.missing;
         o.say({
-          title: '已拉取泰格全店衣柜实时状态',
-          body: `共 ${s.total} 个 · 已同步 ${s.synced} · 在线正常 ${Math.max(0, s.total - s.fault)} · 锁离线 ${s.commFault} · 锁异常 ${s.lockFault}${s.consumptionLocked ? ` · 消费禁开 ${s.consumptionLocked}` : ''}${s.needsCleaning ? ` · 待打扫 ${s.needsCleaning}` : ''}`,
+          title: '已刷新衣柜锁况',
+          body: `共 ${s.total} 个 · 指令已同步 ${s.synced} · 锁正常 ${s.ok} · 未回报 ${s.missing} · 已过期 ${s.stale} · 锁离线 ${s.commFault} · 锁异常 ${s.lockFault}${s.consumptionLocked ? ` · 消费禁开 ${s.consumptionLocked}` : ''}${s.needsCleaning ? ` · 待打扫 ${s.needsCleaning}` : ''}`,
           code: null,
           tone: actionable > 0 ? 'warn' : 'ok',
         });
@@ -445,7 +447,7 @@ export function useLockerHardware(o: {
         });
         o.say({
           title: dirty ? `${t.code} 已标为待打扫` : `${t.code} 已刷新为已打扫`,
-          body: dirty ? '打扫完成后可点「标为已打扫」或按 F7 本区一键刷新' : '无需实体清洁卡，当前可正常发牌',
+          body: dirty ? '打扫完成后可点「标为已打扫」或按 F7 本区一键刷新' : '已更新清洁记录，发牌前请核对柜况',
           code: t.code,
           tone: 'ok',
         });

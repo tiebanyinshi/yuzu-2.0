@@ -12,7 +12,7 @@ import type { FrontdeskBoard } from '../src/shared/frontdesk';
 import type { LockerRetryResult, LockerSyncItemView, LockerSyncOverview } from '../src/shared/lockers';
 import type { AppConfig } from '../src/server/config';
 import { startMockTaigeServer, startTaigeLockerBridge, type MockTaigeServer, type TaigeLockerBridge } from '../src/server/devices/taige-v4-bridge';
-import { stageClothesSyncTx, sweepClothesLockerSync, waitForLockerSyncIdle } from '../src/server/modules/locker-sync';
+import { recordBridgeCabinetStatus, stageClothesSyncTx, sweepClothesLockerSync, waitForLockerSyncIdle } from '../src/server/modules/locker-sync';
 import { sweepReturnedPhoneLockers } from '../src/server/modules/lockers';
 import { runInStore } from '../src/server/lib/store-context';
 import { api, setup, type TestContext } from './helpers';
@@ -155,6 +155,35 @@ test('柜锁桥没接、中途接上、断开都走得下去', async ({ step }) 
     expect((await item(ctx.app, 'A8066'))?.needsCleaning).toBe(false);
   });
 
+  await step('下发成功、只推模式都不能算锁正常。接桥缺报与没接桥分开，批量恢复按原报修核对', async () => {
+    const code = 'A8067';
+    const tagId = id(code);
+    const service = (body: unknown) => api(ctx.app, ctx.owner, 'POST', `/api/frontdesk/tags/${tagId}/service`, body);
+    const report = (fields: Record<string, string>) => recordBridgeCabinetStatus(ctx, { items: [{ code, ...fields }] });
+    ok(await api(ctx.app, ctx.owner, 'POST', `/api/lockers/${tagId}/sync`, { mode: 'free', reason: '异常状态校准' }));
+    await report({ runMode: 'free' });
+    expect(await item(ctx.app, code)).toMatchObject({ syncStatus: 'synced', remoteRunStatus: null, remoteReportedAt: null });
+    expect((await boardTag(ctx.app, code)).lockerReport).toEqual({ remoteRunStatus: null, remoteReportedAt: null });
+    expect((await boardTag(bare, code)).lockerReport).toBeUndefined();
+    ok(await service({ status: 'repair', note: '红牌清池：泰格锁离线，已下架待修' }));
+    const restore = { status: 'normal', note: '锁已恢复', expectedVersion: (await boardTag(ctx.app, code)).serviceVersion };
+    expect(restore.expectedVersion).toBeTruthy();
+    expect((await service(restore)).status).toBe(409);
+    await report({ runStatus: 'ok' });
+    const partial = await overview(ctx.app);
+    expect(partial.summary.ok).toBe(1);
+    expect(partial.summary.missing).toBe(partial.summary.total - 1);
+    ok(await service({ status: 'repair', note: '柜门坏了' }));
+    expect((await service(restore)).status).toBe(409);
+    const manual = { ...restore, note: '人工验收通过', expectedVersion: (await boardTag(ctx.app, code)).serviceVersion };
+    expect((await boardTag(ctx.app, code)).serviceNote).toBe('柜门坏了');
+    await report({ runStatus: 'lock_fault' });
+    expect((await service(manual)).status).toBe(409);
+    await report({ runStatus: 'ok' });
+    ok(await service(manual));
+    expect((await boardTag(ctx.app, code)).serviceStatus).toBe('normal');
+  });
+
   await step('手牌板只透出这家店接着桥、15 分钟内报的锁故障：过期、拆掉桥都当不知道', async () => {
     taige.setCabinet('A8067', { runStatus: '1', sex: '1' });
     ok(await api(ctx.app, ctx.owner, 'POST', '/api/lockers/sync/reconcile', { pullCards: false }));
@@ -169,7 +198,9 @@ test('柜锁桥没接、中途接上、断开都走得下去', async ({ step }) 
     expect((await boardTag(ctx.app, 'A8067')).lockerFault).toBeNull();
     const stale = await overview(ctx.app);
     expect(stale.items.find((x) => x.code === 'A8067')).toMatchObject({ remoteRunStatus: null });
-    expect(stale.summary).toMatchObject({ commFault: 0, fault: 0 });
+    expect(stale.summary).toMatchObject({ commFault: 0, fault: 0, stale: 1 });
+    await recordBridgeCabinetStatus(ctx, { items: [{ code: 'A8067', cardUid: '11223344' }] });
+    expect((await overview(ctx.app)).summary.stale).toBe(1);
     // 开关锁下发成功不等于重新报过柜况：不能把旧的「离线」又当成刚报的
     ok(await api(ctx.app, ctx.owner, 'POST', `/api/lockers/${id('A8067')}/sync`, { mode: 'free', reason: '异常状态校准' }));
     expect((await boardTag(ctx.app, 'A8067')).lockerFault).toBeNull();
@@ -200,6 +231,7 @@ test('柜锁桥没接、中途接上、断开都走得下去', async ({ step }) 
     const paidId = await checkout(ctx.app, reopened);
     ok(await api(ctx.app, ctx.owner, 'POST', `/api/frontdesk/checkouts/${paidId}/void`, { reason: '收款方式记错' }));
 
+    expect((await item(ctx.app, 'A8065'))?.manualEntryVisitId).toBeNull();
     const audits = await syncedAudits();
     expect(await sweep()).toBe(3);
     for (const code of ['A8060', 'A8068', 'A8062']) {
@@ -217,6 +249,31 @@ test('柜锁桥没接、中途接上、断开都走得下去', async ({ step }) 
     expect(await syncedAudits()).toBe(audits + 3);
     expect(taige.requests.length).toBe(calls);
     for (const v of [before, fresh, swapped, manual, reopened]) await cancel(ctx.app, v);
+  });
+
+  await step('接桥后，早于上次离场的补录只提示人工同步。一次开柜不消除提示', async () => {
+    const code = 'A8064';
+    await checkout(bare, await enter(bare, code));
+    const visit = ok(
+      await api<{ visits: { id: number }[] }>(bare, ctx.owner, 'POST', '/api/frontdesk/checkins', {
+        clientKey: randomUUID(),
+        guests: [{ tagCode: code, zone: 'male' }],
+        backfill: { slipNo: 'LK-8064', at: new Date(Date.now() - 3600000).toISOString() },
+      }),
+      201,
+    ).visits[0]!.id;
+    const before = await stateOf(code);
+    const target = { manualEntryVisitId: visit, desiredMode: 'free' };
+    expect((await item(bare, code))?.manualEntryVisitId).toBeNull();
+    ok(await api(ctx.app, ctx.owner, 'POST', '/api/lockers/sync/reconcile', {}));
+    await sweep();
+    expect(await stateOf(code)).toEqual(before);
+    expect(await item(ctx.app, code)).toMatchObject(target);
+    ok(await api(ctx.app, ctx.owner, 'POST', `/api/lockers/${id(code)}/open`, { reason: '核对一次开柜' }));
+    expect(await item(ctx.app, code)).toMatchObject(target);
+    ok(await api(ctx.app, ctx.owner, 'POST', `/api/lockers/${id(code)}/sync`, { mode: 'in', reason: '核对补录解锁' }));
+    expect(await item(ctx.app, code)).toMatchObject({ manualEntryVisitId: null, desiredMode: 'in' });
+    await cancel(ctx.app, visit);
   });
 
   await step('点「立即对账」就能看到在店客人的柜在等着补；「一键重试」当场补上', async () => {
