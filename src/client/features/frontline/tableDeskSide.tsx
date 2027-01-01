@@ -2,38 +2,37 @@
  * 前端线第三波：桌台新版的桌格子、分区标题与右栏几块（只管显示；动作都在 TableDeskPage 里，按钮等于按对应的键）。
  * 右栏常驻：「刚刚」、选中这桌（菜的出品状态，↑↓ 选菜）、要常看的（待催、待清台、维修过期、待审批）、这一页的规矩（照 demo，不弹窗）。
  */
-import type { ReactNode } from 'react';
+import { useState, type ReactNode } from 'react';
 import { formatYuan } from '@shared/money';
 import { cn, formatDateTime } from '../../lib/utils';
 import { DeskPresenceMark } from '../frontdesk/DeskPresence';
 import { Money } from '../../components/Money';
 import { HeldMark } from '../../components/RecordHold';
-import { RecentEmpty, RecentText, recentTone, SIDE_BOX, SideActs } from './deskSideParts';
-import {
-  BUFFET_MODE_TEXT,
-  guestOf,
-  LINE_TONE_TEXT,
-  mainTagOf,
-  minutesLabel,
-  PAY_MODE_TEXT,
-  payModeOf,
-  TILE_META,
-  waitedMinutes,
-  type LineTone,
-  type Tile,
-  type TileState,
-  type ZoneStats,
-} from './tableDeskModel';
+import { Kbd } from '../../components/ui';
+import { pressKey } from './deskKit';
+import { RecentEmpty, RecentText, recentTone, SIDE_BOX } from './deskSideParts';
+import { guestOf, LINE_TONE_CHIP, mainTagOf, minutesLabel, payModeOf, TILE_META, waitedMinutes, type LineTone, type Tile, type TileFilter, type TileState, type ZoneStats } from './tableDeskModel';
 
 /** 矮屏（1280×720 这种）把长句藏起来，给菜的明细留地方 */
 const TALL_ONLY = '[@media(max-height:820px)]:hidden';
 
 /** 「暂未开放」的小章（demo 里标「要主线补」的入口） */
-export function Soon({ children = '暂未开放' }: { children?: ReactNode }) {
+function Soon({ children = '暂未开放' }: { children?: ReactNode }) {
   return <span className="ml-1 inline-flex h-5 items-center rounded-full bg-paper-3 px-1.5 text-[12px] font-semibold whitespace-nowrap text-ink-3">{children}</span>;
 }
 
-/** 一张桌：桌号、状态、手牌或结账方式、待催几分钟 / 待上几份 / 消费、几位、开台多久 */
+/** 手牌小图标（桌格、详情手牌条共用） */
+function TagBadgeIcon({ className }: { className?: string }) {
+  return (
+    <svg className={cn('size-3.5 shrink-0', className)} viewBox="0 0 16 16" fill="none" stroke="currentColor" strokeWidth="1.6" strokeLinecap="round" strokeLinejoin="round" aria-hidden>
+      <rect x="2" y="4" width="12" height="8" rx="2.5" />
+      <circle cx="5.5" cy="8" r="1" />
+      <path d="M8.5 8h3" />
+    </svg>
+  );
+}
+
+/** 一张桌：桌号、状态胶囊、手牌/客人徽章、菜品进度或消费、几位、开台多久 */
 export function TableTile({
   t,
   busy,
@@ -60,38 +59,51 @@ export function TableTile({
 }) {
   const s = t.session;
   const m = TILE_META[st];
-  const tag = mainTagOf(s?.guestLabel);
-  let line1 = '';
+  const mainTag = mainTagOf(s?.guestLabel);
+  const tagCode = s ? (s.kind === 'tag' ? (s.tagCode ?? s.guestLabel.replace(/^手牌\s*/, '').trim()) || null : mainTag) : null;
+  const buffet = s?.kind === 'buffet';
+  const tagged = s?.kind === 'tag';
+  let identity = '';
   let line2 = '';
   let late = false;
+  let line2Tone = 'text-ink';
   if (s) {
-    const who = tag ? `手牌 ${tag}` : s.memberName || s.guestLabel ? guestOf(s) : '';
-    const buffet = s.kind === 'buffet';
-    // 平板手牌开的台：菜记在客人手牌上、离店一起结，桌台账单是空的（不写「桌台结账」「回车加菜」）
-    const tagged = s.kind === 'tag';
-    line1 = [buffet ? '自助' : tagged ? '平板开台' : tag ? '' : '桌台结账', who, subCount ? `并着 ${subCount} 桌` : ''].filter(Boolean).join(' · ') || '散客';
+    const who = !tagCode && (s.memberName || s.guestLabel) ? guestOf(s) : '';
+    identity = [buffet ? '自助' : tagged ? '平板' : !tagCode ? '桌台结账' : '', who, subCount ? `并 ${subCount} 桌` : ''].filter(Boolean).join(' · ');
     const w = waitedMinutes(t, now);
-    if (mainName) line2 = `并入 ${mainName}，在那边结账`;
-    else if (st === 'late') {
+    if (mainName) {
+      line2 = `并入 ${mainName}，在那边结账`;
+      line2Tone = 'text-ink-2';
+    } else if (st === 'late') {
       late = true;
       line2 = `待催 ${w} 分钟 · 待上 ${s.pendingDishes}`;
-    } else if (s.tagLeft) line2 = '客人已结账离店 · F9 清台';
-    else if (s.lineCount === 0) line2 = '回车加菜';
-    else if (tagged) line2 = s.pendingDishes ? `待上 ${s.pendingDishes} · ${formatYuan(s.amount)} 记手牌` : `上齐了 · ${formatYuan(s.amount)} 记手牌`;
-    // 自助桌的菜不收钱：不写消费，上齐了提示吃完清台
-    else if (buffet) line2 = s.pendingDishes ? `待上 ${s.pendingDishes}` : '上齐了 · 吃完 F9 清台';
-    else line2 = s.pendingDishes ? `待上 ${s.pendingDishes} · ${formatYuan(s.amount)}` : `上齐了 · ${formatYuan(s.amount)}`;
+    } else if (s.tagLeft) {
+      line2 = '客人已离店 · F9 清台';
+      line2Tone = 'text-ember-deep';
+    } else if (s.lineCount === 0) {
+      line2 = '还没点菜';
+      line2Tone = 'text-lake';
+    } else if (tagged) {
+      line2 = s.pendingDishes ? `待上 ${s.pendingDishes} · ${formatYuan(s.amount)} 记手牌` : `上齐了 · ${formatYuan(s.amount)} 记手牌`;
+    } else if (buffet) {
+      line2 = s.pendingDishes ? `${s.lineCount} 道 · 待上 ${s.pendingDishes}` : `${s.lineCount} 道 · 上齐了`;
+      if (!s.pendingDishes) line2Tone = 'text-pine';
+    } else {
+      line2 = s.pendingDishes ? `待上 ${s.pendingDishes} · ${formatYuan(s.amount)}` : `上齐了 · ${formatYuan(s.amount)}`;
+    }
   } else if (t.state === 'maintenance') {
-    line1 = t.maintenanceReason ?? '没写原因';
+    identity = t.maintenanceReason ?? '没写原因';
     const over = t.maintenanceUntil ? new Date(t.maintenanceUntil).getTime() < now : false;
     line2 = t.maintenanceUntil ? `预计 ${formatDateTime(t.maintenanceUntil)}${over ? ' · 已过时间' : ''}` : '';
     late = over;
   } else if (t.state === 'dirty') {
     const mins = t.stateSince ? Math.max(0, Math.floor((now - new Date(t.stateSince).getTime()) / 60_000)) : null;
-    line1 = '已结账，还没收拾';
-    line2 = mins !== null ? `${minutesLabel(mins)}${mins >= dirtyAlert ? '（久了）' : ''} · 按 F9 清台` : '按 F9 清台';
+    identity = '已结账，还没收拾';
+    line2 = mins !== null ? `${minutesLabel(mins)}${mins >= dirtyAlert ? '（久了）' : ''} · 清台` : '按 F9 清台';
     late = mins !== null && mins >= dirtyAlert;
-  } else line1 = `${t.seats} 座`;
+  } else {
+    identity = `${t.seats} 座`;
+  }
   const openMin = s ? Math.max(0, Math.floor((now - new Date(s.openedAt).getTime()) / 60_000)) : null;
   return (
     <button
@@ -101,65 +113,105 @@ export function TableTile({
       data-state={st}
       data-selected={selected ? 'true' : undefined}
       aria-label={`${t.name} ${m.label}`}
-      className={cn('tap relative flex min-h-[104px] w-full flex-col rounded-xl border px-3 py-2 text-left transition-colors', m.card, selected && 'ring-2 ring-ink ring-offset-1')}
+      className={cn('tap relative flex min-h-[108px] w-full flex-col rounded-xl border px-3 py-2.5 text-left transition-colors', m.card, selected && 'ring-2 ring-ink ring-offset-1')}
     >
-      <span className="flex w-full items-center gap-2">
-        <b className="num min-w-0 flex-1 truncate text-[18px] leading-tight">{t.name}</b>
-        {just && <span className="rounded-full bg-yuzu px-1.5 text-[12px] font-bold text-on-bright">刚刚</span>}
-        <span className={cn('shrink-0 text-[13px] font-bold', m.text)}>{m.label}</span>
+      <span className="flex w-full items-center gap-1.5">
+        <b className="num min-w-0 flex-1 truncate text-[17px] leading-tight text-ink">{t.name}</b>
+        {just && <span className="shrink-0 rounded-full bg-yuzu px-1.5 py-0.5 text-[12px] leading-none font-bold text-on-bright">刚刚</span>}
+        <span className={cn('shrink-0 rounded-full px-1.5 py-0.5 text-[12px] leading-none font-bold', m.chip)}>{m.label}</span>
       </span>
-      <DeskPresenceMark sessionIds={s ? [s.id] : []} className="mt-0.5 self-start">
-        <span className="mt-0.5 w-full truncate text-[12.5px] text-ink-2">{line1}</span>
+      <DeskPresenceMark sessionIds={s ? [s.id] : []} className="mt-1 self-start">
+        <span className="mt-1 flex w-full flex-wrap items-center gap-1">
+          {tagCode && (
+            <span className="inline-flex max-w-full items-center gap-1 rounded-md border border-pine/20 bg-pine-tint px-1.5 py-0.5 text-[12px] leading-tight font-bold text-ink">
+              <TagBadgeIcon className="text-pine" />
+              <span className="num truncate">手牌 {tagCode}</span>
+            </span>
+          )}
+          {identity && <span className="min-w-0 truncate text-[12px] text-ink-2">{identity}</span>}
+        </span>
       </DeskPresenceMark>
       <HeldMark text={busy} testId={`tables-held-${t.name}`} />
-      {line2 && <span className={cn('w-full truncate text-[12.5px] font-semibold', late ? 'text-clay' : 'text-ink')}>{line2}</span>}
-      <span className="mt-auto flex w-full items-center justify-between pt-1 text-[12px] text-ink-3">
+      {line2 && <span className={cn('mt-1 w-full truncate text-[12.5px] font-semibold', late ? 'text-clay' : line2Tone)}>{line2}</span>}
+      <span className="mt-auto flex w-full items-center justify-between border-t border-line/60 pt-1.5 text-[12px] text-ink-3">
         <span className="num">
           {s ? s.guests : 0}/{t.seats} 位{(t.shared?.length ?? 0) > 0 && ` · 拼台 +${t.shared!.length}`}
           {!t.active && ' · 已停用'}
         </span>
-        {openMin !== null && <span className="num">{openMin} 分钟</span>}
+        <span className="num">{openMin !== null ? `${openMin} 分钟` : t.state === 'dirty' ? '待清' : t.state === 'maintenance' ? '维修' : '空闲'}</span>
       </span>
     </button>
   );
 }
 
-/** 分区标题：几桌在用、几人、待上几份、消费，空闲、待清台、维修各几桌（8.3.25 照旧版分区卡片），以及这一区怎么结账 */
+/** 分区标题：清爽的在用统计 + 模式短胶囊（不再重复拼一长串口号） */
 export function ZoneHead({ label, area, stats, buffet = false }: { label: string; area: string; stats: ZoneStats; /** 自助餐区（餐厅第 3 批） */ buffet?: boolean }) {
+  const payMode = payModeOf(area);
+  const modePill = buffet
+    ? { text: '自助免收', cls: 'bg-pine-tint text-pine' }
+    : payMode === 'tag'
+      ? { text: '开台感应主牌 · 桌台结账', cls: 'bg-yuzu-soft text-yuzu-deep' }
+      : { text: '桌台结账', cls: 'bg-paper-2 text-ink-2' };
+  const summary = [
+    stats.busy ? `${stats.busy} 桌在用 · ${stats.guests} 人${stats.pending ? ` · 待上 ${stats.pending} 份` : ''}${!buffet && stats.amount > 0 ? ` · ${formatYuan(stats.amount)}` : ''}` : '',
+    stats.free ? `空闲 ${stats.free}` : '',
+    stats.dirty ? `待清台 ${stats.dirty}` : '',
+    stats.fix ? `维修 ${stats.fix}` : '',
+  ]
+    .filter(Boolean)
+    .join(' · ');
   return (
-    <h3 className="mb-2 flex flex-wrap items-baseline gap-x-2 gap-y-0.5 text-[14px] font-bold" data-testid={`tables-zone-head-${label}`}>
-      {label}
-      <span className="text-[12.5px] font-normal text-ink-2">
-        {[
-          stats.busy ? `${stats.busy} 桌在用 · ${stats.guests} 人 · 待上 ${stats.pending} 份 · 消费 ${formatYuan(stats.amount)}` : '',
-          stats.free ? `空闲 ${stats.free}` : '',
-          stats.dirty ? `待清台 ${stats.dirty}` : '',
-          stats.fix ? `维修 ${stats.fix}` : '',
-        ]
-          .filter(Boolean)
-          .join(' · ') || '都空着'}{' '}
-        · {buffet ? BUFFET_MODE_TEXT : PAY_MODE_TEXT[payModeOf(area)]}
-      </span>
+    <h3 className="mb-2 flex flex-wrap items-center gap-2 text-[14px] font-bold text-ink" data-testid={`tables-zone-head-${label}`}>
+      <span>{label}</span>
+      <span className={cn('rounded-full px-2 py-0.5 text-[12px] font-semibold', modePill.cls)}>{modePill.text}</span>
+      <span className="num text-[12.5px] font-normal text-ink-2">{summary || '都空着'}</span>
     </h3>
   );
 }
 
-/** 六种状态的色点与数量 */
-export function Legend({ counts, warnMinutes }: { counts: Record<TileState, number>; warnMinutes: number }) {
+/** 状态色标与可点击快速筛选（保留「已去结账 / 待清台」，去掉末尾「暂未开放」冗余说明） */
+export function Legend({ counts, warnMinutes, filter = 'all', onFilter }: { counts: Record<TileState, number>; warnMinutes: number; filter?: TileFilter; onFilter?: (next: TileFilter) => void }) {
+  const busyTotal = counts.open + counts.eat + counts.late;
+  const pick = (next: TileFilter) => onFilter?.(filter === next ? 'all' : next);
+  const chipCls = (active: boolean) =>
+    cn(
+      'tap relative inline-flex h-7 items-center gap-1.5 rounded-full border px-2.5 text-[12px] font-semibold transition-colors',
+      active ? 'border-ink bg-ink text-paper' : 'border-line bg-paper text-ink-2 hover:border-line-strong',
+    );
   return (
-    <div className="flex flex-wrap items-center gap-x-3 gap-y-1 text-[12.5px] text-ink-2" data-testid="tables-legend">
-      {(Object.keys(TILE_META) as TileState[]).map((k) => (
-        <span key={k} className="flex items-center gap-1">
-          <span className={cn('size-2.5 rounded-full', TILE_META[k].dot)} aria-hidden />
-          {k === 'dirty' ? '已去结账 / 待清台' : TILE_META[k].label}
-          <b className="num text-ink">{counts[k]}</b>
-        </span>
-      ))}
-      <span>待催：下单 {warnMinutes} 分钟没出餐（餐厅、水吧共用）</span>
-      <span>
-        已去结账（客人在收银台结了账，桌子自动变）
-        <Soon />
-      </span>
+    <div className="flex flex-wrap items-center gap-1.5 text-[12px] text-ink-2" data-testid="tables-legend">
+      {onFilter && (
+        <>
+          <button type="button" aria-pressed={filter === 'all'} onClick={() => onFilter('all')} className={chipCls(filter === 'all')} data-testid="tables-filter-all">
+            全部
+          </button>
+          <button type="button" aria-pressed={filter === 'busy'} onClick={() => pick('busy')} className={chipCls(filter === 'busy')} data-testid="tables-filter-busy">
+            <span className={cn('size-2 rounded-full', filter === 'busy' ? 'bg-yuzu' : 'bg-yuzu-deep')} aria-hidden />
+            在用 <b className="num">{busyTotal}</b>
+          </button>
+        </>
+      )}
+      {(Object.keys(TILE_META) as TileState[]).map((k) => {
+        const active = filter === k;
+        const label = k === 'dirty' ? '已去结账 / 待清台' : TILE_META[k].label;
+        if (!onFilter) {
+          return (
+            <span key={k} className="flex items-center gap-1">
+              <span className={cn('size-2.5 rounded-full', TILE_META[k].dot)} aria-hidden />
+              {label}
+              <b className="num text-ink">{counts[k]}</b>
+            </span>
+          );
+        }
+        return (
+          <button key={k} type="button" aria-pressed={active} onClick={() => pick(k)} className={chipCls(active)} data-testid={`tables-filter-${k}`}>
+            <span className={cn('size-2 rounded-full', active ? 'bg-yuzu' : TILE_META[k].dot)} aria-hidden />
+            {label}
+            <b className="num">{counts[k]}</b>
+          </button>
+        );
+      })}
+      <span className="ml-1 text-[12px] text-ink-3">待催 ≥ {warnMinutes} 分</span>
     </div>
   );
 }
@@ -194,78 +246,278 @@ export interface DetailLine {
   quantity: number;
   amount: number;
   sub: string;
+  postedAt?: string;
   state: { text: string; tone: LineTone };
+  pending: boolean;
   voided: boolean;
   gift: boolean;
 }
 
-/** 选中这桌：桌号、状态、金额、几位、开台多久、手牌或结账方式；菜的明细（↑↓ 选菜）；一排动作键 */
+export interface DetailGuestBanner {
+  tagCode: string | null;
+  tagLabel?: string;
+  subtitle: string;
+  tone: 'pine' | 'neutral';
+  action?: { label: string; key: string };
+}
+
+export interface DetailPrimaryAct {
+  key: string;
+  label?: string;
+  name: string;
+  on: boolean;
+  why?: string;
+  tone: 'pine' | 'yuzu' | 'outline';
+}
+
+export interface DetailLineAct {
+  key: string;
+  label: string;
+  name: string;
+  tone: 'pine' | 'lake' | 'ember' | 'clay';
+}
+
+const PRIMARY_TONE: Record<DetailPrimaryAct['tone'], string> = {
+  pine: 'border-pine bg-pine text-paper hover:bg-pine-hover',
+  yuzu: 'border-yuzu bg-yuzu text-on-bright hover:bg-yuzu-hover',
+  outline: 'border-pine bg-card text-pine hover:bg-pine-tint',
+};
+
+const LINE_ACT_TONE: Record<DetailLineAct['tone'], string> = {
+  pine: 'border-pine bg-pine text-paper hover:bg-pine-hover',
+  lake: 'border-lake bg-lake-soft text-lake hover:border-lake',
+  ember: 'border-ember bg-ember-soft text-ember-deep hover:border-ember',
+  clay: 'border-clay/40 bg-card text-clay hover:bg-clay-soft',
+};
+
+/** 选中这桌：结构化标题与手牌条、下单明细（含下单时间与待上筛选）、当前菜品微操作条、整桌主次分层按钮 */
 export function DetailBox({
   title,
+  statusLabel,
+  statusChip,
+  modeBadge,
   amount,
+  sessionNo,
+  metaChips,
+  guestBanner,
   info,
   note,
+  buffet = false,
   lines,
   cur,
+  curLineActions,
   onLine,
+  primaryActs,
   acts,
   empty,
   children,
 }: {
   title: string;
+  statusLabel?: string;
+  statusChip?: string;
+  modeBadge?: string;
   amount: number | null;
+  sessionNo?: string | null;
+  metaChips?: string[];
+  guestBanner?: DetailGuestBanner | null;
   info: string;
   note?: ReactNode;
+  buffet?: boolean;
   lines: DetailLine[] | null;
   cur: number;
+  curLineActions?: DetailLineAct[];
   onLine: (i: number) => void;
+  primaryActs?: DetailPrimaryAct[];
   acts: { key: string; label?: string; name: string; on: boolean; why?: string }[];
   empty?: string;
   children?: ReactNode;
 }) {
+  const [onlyPending, setOnlyPending] = useState(false);
+  const activeLines = lines ? lines.filter((l) => !l.voided) : [];
+  const pendingCount = activeLines.filter((l) => l.pending).length;
+  const servedCount = activeLines.length - pendingCount;
+  const showPendingToggle = pendingCount > 0 && servedCount > 0;
+  const filtered = lines && onlyPending && showPendingToggle ? lines.map((l, idx) => ({ l, idx })).filter(({ l }) => !l.voided && l.pending) : lines ? lines.map((l, idx) => ({ l, idx })) : null;
+  const selectedLine = lines && lines.length > 0 ? lines[Math.min(cur, lines.length - 1)] : null;
+
   return (
-    <div className={cn(SIDE_BOX, 'flex flex-col')} data-testid="tables-detail">
-      <h2 className="text-[13px] font-bold">选中这桌</h2>
-      <div className="mt-1 flex items-baseline gap-2">
-        <b className="min-w-0 flex-1 text-[17px]">{title}</b>
-        {amount !== null && <Money cents={amount} size="key" />}
-      </div>
-      <p className="text-[12.5px] text-ink-2" data-testid="tables-detail-info">
-        {info}
-      </p>
-      {note}
-      {/* grid-cols-1（一列 minmax(0, 1fr)）：长菜名截断，不把右栏撑宽（商米 V3 上原来横向溢出，8.3.25 三台目标设备核出来的） */}
-      {lines && (
-        <div className="mt-2 grid max-h-[40vh] min-h-0 grid-cols-1 gap-1 overflow-y-auto lg:max-h-none" role="listbox" aria-label="这一桌的菜" data-testid="tables-lines">
-          {lines.length === 0 && <p className="px-1 py-2 text-[12.5px] text-ink-3">{empty ?? '还没点菜，按回车加菜。'}</p>}
-          {lines.map((l, i) => (
-            <button
-              key={l.id}
-              type="button"
-              role="option"
-              aria-selected={i === cur}
-              onClick={() => onLine(i)}
-              data-testid={`tables-line-${l.name}`}
-              className={cn(
-                // 手持（商米 V3）上菜名占满一行、状态和金额换到下一行：原来「厨房没收到纸单」把菜名压得只剩一个字（试营业前排查，2026-12-31）
-                'tap relative flex w-full items-center gap-2 rounded-[10px] border px-2.5 py-1.5 text-left max-sm:flex-wrap max-sm:justify-end max-sm:gap-y-0.5',
-                i === cur ? 'border-yuzu bg-yuzu-soft/40' : 'border-transparent',
-                l.voided && 'opacity-60',
-              )}
-            >
-              <span className="min-w-0 flex-1 max-sm:basis-full">
-                <span className={cn('block truncate text-[13.5px] font-semibold', l.voided && !l.gift && 'line-through')}>
-                  {l.name} <span className="num text-ink-3">×{l.quantity}</span>
+    <div className={cn(SIDE_BOX, 'flex flex-col gap-2.5')} data-testid="tables-detail">
+      {/* 头部：桌号 + 状态胶囊 + 模式标签 + 金额（自助桌不显示刺眼的 ¥0.00） */}
+      <div className="flex items-start justify-between gap-2">
+        <div className="min-w-0 flex-1">
+          <div className="flex flex-wrap items-center gap-1.5">
+            <b className="num text-[18px] leading-tight text-ink">{title}</b>
+            {statusLabel && <span className={cn('rounded-full px-2 py-0.5 text-[12px] leading-none font-bold', statusChip ?? 'bg-paper-2 text-ink-2')}>{statusLabel}</span>}
+            {modeBadge && <span className="rounded-full bg-paper-2 px-2 py-0.5 text-[12px] leading-none font-medium text-ink-2">{modeBadge}</span>}
+          </div>
+          {metaChips && metaChips.length > 0 && (
+            <p className="num mt-1 flex flex-wrap items-center gap-x-2 gap-y-0.5 text-[12px] text-ink-3">
+              {metaChips.map((chip, i) => (
+                <span key={chip}>
+                  {i > 0 && <span className="mr-2 opacity-50">·</span>}
+                  {chip}
                 </span>
-                {l.sub && <span className="block truncate text-[12px] text-ink-3">{l.sub}</span>}
-              </span>
-              <span className={cn('shrink-0 text-[12.5px] font-semibold', LINE_TONE_TEXT[l.state.tone])}>{l.state.text}</span>
-              <span className="num w-16 shrink-0 text-right text-[13px] font-bold">{l.gift ? '赠' : formatYuan(l.amount)}</span>
-            </button>
-          ))}
+              ))}
+            </p>
+          )}
+        </div>
+        {amount !== null ? (
+          <Money cents={amount} size="key" className="shrink-0" />
+        ) : sessionNo ? (
+          <span className="num shrink-0 text-[12px] text-ink-3" title={sessionNo}>
+            #{sessionNo.slice(-4)}
+          </span>
+        ) : null}
+      </div>
+
+      {/* 独立客人/手牌信息条 */}
+      {guestBanner && (
+        <div className={cn('rounded-xl border px-3 py-2', guestBanner.tone === 'pine' ? 'border-pine/25 bg-pine-tint' : 'border-line bg-paper')} data-testid="tables-detail-guest">
+          <div className="flex items-center justify-between gap-2">
+            <div className="flex min-w-0 flex-wrap items-center gap-1.5">
+              {guestBanner.tagCode ? (
+                <span className="inline-flex items-center gap-1 rounded-lg bg-pine px-2 py-0.5 text-[12px] font-bold text-paper">
+                  <TagBadgeIcon className="text-yuzu" />
+                  <span className="num">{guestBanner.tagLabel ?? `手牌 ${guestBanner.tagCode}`}</span>
+                </span>
+              ) : (
+                <span className="text-[12.5px] font-semibold text-ink-2">{guestBanner.tagLabel ?? '未登记手牌'}</span>
+              )}
+            </div>
+            {guestBanner.action && (
+              <button
+                type="button"
+                onClick={() => pressKey(guestBanner.action!.key)}
+                className="tap relative h-7 shrink-0 rounded-lg border border-line-strong bg-card px-2 text-[12px] font-semibold text-ink-2 hover:border-pine hover:text-pine"
+              >
+                {guestBanner.action.label}
+              </button>
+            )}
+          </div>
+          {guestBanner.subtitle && <p className="mt-1 text-[12px] text-ink-2">{guestBanner.subtitle}</p>}
         </div>
       )}
-      <SideActs acts={acts} testId="tables-acts" />
+
+      {info && (
+        <p className="text-[12.5px] leading-relaxed text-ink-2" data-testid="tables-detail-info">
+          {info}
+        </p>
+      )}
+      {note}
+
+      {/* 下单明细：带数量统计与「只看待上」快捷切换 */}
+      {filtered && (
+        <div className="space-y-1.5">
+          <div className="flex items-center justify-between gap-2">
+            <span className="num text-[12.5px] font-bold text-ink">
+              下单明细
+              {lines && lines.length > 0 && (
+                <span className="ml-1 font-normal text-ink-3">
+                  （{activeLines.length} 道{pendingCount > 0 ? ` · 待上 ${pendingCount}` : ' · 已上齐'}）
+                </span>
+              )}
+            </span>
+            {showPendingToggle && (
+              <button type="button" onClick={() => setOnlyPending((v) => !v)} className="tap relative text-[12px] font-semibold text-pine hover:underline">
+                {onlyPending ? '显示全部' : `只看待上 (${pendingCount})`}
+              </button>
+            )}
+          </div>
+          {/* grid-cols-1（一列 minmax(0, 1fr)）：长菜名截断，不把右栏撑宽 */}
+          <div className="relative grid max-h-[38dvh] min-h-0 grid-cols-1 gap-1 overflow-y-auto lg:max-h-none" role="listbox" aria-label="这一桌的菜" data-testid="tables-lines">
+            {filtered.length === 0 && (
+              <p className="rounded-xl border border-dashed border-line bg-paper px-3 py-3 text-center text-[12.5px] text-ink-3">{empty ?? '还没点菜，按回车或点下方「加菜」下单。'}</p>
+            )}
+            {filtered.map(({ l, idx }) => (
+              <button
+                key={l.id}
+                type="button"
+                role="option"
+                aria-selected={idx === cur}
+                onClick={() => onLine(idx)}
+                data-testid={`tables-line-${l.name}`}
+                className={cn(
+                  'tap relative flex w-full flex-col gap-0.5 rounded-[10px] border px-2.5 py-2 text-left transition-colors',
+                  idx === cur ? 'border-pine bg-pine-tint/70' : 'border-line/70 bg-card hover:bg-paper',
+                  l.voided && 'opacity-60',
+                )}
+              >
+                <span className="flex w-full items-center gap-2 max-sm:flex-wrap max-sm:justify-end max-sm:gap-y-0.5">
+                  <span className={cn('min-w-0 flex-1 truncate text-[13.5px] font-semibold text-ink max-sm:basis-full', l.voided && !l.gift && 'line-through')}>
+                    {l.name} <span className="num text-ink-3">×{l.quantity}</span>
+                  </span>
+                  {l.state.text && <span className={cn('shrink-0 rounded-full px-1.5 py-0.5 text-[12px] leading-none font-semibold', LINE_TONE_CHIP[l.state.tone])}>{l.state.text}</span>}
+                  {(!buffet || l.amount > 0 || l.gift) && <span className="num w-16 shrink-0 text-right text-[13px] font-bold text-ink">{l.gift ? '赠' : formatYuan(l.amount)}</span>}
+                </span>
+                {(l.postedAt || l.sub) && <span className="block w-full truncate text-[12px] text-ink-3">{[l.postedAt ? `${l.postedAt} 下单` : '', l.sub].filter(Boolean).join(' · ')}</span>}
+              </button>
+            ))}
+          </div>
+
+          {/* 当前选中菜品的上下文操作条：只出现这道菜此刻真正能做的动作 */}
+          {selectedLine && !selectedLine.voided && curLineActions && curLineActions.length > 0 && (
+            <div className="flex flex-wrap items-center justify-between gap-1.5 rounded-xl border border-line bg-paper px-2.5 py-1.5" data-testid="tables-line-acts">
+              <span className="min-w-0 flex-1 truncate text-[12px] text-ink-2">
+                选中：<b className="text-ink">{selectedLine.name}</b>
+              </span>
+              <div className="flex flex-wrap items-center gap-1">
+                {curLineActions.map((a) => (
+                  <button
+                    key={a.key}
+                    type="button"
+                    onClick={() => pressKey(a.key)}
+                    className={cn('tap relative inline-flex h-7 items-center gap-1 rounded-lg border px-2 text-[12px] font-semibold transition-colors', LINE_ACT_TONE[a.tone])}
+                  >
+                    <span>{a.name}</span>
+                    <span className="opacity-75">{a.label}</span>
+                  </button>
+                ))}
+              </div>
+            </div>
+          )}
+        </div>
+      )}
+
+      {/* 整桌主次分层操作区 */}
+      <div className="space-y-2 border-t border-line pt-2" data-testid="tables-acts">
+        {primaryActs && primaryActs.length > 0 && (
+          <div className={cn('grid gap-2', primaryActs.length > 1 ? 'grid-cols-2' : 'grid-cols-1')}>
+            {primaryActs.map((a) => (
+              <button
+                key={a.key}
+                type="button"
+                title={a.on ? undefined : a.why}
+                onClick={() => pressKey(a.key)}
+                className={cn(
+                  'tap relative flex h-10 items-center justify-center gap-1.5 rounded-xl border px-3 text-[13px] font-bold transition-colors',
+                  a.on ? PRIMARY_TONE[a.tone] : 'border-line bg-paper-2 text-ink-4',
+                )}
+              >
+                <span>{a.name}</span>
+                <span className="text-[12px] font-normal opacity-80">{a.label ?? a.key}</span>
+              </button>
+            ))}
+          </div>
+        )}
+        {acts.length > 0 && (
+          <div className="flex flex-wrap gap-1.5">
+            {acts.map((a) => (
+              <button
+                key={a.key}
+                type="button"
+                title={a.on ? undefined : a.why}
+                onClick={() => pressKey(a.key)}
+                className={cn(
+                  'tap relative flex h-8 items-center gap-1.5 rounded-lg border border-line bg-paper px-2.5 text-[12.5px] font-semibold transition-colors',
+                  a.on ? 'text-ink-2 hover:border-line-strong hover:bg-paper-2' : 'text-ink-4',
+                )}
+              >
+                <Kbd>{a.label ?? a.key}</Kbd> {a.name}
+              </button>
+            ))}
+          </div>
+        )}
+      </div>
       {children}
     </div>
   );
