@@ -4,6 +4,7 @@
  * 记账的动作走「结果待确认」（bill_post 按客人、房间动作 space_dispatch / space_state 按房间，frontdesk/pending.tsx）。
  * 8.3.23 补（照柚子旧版加钟框、排技师框）：加钟问过夜；候排的客人补排技师时可以选人、点钟（加钟换别的项目 2026-12-15 起取消，做别的按加项目）。
  */
+import { useRef } from 'react';
 import { itemDurationText, itemsByHotkey, type CategoryHotkeys, type PriceTier } from '@shared/catalog';
 import { clockCategoryText, DEFAULT_SINGLE_CLOCK_MAX_MINUTES, EXTEND_MODE_LABELS, extensionOptionsFor, type BoardTechnician, type ClockroomBoard, type ExtendMode } from '@shared/clockroom';
 import { formatYuan } from '@shared/money';
@@ -124,6 +125,7 @@ export interface RoomOpsCtx extends RoomTalk {
   now: number;
   refresh: (b?: RoomCenterBoard | null) => void;
   refetchClock: () => void;
+  loadAssignClock: () => Promise<ClockroomBoard | undefined>;
   /** 开始一单「同房加人」：手牌、项目照登记，房间就是这一间 */
   startJoin: (r: Room) => void;
   /** 同房先做完的这位去别的房接着做（roomDeskLeave.ts） */
@@ -142,7 +144,7 @@ export function useRoomOps(c: RoomOpsCtx) {
   /** 退房、换房、撤房：钟房派钟，或「房间调度」（店主 2026-12-16 给康美部，docs/CRM_ROOM_FLOW.md 第 60、61 节） */
   const canTurnover = c.can('technician.dispatch') || c.can('room.dispatch');
   const rules = c.clock?.techRules;
-  const skipNeedsReason = !!c.clock?.rules.skipNeedsReason;
+  const loadingAssign = useRef(false);
   const reasonOk = (v: string | null): v is string => {
     if (v === null) return false;
     if (v.trim().length < 2) {
@@ -205,9 +207,12 @@ export function useRoomOps(c: RoomOpsCtx) {
    * 选技师（换技师、加项目）：第一项轮钟（轮到谁），下面列能派的。选了排第一以外的，问是客人点名（点钟）还是轮钟改派（写原因），照柚子。
    * 返回 null 是不做了
    */
-  const askTech = async (title: string, item: ServiceItem, dualTier: PriceTier | null, exclude: number | null, allowBusy: boolean): Promise<TechPick | null> => {
-    const queue = rotationQueue(c.techs, item, rules, dualTier).filter((t) => t.id !== exclude);
-    const list = c.techs.filter((t) => dispatchable(t) && t.id !== exclude && canDo(item, rules, dualTier)(t));
+  const askTech = async (title: string, item: ServiceItem, dualTier: PriceTier | null, exclude: number | null, allowBusy: boolean, fresh?: ClockroomBoard): Promise<TechPick | null> => {
+    const techs = fresh?.technicians ?? c.techs;
+    const techRules = fresh?.techRules ?? rules;
+    const skipNeedsReason = !!(fresh ?? c.clock)?.rules.skipNeedsReason;
+    const queue = rotationQueue(techs, item, techRules, dualTier).filter((t) => t.id !== exclude);
+    const list = techs.filter((t) => dispatchable(t) && t.id !== exclude && canDo(item, techRules, dualTier)(t));
     const { shown, more } = techChoices(list, item, 8);
     const v = await kit.askFor({
       title,
@@ -226,12 +231,12 @@ export function useRoomOps(c: RoomOpsCtx) {
       }
       return { tech: queue[0], call: 'rotation' };
     }
-    const t = list.find((x) => String(x.id) === v) ?? c.techs.find((x) => x.techNo.toUpperCase() === v.replace(/^[#＃jJ]/, '').toUpperCase());
+    const t = list.find((x) => String(x.id) === v) ?? techs.find((x) => x.techNo.toUpperCase() === v.replace(/^[#＃jJ]/, '').toUpperCase());
     if (!t) {
       no(`没有 ${v.replace(/^[#＃jJ]/, '')} 号技师`);
       return null;
     }
-    const why = cantServe(t, item, rules, dualTier);
+    const why = cantServe(t, item, techRules, dualTier);
     if (why) {
       no(`${t.techNo} 号${why}`);
       return null;
@@ -240,7 +245,7 @@ export function useRoomOps(c: RoomOpsCtx) {
       no(`${t.techNo} 号现在不空（${t.busy.status === 'serving' ? '在钟上' : '派了还没到房'}）`, '换个空闲的，或等一会');
       return null;
     }
-    if (t.busy && !(await tech.waitOk(t))) return askTech(title, item, dualTier, exclude, allowBusy);
+    if (t.busy && !(await tech.waitOk(t))) return askTech(title, item, dualTier, exclude, allowBusy, fresh);
     if (/^[#＃jJ]/.test(v) || !queue[0] || queue[0].id === t.id || t.busy) return { tech: t, call: queue[0]?.id === t.id && !/^[#＃jJ]/.test(v) ? 'rotation' : 'designated' };
     const how = await kit.askFor({
       title: `${techLabel(t)} · 算点钟还是轮钟`,
@@ -354,21 +359,38 @@ export function useRoomOps(c: RoomOpsCtx) {
     );
   };
 
+  // 别台签到不会改变钟单。开始补排时查一次，筛客人、排位、按工号选人和核价共用本次结果。
+  const assignClock = async () => {
+    if (loadingAssign.current) return;
+    loadingAssign.current = true;
+    try {
+      const clock = await c.loadAssignClock();
+      if (!clock) no('技师名单刷新失败', '请重新排技师');
+      return clock;
+    } catch (e) {
+      fail('技师名单刷新失败', e);
+    } finally {
+      loadingAssign.current = false;
+    }
+  };
+
   /**
    * 补排技师（候排的客人）：照柚子旧版排技师框——第一项轮钟（轮到谁），下面列能派的技师；选了排第一以外的问点钟还是轮钟改派，
    * 点钟能点在钟上的（要等钟）。档次照候排时定的（双价项目只列做得了这一档的技师）
    */
-  const assign = async (r: Room, g: RoomGuestView) => {
+  const assign = async (r: Room, g: RoomGuestView, loaded?: ClockroomBoard) => {
     if (!needRoomAction()) return;
     const pend = g.pending;
     if (!pend || g.registrationId === null) return no(`手牌 ${g.tagCode} 不是候排的客人`);
     const it = itemOf(pend.itemId);
     if (!it) return no(`「${pend.itemName}」在价目表里找不到了`, '项目在后台停用了，排不了技师：退房（F6）或撤房（cf）以后换个项目重新登记');
+    const clock = loaded ?? (await assignClock());
+    if (!clock) return;
     const dualTier = isDual(it) ? (pend.tier ?? 'professional') : null;
     await withTech(
-      () => askTech(`排技师 · ${roomName(r)} · 手牌 ${g.tagCode} · ${pend.itemName}`, it, dualTier, null, true),
+      () => askTech(`排技师 · ${roomName(r)} · 手牌 ${g.tagCode} · ${pend.itemName}`, it, dualTier, null, true, clock),
       async (pick) => {
-        const p = priceFor(it, pick.tech, rules, pend.tier);
+        const p = priceFor(it, pick.tech, clock.techRules, pend.tier);
         if (p.unit === null) return no('这个项目没有这一档价格', '换一位别的等级的技师，或请后台在价目表里补上这一档的价格');
         const total = p.unit * pend.quantity;
         const done = await c.bill.submit((key) => ({
@@ -411,16 +433,19 @@ export function useRoomOps(c: RoomOpsCtx) {
     );
     const all = ordered.map((s) => s.entry);
     if (!all.length) return no('没有候排的客人', '没有空闲技师时，登记回车会问要不要先开房候排');
+    if (!needRoomAction()) return;
+    const clock = await assignClock();
+    if (!clock) return;
     const ready = pickAwaiting(all, sel?.key, ({ g }) => {
       const it = itemOf(g.pending!.itemId);
-      return !!it && rotationQueue(c.techs, it, rules, isDual(it) ? (g.pending!.tier ?? 'professional') : null).length > 0;
+      return !!it && rotationQueue(clock.technicians, it, clock.techRules, isDual(it) ? (g.pending!.tier ?? 'professional') : null).length > 0;
     });
     if (!ready)
       return no(
         `候排的 ${all.length} 位还排不上`,
         all.map(({ r, g }) => `${roomName(r)} 手牌 ${g.tagCode}${g.vip ? '（VIP）' : g.priorityProtected ? '（优先保护）' : ''} ${g.pending!.itemName}`).join('；') + '：现在没有空闲、会做的技师',
       );
-    await assign(ready.r, ready.g);
+    await assign(ready.r, ready.g, clock);
   };
 
   /**

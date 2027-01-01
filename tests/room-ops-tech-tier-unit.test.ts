@@ -75,7 +75,7 @@ interface Asked {
   options?: { label: string; sub?: string; value: string }[];
 }
 /** 跑起页面上的那一套操作：问的话按顺序答，提交的请求收下来 */
-function ops(o: { rules?: TechnicianRules; techs?: BoardTechnician[]; items?: ServiceItem[]; rooms?: RoomCard[]; answers: string[] }) {
+function ops(o: { rules?: TechnicianRules; techs?: BoardTechnician[]; loadTechs?: () => Promise<BoardTechnician[]>; items?: ServiceItem[]; rooms?: RoomCard[]; answers: string[] }) {
   const asked: Asked[] = [];
   const sent: { url: string; body: Record<string, unknown> }[] = [];
   const refused: string[] = [];
@@ -107,6 +107,7 @@ function ops(o: { rules?: TechnicianRules; techs?: BoardTechnician[]; items?: Se
     now: Date.parse('2026-12-31T12:00:00Z'),
     refresh: () => undefined,
     refetchClock: () => undefined,
+    loadAssignClock: async () => ({ technicians: o.loadTechs ? await o.loadTechs() : (o.techs ?? techs()), techRules: o.rules ?? byGrade, rules: { skipNeedsReason: true } }),
   } as unknown as RoomOpsCtx;
   let api: ReturnType<typeof useRoomOps> | undefined;
   const Probe = () => {
@@ -202,6 +203,26 @@ describe('排候排的技师（F9 / 操作里的按钮）', () => {
   // H302 的客人是 VIP、等得最久：全店的先后排在最前
   const other = room('H302', [waiting(1, 'A8062', FOOT, '2026-12-31T08:00:00Z', { vip: true })]);
   const mine = room('F301', [waiting(2, 'A6006', FOOT, '2026-12-31T10:00:00Z'), waiting(3, 'A6007', FOOT, '2026-12-31T09:00:00Z')]);
+
+  it('外机刚签到：直接排、选房 F9 和全店 F9 都先查一次，筛选、轮钟、手敲工号用同一份新名单', async () => {
+    for (const via of ['直接排', '选房', '全店']) {
+      const loadTechs = vi.fn(() => Promise.resolve(techs()));
+      const p = ops({ techs: [], loadTechs, rooms: [mine], answers: [via === '选房' ? '#82' : 'rotation'] });
+      if (via === '直接排') await p.api.assign(mine, mine.guests[1]!);
+      else await p.api.assignNext(via === '选房' ? mine : null);
+      expect(loadTechs).toHaveBeenCalledTimes(1);
+      expect(p.asked[0]!.options![0]!.sub).toContain('82 号');
+      expect(p.sent[0]!.body).toMatchObject({ registrationId: 3, technicianId: 82, callType: via === '选房' ? 'designated' : 'rotation', expectedTotal: 23800 });
+    }
+  });
+
+  it('名单刷新失败时不能拿缓存派钟，也不说没人可排', async () => {
+    const p = ops({ loadTechs: () => Promise.reject(new Error('网络中断')), rooms: [mine], answers: ['rotation'] });
+    await p.api.assignNext(mine);
+    expect(p.refused).toEqual(['技师名单刷新失败']);
+    expect(p.asked).toEqual([]);
+    expect(p.sent).toEqual([]);
+  });
 
   it('选中的房里有候排客人：先排这间的（等得久的在前），标题写明哪一间；不跳去别的房间', async () => {
     const p = ops({ rooms: [other, mine], answers: ['rotation'] });

@@ -857,11 +857,17 @@ test.describe('前端线 · 房态（新版）· 8.3.23 换到原地址之前补
         start: 'later',
         expectedTotal: ITEM.price,
       });
+      // 页面先拿到没有这位技师的名单，外机刚刚签到，回车就能排，不用等下一轮刷新。
+      const tech = (await getJson<ClockView>(page, '/api/clockroom')).technicians.find((t) => t.techNo === TECH.techNo)!;
+      await send(page, 'post', `/api/clockroom/technicians/${tech.id}/state`, { action: 'sign_out' });
+      const loaded = page.waitForResponse('**/api/clockroom');
       await page.reload();
+      await (await loaded).finished();
       await expect(page.getByTestId(`room-${ROOM}`)).toBeVisible();
       await typeEnter(page, ROOM);
       await expect(page.getByTestId(`room-detail-guest-${tag}`)).toContainText('备注：E2E 候排备注');
       await expect(page.getByTestId('room-detail-await')).toBeVisible();
+      await send(page, 'post', `/api/clockroom/technicians/${tech.id}/state`, { action: 'sign_in' });
       await page.keyboard.press('Enter');
       await expect(ask).toContainText('排技师');
       await expect(ask).toContainText('轮钟');

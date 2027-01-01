@@ -2907,13 +2907,13 @@ async function swipeCard(page: Page, uid: string, delay: number) {
  * 不用 keyboard.type 的 delay：Playwright 要等页面处理完一个键才发下一个，这一页量到的间隔比 delay 大 20–50 毫秒、机器忙时第一个间隔到 130 以上，
  * 会超过新版认刷卡（deskCard 默认：至少 8 位、字间隔 120 毫秒以内）的上限，用例时好时坏
  */
-async function slowReader(page: Page, uid: string, gapMs = 80) {
+async function slowReader(page: Page, uid: string, gapMs = 80, splitAt?: number) {
   const cdp = await page.context().newCDPSession(page);
   try {
     const t0 = Date.now() + 20;
     const keys = [...uid, 'Enter'];
     for (let i = 0; i < keys.length; i++) {
-      const at = t0 + i * gapMs;
+      const at = t0 + i * gapMs + (splitAt !== undefined && i >= splitAt ? 200 - gapMs : 0);
       const wait = at - Date.now();
       if (wait > 0) await new Promise((r) => setTimeout(r, wait));
       const k = keys[i]!;
@@ -2976,6 +2976,15 @@ test.describe('前端线 · 收银台（新版）· 刷卡', () => {
     test.skip(!c, '空闲的男宾普通柜不够三张');
     try {
       await ready();
+      // 固定未开班，避免前一个用例留下的班次让备用金框没出现。
+      await page.route('**/api/shifts/current', (route) => route.fulfill({ json: { shift: null } }));
+      await page.route('**/api/shifts/drawers', (route) => route.fulfill({ json: { mode: 'person', drawers: [], mine: null } }));
+      const opened: unknown[] = [];
+      await page.route('**/api/shifts', (route) => {
+        if (route.request().method() !== 'POST') return route.continue();
+        opened.push(route.request().postDataJSON());
+        return route.fulfill({ status: 409, json: { error: { message: '测试拦截开班' } } });
+      });
       await openDesk(page);
       const search = page.getByTestId('cashier-search');
 
@@ -3010,11 +3019,21 @@ test.describe('前端线 · 收银台（新版）· 刷卡', () => {
       // 收款时滴卡：不读，卡号不进金额框，还在收款；还没开班的光标在备用金框里，卡号也不进去、读卡器的回车不开班（试营业前排查，2026-12-31）
       await page.keyboard.press('F12');
       await expect(page.getByTestId('pay-dock')).toBeVisible();
+      const float = page.getByTestId('shift-opening-cash');
+      await expect(float).toBeFocused();
+      await float.blur();
       await swipeCard(page, cards[b!]!, 8);
       await expect(page.getByText('正在收款：刷卡没有读').first()).toBeVisible();
       await expect(search).toHaveValue('');
-      const float = page.getByTestId('shift-opening-cash');
-      if (await float.isVisible()) await expect(float).toHaveValue('');
+      await float.focus();
+      for (const splitAt of [4, 8, undefined]) {
+        await slowReader(page, '9745735168', 8, splitAt);
+        await expect(float).toHaveValue('');
+      }
+      // 读卡器的回车没开班；手输后回车恰好发一次，金额正确。
+      await float.fill('300');
+      await float.press('Enter');
+      await expect.poll(() => opened).toEqual([{ openingCash: 30000, drawer: null }]);
       await expect(page.getByTestId('pay-dock')).toBeVisible();
       await page.keyboard.press('Escape');
 
