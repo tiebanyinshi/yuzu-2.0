@@ -1,10 +1,10 @@
-// 退款单：团购券抵掉的项目客人没付现金，不能再按原价退成现金（收银申请走同一套上限）；付了现金的项目、份数照退。
+// 退款单：团购券、次卡抵掉的项目客人没付现金，不能再按原价退成现金（收银申请走同一套上限）；付了现金的项目、份数照退。
 import { randomUUID } from 'node:crypto';
 import { afterAll, beforeAll, expect } from 'vitest';
 import { test } from './steps';
 import { defaultRefundAmount, type CheckoutPreview, type RefundOptions } from '../src/shared/checkout';
 import { createStaff } from '../src/server/modules/staff';
-import { api, login, PASSWORD, setup, type TestContext } from './helpers';
+import { api, createMember, login, PASSWORD, setup, type TestContext } from './helpers';
 import { addItem, chargeVisit, checkinTag, checkoutPreview, frontdeskChecksOk, postCheckout, seqTag } from './desk-kit';
 
 let ctx: TestContext;
@@ -12,17 +12,19 @@ let duty: string;
 let tagNo = 0;
 let codeNo = 0;
 const item: Record<string, number> = {};
-const price: Record<string, number> = { 果盘: 8800, 酸梅汤: 1900 };
+const price: Record<string, number> = { 果盘: 8800, 酸梅汤: 1900, 足疗: 19800 };
 const ticket: Record<string, number> = {};
 
 beforeAll(async () => {
   ctx = await setup();
   await createStaff(ctx.sql, { username: 'duty', displayName: '值班经理', role: 'duty_manager', password: PASSWORD, mustChangePassword: false });
   duty = await login(ctx.app, 'duty');
+  expect((await api(ctx.app, ctx.owner, 'PUT', '/api/settings', { countCardSales: true })).status).toBe(200);
   expect((await api(ctx.app, ctx.owner, 'POST', '/api/frontdesk/tags/batch', { prefix: 'K', from: 1, to: 40, width: 3, zone: 'male' })).status).toBe(200);
   for (const [name, category] of [
     ['果盘', '饮品'],
     ['酸梅汤', '饮品'],
+    ['足疗', '足疗项目'],
   ] as const)
     item[name] = await addItem(ctx, { name, category, price: price[name] });
   for (const t of (await api(ctx.app, ctx.clerk, 'GET', '/api/frontdesk/ticket-types')).body as { id: number; name: string }[]) ticket[t.name] = t.id;
@@ -180,6 +182,58 @@ test('团购券抵掉的项目不能退成现金，付了现金的照退', async
     expect(r.status, JSON.stringify(r.body)).toBe(200);
     const [g] = await ctx.sql<{ status: string }[]>`SELECT status FROM visit_group_buys WHERE visit_id = ${v.id}`;
     expect(g!.status).toBe('active');
+  });
+  await frontdeskChecksOk(ctx);
+});
+
+test('次卡抵掉的项目不能退成现金，付了现金的照退', async ({ step }) => {
+  const type = (await api(ctx.app, ctx.owner, 'POST', '/api/admin/count-card-types', { name: '足疗 5 次卡', itemIds: [item['足疗']], uses: 5, price: 75_000, validDays: 365 })).body[0];
+  const memberId = (await createMember(ctx, '次卡会员', '13955550001')).id;
+  const sold = await api(ctx.app, ctx.clerk, 'POST', '/api/count-cards', {
+    clientKey: randomUUID(),
+    memberId,
+    typeId: type.id,
+    expectedVersion: type.version,
+    expectedPrice: type.price,
+    method: 'cash',
+  });
+  expect(sold.status, JSON.stringify(sold.body)).toBe(200);
+  const cardId = sold.body.card.id as number;
+  const settleWithCard = async (names: string[], uses: number) => {
+    const v = await enter(names, { memberId });
+    const total = (await checkoutPreview(ctx, [v.id])).totalAmount;
+    const c = await postCheckout(ctx, [v.id], total, [
+      { method: 'count_card', cardId, uses, amount: 19800 * uses },
+      { method: 'cash', amount: total - 19800 * uses },
+    ]);
+    expect(c.status, JSON.stringify(c.body)).toBe(200);
+    return { id: c.body.id as number, cash: total - 19800 * uses };
+  };
+
+  await step('抵掉的足疗退现金被拒，次数不变；门票照退', async () => {
+    const c = await settleWithCard(['足疗'], 1);
+    const foot = await itemOf(c.id, '足疗');
+    expect.soft(foot).toMatchObject({ amount: 19800, remainingAmount: 0, covered: [{ method: 'count_card', amount: 19800 }] });
+    await refused(c.id, foot, 1, 19800, '次卡');
+    expect((await refund(c.id, await itemOf(c.id, '门票'), 1, c.cash)).status).toBe(201);
+    const [card] = await ctx.sql<{ remaining: number }[]>`SELECT remaining FROM count_cards WHERE id = ${cardId}`;
+    expect(card!.remaining).toBe(4);
+  });
+
+  await step('两份足疗一份次卡、一份付现金：退一份照原价，第二份被拒', async () => {
+    const c = await settleWithCard(['足疗', '足疗'], 1);
+    const foot = await itemOf(c.id, '足疗');
+    expect.soft(defaultRefundAmount(foot, 1)).toBe(19800);
+    expect((await refund(c.id, foot, 1, 19800)).status).toBe(201);
+    await refused(c.id, foot, 1, 19800, '次卡');
+  });
+
+  await step('卡能抵的项目对不上当时记的金额时不猜：照旧按实收退', async () => {
+    const c = await settleWithCard(['足疗'], 1);
+    await ctx.sql`UPDATE count_cards SET item_ids = ${[item['果盘']!]}::bigint[] WHERE id = ${cardId}`;
+    const foot = await itemOf(c.id, '足疗');
+    await ctx.sql`UPDATE count_cards SET item_ids = ${[item['足疗']!]}::bigint[] WHERE id = ${cardId}`;
+    expect(foot.remainingAmount).toBe(19800);
   });
   await frontdeskChecksOk(ctx);
 });

@@ -1,10 +1,13 @@
-// 退款单的核对：结账单每一项里，写明抵哪几项的团购券抵掉了多少。客人这部分没付钱，不能退成现金（docs/CASHIER.md 第 3 节）。
+// 退款单的核对：结账单每一项里，写明抵哪几项的团购券、次卡抵掉了多少。客人这部分没付钱，不能退成现金（docs/CASHIER.md 第 3 节）。
 // 只读，不加锁；开退款单时在结账单一行的锁里读（refunds.ts 调）。
 // 没写抵哪一项的团购券（通用代金券、手输的）、会员储值、挂账对不到项目，不在这里扣，照旧只按收款方式封顶。
+// 次卡只记了卡、次数与金额：按同一批明细、同一个算法重算，几张卡都和当时记的对得上才用，对不上不猜。
 
 import type { RefundOptions } from '@shared/checkout';
+import { allocateCountCards } from '@shared/count-cards';
 import { distributeInteger } from '@shared/kangmei-sales';
 import type { Db } from '../../db';
+import { couponLines } from '../coupon-checkout';
 
 interface ItemKey {
   category: string;
@@ -76,21 +79,39 @@ async function boundCoupons(db: Db, checkoutId: number): Promise<{ amount: numbe
   return rows.map((r) => ({ amount: Number(r.amount), lineIds: new Set(r.lineIds.map(Number)) }));
 }
 
+/** 这张结账单的次卡各抵了哪几行多少；和当时记的次数、金额有一张对不上就都不用（空） */
+async function countCardUnits(db: Db, pays: readonly { cardId: number; uses: number; amount: number }[], billIds: number[]): Promise<{ lineId: number; amount: number }[]> {
+  if (pays.length === 0 || billIds.length === 0) return [];
+  const cards = await db<{ id: number; itemIds: unknown[] | null; ticketTypeIds: unknown[] | null }[]>`
+    SELECT id, item_ids, ticket_type_ids FROM count_cards WHERE id IN ${db(pays.map((p) => p.cardId))}`;
+  const payOf = new Map(pays.map((p) => [Number(p.cardId), p]));
+  const alloc = allocateCountCards(
+    cards.map((c) => ({ cardId: Number(c.id), itemIds: (c.itemIds ?? []).map(Number), ticketTypeIds: (c.ticketTypeIds ?? []).map(Number), uses: payOf.get(Number(c.id))!.uses })),
+    await couponLines(db, billIds),
+  );
+  const same = alloc.length === pays.length && alloc.every((a) => a.units.length === payOf.get(a.cardId)!.uses && a.amount === payOf.get(a.cardId)!.amount);
+  return same ? alloc.flatMap((a) => a.units) : [];
+}
+
 type Cover = Required<Pick<RefundOptions['items'][number], 'covered' | 'coveredAmount' | 'coverUnsure'>>;
 const NO_COVER: Cover = { covered: [], coveredAmount: 0, coverUnsure: false };
 
-/** 结账单每一项里由团购券抵掉的（按 refundItemKey 取）；没有用过的单只多查一次 */
+/** 结账单每一项里由团购券、次卡抵掉的（按 refundItemKey 取）；没有用过这两样的单只多查一次收款 */
 export async function coveredByItem(db: Db, checkoutId: number, items: readonly SnapshotItem[]): Promise<(i: ItemKey) => Cover> {
-  const coupons = await boundCoupons(db, checkoutId);
-  if (coupons.length === 0) return () => NO_COVER;
+  const pays = await db<{ method: 'coupon' | 'count_card'; amount: number; cardId: number | null; uses: number | null }[]>`
+    SELECT method, amount, count_card_id AS card_id, count_card_uses AS uses FROM checkout_payments
+    WHERE checkout_id = ${checkoutId} AND method IN ('coupon', 'count_card') ORDER BY id`;
+  if (pays.length === 0) return () => NO_COVER;
   const lines = await checkoutLines(db, checkoutId);
   const byId = new Map(lines.map((l) => [Number(l.id), l]));
   const parts: { lineId: number; method: 'coupon' | 'count_card'; amount: number }[] = [];
   // 一张券抵几项、面值不够时按这几项打完折的金额摊，合计正好是这张券抵的
-  for (const g of coupons) {
+  for (const g of await boundCoupons(db, checkoutId)) {
     const targets = lines.filter((l) => g.lineIds.has(Number(l.id))).map((l) => ({ lineId: Number(l.id), weight: l.net, cap: l.net }));
     for (const [lineId, amount] of distributeInteger(targets, g.amount)) parts.push({ lineId, method: 'coupon', amount });
   }
+  const cardPays = pays.flatMap((p) => (p.method === 'count_card' && p.cardId !== null ? [{ cardId: Number(p.cardId), uses: Number(p.uses), amount: Number(p.amount) }] : []));
+  for (const u of await countCardUnits(db, cardPays, [...new Set(lines.map((l) => Number(l.billId)))])) parts.push({ lineId: u.lineId, method: 'count_card', amount: u.amount });
 
   const match = itemMatcher(lines, items);
   const out = new Map<string, Cover>();
