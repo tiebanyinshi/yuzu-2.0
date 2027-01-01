@@ -8,6 +8,8 @@
 import { randomUUID } from 'node:crypto';
 import { afterAll, beforeAll, expect } from 'vitest';
 import { test } from './steps';
+import type { RoomHistory } from '../src/shared/room-center';
+import type { RoomUsagePrintData } from '../src/shared/room-print';
 import type { UsageDetail, UsageRules } from '../src/shared/usages';
 import { frontdeskChecks } from '../src/server/modules/frontdesk/checks';
 import { currentVisitIds } from '../src/server/modules/room-orders';
@@ -31,7 +33,7 @@ const SPACES_CSV = [
   'L3,E,E401,电竞房,5,合成电竞房,,合成电竞房 E401,',
 ].join('\r\n');
 
-const enter = () => enterWithBill(ctx, seqTag('Q', ++tagNo));
+const enter = (guestLabel = '') => enterWithBill(ctx, seqTag('Q', ++tagNo), { guestLabel });
 type Guest = Awaited<ReturnType<typeof enter>>;
 const errText = (r: { body: unknown }) => (r.body as { error?: { message?: string } }).error?.message ?? '';
 const open = async (space: string, tagCode: string, extra: Record<string, unknown> = {}) => {
@@ -96,7 +98,7 @@ beforeAll(async () => {
 afterAll(async () => ctx?.close());
 
 test('棋牌房：一位主手牌挂房费，别的客人登记不挂，主手牌能换（店主 2026-12-20）', async ({ step }) => {
-  const [a, b, c, d, e] = [await enter(), await enter(), await enter(), await enter(), await enter()];
+  const [a, b, c, d, e] = [await enter('开单客人'), await enter('换入客人'), await enter(), await enter(), await enter()];
   let u = {} as UsageDetail;
   await step('开房登记 A：主手牌是 A；没加过人时照旧没有登记的客人', async () => {
     u = await open('Q401', a.tagCode);
@@ -157,6 +159,13 @@ test('棋牌房：一位主手牌挂房费，别的客人登记不挂，主手�
     expect((await usage(u.id)).visitStatus).toBe('settled');
     await selfCheck();
   });
+  await step('A 已离场，开房单主账和称呼同属 B，只列仍在房里的手牌；历史保留开单手牌', async () => {
+    const slip = await api<RoomUsagePrintData>(ctx.app, ctx.clerk, 'GET', `/api/print/rooms/usage/${u.spaceId}`);
+    expect(slip.status, JSON.stringify(slip.body)).toBe(200);
+    expect(slip.body).toMatchObject({ tagCode: b.tagCode, guestName: '换入客人', coTags: [b.tagCode, c.tagCode, d.tagCode] });
+    const h = await api<RoomHistory>(ctx.app, ctx.clerk, 'GET', `/api/room-center/rooms/${u.spaceId}/history`);
+    expect(h.body.rows.find((r) => r.key === `uo${u.id}`)?.text).toContain(`开单手牌 ${a.tagCode} · 主手牌 ${b.tagCode}`);
+  });
   // 试营业前排查（2026-12-31）：主手牌换了人、开单的 A 结账走了，预约的客人到店时仍写「正在使用（SY…，手牌 A）」，照着找不到人
   await step('这间房又来预约的客人、现场的客人：拒绝时写现在的主手牌 B，不写已经走了的 A；使用单照开', async () => {
     const tomorrow = new Date(Date.now() + 86_400_000).toLocaleDateString('sv-SE', { timeZone: 'Asia/Shanghai' });
@@ -209,6 +218,10 @@ test('棋牌房：一位主手牌挂房费，别的客人登记不挂，主手�
     expect((await pay(d)).status).toBe(200);
     await selfCheck();
   });
+  await step('转了两次，所有登记都已结束，结束记录仍指向 D', async () => {
+    const h = await api<RoomHistory>(ctx.app, ctx.clerk, 'GET', `/api/room-center/rooms/${u.spaceId}/history`);
+    expect(h.body.rows.find((r) => r.key === `uc${u.id}`)?.text).toContain(`开单手牌 ${a.tagCode} · 主手牌 ${d.tagCode}`);
+  });
 });
 
 test('不计费的房、撤单、电竞房、轰趴房按价格表（店主 2026-12-20）', async ({ step }) => {
@@ -243,6 +256,8 @@ test('不计费的房、撤单、电竞房、轰趴房按价格表（店主 2026
     const u = await open('P401', h.tagCode, { tierHours: 4 });
     expect((await join(u.id, i.tagCode)).status).toBe(200);
     expect((await primary(u.id, i.visitId)).status).toBe(200);
+    const slip = await api<RoomUsagePrintData>(ctx.app, ctx.clerk, 'GET', `/api/print/rooms/usage/${u.spaceId}`);
+    expect(slip.body).toMatchObject({ tagCode: i.tagCode, coTags: [i.tagCode, h.tagCode] });
     await ageUsage(u.id, 3 * 60);
     expect((await preview(h.visitId)).usages ?? []).toEqual([]);
     expect((await pay(h)).status).toBe(200);

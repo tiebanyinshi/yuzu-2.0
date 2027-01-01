@@ -26,6 +26,7 @@ import { loadRoomCenterRules } from './room-center-fees';
 import { roomCategoryOf } from './room-center-ops';
 import { roomFeeCards } from './room-fee-board';
 import { loadWaitViews } from './room-waits';
+import { roomDocumentVisitSql } from './usage-payer';
 import { getUsage, loadUsageRules } from './usages';
 import { loadVipQueueStates } from './vip-queue-state';
 
@@ -280,10 +281,10 @@ export async function roomUsageForPrint(db: Db, deps: Deps, spaceId: number, act
   const cat = await roomCategoryOf(db, f.space);
 
   // 优先查找开着的使用单（派对房 / 轰趴房 / 娱乐室）
-  const [openUsage] = await db<{ id: number; memberId: number | null; memberName: string | null; guestLabel: string; openedByName: string }[]>`
-    SELECT u.id, v.member_id, m.name AS member_name, v.guest_label, coalesce(st.display_name, st.username, '前台') AS opened_by_name
+  const [openUsage] = await db<{ id: number; memberId: number | null; memberName: string | null; guestLabel: string; tagCode: string; openedByName: string }[]>`
+    SELECT u.id, v.member_id, m.name AS member_name, v.guest_label, h.code AS tag_code, coalesce(st.display_name, st.username, '前台') AS opened_by_name
     FROM space_usages u
-    JOIN visits v ON v.id = u.visit_id
+    JOIN visits v ON v.id = ${roomDocumentVisitSql(db)} JOIN hand_tags h ON h.id = v.tag_id
     LEFT JOIN members m ON m.id = v.member_id
     LEFT JOIN staff st ON st.id = u.opened_by
     WHERE u.space_id = ${spaceId} AND u.store_id = ${store} AND u.closed_at IS NULL
@@ -291,7 +292,7 @@ export async function roomUsageForPrint(db: Db, deps: Deps, spaceId: number, act
 
   if (openUsage) {
     const u = await getUsage(db, Number(openUsage.id));
-    const coTags = u.people?.length ? u.people.filter((p) => !p.leftAt).map((p) => p.tagCode) : [u.tagCode];
+    const coTags = (u.people ?? []).filter((p) => !p.leftAt).map((p) => p.tagCode);
     let pricingLabel = '不另收房费';
     let feeLabel: string | null = null;
     let plannedEnd: string | null = null;
@@ -325,10 +326,10 @@ export async function roomUsageForPrint(db: Db, deps: Deps, spaceId: number, act
       businessType: f.space.businessType,
       guestsCount: u.guests,
       openedAt: u.openedAt,
-      tagCode: u.tagCode,
-      guestName: printName(actor, { ...openUsage, tagCode: u.tagCode }),
+      tagCode: openUsage.tagCode,
+      guestName: printName(actor, openUsage),
       memberGradeLabel: await printGrade(db, actor, openUsage.memberId, today),
-      coTags: [...new Set([u.tagCode, ...coTags])],
+      coTags: [...new Set([openUsage.tagCode, ...coTags])],
       pricingLabel,
       feeLabel,
       plannedEnd,

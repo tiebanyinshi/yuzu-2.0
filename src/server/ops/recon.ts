@@ -44,6 +44,7 @@ import { listRedemptions } from '../modules/platform-redemptions';
 import { loadSettings } from '../modules/settings';
 import { listShifts } from '../modules/shifts';
 import { technicianReport, technicianTextSql } from '../modules/technicians';
+import { roomDocumentVisitSql } from '../modules/usage-payer';
 import { consistencyChecks, type CheckLine } from './consistency';
 import { computeFingerprint } from './fingerprint';
 import { storeIn } from '../lib/store-context';
@@ -341,7 +342,7 @@ async function readDay(tx: Tx, date: string, today: string, from: Date, to: Date
     SELECT u.usage_no, sp.code AS space_code, sp.display_name AS space_name, sp.business_type, ht.code AS tag_code, u.guests,
            u.opened_at, so.display_name AS opened_by, u.closed_at, sc.display_name AS closed_by, u.status, u.close_kind, u.close_reason, u.note,
            u.business_date::text AS business_date
-    FROM space_usages u JOIN spaces sp ON sp.id = u.space_id JOIN visits v ON v.id = u.visit_id JOIN hand_tags ht ON ht.id = v.tag_id
+    FROM space_usages u JOIN spaces sp ON sp.id = u.space_id JOIN visits v ON v.id = ${roomDocumentVisitSql(tx)} JOIN hand_tags ht ON ht.id = v.tag_id
     JOIN staff so ON so.id = u.opened_by LEFT JOIN staff sc ON sc.id = u.closed_by
     WHERE (u.business_date = ${date} OR (u.closed_at >= ${from} AND u.closed_at < ${to})) AND ${storeIn(tx, 'u.store_id')}
     ORDER BY u.opened_at, u.id`;
@@ -1018,7 +1019,7 @@ export async function buildDailyRecon(sql: Sql, config: AppConfig, date: string,
       '  05-交班.csv         当天的班次、反结账退现金与长短款',
       '  06-技师业绩.csv     每位技师的钟数、点钟 / 轮钟、金额与提成（与部门参考表同一口径，提成按结账时刻的提成规则），与钟房的钟单核对',
       '  07-客房与押金.csv   当天的入住、房费、换房、退房、夜审与押金的收、退（押金是负债，不算营业额；房费随手牌结账），与客房登记、押金袋核对',
-      '  08-使用单.csv       派对房、宠物轰趴房、娱乐室当天开的与当天结束的使用单（房间、使用人手牌、开单与结束、时长、经办人、撤单原因）；场次费在结账单里',
+      '  08-使用单.csv       派对房、宠物轰趴房、娱乐室当天开的与当天结束的使用单（房间、使用人手牌（开房计时房取当前或结束时的主手牌）、开单与结束、时长、经办人、撤单原因）；场次费在结账单里',
       '  09-退款单.csv       当天开的退款单（离店后部分退款），每项一行：原结账单、退的份数与金额、退款方式与商户后台的退款单号、经办人、原因；当天作废的写明（不算营业额）',
       '  10-券.csv           当天的发券（手动、无记名、开卡礼、升级礼、生日礼、充值赠券）与券的变动（用券、反结账退回、作废）；券码只显示后 4 位',
       '  11-储值退回.csv     当天的退储值单：每一行一笔原收款（充值按原收款方式退，期初余额与合并转入按员工选的方式），退款方式与商户后台的退款单号（线上充值交给门店系统原路退回的写明）、扣回的赠金、经办人与授权人、原因；退的现金记在所选钱箱当班的班次',

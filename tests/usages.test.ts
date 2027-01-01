@@ -328,6 +328,7 @@ test('操作编号与并发', async ({ step }) => {
 });
 
 test('自检、对账包、列表', async ({ step }) => {
+  let switched: { usageNo: string; tagCode: string };
   await step('自检：离店客人还有开着的使用单时报出来', async () => {
     const g = await enter();
     await freeUp('X201');
@@ -345,6 +346,11 @@ test('自检、对账包、列表', async ({ step }) => {
         throw rollback;
       }),
     ).rejects.toBe(rollback);
+    // 同一张单更换主手牌后结束，复用下方的每日导出核对，避免再跑一次整库自检。
+    const next = await enter();
+    expect((await api(ctx.app, ctx.clerk, 'POST', `/api/usages/${u.id}/guests`, { clientKey: randomUUID(), tagCode: next.tagCode })).status).toBe(200);
+    expect((await api(ctx.app, ctx.clerk, 'POST', `/api/usages/${u.id}/payer`, { clientKey: randomUUID(), visitId: next.visitId })).status).toBe(200);
+    switched = { usageNo: u.usageNo, tagCode: next.tagCode };
     expect((await end(u.id)).status).toBe(200);
     expect((await usageCheck()).ok).toBe(true);
   });
@@ -358,6 +364,7 @@ test('自检、对账包、列表', async ({ step }) => {
     const recon = await buildDailyRecon(ctx.sql, ctx.config, today!.d);
     const f08 = recon.files.find((f) => f.name === '08-使用单.csv')!.content;
     expect(f08).toContain('使用单,房间,名称,业态,使用人手牌');
+    expect(f08).toContain(`${switched.usageNo},X201,合成派对房,派对房,${switched.tagCode},4,`);
     expect(f08).toContain('开错了房间');
     expect(f08).toContain('使用人结账');
     expect(f08).toContain('撤销来访');
