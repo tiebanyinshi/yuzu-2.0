@@ -203,6 +203,44 @@ test('杯贴打到标签机', async ({ step }) => {
     expect((await api(ctx.app, ctx.owner, 'PUT', url, pending)).body).toEqual(cancelled.body);
     expect(await get()).toBeUndefined();
   });
+  await step('ESC/POS 标签机（TM-L100）登记 50×70 + 切纸与左边距后，发布 50×70 版式即自动生效', async () => {
+    const l100Id = await device({
+      code: 'LBL-SB-20',
+      name: '水吧TM-L100',
+      kind: 'label_printer',
+      brand: '爱普生',
+      model: 'TM-L100',
+      host: escLabel.host,
+      port: escLabel.port,
+      options: { labelLanguage: 'escpos', labelWidthMm: 50, labelHeightMm: 70, labelCut: 'cut', labelLeftMarginMm: 4, labelGapMm: 2 },
+    });
+    const list = (await api(ctx.app, ctx.owner, 'GET', '/api/devices')).body as { id: number; options: Record<string, unknown> }[];
+    expect(list.find((d) => d.id === l100Id)?.options).toMatchObject({
+      labelLanguage: 'escpos',
+      labelWidthMm: 50,
+      labelHeightMm: 70,
+      labelCut: 'cut',
+      labelLeftMarginMm: 4,
+      labelGapMm: 2,
+    });
+    await checkDevicesOnce(ctx);
+    const portraitUrl = '/api/admin/print-design/portrait';
+    const portraitLayout = originalLayout('portrait');
+    const pub = await api(ctx.app, ctx.owner, 'PUT', portraitUrl, { clientKey: randomUUID(), action: 'publish', version: 0, layout: portraitLayout, storeId: 1 });
+    expect(pub.status, JSON.stringify(pub.body)).toBe(200);
+    const before = escLabel.jobs.length;
+    const res = await printDoc({ type: 'cup_labels', orderNo }, l100Id);
+    expect(res.status, JSON.stringify(res.body)).toBe(200);
+    await waitForDeviceJobs();
+    expect((await getJob(res.body.id)).status).toBe('done');
+    await new Promise((r) => setTimeout(r, 50));
+    expect(escLabel.jobs.length).toBe(before + 1);
+    const sent = escLabel.jobs.at(-1)!;
+    expect(sent.includes(Buffer.from([0x1d, 0x76, 0x30, 0x00]))).toBe(true);
+    expect(count(sent, Buffer.from([0x1d, 0x56, 0x42, 0x00]))).toBe(2);
+    expect(count(sent, NEXT_LABEL)).toBe(0);
+    expect((await api(ctx.app, ctx.owner, 'PUT', portraitUrl, { clientKey: randomUUID(), action: 'disable', version: 1, layout: portraitLayout, storeId: 1 })).status).toBe(200);
+  });
   await step('杯贴不能打到小票机，别的单据不能打到标签机；没有这一单 404；要「打印单据到小票机」', async () => {
     const toReceipt = await printDoc({ type: 'cup_labels', orderNo }, receiptId);
     expect(toReceipt.status).toBe(422);

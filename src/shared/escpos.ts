@@ -99,6 +99,12 @@ export class EscPosWriter {
     this.out.push(0x1b, 0x45, on ? 1 : 0);
     return this;
   }
+  /** 左边距（GS L nL nH，单位点；标准模式下行首生效） */
+  leftMargin(dots: number) {
+    const n = Math.min(65535, Math.max(0, Math.round(dots)));
+    this.out.push(0x1d, 0x4c, n & 0xff, (n >> 8) & 0xff);
+    return this;
+  }
   /** 行距（ESC 3 n，单位点；杯贴按行数排版用） */
   lineSpacing(dots: number) {
     this.out.push(0x1b, 0x33, Math.min(255, Math.max(0, Math.round(dots))));
@@ -124,6 +130,16 @@ export class EscPosWriter {
   /** 走纸后半切（GS V 66 n） */
   cut() {
     this.out.push(0x1d, 0x56, 0x42, 0x03);
+    return this;
+  }
+  /** 走到切刀位后再多走 extraDots 点并半切（GS V 66 n） */
+  cutAt(extraDots = 0) {
+    this.out.push(0x1d, 0x56, 0x42, Math.min(255, Math.max(0, Math.round(extraDots))));
+    return this;
+  }
+  /** 黑标寻标走到切刀位并半切（爱普生 TM-L100：FS ( L fn=66 + GS V 1） */
+  blackMarkCut() {
+    this.out.push(0x1c, 0x28, 0x4c, 0x02, 0x00, 0x42, 0x31, 0x1d, 0x56, 0x01);
     return this;
   }
   /** 一整行的分隔线 */

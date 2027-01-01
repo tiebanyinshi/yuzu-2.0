@@ -166,6 +166,14 @@ export interface DeviceRegistry {
   };
 }
 
+export const LABEL_CUT_MODES = ['none', 'cut', 'black_mark'] as const;
+export type LabelCutMode = (typeof LABEL_CUT_MODES)[number];
+export const LABEL_CUT_MODE_LABELS: Record<LabelCutMode, string> = {
+  none: '走纸不切（间隙自定位 / 得力 GE231 等）',
+  cut: '定长自动切纸（爱普生 TM-L100 无底纸 / 连续纸）',
+  black_mark: '黑标寻标切纸（爱普生 TM-L100 背面黑标纸）',
+};
+
 export interface DeviceOptions {
   registry?: DeviceRegistry;
   /** 软删除前的状态。保留编号、操作查回和打印历史。 */
@@ -180,6 +188,12 @@ export interface DeviceOptions {
   /** 标签机：标签尺寸（毫米） */
   labelWidthMm?: number;
   labelHeightMm?: number;
+  /** ESC/POS 标签机：切纸方式（默认 none 走纸不切；TM-L100 可选定长切或黑标寻标切） */
+  labelCut?: LabelCutMode;
+  /** ESC/POS 标签机：左边距校正（毫米，0–20；如 50mm 标签放进 TM-L100 58mm 槽填 4） */
+  labelLeftMarginMm?: number;
+  /** ESC/POS 标签机：定长切纸时每张标签间的间隙高度（毫米，0–10；无底纸填 0，模切纸填 2） */
+  labelGapMm?: number;
 }
 
 export interface Device {
@@ -714,7 +728,7 @@ export const DEVICE_MODEL_PRESETS: readonly DeviceModelPreset[] = [
     model: 'TM-L100',
     kind: 'label_printer',
     connection: 'network',
-    options: { labelLanguage: 'escpos', labelWidthMm: 58, labelHeightMm: 40 },
+    options: { labelLanguage: 'escpos', labelWidthMm: 58, labelHeightMm: 40, labelCut: 'cut' },
     note: '',
   },
 ];

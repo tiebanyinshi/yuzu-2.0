@@ -3,7 +3,7 @@
 // 中文按 GB18030 编码：用 Node 自带的 GB18030 解码表反查（不加依赖）；表里没有的字（四字节区的生僻字、表情）打「?」。
 // v0.7.21 做了测试页、测试标签需要的指令；业务单据（结账单、退款单、交班表、日结单）的版式在 slips.ts（v0.7.28）。
 
-import type { DeviceErrorCode } from '@shared/devices';
+import type { DeviceErrorCode, LabelCutMode } from '@shared/devices';
 
 import { columnsOf, encodeGb18030, EscPosWriter } from '@shared/escpos';
 export { columnsOf, encodeGb18030, textWidth } from '@shared/escpos';
@@ -65,10 +65,44 @@ export function buildTestPage(info: TestPageInfo): Buffer {
 }
 
 /** 测试标签：芯烨 TSPL（中文字库 TSS24.BF2）或 ESC/POS（爱普生 TM-L100） */
-export function buildTestLabel(info: TestPageInfo & { labelLanguage?: 'tspl' | 'escpos'; labelWidthMm?: number; labelHeightMm?: number }): Buffer {
+export function buildTestLabel(
+  info: TestPageInfo & {
+    labelLanguage?: 'tspl' | 'escpos';
+    labelWidthMm?: number;
+    labelHeightMm?: number;
+    labelCut?: LabelCutMode;
+    labelLeftMarginMm?: number;
+    labelGapMm?: number;
+  },
+): Buffer {
   if (info.labelLanguage === 'escpos') {
-    const p = new EscPos().init().align(1).bold(true).line(info.storeName).bold(false).line('测试标签');
-    p.line(`${info.device.code} · ${info.device.area}`).line(info.printedAt);
+    const leftMm = Math.max(0, Math.round(info.labelLeftMarginMm ?? 0));
+    const gapMm = Math.max(0, Math.round(info.labelGapMm ?? 0));
+    const p = new EscPos().init();
+    if (leftMm > 0) p.leftMargin(leftMm * 8);
+    p.align(leftMm > 0 ? 0 : 1)
+      .bold(true)
+      .line(info.storeName)
+      .bold(false)
+      .line(info.labelWidthMm && info.labelHeightMm ? `测试标签 ${info.labelWidthMm}×${info.labelHeightMm}mm` : '测试标签');
+    p.line(`${info.device.code} · ${info.device.area}`);
+    let lines = 3;
+    if (leftMm > 0 || gapMm > 0) {
+      p.line(`左边距 ${leftMm}mm · 间隙 ${gapMm}mm`);
+      lines += 1;
+    }
+    p.line(info.printedAt);
+    lines += 1;
+    if (info.labelCut === 'black_mark') return p.blackMarkCut().bytes();
+    if (info.labelCut === 'cut' && info.labelHeightMm) {
+      let rest = Math.max(0, (info.labelHeightMm + gapMm) * 8 - lines * 30);
+      while (rest > 0) {
+        const step = Math.min(255, rest);
+        p.feedDots(step);
+        rest -= step;
+      }
+      return p.cutAt(0).bytes();
+    }
     return p.feed(2).cut().bytes();
   }
   const w = info.labelWidthMm ?? 40;
@@ -137,7 +171,7 @@ export function decodePrintedText(buf: Buffer): string {
     if (b === 0x1b) {
       const c = buf[i + 1];
       if (c === 0x40) i += 1;
-      else if (c === 0x61 || c === 0x45 || c === 0x64 || c === 0x21 || c === 0x33) i += 2;
+      else if (c === 0x61 || c === 0x45 || c === 0x4a || c === 0x64 || c === 0x21 || c === 0x33) i += 2;
       else i += 1;
       continue;
     }
@@ -145,6 +179,7 @@ export function decodePrintedText(buf: Buffer): string {
       const c = buf[i + 1];
       if (c === 0x76 && buf[i + 2] === 0x30 && i + 7 < buf.length) i += 7 + buf.readUInt16LE(i + 4) * buf.readUInt16LE(i + 6);
       else if (c === 0x21 || c === 0x42) i += 2;
+      else if (c === 0x4c || c === 0x57) i += 3;
       else if (c === 0x56) i += buf[i + 2] === 0x41 || buf[i + 2] === 0x42 ? 3 : 2;
       else if (c === 0x28 && buf[i + 2] === 0x6b) i += 4 + (buf[i + 3] ?? 0) + (buf[i + 4] ?? 0) * 256;
       else i += 1;
@@ -153,6 +188,7 @@ export function decodePrintedText(buf: Buffer): string {
     if (b === 0x1c) {
       const c = buf[i + 1];
       if (c === 0x21) i += 2;
+      else if (c === 0x28 && buf[i + 2] === 0x4c) i += 4 + (buf[i + 3] ?? 0) + (buf[i + 4] ?? 0) * 256;
       else i += 1;
       continue;
     }

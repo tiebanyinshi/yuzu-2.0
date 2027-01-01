@@ -52,9 +52,26 @@ export function rgbaToMono(rgba: Uint8ClampedArray, width: number, height: numbe
   return { width, height, bytes };
 }
 
+/** 在单色位图左侧补白字节列（1 字节 = 8 点 = 1 毫米，兼容不认 GS L 的光栅固件） */
+export function padRasterLeft(img: { width: number; height: number; bytes: Uint8Array }, leftBytes: number) {
+  const pad = Math.max(0, Math.round(leftBytes));
+  if (pad === 0) return img;
+  const stride = img.width / 8;
+  const nextStride = stride + pad;
+  const bytes = new Uint8Array(nextStride * img.height);
+  for (let row = 0; row < img.height; row++) {
+    bytes.set(img.bytes.subarray(row * stride, (row + 1) * stride), row * nextStride + pad);
+  }
+  return { width: nextStride * 8, height: img.height, bytes };
+}
+
 // 空白行转走纸，带内容的行按条带送出，不截断超过任务上限的票据。
-export function encodeRasterEscPos(img: { width: number; height: number; bytes: Uint8Array }, opts: { topFeedDots?: number } = {}): EscPos | null {
-  const { bytes, width, height } = img;
+export function encodeRasterEscPos(
+  img: { width: number; height: number; bytes: Uint8Array },
+  opts: { topFeedDots?: number; leftMarginBytes?: number; trimRight?: boolean; maxBytes?: number } = {},
+): EscPos | null {
+  const target = opts.leftMarginBytes ? padRasterLeft(img, opts.leftMarginBytes) : img;
+  const { bytes, width, height } = target;
   const p = new EscPos().init();
   if (opts.topFeedDots && opts.topFeedDots > 0) p.feedDots(opts.topFeedDots);
   const stride = width / 8;
@@ -64,10 +81,29 @@ export function encodeRasterEscPos(img: { width: number; height: number; bytes: 
     let end = start + 1;
     while (end < height && end - start < 255 && blank(end) === skip) end++;
     if (skip) p.feedDots(end - start);
-    else p.bitmap({ width, height: end - start, bytes: bytes.subarray(start * stride, end * stride) });
+    else if (opts.trimRight) {
+      let usedStride = 1;
+      for (let row = start; row < end; row++) {
+        const base = row * stride;
+        for (let col = stride - 1; col >= usedStride; col--) {
+          if (bytes[base + col]) {
+            usedStride = col + 1;
+            break;
+          }
+        }
+      }
+      if (usedStride === stride) p.bitmap({ width, height: end - start, bytes: bytes.subarray(start * stride, end * stride) });
+      else {
+        const rows = end - start;
+        const trimmed = new Uint8Array(usedStride * rows);
+        for (let r = 0; r < rows; r++) trimmed.set(bytes.subarray((start + r) * stride, (start + r) * stride + usedStride), r * usedStride);
+        p.bitmap({ width: usedStride * 8, height: rows, bytes: trimmed });
+      }
+    } else p.bitmap({ width, height: end - start, bytes: bytes.subarray(start * stride, end * stride) });
     start = end;
   }
-  return p.bytes().length <= PRINT_PAYLOAD_MAX_BYTES - 2048 ? p : null;
+  const limit = opts.maxBytes ?? PRINT_PAYLOAD_MAX_BYTES - 2048;
+  return p.bytes().length <= limit ? p : null;
 }
 
 export function printRaster(layout: PrintLayout, values: PaperData) {

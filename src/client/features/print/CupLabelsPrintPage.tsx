@@ -60,24 +60,26 @@ export function CupLabelsPrintPage() {
   const head = (dd: CupLabels) => (touchill && labelPaper ? cupDestination(dd).head : dd.pickupNo !== null ? `取餐号 A${String(dd.pickupNo).padStart(3, '0')}` : dd.where);
   const meta = (dd: CupLabels) => `${dd.pickupNo !== null && dd.where ? `${dd.where} · ` : ''}${stampTextOf(dd.createdAt, session.timezone)} · ${dd.orderNo}`;
   if (labelPaper) {
-    if (touchill && d) {
+    if (d) {
       const type = labelType(labelPaper.widthMm, labelPaper.heightMm);
-      const custom = type && d.prints?.[type];
-      const pages = d.labels.map((item) => touchillCup(d, item, labelPaper, session.timezone));
-      if (pages.every((layout) => layout !== null))
-        return (
-          <PrintFrame {...frame} paper={labelPaper}>
-            {pages.map((layout, index) => (
-              <LabelBox key={index} paper={labelPaper} bleed testId="print-cup-label">
-                {custom ? (
-                  <PaperCanvas layout={custom} values={cupFields(d, d.labels[index]!, session.timezone, custom.type)} fallback={<TouchillLabel layout={layout} />} />
-                ) : (
-                  <TouchillLabel layout={layout} />
-                )}
-              </LabelBox>
-            ))}
-          </PrintFrame>
-        );
+      const custom = type ? d.prints?.[type] : undefined;
+      if (custom || touchill) {
+        const pages = d.labels.map((item) => touchillCup(d, item, labelPaper, session.timezone));
+        if (custom || pages.every((layout) => layout !== null))
+          return (
+            <PrintFrame {...frame} paper={labelPaper}>
+              {d.labels.map((item, index) => (
+                <LabelBox key={index} paper={labelPaper} bleed testId="print-cup-label">
+                  {custom ? (
+                    <PaperCanvas layout={custom} values={cupFields(d, item, session.timezone, custom.type)} fallback={pages[index] ? <TouchillLabel layout={pages[index]!} /> : undefined} />
+                  ) : (
+                    <TouchillLabel layout={pages[index]!} />
+                  )}
+                </LabelBox>
+              ))}
+            </PrintFrame>
+          );
+      }
     }
     const t = labelTextScale(labelPaper);
     return (

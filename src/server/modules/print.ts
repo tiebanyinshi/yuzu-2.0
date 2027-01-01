@@ -9,7 +9,7 @@
 import type { FastifyInstance, FastifyRequest } from 'fastify';
 import { z } from 'zod';
 import { businessDateOf, ISO_DATE } from '@shared/business-date';
-import { isDocJobKind, PRINT_PAYLOAD_MAX_BYTES, type DeviceJob, type DeviceJobKind } from '@shared/devices';
+import { isDocJobKind, PRINT_PAYLOAD_MAX_BYTES, type DeviceJob, type DeviceJobKind, type DeviceOptions } from '@shared/devices';
 import { INSTANCE_LABELS } from '@shared/instance';
 import { can } from '@shared/permissions';
 import { PRINT_PRINTER_KINDS, printerKindOf, type CheckoutPrint, type CheckoutPrintLine, type PrintDoc, type PrintPrinter, type PrintPrinterKind } from '@shared/print';
@@ -131,13 +131,7 @@ export async function checkoutForPrint(db: Db, id: number): Promise<CheckoutPrin
 // ───────────────────────── 业务单据打到小票机（v0.7.28） ─────────────────────────
 
 /** 设备登记的打印设置（devices.options） */
-interface PrinterOptions {
-  touchill?: boolean;
-  paperWidth?: 58 | 80;
-  labelLanguage?: 'tspl' | 'escpos';
-  labelWidthMm?: number;
-  labelHeightMm?: number;
-}
+type PrinterOptions = Pick<DeviceOptions, 'touchill' | 'paperWidth' | 'labelLanguage' | 'labelWidthMm' | 'labelHeightMm' | 'labelCut' | 'labelLeftMarginMm' | 'labelGapMm'>;
 /** 标签打印机的标签：没填的按登记时的默认（TSPL、40 × 30 毫米，devices.ts） */
 const labelOf = labelSpecOf;
 
