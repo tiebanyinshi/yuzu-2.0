@@ -448,7 +448,7 @@ export async function updateTableSession(deps: Deps, id: number, raw: unknown, c
       action: 'table_update',
       targetType: 'table_session',
       targetId: id,
-      detail: { sessionNo: s.sessionNo, guests: input.guests, guestLabel: input.guestLabel, memberId: input.memberId ?? null },
+      detail: { sessionNo: s.sessionNo, guests: { from: s.guests, to: input.guests }, guestLabel: input.guestLabel, memberId: input.memberId ?? null },
       businessDate: await businessDate(tx, deps, ctx.at ?? new Date()),
     });
   });

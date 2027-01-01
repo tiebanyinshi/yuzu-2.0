@@ -188,6 +188,9 @@ test('开台、点单、转台、退菜、撤台', async ({ step }) => {
     expect((await api(ctx.app, ctx.clerk, 'PUT', `/api/dining/tables/sessions/${s.id}`, { guests: 4, guestLabel: '张总一行' })).body).toMatchObject({ guests: 4, guestLabel: '张总一行' });
     // 撤掉刚开的空台
     expect((await api(ctx.app, ctx.clerk, 'POST', `/api/dining/tables/sessions/${other.id}/cancel`, { reason: '开错桌' })).body.status).toBe('cancelled');
+    // 操作记录里有改前改后：按人数收的茶位、纸巾会不会少收，事后看得出谁改少的
+    const [log] = await ctx.sql<{ detail: unknown }[]>`SELECT detail FROM audit_logs WHERE action = 'table_update' AND target_id = ${String(s.id)} ORDER BY id DESC LIMIT 1`;
+    expect(log!.detail).toMatchObject({ guests: { from: 3, to: 4 }, guestLabel: '张总一行' });
   });
   await step('退菜：作废明细、出品单已退、沽清加回；有没结的菜不能撤台，退完可以撤', async () => {
     const s = (await open(table['包1']!, { guests: 6 })).body;
