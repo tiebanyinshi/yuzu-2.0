@@ -27,7 +27,7 @@ import { useEffect, useMemo, useRef, useState } from 'react';
 import { useQueries, useQuery, useQueryClient } from '@tanstack/react-query';
 import { Navigate, useNavigate, useSearchParams } from 'react-router';
 import type { CheckoutDetail } from '@shared/checkout';
-import { DEFAULT_DINING_RULES, type PendingDish, type TableSessionDetail } from '@shared/dining';
+import { DEFAULT_DINING_RULES, type PendingDish, type TableSessionDetail, type TablesBoard } from '@shared/dining';
 import type { TableActionResult } from '@shared/dining-v8115';
 import type { FrontdeskBoard } from '@shared/frontdesk';
 import { tableTodos } from '@shared/frontdesk-v8117';
@@ -48,7 +48,7 @@ import { Kbd, Notice, Skeleton } from '../../components/ui';
 import { NoPaperNotice } from '../dining/NoPaperNotice';
 import { TableCheckoutDialog } from '../dining/TableCheckoutDialog';
 import { CheckoutRecordsDialog } from '../frontdesk/CheckoutDialog';
-import { tableSessionKey, useDiningMenu, useServerNow, useTableSession, useTablesBoard } from '../dining/queries';
+import { tablesKey, tableSessionKey, useDiningMenu, useServerNow, useTableSession, useTablesBoard } from '../dining/queries';
 import { DeskPresenceNote } from '../frontdesk/DeskPresence';
 import { PendingPanel, useFrontdeskOp, useFrontdeskPending } from '../frontdesk/pending';
 import { useShiftReady } from '../shift/ShiftGate';
@@ -111,6 +111,7 @@ import {
   type TileFilter,
   type TileState,
 } from './tableDeskModel';
+import { withOpenedTable } from './deskFresh';
 import { DetailBox, Legend, RecentBox, TABLE_RULES, TableTile, WatchBox, ZoneHead, type Recent, type WatchItem } from './tableDeskSide';
 import { autoFocusField } from '../../lib/keysMode';
 
@@ -323,6 +324,8 @@ export function TableDeskPage() {
   const submitOpen = async (tableId: number, body: Record<string, unknown>, summary: string) => {
     await focusOn(tableId, null);
     const d = await live.current.openOp.submit((key) => ({ url: '/api/dining/tables/open', body: { clientKey: key, ...body }, tagCodes: tag(tableId), summary, amount: null }));
+    // 先放进看板：紧接着按 F5、回车点菜认得是刚开的这一桌（deskFresh.ts）
+    if (d) qc.setQueryData<TablesBoard>(tablesKey, (b) => b && withOpenedTable(b, d));
     refresh();
     return d;
   };

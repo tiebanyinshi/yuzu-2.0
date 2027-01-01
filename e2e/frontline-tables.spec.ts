@@ -30,6 +30,7 @@ import { formatYuan } from '../src/shared/money';
 import { DEMO_PASSWORD } from '../src/server/seed';
 import { ensureDish as fixtureDish, offDish } from './dish-fixture';
 import { expectFits } from './fits';
+import { holdBoard } from './hold-board';
 import { passPortal } from './portal';
 import { useKitchenScreen } from './kitchen-screen';
 import { closeShiftAtExpected } from './shift';
@@ -367,6 +368,32 @@ test.describe('前端线 · 桌台（新版）', () => {
     }
   });
 
+  // 1 月 1 日内测复盘，2027-01-01：开完台、看板还没取回来就按 F5，说「没有在用餐」
+  test('开完台看板还没刷新就按 F5：认得是刚开的这一桌', async ({ page }, testInfo) => {
+    test.skip(testInfo.project.name !== '门店电脑', '会开台，只在门店电脑尺寸跑一次');
+    await login(page, 'linlan');
+    const ctx: Ctx = { tablesEnabled: null, visits: [], checkouts: [] };
+    let release = async () => {};
+    try {
+      await setUp(page, ctx);
+      await page.goto(NEW_URL);
+      await expect(page.getByTestId(`tables-tile-${C1}`)).toHaveAttribute('data-state', 'free');
+      await typeEnter(page, C1);
+      await expect(page.getByTestId('tables-ask')).toContainText(`开台 ${C1}`);
+      release = await holdBoard(page, '/api/dining/tables');
+      await typeEnter(page, '2');
+      await expect(page.getByTestId('tables-recent')).toContainText(`${C1} 已开台，2 位`);
+      await expect(page.getByTestId(`tables-tile-${C1}`)).toHaveAttribute('data-state', 'open');
+      await page.keyboard.press('F5');
+      await expect(page.getByTestId('tables-ask')).toContainText(C1);
+      await expect(page.getByText('没有在用餐')).toHaveCount(0);
+      await page.keyboard.press('Escape');
+    } finally {
+      await release();
+      await tearDown(page, ctx);
+    }
+  });
+
   test('没有手牌的客人也开得了散桌；主牌客人桌上没结的餐费，收银台提醒、点一下（或敲桌号）就到那张桌', async ({ page }, testInfo) => {
     test.skip(testInfo.project.name !== '门店电脑', '会登记、开台、点单，只在门店电脑尺寸跑一次');
     test.setTimeout(150_000);
@@ -413,6 +440,8 @@ test.describe('前端线 · 桌台（新版）', () => {
 
       // 客人只报桌号：收银台敲桌号回车也到那张桌
       await page.goto('/crm/cashier');
+      // 手牌板取回来以后再敲：没取回来时按回车，页面只提示「手牌还在取，再按一次回车」，不跳（#537 P2）
+      await expect(page.getByTestId('cashier-desk')).toContainText('未结合计');
       await page.getByTestId('cashier-search').fill(T1);
       await page.keyboard.press('Enter');
       await expect(page).toHaveURL(new RegExp(NEW_URL));

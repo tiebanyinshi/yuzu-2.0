@@ -124,6 +124,12 @@ test('代付离场：不用付钱先走，账由付钱的那张一起结', async
     const moved = await visitTag(a!);
     expect(moved).toMatchObject({ code: 'P001离', status: 'open' });
     expect(moved.ticketEndAt).not.toBeNull();
+    const flow = (await api(ctx.app, ctx.clerk, 'GET', '/api/dashboard')).body.inStore;
+    expect(flow.count).toBe(3);
+    expect(flow.hereToday + flow.hereEarlier).toBe(2);
+    const longest = (await api(ctx.app, ctx.clerk, 'GET', '/api/reports/duty')).body.longStays;
+    expect(longest).toHaveLength(2);
+    expect(longest).not.toContainEqual(expect.objectContaining({ visitId: a }));
     expect(moved.billLockedAt).not.toBeNull();
     const changes = await ctx.sql<{ reason: string }[]>`SELECT reason FROM visit_tag_changes WHERE visit_id = ${a}`;
     expect(changes.map((c) => c.reason)).toEqual(['代付离场，手牌收回']);
@@ -194,10 +200,16 @@ test('代付离场：不用付钱先走，账由付钱的那张一起结', async
     expect((await payBy(a!, b!)).status).toBe(200);
     // 不带上也不留下：拒绝
     expect(code(await checkout([b!]))).toBe('PAY_BY_FOLLOWER_MISSING');
+    const here = async () => {
+      const flow = (await api(ctx.app, ctx.clerk, 'GET', '/api/dashboard')).body.inStore;
+      return flow.hereToday + flow.hereEarlier;
+    };
+    const before = await here();
     const qa = await quote(a!);
     const r = await checkout([b!], { stays: [{ visitId: a!, amount: qa.currentDueCents }] });
     expect(r.status, JSON.stringify(r.body)).toBe(200);
     expect(await statusOf([a!, b!])).toEqual(['open', 'settled']);
+    expect(await here()).toBe(before - 1);
     const held = await ctx.sql<{ amount: number; kind: string; payerNote: string | null }[]>`
       SELECT amount, kind, payer_note FROM tag_deposits WHERE visit_id = ${a!} AND status = 'held'`;
     expect(held).toEqual([{ amount: qa.currentDueCents, kind: 'current_bill_prepay', payerNote: expect.stringContaining('P031') }]);

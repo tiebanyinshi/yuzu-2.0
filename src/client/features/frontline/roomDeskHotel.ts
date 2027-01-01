@@ -9,8 +9,9 @@
  * 预约页「去开房」带来的预约：回车入住时手牌、人数、称呼照预约带上，入住记到这张预约（bookingId）。
  */
 import { useEffect, useRef } from 'react';
+import { useQueryClient } from '@tanstack/react-query';
 import { formatYuan } from '@shared/money';
-import type { RoomCard as Room } from '@shared/room-center';
+import type { RoomCard as Room, RoomCenterBoard } from '@shared/room-center';
 import type { BookingDetail } from '@shared/bookings';
 import { HOUSEKEEPING_LABELS, HOUSEKEEPING_SOURCE_LABELS, MAX_HOUSEKEEPING_NOTE, type Housekeeping, type RoomQuote, type StayCheckoutPreview, type StayDetail } from '@shared/rooms';
 import { MAX_USAGE_GUESTS, MAX_USAGE_NOTE, usagePrimary, type UsageDetail } from '@shared/usages';
@@ -20,7 +21,8 @@ import { useToast } from '../../components/Toast';
 import { formatDateTime, formatTime } from '../../lib/utils';
 import { useFrontdeskOp } from '../frontdesk/pending';
 import { triggerRoomAutoPrint } from '../print/silentPrint';
-import { roomUrl } from './roomQueries';
+import { withCheckedIn, withUsage } from './deskFresh';
+import { roomCenterKey, roomUrl } from './roomQueries';
 import type { RoomHolds } from './roomDeskHolds';
 import { bookingCheckin, hotelStateTargets, hotelStateText, parseGuests } from './roomDeskMerge';
 import { askNote, askTag as askTagFor, isPartyHost, roomName, tagLike, type RoomTalk } from './roomDeskModel';
@@ -70,6 +72,13 @@ export function useHotelOps(sel: Room | null, c: HotelCtx) {
   const cancel = useUsageOp('usage_cancel', { usageId: usage?.id ?? null }, c.staffName);
   const checkin = useFrontdeskOp<StayDetail>({ type: 'room_checkin', visitId: null, roomId: sel?.hotel?.id ?? null, staffName: c.staffName, pick: (f) => (f.type === 'room_checkin' ? f.stay : null) });
   const close = useFrontdeskOp<StayDetail>({ type: 'room_close', visitId: null, stayId: stay?.id ?? null, staffName: c.staffName, pick: (f) => (f.type === 'room_close' ? f.stay : null) });
+
+  const qc = useQueryClient();
+  /** 开单、加人、入住成功：先放进看板再重取，紧接着按 F6 认得是刚开的这一间（deskFresh.ts） */
+  const show = (to: (b: RoomCenterBoard) => RoomCenterBoard) => {
+    qc.setQueryData<RoomCenterBoard>(roomCenterKey, (b) => b && to(b));
+    c.refresh();
+  };
 
   /** 门店系统说有预订、不让直接开的那几间（刚约的、跨营业日的，页面上还看不到）：再开时先问一句占不占 */
   const refused = useRef(new Set<number>());
@@ -171,7 +180,7 @@ export function useHotelOps(sel: Room | null, c: HotelCtx) {
       amount: null,
     }));
     if (!u) return null;
-    c.refresh();
+    show((b) => withUsage(b, u));
     // JG59：照价格表开的（服务端记了价格表的快照）写「照价格表算」，价格表写不收的写不收
     const how = u.price ? (u.price.mode === 'free' ? '价格表写的是不收，结束不挂房费，' : '照价格表算，') : r.usagePriced ? '按店里的计费规则算，' : null;
     if (r.spaceId !== null) triggerRoomAutoPrint(`/print/room-usage/${r.spaceId}`, `${r.businessType || '包房'}开房单`, toast);
@@ -270,7 +279,7 @@ export function useHotelOps(sel: Room | null, c: HotelCtx) {
   const sendPeople = async (r: Room, url: string, body: Record<string, unknown>, summary: string, perPerson: boolean) => {
     const done = await people.submit((key) => ({ url, body: { clientKey: key, ...body }, tagCodes: [`房 ${r.code}`], summary, amount: null }));
     if (!done) return;
-    c.refresh();
+    show((b) => withUsage(b, done));
     const n = (done.people ?? []).filter((p) => p.leftAt === null).length;
     c.say(
       `${roomName(r)}：${summary}`,
@@ -373,7 +382,7 @@ export function useHotelOps(sel: Room | null, c: HotelCtx) {
       amount: null,
     }));
     if (!d) return;
-    c.refresh();
+    show((b) => withCheckedIn(b, d));
     if (bk) c.bookingDone();
     c.say(
       `${roomName(r)}入住${stay ? (stay === 'clock' ? '（钟点）' : '（过夜）') : ''}，${formatYuan(rate)} 挂到手牌 ${tag}`,

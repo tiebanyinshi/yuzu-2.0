@@ -148,8 +148,8 @@ function hashedPayload<T extends Record<string, unknown>>(payload: T, optional: 
 }
 
 async function loadCheckin(db: Db, key: string, replayed: boolean): Promise<CheckinResult> {
-  const rows = await db<{ id: number; visitNo: string; tagCode: string; zone: TagZone; groupNo: string | null }[]>`
-    SELECT v.id, v.visit_no, t.code AS tag_code, v.zone, g.group_no
+  const rows = await db<(CheckinResult['visits'][number] & { groupNo: string | null })[]>`
+    SELECT v.id, v.visit_no, t.code AS tag_code, v.zone, v.bill_id, v.group_id, v.checked_in_at, g.group_no
     FROM visits v JOIN hand_tags t ON t.id = v.tag_id LEFT JOIN visit_groups g ON g.id = v.group_id
     WHERE v.checkin_key = ${key} ORDER BY v.id`;
   // 这次发牌顺带标成「已到店」的预约（8.1.15）：到店时刻就是发牌时刻、挂的是这次发的牌；之后在「预约」页点到店的时刻更晚，不算

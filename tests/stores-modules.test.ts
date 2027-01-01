@@ -3,6 +3,16 @@
 import { randomUUID } from 'node:crypto';
 import { afterAll, beforeAll, expect } from 'vitest';
 import { test } from './steps';
+import { businessDateOf, businessDayStart } from '../src/shared/business-date';
+import { shiftDate } from '../src/shared/labels';
+import { readSnapshot } from '../src/server/db';
+import { runWithStoreSet } from '../src/server/lib/store-context';
+import { dashboard } from '../src/server/modules/dashboard';
+import { checkin, cancelVisit } from '../src/server/modules/frontdesk/visits';
+import { checkout } from '../src/server/modules/frontdesk/checkout';
+import { voidCheckout } from '../src/server/modules/frontdesk/checkout-void';
+import { createIncident } from '../src/server/modules/frontdesk/incidents';
+import { checkinTag } from './desk-kit';
 import { api, createMember, login, rechargeBody, setup, type TestContext, withOwnerInStore } from './helpers';
 
 let ctx: TestContext;
@@ -109,9 +119,11 @@ test('多门店的各块', async ({ step }) => {
     expect(ftDash.todayStats.checkouts).toBe(1);
     const hqDash = (await api(ctx.app, ctx.owner, 'GET', '/api/dashboard')).body;
     expect(hqDash.todayStats.rechargePaid).toBe(100000);
+    expect(hqDash.inStore).toMatchObject({ arrivals: 0, hereToday: 0, hereEarlier: 0, personHours: 0 });
     const merged = (await api(ctx.app, ctx.owner, 'GET', '/api/dashboard?scope=all')).body;
     expect(merged.todayStats.rechargePaid).toBe(100000);
     expect(merged.todayStats.checkouts).toBe(hqDash.todayStats.checkouts + 1);
+    expect(merged.inStore).toEqual(ftDash.inStore);
     // 只能进一家店的人加 scope=all 也只看自己店的
     expect((await api(ctx.app, ftDesk, 'GET', '/api/dashboard?scope=all')).body.todayStats.rechargePaid).toBe(0);
 
@@ -161,4 +173,48 @@ test('多门店的各块', async ({ step }) => {
     const ids = new Set(hqAudit.map((a) => a.id));
     expect(ftAudit.some((a) => ids.has(a.id))).toBe(false);
   });
+});
+
+test('今日看板：本店 06 点切日，分店零点切日，按各自的来访区间累计', async () => {
+  const timeZone = ctx.config.timezone;
+  const day = shiftDate(businessDateOf(new Date(), timeZone, 6), -1);
+  const start = businessDayStart(day, timeZone, 6);
+  const at = (hours: number) => new Date(start.getTime() + hours * 3_600_000);
+  const actor = { id: ctx.ownerId, username: 'owner', displayName: '测试店主', role: 'owner' as const, duties: [], mustChangePassword: false };
+  const enter = async (hours: number, ...codes: string[]) =>
+    (await checkin(ctx, { clientKey: randomUUID(), guests: codes.map((tagCode) => ({ tagCode, zone: 'male' as const })) }, { actor, at: at(hours) })).visits;
+  // 固定在次日凌晨 02:00 看本店，分店已切日两小时。后续录入的来访不能提前计入。
+  const read = () => readSnapshot(ctx.sql, (tx) => dashboard(tx, at(20), 1, { inStore: true, timeZone }));
+  for (const who of [ctx.owner, ftDesk]) {
+    expect((await api(ctx.app, who, 'POST', '/api/frontdesk/tags/batch', { prefix: 'Z', from: 1, to: 6, width: 3, zone: 'male' })).status).toBe(200);
+  }
+  const overnight = await enter(-1, 'Z001', 'Z002');
+  const today = await enter(0, 'Z003', 'Z004');
+  await cancelVisit(ctx, today[1]!.id, { reason: '开错手牌' }, { actor, at: at(0.5) });
+  const later = await enter(1, 'Z005');
+  const visitIds = [overnight[1]!.id, later[0]!.id];
+  const pay = (hours: number) => checkout(ctx, { clientKey: randomUUID(), visitIds, expectedTotal: 99800, payments: [{ method: 'cash', amount: 99800 }] }, { actor, at: at(hours) });
+  const paid = await pay(2);
+  const away = await checkinTag(ctx, 'Z006', {}, { cookie: ctx.owner, body: { backfill: { slipNo: 'Z-006', at: at(18.5).toISOString() } } });
+  await createIncident(ctx, away.id, { clientKey: randomUUID(), kind: 'away' }, { actor, at: at(19) });
+  // 期初 2 + 到店 3 − 离场 2 = 在店 2 + 外出 1。每位贡献 20、2、20、1、1.5 人时，撤销的整段不计。
+  const expected = { arrivals: 3, hereToday: 1, hereEarlier: 1, away: 1, personHours: 44.5, differentDates: false };
+  const original = await read();
+  expect(original.today).toBe(day);
+  expect(original.inStore).toMatchObject({ ...expected, count: 3 });
+  expect(original.todayStats).toMatchObject({ guests: 2, checkouts: 1 });
+  await voidCheckout(ctx, paid.id, { reason: '收款方式记错' }, { actor, at: at(19.25) });
+  const reopened = await read();
+  expect(reopened.inStore).toMatchObject({ ...expected, count: 5 });
+  expect(reopened.todayStats).toMatchObject({ guests: 0, checkouts: 0 });
+  await pay(19.5);
+  expect((await read()).inStore).toMatchObject({ ...expected, count: 3 });
+
+  await ctx.sql`INSERT INTO store_settings (store_id, key, value) VALUES (${ft}, 'business_day_start_hour', '0'::jsonb)
+    ON CONFLICT (store_id, key) DO UPDATE SET value = excluded.value`;
+  await checkinTag(ctx, 'Z001', {}, { cookie: ftDesk, body: { backfill: { slipNo: 'Z-001', at: at(19).toISOString() } } });
+  expect((await read()).inStore).toMatchObject(expected);
+  expect((await runWithStoreSet([1, ft], read)).inStore).toMatchObject({ arrivals: 4, hereToday: 2, hereEarlier: 1, away: 1, personHours: 45.5, differentDates: true });
+  const restricted = await api(ctx.app, ftDesk, 'GET', '/api/dashboard?scope=all');
+  expect(restricted.body.inStore.away).toBe(0);
 });
