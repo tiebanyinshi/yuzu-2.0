@@ -314,6 +314,9 @@ describe('门店的日期、钟点按门店时区与门店系统的钟（店主 
       expect(lines('src/server/modules/design.ts', 'const name = `字体 ${new Date().toISOString().slice(0, 10)}`;')).toEqual([1]);
       expect(lines('src/client/features/govflow/ExpensePages.tsx', 'const today = new Date(serverNowMs()).toISOString().slice(0, 10);')).toEqual([1]);
       expect(lines('src/shared/labels.ts', 'return new Date(Date.UTC(y, m - 1, d + days)).toISOString().slice(0, 10);')).toEqual([]);
+      // UTC 的钟点写给人看（发给技师的「预计几点」差 8 小时，2026-12-31 试营业前排查）
+      expect(lines('src/server/modules/bookings.ts', 'const startLabel = startsAt.toISOString().slice(11, 16);')).toEqual([1]);
+      expect(lines('src/server/modules/bookings.ts', 'const at = startsAt.toISOString().slice(0, 19);')).toEqual([]);
     });
     await step('写死时区名、写死 +08:00 拼时刻拦下；缺省值所在的那一份放过', () => {
       expect(lines('src/server/modules/floorplans.ts', "export function f(timeZone = 'Asia/Shanghai') {}")).toEqual([1]);

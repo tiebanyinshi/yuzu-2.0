@@ -226,6 +226,8 @@ export function wrongTerms(code) {
  */
 const LOCAL_CLOCK = /\.(?:get|set)(?:Hours|Minutes|Seconds|Date|Day|Month|FullYear)\(|\.getTimezoneOffset\(/;
 const UTC_TODAY = /new Date\((?:(?:Date\.now|serverNowMs)\(\)[^)]*)?\)\.toISOString\(\)\.slice\(0,\s*10\)/;
+// 时刻的 UTC 钟点直接写给人看：发给技师的「预计几点」差了 8 小时（2026-12-31 试营业前排查）
+const UTC_CLOCK = /\.toISOString\(\)\.slice\(11\b/;
 const ZONE_LITERAL = /['"`]Asia\/Shanghai['"`]/;
 const FIXED_OFFSET = /(?:new Date|Date\.parse)\([^;]*\+08:?00/;
 const DATE_FORMATTER = /\bIntl\.DateTimeFormat\(|\.toLocale(?:Date|Time)?String\(/g;
@@ -247,6 +249,10 @@ export function storeTimeProblems(rel, code) {
         `按${server ? '服务器进程' : '这台设备'}的时区取、改钟点日子（getHours / setHours / getDate / getTimezoneOffset…）：改用 ${server ? 'lib/dates 的 todayIn / dateIn / clockIn 或 @shared/business-date 的 zonedParts / zonedTime，时区用 config.timezone（深处用 storeTimeZone()）' : 'lib/storeTime 的 storeParts / storeTimeAt / storeToday'}`,
       );
     if (UTC_TODAY.test(text)) add(`拿 UTC 的日子当今天（北京时间 0–8 点是昨天）：${server ? 'lib/dates 的 todayIn(config.timezone)' : 'lib/storeTime 的 storeToday()'}`);
+    if (UTC_CLOCK.test(text))
+      add(
+        `拿 UTC 的钟点写给人看（比北京时间早 8 小时）：${server ? '@shared/business-date 的 clockTextOf（要带日子用 zonedText），时区用 config.timezone（深处用 storeTimeZone()）' : 'lib/utils 的 formatTime'}`,
+      );
     if (ZONE_LITERAL.test(text) && rel !== STORE_TIME_HOME)
       add(
         `写死了时区名：${server ? '服务端用 config.timezone（深处用 lib/dates 的 storeTimeZone()）' : '页面用 lib/utils 的 displayTimeZone()'}，缺省值是 @shared/business-date 的 DEFAULT_STORE_TIMEZONE`,
