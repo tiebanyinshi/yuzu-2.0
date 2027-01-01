@@ -54,6 +54,7 @@ import { swipe } from './card-reader';
 import { ensureDish, ensureStation, offDish } from './dish-fixture';
 import { confirmEarlyFinish } from './early-finish';
 import { expectFits } from './fits';
+import { holdBoard } from './hold-board';
 import { clickNav } from './nav';
 import { passPortal, loginToMain as login } from './portal';
 import { dropPriceRow, makePriceRow, priceTag, setNewRoomFee } from './price-room';
@@ -1852,6 +1853,37 @@ test.describe('前端线 · 房态（新版）· 8.3.23 第三批', () => {
       if (h.rules) await send(page, 'put', '/api/admin/rooms/rules', h.rules);
     }
   });
+});
+
+// 1 月 1 日内测复盘，2027-01-01：入住完、看板还没取回来就按 F6，说「现在空闲」
+test('客房入住完看板还没刷新就按 F6：问的是刚入住的这一位退房', async ({ page }, testInfo) => {
+  test.skip(testInfo.project.name !== '门店电脑', '会建专用客房、入住，只在门店电脑尺寸跑一次');
+  test.setTimeout(90_000);
+  await login(page, 'linlan');
+  const h = await ensureHotel(page);
+  const tag = await checkin(page, 'E2E 入住马上退');
+  let release = async () => {};
+  try {
+    await page.goto(NEW_URL);
+    await expect(page.getByTestId(`room-${HOTEL_NO}`)).toBeVisible();
+    await typeEnter(page, HOTEL_NO);
+    await expect(page.getByTestId('room-detail-status')).toHaveText('空闲');
+    await page.getByTestId('room-checkin').click();
+    await expect(page.getByTestId('room-ask')).toContainText('入住 · ');
+    release = await holdBoard(page, '/api/room-center');
+    await typeEnter(page, tag);
+    await expect(page.getByTestId('room-recent')).toContainText(`挂到手牌 ${tag}`);
+    await expect(page.getByTestId('room-detail-status')).toHaveText('在用');
+    await page.keyboard.press('F6');
+    await expect(page.getByTestId('room-ask')).toContainText('退房 · ');
+    await expect(page.getByTestId('room-ask')).toContainText(`手牌 ${tag}`);
+    await page.keyboard.press('Escape');
+  } finally {
+    await release();
+    await clearHotel(page, h.roomId);
+    await releaseGuest(page, tag);
+    if (h.rules) await send(page, 'put', '/api/admin/rooms/rules', h.rules);
+  }
 });
 
 // 「新房费计价」（docs/ROOM_PRICE_TABLE.md 第 4 节）默认关、是全店的开关：每条用例里打开、收尾时一定关回去（前面收拾失败也关）

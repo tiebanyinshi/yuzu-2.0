@@ -19,6 +19,7 @@ import { expect, test, type Browser, type Page } from '@playwright/test';
 import { getJson } from './api';
 import { swipe } from './card-reader';
 import { expectFits } from './fits';
+import { holdBoard } from './hold-board';
 import { loginToMain as login } from './portal';
 import { ensureShift } from './shift';
 
@@ -42,7 +43,7 @@ interface BoardTag {
   active: boolean;
   locked: boolean;
   serviceStatus: string;
-  visit: { id: number; guestLabel: string } | null;
+  visit: { id: number; guestLabel: string; groupId: number | null } | null;
 }
 
 const boardOf = (page: Page) => getJson<{ tags: BoardTag[]; stats: { inStore: number; free: number; locked: number; groups: number; toRecover?: number } }>(page, '/api/frontdesk/board');
@@ -653,6 +654,59 @@ test.describe('前端线 · 发卡台（新版）· 发牌', () => {
       expect([sent, ids.length]).toEqual([1, 2]);
     } finally {
       for (const id of ids) await page.request.post(`/api/frontdesk/visits/${id}/cancel`, { data: { reason: 'E2E：发牌回话慢收尾' } });
+    }
+  });
+
+  // 1 月 1 日内测复盘，2027-01-01：发完牌、看板还没取回来的那一小段，F8 打开上一位客人的卡、+ 把下一位并进上一位那一组、Delete 问的是取消上一位
+  test('发完牌看板还没刷新就按 F8、Delete、+：认的都是刚发的那一位，加人并进的也是他那一组；走完撤销', async ({ page }) => {
+    await login(page, 'xiaozhou');
+    const board = await boardOf(page);
+    const first = freeTag(board.tags)!;
+    const prev = freeTag(board.tags.filter((t) => t.code !== first))!;
+    const ids: number[] = [];
+    page.on('response', async (r) => {
+      if (r.request().method() === 'POST' && new URL(r.url()).pathname === '/api/frontdesk/checkins' && r.ok()) ids.push(...((await r.json()) as { visits: { id: number }[] }).visits.map((v) => v.id));
+    });
+    const before = await page.request.post('/api/frontdesk/checkins', { data: { clientKey: randomUUID(), guests: [{ tagCode: prev, zone: 'male' }] } });
+    expect(before.ok(), await before.text()).toBe(true);
+    const prevId = ((await before.json()) as { visits: { id: number }[] }).visits[0]!.id;
+    let release = async () => {};
+    /** 敲整张牌号进接待单，回车发牌 */
+    const issue = async (code: string, hold: boolean) => {
+      await page.keyboard.type(code, { delay: 40 });
+      await expect(page.getByTestId('issue-hint')).toContainText(`回车找这张手牌：${code}`);
+      await page.keyboard.press('Enter');
+      await expect(page.getByTestId(`order-tag-${code}`)).toBeVisible();
+      if (hold) release = await holdBoard(page, '/api/frontdesk/board');
+      await page.keyboard.press('Enter');
+      await expect(page.getByText(`已发 1 张：${code}`)).toBeVisible({ timeout: 30_000 });
+    };
+    try {
+      await openDesk(page);
+      await expect(page.getByTestId(`group-${prev}`)).toHaveAttribute('aria-pressed', 'true');
+      await issue(first, true);
+      await expect(page.getByTestId(`group-${first}`)).toHaveAttribute('aria-pressed', 'true');
+      await page.keyboard.press('F8');
+      await expect(page.getByTestId('guest-card')).toContainText(first);
+      await page.keyboard.press('Escape');
+      await expect(page.getByTestId('guest-card')).toHaveCount(0);
+      await page.keyboard.press('Delete');
+      await expect(page.getByTestId('ask-panel')).toContainText(`取消手牌 ${first}？`);
+      await page.keyboard.press('Escape');
+      await expect(page.getByTestId('ask-panel')).toHaveCount(0);
+      await page.keyboard.press('+');
+      await expect(page.getByTestId('issue-hint')).toContainText(`给主牌 ${first} 这一组加人`);
+      await release();
+
+      const second = freeTag((await boardOf(page)).tags)!;
+      await issue(second, false);
+      const now = (await boardOf(page)).tags;
+      const groupOf = (code: string) => now.find((t) => t.code === code)!.visit!.groupId;
+      expect(groupOf(first)).not.toBeNull();
+      expect([groupOf(second), groupOf(prev)]).toEqual([groupOf(first), null]);
+    } finally {
+      await release();
+      for (const id of [...ids, prevId]) await page.request.post(`/api/frontdesk/visits/${id}/cancel`, { data: { reason: 'E2E：看板没刷新时按键收尾' } });
     }
   });
 
