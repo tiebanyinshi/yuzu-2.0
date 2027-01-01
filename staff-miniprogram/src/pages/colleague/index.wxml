@@ -9,12 +9,13 @@
       <image wx:if="{{avatar}}" class="hero-avatar" src="{{avatar}}" mode="aspectFill" />
       <view wx:else class="hero-avatar">{{view.initial}}</view>
       <view class="hero-name">{{view.name}}<text wx:if="{{view.head}}" class="tag neutral head">主管</text></view>
-      <view class="t-body muted">{{view.positionName}}</view>
     </view>
     <view class="card list">
       <view class="row"><view class="row-main"><view class="row-title">部门</view></view><view class="val">{{view.dept || '—'}}</view></view>
       <view class="row"><view class="row-main"><view class="row-title">岗位</view></view><view class="val">{{view.positionName || '—'}}</view></view>
+      <view wx:if="{{view.jobTitleName}}" class="row"><view class="row-main"><view class="row-title">职务</view></view><view class="val">{{view.jobTitleName}}</view></view>
       <view class="row"><view class="row-main"><view class="row-title">工号</view></view><view class="val num">{{view.empNo || '—'}}</view></view>
+      <view wx:if="{{view.hireDate}}" class="row"><view class="row-main"><view class="row-title">入职日期</view></view><view class="val num">{{view.hireDate}}</view></view>
       <view class="row"><view class="row-main"><view class="row-title">手机</view></view><view class="val num">{{view.phone || '没有留'}}<text wx:if="{{view.phone && !view.callable}}" class="lock">看不到</text></view></view>
     </view>
     <block wx:if="{{self}}">

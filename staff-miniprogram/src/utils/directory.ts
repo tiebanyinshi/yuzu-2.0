@@ -163,6 +163,8 @@ export interface ColleagueView {
   name: string;
   initial: string;
   positionName: string;
+  jobTitleName: string;
+  hireDate: string;
   /** 部门带上级路径（不写公司）：汤崎·汤泉生活 / 前厅部 */
   dept: string;
   empNo: string;
@@ -174,7 +176,7 @@ export interface ColleagueView {
 }
 
 /** 通讯录里的一位同事 → 员工资料页（找不到的返回 null：离职、调走了） */
-export function colleagueView(dir: Directory, staffId: number): ColleagueView | null {
+export function colleagueView(dir: Directory, staffId: number, source: 'fresh' | 'cached' = 'fresh'): ColleagueView | null {
   const p = dir.people.find((x) => x.staffId === staffId);
   if (!p) return null;
   const path = p.department ? deptPath(dir, p.department) : [];
@@ -183,6 +185,9 @@ export function colleagueView(dir: Directory, staffId: number): ColleagueView | 
     name: p.name,
     initial: p.name.trim().charAt(0) || '·',
     positionName: p.positionName,
+    jobTitleName: p.jobTitleName ?? '',
+    // 旧缓存可能来自调整可见范围之前，等本次通讯录明确允许再显示。
+    hireDate: source === 'fresh' && p.hireDateHidden === false ? (p.hireDate ?? '') : '',
     dept: (path.length > 1 ? path.slice(1) : path).map((x) => x.name).join(' / '),
     empNo: p.empNo ?? '',
     phone: p.phone ?? '',
