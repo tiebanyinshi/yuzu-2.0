@@ -3026,6 +3026,9 @@ test.describe('前端线 · 收银台（新版）· 刷卡', () => {
       await expect(page.getByText('正在收款：刷卡没有读').first()).toBeVisible();
       await expect(search).toHaveValue('');
       await float.focus();
+      await swipeCard(page, cards[b!]!, 8);
+      await expect(page.getByText('还没开班，刷卡没有读').first()).toBeVisible();
+      await expect(float).toHaveValue('');
       for (const splitAt of [4, 8, undefined]) {
         await slowReader(page, '9745735168', 8, splitAt);
         await expect(float).toHaveValue('');

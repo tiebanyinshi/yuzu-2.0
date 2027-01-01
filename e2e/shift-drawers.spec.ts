@@ -241,13 +241,13 @@ test('按钱箱交班：后台切换 → 选钱箱开班 → 别人加入、收�
     // ⑤ 阿杰重新开同一钱箱，林岚没加入，代交时提示和交班表都写清谁交的。
     const reopened = await ajie.post('/api/shifts', { data: { drawer: k1.key, openingCash: 0 } });
     expect(reopened.ok(), await reopened.text()).toBe(true);
-    const next = (await reopened.json()) as ShiftRecord;
+    const delegatedShift = (await reopened.json()) as ShiftRecord;
     await page.goto('/crm/shift');
-    await page.getByTestId(`shift-behalf-${next.shiftNo}`).click();
+    await page.getByTestId(`shift-behalf-${delegatedShift.shiftNo}`).click();
     await expect(page.getByTestId('shift-behalf')).toContainText('打印的交班表上写「代交：林岚」');
-    const record = await getJson<ShiftRecord>(page, `/api/shifts/${next.id}`);
+    const record = await getJson<ShiftRecord>(page, `/api/shifts/${delegatedShift.id}`);
     expect((await closeShiftAtExpected(page.request, record, 'E2E：替同事交班')).ok()).toBe(true);
-    await page.goto(`/print/shift/${next.id}`);
+    await page.goto(`/print/shift/${delegatedShift.id}`);
     await expect(page.getByTestId('print-shift-members')).toContainText('阿杰');
     await expect(page.getByTestId('print-shift')).toContainText(/代交\s*林岚/);
   } finally {

@@ -37,7 +37,7 @@ beforeAll(async () => {
   today = businessDateOf(new Date(), ctx.config.timezone, businessDayStartHour);
   dayStart = businessDayStart(today, ctx.config.timezone, businessDayStartHour);
 });
-afterAll(async () => ctx.close());
+afterAll(async () => ctx?.close());
 
 test('夜班跨营业日交班', async ({ step }) => {
   const yesterday = shiftDate(today, -1);
