@@ -193,3 +193,131 @@ test.describe('打印', () => {
     await shiftPopup.close().catch(() => {});
   });
 });
+
+// 在浏览器中模拟 HTTPS 源和 Epson USB，所有页面和数据都从本机合成库读取。
+test('安卓小票：主动绑定、刷新重连、中文出单、缺纸与拔线后改用系统打印', async ({ page }, info) => {
+  test.skip(info.project.name !== '门店电脑', '在 Chromium 里切换模拟设备');
+  await login(page, 'linlan');
+  const { list } = await checkouts(page);
+  const order = demoCheckout(list, 'A8066', 'completed');
+  const site = 'https://receipt.test';
+  await page.route(site + '/**', async (route) => {
+    const url = new URL(route.request().url());
+    if (route.request().method() !== 'GET') return route.fulfill({ status: 204 });
+    const response = await page.request.get(url.pathname + url.search);
+    await route.fulfill({ response });
+  });
+  await page.addInitScript(() => {
+    Object.defineProperty(navigator, 'userAgentData', { get: () => ({ platform: localStorage.platform || 'Android' }) });
+    window.print = () => {
+      localStorage.system = 'printed';
+    };
+    const printer = {
+      vendorId: 0x04b8,
+      productId: 0x0e28,
+      serialNumber: 'TEST001',
+      productName: 'EPSON TM-T82III',
+      configuration: null,
+      configurations: [
+        {
+          configurationValue: 2,
+          interfaces: [
+            {
+              interfaceNumber: 1,
+              alternates: [
+                {
+                  interfaceClass: 7,
+                  alternateSetting: 0,
+                  endpoints: [
+                    { direction: 'out', type: 'bulk', endpointNumber: 3 },
+                    { direction: 'in', type: 'bulk', endpointNumber: 4, packetSize: 64 },
+                  ],
+                },
+              ],
+            },
+          ],
+        },
+      ],
+      async open() {
+        localStorage.steps = 'open';
+      },
+      async selectConfiguration(n: number) {
+        localStorage.steps += ' config' + n;
+      },
+      async claimInterface(n: number) {
+        localStorage.steps += ' claim' + n;
+      },
+      async close() {
+        localStorage.steps += ' close';
+      },
+      async transferIn() {
+        return { status: 'ok', data: new DataView(Uint8Array.of(localStorage.paper === 'empty' ? 0x72 : 0x12).buffer) };
+      },
+      async transferOut(n: number, data: Uint8Array) {
+        if (data[0] !== 16) {
+          localStorage.out = String(n);
+          localStorage.bytes = JSON.stringify([...JSON.parse(localStorage.bytes || '[]'), ...data]);
+        }
+        return { status: 'ok', bytesWritten: data.length };
+      },
+    };
+    Object.defineProperty(navigator, 'usb', {
+      value: {
+        async requestDevice(options: { filters: { vendorId: number }[] }) {
+          if (options.filters[0]?.vendorId !== printer.vendorId || !navigator.userActivation.isActive) throw new Error();
+          localStorage.requests = String(Number(localStorage.requests || 0) + 1);
+          return printer;
+        },
+        async getDevices() {
+          return localStorage.unplugged ? [{ ...printer, serialNumber: 'OTHER' }] : [printer];
+        },
+      },
+    });
+  });
+  const setup = site + '/print/setup';
+  const checkout = site + '/print/checkout/' + order.id;
+  await page.setViewportSize({ width: 1280, height: 720 });
+  await page.goto(checkout);
+  await expect(page.getByTestId('print-now')).toHaveText('打印');
+  await page.goto(setup);
+  const connect = page.getByRole('button', { name: '连接 USB 打印机' });
+  await connect.click();
+  await expect(page.getByRole('button', { name: '测试打印', exact: true })).toBeVisible();
+  await page.reload();
+  await expect(page.getByText(/EPSON TM-T82III/)).toBeVisible();
+  await page.goto(checkout + '?auto=1');
+  await expect(page.getByTestId('usb-print-status')).toContainText('已发送');
+  const sent = await page.evaluate(() => ({ ...localStorage }));
+  expect(sent.steps).toBe('open config2 claim1 close');
+  expect(sent.out).toBe('3');
+  expect(sent.system).toBeUndefined();
+  const bytes = Buffer.from(JSON.parse(sent.bytes!));
+  expect(bytes.subarray(0, 4)).toEqual(Buffer.from([27, 64, 28, 38]));
+  expect(new TextDecoder('gb18030').decode(bytes)).toContain('应收合计');
+  expect(bytes.includes(order.checkoutNo)).toBe(true);
+  expect(bytes.subarray(-4)).toEqual(Buffer.from([29, 86, 66, 3]));
+  await page.evaluate(() => {
+    localStorage.paper = 'empty';
+    localStorage.removeItem('bytes');
+  });
+  await page.getByTestId('print-now').click();
+  await expect(page.getByRole('alert')).toContainText('缺纸');
+  await page.evaluate(() => {
+    localStorage.unplugged = '1';
+  });
+  await page.getByTestId('print-now').click();
+  await expect(page.getByRole('alert')).toContainText('已断开');
+  await page.getByRole('button', { name: '改用系统打印' }).click();
+  expect(await page.evaluate(() => [localStorage.system, localStorage.requests, localStorage.getItem('bytes')])).toEqual(['printed', '1', null]);
+  await page.goto(setup);
+  await page.setViewportSize({ width: 360, height: 800 });
+  await page.getByRole('button', { name: '解除绑定' }).click();
+  await expect(connect).toBeVisible();
+  expect(await page.evaluate(() => document.documentElement.scrollWidth)).toBeLessThanOrEqual(360);
+  await page.evaluate(() => {
+    localStorage.platform = 'iOS';
+  });
+  await page.reload();
+  await expect(page.getByTestId('local-print-setup')).toBeVisible();
+  await expect(connect).toHaveCount(0);
+});
