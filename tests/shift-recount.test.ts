@@ -2,14 +2,18 @@
 // 原来报过一次就永远改不了：报完客人正好来付现金，钱箱里多了这笔、报的数没有它，交班表必记一笔假短款，值班经理也改不了。
 //   · 没有新的现金进出：照旧不许改（盲点就是防看到应有再改实点）；扫码收款不动钱箱，也不作废；
 //   · 又收了、退了现金：那次作废，应有现金重新遮住（日结、看板一样），拿原来的数交不了班，报错里也不带应有现金；
-//   · 留痕：报过多少、当时应有多少，班次上列着，审计里每报一次一条；
-//   · 旧页面原样重提不算重新点：要带上作废的是哪一次。
+//   · 留痕：报过多少、当时应有多少，班次上列着，审计里每报一次一条；交班表那一行也写当时差多少（2027-01-01，原来只写报了多少，
+//     先少报、等新的现金进来再报对，纸上看着就是一次正常交班），正在盲点的人看到的那一行照旧不带差额；
+//   · 旧页面原样重提不算重新点：要带上作废的是哪一次；
+//   · 客户部经营总览里按付款方式的充值合计和看板一样遮（2027-01-01）：充值收的现金也在钱箱里，看到它就推得出应有现金。
 
 import { randomUUID } from 'node:crypto';
 import { afterAll, beforeAll, expect } from 'vitest';
 import type { ShiftRecord } from '../src/shared/checkout';
+import type { CustomerOverview } from '../src/shared/customer';
+import { shiftVoidedCounts } from '../src/shared/shift-cash';
 import { createStaff } from '../src/server/modules/staff';
-import { api, holdLock, login, ok, PASSWORD, setup, waitForLockWaiters, type TestContext } from './helpers';
+import { api, createMember, holdLock, login, ok, PASSWORD, rechargeBody, setup, waitForLockWaiters, type TestContext } from './helpers';
 import { checkinTag, seqTag } from './desk-kit';
 import { test } from './steps';
 
@@ -141,6 +145,59 @@ test('报了实点以后又有现金进出', async ({ step }) => {
     ]);
     expect(audits[1]!.detail.summary).toContain('作废');
   });
+});
+
+test('先少报、等新的现金进来再报对：交班表上写着作废的那次当时短多少', async () => {
+  const tz = ctx.config.timezone;
+  const lines = (s: ShiftRecord) => shiftVoidedCounts(s, tz).map((t) => t.replace(/ \d\d:\d\d 报的/, '报的'));
+  const shift = await openShift(ctx.clerk, 120_000);
+  expect((await count(ctx.clerk, shift.id, 70_000)).status).toBe(200);
+  const co = await checkout(ctx.clerk, 'cash');
+  // 正在点钞的人：只写报了多少，当时差多少加上后来收的就推得出现在应有多少；值班经理的预览看得到
+  const counting = await current(ctx.clerk);
+  expect(counting.blind).toBe(true);
+  expect(lines(counting)).toEqual(['作废的实点 ¥700.00：测试店员报的']);
+  expect(lines(await byId(duty, shift.id))).toEqual(['作废的实点 ¥700.00：测试店员报的，当时短款 ¥500.00']);
+  const expected = 120_000 + co.totalAmount;
+  expect((await count(ctx.clerk, shift.id, expected, { recountOf: counting.blindVoided!.at(-1)!.id })).status).toBe(200);
+  const closed = await ok<ShiftRecord>(close(ctx.clerk, shift.id, expected, expected));
+  expect(lines(closed)).toEqual(['作废的实点 ¥700.00：测试店员报的，当时短款 ¥500.00']);
+  // 多报的、报对了的各写各的
+  const [v] = closed.blindVoided!;
+  expect(lines({ ...closed, blindVoided: [{ ...v!, countedCash: 121_000 }] })[0]).toMatch(/，当时长款 ¥10\.00$/);
+  expect(lines({ ...closed, blindVoided: [{ ...v!, countedCash: 120_000 }] })[0]).toMatch(/，当时与应有一致$/);
+});
+
+test('客户部经营总览：没报实点的人看不到按付款方式的充值合计，报了就有，别的数照常', async () => {
+  const phone = '13700000003';
+  const made = await api(ctx.app, ctx.owner, 'POST', '/api/staff', { phone, displayName: '大客户部负责人', position: 'vip.lead', empNo: null, password: PASSWORD });
+  expect(made.status, JSON.stringify(made.body)).toBeLessThan(300);
+  await ctx.sql`UPDATE staff SET must_change_password = false WHERE id = ${made.body.id}`;
+  const vip = await login(ctx.app, phone);
+  const member = await createMember(ctx, '充值客人', '19900008101');
+  const pay = (cookie: string, paid: number, paymentMethod: string) => ok(api(ctx.app, cookie, 'POST', '/api/recharges', rechargeBody(member.id, paid, 0, { paymentMethod })));
+  const overview = (cookie: string) => ok<CustomerOverview>(api(ctx.app, cookie, 'GET', '/api/customer/overview'));
+  await pay(ctx.owner, 30_000, 'wechat');
+  // 没在当班：照常看
+  expect((await overview(vip)).payments.find((p) => p.method === 'wechat')).toMatchObject({ rechargeCents: 30_000 });
+
+  const shift = await openShift(vip, 20_000);
+  await pay(vip, 123_400, 'cash');
+  const blind = await overview(vip);
+  expect([blind.payments, blind.blind]).toEqual([[], true]);
+  expect(blind.metrics.rechargePaidCents).toBe(153_400);
+  // 同一时间店主照常看得到
+  const full = await overview(ctx.owner);
+  expect(full.blind).toBeUndefined();
+  expect(full.payments.find((p) => p.method === 'cash')).toMatchObject({ rechargeCents: 123_400 });
+
+  expect((await count(vip, shift.id, 143_400)).status).toBe(200);
+  const after = await overview(vip);
+  expect(after.blind).toBeUndefined();
+  expect(after.payments.find((p) => p.method === 'cash')).toMatchObject({ rechargeCents: 123_400 });
+  // 报过以后又收现金：那次作废，重新遮住
+  await pay(vip, 100, 'cash');
+  expect((await overview(vip)).blind).toBe(true);
 });
 
 test('两端同时重新报：只认先记下的那一次，交班按它核对', async () => {
