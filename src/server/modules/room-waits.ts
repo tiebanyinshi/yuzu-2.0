@@ -50,7 +50,7 @@ import { businessDate } from './frontdesk';
 import { loadRoomFacts, lockRoomStates, statusOfFacts, type RoomFacts, type RoomRouteKit } from './room-center-core';
 import { loadRoomCenterRules } from './room-center-fees';
 import { loadUsageRules } from './usages';
-import { loadVipQueueStates, protectAwaiting, recordWaitHoldCutInTx } from './vip-queue-state';
+import { loadVipQueueStates, protectAwaiting, recordWaitHoldCutInTx, restoreWaitCutInTx } from './vip-queue-state';
 
 export const WaitInput = z.object({
   clientKey: z.uuid('缺少有效的操作编号，请刷新页面后重试'),
@@ -444,6 +444,24 @@ export async function cancelWait(deps: Deps, id: number, ctx: OpContext): Promis
   await settleQuietly(deps, at);
 }
 
+type WaitRow = FitRow & {
+  id: number;
+  status: 'waiting' | 'held';
+  heldSpaceId: number | null;
+  targetCategoryId: number | null;
+  vip: boolean;
+  priorityProtectedAt: Date | null;
+  createdAt: Date;
+};
+
+/** 本店还在排的、留着房的（排队先后），带项目能进哪些房 */
+const readOpenWaits = (db: Db) => db<WaitRow[]>`
+  SELECT w.id, w.status, w.held_space_id, w.target_category_id, w.vip, w.priority_protected_at, w.created_at,
+    i.room_category_ids, i.room_space_ids, i.category, i.technician_required, i.catalog_category_code, i.catalog_category_name, i.massage_room_types,
+    i.room_group_id::int AS room_group_id, g.name AS room_group, g.venue_scope AS room_group_venue_scope
+  FROM room_waits w JOIN service_items i ON i.id = w.item_id LEFT JOIN item_room_groups g ON g.id = i.room_group_id
+  WHERE w.store_id = ${currentStoreId()} AND w.status IN ('waiting', 'held') ORDER BY w.id`;
+
 /**
  * 按排队先后留房（本店）：客人已离店的拿掉；留着的房间不空了的放回排队；空房按排队先后留给项目对得上、排最前的那位。
  * 读事实不加锁，每一间房的留、放回各一笔事务：锁房态行以后再核对一次（那时同一间房上的登记、换房都排在后面）。返回这次留了几间
@@ -454,22 +472,7 @@ export async function settleRoomWaits(deps: Pick<Deps, 'sql' | 'config'>, at = n
   await db`
     UPDATE room_waits w SET status = 'left', ended_at = ${at}
     FROM visits v WHERE v.id = w.visit_id AND w.store_id = ${store} AND w.status IN ('waiting', 'held') AND v.status <> 'open'`;
-  const waits = await db<
-    (FitRow & {
-      id: number;
-      status: 'waiting' | 'held';
-      heldSpaceId: number | null;
-      targetCategoryId: number | null;
-      vip: boolean;
-      priorityProtectedAt: Date | null;
-      createdAt: Date;
-    })[]
-  >`
-    SELECT w.id, w.status, w.held_space_id, w.target_category_id, w.vip, w.priority_protected_at, w.created_at,
-      i.room_category_ids, i.room_space_ids, i.category, i.technician_required, i.catalog_category_code, i.catalog_category_name, i.massage_room_types,
-      i.room_group_id::int AS room_group_id, g.name AS room_group, g.venue_scope AS room_group_venue_scope
-    FROM room_waits w JOIN service_items i ON i.id = w.item_id LEFT JOIN item_room_groups g ON g.id = i.room_group_id
-    WHERE w.store_id = ${store} AND w.status IN ('waiting', 'held') ORDER BY w.id`;
+  const waits = await readOpenWaits(db);
   if (waits.length === 0) return 0;
   const today = await businessDate(db, deps as Deps, at);
   const [facts, usage, cats, rules, vipStates] = await Promise.all([loadRoomFacts(db, today), loadUsageRules(db), activeCategories(db), loadRoomCenterRules(db), loadVipQueueStates(db)]);
@@ -483,8 +486,9 @@ export async function settleRoomWaits(deps: Pick<Deps, 'sql' | 'config'>, at = n
   };
   // 一间放不回、留不成（整笔回滚、下一分钟重来）不耽误后面的；两步都做完再把错误抛给任务记日志
   const kept = new Set<number>();
+  let released = 0;
   let n = 0;
-  // 留着的房间不空了：放回排队（排队的先后不变）
+  // 留着的房间不空了：放回排队（排队的先后不变；普通客人留房时清零的 2:1 名额一起补回）
   const release = () =>
     eachIsolated(
       waits.filter((x) => x.status === 'held'),
@@ -498,18 +502,26 @@ export async function settleRoomWaits(deps: Pick<Deps, 'sql' | 'config'>, at = n
           await lockRoomStates(tx, [spaceId]);
           const now = (await loadRoomFacts(tx, today, [spaceId])).get(spaceId);
           if (now && freeForWait(now, usage.businessTypes, rules.wormhole.businessTypes)) return;
-          await tx`UPDATE room_waits SET status = 'waiting', held_space_id = NULL, held_at = NULL WHERE id = ${w.id} AND status = 'held' AND held_space_id = ${spaceId}`;
+          const [back] = await tx<{ id: number; targetCategoryId: number | null; vip: boolean; priorityProtectedAt: Date | null }[]>`
+            UPDATE room_waits SET status = 'waiting', held_space_id = NULL, held_at = NULL
+            WHERE id = ${w.id} AND status = 'held' AND held_space_id = ${spaceId}
+            RETURNING id, target_category_id, vip, priority_protected_at`;
+          if (!back) return;
+          released += 1;
+          await restoreWaitCutInTx(tx, { released: back, rules, at });
         });
       },
       (w) => `放回等房 ${w.id}`,
     );
   // 空着的房间按 VIP 优先服务（2:1 实际插队 + 20 分钟手动优先保护）与排队先后留给等房的客人
-  const hold = () => {
+  const hold = async () => {
+    // 刚放回的那位这一轮就参加排位：不重新读的话他在这份旧名单里还是「留着房」，这时空着的房会留给排在他后面的人
+    const [queue, cutIns] = released > 0 ? await Promise.all([readOpenWaits(db), loadVipQueueStates(db).then((s) => s.waitCutIns)]) : [waits, vipStates.waitCutIns];
     const slots: RoomSlot[] = [...facts.values()]
       .filter((f) => !kept.has(Number(f.space.id)) && !excluded.has(Number(f.space.id)) && freeForWait(f, usage.businessTypes, rules.wormhole.businessTypes))
       .map((f) => ({ ...slotOf(rules, column, Number(f.space.id), categoryOf(f.space), f.space.businessType), capacity: f.space.capacity === null ? null : Number(f.space.capacity) }));
     const plan = planHoldsWithPriority(
-      waits
+      queue
         .filter((w) => w.status === 'waiting')
         .map((w) => ({
           id: Number(w.id),
@@ -520,7 +532,7 @@ export async function settleRoomWaits(deps: Pick<Deps, 'sql' | 'config'>, at = n
           since: new Date(w.createdAt).toISOString(),
         })),
       slots,
-      vipStates.waitCutIns,
+      cutIns,
       rules.vipQueue.enabled,
     );
     return eachIsolated(

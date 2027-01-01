@@ -8,7 +8,7 @@
 
 import { z } from 'zod';
 import type { RoomCenterRules } from '@shared/room-center-rules';
-import { nextCutInCount, PRIORITY_PROTECT_MINUTES, waitedMinutesAt, waitBucketKey, type VipQueueScope } from '@shared/vip-priority-queue';
+import { isPriorityMember, nextCutInCount, PRIORITY_PROTECT_MINUTES, VIP_CUT_IN_LIMIT, waitedMinutesAt, waitBucketKey, type VipQueueScope } from '@shared/vip-priority-queue';
 import type { Db, Tx } from '../db';
 import type { Deps, OpContext } from '../lib/context';
 import { conflict, unprocessable } from '../lib/errors';
@@ -110,6 +110,25 @@ export async function recordWaitHoldCutInTx(
       AND w.target_category_id IS NOT DISTINCT FROM ${a.held.targetCategoryId}
       AND w.id <> ${a.held.id}`;
   return recordCutInTx(tx, 'room_wait', waitBucketKey(a.held.targetCategoryId), { ...a.held, since: a.held.createdAt }, others, a.rules, a.at);
+}
+
+/**
+ * 留给普通客人的房又不空了、这一位放回排队（settleRoomWaits）：留房时清零的名额补回来——比他后登记、已经留过房的优先客人有几位就算用了几个（最多 2），
+ * 不然他一间没用上，又要再让 2 位后来的优先客人。放回的是优先客人时不动。在放回那一间房的事务末尾调用。
+ */
+export async function restoreWaitCutInTx(
+  tx: Tx,
+  a: { released: { id: number; targetCategoryId: number | null; vip: boolean; priorityProtectedAt: string | Date | null }; rules: Pick<RoomCenterRules, 'vipQueue'>; at: Date },
+): Promise<void> {
+  const g = a.released;
+  if (!a.rules.vipQueue.enabled || isPriorityMember({ vip: g.vip, priorityProtected: g.priorityProtectedAt !== null })) return;
+  const [ahead] = await tx<{ n: number }[]>`
+    SELECT count(*)::int AS n FROM room_waits w JOIN room_waits me ON me.id = ${g.id}
+    WHERE w.store_id = ${currentStoreId()} AND w.target_category_id IS NOT DISTINCT FROM me.target_category_id
+      AND w.created_at > me.created_at AND w.held_at IS NOT NULL AND (w.vip OR w.priority_protected_at IS NOT NULL)`;
+  const used = Math.min(VIP_CUT_IN_LIMIT, ahead!.n);
+  const bucket = waitBucketKey(g.targetCategoryId);
+  if (used > (await readBucketCutInTx(tx, 'room_wait', bucket))) await saveVipQueueStateTx(tx, 'room_wait', bucket, used, a.at);
 }
 
 const ProtectAwaitInput = z.object({
