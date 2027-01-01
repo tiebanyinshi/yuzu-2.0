@@ -186,6 +186,7 @@ export const TABLES = {
       'src/server/modules/benefit-tiers.ts': '按档阶算权益、赠券值多少钱',
       'src/server/modules/coupon-campaigns.ts': '批量发券的成本：兑换项目按最高一档算',
       'src/server/modules/frontdesk/group-reception.ts': '团队套餐能选的项目与参考价',
+      'src/server/modules/frontdesk/refund-covered.ts': '退款核对按类别认团购券、次卡抵的是结账单哪一项（不取价，每次开退款区、开退款单现读）',
       'src/server/modules/guest-massage-catalog.ts': '对客按摩平板的项目目录',
       'src/server/modules/kangmei-sales.ts': '康美出单统计的项目与标价',
       'src/server/modules/orders.ts': '订单查询里没留快照的旧明细，显示项目名',

@@ -527,8 +527,8 @@ export function isOrderCountableForVolume(rules: KangmeiCommissionRules, input: 
   return true;
 }
 
-/** 整数按权重比例分摊（最大余数法，尾差按余数降序、权重降序、明细号升序落定；单行不超过 cap） */
-function distributeInteger(targets: readonly { lineId: number; weight: number; cap: number }[], total: number): Map<number, number> {
+/** 整数按权重比例分摊（最大余数法，尾差按余数降序、权重降序、明细号升序落定；单行不超过 cap）；退款单按它把团购券抵掉的摊到各项 */
+export function distributeInteger(targets: readonly { lineId: number; weight: number; cap: number }[], total: number): Map<number, number> {
   const out = new Map<number, number>();
   for (const t of targets) out.set(t.lineId, 0);
   const maxCap = targets.reduce((s, t) => s + Math.max(0, t.cap), 0);

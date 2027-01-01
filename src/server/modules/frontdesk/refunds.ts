@@ -1,6 +1,7 @@
 // 退款单（v0.7.20，飞书需求 RQ-006 前半；docs/CASHIER.md 第 3 节）：结账后按项部分退款。
 //
 //   · 按结账单的项目退（部门营业额快照的一项：同名项目合并成一行）：每项累计不超过数量与实收（应收 − 分摊的优惠、券抵扣）；
+//     写明抵这一项的团购券、次卡抵掉的客人没付钱，也不能退成现金（refund-covered.ts），要更正走反结账；
 //     数量可以是 0（只退钱、不退份数）；退款合计 = 项目合计 = 退款方式合计；
 //   · 按原收款方式退：只退原单收过的现金、微信、支付宝、银行卡、其他，每种累计不超过原单这种方式收的钱；
 //     会员储值、团购券、优惠 / 免单、券抵扣不能部分退（用反结账）；扫码、银行卡登记退款单号，「其他」写明怎么退的；
@@ -12,50 +13,26 @@
 // 反结账同样先锁结账单再核对退款单，两边不会交错；交班只锁班次一行（排他），不会与这里成环。
 
 import { z } from 'zod';
-import { defaultRefundAmount, isCashLike, REFUND_METHODS, refundNeedsRef, type CheckoutMethod, type RefundDetail, type RefundMethod, type RefundOptions, type RefundSummary } from '@shared/checkout';
+import { defaultRefundAmount, isCashLike, refundNeedsRef, type CheckoutMethod, type RefundDetail, type RefundMethod, type RefundOptions, type RefundSummary } from '@shared/checkout';
 import { describeHours, PAYMENT_METHOD_LABELS } from '@shared/labels';
 import { formatYuan } from '@shared/money';
+import { correctByVoid, refundCoverText } from '@shared/refund-hints';
 import type { Db, Tx } from '../../db';
 import { writeAudit } from '../../lib/audit';
 import type { Actor, Deps, OpContext } from '../../lib/context';
 import { badRequest, conflict, notFound, unprocessable } from '../../lib/errors';
-import { parse, positiveCents } from '../../lib/validate';
+import { parse } from '../../lib/validate';
 import { loadSettings } from '../settings';
 import { lockPaymentShift, lockRefundShift, openShiftOf, shiftDrawerLabel } from '../shifts';
 import { businessDate, hashRequest, nextDocNo, runIdempotent, saveKey, setTxTimeouts } from './common';
 import { assertNoPendingRequest } from './cashier-request-guard';
+import { coveredByItem } from './refund-covered';
+import { RefundInput } from './refund-input';
 import { processRefunds, queueCheckoutRefund } from '../pay-terminal';
 import { currentStoreId } from '../../lib/store-context';
 
 // ───────────────────────── 输入 ─────────────────────────
 
-const RefundItemInput = z.object({
-  category: z.string('请选择要退的项目').trim().min(1, '请选择要退的项目').max(64),
-  name: z.string('请选择要退的项目').trim().min(1, '请选择要退的项目').max(64),
-  quantity: z.number('退的份数必须是整数').int('退的份数必须是整数').min(0, '退的份数不能是负数').max(99_999, '退的份数过大'),
-  amount: positiveCents('退款金额'),
-});
-const RefundPaymentInput = z.object({
-  method: z.enum(REFUND_METHODS, '退款方式只能是现金、微信、支付宝、银行卡或其他；储值、团购券、优惠与券抵扣请用反结账'),
-  amount: positiveCents('退款金额'),
-  /** 扫码、银行卡：商户后台的退款单号；其他：写明怎么退的 */
-  ref: z.string().trim().max(64, '退款单号最多 64 字').default(''),
-  /** 原路退回（8.0.21 支付直连）：微信、支付宝里扫码收的那部分，由系统去支付方退，不用登记退款单号。不带时不进入请求摘要 */
-  viaTerminal: z.boolean().optional(),
-});
-export const RefundInput = z.object({
-  clientKey: z.uuid('缺少有效的操作编号，请刷新页面后重试'),
-  items: z.array(RefundItemInput).min(1, '请选择要退的项目').max(50, '一次最多退 50 项'),
-  payments: z.array(RefundPaymentInput).min(1, '请填写退款方式').max(5, '退款方式最多 5 种'),
-  reason: z.string('请填写退款原因').trim().min(2, '请填写退款原因（至少 2 个字）').max(200, '原因最多 200 字'),
-  /** 退现金从哪个钱箱退（所选钱箱当班的班次）；不带时记到经办人自己的班次 */
-  refundShiftId: z
-    .number('钱箱班次不正确')
-    .int('钱箱班次不正确')
-    .positive('钱箱班次不正确')
-    .nullish()
-    .transform((v) => v ?? undefined),
-});
 export type RefundInputData = z.input<typeof RefundInput>;
 
 const VoidRefundInput = z.object({
@@ -72,11 +49,15 @@ interface ItemBalance {
   discount: number;
   refundedQuantity: number;
   refundedAmount: number;
+  /** 团购券、次卡抵掉的（refund-covered.ts） */
+  covered: { method: 'coupon' | 'count_card'; amount: number }[];
+  coveredAmount: number;
+  coverUnsure: boolean;
 }
 
-/** 结账单每一项（部门快照）已退的份数与金额（只算生效的退款单） */
+/** 结账单每一项（部门快照）已退的份数与金额（只算生效的退款单），与团购券、次卡抵掉的 */
 async function itemBalances(db: Db, checkoutId: number): Promise<ItemBalance[]> {
-  return db<ItemBalance[]>`
+  const rows = await db<Omit<ItemBalance, 'covered' | 'coveredAmount' | 'coverUnsure'>[]>`
     SELECT ci.category, ci.name, ci.quantity, ci.amount, ci.discount,
            coalesce(sum(ri.quantity) FILTER (WHERE r.status = 'completed'), 0)::int AS refunded_quantity,
            coalesce(sum(ri.amount) FILTER (WHERE r.status = 'completed'), 0)::bigint AS refunded_amount
@@ -86,6 +67,8 @@ async function itemBalances(db: Db, checkoutId: number): Promise<ItemBalance[]> 
     WHERE ci.checkout_id = ${checkoutId}
     GROUP BY ci.category, ci.name, ci.quantity, ci.amount, ci.discount
     ORDER BY ci.amount DESC, ci.category COLLATE "C", ci.name COLLATE "C"`;
+  const coverOf = await coveredByItem(db, checkoutId, rows);
+  return rows.map((r) => ({ ...r, ...coverOf(r) }));
 }
 
 /** 原单每种收款方式收了多少、退款单退过多少（生效的） */
@@ -105,8 +88,33 @@ async function methodBalances(db: Db, checkoutId: number) {
 
 const remainingOf = (i: ItemBalance) => ({
   remainingQuantity: i.quantity - i.refundedQuantity,
-  remainingAmount: i.amount - i.discount - i.refundedAmount,
+  // 改之前已经把抵掉的退成现金的单，减出来是负数：按 0
+  remainingAmount: Math.max(0, i.amount - i.discount - i.coveredAmount - i.refundedAmount),
+  coveredAmount: i.coveredAmount,
 });
+
+const exceedsAmount = (b: ItemBalance, left: { remainingAmount: number }, all: readonly ItemBalance[]) => {
+  const cover = refundCoverText(b, all);
+  return unprocessable(
+    'REFUND_EXCEEDS',
+    `「${b.name}」最多还能退 ${formatYuan(left.remainingAmount)}（实收 ${formatYuan(b.amount - b.discount)}，已退 ${formatYuan(b.refundedAmount)}）${cover ? `：${cover}` : ''}`,
+    { name: b.name, remainingAmount: left.remainingAmount },
+  );
+};
+
+/**
+ * 收银员提交退款申请时先核对：团购券、次卡抵掉的不能申请退现金，当场说清楚走反结账，不等批准的人点了才被拒。
+ * 只看有抵掉的项目；别的上限照旧在批准时按那时的数据核对（单子在等批的时候会变）。只读
+ */
+export async function assertNotCovered(db: Db, checkoutId: number, items: readonly { category: string; name: string; amount: number }[]) {
+  const balances = await itemBalances(db, checkoutId);
+  for (const i of items) {
+    const b = balances.find((x) => x.category === i.category && x.name === i.name);
+    if (!b || b.coveredAmount <= 0) continue;
+    const left = remainingOf(b);
+    if (i.amount > left.remainingAmount) throw exceedsAmount(b, left, balances);
+  }
+}
 
 /** 超过撤销时限（默认 48 小时）只有店主能开、能作废 */
 async function windowBlock(db: Db, actor: Actor, checkoutNo: string, createdAt: string, at: Date) {
@@ -140,8 +148,13 @@ export async function refundOptions(db: Db, checkoutId: number, actor: Actor, at
   if (c.status !== 'completed') blocked = { code: 'CHECKOUT_VOIDED', message: `结账单 ${c.checkoutNo} 已反结账，不能开退款单` };
   else if (methods.length === 0) {
     blocked = { code: 'REFUND_NO_METHOD', message: `结账单 ${c.checkoutNo} 是用会员储值、团购券、优惠或券付的，不能部分退款，请用反结账` };
-  } else if (refundable <= 0) blocked = { code: 'REFUND_NOTHING_LEFT', message: `结账单 ${c.checkoutNo} 能退的已经退完了` };
-  else {
+  } else if (refundable <= 0) {
+    const covered = methods.some((m) => m.remaining > 0) && items.some((i) => i.coveredAmount > 0);
+    blocked = {
+      code: 'REFUND_NOTHING_LEFT',
+      message: covered ? `结账单 ${c.checkoutNo} 剩下的项目是团购券、次卡抵掉的，不能退现金；要更正请${correctByVoid(items)}` : `结账单 ${c.checkoutNo} 能退的已经退完了`,
+    };
+  } else {
     const w = await windowBlock(db, actor, c.checkoutNo, c.createdAt, at);
     if (w) blocked = { code: w.code, message: w.message };
   }
@@ -222,13 +235,7 @@ export async function createRefund(deps: Deps, checkoutId: number, raw: RefundIn
           remainingQuantity: left.remainingQuantity,
         });
       }
-      if (i.amount > left.remainingAmount) {
-        throw unprocessable(
-          'REFUND_EXCEEDS',
-          `「${b.name}」最多还能退 ${formatYuan(Math.max(0, left.remainingAmount))}（实收 ${formatYuan(b.amount - b.discount)}，已退 ${formatYuan(b.refundedAmount)}）`,
-          { name: b.name, remainingAmount: left.remainingAmount },
-        );
-      }
+      if (i.amount > left.remainingAmount) throw exceedsAmount(b, left, balances);
       // 退几份最多退这几份的实收：剩下的金额按剩下的份数比例算到分，尾差留给最后一份（与页面的默认金额同一算法）；
       // 份数 0（只退钱，例如服务打折补偿）只受整项剩下的金额限制（Codex 预检 1c8b453 P2）
       if (i.quantity > 0) {

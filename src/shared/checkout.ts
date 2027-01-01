@@ -295,10 +295,14 @@ export type RefundMethod = PaymentMethod;
 /** 扫码、银行卡、其他要登记退款单号或写明怎么退的；现金不用 */
 export const refundNeedsRef = (m: RefundMethod) => m !== 'cash';
 
-/** 某一项按份数算默认退多少：剩下的实收 × 退的份数 / 剩下的份数，算到分、舍去；全退时正好是剩下的实收 */
-export function defaultRefundAmount(item: { remainingQuantity: number; remainingAmount: number }, quantity: number): number {
+/**
+ * 某一项按份数算默认退多少（也是退这几份的上限）：剩下的实收 × 退的份数 / 剩下的份数，算到分、舍去；全退时正好是剩下的实收。
+ * 有团购券、次卡抵掉的（coveredAmount，remainingAmount 已扣掉它）：每份照扣抵以前的价算、合计不超过还能退的——两份一份券抵、一份付现金的，
+ * 退付现金的那份是一整份的价，不是一半
+ */
+export function defaultRefundAmount(item: { remainingQuantity: number; remainingAmount: number; coveredAmount?: number }, quantity: number): number {
   if (item.remainingQuantity <= 0 || quantity >= item.remainingQuantity) return item.remainingAmount;
-  return Math.floor((item.remainingAmount * quantity) / item.remainingQuantity);
+  return Math.min(item.remainingAmount, Math.floor(((item.remainingAmount + (item.coveredAmount ?? 0)) * quantity) / item.remainingQuantity));
 }
 
 export interface RefundSummary {
@@ -345,7 +349,13 @@ export interface RefundOptions {
     refundedQuantity: number;
     refundedAmount: number;
     remainingQuantity: number;
+    /** 还能退多少：实收 − 团购券、次卡抵掉的 − 已退，最低 0 */
     remainingAmount: number;
+    /** 这一项里客人没付钱、由写明抵这一项的团购券或次卡抵掉的（不能退成现金），合计 = coveredAmount；没有的为空。升级前的服务端没有这三项 */
+    covered?: { method: 'coupon' | 'count_card'; amount: number }[];
+    coveredAmount?: number;
+    /** 同名项目分在几个类别、结账后又改过类别，分不清抵的是哪一项：几项都先扣掉 */
+    coverUnsure?: boolean;
   }[];
   /** 原单收过的现金类方式：收了多少、退过多少、还能退多少 */
   methods: { method: RefundMethod; paid: number; refunded: number; remaining: number }[];

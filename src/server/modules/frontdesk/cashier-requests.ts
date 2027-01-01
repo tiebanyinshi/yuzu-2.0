@@ -32,7 +32,8 @@ import { notify } from '../oa/index';
 import { systemAutoStaffId } from '../system-staff';
 import { voidCheckout } from './checkout';
 import { businessDate, findKey, hashRequest, nextDocNo, runIdempotent, saveKey, setTxTimeouts } from './common';
-import { createRefund, RefundInput } from './refunds';
+import { RefundInput } from './refund-input';
+import { assertNotCovered, createRefund } from './refunds';
 
 // 退款申请只带「退什么、按什么方式退多少」：怎么执行由批准人定（Codex 审查 06b2eee、8cf7faa，安全）——
 //   · 钱箱（refundShiftId）：批准人选，申请人带的丢掉不存；
@@ -209,6 +210,7 @@ export async function submitRequest(deps: Deps, raw: unknown, ctx: OpContext): P
     if (!c) throw notFound('结账单不存在');
     if (c.status !== 'completed') throw conflict('CHECKOUT_VOIDED', `结账单 ${c.checkoutNo} 已反结账`);
     if (input.kind === 'void') amount = c.totalAmount;
+    else await assertNotCovered(tx, c.id, input.refund.items);
     // 过了时限还挂着的先记失效（不然唯一索引挡着新申请）；扫描每分钟也会记
     await expireDue(tx, deps, at, { checkoutId: input.checkoutId });
     const date = await businessDate(tx, deps, at);

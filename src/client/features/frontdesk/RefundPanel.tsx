@@ -1,5 +1,6 @@
 // 退款单（v0.7.20，飞书 RQ-006；docs/CASHIER.md 第 3 节）：在「结账记录」里对已结的单按项部分退款，以及这张单的退款单列表（作废、打印）。
 //   · 按项目选（同名项目合并成一行）：份数默认全退，金额默认按份数比例退实收，可以改小；份数可以填 0（只退钱）；
+//     团购券、次卡抵掉的客人没付钱，不能退现金：列出来写明去路，不能勾（@shared/refund-hints）；
 //   · 按原收款方式退：只列原单收过的现金类方式与还能退多少；扫码、银行卡登记商户后台的退款单号，「其他」写明怎么退的；
 //   · 退现金选钱箱（与反结账同一套）；不退现金时记到自己的班次（要先开班）；
 //   · 带操作编号，断网走「结果待确认」（查回、原样重提、确认作废）。
@@ -12,6 +13,7 @@ import { defaultRefundAmount, refundNeedsRef, type RefundDetail, type RefundMeth
 import type { CashierRequestView } from '@shared/cashier-v8230';
 import { PAYMENT_METHOD_LABELS } from '@shared/labels';
 import { centsToInput, formatYuan, parseYuan } from '@shared/money';
+import { correctByVoid, refundCoverText } from '@shared/refund-hints';
 import { api, errorMessage } from '../../lib/api';
 import { useCan, useReasons, useSession } from '../../lib/session';
 import { ReasonChips } from '../../components/ReasonChips';
@@ -71,6 +73,8 @@ export function RefundPanel({
   const o = options.data;
 
   const items = useMemo(() => (o?.items ?? []).filter((i) => i.remainingAmount > 0), [o]);
+  // 没有现金可退、由团购券或次卡抵掉的：不能勾，但要看得到为什么（不然像是漏了这一项）
+  const coveredOnly = (o?.items ?? []).filter((i) => i.remainingAmount <= 0 && (i.coveredAmount ?? 0) > 0);
   const total = items.reduce((s, i) => s + (picked[keyOf(i)] ? (parseYuan(picked[keyOf(i)]!.amount) ?? 0) : 0), 0);
   const methods = useMemo(() => (o?.methods ?? []).filter((m) => m.remaining > 0).sort((a, b) => METHOD_ORDER.indexOf(a.method) - METHOD_ORDER.indexOf(b.method)), [o]);
   // 退款方式没动过时按顺序自动分配：现金在前，每种不超过还能退的
@@ -198,7 +202,8 @@ export function RefundPanel({
   return (
     <div className="space-y-3 rounded-lg border border-ember/30 bg-ember-soft/30 p-3" data-testid="refund-panel">
       <p className="text-[13px] text-ink-2">
-        按项目退：选要退的项目与份数，金额默认退这几份的实收（应收减分摊的优惠、券抵扣），可以改小；份数填 0 表示只退钱。按原收款方式退，储值、团购券、优惠与券抵扣不能部分退，要整单撤回请用反结账。
+        按项目退：选要退的项目与份数，金额默认退这几份的实收（应收减分摊的优惠、券抵扣），可以改小；份数填 0
+        表示只退钱。按原收款方式退，储值、团购券、次卡、优惠与券抵扣不能部分退，要整单撤回请用反结账。
       </p>
       {options.isPending ? (
         <Skeleton className="h-32" />
@@ -237,6 +242,7 @@ export function RefundPanel({
                         {i.category} · {i.quantity} 份 · 实收 {formatYuan(i.amount - i.discount)}
                         {i.refundedAmount > 0 ? ` · 已退 ${i.refundedQuantity} 份 ${formatYuan(i.refundedAmount)}` : ''} · 还能退 {formatYuan(i.remainingAmount)}
                       </span>
+                      {!!i.coveredAmount && <span className="block text-[12px] text-ink-2">{refundCoverText(i, o!.items)}</span>}
                     </span>
                   </label>
                   {p && (
@@ -277,10 +283,20 @@ export function RefundPanel({
                 </li>
               );
             })}
+            {coveredOnly.map((i) => (
+              <li key={keyOf(i)} className="px-3 py-2 text-[13px]" data-testid={`refund-covered-${i.name}`}>
+                <span className="block font-semibold text-ink-2">{i.name}</span>
+                <span className="block text-[12px] text-ink-3">
+                  {i.category} · {i.quantity} 份{i.refundedAmount > 0 ? ` · 已退 ${i.refundedQuantity} 份 ${formatYuan(i.refundedAmount)}` : ''}
+                </span>
+                <span className="block text-[12px] text-ink-2">{refundCoverText(i, o!.items)}</span>
+              </li>
+            ))}
           </ul>
           {o!.nonRefundable.length > 0 && (
             <p className="text-[12.5px] text-ink-3">
-              原单另有 {o!.nonRefundable.map((n) => `${CHECKOUT_METHOD_LABELS[n.method as CheckoutMethod] ?? n.method} ${formatYuan(n.amount)}`).join('、')}，不能部分退。
+              原单另有 {o!.nonRefundable.map((n) => `${CHECKOUT_METHOD_LABELS[n.method as CheckoutMethod] ?? n.method} ${formatYuan(n.amount)}`).join('、')}，不能部分退；要更正请
+              {correctByVoid(o!.items)}。
             </p>
           )}
           <div className="space-y-2 rounded-md border border-line bg-card p-3" data-testid="refund-methods">
