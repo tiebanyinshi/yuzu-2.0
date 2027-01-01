@@ -39,8 +39,8 @@ import { openPrebill } from '../frontdesk/hotkeys';
 import { cashChange, useCashRules, usePayRows } from '../frontdesk/payments';
 import { pendingFor, useFrontdeskOp, useFrontdeskPending } from '../frontdesk/pending';
 import { composing } from '../../lib/keymap';
-import { useBoard, useCheckout, useCheckoutPreview, useCheckouts, useGuestRules, useRefreshFrontdesk, useServerNow, useTicketTypes, useVisit } from '../frontdesk/queries';
-import { useBusinessToday } from '../../lib/revenue';
+import { useBoard, useCheckout, useCheckoutPreview, useGuestRules, useRefreshFrontdesk, useServerNow, useTicketTypes, useVisit } from '../frontdesk/queries';
+import { useCashierHistory } from './cashierDeskHistory';
 import { curLineOf, type LineOp } from './CashierLineOps';
 import { cashierDeskCommands, deskBlockOf, deskLeavePay, oneStepCheckouts, seedPreviewOf, useCashierDeskPayKeys, useCashierDeskScan } from './cashierDeskActions';
 import { usePayFollow } from './cashierDeskDue';
@@ -106,8 +106,7 @@ export function CashierDeskPage() {
   /** 明细行：选中的那一行、正在做单项操作的那一行 */
   const [lineId, setLineId] = useState<number | null>(null);
   const [lineOp, setLineOp] = useState<{ id: number; start: LineOp | null } | null>(null);
-  /** 历史账单：光标、正在处理的那一张、要退款 / 反结账的那一张 */
-  const [histCur, setHistCur] = useState(0);
+  /** 历史账单：正在处理的那一张、要退款 / 反结账的那一张 */
   const [histId, setHistId] = useState<number | null>(null);
   const [recordsId, setRecordsId] = useState<number | null>(null);
   const [paying, setPaying] = useState(false);
@@ -922,10 +921,10 @@ export function CashierDeskPage() {
         if (typing || histId) return;
         if (e.key === 'ArrowDown' || e.key === 'ArrowUp') {
           e.preventDefault();
-          setHistCur((c) => Math.max(0, Math.min(histRows.length - 1, c + (e.key === 'ArrowDown' ? 1 : -1))));
-        } else if (e.key === 'Enter' && histRows[histCur]) {
+          histPick.move(e.key === 'ArrowDown' ? 1 : -1);
+        } else if (e.key === 'Enter' && histRows[histPick.row]) {
           e.preventDefault();
-          setHistId(histRows[histCur]!.id);
+          setHistId(histRows[histPick.row]!.id);
         }
         return;
       }
@@ -1034,9 +1033,7 @@ export function CashierDeskPage() {
     setLineOp(null);
   };
   const trail = useMemo(() => (v ? [...v.history].sort((a, b) => b.at.localeCompare(a.at)) : []), [v]);
-  const today = useBusinessToday();
-  const hist = useCheckouts(today, true, true);
-  const histRows = useMemo(() => [...(hist.data ?? [])].sort((a, b) => b.createdAt.localeCompare(a.createdAt)), [hist.data]);
+  const { hist, histRows, histPick } = useCashierHistory(tab === 'hist');
   const histDetail = useCheckout(histId);
   const lookupInfo = useMemo(() => lookupInfoOf(lookup, tags, histRows), [lookup, tags, histRows]);
   const goTab = (k: MidTab) => {
@@ -1279,8 +1276,8 @@ export function CashierDeskPage() {
           goTab={goTab}
           hist={hist}
           histRows={histRows}
-          histCur={histCur}
-          setHistCur={setHistCur}
+          histCur={histPick.row}
+          setHistCur={histPick.pick}
           histId={histId}
           setHistId={setHistId}
           histDetail={histDetail}

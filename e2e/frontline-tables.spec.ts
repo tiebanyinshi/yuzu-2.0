@@ -149,6 +149,7 @@ interface Ctx {
 async function cleanTables(page: Page) {
   const board = await getJson<TablesBoard>(page, '/api/dining/tables');
   const mine = board.tables.filter((t) => DEF.some((d) => d.name === t.name));
+  for (const t of mine.filter((x) => x.session?.mergedInto)) await send(page, 'post', `/api/dining/tables/sessions/${t.session!.id}/split`, { clientKey: randomUUID() });
   const ids = mine.flatMap((t) => (t.session ? [t.session.id, ...(t.shared ?? []).map((x) => x.id)] : []));
   for (const id of ids) {
     const d = await getJson<TableSessionDetail>(page, `/api/dining/tables/sessions/${id}`);
@@ -908,6 +909,40 @@ test.describe('前端线 · 桌台（新版）· 照旧版补的（8.3.25）', (
       // 主单照旧在用餐：写清还有一拨没结，不叫他按 F9 清台（试营业前排查，2026-12-31）
       await expect(recent).toContainText(`${C1} 拼台还有 1 拨没结`);
       expect((await sessionOf(page, C1))?.id).toBe(host.id);
+    } finally {
+      await tearDown(page, ctx);
+      await closeShift();
+    }
+  });
+
+  test('并台以后选中附台那道菜，主台又加了菜：F3 催的还是选中的那一道', async ({ page }, testInfo) => {
+    test.skip(testInfo.project.name !== '门店电脑', '会开台、点单、并台，只在门店电脑尺寸跑一次');
+    test.setTimeout(120_000);
+    await login(page, 'linlan');
+    const ctx: Ctx = { tablesEnabled: null, visits: [], checkouts: [] };
+    const closeShift = await tempShift(page);
+    try {
+      await setUp(page, ctx);
+      const dish = await ensureDish(page, ctx);
+      const main = await openVia(page, C1);
+      const sub = await openVia(page, C2);
+      await orderVia(page, main.id, dish);
+      await orderVia(page, sub.id, dish);
+      await send(page, 'post', `/api/dining/tables/sessions/${main.id}/merge`, { clientKey: randomUUID(), subSessionIds: [sub.id] });
+      await page.goto(NEW_URL);
+      await typeEnter(page, C1);
+      const rows = page.getByTestId(`tables-line-${dish.name}`);
+      await expect(rows).toHaveCount(2, { timeout: 25_000 });
+      // 主台一道、附台一道：↓ 选中附台（C2）那道
+      await page.keyboard.press('ArrowDown');
+      // 平板上又给主台加了一道：排在附台那道前面
+      await orderVia(page, main.id, dish);
+      await expect(rows).toHaveCount(3, { timeout: 25_000 });
+      await page.keyboard.press('F3');
+      await expect(page.getByTestId('tables-recent')).toContainText(`已催 ${dish.name}`);
+      const rushed = async (id: number) => (await getJson<TableSessionDetail>(page, `/api/dining/tables/sessions/${id}`)).pending.map((p) => p.rushCount);
+      expect(await rushed(sub.id), '催的是附台那道').toEqual([1]);
+      expect(await rushed(main.id), '主台新加的没动').toEqual([0, 0]);
     } finally {
       await tearDown(page, ctx);
       await closeShift();

@@ -485,6 +485,67 @@ test.describe('前端线 · 钟房（新版）· 8.3.23 照旧版补的', () => 
     }
   });
 
+  test('待上钟：选好一位以后前面那一钟先走了，回车还是给他上钟；选中的这位自己走了就谁也不选，不给下一位开始计时', async ({ page }, testInfo) => {
+    test.skip(testInfo.project.name !== '门店电脑', '假数据、只读，门店电脑跑一次');
+    await login(page, 'linlan');
+    const was = await techOn(page);
+    try {
+      // 三位假技师都在准备中（泡池派的钟）：回车就是确认到岗、开始计时
+      const ids = [990111, 990112, 990113, 990114];
+      const gone = new Set<number>();
+      const started: number[] = [];
+      await page.route('**/api/clockroom', async (route) => {
+        const res = await route.fetch();
+        const b = (await res.json()) as ClockroomBoard;
+        const now = FAKE_NOW();
+        for (const [i, id] of ids.entries()) {
+          if (gone.has(id)) continue;
+          const t = fakeTech(990011 + i, `X8${i + 1}`, { busy: { sessionId: id, status: 'waiting' } });
+          b.technicians.push(t);
+          b.sessions.push(fakeSession(id, t, { status: 'waiting', createdAt: iso(now - (9 - i) * 60_000), prepUntil: iso(now + 30 * 60_000) }));
+        }
+        await route.fulfill({ response: res, json: b });
+      });
+      await page.route('**/api/clockroom/sessions/*/start', async (route) => {
+        const id = Number(/sessions\/(\d+)\/start/.exec(route.request().url())![1]);
+        started.push(id);
+        gone.add(id);
+        await route.fulfill({ json: {} });
+      });
+      await page.goto(NEW_URL);
+      await page
+        .getByTestId('clock-tabs')
+        .getByRole('tab', { name: /待上钟/ })
+        .click();
+      const rowOf = (id: number) => page.getByTestId(`waiting-E2EF${id % 100}`);
+      await expect(rowOf(990114)).toBeVisible();
+      // 库里原来就有待上钟的排在前面：一直按 ↓ 到 X82
+      const before = await page
+        .getByTestId('clock-waiting')
+        .locator('tr[data-testid^="waiting-"]')
+        .evaluateAll((els) => els.map((e) => e.getAttribute('data-testid')));
+      for (let i = 0; i < before.indexOf('waiting-E2EF12'); i++) await page.keyboard.press('ArrowDown');
+      // X81 在手机上点了到岗，从清单里走了：原来的第 2 行变成 X83
+      gone.add(990111);
+      await expect(rowOf(990111)).toHaveCount(0, { timeout: 25_000 });
+      await page.keyboard.press('Enter');
+      await expect(page.getByTestId('clock-recent')).toContainText('X82 号');
+      await expect(rowOf(990112)).toHaveCount(0);
+      expect(started, '上钟的是选中的 X82').toEqual([990112]);
+      // 再按一下回车：不接着给下一位上钟，说一句要先选
+      await page.keyboard.press('Enter');
+      await expect(page.getByText('刚才选中的那一钟已经不在待上钟里了').first()).toBeVisible();
+      expect(started).toEqual([990112]);
+      // ↓ 选到顶上来的 X83，再回车才上钟
+      await page.keyboard.press('ArrowDown');
+      await page.keyboard.press('Enter');
+      await expect(rowOf(990113)).toHaveCount(0);
+      expect(started).toEqual([990112, 990113]);
+    } finally {
+      await techRestore(page, was);
+    }
+  });
+
   test('派一个钟：待上钟里 F5 重叫 → 上钟后倒计时在走 → 预约到店带入派钟就地问', async ({ page }, testInfo) => {
     test.skip(testInfo.project.name !== '门店电脑', '会派钟、发牌，只在门店电脑尺寸跑一次');
     test.setTimeout(120_000);

@@ -49,6 +49,7 @@ import { useToast } from '../../components/Toast';
 import { Kbd, Notice } from '../../components/ui';
 import { useTechHolds } from './techHolds';
 import { useDeskKeys } from './deskKeys';
+import { useRowPick } from './deskRowPick';
 import { AskPanel, DeskInput, KeyChip, typeIntoInput, useAsk } from './deskKit';
 import { PendingPanel, useFrontdeskOp, useFrontdeskPending } from '../frontdesk/pending';
 import { ClockPendingTable, dispatchBooking, dispatchPending } from './ClockDeskPending';
@@ -284,7 +285,10 @@ export function ClockDeskPage() {
   // 待派钟：选中的那一行；补派按客人认「结果待确认」（提交时带 visitIds）
   const catalog = useCatalog();
   const pendingLines = useMemo(() => board?.pending ?? [], [board]);
-  const [pendCur, setPendCur] = useState(0);
+  const pend = useRowPick(
+    pendingLines.map((l) => l.lineId),
+    { gone: 'stay' },
+  ); // 补派还会再问一句派给谁，做完一条接着下一条
   const pendOp = useFrontdeskOp<ClockroomBoard | true>({ type: 'bill_post', visitId: null, claim: 'panel', staffName: session.staff.displayName, pick: doneOnFound });
   /** 补派、按预约派钟共用的：就地问、提交（「结果待确认」记在 pendOp）、做完写进「刚刚」；fromLine：前台已经点了（不另收费） */
   const pendCtx = (carry: BookingCarry | null, fromLine: boolean) => ({
@@ -305,7 +309,7 @@ export function ClockDeskPage() {
     },
   });
   const runPending = async (line?: PendingLine, carry: BookingCarry | null = null) => {
-    const l = line ?? pendingLines[Math.min(pendCur, pendingLines.length - 1)];
+    const l = line ?? pendingLines[pend.row];
     if (!l) return no('没有待派的钟', '前台点的要技师的项目都派出去了');
     if (pendOp.locked) return no('上一笔补派结果待确认', '先在右边处理完');
     await dispatchPending(l, pendCtx(carry, true), carry);
@@ -729,16 +733,32 @@ export function ClockDeskPage() {
   // 上钟中、待上钟两个页签（8.3.23 照旧版）：↑ ↓ 选；上钟中回车看这位技师，待上钟回车或 F5 重叫
   const servingList = useMemo(() => servingOf(board), [board]);
   const waitingList = useMemo(() => waitingOf(board), [board]);
-  const [servCur, setServCur] = useState(0);
-  const [waitCur, setWaitCur] = useState(0);
+  const serv = useRowPick(
+    servingList.map((s) => s.id),
+    { scope: tab, gone: 'stay' },
+  );
+  // 待上钟回车直接开始计时：选中的那一钟走了（技师自己点了到岗、到点自动上钟、别处做了）就谁也不选，不滑到另一位技师那一钟上（内测复盘，2027-01-01）
+  const wait = useRowPick(
+    waitingList.map((s) => s.id),
+    { scope: tab, gone: 'none' },
+  );
+  const waitingAt = () => {
+    const s = waitingList[wait.row];
+    if (!s && waitingList.length) no('刚才选中的那一钟已经不在待上钟里了', '按 ↑ ↓ 选好是哪一位，再按一次');
+    else if (!s) no('没有待上钟的', '派钟在房态做');
+    return s;
+  };
   const overCount = servingList.filter((x) => x.plannedEnd && new Date(x.plannedEnd).getTime() < srvNow).length;
-  const callWaiting = async (s: BoardSession | undefined = waitingList[Math.min(waitCur, waitingList.length - 1)]) => {
-    if (!s) return no('没有待上钟的', '派钟在房态做');
+  const callWaiting = async (s: BoardSession | undefined = waitingAt()) => {
+    if (!s) return;
     const t = techs.find((x) => x.id === s.technicianId);
     if (t) await call(t, s);
   };
   // 确认到岗（12.08 第 2 批）：泡池派的钟在「准备中」，技师到了按回车（或点「确认到岗」）上钟，从这一刻起计时
+  const arriving = useRef(new Set<number>());
   const arriveWaiting = async (s: BoardSession) => {
+    if (arriving.current.has(s.id)) return; // 连按两下回车：这一钟的第一下还没回来
+    arriving.current.add(s.id);
     const t = techs.find((x) => x.id === s.technicianId);
     try {
       await api.post(`/api/clockroom/sessions/${s.id}/start`);
@@ -747,10 +767,12 @@ export function ClockDeskPage() {
     } catch (e) {
       await boardQ.refetch();
       fail('没上钟', e);
+    } finally {
+      arriving.current.delete(s.id);
     }
   };
   const openServing = () => {
-    const s = servingList[Math.min(servCur, servingList.length - 1)];
+    const s = servingList[serv.row];
     if (!s) return no('现在没有技师在钟上');
     showTech(s.technicianId);
   };
@@ -805,7 +827,7 @@ export function ClockDeskPage() {
     if (!can('frontdesk.operate')) return void no('按预约派钟要「前台操作」权限', '请有前台权限的同事派');
     setTab('pending');
     if (plan.kind === 'assign') {
-      setPendCur(Math.max(0, pendingLines.indexOf(plan.line)));
+      pend.pick(pendingLines.indexOf(plan.line));
       void runPending(plan.line, plan.carry);
     } else if (pendOp.locked) no('上一笔派钟结果待确认', '先在「待派钟」里处理完');
     else void dispatchBooking(plan, pendCtx(plan.carry, false));
@@ -816,8 +838,8 @@ export function ClockDeskPage() {
     if (tab === 'pending') return void runPending();
     if (tab === 'serving') return openServing();
     if (tab === 'waiting') {
-      const s = waitingList[Math.min(waitCur, waitingList.length - 1)];
-      return void (s?.prepUntil ? arriveWaiting(s) : callWaiting());
+      const s = waitingAt();
+      return void (s && (s.prepUntil ? arriveWaiting(s) : callWaiting(s)));
     }
     if (roll.mode) return roll.enter();
     if (tab !== 'techs' && tab !== 'board') return;
@@ -896,9 +918,7 @@ export function ClockDeskPage() {
         e.preventDefault();
       } else if ((e.key === 'ArrowDown' || e.key === 'ArrowUp') && (tab === 'pending' || tab === 'serving' || tab === 'waiting')) {
         e.preventDefault();
-        const n = tab === 'pending' ? pendingLines.length : tab === 'serving' ? servingList.length : waitingList.length;
-        const setCur = tab === 'pending' ? setPendCur : tab === 'serving' ? setServCur : setWaitCur;
-        setCur((c) => Math.max(0, Math.min(n - 1, c + (e.key === 'ArrowDown' ? 1 : -1))));
+        (tab === 'pending' ? pend : tab === 'serving' ? serv : wait).move(e.key === 'ArrowDown' ? 1 : -1);
       } else if ((e.key === 'ArrowDown' || e.key === 'ArrowUp') && tab === 'board') {
         e.preventDefault();
         const i = boardList.findIndex((t) => t.id === sel?.id);
@@ -1091,28 +1111,28 @@ export function ClockDeskPage() {
             )
           ) : tab === 'pending' ? (
             <>
-              <ClockPendingTable lines={pendingLines} cur={pendCur} onPick={setPendCur} onDispatch={(l) => void runPending(l)} />
+              <ClockPendingTable lines={pendingLines} cur={pend.row} onPick={pend.pick} onDispatch={(l) => void runPending(l)} />
               <div className="px-4 pb-2">
                 <PendingPanel op={pendOp} onResolved={() => void boardQ.refetch()} />
                 {pendOp.state.phase === 'error' && <Notice tone="error" title={pendOp.state.message} className="mt-2" />}
               </div>
             </>
           ) : tab === 'serving' ? (
-            board && <ServingBoard board={board} list={servingList} cur={servCur} onOpen={(x) => showTech(x.technicianId)} />
+            board && <ServingBoard board={board} list={servingList} cur={serv.row} onOpen={(x) => showTech(x.technicianId)} />
           ) : tab === 'waiting' ? (
             board && (
               <WaitingTable
                 board={board}
                 list={waitingList}
-                cur={waitCur}
+                cur={wait.row}
                 now={srvNow}
-                onPick={setWaitCur}
+                onPick={wait.pick}
                 onCall={(x) => {
-                  setWaitCur(waitingList.indexOf(x));
+                  wait.pick(waitingList.indexOf(x));
                   void callWaiting(x);
                 }}
                 onArrive={(x) => {
-                  setWaitCur(waitingList.indexOf(x));
+                  wait.pick(waitingList.indexOf(x));
                   void arriveWaiting(x);
                 }}
               />
