@@ -292,19 +292,14 @@ test('导入设备', async ({ step }) => {
     const f = book([{ code: 'PRN-SY-01', ip: '192.168.1.51' }]);
     const p = await preview(f);
     const d = await byCode('PRN-SY-01');
-    const conn = await ctx.sql.reserve();
-    try {
-      await conn.unsafe('BEGIN');
-      await conn`UPDATE devices SET note = '别人刚改的', version = version + 1 WHERE id = ${d.id}`;
+    const { pending } = await ctx.sql.begin(async (holder) => {
+      await holder`UPDATE devices SET note = '别人刚改的', version = version + 1 WHERE id = ${d.id}`;
       const pending = apply(f, p.planHash);
       await waitLocked(1);
-      await conn.unsafe('COMMIT');
-      const r = await pending;
-      expect([r.status, code(r)], JSON.stringify(r.body)).toEqual([409, 'IMPORT_CHANGED']);
-    } finally {
-      await conn.unsafe('ROLLBACK').catch(() => {});
-      conn.release();
-    }
+      return { pending }; // 先提交并释放设备行锁，再等导入请求返回
+    });
+    const r = await pending;
+    expect([r.status, code(r)], JSON.stringify(r.body)).toEqual([409, 'IMPORT_CHANGED']);
     expect(await byCode('PRN-SY-01')).toMatchObject({ host: '192.168.1.31', note: '别人刚改的', version: d.version + 1 });
   });
 
