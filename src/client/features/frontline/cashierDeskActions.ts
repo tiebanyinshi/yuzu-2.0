@@ -24,6 +24,7 @@ import type { CheckoutCouponOption } from '@shared/coupons';
 import type { TeamLeavePlan } from '@shared/group-reception';
 import { centsToInput, formatYuan, parseYuan } from '@shared/money';
 import { ROUND_OFF_LABELS } from '@shared/frontdesk-billing';
+import { overnightStaleText } from '@shared/room-overnight';
 import { api, errorMessage, UncertainError } from '../../lib/api';
 import type { useCan, useSession } from '../../lib/session';
 import { formatTime, uuid } from '../../lib/utils';
@@ -1358,6 +1359,8 @@ export function checkoutBlock(o: {
   // 团队套餐（店主 2026-12-11 TD8、TD10）：主手牌不在这次里、套餐内的打过折或登了团购券，结账核对给了原因
   const deal = (o.p?.groupDeals ?? []).flatMap((g) => g.blockers)[0];
   if (deal) return deal;
+  // 免过的房费按摩又不够了：结账会被拒，收钱之前就拦住
+  if (o.p?.overnightStale?.length) return overnightStaleText(o.p.overnightStale);
   if (o.backfillBlocked) return '正在补录纸质单，先填好实际离店时间';
   if (!o.canCheckout) return '这个账号没有结账权限';
   return null;

@@ -19,7 +19,7 @@ import { memberDiscountPreview } from '../member-discounts';
 import { otaPrepaidHints } from '../ota';
 import { cashierRoomFees, loadStoredRoomCenterRules } from '../room-center-fees';
 import { cashierStayDues } from '../rooms';
-import { roomOvernightOf } from '../room-overnight';
+import { roomOvernightOf, staleOvernightWaives } from '../room-overnight';
 import { loadSettings } from '../settings';
 import { withSpendQuota } from '../spend-quota';
 import { openTableBillsOf } from '../table-tag-bills';
@@ -172,6 +172,13 @@ export async function previewCheckout(
       tx,
       rows.map((r) => Number(r.billId)),
     );
+    // 免过的房费（已达过夜标准）此刻按摩又不够了的：与结账同一个核对，页面在收钱之前就写出来
+    const overnightStale = feeLines.some((f) => lineDiscounts.lineIds.has(Number(f.lineId)))
+      ? await staleOvernightWaives(
+          tx,
+          rows.map((r) => Number(r.billId)),
+        )
+      : [];
     const deposits = await depositsOf(tx, ids, true);
     // 1206-06 / 07 / 08：门票按实际定票种（与结账同一个算法、同一份数据）
     const pickCtx = await loadTicketPick(tx, ids, deps.config.timezone);
@@ -459,6 +466,7 @@ export async function previewCheckout(
       visits: visitsOut,
       totalAmount: visitsOut.reduce((s, v) => s + v.amount, 0),
       groupDeals: dealGroupViews(dealPlan, ids),
+      ...(overnightStale.length ? { overnightStale } : {}),
       lineDiscountAmount: lineDiscounts.total + ticketDiscountTotal + dealCoveredTotal + giftTotal + leave.total,
       serviceFeeBp: rules.serviceFeeBp,
       serviceFee,

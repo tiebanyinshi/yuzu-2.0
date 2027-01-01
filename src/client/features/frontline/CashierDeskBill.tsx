@@ -858,6 +858,8 @@ export function CashierDeskBill({
               const voided = l.status === 'voided';
               const cur = canEdit && !voided && l.id === curLine?.id;
               const net = l.discount ? l.discount.finalAmount : l.amount;
+              // 免过的房费按摩又不够了（结账会被拒）：同门票「改价已失效」的写法，标红并写差多少
+              const stale = open && !voided ? p?.overnightStale?.find((x) => x.lineId === l.id) : undefined;
               return (
                 <div key={l.id}>
                   <button
@@ -873,8 +875,11 @@ export function CashierDeskBill({
                       <span className={cn('block truncate text-[14px] font-semibold', voided && 'line-through')}>
                         {l.name}
                         {!voided && l.discount && (
-                          <span className="ml-2 rounded-sm bg-yuzu-soft px-1 text-[12px] font-bold text-yuzu-deep">
-                            {net === 0 ? '赠送' : l.discount.rate !== null ? rateLabel(l.discount.rate) : '改价'}
+                          <span
+                            className={cn('ml-2 rounded-sm px-1 text-[12px] font-bold', stale ? 'bg-ember-soft text-ember-deep' : 'bg-yuzu-soft text-yuzu-deep')}
+                            data-testid={stale && `line-${l.id}-waive-stale`}
+                          >
+                            {stale ? '免房费已失效' : net === 0 ? '赠送' : l.discount.rate !== null ? rateLabel(l.discount.rate) : '改价'}
                           </span>
                         )}
                         {!voided && open && dealOf(l.id) > 0 && <DealTag partial={dealOf(l.id) < l.amount} testId={`line-${l.id}-deal`} />}
@@ -886,6 +891,7 @@ export function CashierDeskBill({
                             {l.skuCode} ·{' '}
                           </span>
                         )}
+                        {stale && <span className="font-semibold text-ember-deep">{`按摩只剩 ${formatYuan(stale.massage)}，不到过夜标准 ${formatYuan(stale.standard)}，结账前按 → 恢复原价 · `}</span>}
                         {BILL_SOURCE_LABELS[l.source]} · {formatYuan(l.unitPrice)} · {l.postedByName} {formatTime(l.postedAt)}
                         {voided
                           ? ` · 已退：${l.voidReason ?? '没写原因'}（${l.voidedByName ?? ''}）`
