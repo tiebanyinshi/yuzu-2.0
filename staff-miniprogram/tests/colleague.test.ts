@@ -27,8 +27,8 @@ const dir = {
   people: [
     person(1, '老板', 'company', { positionName: '总经理' }),
     person(2, '阿丽', 'front'),
-    person(3, '大卫', 'front', { headOf: ['front'], positionName: '前厅经理' }),
-    person(4, '小厨', 'kitchen', { phone: '138****0000', phoneMasked: true, empNo: null }),
+    person(3, '大卫', 'front', { headOf: ['front'], positionName: '前厅经理', jobTitleName: '值班经理', hireDate: '2025-03-02', hireDateHidden: false }),
+    person(4, '小厨', 'kitchen', { phone: '138****0000', phoneMasked: true, empNo: null, jobTitleName: '厨师', hireDate: '2025-01-01', hireDateHidden: true }),
     person(5, '无号', null, { phone: null }),
   ],
   phoneScope: 'managers',
@@ -43,6 +43,8 @@ describe('员工资料页', () => {
       name: '大卫',
       initial: '大',
       positionName: '前厅经理',
+      jobTitleName: '值班经理',
+      hireDate: '2025-03-02',
       dept: '汤崎·汤泉生活 / 前厅部',
       empNo: 'E3',
       phone: '13800000000',
@@ -52,8 +54,9 @@ describe('员工资料页', () => {
     });
   });
   it('打码的手机号不能打；没工号、没手机、没部门的写空', () => {
-    expect(colleagueView(dir, 4)).toMatchObject({ phone: '138****0000', callable: false, empNo: '', head: false });
-    expect(colleagueView(dir, 5)).toMatchObject({ phone: '', callable: false, dept: '' });
+    expect(colleagueView(dir, 3, 'cached')?.hireDate).toBe('');
+    expect(colleagueView(dir, 4)).toMatchObject({ phone: '138****0000', callable: false, empNo: '', head: false, jobTitleName: '厨师', hireDate: '' });
+    expect(colleagueView(dir, 5)).toMatchObject({ phone: '', callable: false, dept: '', jobTitleName: '', hireDate: '' });
   });
   it('换过头像的带上门店系统的头像地址（1.17.0）', () => {
     const d = { ...dir, people: dir.people.map((p) => (p.staffId === 2 ? { ...p, avatarUrl: '/api/staffmp/oa/attachments/9/thumb' } : p)) } as Directory;

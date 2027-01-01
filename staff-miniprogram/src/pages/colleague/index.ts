@@ -1,5 +1,5 @@
 // 员工资料（员工小程序 1.15.0，店主 2026-12-06 确认的「聊天与个人资料」预览）：消息页搜同事、通讯录、聊天里点头像进来。
-// 部门（带上级路径）、岗位、工号、手机号（谁能看照通讯录的规则，看不到的打码）；「发消息」进和他的单聊（没聊过的新开），
+// 部门、岗位、职务、工号、入职日期和手机号按通讯录的可见范围显示。「发消息」进和他的单聊（没聊过的新开），
 // 「打电话」先确认再拨，打码的提示找主管或人事。数据就是通讯录那一份（GET /api/oa/directory），不另开接口。
 
 import { call, isApiError, isOffline, messageOf } from '../../utils/api';
@@ -34,17 +34,17 @@ Page({
     if (!me) return;
     selfId = me.staff.id;
     const cached = cachedDirectory(selfId);
-    if (cached) this.render(cached);
+    if (cached) this.render(cached, 'cached');
     try {
-      this.render(await loadDirectory(selfId));
+      this.render(await loadDirectory(selfId), 'fresh');
     } catch (e) {
       if (isApiError(e) && e.status === 401) return toLogin();
       if (!cached) this.setData({ state: isOffline(e) ? 'offline' : 'error', error: messageOf(e) });
     }
   },
 
-  render(dir: Parameters<typeof colleagueView>[0]) {
-    const view = colleagueView(dir, staffId);
+  render(dir: Parameters<typeof colleagueView>[0], source: 'fresh' | 'cached') {
+    const view = colleagueView(dir, staffId, source);
     this.setData({ view, self: staffId === selfId, state: view ? 'ready' : 'gone', avatar: view ? avatarNow(view.avatarUrl) : '' });
     if (view && view.avatarUrl && !this.data.avatar) avatarLink(view.avatarUrl).then((link) => this.data.view === view && this.setData({ avatar: link }));
   },
