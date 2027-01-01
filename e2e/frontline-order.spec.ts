@@ -778,6 +778,8 @@ test.describe('前端线 · 点单（新版）· 刷卡', () => {
       }
       for (const code of [a, b, c]) if (code) await owner.put(`/api/frontdesk/tags/${idOf(code)}/card`, { data: { cardUid: null } });
       await owner.dispose();
+      // 撤单和解绑会刷新菜单。等 mockMenu 读完在途回包，再由测试框架关闭页面。
+      await page.unrouteAll({ behavior: 'wait' });
     }
   });
 });
