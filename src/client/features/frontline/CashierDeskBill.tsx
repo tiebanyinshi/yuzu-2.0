@@ -302,6 +302,7 @@ export function CashierDeskBill({
   // 团队套餐按成交价收（店主 2026-12-11 TD7）：这张牌在结账核对里的套餐（套餐内抵了哪几行、1 份成交价、保底差额）
   const dv = v ? p?.visits.find((x) => x.visitId === v.id) : undefined;
   const ticket = v ? billTicketOf(v) : null;
+  const fixedAt = open && ticket?.endAt;
   const dealOf = (lineId: number) => dv?.lines.find((x) => x.id === lineId)?.dealCovered ?? 0;
   const dealTicket = dv?.deal?.covered.some((c) => c.ref === 'ticket' || c.ref.startsWith('pass:')) ?? false;
   if (cover) return cover;
@@ -801,13 +802,11 @@ export function CashierDeskBill({
                       </span>
                     )}
                   </span>
-                  <span className="block truncate text-[12px] text-ink-3">
-                    门票 · {ticket.tierLabel}
+                  <span className={cn('block text-[12px] text-ink-3', fixedAt ? 'leading-4' : 'truncate')}>
+                    {ticket.tierLabel}
                     {open && (
                       // 下一次跳档的时刻与金额（同旧版）；反结账后重结的门票按第一次结账的时刻算、不再跳档
-                      <span data-testid="bill-ticket-next">
-                        {ticket.endAt ? ` · 按第一次结账 ${formatTime(ticket.endAt)} 计算` : ` · ${formatTime(ticket.nextJumpAt)} 后 ${formatYuan(ticket.nextAmount)}`}
-                      </span>
+                      <span data-testid="bill-ticket-next">{fixedAt ? ` · 按第一次结账 ${formatTime(fixedAt)} 计` : ` · ${formatTime(ticket.nextJumpAt)} 后 ${formatYuan(ticket.nextAmount)}`}</span>
                     )}
                     {ticket.extension && <span className="text-lake" data-testid="bill-ticket-extension">{` · 会员浴票延迟 ${minutesText(ticket.extension.minutes)}`}</span>}
                     {!!ticket.segmentsDelta && (
@@ -818,7 +817,7 @@ export function CashierDeskBill({
                       (ticket.discount.stale
                         ? ` · 按 ${formatYuan(ticket.discount.listAmount)} 改的价，门票价钱变了，结账前恢复原价再改`
                         : ` · ${ticket.discount.reason}（${ticket.discount.approvedByName ?? ticket.discount.byName}）`)}
-                    {ticket.pick?.auto ? ' · 按吃了哪几餐、在店多久定票种，结账那一刻为准' : ' · 按在店时长计，结账那一刻为准'}
+                    {!fixedAt && (ticket.pick?.auto ? ' · 按吃了哪几餐、在店多久定票种，结账那一刻为准' : ' · 按在店时长计，结账那一刻为准')}
                     {ticketSel && canEdit ? ' · → 降一档、打折、赠送、改价、改票种；整单优惠按 F3 / F4' : ''}
                   </span>
                   {pickNote(ticket) && (

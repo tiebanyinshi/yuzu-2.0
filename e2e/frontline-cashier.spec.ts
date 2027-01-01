@@ -501,6 +501,7 @@ test.describe('前端线 · 收银台（新版）', () => {
     const tag = await inStoreTag(page);
     test.skip(!tag, '库里此刻没有在店的手牌（只读的用例不自己发牌）');
     const id = tag!.visit!.id;
+    let endAt: string | null = null;
     // 只改这一页取到的这张手牌的账单：记上一位会员（本金 ¥1,234.00、赠金 ¥56.00），门票 1 小时后跳到 ¥998.00、会员浴票延迟 30 分钟
     await page.route(new RegExp(`/api/frontdesk/visits/${id}$`), async (route) => {
       const res = await route.fetch();
@@ -520,7 +521,7 @@ test.describe('前端线 · 收银台（新版）', () => {
             amount: 49_900,
             nextJumpAt: new Date(Date.now() + 3_600_000).toISOString(),
             nextAmount: 99_800,
-            endAt: null,
+            endAt,
             extension: { minutes: 30, benefitId: 1, code: 'E2E', name: '浴票延迟' },
           },
         },
@@ -537,7 +538,15 @@ test.describe('前端线 · 收银台（新版）', () => {
     await expect(balance).not.toContainText('13800001234');
     await expect(page.getByTestId('bill-ticket-next')).toContainText(/\d{2}:\d{2} 后 ¥998\.00/);
     await expect(page.getByTestId('bill-ticket-extension')).toContainText('会员浴票延迟 30 分钟');
-    await expect(page.getByTestId('line-ticket')).toContainText('按在店时长计');
+    const ticket = page.getByTestId('line-ticket');
+    await expect(ticket).toContainText('按在店时长计');
+
+    // 反结账后门票已停表，不再同时提示按这一次结账计时。
+    endAt = new Date().toISOString();
+    await page.reload();
+    await expect(page.getByTestId('bill-ticket-next')).toContainText(/按第一次结账 \d{2}:\d{2} 计/);
+    await expect(ticket).not.toContainText('结账那一刻为准');
+    await expect(ticket).toContainText('会员浴票延迟 30 分钟');
   });
 
   test('8.3.21 补：结账记录（「/」敲 jzjl，或历史账单里的「换日子 · 搜单 · 汇总」）打开柚子的结账记录，能换营业日、有当天汇总、能搜单（只读）', async ({ page }) => {
@@ -2663,7 +2672,8 @@ test.describe('前端线 · 收银台（新版）· 收款方式与 ⌥ 键（�
       await expect(scan).toHaveAttribute('title', /扫码通道没开/);
       await expect(page.getByTestId('pay-scan-off')).toHaveText('扫码通道没开：用收款机或扫码牌收，到账后选微信或支付宝登记');
       await expect(methods.locator('button')).toHaveCount(9);
-      await expect(page.getByTestId('pay-go')).toContainText(/人民币现金 收 ¥[\d,]+\.\d{2}/);
+      // 已挂开瓶费，等应收取回再回车，不能把加载中的 ¥0.00 当作准备就绪。
+      await expect(page.getByTestId('pay-go')).toContainText(/人民币现金 收 ¥[1-9][\d,]*\.\d{2}/);
       // 没自己选过、空着回车（= 整单按默认现金收齐）：第一次只提示确认，不收（不会「F12、回车」一下结成现金）
       await page.keyboard.press('Enter');
       await expect(page.getByText('确认用「人民币现金」收：再按一次回车').first()).toBeVisible();
