@@ -60,7 +60,8 @@ import { useRedraw, useWaitingWatch } from './deskPendingFlow';
 import { PendingBox, PendingReopen, RulesBox } from './deskSideParts';
 import { FRONTLINE_PATHS } from './frontlinePaths';
 import { orderCardLookup } from './orderDeskCard';
-import { addonNote, addonState, addonsUnder, heldIn, rushOf, servedText, servePlan, serveRow } from './tableDeskAddons';
+import { addonsUnder, heldIn, rushOf, servedText, servePlan, serveRow } from './tableDeskAddons';
+import { buildTableDetailView } from './tableDeskDetail';
 import { TableAskPanel, useStrictAsk } from './tableDeskAsk';
 import { usePinPrompt } from './deskMember';
 import {
@@ -86,20 +87,16 @@ import { usePayTerminalStatus } from '../pay/ScanPay';
 import { idleMoreFlow, moreFlow } from './tableDeskMore';
 import {
   asTagCode,
-  BUFFET_MODE_TEXT,
   BUFFET_VOID_WHY,
-  guestOf,
   isGiftLine,
-  lineState,
-  type Line,
   mainTagLabel,
   mainTagProblem,
   mainTagOf,
+  matchesTileFilter,
   matchTable,
   memberTermOf,
   MOVE_WHY,
   NOTE_WORDS,
-  PAY_MODE_TEXT,
   payModeOf,
   tableOfGroupTag,
   tableOfTag,
@@ -111,9 +108,10 @@ import {
   zonesOf,
   zoneStats,
   type Tile,
+  type TileFilter,
   type TileState,
 } from './tableDeskModel';
-import { DetailBox, Legend, RecentBox, Soon, TABLE_RULES, TableTile, WatchBox, ZoneHead, type DetailLine, type Recent, type WatchItem } from './tableDeskSide';
+import { DetailBox, Legend, RecentBox, TABLE_RULES, TableTile, WatchBox, ZoneHead, type Recent, type WatchItem } from './tableDeskSide';
 import { autoFocusField } from '../../lib/keysMode';
 
 /** 底部一排键（照 demo 的键位） */
@@ -168,8 +166,11 @@ export function TableDeskPage() {
     [tables, boardQ.data],
   );
   const [zone, setZone] = useState<string | null>(null);
+  const [stateFilter, setStateFilter] = useState<TileFilter>('all');
+  const stOf = (t: Tile): TileState => tileState(t, now, warn);
   const shown = zone ? zones.filter((z) => z.key === zone) : zones;
-  const visible = shown.flatMap((z) => z.tables);
+  const shownFiltered = shown.map((z) => ({ ...z, filtered: z.tables.filter((t) => matchesTileFilter(stOf(t), stateFilter)) }));
+  const visible = shownFiltered.flatMap((z) => z.filtered);
   const [selId, setSelId] = useState<number | null>(null);
   /** 选中的是哪张单（8.3.25 照旧版）：桌上的主单（null）、同一张桌拼台的另一张、转挂账的（桌台已空出来，这时不选桌） */
   const [bill, setBill] = useState<BillPick>(null);
@@ -181,7 +182,6 @@ export function TableDeskPage() {
   const parkedQ = useQuery({ queryKey: PARKED_KEY, queryFn: () => api.get<{ parked: ParkedBill[] }>('/api/dining/tables/parked'), enabled: on });
   const parked = useMemo(() => parkedQ.data?.parked ?? [], [parkedQ.data]);
   const host = bill?.kind === 'parked' ? null : (tables.find((t) => t.id === selId) ?? null);
-  const stOf = (t: Tile): TileState => tileState(t, now, warn);
   const nameOfSession = (id: number | null | undefined) => (id ? (tables.find((x) => x.session?.id === id)?.name ?? null) : null);
   const subsOf = (t: Tile) => (t.session ? tables.filter((x) => x.session?.mergedInto === t.session!.id) : []);
 
@@ -256,6 +256,7 @@ export function TableDeskPage() {
   const sa = useStrictAsk(kit, (t) => no(t));
   const locate = (t: Tile) => {
     if (zone && !zones.find((z) => z.key === zone)?.tables.some((x) => x.id === t.id)) setZone(null);
+    if (stateFilter !== 'all' && !matchesTileFilter(stOf(t), stateFilter)) setStateFilter('all');
     choose(t.id);
   };
   const refresh = () => {
@@ -1063,104 +1064,32 @@ export function TableDeskPage() {
   const s = sel?.session ?? null;
   const mainName = nameOfSession(s?.mergedInto);
   const subs = sel ? subsOf(sel) : [];
-  const mainTag = mainTagOf(s?.guestLabel);
-  const lineNetOf = (l: Line) => (l.discount ? l.discount.finalAmount : l.amount);
-  const detailLines: DetailLine[] = lines.map((x) => ({
-    id: x.line.id,
-    name: x.line.name,
-    quantity: x.line.quantity,
-    amount: lineNetOf(x.line) + x.addons.reduce((n, a) => n + lineNetOf(a), 0),
-    sub: [
-      x.line.kitchen?.note ?? '',
-      addonNote(x, now, warn),
-      sel && x.tableName !== sel.name ? `原 ${x.tableName}` : '',
-      x.p?.rushCount ? `催 ${x.p.rushCount} 次` : '',
-      x.p?.urgent ? '加急' : '',
-      x.p?.takeaway ? '打包' : '',
-      x.line.status === 'active' && x.line.discount ? x.line.discount.reason : '',
-      x.line.status === 'voided' && x.line.voidReason ? `退：${x.line.voidReason}` : '',
-      x.line.postedByName,
-    ]
-      .filter(Boolean)
-      .join(' · '),
-    state: addonState(x, lineState(x.line, x.p, x.water, now, warn), now, warn),
-    voided: x.line.status === 'voided',
-    gift: (x.line.status === 'voided' && (x.line.voidReason ?? '').startsWith('赠送')) || (x.line.status === 'active' && x.line.discount?.finalAmount === 0),
-  }));
   // 拼台的另一张、挂账的单：明细取到以前只有几样（8.3.25）
   const billRough = !!bill && !detail;
   const isShared = !!s && !!host?.session && s.id !== host.session.id;
   const bills = sameTableBills(host);
-  const info = !sel
-    ? ''
-    : s && billRough
-      ? `正在取这张单的明细（${s.sessionNo}）…`
-      : s
-        ? [
-            parkedSel
-              ? parkedSel.parkKind === 'close'
-                ? `${formatDateTime(parkedSel.parkedAt)} ${parkedSel.parkedByName}结单；包房待清台，这张单只能结账、退菜、催菜、划菜（F8 结账；客人还要加菜 F8 撤销结单）`
-                : `${formatDateTime(parkedSel.parkedAt)} ${parkedSel.parkedByName}转挂账：${parkedSel.reason}；桌台已空出来，只能结账、退菜、催菜、划菜（F8 结账、返台补低消）`
-              : '',
-            `${s.guests} 位 · ${s.openedByName ? `${s.openedByName} ` : ''}开台 ${Math.max(0, Math.floor((now - new Date(s.openedAt).getTime()) / 60_000))} 分钟`,
-            s.kind === 'buffet'
-              ? '自助桌：菜不收钱、不结账，吃完 F9 清台'
-              : s.kind === 'tag'
-                ? `平板开的台：菜记在${s.tagCode ? `手牌 ${s.tagCode} ` : '客人手牌'}上、离店时在前台一起结，这里不结账，吃完 F9 清台${s.tagLeft ? '（客人已经结账离店：不能再加菜）' : ''}`
-                : mainTag
-                  ? `主牌 ${mainTag}${canGroup ? '（同组的牌刷卡也认这桌）' : ''}`
-                  : payModeOf(sel.area) === 'bill'
-                    ? '不用手牌，吃完 F8 结账'
-                    : '没挂手牌，吃完 F8 结账',
-            s.memberName ? `会员 ${s.memberName}${detail?.member ? `（${detail.member.memberNo}）` : ''}` : s.guestLabel && !mainTag ? s.guestLabel : '',
-            subs.length ? `并着 ${subs.map((x) => x.name).join('、')}` : '',
-            mainName ? `并入了 ${mainName}，在那边结账、清台` : '',
-            `${sel.area || '未分区'} · ${s.sessionNo}`,
-          ]
-            .filter(Boolean)
-            .join(' · ')
-        : sel.state === 'maintenance'
-          ? `${sel.maintenanceReason ?? '没写原因'}，预计 ${sel.maintenanceUntil ? formatDateTime(sel.maintenanceUntil) : '不清楚'} 恢复${sel.maintenanceUntil && new Date(sel.maintenanceUntil).getTime() < now ? '（已过预计恢复时间）' : ''}；修好了按 F8 选「恢复使用」`
-          : sel.state === 'dirty'
-            ? '上一桌结完账还没收拾：收拾好按 F9 清台，之前不能开台、不能转过来'
-            : `${sel.area || '未分区'} · ${sel.seats} 座 · ${inBuffetArea(sel) ? BUFFET_MODE_TEXT : PAY_MODE_TEXT[payModeOf(sel.area)]}；回车开台，F8 可以设为维修、看桌台历史`;
-  const acts = !sel
-    ? []
-    : parkedSel
-      ? [
-          { key: 'F2', name: '起菜', on: can('dining.order') },
-          { key: 'F3', name: '催菜', on: can('dining.order') },
-          { key: 'F4', name: '划菜', on: can('dining.order') },
-          { key: 'Delete', label: 'Del', name: '退菜', on: canOrder },
-          { key: 'F8', name: parkedSel.parkKind === 'close' ? '结账 / 撤销结单 / 更多' : '结账 / 返台 / 更多', on: true },
-        ]
-      : s
-        ? [
-            { key: 'Enter', name: '加菜', on: can('dining.order') && !tablesOff },
-            { key: 'F2', name: '起菜', on: can('dining.order') },
-            { key: 'F3', name: '催菜', on: can('dining.order') },
-            { key: 'F4', name: '划菜', on: can('dining.order') },
-            { key: 'Delete', label: 'Del', name: '退菜', on: canOrder },
-            { key: 'F5', name: '人数备注', on: canOrder },
-            { key: 'F6', name: '转台', on: canOrder },
-            {
-              key: 'F7',
-              name: '并台',
-              on: canOrder && s.kind !== 'buffet' && s.kind !== 'tag',
-              why: s.kind === 'buffet' ? '自助桌不用并台' : s.kind === 'tag' ? '平板开的台不结账，不用并台' : undefined,
-            },
-            { key: 'F8', name: s.kind === 'buffet' || s.kind === 'tag' ? '更多' : '结账 / 更多', on: true },
-            { key: 'F9', name: '清台', on: canOrder },
-          ]
-        : sel.state === 'dirty'
-          ? [
-              { key: 'F9', name: '清台', on: canOrder },
-              { key: 'F8', name: '更多', on: true },
-            ]
-          : [
-              { key: 'Enter', name: '开台', on: canOrder && sel.state === 'available' && !tablesOff },
-              { key: 'F8', name: '更多', on: true },
-            ];
+  const detailView =
+    sel && selState
+      ? buildTableDetailView({
+          sel,
+          selState,
+          detail,
+          parkedSel,
+          isShared,
+          billRough,
+          mainName,
+          subs,
+          lines,
+          cur,
+          now,
+          warn,
+          inBuffetArea: inBuffetArea(sel),
+          can,
+          canOrder,
+          canGroup,
+          tablesOff,
+        })
+      : null;
   const placeholder = kit.ask ? (kit.ask.placeholder ?? '按数字键选，或 ↑↓ 再回车') : '敲桌号回车（空桌就开台、在用的桌就选中）；感应手牌找它在哪桌';
 
   return (
@@ -1207,7 +1136,7 @@ export function TableDeskPage() {
               )}
               {parked.length > 0 && <span className="text-ink-3"> · 挂账中 {parked.length} 张</span>}
             </p>
-            <Legend counts={counts} warnMinutes={warn} />
+            <Legend counts={counts} warnMinutes={warn} filter={stateFilter} onFilter={setStateFilter} />
             {zones.length > 0 && (
               <div role="tablist" aria-label="桌台分区" className="flex flex-wrap gap-1" data-testid="tables-zones">
                 {[{ key: null as string | null, label: '全部', n: tables.length }, ...zones.map((z) => ({ key: z.key as string | null, label: z.label, n: z.tables.length }))].map((z) => (
@@ -1230,7 +1159,7 @@ export function TableDeskPage() {
               </p>
             )}
           </div>
-          <div className="min-h-0 flex-1 space-y-4 overflow-y-auto p-3">
+          <div className="relative min-h-0 flex-1 space-y-4 overflow-y-auto p-3">
             {boardQ.isError && !boardQ.data ? (
               <LoadFailed title="桌台没取到" onRetry={() => void boardQ.refetch()} />
             ) : boardQ.isPending ? (
@@ -1239,40 +1168,53 @@ export function TableDeskPage() {
               <Notice tone="info" title="还没有桌台" data-testid="tables-empty">
                 店主或能管理价目的岗位在「后台 → 餐饮 → 桌台」里建桌台（例如 A01、包厢 B01）后，这里开台、点单、结账。
               </Notice>
+            ) : visible.length === 0 && stateFilter !== 'all' ? (
+              <div className="flex flex-col items-center justify-center gap-2 py-10 text-center text-[13px] text-ink-3" data-testid="tables-filter-empty">
+                <p>当前状态下没有桌台</p>
+                <button
+                  type="button"
+                  onClick={() => setStateFilter('all')}
+                  className="tap relative h-8 rounded-full border border-line bg-paper px-3.5 text-[12.5px] font-semibold text-ink-2 hover:border-line-strong"
+                >
+                  显示全部桌台
+                </button>
+              </div>
             ) : (
-              shown.map((z) => (
-                <section key={z.key} aria-label={z.label} data-testid={`tables-zone-${z.label}`}>
-                  <ZoneHead label={z.label} area={z.tables[0]?.area ?? ''} stats={zoneStats(z.tables)} buffet={buffetAreas.includes(z.tables[0]?.area ?? '')} />
-                  <div className="grid grid-cols-[repeat(auto-fill,minmax(150px,1fr))] gap-2.5">
-                    {z.tables.map((t) => (
-                      <TableTile
-                        key={t.id}
-                        t={t}
-                        busy={held.texts.get(String(t.id))}
-                        st={stOf(t)}
-                        now={now}
-                        mainName={nameOfSession(t.session?.mergedInto)}
-                        subCount={subsOf(t).length}
-                        selected={t.id === selId}
-                        just={!!fresh && fresh.tableId === t.id}
-                        dirtyAlert={dirtyAlert}
-                        onPick={() => {
-                          choose(t.id);
-                          autoFocusField(inputRef.current);
-                          // 照 demo：点空桌直接开台（只能看的岗位、桌台点单下架、正在问别的时只选中）
-                          if (!kit.ask && !t.session && t.state === 'available' && canOrder && !tablesOff) void openFlow(t);
-                        }}
-                      />
-                    ))}
-                  </div>
-                </section>
-              ))
+              shownFiltered
+                .filter((z) => stateFilter === 'all' || z.filtered.length > 0)
+                .map((z) => (
+                  <section key={z.key} aria-label={z.label} data-testid={`tables-zone-${z.label}`}>
+                    <ZoneHead label={z.label} area={z.tables[0]?.area ?? ''} stats={zoneStats(z.tables)} buffet={buffetAreas.includes(z.tables[0]?.area ?? '')} />
+                    <div className="grid grid-cols-[repeat(auto-fill,minmax(150px,1fr))] gap-2.5">
+                      {z.filtered.map((t) => (
+                        <TableTile
+                          key={t.id}
+                          t={t}
+                          busy={held.texts.get(String(t.id))}
+                          st={stOf(t)}
+                          now={now}
+                          mainName={nameOfSession(t.session?.mergedInto)}
+                          subCount={subsOf(t).length}
+                          selected={t.id === selId}
+                          just={!!fresh && fresh.tableId === t.id}
+                          dirtyAlert={dirtyAlert}
+                          onPick={() => {
+                            choose(t.id);
+                            autoFocusField(inputRef.current);
+                            // 照 demo：点空桌直接开台（只能看的岗位、桌台点单下架、正在问别的时只选中）
+                            if (!kit.ask && !t.session && t.state === 'available' && canOrder && !tablesOff) void openFlow(t);
+                          }}
+                        />
+                      ))}
+                    </div>
+                  </section>
+                ))
             )}
           </div>
         </section>
 
         {/* 右：刚刚、选中这桌、要常看的、这一页的规矩 */}
-        <aside className="flex min-h-0 w-full flex-col gap-3 overflow-y-auto lg:w-[clamp(270px,32cqw,400px)] lg:shrink-0 [&>*]:shrink-0" data-testid="tables-side">
+        <aside className="relative flex min-h-0 w-full flex-col gap-3 overflow-y-auto lg:w-[clamp(270px,32cqw,400px)] lg:shrink-0 [&>*]:shrink-0" data-testid="tables-side">
           <RecentBox
             list={recent}
             onGo={(r) => {
@@ -1280,18 +1222,27 @@ export function TableDeskPage() {
               if (t) locate(t);
             }}
           />
-          {sel ? (
+          {sel && detailView ? (
             <DetailBox
-              title={`${sel.name} · ${parkedSel ? (parkedSel.parkKind === 'close' ? '已结单' : '挂账中') : isShared ? `拼台 · ${guestOf(s!)}` : mainName ? `并入 ${mainName}` : TILE_META[selState!].label}`}
-              amount={s ? s.amount + (detail?.merged.reduce((n, m) => n + m.amount, 0) ?? 0) : null}
-              info={info}
-              lines={s ? (detail ? detailLines : null) : null}
+              title={sel.name}
+              statusLabel={detailView.statusLabel}
+              statusChip={detailView.statusChip}
+              modeBadge={detailView.modeBadge}
+              amount={detailView.amount}
+              sessionNo={detailView.sessionNo}
+              metaChips={detailView.metaChips}
+              guestBanner={detailView.guestBanner}
+              info={detailView.info}
+              buffet={detailView.isBuffet}
+              lines={s ? (detail ? detailView.lines : null) : null}
               cur={Math.min(lineCur, Math.max(0, lines.length - 1))}
+              curLineActions={detailView.curLineActions}
               onLine={(i) => {
                 setLineCur(i);
                 autoFocusField(inputRef.current);
               }}
-              acts={acts}
+              primaryActs={detailView.primaryActs}
+              acts={detailView.acts}
               note={
                 <>
                   <DeskPresenceNote sessionIds={s ? [s.id] : []} className="mt-1" />
@@ -1301,14 +1252,6 @@ export function TableDeskPage() {
             >
               {s && !detail && detailQ.isError && <Notice tone="error" title={`明细没取到：${errorMessage(detailQ.error)}`} className="mt-2" />}
               {s && !detail && detailQ.isPending && <Skeleton className="mt-2 h-20" />}
-              {s && (
-                <p className={cn('mt-2 text-[12px] text-ink-3', '[@media(max-height:820px)]:hidden')}>
-                  从 X 带来
-                  <Soon />
-                  · 退几份、退菜单、提交审批
-                  <Soon />
-                </p>
-              )}
             </DetailBox>
           ) : (
             <div className="rounded-[14px] border border-line bg-card px-4 py-3" data-testid="tables-detail">

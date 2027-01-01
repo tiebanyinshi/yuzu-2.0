@@ -17,15 +17,22 @@ export type Line = TableSessionDetail['lines'][number];
 /** 桌的六种状态（照 demo）：空闲、待点菜、用餐中、待催、待清台（已去结账要主线补，先归在这里）、维修中 */
 export type TileState = 'free' | 'open' | 'eat' | 'late' | 'dirty' | 'fix';
 export const TILE_STATES: readonly TileState[] = ['free', 'open', 'eat', 'late', 'dirty', 'fix'];
+/** 看板顶部状态筛选：全部、全部在用（待点菜 / 用餐中 / 待催），或单个具体状态 */
+export type TileFilter = 'all' | 'busy' | TileState;
+export function matchesTileFilter(state: TileState, filter: TileFilter): boolean {
+  if (filter === 'all') return true;
+  if (filter === 'busy') return state === 'open' || state === 'eat' || state === 'late';
+  return state === filter;
+}
 
 /** 颜色只用柚子的主题色（room-* 四色只给房态用，tests/room-colors.test.ts）；颜色加文字 */
-export const TILE_META: Record<TileState, { label: string; card: string; text: string; dot: string }> = {
-  free: { label: '空闲', card: 'border-dashed border-line-strong bg-card', text: 'text-pine', dot: 'bg-pine' },
-  open: { label: '待点菜', card: 'border-lake/50 bg-lake-soft', text: 'text-lake', dot: 'bg-lake' },
-  eat: { label: '用餐中', card: 'border-yuzu-deep/40 bg-yuzu-tint', text: 'text-yuzu-deep', dot: 'bg-yuzu-deep' },
-  late: { label: '待催', card: 'border-clay/60 bg-clay-soft', text: 'text-clay', dot: 'bg-clay' },
-  dirty: { label: '待清台', card: 'border-ember/60 bg-ember-soft', text: 'text-ember-deep', dot: 'bg-ember' },
-  fix: { label: '维修中', card: 'border-line-strong bg-paper-3', text: 'text-ink-2', dot: 'bg-ink-4' },
+export const TILE_META: Record<TileState, { label: string; card: string; text: string; dot: string; chip: string }> = {
+  free: { label: '空闲', card: 'border-dashed border-line-strong bg-card', text: 'text-pine', dot: 'bg-pine', chip: 'bg-pine-tint text-pine' },
+  open: { label: '待点菜', card: 'border-lake/50 bg-lake-soft', text: 'text-lake', dot: 'bg-lake', chip: 'bg-lake-soft text-lake' },
+  eat: { label: '用餐中', card: 'border-yuzu-deep/40 bg-yuzu-tint', text: 'text-yuzu-deep', dot: 'bg-yuzu-deep', chip: 'bg-yuzu-soft text-yuzu-deep' },
+  late: { label: '待催', card: 'border-clay/60 bg-clay-soft', text: 'text-clay', dot: 'bg-clay', chip: 'bg-clay-soft text-clay' },
+  dirty: { label: '待清台', card: 'border-ember/60 bg-ember-soft', text: 'text-ember-deep', dot: 'bg-ember', chip: 'bg-ember-soft text-ember-deep' },
+  fix: { label: '维修中', card: 'border-line-strong bg-paper-3', text: 'text-ink-2', dot: 'bg-ink-4', chip: 'bg-paper-3 text-ink-2' },
 };
 
 /** 「12 分钟」「1 小时 05 分」（待清台多久；8.3.25 从删掉的旧版 TableReminders.tsx 搬来） */
@@ -153,13 +160,13 @@ export const guestOf = (s: { memberName: string | null; guestLabel: string }) =>
 // ───────────── 菜的出品状态 ─────────────
 
 export type LineTone = 'hold' | 'wait' | 'late' | 'done' | 'up' | 'void' | 'none';
-export const LINE_TONE_TEXT: Record<LineTone, string> = {
-  hold: 'text-lake',
-  wait: 'text-ink-2',
-  late: 'text-clay',
-  done: 'text-pine',
+export const LINE_TONE_CHIP: Record<LineTone, string> = {
+  hold: 'bg-lake-soft text-lake',
+  wait: 'bg-paper-2 text-ink-2',
+  late: 'bg-clay-soft text-clay',
+  done: 'bg-pine-soft text-pine',
   up: 'text-ink-3',
-  void: 'text-clay',
+  void: 'bg-clay-soft text-clay',
   none: 'text-ink-3',
 };
 export const isGiftLine = (l: Line) => l.status === 'voided' && (l.voidReason ?? '').startsWith('赠送');

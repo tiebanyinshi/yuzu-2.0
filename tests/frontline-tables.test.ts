@@ -1,12 +1,14 @@
 // 前端线第三波 · 桌台新版（docs/FRONTLINE_TABLES.md）的纯逻辑：桌的状态、分区的结账方式、主牌、找桌、菜的出品状态、退菜分级、预计恢复时间。
 import { describe, expect, it } from 'vitest';
 import { test } from './steps';
+import { buildTableDetailView } from '../src/client/features/frontline/tableDeskDetail';
 import {
   asTagCode,
   lineState,
   mainTagLabel,
   mainTagOf,
   mainTagProblem,
+  matchesTileFilter,
   matchTable,
   notOut,
   parseUntil,
@@ -89,6 +91,16 @@ test('桌的状态（需求方第 5 条 A：待催一个数）', async ({ step }
     expect(tileState(tile({ name: 'A01', session: session() }), NOW, 15)).toBe('open');
     expect(tileState(tile({ name: 'A01', session: session({ lineCount: 2, oldestWaitingAt: minsAgo(10) }) }), NOW, 15)).toBe('eat');
     expect(tileState(tile({ name: 'A01', session: session({ lineCount: 2, oldestWaitingAt: minsAgo(15) }) }), NOW, 15)).toBe('late');
+  });
+  await step('看板状态筛选：all 放行全部，busy 只匹配在用三态，单态精确匹配', () => {
+    expect(matchesTileFilter('free', 'all')).toBe(true);
+    expect(matchesTileFilter('open', 'busy')).toBe(true);
+    expect(matchesTileFilter('eat', 'busy')).toBe(true);
+    expect(matchesTileFilter('late', 'busy')).toBe(true);
+    expect(matchesTileFilter('free', 'busy')).toBe(false);
+    expect(matchesTileFilter('dirty', 'busy')).toBe(false);
+    expect(matchesTileFilter('fix', 'fix')).toBe(true);
+    expect(matchesTileFilter('dirty', 'fix')).toBe(false);
   });
 });
 
@@ -243,6 +255,89 @@ describe('同组的牌认桌（前台看板的同行组）', () => {
       expect(tableOfGroupTag(tables, board, 'A8071')).toBeNull();
       expect(tableOfGroupTag(tables, board, 'A8072')).toBeNull();
       expect(tableOfGroupTag(tables, board, 'A9999')).toBeNull();
+    });
+  });
+});
+
+describe('桌台右栏详情组装（自助桌不显 ¥0.00/赠、手牌条与主次按钮分层）', () => {
+  test('自助桌与挂主牌收费桌展示分层正确', async ({ step }) => {
+    await step('自助桌：隐藏 ¥0.00 和自助「赠」标、移除无用的并台键，菜品仅列当前可用操作', () => {
+      const sel = tile({ name: 'A2', area: '3楼自助餐厅', session: session({ kind: 'buffet', amount: 0, lineCount: 1 }) });
+      const dish = line({
+        name: '红烧肥肠面',
+        amount: 3800,
+        kitchen: { status: 'served', note: '', orderNo: 'CD1' },
+        discount: {
+          id: 1,
+          listAmount: 3800,
+          finalAmount: 0,
+          rate: null,
+          reason: '自助',
+          byName: '店主',
+          byEmpNo: null,
+          approvedByName: null,
+          at: minsAgo(20),
+          rule: 'buffet',
+        },
+      });
+      const v = buildTableDetailView({
+        sel,
+        selState: 'eat',
+        detail: null,
+        parkedSel: null,
+        isShared: false,
+        billRough: false,
+        mainName: null,
+        subs: [],
+        lines: [{ line: dish, p: undefined, sessionId: 9, tableName: 'A2', onTag: false, water: false, addons: [], waiting: [] }],
+        cur: { line: dish, p: undefined, sessionId: 9, tableName: 'A2', onTag: false, water: false, addons: [], waiting: [] },
+        now: NOW,
+        warn: 15,
+        inBuffetArea: true,
+        can: () => true,
+        canOrder: true,
+        canGroup: true,
+        tablesOff: false,
+      });
+      expect(v.amount).toBeNull();
+      expect(v.modeBadge).toBe('自助免收');
+      expect(v.lines[0]?.gift).toBe(false);
+      expect(v.lines[0]?.sub).not.toContain('自助');
+      expect(v.primaryActs.map((a) => a.key)).toEqual(['Enter', 'F9']);
+      expect(v.acts.map((a) => a.key)).not.toContain('F7');
+      // 已上菜不再展示起菜/催菜/划菜，只保留退菜
+      expect(v.curLineActions.map((a) => a.key)).toEqual(['Delete']);
+    });
+
+    await step('挂主牌收费桌：主牌高亮展示、待出餐菜品提供催菜与退菜、整桌保留结账主按钮与并台', () => {
+      const sel = tile({ name: 'B01', area: '景观包厢', session: session({ kind: 'regular', guestLabel: '主牌 A8061', amount: 8800, lineCount: 1 }) });
+      const dish = line({ name: '小炒黑猪肉', amount: 8800 });
+      const p = pending({ status: 'cooking' });
+      const row = { line: dish, p, sessionId: 9, tableName: 'B01', onTag: false, water: false, addons: [], waiting: [] };
+      const v = buildTableDetailView({
+        sel,
+        selState: 'eat',
+        detail: null,
+        parkedSel: null,
+        isShared: false,
+        billRough: false,
+        mainName: null,
+        subs: [],
+        lines: [row],
+        cur: row,
+        now: NOW,
+        warn: 15,
+        inBuffetArea: false,
+        can: () => true,
+        canOrder: true,
+        canGroup: true,
+        tablesOff: false,
+      });
+      expect(v.amount).toBe(8800);
+      expect(v.guestBanner?.tagCode).toBe('A8061');
+      expect(v.primaryActs.map((a) => a.key)).toEqual(['Enter', 'F8']);
+      expect(v.acts.map((a) => a.key)).toContain('F7');
+      expect(v.curLineActions.map((a) => a.key)).toEqual(['F3', 'Delete']);
     });
   });
 });
