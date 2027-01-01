@@ -29,6 +29,7 @@ export interface LockerDeskPending {
   code: string;
   op: TagOp;
   reason: string;
+  expectedVersion?: string;
   /** 本机发出的时间（ISO）：只拿在这之后才取回来的手牌板核对（都按本机的钟比） */
   at: string;
 }
@@ -50,6 +51,7 @@ export function isPending(v: unknown): v is LockerDeskPending {
     /^[0-9A-Za-z-]{1,20}$/.test(p.code) &&
     typeof p.op === 'string' &&
     (OPS as readonly string[]).includes(p.op) &&
+    (p.expectedVersion === undefined || (typeof p.expectedVersion === 'string' && p.expectedVersion.length <= 32 && /^(normal|[0-9]+(\.[0-9]+)?)$/.test(p.expectedVersion))) &&
     typeof p.reason === 'string' &&
     p.reason.trim().length > 0 &&
     p.reason.length <= 200 &&
@@ -63,7 +65,7 @@ const { readAll, persist, useAll } = createLocalList<LockerDeskPending>('yuzu.fr
 
 /** 这个页面这一次打开以后自己记下的几笔的原件（只在内存里，本机记录改不了它） */
 const ours = new Map<string, Readonly<LockerDeskPending>>();
-const SAME: readonly (keyof LockerDeskPending)[] = ['id', 'storeId', 'staffId', 'staffName', 'tagId', 'code', 'op', 'reason'];
+const SAME: readonly (keyof LockerDeskPending)[] = ['id', 'storeId', 'staffId', 'staffName', 'tagId', 'code', 'op', 'reason', 'expectedVersion'];
 
 /**
  * 这一笔按原内容重提要发的那一份：内存里有原件、是现在登录的这位记的、本机记录（除发出时间）和原件一模一样，才交回原件；否则 null

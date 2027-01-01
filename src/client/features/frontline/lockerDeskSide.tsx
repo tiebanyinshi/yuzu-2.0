@@ -8,7 +8,8 @@ import { CABINET_TIER_LABELS, cabinetTierOf, idleMinutesOf, TAG_EXCEPTION_LABELS
 import {
   LOCKER_CLOTHES_MODE_LABELS,
   LOCKER_LOCK_KIND_LABELS,
-  LOCKER_REMOTE_FRESH_MINUTES,
+  lockerHealth,
+  summarizeLockerSync,
   LOCKER_REMOTE_MODE_LABELS,
   LOCKER_REMOTE_RUN_LABELS,
   LOCKER_STATE_LABELS,
@@ -71,19 +72,22 @@ export function LockerCard({
   const idle = s === 'free' ? idleMinutesOf(t, now) : null;
   const dirty = s === 'free' && Boolean(sync?.needsCleaning);
   const consumptionLocked = Boolean(v && (sync?.desiredMode === 'consumption' || sync?.remoteMode === 'consumption'));
-  const badge: { label: string; cls: string; testId?: string } | null = sync?.issues.includes('sync_error')
-    ? { label: LOCKER_SYNC_ISSUE_LABELS.sync_error, cls: 'bg-clay text-paper font-bold', testId: `locker-sync-issue-${t.code}` }
-    : sync?.issues.includes('mode_mismatch')
-      ? { label: LOCKER_SYNC_ISSUE_LABELS.mode_mismatch, cls: 'bg-clay text-paper font-bold', testId: `locker-sync-issue-${t.code}` }
-      : consumptionLocked
-        ? { label: '消费禁开', cls: 'bg-clay text-paper font-bold', testId: `locker-consumption-${t.code}` }
-        : dirty
-          ? { label: '待打扫', cls: 'border border-yuzu/60 bg-yuzu-soft text-yuzu-deep font-bold', testId: `locker-cleaning-${t.code}` }
-          : sync?.remoteRunStatus === 'lock_fault'
-            ? { label: '锁异常', cls: 'bg-clay-soft text-clay font-semibold', testId: `locker-sync-issue-${t.code}` }
-            : sync?.remoteRunStatus === 'comm_fault'
-              ? { label: '锁离线', cls: 'bg-paper-3 text-ink-3 font-medium', testId: `locker-sync-issue-${t.code}` }
-              : null;
+  const badge: { label: string; cls: string; testId?: string } | null =
+    v && sync?.manualEntryVisitId === v.id && !consumptionLocked
+      ? { label: '核对解锁', cls: 'bg-yuzu-soft text-yuzu-deep font-bold', testId: `locker-manual-entry-${t.code}` }
+      : sync?.issues.includes('sync_error')
+        ? { label: LOCKER_SYNC_ISSUE_LABELS.sync_error, cls: 'bg-clay text-paper font-bold', testId: `locker-sync-issue-${t.code}` }
+        : sync?.issues.includes('mode_mismatch')
+          ? { label: LOCKER_SYNC_ISSUE_LABELS.mode_mismatch, cls: 'bg-clay text-paper font-bold', testId: `locker-sync-issue-${t.code}` }
+          : consumptionLocked
+            ? { label: '消费禁开', cls: 'bg-clay text-paper font-bold', testId: `locker-consumption-${t.code}` }
+            : dirty
+              ? { label: '待打扫', cls: 'border border-yuzu/60 bg-yuzu-soft text-yuzu-deep font-bold', testId: `locker-cleaning-${t.code}` }
+              : sync?.remoteRunStatus === 'lock_fault'
+                ? { label: '锁异常', cls: 'bg-clay-soft text-clay font-semibold', testId: `locker-sync-issue-${t.code}` }
+                : sync?.remoteRunStatus === 'comm_fault'
+                  ? { label: '锁离线', cls: 'bg-paper-3 text-ink-3 font-medium', testId: `locker-sync-issue-${t.code}` }
+                  : null;
   const line = v
     ? v.awaySince
       ? `外出 ${formatTime(v.awaySince)} 出去`
@@ -253,6 +257,7 @@ export function LockerDetail({
   const tier = cabinetTierOf(t, parity);
   const dirty = !v && Boolean(sync?.needsCleaning);
   const consumptionLocked = Boolean(v && (sync?.desiredMode === 'consumption' || sync?.remoteMode === 'consumption'));
+  const health = lockerHealth(!!canSync, sync, now);
   const hasSyncError = Boolean(sync?.issues.includes('sync_error') || sync?.issues.includes('mode_mismatch'));
   return (
     <section className={SIDE_BOX} data-testid="locker-detail">
@@ -354,13 +359,13 @@ export function LockerDetail({
           <h3 className="text-[12.5px] font-bold text-ink-3">泰格衣柜锁同步</h3>
           <dl className="mt-1.5 space-y-1">
             <Row k="同步状态">
-              <span className={cn('font-semibold', hasSyncError ? 'text-clay' : 'text-pine')}>{sync ? LOCKER_SYNC_STATUS_LABELS[sync.syncStatus] : '未同步'}</span>
+              <span className={cn('font-semibold', hasSyncError ? 'text-clay' : 'text-ink')}>{sync ? LOCKER_SYNC_STATUS_LABELS[sync.syncStatus] : '未同步'}</span>
               {sync?.desiredMode ? ` · ${LOCKER_CLOTHES_MODE_LABELS[sync.desiredMode]}` : ''}
               {sync?.desiredSource ? `（${LOCKER_SYNC_SOURCE_LABELS[sync.desiredSource]}）` : ''}
             </Row>
             <Row k="硬件状态">
-              <span className={cn(sync?.remoteRunStatus === 'lock_fault' ? 'font-semibold text-clay' : sync?.remoteRunStatus === 'comm_fault' ? 'text-ink-2' : 'text-pine')}>
-                {sync?.remoteRunStatus ? LOCKER_REMOTE_RUN_LABELS[sync.remoteRunStatus] : '尚未回报'}
+              <span className={cn(health === 'ok' ? 'text-pine' : health === 'lock_fault' ? 'font-semibold text-clay' : 'text-ink-2')}>
+                {health === 'stale' ? '已过期，请试锁' : health === 'missing' ? '未回报，请试锁' : health === 'disabled' ? '未接桥' : LOCKER_REMOTE_RUN_LABELS[health]}
               </span>
               {sync?.remoteMode ? ` · ${LOCKER_REMOTE_MODE_LABELS[sync.remoteMode]}` : ''}
             </Row>
@@ -371,6 +376,11 @@ export function LockerDetail({
               </Row>
             )}
           </dl>
+          {v && sync?.manualEntryVisitId === v.id && !consumptionLocked && (
+            <p className="mt-2 text-[13px] font-semibold text-yuzu-deep" data-testid="locker-manual-entry">
+              补录进场早于上次离场，未自动解锁。核对客人和柜号后，点「同步解锁（进场）」让手牌可用。「开柜」只开这一次。
+            </p>
+          )}
           {canLockers && onSyncClothes && (
             <div className="mt-2 flex flex-wrap gap-1.5">
               {v && consumptionLocked ? (
@@ -536,29 +546,29 @@ export function EncoderBox({
 /** 泰格 V4.0 衣柜锁同步汇总与对账控制（接了 sync 能力才显示；去除芯片号字节序误报，分层展示在线/离线/异常） */
 export function TaigeSyncBox({
   overview,
+  now,
   failedText,
   busy,
   onReconcile,
   onRetry,
 }: {
   overview: LockerSyncOverview | null;
+  now: number;
   failedText: string | null;
   busy: boolean;
   onReconcile: () => void;
   onRetry: () => void;
 }) {
-  const s = overview?.summary;
+  const s = overview?.enabled ? summarizeLockerSync(overview.items, true, now) : null;
   const actionable = s ? s.failed + s.pending + s.modeMismatch : 0;
-  // 只数这一刻真的报着正常的：柜况过期（桥连不上）时锁好坏不知道，不能写成全店正常（试营业前排查，2026-12-31）
-  const onlineOk = overview ? overview.items.filter((x) => x.remoteRunStatus === 'ok').length : 0;
-  const stale = !!overview?.enabled && overview.items.some((x) => x.remoteReportedAt) && !overview.items.some((x) => x.remoteRunStatus);
+  const unknown = s ? s.missing + s.stale : 0;
   return (
     <section className={SIDE_BOX} data-testid="locker-taige-sync">
       <div className="flex items-center justify-between gap-2">
         <h2 className="text-[13px] font-bold">泰格衣柜锁状态</h2>
-        {s && (
-          <span className={cn('rounded-full px-2 py-0.5 text-[12px] font-semibold', actionable > 0 ? 'bg-clay-soft text-clay' : 'bg-pine-soft text-pine')}>
-            {actionable > 0 ? `需处理 ${actionable}` : '同步正常'}
+        {s && !failedText && (
+          <span className={cn('text-[12.5px] font-semibold', s.fault || actionable ? 'text-clay' : 'text-ink-2')}>
+            {s.fault || actionable ? '请核对异常' : unknown ? '锁况不全' : `共 ${s.total} 个`}
           </span>
         )}
       </div>
@@ -574,7 +584,7 @@ export function TaigeSyncBox({
           </div>
           <div className="rounded-[10px] border border-line bg-paper-2 px-2.5 py-1.5">
             <span className="block text-ink-3">锁在线正常</span>
-            <b className="num text-[13.5px] text-pine">{onlineOk}</b>
+            <b className="num text-[13.5px] text-pine">{s.ok}</b>
           </div>
           <div className="rounded-[10px] border border-line bg-paper-2 px-2.5 py-1.5">
             <span className="block text-ink-3">锁离线 / 锁异常</span>
@@ -597,9 +607,9 @@ export function TaigeSyncBox({
       ) : (
         <p className="mt-1 text-[12.5px] text-ink-3">正在读取泰格衣柜同步状态……</p>
       )}
-      {stale && (
+      {s && !failedText && unknown > 0 && (
         <p className="mt-1.5 text-[12.5px] font-semibold text-yuzu-deep" data-testid="locker-sync-stale">
-          {LOCKER_REMOTE_FRESH_MINUTES} 分钟没收到柜况，柜锁桥可能断了：锁好坏先当不知道，发牌照常
+          未回报 {s.missing} · 已过期 {s.stale}，发牌前请先试锁
         </p>
       )}
       <div className="mt-2 flex flex-wrap gap-1.5">

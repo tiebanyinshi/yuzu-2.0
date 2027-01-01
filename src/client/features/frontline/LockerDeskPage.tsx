@@ -34,12 +34,12 @@ import {
   type TagZone,
 } from '@shared/frontdesk';
 import { UNLOCK_PERMISSIONS } from '@shared/guest-pending';
-import { lockerFaultNote, lockerState, LOCKER_STATE_LABELS } from '@shared/lockers';
+import { liveLockerStatus, lockerHealth, lockerFaultNote, lockerState, LOCKER_STATE_LABELS } from '@shared/lockers';
 import { maskMasterCardUid, MASTER_TAG_OPEN_REASONS, masterTagLabel } from '@shared/master-tags';
 import { api, isRejected, notSentAsRejection } from '../../lib/api';
 import { PENDING_STORAGE_HELP } from '../../lib/pendingStorage';
 import { useLivePoll } from '../../lib/livePoll';
-import { useServerNow } from '../../lib/serverClock';
+import { serverNowMs, useServerNow } from '../../lib/serverClock';
 import { useCan, useSession } from '../../lib/session';
 import { cn, uuid } from '../../lib/utils';
 import { LoadFailed } from '../../components/LoadFailed';
@@ -93,7 +93,7 @@ import {
 import { canResend, lockerDeskPending, ofStore, resendable, useLockerDeskPending, type LockerDeskPending } from './lockerDeskPending';
 import { CleanBox, EncoderBox, LockerCard, LockerDetail, PhoneCard, PhoneDetail, RecentBox, RulesBox, STATE_STYLE, TagPendingPanel, TaigeSyncBox, type Act, type Recent } from './lockerDeskSide';
 import { LockerTriagePanel, type TriageTab } from './lockerDeskTriage';
-import { buildOffShelfGroups, buildRecoveredList, classifyTriageScan, type TriageScanEntry } from './lockerDeskTriageModel';
+import { buildOffShelfGroups, buildRecoveredList, classifyTriageScan, manualRepairGroups, resolveHardwareFault, type TriageScanEntry } from './lockerDeskTriageModel';
 import { ASK_TAGS, NEED_TAGS } from './tagPoolAccess';
 import { sendTagServiceOp } from './tagServicePending';
 import { autoFocusField } from '../../lib/keysMode';
@@ -144,7 +144,9 @@ function LockerDesk() {
   );
   const ctlQ = useQuery({ queryKey: ['lockers', 'controller'], queryFn: () => api.get<ControllerView>('/api/lockers/controller'), staleTime: 60_000 });
   const ctl = ctlQ.data ?? null;
-  const now = useServerNow(boardQ.data?.serverTime, 30_000);
+  const now = useServerNow(boardQ.data?.serverTime, 10_000);
+  // 轮询间隔内敲牌号不反复重排全店清单，实际滴卡时另取门店当前时刻。
+  const tick = Math.floor(now / 10_000) * 10_000;
 
   // ── 分区、筛选、选中 ──
   const [sex, setSex] = useState<TagZone>('male');
@@ -271,7 +273,7 @@ function LockerDesk() {
     // 只重提自己记的、本机记录里格式对的那一笔；按记下的「哪一项、哪个柜、原因」重新生成请求，柜号要和手牌板上这个柜对得上
     const now = tags.find((x) => x.id === p.tagId);
     if (!now || now.code !== p.code) return no(`对不上柜子：${p.code}`, '手牌板上找不到这个柜，或柜号变了；核对过柜子点「已核对」');
-    const req = tagOpRequest(p.op, p.tagId, p.reason);
+    const req = tagOpRequest(p.op, p.tagId, p.reason, p.expectedVersion);
     setBusy(true);
     lockerDeskPending.touch(p.id, new Date().toISOString());
     try {
@@ -332,13 +334,26 @@ function LockerDesk() {
   const phoneList = phones.filter((s) => phoneMatches(s, pfilter));
   const selPhone = phoneList.find((s) => s.no === selNo) ?? phoneList[0] ?? null;
   const holding = useMemo(() => new Map(phones.filter((s) => s.holder).map((s) => [s.holder!.code, s.no])), [phones]);
-  const syncByTagId = useMemo(() => new Map((hw.syncOverview?.items ?? []).map((x) => [x.tagId, x])), [hw.syncOverview]);
+  const syncEnabled = hw.syncOverview?.enabled ?? ctl?.canSync ?? tags.some((t) => !!t.lockerReport);
+  // 页面断网后轮询不再成功，旧快照也必须到期。
+  const syncByTagId = useMemo(
+    () =>
+      new Map(
+        (hw.syncOverview?.items ?? []).map((item) => {
+          const status = liveLockerStatus(lockerHealth(syncEnabled, item, tick));
+          return [item.tagId, status === item.remoteRunStatus ? item : { ...item, remoteRunStatus: status, issues: item.issues.filter((issue) => issue !== 'hardware_fault') }];
+        }),
+      ),
+    [hw.syncOverview, syncEnabled, tick],
+  );
   const [triageOpen, setTriageOpen] = useState(false);
   const [triageTab, setTriageTab] = useState<TriageTab>('off_shelf');
   const [triageScans, setTriageScans] = useState<TriageScanEntry[]>([]);
-  const offShelfGroups = useMemo(() => buildOffShelfGroups(tags, syncByTagId), [tags, syncByTagId]);
+  const offShelfGroups = useMemo(() => buildOffShelfGroups(tags, syncByTagId, tick, syncEnabled), [tags, syncByTagId, tick, syncEnabled]);
+  const manualGroups = useMemo(() => manualRepairGroups(tags, syncByTagId, tick, syncEnabled), [tags, syncByTagId, tick, syncEnabled]);
+  const [restoreResults, setRestoreResults] = useState<string[]>([]);
   const offShelfCount = useMemo(() => offShelfGroups.reduce((s, g) => s + g.items.length, 0), [offShelfGroups]);
-  const recoveredList = useMemo(() => buildRecoveredList(tags, syncByTagId), [tags, syncByTagId]);
+  const recoveredList = useMemo(() => buildRecoveredList(tags, syncByTagId, tick, syncEnabled), [tags, syncByTagId, tick, syncEnabled]);
   const zoneDirtyTags = useMemo(() => inZone.filter((t) => !t.visit && Boolean(syncByTagId.get(t.id)?.needsCleaning)), [inZone, syncByTagId]);
   const zoneFaultCount = useMemo(() => inZone.filter((t) => Boolean(syncByTagId.get(t.id)?.remoteRunStatus && syncByTagId.get(t.id)?.remoteRunStatus !== 'ok')).length, [inZone, syncByTagId]);
   const zoneConsumptionCount = useMemo(
@@ -510,7 +525,7 @@ function LockerDesk() {
     return void hw.writeCard(sel);
   };
   const runTriageScan = (raw: string) => {
-    const entry = classifyTriageScan(raw, boardRef.current, syncByTagId);
+    const entry = classifyTriageScan(raw, boardRef.current, syncByTagId, serverNowMs(), syncEnabled);
     setTriageScans((prev) => [entry, ...prev].slice(0, 100));
     setMsg({ tone: entry.verdict === 'ok' ? 'ok' : entry.verdict === 'fault_active' || entry.verdict === 'unknown' ? 'error' : 'warn', text: `${entry.headline}（${entry.detail}）` });
     const matched = entry.tagId ? boardRef.current.find((x) => x.id === entry.tagId) : null;
@@ -535,9 +550,13 @@ function LockerDesk() {
     let halted: string | null = null;
     try {
       for (const t of targets) {
-        const fault = syncByTagId.get(t.id)?.remoteRunStatus ?? t.lockerFault;
+        const fault = resolveHardwareFault(t, syncByTagId.get(t.id), serverNowMs(), syncEnabled);
+        if (!fault) {
+          failed.push(`${t.code}（请重新核对锁况）`);
+          continue;
+        }
         const note = lockerFaultNote('triage', fault === 'comm_fault' ? 'comm_fault' : 'lock_fault', '已下架待修');
-        const res = await sendTagServiceOp({ storeId, staffId, staffName: session.staff.displayName, tagId: t.id, code: t.code, op: 'repair', reason: note });
+        const res = await sendTagServiceOp({ storeId, staffId, staffName: session.staff.displayName, tagId: t.id, code: t.code, op: 'repair', reason: note, expectedVersion: 'normal' });
         if (res.outcome === 'ok') {
           done += 1;
           patchTag(t.id, 'repair', note);
@@ -570,12 +589,17 @@ function LockerDesk() {
       setBusy(false);
     }
   };
-  const batchRestoreTags = async (targets: readonly BoardTag[]) => {
+  const batchRestoreTags = async (targets: readonly BoardTag[], manualZone?: string) => {
     if (!canTags) return no(`恢复上架${NEED_TAGS}`, ASK_TAGS);
     if (blocked() || busy || !targets.length) return;
     const ok = await kit.askFor({
       title: `恢复上架（${targets.length} 个）`,
-      prompt: `确认将 ${targets.length} 个硬件已恢复正常的手牌恢复为「可用」吗？恢复后请同步从待修盒放回发卡架。`,
+      prompt: manualZone
+        ? `${zoneTitle(manualZone)} · ${targets
+            .slice(0, 6)
+            .map((t) => t.code)
+            .join('、')}${targets.length > 6 ? ' 等' : ''}，已逐柜验收并试锁，确认恢复可用？`
+        : `确认将 ${targets.length} 个硬件已恢复正常的手牌恢复为「可用」吗？恢复后请同步从待修盒放回发卡架。`,
       options: [
         { label: `确认恢复可用（${targets.length} 个）`, sub: '恢复后发卡台即可正常发牌', value: 'yes' },
         { label: '先不恢复', value: 'no' },
@@ -586,38 +610,44 @@ function LockerDesk() {
     let done = 0;
     const failed: string[] = [];
     let halted: string | null = null;
+    const results: string[] = [];
+    setRestoreResults([]);
     try {
       for (const t of targets) {
-        const op: 'fixed' | 'resume' = t.serviceStatus === 'repair' ? 'fixed' : 'resume';
-        const note = '泰格柜锁已恢复正常，重新上架';
-        const res = await sendTagServiceOp({ storeId, staffId, staffName: session.staff.displayName, tagId: t.id, code: t.code, op, reason: note });
+        if (halted) {
+          results.push(`${t.code} 未提交`);
+          continue;
+        }
+        const op = t.serviceStatus === 'repair' ? 'fixed' : 'resume';
+        const note = manualZone ? '人工报修已逐柜验收并试锁，恢复上架' : '泰格柜锁已恢复正常，重新上架';
+        if (!t.serviceVersion) {
+          failed.push(t.code);
+          results.push(`${t.code} 请刷新后重新核对报修记录`);
+          continue;
+        }
+        const res = await sendTagServiceOp({ storeId, staffId, staffName: session.staff.displayName, tagId: t.id, code: t.code, op, reason: note, expectedVersion: t.serviceVersion });
         if (res.outcome === 'ok') {
           done += 1;
           patchTag(t.id, op, note);
+          results.push(`${t.code} 已恢复`);
         } else if (res.outcome === 'rejected') {
-          failed.push(`${t.code}（${res.message}）`);
+          failed.push(t.code);
+          results.push(`${t.code} 未恢复 · ${res.message}`);
         } else {
-          if (res.outcome === 'uncertain') setPendHidden(false);
-          halted = `${t.code}：${res.message}`;
-          break;
+          const uncertain = res.outcome === 'uncertain';
+          if (uncertain) setPendHidden(false);
+          halted = `${t.code} ${uncertain ? '结果待确认' : '未提交'} · ${res.message}`;
+          results.push(halted);
         }
       }
+      setRestoreResults(results);
       refresh();
-      if (halted) {
-        say({
-          title: `已恢复 ${done} 个，批处理暂停（结果待确认）`,
-          body: `${halted}。未决记录已留在右下，手牌板刷新后自动核对，请处理完再继续`,
-          code: null,
-          tone: 'warn',
-        });
-      } else {
-        say({
-          title: failed.length ? `已恢复 ${done} 个，${failed.length} 个被拒绝` : `已恢复 ${done} 个手牌重新上架`,
-          body: failed.length ? `被拒绝：${failed.slice(0, 6).join('；')}` : '请将对应物理手牌从待修盒放回发卡架',
-          code: null,
-          tone: failed.length ? 'warn' : 'ok',
-        });
-      }
+      say({
+        title: `已恢复 ${done} 个${failed.length ? `，${failed.length} 个未恢复` : ''}${halted ? '，批处理暂停' : ''}`,
+        body: halted ?? (failed.length ? `请核对 ${failed.join('、')}` : '请将已恢复的手牌放回发卡架'),
+        code: null,
+        tone: failed.length || halted ? 'warn' : 'ok',
+      });
     } finally {
       setBusy(false);
     }
@@ -909,7 +939,7 @@ function LockerDesk() {
             )}
             data-testid="locker-triage-toggle"
           >
-            红牌清池 · 扫牌分拣
+            维修上架 · 扫牌分拣
             {offShelfCount > 0 && (
               <span className={cn('num rounded-full px-1.5 text-[12px] font-bold', triageOpen ? 'bg-card/20 text-paper' : 'bg-clay text-paper')} data-testid="locker-triage-off-count">
                 {offShelfCount}
@@ -940,16 +970,18 @@ function LockerDesk() {
             setTab={setTriageTab}
             groups={offShelfGroups}
             recovered={recoveredList}
+            manualGroups={manualGroups}
+            restoreResults={restoreResults}
             scans={triageScans}
             canTags={canTags}
-            busy={busy}
+            busy={busy || !!kit.ask || hw.busy}
             onClose={() => setTriageOpen(false)}
             onPickTag={(t) => {
               goTo(t);
               autoFocusField(inputRef.current);
             }}
             onBatchMarkRepair={(targets, label) => void batchMarkRepair(targets, label)}
-            onBatchRestore={(targets) => void batchRestoreTags(targets)}
+            onBatchRestore={(targets, key) => void batchRestoreTags(targets, key)}
             onClearScans={() => setTriageScans([])}
             onNotify={(tone, title, body) => say({ title, body, code: null, tone })}
           />
@@ -1228,7 +1260,7 @@ function LockerDesk() {
                   parity={parity}
                   now={now}
                   sync={syncByTagId.get(sel.id)}
-                  canSync={!!ctl?.canSync}
+                  canSync={!!ctl?.canSync && syncEnabled}
                   canLockers={canLockers}
                   busy={hw.busy}
                   onSyncClothes={(mode) => void hw.syncClothes(sel, mode)}
@@ -1237,8 +1269,15 @@ function LockerDesk() {
                   onAct={press}
                 />
               )}
-          {ctl?.canSync && (
-            <TaigeSyncBox overview={hw.syncOverview} failedText={hw.syncFailed} busy={hw.busy} onReconcile={() => void hw.reconcileClothes(false)} onRetry={() => void hw.retryFailedSync()} />
+          {ctl?.canSync && syncEnabled && (
+            <TaigeSyncBox
+              now={now}
+              overview={hw.syncOverview}
+              failedText={hw.syncFailed}
+              busy={hw.busy}
+              onReconcile={() => void hw.reconcileClothes(false)}
+              onRetry={() => void hw.retryFailedSync()}
+            />
           )}
           {(ctl?.canCard || hw.cardPending.length > 0) && (
             <EncoderBox

@@ -8,10 +8,11 @@ import type { BoardTag } from '@shared/frontdesk';
 import { cn } from '../../lib/utils';
 import { Kbd } from '../../components/ui';
 import { lockerFaultLabel } from './issueDeskFault';
-import { formatOffShelfChecklist, type TriageOffShelfGroup, type TriageRecoveredItem, type TriageScanEntry } from './lockerDeskTriageModel';
+import { zoneTitle } from './lockerDeskModel';
+import { formatOffShelfChecklist, type ManualRepairGroup, type TriageOffShelfGroup, type TriageRecoveredItem, type TriageScanEntry } from './lockerDeskTriageModel';
 import { ASK_TAGS, NEED_TAGS } from './tagPoolAccess';
 
-export type TriageTab = 'off_shelf' | 'recovered' | 'scan';
+export type TriageTab = 'off_shelf' | 'recovered' | 'manual' | 'scan';
 
 export function LockerTriagePanel({
   storeName,
@@ -19,6 +20,8 @@ export function LockerTriagePanel({
   setTab,
   groups,
   recovered,
+  manualGroups,
+  restoreResults,
   scans,
   canTags,
   busy,
@@ -34,13 +37,15 @@ export function LockerTriagePanel({
   setTab: (t: TriageTab) => void;
   groups: readonly TriageOffShelfGroup[];
   recovered: readonly TriageRecoveredItem[];
+  manualGroups: readonly ManualRepairGroup[];
+  restoreResults: readonly string[];
   scans: readonly TriageScanEntry[];
   canTags: boolean;
   busy: boolean;
   onClose: () => void;
   onPickTag: (tag: BoardTag) => void;
   onBatchMarkRepair: (targets: readonly BoardTag[], sourceLabel: string) => void;
-  onBatchRestore: (targets: readonly BoardTag[]) => void;
+  onBatchRestore: (targets: readonly BoardTag[], manualZone?: string) => void;
   onClearScans: () => void;
   onNotify: (tone: 'ok' | 'warn' | 'error', title: string, body?: string) => void;
 }) {
@@ -51,6 +56,7 @@ export function LockerTriagePanel({
   const lockFaultCount = allOffShelf.filter((x) => x.fault === 'lock_fault').length;
   const commFaultCount = allOffShelf.filter((x) => x.fault === 'comm_fault').length;
 
+  const manualCount = manualGroups.reduce((total, g) => total + g.tags.length, 0);
   const latestScan = scans[0] ?? null;
   const scanOkCount = scans.filter((s) => s.verdict === 'ok').length;
   const scanBadEntries = scans.filter((s) => s.verdict === 'fault_active' || s.verdict === 'isolated' || s.verdict === 'in_use');
@@ -98,8 +104,7 @@ export function LockerTriagePanel({
     <section className="flex min-h-[360px] min-w-0 flex-1 basis-[560px] flex-col overflow-hidden rounded-[14px] border border-line bg-card lg:min-h-0" data-testid="locker-triage">
       <div className="shrink-0 space-y-2 border-b border-line px-4 py-2.5">
         <div className="flex flex-wrap items-center gap-2">
-          <span className="text-[15px] font-bold">红牌清池 · 扫牌分拣</span>
-          <span className="text-[12.5px] text-ink-3">把离线/故障手牌从发卡架抽入待修盒，修好后自动提示重新上架（无提示音）</span>
+          <span className="text-[15px] font-bold">维修上架 · 扫牌分拣</span>
           <button
             type="button"
             onClick={onClose}
@@ -144,7 +149,20 @@ export function LockerTriagePanel({
             data-testid="triage-tab-recovered"
           >
             <CheckCircle2 className="size-3.5" />
-            已修好待上架 <span className="num">{recovered.length}</span>
+            锁已恢复 <span className="num">{recovered.length}</span>
+          </button>
+          <button
+            type="button"
+            role="tab"
+            aria-selected={tab === 'manual'}
+            onClick={() => setTab('manual')}
+            className={cn(
+              'tap relative flex h-9 items-center gap-1.5 rounded-full border px-3 text-[13px] font-semibold',
+              tab === 'manual' ? 'border-ink bg-ink text-paper' : 'border-line bg-paper-2 text-ink-2',
+            )}
+            data-testid="triage-tab-manual"
+          >
+            <Wrench className="size-3.5" /> 人工验收 <span className="num">{manualCount}</span>
           </button>
           <button
             type="button"
@@ -164,7 +182,22 @@ export function LockerTriagePanel({
       </div>
 
       <div className="min-h-0 flex-1 overflow-y-auto p-4">
-        {tab === 'off_shelf' ? (
+        {(tab === 'manual' || tab === 'recovered') && restoreResults.length > 0 && (
+          <div role="status" className="mb-2 flex max-h-24 flex-wrap gap-x-3 gap-y-1 overflow-y-auto text-[13px] font-semibold" data-testid="triage-restore-results">
+            {restoreResults.map((result) => (
+              <span key={result}>{result}</span>
+            ))}
+          </div>
+        )}
+        {tab === 'manual' ? (
+          <div className="space-y-3 text-[13px]">
+            <p className="text-ink-2">逐柜检查并试锁，勾选验收通过的手牌。仍报锁故障的柜先检修。</p>
+            {!manualCount && <p>暂无可验收的人工报修手牌</p>}
+            {manualGroups.map((group) => (
+              <ManualZone key={group.key} group={group} busy={busy} canTags={canTags} restore={onBatchRestore} />
+            ))}
+          </div>
+        ) : tab === 'off_shelf' ? (
           <div className="space-y-3" data-testid="triage-off-shelf">
             <div className="flex flex-wrap items-center justify-between gap-2 rounded-[12px] border border-line bg-paper-2 px-3.5 py-2.5 text-[13px]">
               <div className="space-y-0.5">
@@ -214,7 +247,7 @@ export function LockerTriagePanel({
 
             {groups.length === 0 ? (
               <div className="rounded-[12px] border border-pine/30 bg-pine-soft/40 px-4 py-6 text-center text-[13.5px] font-semibold text-pine" data-testid="triage-off-shelf-empty">
-                太棒了！当前正常发牌池中没有离线或锁异常的红牌。
+                暂无明确报离线或异常的手牌。
               </div>
             ) : (
               <div className="space-y-3">
@@ -272,9 +305,7 @@ export function LockerTriagePanel({
                 <p className="font-semibold text-ink">
                   已修好待重新上架 <b className="num text-pine">{recovered.length}</b> 个
                 </p>
-                <p className="text-[12px] text-ink-3">
-                  这些是因为锁离线、锁具异常标的「维修中」，泰格已回报锁正常，可从待修盒取回发卡架并恢复使用。门坏、漏水这类人工报修的不在这里：看过修好了，在柜况页选中按 F3。
-                </p>
+                <p className="text-[12px] text-ink-3">只恢复因锁故障下架、已回报正常的手牌。门坏、漏水等请到「人工验收」。</p>
               </div>
               {canTags && recovered.length > 0 && (
                 <button
@@ -352,7 +383,7 @@ export function LockerTriagePanel({
             <div className="flex flex-wrap items-center justify-between gap-2 rounded-[12px] border border-line bg-paper-2 px-3.5 py-2 text-[13px]">
               <span>
                 本次已扫 <b className="num">{scans.length}</b> 张 · 可放发卡架 <b className="num text-pine">{scanOkCount}</b> 张 · 筛出异常/隔离{' '}
-                <b className="num text-clay">{scanBadEntries.length}</b> 张
+                <b className="num text-clay">{scanBadEntries.length}</b> 张 · 待核对 {scans.length - scanOkCount - scanBadEntries.length} 张
               </span>
               <div className="flex flex-wrap gap-1.5">
                 {canTags && scanUnmarkedTags.length > 0 && (
@@ -401,6 +432,54 @@ export function LockerTriagePanel({
             )}
           </div>
         )}
+      </div>
+    </section>
+  );
+}
+
+function ManualZone({ group, busy, canTags, restore }: { group: ManualRepairGroup; busy: boolean; canTags: boolean; restore: (tags: BoardTag[], key: string) => void }) {
+  const [checked, setChecked] = useState<Map<number, string>>(new Map());
+  const selected = group.tags.filter((t) => t.serviceVersion && checked.get(t.id) === t.serviceVersion);
+  return (
+    <section className="border-t border-line pt-2">
+      <div className="mb-1 flex flex-wrap items-center justify-between gap-2">
+        <h3 className="font-bold">
+          {zoneTitle(group.key)} · {group.tags.length} 张
+        </h3>
+        {canTags && (
+          <button
+            type="button"
+            disabled={busy || !selected.length}
+            onClick={() => restore(selected, group.key)}
+            className="tap relative h-9 rounded-full bg-pine px-3 font-semibold text-paper disabled:opacity-50"
+            data-testid={`triage-restore-${group.key}`}
+          >
+            恢复已验收（{selected.length}）
+          </button>
+        )}
+      </div>
+      <div className="grid grid-cols-[repeat(auto-fill,minmax(210px,1fr))] gap-1">
+        {group.tags.map((t) => (
+          <label key={t.id} className="flex min-h-10 items-center gap-2 rounded-lg bg-paper-2 px-2 py-1.5">
+            {canTags && (
+              <input
+                type="checkbox"
+                aria-label={`${t.code} 已验收`}
+                className="size-5 shrink-0 accent-pine"
+                disabled={busy || !t.serviceVersion}
+                checked={!!t.serviceVersion && checked.get(t.id) === t.serviceVersion}
+                onChange={(e) => {
+                  const next = new Map(checked);
+                  if (e.target.checked && t.serviceVersion) next.set(t.id, t.serviceVersion);
+                  else next.delete(t.id);
+                  setChecked(next);
+                }}
+              />
+            )}
+            <b className="num">{t.code}</b>
+            <span className="min-w-0 break-all text-ink-2">{t.serviceNote || '报修时未写原因'}</span>
+          </label>
+        ))}
       </div>
     </section>
   );

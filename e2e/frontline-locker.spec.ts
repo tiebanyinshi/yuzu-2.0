@@ -391,6 +391,61 @@ test.describe('前端线 · 柜况（新版）', () => {
 });
 
 test.describe('前端线 · 柜况（新版）· 确认问句', () => {
+  test('柜况 · 人工验收逐张勾选并按区恢复，缺报扫牌提示试锁', async ({ page }, testInfo) => {
+    test.skip(testInfo.project.name !== '门店电脑', '独占这两张专用手牌');
+    await login(page, 'linlan');
+    const ids = await setUp(page);
+    try {
+      for (const code of CODES) await send(page, 'post', `/api/frontdesk/tags/${ids[code]}/service`, { status: 'repair', note: '柜门铰链松动' });
+      await send(page, 'put', `/api/frontdesk/tags/${ids.EZ96101}/card`, { cardUid: CARD.a });
+      const items = CODES.map((code) => ({
+        code,
+        tagId: ids[code],
+        issues: [],
+        syncStatus: 'synced',
+        remoteRunStatus: null,
+        remoteReportedAt: code === CODES[0] ? null : new Date(Date.now() - 3600000).toISOString(),
+      }));
+      const snapshot = { enabled: true, summary: { needsCleaning: 0 }, items };
+      await page.route('**/api/lockers/controller', (r) => r.fulfill({ json: { driver: 'mock', canSync: true } }));
+      await page.route('**/api/lockers/sync', (r) => r.fulfill({ json: snapshot }));
+      await page.route('**/api/lockers/sync/reconcile', (r) => r.fulfill({ json: { ...snapshot, items: [...items].reverse() } }));
+      await openLockers(page);
+      await expect(page.getByTestId('locker-sync-stale')).toContainText('未回报 1 · 已过期 1');
+      await page.getByTestId('locker-sync-reconcile').click();
+      await expect(page.getByTestId('locker-recent')).toContainText('指令已同步 2 · 锁正常 0 · 未回报 1 · 已过期 1');
+      await page.getByTestId('locker-triage-toggle').click();
+      await page.getByTestId('triage-tab-manual').click();
+      const restore = page.getByTestId('triage-restore-female:EZ');
+      await expect(restore).toBeDisabled();
+      await page.getByRole('checkbox', { name: 'EZ96101 已验收' }).check();
+      await expect(restore).toContainText('（1）');
+      await page.setViewportSize({ width: 360, height: 800 });
+      await expectFits(page);
+      await restore.click();
+      await expect(page.getByTestId('locker-ask')).toContainText('EZ96101');
+      await page.keyboard.press('Escape');
+      expect((await tagOf(page, CODES[0]))?.serviceStatus).toBe('repair');
+      await page.getByRole('checkbox', { name: 'EZ96102 已验收' }).check();
+      await expect(restore).toContainText('（2）');
+      await restore.click();
+      await expect(page.getByTestId('locker-ask')).toContainText('EZ96102');
+      await send(page, 'post', `/api/frontdesk/tags/${ids.EZ96102}/service`, { status: 'repair', note: '新报修，门关不上' });
+      await page.getByTestId('locker-ask').getByText('确认恢复可用（2 个）').click();
+      const results = page.getByTestId('triage-restore-results');
+      await expect(results).toContainText('EZ96101 已恢复');
+      await expect(results).toContainText('EZ96102 未恢复');
+      expect((await tagOf(page, CODES[1]))?.serviceNote).toBe('新报修，门关不上');
+      await page.getByTestId('triage-tab-scan').click();
+      await page.getByTestId('locker-input').focus();
+      await swipe(page, CARD.a);
+      await expect(page.getByTestId('triage-scan-banner')).toContainText('请先试锁');
+      await expectFits(page);
+    } finally {
+      await tearDown(page);
+    }
+  });
+
   test('确认开在用的柜时，点右栏、底部的 Enter 不按下确认；确认那一下再取手牌板，已经退牌的不开', async ({ page }, testInfo) => {
     test.skip(testInfo.project.name !== '门店电脑', '要建柜，只在门店电脑尺寸跑一次');
     test.setTimeout(120_000);

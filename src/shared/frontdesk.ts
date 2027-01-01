@@ -443,6 +443,10 @@ export interface BoardTag extends HandTag {
   lastReleasedAt: string | null;
   /** 泰格衣柜锁实时硬件异常（comm_fault 通讯离线 / lock_fault 锁具异常）：发卡台自动选牌跳过故障柜，手工点选提示警告 */
   lockerFault?: BoardTagLockerFault | null;
+  /** 本店接了衣柜同步才返回，供发牌时重新判断是否已过期。 */
+  lockerReport?: import('./lockers').LockerReport;
+  /** 维修 / 暂停记录的版本，防止把后来另报的维修一并恢复。 */
+  serviceVersion?: string;
   /** 上一位用过、还没打扫（只读，柜况页打扫完点掉）：自动分牌排在打扫过的后面，取到时提示一句，不拦发牌（试营业前排查，2026-12-31） */
   needsCleaning?: boolean;
 }

@@ -145,7 +145,7 @@ describe('「待打扫」不被后来的来源抹掉', () => {
 });
 
 describe('「已修好待上架」只收因为锁故障标的', () => {
-  const sync = (tagId: number): [number, LockerSyncItemView] => [tagId, { tagId, remoteRunStatus: 'ok' } as LockerSyncItemView];
+  const sync = (tagId: number): [number, LockerSyncItemView] => [tagId, { tagId, remoteRunStatus: 'ok', remoteReportedAt: '2026-12-31T10:00:00Z' } as LockerSyncItemView];
 
   it('三处自动写的说明都认；门坏、漏水、手机柜预留、没写原因的都不算', () => {
     const notes = ['红牌清池：泰格锁离线，已下架待修', faultRepairNote('comm_fault'), faultRepairNote('lock_fault'), '收银台离场收牌检测到泰格锁具异常，已放入待修盒'];
@@ -160,7 +160,7 @@ describe('「已修好待上架」只收因为锁故障标的', () => {
       tag('A8093', { serviceStatus: 'repair', serviceNote: null }),
     ];
     const all = [...byLock, ...byStaff];
-    expect(buildRecoveredList(all, new Map(all.map((t) => sync(t.id)))).map((r) => r.tag.code)).toEqual(['A8000', 'A8010', 'A8020', 'A8030']);
+    expect(buildRecoveredList(all, new Map(all.map((t) => sync(t.id))), Date.parse('2026-12-31T10:00:01Z')).map((r) => r.tag.code)).toEqual(['A8000', 'A8010', 'A8020', 'A8030']);
   });
 });
 

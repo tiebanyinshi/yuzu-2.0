@@ -1,14 +1,15 @@
 import { describe, expect, it, vi } from 'vitest';
 import type { CheckoutDetail } from '@shared/checkout';
 import type { BoardTag } from '@shared/frontdesk';
-import type { LockerSyncItemView } from '@shared/lockers';
+import { lockerHealth, summarizeLockerSync, type LockerSyncItemView } from '@shared/lockers';
 import { ApiError } from '../src/client/lib/api';
 import type { LockerDeskPending } from '../src/client/features/frontline/lockerDeskPending';
 import { sendTagServiceOp, settleTagServicePending } from '../src/client/features/frontline/tagServicePending';
 import { buildFaultTagAsk, faultRepairNote, faultSwipeAction, lockerFaultLabel } from '../src/client/features/frontline/issueDeskFault';
 import { EMPTY_CELL, tagIntoCells } from '../src/client/features/frontline/issueDeskModel';
 import { returnedFaultTagsOf } from '../src/client/features/frontline/cashierDeskLockerFault';
-import { buildOffShelfGroups, buildRecoveredList, classifyTriageScan, formatOffShelfChecklist, resolveHardwareFault } from '../src/client/features/frontline/lockerDeskTriageModel';
+import { currentIssueTags, unconfirmedTagsText } from '../src/client/features/frontline/issueDeskLockers';
+import { manualRepairGroups, buildOffShelfGroups, buildRecoveredList, classifyTriageScan, formatOffShelfChecklist, resolveHardwareFault } from '../src/client/features/frontline/lockerDeskTriageModel';
 
 function mkTag(over: Partial<BoardTag> & { id: number; code: string }): BoardTag {
   return {
@@ -155,6 +156,7 @@ describe('柜况页红牌清池下架、待上架与扫牌快速分拣（lockerD
     // 门坏了人工报修的：锁一直在线，不算「已修好」
     mkTag({ id: 8, code: 'C8502', zone: 'male', serviceStatus: 'repair', serviceNote: '门坏了', lockerFault: null }),
   ];
+  const now = Date.parse('2026-12-31T10:00:01Z');
   const syncMap = new Map<number, LockerSyncItemView>([
     [1, mkSync({ tagId: 1, code: 'A8061', remoteRunStatus: 'comm_fault' })],
     [2, mkSync({ tagId: 2, code: 'A8110', remoteRunStatus: 'lock_fault', inStore: true })],
@@ -165,13 +167,65 @@ describe('柜况页红牌清池下架、待上架与扫牌快速分拣（lockerD
     [8, mkSync({ tagId: 8, code: 'C8502', remoteRunStatus: 'ok' })],
   ]);
 
+  it('部分回报和指令分别计数，故障与已同步可同时存在，换序不影响结果', () => {
+    const items = [
+      mkSync({ tagId: 1, code: 'A1', remoteRunStatus: 'lock_fault' }),
+      mkSync({ tagId: 2, code: 'A2', remoteRunStatus: 'comm_fault', syncStatus: 'pending' }),
+      mkSync({ tagId: 3, code: 'A3', syncStatus: 'uncertain' }),
+      mkSync({ tagId: 4, code: 'A4', remoteRunStatus: null, remoteReportedAt: null }),
+      mkSync({ tagId: 5, code: 'A5', remoteReportedAt: new Date(now - 900000).toISOString() }),
+    ];
+    const sample = summarizeLockerSync(items, true, now);
+    expect(sample).toMatchObject({ total: 5, synced: 3, pending: 1, failed: 1, ok: 1, fault: 2, commFault: 1, lockFault: 1, missing: 1, stale: 1 });
+    expect(summarizeLockerSync([...items].reverse(), true, now)).toEqual(sample);
+    expect(summarizeLockerSync(items, false, now)).toMatchObject({ synced: 0, ok: 0, fault: 0, missing: 0, stale: 0 });
+    expect(lockerHealth(true, { remoteRunStatus: 'ok', remoteReportedAt: 'bad' }, now)).toBe('missing');
+  });
+
+  it('仅有指令、过期和没接桥都不能扫出正常。未知不算故障，接桥的才在接待单提醒试锁', () => {
+    const tag = tags[5]!;
+    const report = syncMap.get(6)!;
+    const later = now + 900000;
+    const stale = classifyTriageScan(tag.code, tags, syncMap, later, true);
+    expect(stale.verdict).toBe('check');
+    const offline = { ...tags[0]!, lockerReport: syncMap.get(1)! };
+    expect(currentIssueTags([offline], now)[0]?.lockerFault).toBe('comm_fault');
+    expect(currentIssueTags([offline], later)[0]?.lockerFault).toBeNull();
+    expect(stale.detail).toContain('试锁');
+    expect(classifyTriageScan(tag.code, tags, new Map(), now, true).verdict).toBe('check');
+    expect(classifyTriageScan(tag.code, tags, syncMap, now, false).verdict).toBe('unconnected');
+    expect(buildRecoveredList(tags, syncMap, later)).toEqual([]);
+    expect(buildOffShelfGroups(tags, syncMap, later, false)).toEqual([]);
+    const missing = { remoteRunStatus: null, remoteReportedAt: null };
+    expect(unconfirmedTagsText([tag, { ...tag, lockerReport: report }], now)).toBeNull();
+    expect(unconfirmedTagsText([{ ...tag, lockerReport: report }], later)).toContain('试锁');
+    expect(unconfirmedTagsText([{ ...tag, lockerReport: missing }], now)).toContain(tag.code);
+    expect(resolveHardwareFault(tags[0]!, { ...syncMap.get(1)!, ...missing }, now)).toBeNull();
+  });
+
+  it('人工报修按区验收，排除硬件报修、暂停、在用、锁定、停用和仍有锁故障的柜', () => {
+    const manual = tags[7]!;
+    const extra = [
+      { ...manual, id: 9, zone: 'female' as const, code: 'C6502' },
+      { ...manual, id: 10, locked: true },
+      { ...manual, id: 11, active: false },
+      { ...manual, id: 12, visit: tags[1]!.visit },
+      { ...manual, id: 13, lockerFault: 'comm_fault' as const },
+    ];
+    const groups = manualRepairGroups([...tags, ...extra], syncMap, now, true);
+    expect(groups.map((g) => [g.key, g.tags.map((t) => t.id)])).toEqual([
+      ['female:C', [9]],
+      ['male:C', [8]],
+    ]);
+  });
+
   it('实时 syncOverview 状态优先于手牌板快照', () => {
-    expect(resolveHardwareFault(mkTag({ id: 4, code: 'B8206', lockerFault: 'lock_fault' }), syncMap.get(4))).toBeNull();
-    expect(resolveHardwareFault(mkTag({ id: 7, code: '9001', lockerFault: 'comm_fault' }), undefined)).toBe('comm_fault');
+    expect(resolveHardwareFault(mkTag({ id: 4, code: 'B8206', lockerFault: 'lock_fault' }), syncMap.get(4), now)).toBeNull();
+    expect(resolveHardwareFault(mkTag({ id: 7, code: '9001', lockerFault: 'comm_fault' }), undefined, now)).toBe('comm_fault');
   });
 
   it('按男宾/女宾、普通/VIP 分组生成待下架红牌清单并区分空闲与在用', () => {
-    const groups = buildOffShelfGroups(tags, syncMap);
+    const groups = buildOffShelfGroups(tags, syncMap, now);
     const flatCodes = groups.flatMap((g) => g.items.map((x) => x.tag.code));
     expect(flatCodes).toEqual(['A8061', 'A8110', 'A6015', '9001']);
     expect(groups[0]?.idleCount).toBe(1);
@@ -185,17 +239,17 @@ describe('柜况页红牌清池下架、待上架与扫牌快速分拣（lockerD
   });
 
   it('自动识别因锁故障标维修、泰格回报已恢复 ok 的待重新上架手牌；人工报修的不算', () => {
-    const rec = buildRecoveredList(tags, syncMap);
+    const rec = buildRecoveredList(tags, syncMap, now);
     expect(rec.map((r) => r.tag.code)).toEqual(['B8206']);
     expect(rec[0]?.prevStatus).toBe('repair');
   });
 
   it('扫牌快速分拣准确区分绿牌、未隔离红牌、已隔离牌、在用牌与未知牌', () => {
-    expect(classifyTriageScan('c8501', tags, syncMap).verdict).toBe('ok');
-    expect(classifyTriageScan('A8061', tags, syncMap).verdict).toBe('fault_active');
-    expect(classifyTriageScan('B8206', tags, syncMap).verdict).toBe('isolated');
-    expect(classifyTriageScan('A8110', tags, syncMap).verdict).toBe('in_use');
-    expect(classifyTriageScan('Z9999', tags, syncMap).verdict).toBe('unknown');
+    expect(classifyTriageScan('c8501', tags, syncMap, now).verdict).toBe('ok');
+    expect(classifyTriageScan('A8061', tags, syncMap, now).verdict).toBe('fault_active');
+    expect(classifyTriageScan('B8206', tags, syncMap, now).verdict).toBe('isolated');
+    expect(classifyTriageScan('A8110', tags, syncMap, now).verdict).toBe('in_use');
+    expect(classifyTriageScan('Z9999', tags, syncMap, now).verdict).toBe('unknown');
   });
 });
 

@@ -14,7 +14,9 @@ import {
   LOCKER_CARRY_SOURCES,
   LOCKER_DIRTY_CARRY,
   LOCKER_DIRTY_SOURCES,
-  LOCKER_REMOTE_FRESH_MINUTES,
+  lockerHealth,
+  liveLockerStatus,
+  summarizeLockerSync,
   LOCKER_REMOTE_HAND_STATUSES,
   LOCKER_REMOTE_MODES,
   LOCKER_REMOTE_RUN_STATUSES,
@@ -32,7 +34,6 @@ import {
   type LockerSyncOverview,
   type LockerSyncSource,
   type LockerSyncStatus,
-  type LockerSyncSummary,
 } from '@shared/lockers';
 import type { AppConfig } from '../config';
 import { isUniqueViolation, type Db, type Sql, type Tx } from '../db';
@@ -135,24 +136,22 @@ function canSyncForStore(config: AppConfig, storeId: number, controller: LockerC
 /** 当前这家店接着泰格衣柜同步没有（没接桥、桥不带 sync、接的是别的店都不算）：没接着时库里留着的旧柜况不作数 */
 export const lockerSyncLive = (config: AppConfig): boolean => canSyncForStore(config, currentStoreId(), lockerControllerFor(config.lockers));
 
-/**
- * 锁好坏还算不算数（SQL 片段，s 是 locker_sync_states 的别名）：接着桥、而且是最近几分钟报的才算，别的一律当不知道。
- * 手牌板与柜况总览用同一条，不会一处说能发、一处说离线（试营业前排查，2026-12-31）
- */
-export const liveRunStatusSql = (db: Db, live: boolean) => db`
-  CASE WHEN ${live}::boolean AND s.remote_reported_at > now() - make_interval(mins => ${LOCKER_REMOTE_FRESH_MINUTES}::int) THEN s.remote_run_status END`;
+// 旧版下发成功时会在同一条 UPDATE 里用 now() 补出 ok 和回报时刻；这类记录等真正回报。
+export const reportedStatusSql = (db: Db) => db`
+  CASE WHEN s.remote_run_status = 'ok' AND s.remote_reported_at = s.synced_at THEN NULL ELSE s.remote_run_status END`;
 
-type LockerMarks = Pick<BoardTag, 'lockerFault' | 'needsCleaning'>;
-/** 手牌板查出来的一行：带柜锁两列——liveRunStatusSql 的状态、这张柜目标状态的来源（lockerMarksOf 换成页面要的两样） */
-export type LockerBoardRow = Omit<BoardTag, 'visit' | keyof LockerMarks> & { lockerRunStatus: string | null; lockerSource: string | null };
-/**
- * 发卡台自动分牌要看的两样：锁离线、锁异常（锁异常的跳过）；上一位用过还没打扫的（只读，排在打扫过的后面，取到时提示一句）。
- * 没接桥、15 分钟没再报的状态不算数：不然网关掉线、桥拆掉以后整店一直「离线」，一张都分不出
- */
-export const lockerMarksOf = (r: Pick<LockerBoardRow, 'lockerRunStatus' | 'lockerSource'> & { visitId: number | null }): LockerMarks => ({
-  lockerFault: r.lockerRunStatus === 'comm_fault' || r.lockerRunStatus === 'lock_fault' ? r.lockerRunStatus : null,
-  needsCleaning: isLockerNeedsCleaning({ inStore: r.visitId !== null, desiredSource: r.lockerSource }),
-});
+type LockerMarks = Pick<BoardTag, 'lockerFault' | 'lockerReport' | 'needsCleaning'>;
+export type LockerBoardRow = Omit<BoardTag, 'visit' | keyof LockerMarks> & { lockerRunStatus: LockerRemoteRunStatus | null; lockerReportedAt: string | null; lockerSource: string | null };
+
+export function lockerMarksOf(r: Pick<LockerBoardRow, 'lockerRunStatus' | 'lockerReportedAt' | 'lockerSource'> & { visitId: number | null }, enabled: boolean, now: number): LockerMarks {
+  const report = { remoteRunStatus: r.lockerRunStatus, remoteReportedAt: r.lockerReportedAt };
+  const health = lockerHealth(enabled, report, now);
+  return {
+    lockerFault: health === 'comm_fault' || health === 'lock_fault' ? health : null,
+    lockerReport: enabled ? { ...report, remoteRunStatus: liveLockerStatus(health) } : undefined,
+    needsCleaning: isLockerNeedsCleaning({ inStore: r.visitId !== null, desiredSource: r.lockerSource }),
+  };
+}
 
 /**
  * 写新来源时留住「还没打扫」的记号（SQL 片段，用在 ON CONFLICT DO UPDATE 里）：上一位走了还没打扫，又手动同步、又发牌再撤销，
@@ -279,9 +278,8 @@ async function drainTagSync(deps: SyncDeps, tagId: number, controller: LockerCon
               retry_count = 0,
               next_retry_at = NULL,
               remote_mode = ${mode},
-              remote_run_status = COALESCE(remote_run_status, 'ok'),
-              -- 开关锁成了不等于重新报过柜况：留着旧的「离线」时不改时刻，不然过期的又当成刚报的
-              remote_reported_at = CASE WHEN remote_run_status IS NULL THEN now() ELSE remote_reported_at END,
+              -- 指令只确认目标模式；不推断锁好坏，也不续期。
+              remote_run_status = CASE WHEN remote_run_status = 'ok' AND remote_reported_at = synced_at THEN NULL ELSE remote_run_status END,
               updated_at = now()
           WHERE tag_id = ${tagId} AND desired_seq = ${seenSeq}
           RETURNING tag_id`;
@@ -416,19 +414,6 @@ export async function syncClothesManual(
   return result ?? { code, mode, ok: false, uncertain: true, message: '同步结果待确认，请刷新柜况核对' };
 }
 
-const emptySyncSummary = (): LockerSyncSummary => ({
-  total: 0,
-  synced: 0,
-  pending: 0,
-  failed: 0,
-  fault: 0,
-  commFault: 0,
-  lockFault: 0,
-  modeMismatch: 0,
-  needsCleaning: 0,
-  consumptionLocked: 0,
-});
-
 /** 读取本店衣柜同步与清洁总览（供柜况页 10 秒轮询、清洁刷新与对账后返回） */
 export async function getClothesSyncOverview(deps: SyncDeps, controller: LockerController = lockerControllerFor(deps.config.lockers)): Promise<LockerSyncOverview> {
   const storeId = currentStoreId();
@@ -436,7 +421,7 @@ export async function getClothesSyncOverview(deps: SyncDeps, controller: LockerC
   if (!enabled) {
     const [hasAny] = await deps.sql`SELECT 1 FROM locker_sync_states WHERE store_id = ${storeId} LIMIT 1`;
     if (!hasAny) {
-      return { enabled: false, summary: emptySyncSummary(), items: [] };
+      return { enabled: false, summary: summarizeLockerSync([], false, Date.now()), items: [] };
     }
   }
   const rows = await deps.sql<
@@ -445,6 +430,7 @@ export async function getClothesSyncOverview(deps: SyncDeps, controller: LockerC
       code: string;
       localCardUid: string | null;
       inStore: boolean;
+      manualEntryVisitId: number | null;
       desiredMode: LockerClothesMode | null;
       desiredSeq: string | null;
       desiredSource: string | null;
@@ -466,47 +452,46 @@ export async function getClothesSyncOverview(deps: SyncDeps, controller: LockerC
     }[]
   >`
     SELECT t.id AS tag_id, t.code, t.card_uid AS local_card_uid,
-           EXISTS (SELECT 1 FROM visits v WHERE v.tag_id = t.id AND v.status = 'open') AS in_store,
+           v.id IS NOT NULL AS in_store,
+           -- 和后台补齐用同一个占柜起点。只提示实有补录、早于上次离场且仍留在空闲目标的柜。
+           CASE WHEN ${enabled} AND s.desired_mode = 'free' AND split_part(s.desired_source, ':', 1) <> 'manual'
+             AND v.id IS NOT NULL AND v.ticket_end_at IS NULL AND EXISTS (SELECT 1 FROM backfill_entries b WHERE b.op_key = v.checkin_key AND b.kind = 'checkin')
+             AND greatest(v.checked_in_at, (SELECT max(c.created_at) FROM visit_tag_changes c WHERE c.visit_id = v.id AND c.to_tag_id = t.id))
+               < greatest((SELECT max(coalesce(prev.ticket_end_at,prev.closed_at)) FROM visits prev WHERE prev.tag_id = t.id AND prev.id <> v.id AND prev.status <> 'cancelled'),
+                          (SELECT max(ch.created_at) FROM visit_tag_changes ch WHERE ch.from_tag_id = t.id AND ch.visit_id <> v.id))
+             THEN v.id END AS manual_entry_visit_id,
            s.desired_mode, s.desired_seq, s.desired_source, s.desired_reason, s.desired_at,
            s.applied_mode, s.sync_status, s.last_attempt_at, s.synced_at, s.last_error, s.retry_count, s.next_retry_at,
-           s.remote_mode, ${liveRunStatusSql(deps.sql, enabled)} AS remote_run_status, s.remote_sell_status, s.remote_hand_status, s.remote_card_uid, s.remote_reported_at
+           s.remote_mode, ${reportedStatusSql(deps.sql)} AS remote_run_status, s.remote_sell_status, s.remote_hand_status, s.remote_card_uid, s.remote_reported_at
     FROM hand_tags t
-    LEFT JOIN locker_sync_states s ON s.tag_id = t.id
+    LEFT JOIN locker_sync_states s ON s.tag_id = t.id AND s.store_id = t.store_id
+    LEFT JOIN visits v ON v.tag_id = t.id AND v.status = 'open'
     WHERE t.store_id = ${storeId} AND t.deleted_at IS NULL AND t.placeholder_of IS NULL
     ORDER BY t.code`;
 
-  const summary: LockerSyncSummary = emptySyncSummary();
+  const now = Date.now();
   const items: LockerSyncItemView[] = [];
   for (const r of rows) {
     if (isPlaceholderTag(r.code)) continue;
     const syncStatus: LockerSyncStatus = r.syncStatus ?? 'idle';
     const expectedMode: LockerClothesMode = r.inStore ? (r.desiredMode === 'consumption' ? 'consumption' : 'in') : 'free';
     const needsCleaning = isLockerNeedsCleaning({ inStore: r.inStore, desiredSource: r.desiredSource });
+    const remoteReportedAt = iso(r.remoteReportedAt);
+    const remoteRunStatus = liveLockerStatus(lockerHealth(enabled, { remoteRunStatus: r.remoteRunStatus, remoteReportedAt }, now));
     const issues = enabled
       ? computeLockerSyncIssues({
           inStore: r.inStore,
           syncStatus,
           desiredMode: r.desiredMode,
           remoteMode: r.remoteMode,
-          remoteRunStatus: r.remoteRunStatus,
+          remoteRunStatus,
         })
       : [];
-    summary.total += 1;
-    if (syncStatus === 'synced') summary.synced += 1;
-    else if (syncStatus === 'pending') summary.pending += 1;
-    else if (syncStatus === 'failed' || syncStatus === 'uncertain') summary.failed += 1;
-    if (enabled) {
-      if (r.remoteRunStatus === 'comm_fault') summary.commFault += 1;
-      else if (r.remoteRunStatus === 'lock_fault') summary.lockFault += 1;
-      summary.fault = summary.commFault + summary.lockFault;
-      if (issues.includes('mode_mismatch')) summary.modeMismatch += 1;
-      if (r.inStore && (r.desiredMode === 'consumption' || r.remoteMode === 'consumption')) summary.consumptionLocked += 1;
-    }
-    if (needsCleaning) summary.needsCleaning += 1;
     items.push({
       tagId: Number(r.tagId),
       code: r.code,
       inStore: r.inStore,
+      manualEntryVisitId: r.manualEntryVisitId,
       needsCleaning,
       expectedMode,
       desiredMode: r.desiredMode,
@@ -522,16 +507,16 @@ export async function getClothesSyncOverview(deps: SyncDeps, controller: LockerC
       retryCount: Number(r.retryCount ?? 0),
       nextRetryAt: iso(r.nextRetryAt),
       remoteMode: r.remoteMode,
-      remoteRunStatus: r.remoteRunStatus,
+      remoteRunStatus,
       remoteSellStatus: r.remoteSellStatus,
       remoteHandStatus: r.remoteHandStatus,
       remoteCardUid: r.remoteCardUid,
-      remoteReportedAt: iso(r.remoteReportedAt),
+      remoteReportedAt,
       localCardUid: r.localCardUid,
       issues,
     });
   }
-  return { enabled, summary, items };
+  return { enabled, summary: summarizeLockerSync(items, enabled, now), items };
 }
 
 /**
@@ -690,7 +675,7 @@ async function saveRemoteSnapshots(
         ) VALUES (
           ${u.tagId}, ${storeId}, ${u.code}, 'idle',
           ${u.runMode ?? null}, ${u.runStatus ?? null}, ${u.sellStatus ?? null}, ${u.handStatus ?? null},
-          ${u.hasCardUid ? (u.cardUid ?? null) : null}, now(), now()
+          ${u.hasCardUid ? (u.cardUid ?? null) : null}, CASE WHEN ${!!u.runStatus} THEN now() END, now()
         )
         ON CONFLICT (tag_id) DO UPDATE SET
           store_id = EXCLUDED.store_id,
@@ -701,8 +686,7 @@ async function saveRemoteSnapshots(
           remote_hand_status = COALESCE(EXCLUDED.remote_hand_status, locker_sync_states.remote_hand_status),
           remote_card_uid = CASE WHEN ${Boolean(u.hasCardUid)} THEN ${u.cardUid ?? null} ELSE COALESCE(EXCLUDED.remote_card_uid, locker_sync_states.remote_card_uid) END,
           -- 这一次没带锁好坏的（只报了芯片号、模式）：旧的好坏接着按原来的时刻算
-          remote_reported_at = CASE WHEN EXCLUDED.remote_run_status IS NULL AND locker_sync_states.remote_run_status IS NOT NULL
-            THEN locker_sync_states.remote_reported_at ELSE now() END,
+          remote_reported_at = COALESCE(EXCLUDED.remote_reported_at, locker_sync_states.remote_reported_at),
           updated_at = now()`;
     }
   });
@@ -816,7 +800,7 @@ export async function reconcileClothesLockers(
       tagId: tag.id,
       code: tag.code,
       runMode: s.runMode,
-      runStatus: s.runStatus,
+      runStatus: s.known ? s.runStatus : null,
       sellStatus: s.sellStatus,
       handStatus: s.handStatus,
       cardUid: cardHit ? cardHit.cardUid : s.cardUid,

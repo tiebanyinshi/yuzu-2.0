@@ -7,7 +7,7 @@
  *   3. 消毒/回收手牌上发卡台前的「快速扫牌分拣」（无提示音，纯大字视觉反馈 + 批量标待修）。
  */
 import { normalizeTagCode, ZONE_LABELS, type BoardTag } from '@shared/frontdesk';
-import { isLockerFaultNote, type LockerSyncItemView } from '@shared/lockers';
+import { isLockerFaultNote, lockerHealth, type LockerHealth, type LockerSyncItemView } from '@shared/lockers';
 import { zoneKeyOf, zoneTitle } from './lockerDeskModel';
 import { lockerFaultLabel, type LockerFaultKind } from './issueDeskFault';
 
@@ -33,7 +33,7 @@ export interface TriageRecoveredItem {
   groupLabel: string;
 }
 
-export type TriageScanVerdict = 'ok' | 'fault_active' | 'isolated' | 'in_use' | 'unknown';
+export type TriageScanVerdict = 'ok' | 'check' | 'unconnected' | 'fault_active' | 'isolated' | 'in_use' | 'unknown';
 
 export interface TriageScanEntry {
   code: string;
@@ -45,11 +45,16 @@ export interface TriageScanEntry {
   fault?: LockerFaultKind;
 }
 
-/** 读取某个柜子当前的泰格硬件状态（优先实时 syncOverview，兜底手牌板 lockerFault） */
-export function resolveHardwareFault(tag: BoardTag, sync?: LockerSyncItemView): LockerFaultKind | null {
-  if (sync?.remoteRunStatus === 'comm_fault' || sync?.remoteRunStatus === 'lock_fault') return sync.remoteRunStatus;
-  if (sync?.remoteRunStatus === 'ok') return null;
-  return tag.lockerFault ?? null;
+// 柜况总览优先；整条缺失才取手牌板，不能把总览里过期的柜再按旧的手牌板判正常。
+export function triageHealth(tag: BoardTag, sync: LockerSyncItemView | undefined, now: number, enabled?: boolean): LockerHealth {
+  if (enabled === false) return 'disabled';
+  if (sync || tag.lockerReport) return lockerHealth(true, sync ?? tag.lockerReport, now);
+  return tag.lockerFault ?? (enabled ? 'missing' : 'disabled');
+}
+
+export function resolveHardwareFault(tag: BoardTag, sync: LockerSyncItemView | undefined, now: number, enabled?: boolean): LockerFaultKind | null {
+  const health = triageHealth(tag, sync, now, enabled);
+  return health === 'comm_fault' || health === 'lock_fault' ? health : null;
 }
 
 function groupSortKey(t: BoardTag): string {
@@ -59,7 +64,7 @@ function groupSortKey(t: BoardTag): string {
 }
 
 /** 全店待下架红牌（正常在池但硬件报离线/锁异常）按男女宾+分区整理 */
-export function buildOffShelfGroups(tags: readonly BoardTag[], syncByTagId: ReadonlyMap<number, LockerSyncItemView>): TriageOffShelfGroup[] {
+export function buildOffShelfGroups(tags: readonly BoardTag[], syncByTagId: ReadonlyMap<number, LockerSyncItemView>, now: number, enabled?: boolean): TriageOffShelfGroup[] {
   const map = new Map<string, TriageOffShelfGroup>();
   const sorted = [...tags].sort((a, b) => {
     const ka = groupSortKey(a);
@@ -69,7 +74,7 @@ export function buildOffShelfGroups(tags: readonly BoardTag[], syncByTagId: Read
   });
   for (const tag of sorted) {
     if (!tag.active || tag.locked || tag.serviceStatus !== 'normal') continue;
-    const fault = resolveHardwareFault(tag, syncByTagId.get(tag.id));
+    const fault = resolveHardwareFault(tag, syncByTagId.get(tag.id), now, enabled);
     if (!fault) continue;
     const zKey = zoneKeyOf(tag);
     const groupKey = `${tag.zone}:${zKey}`;
@@ -89,9 +94,9 @@ export function buildOffShelfGroups(tags: readonly BoardTag[], syncByTagId: Read
 
 /**
  * 全店已修复待重新上架清单：当初是因为锁离线、锁具异常标的，现在泰格报锁正常。
- * 人工报修的（门坏、漏水）锁一直在线，不能算「已修好」，留在维修中等人看过按 F3（试营业前排查，2026-12-31）
+ * 人工报修的（门坏、漏水）锁一直在线，不能算「已修好」，留给人工验收或 F3（试营业前排查，2026-12-31）
  */
-export function buildRecoveredList(tags: readonly BoardTag[], syncByTagId: ReadonlyMap<number, LockerSyncItemView>): TriageRecoveredItem[] {
+export function buildRecoveredList(tags: readonly BoardTag[], syncByTagId: ReadonlyMap<number, LockerSyncItemView>, now: number, enabled?: boolean): TriageRecoveredItem[] {
   const out: TriageRecoveredItem[] = [];
   for (const tag of tags) {
     if (!tag.active || tag.locked || tag.visit) continue;
@@ -99,10 +104,29 @@ export function buildRecoveredList(tags: readonly BoardTag[], syncByTagId: Reado
     if (!isLockerFaultNote(tag.serviceNote)) continue;
     const sync = syncByTagId.get(tag.id);
     // 只有明确收到泰格回报 remoteRunStatus === 'ok' 才提示可重新上架
-    if (sync?.remoteRunStatus !== 'ok') continue;
+    if (!sync || triageHealth(tag, sync, now, enabled) !== 'ok') continue;
     out.push({ tag, prevStatus: tag.serviceStatus, groupLabel: zoneTitle(zoneKeyOf(tag)) });
   }
   return out.sort((a, b) => a.tag.code.localeCompare(b.tag.code, 'en', { numeric: true }));
+}
+
+export interface ManualRepairGroup {
+  key: string;
+  tags: BoardTag[];
+}
+
+/** 只有人工报修才允许点验。暂停、硬件报修和当前仍有明确故障的牌不混进来。 */
+export function manualRepairGroups(tags: readonly BoardTag[], syncByTagId: ReadonlyMap<number, LockerSyncItemView>, now: number, enabled: boolean): ManualRepairGroup[] {
+  const groups = new Map<string, ManualRepairGroup>();
+  for (const tag of tags) {
+    if (!tag.active || tag.locked || tag.visit || tag.serviceStatus !== 'repair' || isLockerFaultNote(tag.serviceNote)) continue;
+    if (resolveHardwareFault(tag, syncByTagId.get(tag.id), now, enabled)) continue;
+    const key = zoneKeyOf(tag);
+    const group = groups.get(key) ?? { key, tags: [] };
+    group.tags.push(tag);
+    groups.set(key, group);
+  }
+  return [...groups.values()].sort((a, b) => a.key.localeCompare(b.key, 'en'));
 }
 
 /** 导出给发卡台/工程部的纯文本物理下架清单 */
@@ -126,7 +150,7 @@ export function formatOffShelfChecklist(groups: readonly TriageOffShelfGroup[], 
 }
 
 /** 扫牌快速分拣：判断刚滴入的一张手牌应放「发卡架」还是「红牌待修盒」 */
-export function classifyTriageScan(raw: string, tags: readonly BoardTag[], syncByTagId: ReadonlyMap<number, LockerSyncItemView>, at = Date.now()): TriageScanEntry {
+export function classifyTriageScan(raw: string, tags: readonly BoardTag[], syncByTagId: ReadonlyMap<number, LockerSyncItemView>, at: number, enabled?: boolean): TriageScanEntry {
   const code = normalizeTagCode(raw);
   const tag = tags.find((x) => x.code === code);
   if (!tag) {
@@ -138,7 +162,8 @@ export function classifyTriageScan(raw: string, tags: readonly BoardTag[], syncB
       detail: '不在本店手牌号段内，请核对牌号',
     };
   }
-  const fault = resolveHardwareFault(tag, syncByTagId.get(tag.id));
+  const health = triageHealth(tag, syncByTagId.get(tag.id), at, enabled);
+  const fault = health === 'comm_fault' || health === 'lock_fault' ? health : null;
   const areaText = `${ZONE_LABELS[tag.zone].short} · ${zoneTitle(zoneKeyOf(tag), true)}`;
   if (tag.visit) {
     return {
@@ -173,6 +198,17 @@ export function classifyTriageScan(raw: string, tags: readonly BoardTag[], syncB
       detail: `${areaText} · 当前仍在正常牌池中，请勿放回发卡架（可顺手批量标为待修）`,
       tagId: tag.id,
       fault,
+    };
+  }
+  if (health !== 'ok') {
+    const disabled = health === 'disabled';
+    return {
+      code: tag.code,
+      at,
+      verdict: disabled ? 'unconnected' : 'check',
+      headline: `${tag.code} · ${disabled ? '未接柜锁桥' : health === 'stale' ? '锁况已过期' : '锁况未回报'}`,
+      detail: `${areaText} · ${disabled ? '按现场流程核对后上架' : '请先试锁，确认能开再上架'}`,
+      tagId: tag.id,
     };
   }
   return {

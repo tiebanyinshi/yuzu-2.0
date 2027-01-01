@@ -31,6 +31,7 @@ export interface TagServiceSendDeps {
   code: string;
   op: Extract<TagOp, 'repair' | 'fixed' | 'pause' | 'resume'>;
   reason: string;
+  expectedVersion?: string;
   /** 仅单测注入用，运行期默认用 api.post */
   post?: (url: string, body: unknown) => Promise<unknown>;
   /** 仅单测注入用，运行期默认用 lockerDeskPending */
@@ -57,12 +58,13 @@ export async function sendTagServiceOp(opts: TagServiceSendDeps): Promise<TagSer
     code: opts.code,
     op: opts.op,
     reason: opts.reason,
+    expectedVersion: opts.expectedVersion,
     at: new Date().toISOString(),
   };
   if (!store.add(p)) {
     return { outcome: 'storage_failed', message: PENDING_STORAGE_HELP };
   }
-  const req = tagOpRequest(opts.op, opts.tagId, opts.reason);
+  const req = tagOpRequest(opts.op, opts.tagId, opts.reason, opts.expectedVersion);
   try {
     await post(req.url, req.body);
     store.remove(p.id);
@@ -154,7 +156,7 @@ export function TagServicePendingBox({
     setHint(null);
     lockerDeskPending.touch(p.id, new Date().toISOString());
     try {
-      const req = tagOpRequest(p.op, p.tagId, p.reason);
+      const req = tagOpRequest(p.op, p.tagId, p.reason, p.expectedVersion);
       await api.post(req.url, req.body);
       lockerDeskPending.remove(p.id);
       void qc.invalidateQueries({ queryKey: fk.board });
