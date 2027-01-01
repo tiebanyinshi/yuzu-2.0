@@ -946,6 +946,8 @@ export async function actOnClaim(deps: Deps, claimId: number, action: 'approve' 
         await submitForApproval(tx, 'expense_claim', claimId, ctx, {
           fallback: true,
           forbidSelf: true,
+          // 同事代为重新提交的，审批单的提交人还是登记人：自己不能审、也不能借代理审（3.2）
+          submittedBy: c!.createdBy,
           defaultPlan: budget.overBudget ? await overBudgetPlan(tx, { amountCents: Number(cur!.amountCents), departmentId: Number(cur!.departmentId), fallback: true }) : undefined,
         });
         await alertIfNoApprover(tx, claimId, c!.docNo);

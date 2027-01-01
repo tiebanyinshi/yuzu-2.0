@@ -61,7 +61,22 @@ export interface RequestRow {
   currentLevel: number;
   status: ApprovalStatus;
   submittedBy: number;
+  /** 报销、自购的登记人（registrantSql），别的单据为空 */
+  registrant: number | null;
 }
+
+/**
+ * 报销、自购的登记人（3.2、PS5）：同事代点提交的，审批单上记的可能是同事，钱还是登记人自己的，一样不能自己审。
+ * 按单据取，不另存：升级前已经换人提交、还在审的单也认得出。r 是审批单；登记人建单以后不变，只读、不加锁。
+ */
+export const registrantSql = (db: Db) => db`
+  CASE r.doc_kind
+    WHEN 'expense_claim' THEN (SELECT x.created_by FROM expense_claims x WHERE x.id = r.doc_id)
+    WHEN 'purchase_order' THEN (SELECT x.created_by FROM purchase_orders x WHERE x.id = r.doc_id AND x.purchase_method = 'self')
+  END`;
+
+/** 这张单是不是这个人自己的：点提交的，或报销、自购的登记人 */
+export const isOwnRequest = (req: Pick<RequestRow, 'submittedBy' | 'registrant'>, staffId: number) => staffId === req.submittedBy || staffId === req.registrant;
 
 /** 能用审批中心的（审批接口的门槛） */
 export function hasApprovalAccess(who: ApproverSubject): boolean {
@@ -326,20 +341,21 @@ export interface SubmitResult {
 /**
  * 单据提交时（调用方已锁住单据一行、把单据改成待确认）：按规则决定要不要审批，要的开一张审批单。
  * fallback：没有规则命中时照现在的开关与门槛要不要确认。approveNow：提交人一并同意第一级（要能审这一级）。
+ * submittedBy：审批单的提交人，不传就是点提交的这个人；报销、自购由同事代点的传登记人（「我提交的」、页面上的审批按钮照他算）。
  */
 export async function submitForApproval(
   tx: Tx,
   kind: ApprovalDocKind,
   docId: number,
   ctx: { actor: Actor; timeZone: string },
-  opts: { fallback: boolean; approveNow?: boolean; comment?: string; defaultPlan?: ApprovalPlan; forbidSelf?: boolean },
+  opts: { fallback: boolean; approveNow?: boolean; comment?: string; defaultPlan?: ApprovalPlan; forbidSelf?: boolean; submittedBy?: number },
 ): Promise<SubmitResult> {
   const info = await describeDoc(tx, kind, docId);
   const found = await planApproval(tx, { docType: info.docType, amountCents: info.amountCents, departmentId: info.departmentId, fallback: opts.fallback, defaultPlan: opts.defaultPlan });
   if (!found) return { outcome: 'effective', requestId: null, skipped: true };
   // 报销（8.2.12，B1）：提交人不能审自己的单，规则里勾了「提交人可以审」也不行
   const plan = opts.forbidSelf ? { ...found, allowSelf: false } : found;
-  const requestId = await insertRequest(tx, kind, docId, info, plan, ctx.actor.id);
+  const requestId = await insertRequest(tx, kind, docId, info, plan, opts.submittedBy ?? ctx.actor.id);
   if (opts.approveNow) {
     const r = await approveCurrent(tx, kind, docId, ctx, { comment: opts.comment ?? '', selfSubmit: true });
     if (r === 'final') return { outcome: 'effective', requestId, skipped: false };
@@ -386,27 +402,23 @@ export interface Standing {
 }
 
 /** 这个人对审批单当前这一级的资格（不看会签里已经同意过的） */
-export function standingOf(
-  req: { docKind: ApprovalDocKind; steps: ApprovalStep[]; currentLevel: number; allowSelf: boolean; submittedBy: number },
-  who: ApproverSubject,
-  delegators: ApproverSubject[],
-): Standing {
+export function standingOf(req: Pick<RequestRow, 'docKind' | 'steps' | 'currentLevel' | 'allowSelf' | 'submittedBy' | 'registrant'>, who: ApproverSubject, delegators: ApproverSubject[]): Standing {
   const step = req.steps[req.currentLevel - 1]!;
   // 提交人不能审自己的单（规则里可以改）：哪一级都不能同意或退回，也不能借代理审
-  const selfBlocked = !req.allowSelf && who.id === req.submittedBy;
+  const selfBlocked = !req.allowSelf && isOwnRequest(req, who.id);
   if (selfBlocked) return { self: false, behalf: [], selfBlocked };
   return {
     self: eligibleAt(step, who, req.docKind),
-    behalf: delegators.filter((d) => d.id !== who.id && (req.allowSelf || d.id !== req.submittedBy) && eligibleAt(step, d, req.docKind)).map((d) => d.id),
+    behalf: delegators.filter((d) => d.id !== who.id && (req.allowSelf || !isOwnRequest(req, d.id)) && eligibleAt(step, d, req.docKind)).map((d) => d.id),
     selfBlocked,
   };
 }
 
 /** 会签这一级要谁同意：指定的人（提交人不能审自己的单时，提交人自己那一份不用） */
-export function requiredOf(req: { steps: ApprovalStep[]; currentLevel: number; allowSelf: boolean; submittedBy: number }): number[] | null {
+export function requiredOf(req: Pick<RequestRow, 'steps' | 'currentLevel' | 'allowSelf' | 'submittedBy' | 'registrant'>): number[] | null {
   const step = req.steps[req.currentLevel - 1]!;
   if (!('staffIds' in step) || step.mode !== 'all') return null;
-  return step.staffIds.filter((id) => req.allowSelf || id !== req.submittedBy);
+  return step.staffIds.filter((id) => req.allowSelf || !isOwnRequest(req, id));
 }
 
 /** 审批链里指定的人（加上 more 里的）的姓名，按编号 */
@@ -433,9 +445,9 @@ async function notEligible(db: Db, req: RequestRow, standing: Standing, selfSubm
 /** 锁住单据在审的那张审批单（调用方已锁住单据一行）；没有返回 null。合同类按当前这一级是不是法务决定要不要审查清单 */
 export async function lockPending(tx: Tx, kind: ApprovalDocKind, docId: number): Promise<RequestRow | null> {
   const [r] = await tx<RequestRow[]>`
-    SELECT id, doc_kind, doc_id, doc_type, doc_no, steps, allow_self, current_level, status, submitted_by
-    FROM approval_requests WHERE doc_kind = ${kind} AND doc_id = ${docId} AND status = 'pending' FOR UPDATE`;
-  return r ? { ...r, id: Number(r.id), docId: Number(r.docId), submittedBy: Number(r.submittedBy) } : null;
+    SELECT r.id, r.doc_kind, r.doc_id, r.doc_type, r.doc_no, r.steps, r.allow_self, r.current_level, r.status, r.submitted_by, ${registrantSql(tx)} AS registrant
+    FROM approval_requests r WHERE r.doc_kind = ${kind} AND r.doc_id = ${docId} AND r.status = 'pending' FOR UPDATE`;
+  return r ? { ...r, id: Number(r.id), docId: Number(r.docId), submittedBy: Number(r.submittedBy), registrant: r.registrant === null ? null : Number(r.registrant) } : null;
 }
 
 /**

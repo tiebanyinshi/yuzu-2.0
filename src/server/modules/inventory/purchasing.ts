@@ -13,6 +13,7 @@ import {
   PURCHASE_METHODS,
   SELF_PAY_METHODS,
   SELF_REASONS,
+  beyondAward,
   partyLabel,
   type PoCloseKind,
   type PoLine,
@@ -43,7 +44,7 @@ import { onDuplicate } from '../../lib/duplicate';
 import { assertSupplierAdmitted } from './admission';
 import { ChannelKey, ChannelNote, loadPurchaseRules, resolveChannel, type ChannelColumns } from './purchase-rules';
 import { formatAmount } from '@shared/money';
-import { approvalBrief, approveCurrent, closeApproval, returnCurrent, submitForApproval } from '../approvals/engine';
+import { approvalBrief, approveCurrent, closeApproval, hasApprovalAccess, returnCurrent, submitForApproval } from '../approvals/engine';
 import { assertContractForPo, poContract } from '../contracts/ledger';
 import { poContractDue } from './contract-due';
 import { poLineBreakdowns } from './po-breakdown';
@@ -745,6 +746,20 @@ async function allLinesFromApprovedRequests(tx: Tx, poId: number): Promise<boole
   return !!row && row.total > 0 && row.linked === row.total;
 }
 
+/**
+ * 询价单转的采购单，有没有哪一行超出中标结果（单价高过中标价、物料没询过价，beyondAward）；不是询价单转的返回 false。
+ * 在采购单的锁里调用；只读询价单、不加锁（定标后询价单不再改，撤销定标的按都没中标算）。
+ */
+async function poBeyondAward(tx: Tx, poId: number): Promise<boolean> {
+  const rows = await tx<{ priceCents: number; factorMilli: number; awardCents: number | null; awardFactor: number | null }[]>`
+    SELECT pl.price_cents, pl.factor_milli, ql.price_cents AS award_cents, sl.factor_milli AS award_factor
+    FROM purchase_orders p JOIN sourcing_events e ON e.id = p.sourcing_event_id JOIN purchase_order_lines pl ON pl.po_id = p.id
+    LEFT JOIN sourcing_lines sl ON sl.event_id = e.id AND sl.material_id = pl.material_id
+    LEFT JOIN sourcing_quote_lines ql ON ql.quote_id = e.awarded_quote_id AND ql.sourcing_line_id = sl.id
+    WHERE p.id = ${poId}`;
+  return rows.some((r) => beyondAward(r, r.awardCents === null || r.awardFactor === null ? null : { priceCents: r.awardCents, factorMilli: r.awardFactor }));
+}
+
 /** 提交时按合同核对（C9）：合同仍在生效中、下单日在起止日内；超价、超量的要写原因（至少 2 个字） */
 async function assertContractDeviation(tx: Tx, poId: number) {
   const [p] = await tx<{ supplierId: number; orderDate: string; contractId: number | null }[]>`
@@ -761,6 +776,8 @@ async function assertContractDeviation(tx: Tx, poId: number) {
  * deptConfirm：急采的补单提交即确认（8.0.1 起由采购补单，急采已按金额分级审批，CG05；补单与急采逐行对得上，见 approveLocked）。
  * 其余按审批中心（v0.7.30）：命中审批规则的按规则的审批链；没有规则命中按「需要负责人确认」与免确认门槛（默认规则），与以前一样。
  * 需求单转的采购单（8.0.1 采购组整改 04，CG04）：每一行都来自已通过的需求单的，没有规则命中时不再走默认规则，提交即确认。
+ * 只认照中标结果下的第一版（2027-01-01）：改过版的、单价比中标价高的、夹了没询过价的物料的，照走默认规则（不超过免确认门槛的仍提交即确认）：
+ * 供应链审核需求单时看不到这些价格和改动，不然采购一个人改完就生效。
  */
 async function submitLocked(tx: Tx, po: PoRow, actor: Actor, approveNow: boolean, timeZone: string, deptConfirm = false) {
   if (po.status === 'submitted' || po.status === 'approved') return;
@@ -783,7 +800,7 @@ async function submitLocked(tx: Tx, po: PoRow, actor: Actor, approveNow: boolean
   const [totals] = await tx<{ totalCents: number }[]>`SELECT total_cents FROM purchase_orders WHERE id = ${po.id}`;
   // 04（CG04）：每一行都来自已通过的需求单（供应链审核过）——只读需求单，不加锁（锁顺序：采购单 → 需求单，这里只在采购单的锁里读）
   const purchaseRules = await loadPurchaseRules(tx);
-  const fromRequests = purchaseRules.requestPoDirect && (await allLinesFromApprovedRequests(tx, po.id));
+  const fromRequests = purchaseRules.requestPoDirect && po.revision === 1 && (await allLinesFromApprovedRequests(tx, po.id)) && !(await poBeyondAward(tx, po.id));
   if (approveNow && !can(actor, 'inventory.approve')) throw forbidden('当前账号不能确认采购单，请提交给负责人');
   // 自购（8.2.13，PS5）：都要审批（没有规则命中按一级负责人），超过采购规则里的「自购店主复核」金额（默认 ¥2,000）再加一级店主；
   // 提交人不能审自己的自购单。审批级数随审批单存下（approval_requests.steps），之后改规则不影响在审的单
@@ -801,7 +818,9 @@ async function submitLocked(tx: Tx, po: PoRow, actor: Actor, approveNow: boolean
         allowSelf: false,
       }
     : undefined;
-  const r = await submitForApproval(tx, 'purchase_order', po.id, { actor, timeZone }, { fallback, approveNow: approveNow && !self, defaultPlan: selfPlan, forbidSelf: self });
+  // 自购由不能审批的同事代点提交的，审批单的提交人还是登记人；能审批的人点的照旧记他自己（他可能改过内容），登记人那边引擎另外认得出
+  const submittedBy = self && !hasApprovalAccess(actor) ? po.createdBy : undefined;
+  const r = await submitForApproval(tx, 'purchase_order', po.id, { actor, timeZone }, { fallback, approveNow: approveNow && !self, defaultPlan: selfPlan, forbidSelf: self, submittedBy });
   if (r.outcome === 'effective') {
     const reason = !r.skipped ? '' : fromRequests ? '需求单转的采购单：供应链审核需求单即可采购，提交即确认' : settings.approvalRules.purchase_order ? '未超过免确认门槛，提交即确认' : '';
     await approveLocked(tx, { ...po, status: 'submitted' }, actor, reason);

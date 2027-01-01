@@ -875,6 +875,19 @@ export interface SourcingLine {
   requests: SourcingLineRequest[];
 }
 
+/** 单价与它的包装（一个采购单位合多少库存单位，千分之一） */
+interface PricedUnit {
+  priceCents: number;
+  factorMilli: number;
+}
+
+/**
+ * 采购单这一行是不是超出了中标结果：单价比中标价高（各自折到库存单位再比，换了包装也不比错），或询价单里没有这个物料（award 为空）。
+ * 服务端决定要不要负责人确认、编制页提示「提交即确认」用同一处。金额乘换算会超过整数的安全范围，用大整数比。
+ */
+export const beyondAward = (line: PricedUnit, award: PricedUnit | null | undefined): boolean =>
+  !award || BigInt(line.priceCents) * BigInt(award.factorMilli) > BigInt(award.priceCents) * BigInt(line.factorMilli);
+
 /** 询价单行来自的需求行：与采购单行的需求关联同一形状 */
 export type SourcingLineRequest = PoLineRequest;
 

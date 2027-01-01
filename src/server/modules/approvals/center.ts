@@ -55,7 +55,7 @@ import type { ManageMode } from '@shared/material-categories';
 import { manageModeSql } from '../inventory';
 import { loadInventorySettings } from '../inventory/common';
 import { loadSettings } from '../settings';
-import { actionsOf, delegatorsOf, eligibleAt, requiredOf, staffNames, standingOf, activeSubjects } from './engine';
+import { actionsOf, delegatorsOf, eligibleAt, isOwnRequest, registrantSql, requiredOf, staffNames, standingOf, activeSubjects } from './engine';
 
 /** 看「全部在审」、任意一张审批单的详情：负责人（采购、物资、货款或报销的确认）与管规则的（店主） */
 export function canViewAll(who: ApproverSubject): boolean {
@@ -66,6 +66,7 @@ type RequestRow = Omit<ApprovalCard, 'summary' | 'levels' | 'currentStepLabel' |
   steps: ApprovalStep[];
   allowSelf: boolean;
   submittedBy: number;
+  registrant: number | null;
 };
 
 async function loadRequests(db: Db, where: { pending?: boolean; ids?: number[]; submittedBy?: number; limit?: number }): Promise<RequestRow[]> {
@@ -74,7 +75,7 @@ async function loadRequests(db: Db, where: { pending?: boolean; ids?: number[]; 
   const rows = await db<RequestRow[]>`
     SELECT r.id, r.doc_kind, r.doc_id, r.doc_type, r.doc_no, r.amount_cents, d.name AS department_name, r.rule_id, ar.note AS rule_note,
            r.steps, r.allow_self, r.current_level, r.level_started_at, r.status, r.submitted_by, s.display_name AS submitted_by_name,
-           r.submitted_at, r.finished_at,
+           r.submitted_at, r.finished_at, ${registrantSql(db)} AS registrant,
            (r.status = 'pending' AND r.level_started_at < now() - make_interval(hours => ${approvalOverdueHours})) AS overdue
     FROM approval_requests r JOIN staff s ON s.id = r.submitted_by
     LEFT JOIN departments d ON d.id = r.department_id LEFT JOIN approval_rules ar ON ar.id = r.rule_id
@@ -101,7 +102,7 @@ export async function pendingStuck(db: Db, kind: ApprovalDocKind, docId: number)
 /** 这一级目前有没有人能审：或签要有一位在用、能审的（提交人不能审自己的单时不算提交人）；会签要指定的人都还能审，或者有店主 */
 function isStuck(req: RequestRow, staff: ApproverSubject[]): boolean {
   const step = req.steps[req.currentLevel - 1]!;
-  const able = staff.filter((s) => eligibleAt(step, s, req.docKind) && (req.allowSelf || s.id !== req.submittedBy));
+  const able = staff.filter((s) => eligibleAt(step, s, req.docKind) && (req.allowSelf || !isOwnRequest(req, s.id)));
   if (able.some((s) => s.role === 'owner')) return false;
   const required = requiredOf(req);
   if (required === null) return able.length === 0;
@@ -248,7 +249,7 @@ async function toCards(db: Db, reqs: RequestRow[], v: Viewer): Promise<ApprovalC
   return reqs.map((r) => {
     const acts = actions.get(r.id) ?? [];
     const st = myStanding(r, v, acts);
-    const { steps, allowSelf: _s, submittedBy: submittedById, ...card } = r;
+    const { steps, allowSelf: _s, submittedBy: submittedById, registrant: _r, ...card } = r;
     return {
       ...card,
       summary: sums.get(`${r.docKind}:${r.docId}`) ?? '',
@@ -746,7 +747,7 @@ export async function getApprovalDetail(db: Db, actor: Actor, timeZone: string, 
         : level === req.currentLevel && req.status === 'pending'
           ? 'current'
           : 'waiting';
-    const required = 'staffIds' in step && step.mode === 'all' ? step.staffIds.filter((sid) => req.allowSelf || sid !== req.submittedBy) : [];
+    const required = 'staffIds' in step && step.mode === 'all' ? step.staffIds.filter((sid) => req.allowSelf || !isOwnRequest(req, sid)) : [];
     const approved = new Set(acts.filter((a) => a.action === 'approve').map((a) => a.onBehalfOf ?? a.actorId));
     return {
       level,
