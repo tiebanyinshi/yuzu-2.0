@@ -281,10 +281,12 @@ export async function getCoupons(deps: Deps, openid: string): Promise<MpCoupon[]
 
 /** 本月可享：主线的 memberBenefits（与员工打开会员详情看到的「本月可享」同一套），只给顾客该看的字段 */
 export async function getBenefits(deps: Deps, openid: string): Promise<MpBenefits> {
-  const memberId = await boundMemberId(deps.sql, openid);
+  const { binding, version } = await bindingStateOf(deps.sql, openid);
+  if (!binding) throw new AppError(403, 'MP_NOT_BOUND', '请先绑定会员');
   const today = await mpToday(deps.sql, deps.config.timezone);
-  const b = await memberBenefits(deps.sql, memberId, today);
+  const b = await memberBenefits(deps.sql, binding.memberId, today);
   return {
+    bindVersion: version,
     month: b.month,
     label: b.state.label,
     items: b.items.map((i) => ({
@@ -298,6 +300,7 @@ export async function getBenefits(deps: Deps, openid: string): Promise<MpBenefit
       used: i.category === 'service' ? i.used : null,
       limit: i.category === 'service' ? i.quantity : null,
       available: i.available,
+      ...(i.parking ? { parking: { hours: i.parking.hours, usedToday: i.parking.usedToday } } : {}),
     })),
     upcoming: b.upcoming.map((u) => ({ name: u.name, startLabel: u.startLabel })),
   };

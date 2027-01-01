@@ -6,6 +6,7 @@
 import type { MpBanner, MpFoodBill, MpHome, MpMe, MpPrices, MpStore, MpStudioAction } from '../../../../src/shared/mp';
 import { imageUrl, latestBindVersion, member, messageOf, show, watchBindVersion } from '../../utils/api';
 import { appData } from '../../utils/app-state';
+import { liveSummary, watchBookingLive } from '../../utils/booking-live';
 import { shopDateTime, yuan } from '../../utils/format';
 import { cardView } from '../../utils/member-card';
 import type { CardView } from '../../utils/member-card';
@@ -109,6 +110,7 @@ Page({
     heroImage: '',
     /** 首页悬浮预订舱分段：约技师/SPA、派对包房、到店留柜报备 */
     bookTab: 'technician' as BookTab,
+    liveSummary: '',
     /** 华住会式双列快捷选择（默认门店时区真实日期） */
     quickDates: buildQuickDates(),
     bookDateIdx: 0,
@@ -145,6 +147,7 @@ Page({
   noticeRound: 0,
   noticeShown: true,
   bookPrefDirty: false,
+  stopLive: null as (() => void) | null,
   stopWatch: null as (() => void) | null,
   stopStudio: null as (() => void) | null,
   studioCard: null as CardView | null,
@@ -183,6 +186,7 @@ Page({
   },
 
   onUnload() {
+    this.stopLive?.();
     if (this.stopWatch) this.stopWatch();
     if (this.stopStudio) this.stopStudio();
     this.stopWatch = null;
@@ -213,6 +217,7 @@ Page({
   onHide() {
     const pending = this.data.noticeOpen || this.noticeBusy;
     this.noticeShown = false;
+    this.syncLive();
     this.noticeRound += 1;
     if (this.studioCard) {
       this.studioCard = null;
@@ -237,6 +242,7 @@ Page({
     if (this.data.memberBound && this.homeMemberVersion < v) {
       this.homeMemberVersion = -1;
       this.setData({ memberBound: false, homeCard: null, inStoreOpen: false, inStoreTag: '', inStoreTotal: '' });
+      this.syncLive();
       if (this.noticeShown && this.data.status === 'ready') this.loadHomeMember();
     }
     if (!this.data.noticeOpen || this.noticeVersion >= v) return;
@@ -354,13 +360,26 @@ Page({
       if (!this.noticeShown || round !== this.noticeRound) return;
       this.homeMemberVersion = -1;
       this.setData({ memberBound: false, homeCard: null, inStoreOpen: false, inStoreTag: '', inStoreTotal: '' });
+    } finally {
+      this.syncLive();
+    }
+  },
+
+  syncLive() {
+    const { store, bookTab, homeCard, studioScreen } = this.data;
+    if (this.noticeShown && !studioScreen && store?.isHome && bookTab === 'technician' && homeCard?.booking && !homeCard.frozen) {
+      this.stopLive ??= watchBookingLive((live) => this.setData({ liveSummary: liveSummary(live) }));
+    } else {
+      this.stopLive?.();
+      this.stopLive = null;
+      if (this.data.liveSummary) this.setData({ liveSummary: '' });
     }
   },
 
   async loadInStoreBanner(round: number) {
     try {
       const bill = await member<MpFoodBill>('GET', '/v1/food/bill');
-      if (!this.noticeShown || round !== this.noticeRound || !this.data.memberBound) return;
+      if (!this.noticeShown || round !== this.noticeRound || !this.data.memberBound || (bill.bindVersion !== undefined && bill.bindVersion !== this.homeMemberVersion)) return;
       if (bill.open) {
         this.setData({
           inStoreOpen: true,
@@ -409,6 +428,7 @@ Page({
       ? prepareScreenRender(active.doc, 'home', { store: this.data.store, card: this.studioCard }, studioAssetUrl)
       : null;
     this.setData({ themeStyle, studioScreen });
+    this.syncLive();
   },
 
   async maybeLoadStudioMember() {
@@ -460,6 +480,7 @@ Page({
     const tab = String((e.currentTarget.dataset as { tab?: string }).tab || '') as BookTab;
     if (tab === 'technician' || tab === 'space' || tab === 'instore') {
       this.setData({ bookTab: tab });
+      this.syncLive();
     }
   },
 

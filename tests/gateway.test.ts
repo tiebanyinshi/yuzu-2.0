@@ -508,6 +508,13 @@ describe('预约（第三期 3d）', () => {
     const home = await authed(gw, t, 'GET', '/v1/bookings');
     expect(home.statusCode, home.body).toBe(200);
     expect(home.json()).toMatchObject({ open: true, canBook: true, items: [{ id: itemId, name: '网关足疗' }] });
+    expect((await authed(gw, null, 'GET', '/v1/bookings/live')).statusCode).toBe(401);
+    expect((await authed(gw, t, 'GET', '/v1/bookings/live')).statusCode).toBe(403);
+    expect((await api(ctx.app, ctx.owner, 'PUT', '/api/admin/technicians/rules', { enabled: true, requireTechnician: false })).status).toBe(200);
+    const live = await authed(gw, t, 'GET', '/v1/bookings/live');
+    expect(live.statusCode, live.body).toBe(200);
+    expect(live.headers['cache-control']).toContain('no-store');
+    expect(live.json().technicians).toEqual([]);
     const date = home.json().dates[1] as string;
     const slots = await authed(gw, t, 'GET', `/v1/bookings/slots?kind=technician&date=${date}&itemId=${itemId}`);
     expect(slots.statusCode, slots.body).toBe(200);

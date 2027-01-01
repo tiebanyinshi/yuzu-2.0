@@ -11,7 +11,7 @@ import { getMe, makeMemberCode } from '../src/server/modules/mp/member';
 import { createStaff } from '../src/server/modules/staff';
 import type { Benefit, BenefitCatalog } from '../src/shared/benefits';
 import { rechargeOutcome, type MemberGradeInfo, type MembershipRules } from '../src/shared/membership';
-import { MP_CODE, MP_GATEWAY_HEADER, MP_OPENID_HEADER } from '../src/shared/mp';
+import { MP_CODE, MP_GATEWAY_HEADER, MP_OPENID_HEADER, type MpBenefits } from '../src/shared/mp';
 import { api, createMember, login, PASSWORD, rechargeBody, setup, type TestContext } from './helpers';
 
 const KEY = 'test-gateway-key-0123456789abcdef-0123';
@@ -298,6 +298,13 @@ describe('本月可享（第一期 ⑥，接主线 v0.7.24 的会员权益）', 
 
   it('列出够格的服务与次数，升档以后能享的只给名字与起点；不带经办人、单号、备注', async () => {
     const channel = await publish('QY-001', { period: 'month', quantity: 2 });
+    const parking = await publish('QY-016', { parking: true, startGrade: 0, startTier: null, parkingHours: 3 });
+    const readParking = (b: MpBenefits) => b.items.find((i) => i.code === 'QY-016')?.parking;
+    expect(readParking((await call(mp, 'GET', '/api/mp/benefits', openid)).json())).toEqual({ hours: 3, usedToday: false });
+    const park = await api(ctx.app, ctx.clerk, 'POST', `/api/members/${memberId}/benefit-uses`, {
+      clientKey: randomUUID(), benefitId: parking.id, quantity: 1, plate: '粤B12345', hours: 1,
+    });
+    expect(park.status, JSON.stringify(park.body)).toBe(201);
     await publish('QY-010', { startGrade: 4, startTier: 0 });
     const used = await api(ctx.app, ctx.clerk, 'POST', `/api/members/${memberId}/benefit-uses`, { clientKey: randomUUID(), benefitId: channel.id, quantity: 1, note: '前台的备注' });
     expect(used.status, JSON.stringify(used.body)).toBe(201);
@@ -307,6 +314,8 @@ describe('本月可享（第一期 ⑥，接主线 v0.7.24 的会员权益）', 
     const b = res.json();
     expect(b.month).toMatch(/^\d{4}-\d{2}$/);
     expect(b.label).toMatch(/^L2 /);
+    expect(readParking(b)).toEqual({ hours: 3, usedToday: true });
+    expect(res.body).not.toContain('粤B12345');
     const item = b.items.find((i: { code: string }) => i.code === 'QY-001');
     expect(item).toEqual({
       code: 'QY-001',

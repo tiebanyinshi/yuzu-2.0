@@ -31,11 +31,13 @@ import {
 } from '@shared/mp';
 import { isUniqueViolation, type Db, type Tx } from '../../db';
 import type { Deps, OpContext } from '../../lib/context';
+import { clockIn } from '../../lib/dates';
 import { AppError, conflict, unprocessable } from '../../lib/errors';
 import { saveRuleSetting } from '../../lib/rule-settings';
 import { setTxTimeouts } from '../../lib/tx';
 import { parse } from '../../lib/validate';
 import { diningMenu } from '../dining';
+import { loadExtendableSessions } from '../guest-massage-catalog';
 import { mpDiningTables, mpOpenBill, orderFoodFromMp } from '../mp-entries';
 import { loadSettings } from '../settings';
 import { bindingStateOf, lockOpenidShared } from './member';
@@ -321,19 +323,29 @@ export async function abandonFoodOrder(deps: Deps, openid: string, raw: unknown)
 
 /** 「我的账单」：这位会员在店手牌的账单（结账照旧在前台） */
 export async function foodBill(deps: Deps, openid: string): Promise<MpFoodBill> {
-  const none = (notice: string): MpFoodBill => ({ open: false, notice, tagCode: null, checkedInAt: null, lines: [], total: 0 });
-  const state = await bindingStateOf(deps.sql, openid);
-  if (!state.binding) return none('请先绑定会员');
-  const bill = await mpOpenBill(deps.sql, state.binding.memberId);
-  if (!bill) return none('现在没有在店手牌：开了手牌、挂上你的会员卡以后，这里能看到点了什么');
-  return {
-    open: true,
-    notice: null,
-    tagCode: bill.tagCode,
-    checkedInAt: bill.checkedInAt,
-    lines: bill.lines.map((l) => ({ name: l.name, quantity: l.quantity, amount: l.amount, postedAt: l.postedAt, status: l.dishStatus })),
-    total: bill.total,
-  };
+  // 换绑、换牌或离店时，账单和服务都以同一份快照里的本人来访为准。
+  return deps.sql.begin('isolation level repeatable read read only', async (tx): Promise<MpFoodBill> => {
+    const { binding, version } = await bindingStateOf(tx, openid);
+    const none = (notice: string): MpFoodBill => ({ bindVersion: version, open: false, notice, tagCode: null, checkedInAt: null, lines: [], total: 0 });
+    if (!binding) return none('请先绑定会员');
+    const bill = await mpOpenBill(tx, binding.memberId);
+    if (!bill) return none('现在没有在店手牌：开了手牌、挂上你的会员卡以后，这里能看到点了什么');
+    const sessions = await loadExtendableSessions(tx, { visitId: bill.visitId });
+    return {
+      bindVersion: version,
+      open: true,
+      notice: null,
+      tagCode: bill.tagCode,
+      checkedInAt: bill.checkedInAt,
+      lines: bill.lines.map((l) => ({ name: l.name, quantity: l.quantity, amount: l.amount, postedAt: l.postedAt, status: l.dishStatus })),
+      total: bill.total,
+      sessions: sessions.map((s) => ({
+        itemName: s.itemName,
+        status: s.pausedAt ? 'paused' : s.status,
+        endTime: s.status === 'serving' && !s.pausedAt && s.plannedEnd ? clockIn(deps.config.timezone, new Date(s.plannedEnd)) : null,
+      })),
+    };
+  });
 }
 
 // ───────────────────────── 后台 ─────────────────────────
