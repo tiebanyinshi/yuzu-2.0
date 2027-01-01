@@ -4,6 +4,7 @@
  * 开没开着的状态还在页面里（命令和认刷卡要看），这里只负责画和办完以后刷新。
  * 这几个框都是 role=dialog：开着的时候页面的按键与认刷卡自动让开。
  */
+import { paidMealsText } from '@shared/dining-meals';
 import type { BoardTag, FrontdeskBoardRules, VisitDetail } from '@shared/frontdesk';
 import type { GiftMemberOption } from '@shared/gifts';
 import type { useToast } from '../../components/Toast';
@@ -86,7 +87,7 @@ export function CashierDeskDialogs({
           onDone={(x) => {
             set.setTicketDlg(false);
             refreshTeam([x.id]);
-            toast({ tone: 'success', title: `${x.tag.code} 票种改为 ${x.ticket?.name ?? ''}` });
+            toast({ tone: 'success', title: `${x.tag.code} 票种改为 ${x.ticket?.name ?? ''}`, ...(x.paidMeals ? { body: paidMealsText(x.paidMeals) } : {}) });
           }}
         />
       )}

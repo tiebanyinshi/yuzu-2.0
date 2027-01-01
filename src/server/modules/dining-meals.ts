@@ -35,6 +35,7 @@ import {
   type MealEntryRow,
   type MealPeriod,
   type MealQuota,
+  type PaidMealsCovered,
   type TicketMealRule,
 } from '@shared/dining-meals';
 import type { Db, Tx } from '../db';
@@ -117,6 +118,32 @@ async function allowanceOf(
 
 /** 这一餐怎么登记：参与按实际定票种的随门票结（记原价、折 0），别的照 mealCharge（不再拦） */
 const chargeOf = (p: MealPeriod, a: { auto: boolean; rule: TicketMealRule | null }, q: MealQuota): MealCharge => (a.auto ? { kind: 'ticket', price: p.price } : mealCharge(p, a.rule, q));
+
+/**
+ * 改票种以后提醒一句用（只读，不改账、不改规矩）：在入口照价收过、现在这张票却含的那几餐，几餐、实收多少（扣掉单项打折）；没有为 null。
+ * 改票种不退已经收的餐费，要退由收银员在账单上退那一行。含不含照入口登记的同一个算法；晚餐只在票里那一顿还没用掉时提第一顿
+ * （第二顿照价收是对的，宁可少提，不能叫人退错）
+ */
+export async function paidMealsNowCovered(deps: Deps, visitId: number, at = new Date()): Promise<PaidMealsCovered | null> {
+  const db = deps.sql;
+  const rows = await db<{ period: MealPeriod['key']; paid: number }[]>`
+    SELECT e.period, coalesce(d.final_amount, l.amount) AS paid
+    FROM meal_entries e JOIN bill_lines l ON l.id = e.line_id LEFT JOIN bill_line_discounts d ON d.line_id = l.id AND d.status = 'active'
+    WHERE e.visit_id = ${visitId} AND e.kind = 'paid' AND l.status = 'active' ORDER BY e.created_at, e.id`;
+  if (!rows.length) return null;
+  const date = await businessDate(db, deps, at);
+  const a = await allowanceOf(db, deps, visitId, at, date);
+  let { onceUsed } = await entryState(db, visitId, date, null);
+  const out: PaidMealsCovered = { count: 0, amountCents: 0 };
+  for (const r of rows) {
+    const c = mealCover(r.period, a.rule, { allowance: a.allowance, tickets: 1, onceUsed });
+    if (Number(r.paid) <= 0 || !c.covers || (c.cap !== null && c.capUsed >= c.cap)) continue;
+    if (c.cap !== null) onceUsed++;
+    out.count++;
+    out.amountCents += Number(r.paid);
+  }
+  return out.count > 0 ? out : null;
+}
 
 async function visitByTag(db: Db, tagCode: string): Promise<{ visitId: number; tagCode: string; guest: string; checkedInAt: string }> {
   const visitId = await findGuestByTag(db, tagCode);

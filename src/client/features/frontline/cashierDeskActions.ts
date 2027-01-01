@@ -5,7 +5,7 @@
  */
 import { useEffect, useRef, useState, type RefObject } from 'react';
 import type { QueryClient } from '@tanstack/react-query';
-import { DEFAULT_FRONTDESK_RULES, normalizeTagCode, tagBlockedText, uniqueTagMatch, ZONE_LABELS, type BillLine, type BoardTag, type VisitDetail } from '@shared/frontdesk';
+import { DEFAULT_FRONTDESK_RULES, normalizeTagCode, tagBlockedText, uniqueTagMatch, ZONE_LABELS, type BillLine, type BoardTag, type VisitDetail, type VisitTicketChanged } from '@shared/frontdesk';
 import { AUTH_CODE_PATTERN, type PayProvider, type PayTxView } from '@shared/integrations';
 import { CHECKOUT_METHOD_LABELS, ticketChangeNeedsGrant, ticketPriceText, type CheckoutDetail, type CheckoutPreview } from '@shared/checkout';
 import { AWAY_BATCH_MAX, awayUntilText } from '@shared/away-lock';
@@ -23,6 +23,7 @@ import {
 import type { CheckoutCouponOption } from '@shared/coupons';
 import type { TeamLeavePlan } from '@shared/group-reception';
 import { centsToInput, formatYuan, parseYuan } from '@shared/money';
+import { paidMealsText } from '@shared/dining-meals';
 import { ROUND_OFF_LABELS } from '@shared/frontdesk-billing';
 import { overnightStaleText } from '@shared/room-overnight';
 import { api, errorMessage, UncertainError } from '../../lib/api';
@@ -715,9 +716,9 @@ export function cashierDeskCommands({
       return setTicketDlg(true);
     }
     try {
-      await api.post<VisitDetail>(`/api/frontdesk/visits/${x.id}/ticket`, { ticketTypeId: type.id, grantId: null });
+      const r = await api.post<VisitTicketChanged>(`/api/frontdesk/visits/${x.id}/ticket`, { ticketTypeId: type.id, grantId: null });
       refreshTeam([x.id]);
-      toast({ tone: 'success', title: `${x.tag.code} 票种改为 ${type.name}` });
+      toast({ tone: 'success', title: `${x.tag.code} 票种改为 ${type.name}`, ...(r.paidMeals ? { body: paidMealsText(r.paidMeals) } : {}) });
     } catch (e) {
       fail(e, '票种没改成');
     }
