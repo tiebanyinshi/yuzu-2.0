@@ -11,7 +11,7 @@ import { currentStoreId } from '../../lib/store-context';
 import { parse } from '../../lib/validate';
 import { returnCheckoutCountCards } from '../count-cards';
 import { returnCheckoutCoupons } from '../coupon-checkout';
-import { releasePayTxs } from '../pay-terminal';
+import { releasePayTxs, releasePrepayTxs } from '../pay-terminal';
 import { releaseVerifications } from '../platform-verify';
 import { voidChargesOfCheckout } from '../receivables';
 import { loadSettings } from '../settings';
@@ -202,6 +202,8 @@ export async function voidCheckout(deps: Deps, checkoutId: number, raw: unknown,
     }
     // 扫码收款（8.0.21）：解开这张结账单用过的交易（id 升序），回到「没入账」，由收银员挂到重新结账或原路退回——反结账不自动退钱
     await releasePayTxs(tx, 'checkout', c.id, ctx.actor.id, `反结账：${voidText}`);
+    // 外出、团员离场时扫码收的预付，钱全抵在这张单上的同样解开；和别的手牌分着用的不动
+    await releasePrepayTxs(tx, c.id, ctx.actor.id, `反结账：${voidText}`);
     // 8.2.4 返台：核对能不能返台、作废自动记的几行、桌台回到用餐中（不行的整笔回滚）
     if (hooks.afterRestore) await hooks.afterRestore(tx, { id: c.id, checkoutNo: c.checkoutNo, createdAt: new Date(c.createdAt), at });
     // 退款记到反结账人的班次，或所选钱箱当班的班次（事务开头已加锁核对）
