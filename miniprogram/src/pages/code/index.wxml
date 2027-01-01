@@ -34,7 +34,7 @@
           <text class="digits">{{digits}}</text>
           <text class="timer">每 60 秒自动更换 · 还有 {{left}} 秒</text>
         </view>
-        <text class="sub hint">到前台出示，扫码盒扫一下就能认出你，不用报手机号。截图过一会儿就失效。</text>
+        <text class="sub hint">前台扫码可识别会员，也可直接用储值付款。请先核对金额，请勿截图或转发。</text>
       </block>
     </block>
 
