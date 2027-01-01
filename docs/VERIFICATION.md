@@ -392,6 +392,7 @@ CI 里「重试后才通过」本来就算失败（[`docs/TESTING.md`](TESTING.m
 | 2027-01-01 | 试营业前最后一遍核对：点单页问「客人坐哪桌」，去桌台页开好台回来，问的那一道不在单里（第一道就问的整单是空的） | 用例只核对去桌台页带了桌号、手牌，没有走到回来那一步 | `tests/order-desk-seat-unit.test.ts`「问的那一道也留着」、`e2e/frontline-order.spec.ts` 下单那一条的最后一段 | 本次 |
 | 2027-01-01 | 1 月 1 日内测复盘：发完牌、看板还没刷新时按 F8 打开上一位客人的卡，按 + 把下一位并进上一位那一组（串单），按 Delete 问的是取消上一位；开完台马上按 F5 说「没有在用餐」，客房入住完马上按 F6 说「现在空闲」。看板拖慢 400 毫秒时发牌后 300 毫秒内按 F8 九次全错 | 单元用例把「清单还没取回来先停在最上面」写成了预期；浏览器用例都等看板刷新好了才按下一个键，演示库就在本机、刷新几十毫秒，看不出来。12-22 的流程探针报过后两处，改法没推上来 | `e2e/hold-board.ts` 压住看板再按键：`e2e/frontline-frontdesk.spec.ts`、`e2e/frontline-tables.spec.ts`、`e2e/frontline-rooms.spec.ts`「看板还没刷新就按」三条；`tests/desk-fresh-unit.test.ts`、`tests/issue-desk-group-cursor-unit.test.ts` | 本次 |
 | 2027-01-01 | 内测复盘第二批：钟房「待上钟」选好一位，前面那一钟先走了（技师自己点了到岗、到点自动上钟），回车给另一位技师开始计时；桌台并台以后主台又加了菜，F3 催、F4 划、退菜、赠送落到另一道菜上；收银台历史账单选好一张、别处又结了一单，回车打开另一张 | 这几张清单都按「第几行」记选中的；用例选好以后清单都不再变 | `tests/desk-row-pick-unit.test.ts`、`e2e/frontline-clockroom.spec.ts`、`e2e/frontline-tables.spec.ts`、`e2e/frontline-cashier.spec.ts` | 本次 |
+| 2027-01-01 | #1253 的 CI「浏览器验收（1/9）」红在 `e2e/price-catalog.spec.ts`「切换生效」：核对接口要 `price`、拿到 `sheet`，和那个 PR 的改动无关 | 用例等的是说明里有「切换生效」四个字，草稿的说明「核对无误后再切换生效」本来就有；按钮又在请求发出时就收起来，两句都没等到切换做完。CI 记录里接口 125 毫秒才回，用例 98 毫秒就读了结果 | `e2e/price-catalog.spec.ts`、`e2e/price-room-sync.spec.ts` 改成等「生效中」；把接口压慢 0.8 秒，旧写法红、新写法过 | 本次 |
 
 补哪一样，按这个顺序选：能机械判断的写成检查脚本（`check:*`）；有明确输入输出的写成用例；是「PR 绿了、`main` 全量才红」的，补测试计划的对应关系（`scripts/test-plan.config.mjs` 的 `AREAS` / `HUBS`，让下次改到这里会挑到那条用例）；要读代码才能判断的写成可靠性清单条目。只写进文档不算补。
 

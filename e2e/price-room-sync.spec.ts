@@ -102,6 +102,8 @@ test.describe('全品类价目表 ↔ 按摩项目分类 ↔ 房间板块双向�
       const reasonInput = dialog.locator('input, textarea').first();
       if (await reasonInput.isVisible().catch(() => false)) await reasonInput.fill('E2E 单闸门矩阵验收');
       await dialog.getByTestId('price-catalog-activate-confirm').click();
+      // 等「生效中」才算切换完：草稿的说明里也有「切换生效」四个字
+      await expect(root.getByText('生效中', { exact: true })).toBeVisible();
       await expect(root.getByTestId('price-catalog-meta')).toContainText('切换生效');
 
       // 2. 切到「价目与套餐 → 项目分类」核对自动创建的唯一项目分类
