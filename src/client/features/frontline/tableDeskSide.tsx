@@ -99,7 +99,7 @@ export function TableTile({
   } else if (t.state === 'dirty') {
     const mins = t.stateSince ? Math.max(0, Math.floor((now - new Date(t.stateSince).getTime()) / 60_000)) : null;
     identity = '已结账，还没收拾';
-    line2 = mins !== null ? `${minutesLabel(mins)}${mins >= dirtyAlert ? '（久了）' : ''} · 清台` : '按 F9 清台';
+    line2 = mins !== null ? `${minutesLabel(mins)}${mins >= dirtyAlert ? '（久了）' : ''} · 按 F9 清台` : '按 F9 清台';
     late = mins !== null && mins >= dirtyAlert;
   } else {
     identity = `${t.seats} 座`;
