@@ -1,32 +1,13 @@
-import { useState } from 'react';
 import { useBusinessToday } from '../../lib/revenue';
-import { useCheckoutDaySummary } from '../frontdesk/queries';
+import { CloseAction } from './CloseAction';
 import { Link, useNavigate, useParams } from 'react-router';
-import { useQueryClient } from '@tanstack/react-query';
-import {
-  ArrowRight,
-  BadgeCheck,
-  BadgePercent,
-  CircleAlert,
-  CircleCheck,
-  CircleSlash,
-  CircleX,
-  Copy,
-  Download,
-  FilePenLine,
-  Hourglass,
-  Lock,
-  RefreshCw,
-  Ticket,
-  Undo2,
-  WalletMinimal,
-} from 'lucide-react';
+import { ArrowRight, BadgePercent, CircleAlert, CircleCheck, CircleSlash, CircleX, Copy, Download, FilePenLine, Hourglass, Lock, RefreshCw, Ticket, Undo2, WalletMinimal } from 'lucide-react';
 import { businessBreakdown, CHECKOUT_METHOD_LABELS, COUPON_PLATFORM_LABELS } from '@shared/checkout';
 import { describeDate, PAYMENT_METHOD_LABELS } from '@shared/labels';
 import { formatYuan } from '@shared/money';
 import type { SettlementAnomaly, SettlementSummary } from '@shared/types';
-import { api, errorMessage } from '../../lib/api';
-import { qk, useSettlement } from '../../lib/queries';
+import { errorMessage } from '../../lib/api';
+import { useSettlement } from '../../lib/queries';
 import { useCan, useSession } from '../../lib/session';
 import { cn, downloadUrl, formatDateTime, formatTime } from '../../lib/utils';
 import { PageHeader } from '../../components/AppShell';
@@ -34,9 +15,8 @@ import { DateNav } from '../../components/DateNav';
 import { DataTable } from '../../components/DataTable';
 import { EmptyState } from '../../components/EmptyState';
 import { Money } from '../../components/Money';
-import { Dialog } from '../../components/Overlay';
-import { useToast } from '../../components/Toast';
-import { Badge, Button, Card, ConfirmCheck, Field, Notice, PendingBadge, SectionTitle, Skeleton, Textarea } from '../../components/ui';
+import { LoadFailed } from '../../components/LoadFailed';
+import { Badge, Button, Card, Notice, PendingBadge, SectionTitle, Skeleton } from '../../components/ui';
 import { PrintButton } from '../print/PrintButton';
 import { NetPrintButton } from '../print/NetPrintButton';
 import { ANOMALY_LABELS, receivedByMethod } from './summary';
@@ -52,8 +32,11 @@ export function SettlementPage() {
   const today = useBusinessToday();
   const date = historyAllowed ? (params.date ?? today) : today;
   const s = useSettlement(date, date === today);
-  const summary = useCheckoutDaySummary(date, can('frontdesk.read'), date === today);
-  const [closing, setClosing] = useState(false);
+  const frontdesk = can('frontdesk.read');
+  const review = s.data?.review;
+  const missing = s.data && (s.data.businessDate !== date || review?.storeId !== session.store.id || !review.version || (frontdesk && !review.unshifted));
+  const current = !s.error && !missing ? s.data : undefined;
+  const unshifted = frontdesk ? current?.review?.unshifted : undefined;
   const d = describeDate(date);
 
   return (
@@ -61,7 +44,7 @@ export function SettlementPage() {
       <PageHeader
         title="日结"
         actions={
-          <div className="flex gap-2">
+          <div className="flex flex-wrap gap-2">
             {s.data && (
               <PrintButton path={`/print/settlement/${date}`} size="sm" paper="a4" testId="settlement-print">
                 打印
@@ -73,19 +56,17 @@ export function SettlementPage() {
                 导出
               </Button>
             )}
-            {can('settlement.close') && s.data && !s.data.isFuture && (
-              <Button size="sm" variant="primary" icon={<BadgeCheck className="size-4" />} onClick={() => setClosing(true)}>
-                {s.data.closed ? '重新确认日结' : '确认日结'}
-              </Button>
+            {can('settlement.close') && current && review && !current.isFuture && (
+              <CloseAction key={`${session.store.id}:${session.staff.id}:${date}`} s={current} version={review.version} refreshing={s.isFetching} />
             )}
           </div>
         }
       />
       <div className="flex shrink-0 flex-wrap items-center gap-3 border-b border-line px-5 py-3 md:px-7">
         <DateNav value={date} today={today} locked={!historyAllowed} onChange={(v) => navigate(v === today ? '/crm/settlement' : `/crm/settlement/${v}`)} />
-        {s.data && <CloseStatus s={s.data} />}
+        {current && <CloseStatus s={current} />}
         <span className="flex-1" />
-        <span className="flex items-center gap-1.5 text-[12px] text-ink-3">
+        <span className="flex flex-wrap items-center gap-1.5 text-[12px] text-ink-3">
           {date === today && <span data-testid="settlement-live">每 15 秒自动刷新 ·</span>}
           营业日每天 {String(session.rules.businessDayStartHour).padStart(2, '0')}:00 切换 <PendingBadge />
           <Button size="sm" variant="ghost" icon={<RefreshCw className="size-3.5" />} onClick={() => void s.refetch()} loading={s.isFetching && !s.isPending} data-testid="settlement-refresh">
@@ -93,13 +74,9 @@ export function SettlementPage() {
           </Button>
         </span>
       </div>
-      {(summary.data?.unshifted.count ?? 0) > 0 && (
+      {unshifted && unshifted.count > 0 && (
         <div className="shrink-0 px-5 pt-3 md:px-7">
-          <Notice
-            tone="warning"
-            title={`有 ${summary.data!.unshifted.count} 笔结账（${formatYuan(summary.data!.unshifted.total)}）收款时没有开班，不在任何交班的合计里`}
-            data-testid="settlement-unshifted"
-          >
+          <Notice tone="warning" title={`有 ${unshifted.count} 笔结账（${formatYuan(unshifted.total)}）收款时没有开班，不在任何交班的合计里`} data-testid="settlement-unshifted">
             「先开班」关掉、没人开班时收的款会这样；日结照常算进营业额，交班对账时请把这几笔单独核对。
           </Notice>
         </div>
@@ -107,9 +84,11 @@ export function SettlementPage() {
 
       <div className="scroll-thin min-h-0 flex-1 overflow-y-auto">
         <div className="mx-auto max-w-[1180px] px-5 py-6 md:px-7">
-          {s.error ? (
+          {s.error || missing ? (
             // 交班盲点（8.2.30）：还没提交实点的当班的人拿不到日结，提示里写了先去交班页提交实点
-            <Notice tone="warning" title={errorMessage(s.error)} />
+            <LoadFailed title={frontdesk ? '日结与未归班收款未能核对' : '日结未能核对'} onRetry={() => void s.refetch()} retrying={s.isFetching}>
+              {s.error ? errorMessage(s.error) : '核对信息不完整，请刷新后再确认。'}
+            </LoadFailed>
           ) : s.isPending || !s.data ? (
             <div className="grid gap-4 lg:grid-cols-3">
               <Skeleton className="h-24 lg:col-span-3" />
@@ -122,8 +101,6 @@ export function SettlementPage() {
           )}
         </div>
       </div>
-
-      {s.data && <CloseDialog open={closing} onClose={() => setClosing(false)} s={s.data} />}
     </>
   );
 }
@@ -151,7 +128,17 @@ function CloseStatus({ s }: { s: SettlementSummary }) {
 
 function Summary({ s, dayLabel }: { s: SettlementSummary; dayLabel: string }) {
   const allOk = s.checks.every((c) => c.ok);
-  const empty = s.recharge.count + s.consume.count + s.reversal.count + s.expiry.count + s.opening.count + s.opening.voidCount + s.business.checkouts.count + s.business.voids.count === 0;
+  const empty =
+    s.recharge.count +
+      s.consume.count +
+      s.reversal.count +
+      s.expiry.count +
+      s.opening.count +
+      s.opening.voidCount +
+      s.business.checkouts.count +
+      s.business.voids.count +
+      (s.business.refunds?.count ?? 0) ===
+    0;
 
   return (
     <div className="space-y-5">
@@ -500,82 +487,6 @@ function AnomalyItem({ a }: { a: SettlementAnomaly }) {
   );
 }
 
-function CloseDialog({ open, onClose, s }: { open: boolean; onClose: () => void; s: SettlementSummary }) {
-  const qc = useQueryClient();
-  const toast = useToast();
-  const [note, setNote] = useState('');
-  const [checked, setChecked] = useState(false);
-  const [saving, setSaving] = useState(false);
-  const [error, setError] = useState<string | null>(null);
-  const allOk = s.checks.every((c) => c.ok);
-
-  const submit = async () => {
-    setSaving(true);
-    setError(null);
-    try {
-      const result = await api.post<SettlementSummary>(`/api/settlements/${s.businessDate}/close`, { note });
-      qc.setQueryData(qk.settlement(s.businessDate), result);
-      toast({ tone: 'success', title: '日结已确认', body: `${s.businessDate} · 第 ${result.closed?.revision ?? 1} 次确认` });
-      onClose();
-      setNote('');
-      setChecked(false);
-    } catch (err) {
-      setError(errorMessage(err));
-    } finally {
-      setSaving(false);
-    }
-  };
-
-  return (
-    <Dialog
-      open={open}
-      onClose={onClose}
-      title={s.closed ? '重新确认日结' : '确认日结'}
-      description={`营业日 ${s.businessDate}。确认会保存当前汇总快照，之后如有变动会提示。`}
-      footer={
-        <>
-          <Button variant="secondary" onClick={onClose}>
-            取消
-          </Button>
-          <Button variant="primary" loading={saving} disabled={!checked} onClick={submit}>
-            确认日结
-          </Button>
-        </>
-      }
-    >
-      <div className="space-y-4">
-        {s.isToday && (
-          <Notice tone="warning" title="营业日还没结束">
-            现在确认后，如果今天还有新业务，日结会显示「有变动」，届时需要重新确认。
-          </Notice>
-        )}
-        {!allOk && <Notice tone="error" title="核对存在差异，请先排查后再确认" />}
-        <div className="grid grid-cols-3 gap-2.5 rounded-lg bg-paper-2/70 p-3 text-[12.5px]">
-          <div>
-            <p className="text-ink-3">充值实收</p>
-            <Money cents={s.recharge.paid} size="key" className="text-lake" />
-          </div>
-          <div>
-            <p className="text-ink-3">储值消费</p>
-            <Money cents={s.consume.total} size="key" />
-          </div>
-          <div>
-            <p className="text-ink-3">撤销恢复</p>
-            <Money cents={s.reversal.principal + s.reversal.bonus} size="key" className="text-clay" />
-          </div>
-        </div>
-        <Field label="日结备注" htmlFor="close-note" hint="选填，如现金盘点结果">
-          <Textarea id="close-note" value={note} maxLength={200} onChange={(e) => setNote(e.target.value)} />
-        </Field>
-        <ConfirmCheck checked={checked} onChange={setChecked}>
-          我已核对实际收款（微信、支付宝、现金等）与「充值实收」一致
-        </ConfirmCheck>
-        {error && <Notice tone="error" title={error} />}
-      </div>
-    </Dialog>
-  );
-}
-
 /**
  * 客房押金（S7，v0.7.4）：押金是负债，不算营业额。收、退按收款方式（现金进出钱箱，交班按此核对）；
  * 房费挂在住客的手牌账单上、随手牌结账。没有押金往来、也没有在住押金时不显示。
@@ -676,7 +587,7 @@ function CountCardsDayCard({ s }: { s: SettlementSummary }) {
 function BusinessCard({ s }: { s: SettlementSummary }) {
   const b = s.business;
   const biz = businessBreakdown(b);
-  if (b.checkouts.count === 0 && b.voids.count === 0 && s.recharge.count === 0) return null;
+  if (b.checkouts.count === 0 && b.voids.count === 0 && !b.refunds?.count && s.recharge.count === 0) return null;
   const { rows: cashMethods, total: cashTotal } = receivedByMethod(s);
   return (
     <div className="grid gap-4 lg:grid-cols-2" data-testid="settlement-business">
@@ -761,7 +672,7 @@ function BusinessCard({ s }: { s: SettlementSummary }) {
         <div className="border-b border-line px-5 pt-4 pb-3">
           <p className="flex items-center gap-2 text-[13px] font-bold text-ink-2">
             <span className="size-2 rounded-full bg-lake" />
-            实收合计 · 充值 + 结账
+            实收合计 · 充值 + 结账 − 退款
           </p>
           <Money cents={cashTotal} className="mt-1.5 text-[32px] leading-none font-bold text-lake" />
           <p className="mt-1.5 text-[12.5px] text-ink-3">按收款方式核对抽屉现金与各收款账户（已减去当天的退款单）；会员储值、团购券、优惠 / 免单、券抵扣不计入</p>
