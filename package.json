@@ -94,7 +94,7 @@
   },
   "overrides": {
     "@fastify/static": {
-      "glob": "^14.0.9"
+      "glob": "15.0.21"
     },
     "pdfjs-dist": {
       "@napi-rs/canvas": "1.0.11"
