@@ -15,6 +15,8 @@ import {
   DEVICE_KIND_LABELS,
   DEVICE_KINDS,
   DEVICE_MODEL_PRESETS,
+  LABEL_CUT_MODE_LABELS,
+  LABEL_CUT_MODES,
   NETWORK_CONNECTIONS,
   type Device,
   type DeviceConnection,
@@ -22,6 +24,7 @@ import {
   type DeviceImportPreview,
   type DeviceJob,
   type DeviceKind,
+  type LabelCutMode,
 } from '@shared/devices';
 import { api, errorMessage, UncertainError } from '../../lib/api';
 import { sendErpOp, useErpPending } from '../../lib/erpPending';
@@ -203,6 +206,9 @@ interface Draft {
   labelLanguage: 'tspl' | 'escpos';
   labelWidthMm: string;
   labelHeightMm: string;
+  labelCut: LabelCutMode;
+  labelLeftMarginMm: string;
+  labelGapMm: string;
   /** 网卡 MAC（选填，只登记）：原样发给服务端，空着是清掉 */
   mac: string;
   note: string;
@@ -226,6 +232,9 @@ const draftOf = (d: Device | null): Draft => ({
   labelLanguage: d?.options.labelLanguage ?? 'tspl',
   labelWidthMm: String(d?.options.labelWidthMm ?? 40),
   labelHeightMm: String(d?.options.labelHeightMm ?? 30),
+  labelCut: d?.options.labelCut ?? 'none',
+  labelLeftMarginMm: String(d?.options.labelLeftMarginMm ?? 0),
+  labelGapMm: String(d?.options.labelGapMm ?? 0),
   mac: d?.options.mac ?? '',
   note: d?.note ?? '',
 });
@@ -269,7 +278,20 @@ function DeviceDialog({ target, devices, onClose, onSaved }: { target: { mode: '
       draft.kind === 'printer'
         ? { ...(draft.touchill ? { touchill: true } : {}), paperWidth: Number(draft.paperWidth), mac: draft.mac }
         : draft.kind === 'label_printer'
-          ? { ...(draft.touchill ? { touchill: true } : {}), labelLanguage: draft.labelLanguage, labelWidthMm: Number(draft.labelWidthMm), labelHeightMm: Number(draft.labelHeightMm), mac: draft.mac }
+          ? {
+              ...(draft.touchill ? { touchill: true } : {}),
+              labelLanguage: draft.labelLanguage,
+              labelWidthMm: Number(draft.labelWidthMm),
+              labelHeightMm: Number(draft.labelHeightMm),
+              ...(draft.labelLanguage === 'escpos'
+                ? {
+                    labelCut: draft.labelCut,
+                    labelLeftMarginMm: Number(draft.labelLeftMarginMm || 0),
+                    labelGapMm: draft.labelCut === 'cut' ? Number(draft.labelGapMm || 0) : 0,
+                  }
+                : {}),
+              mac: draft.mac,
+            }
           : {},
     note: draft.note,
   });
@@ -362,6 +384,9 @@ function DeviceDialog({ target, devices, onClose, onSaved }: { target: { mode: '
                   labelLanguage: p.options.labelLanguage ?? 'tspl',
                   labelWidthMm: String(p.options.labelWidthMm ?? 40),
                   labelHeightMm: String(p.options.labelHeightMm ?? 30),
+                  labelCut: p.options.labelCut ?? 'none',
+                  labelLeftMarginMm: String(p.options.labelLeftMarginMm ?? 0),
+                  labelGapMm: String(p.options.labelGapMm ?? 0),
                   note: draft.note || p.note,
                 });
               }}
@@ -496,10 +521,27 @@ function DeviceDialog({ target, devices, onClose, onSaved }: { target: { mode: '
             </Field>
             <Field label="标签尺寸（毫米，宽 × 高）">
               <div className="flex gap-2">
-                <Input value={draft.labelWidthMm} inputMode="numeric" onChange={(e) => set({ labelWidthMm: e.target.value.replace(/\D/g, '') })} />
-                <Input value={draft.labelHeightMm} inputMode="numeric" onChange={(e) => set({ labelHeightMm: e.target.value.replace(/\D/g, '') })} />
+                <Input value={draft.labelWidthMm} inputMode="numeric" onChange={(e) => set({ labelWidthMm: e.target.value.replace(/\D/g, '') })} data-testid="device-label-width" />
+                <Input value={draft.labelHeightMm} inputMode="numeric" onChange={(e) => set({ labelHeightMm: e.target.value.replace(/\D/g, '') })} data-testid="device-label-height" />
               </div>
             </Field>
+            {draft.labelLanguage === 'escpos' && (
+              <>
+                <Field label="切纸方式" hint="爱普生 TM-L100 用无底纸卷或普通模切纸选「定长自动切纸」，用背面带黑标纸选「黑标寻标切纸」；得力 GE231 选「走纸不切」。" className="sm:col-span-2">
+                  <Select value={draft.labelCut} onChange={(e) => set({ labelCut: e.target.value as LabelCutMode })} data-testid="device-label-cut">
+                    {optionList(LABEL_CUT_MODES, (m) => [m, LABEL_CUT_MODE_LABELS[m]])}
+                  </Select>
+                </Field>
+                <Field label="左边距校正（毫米，0–20）" hint="50mm 标签放进 TM-L100 的 58mm 纸槽一般填 4；打印偏左加大、偏右减小">
+                  <Input value={draft.labelLeftMarginMm} inputMode="numeric" onChange={(e) => set({ labelLeftMarginMm: e.target.value.replace(/\D/g, '') })} data-testid="device-label-left-margin" />
+                </Field>
+                {draft.labelCut === 'cut' && (
+                  <Field label="标签间隙（毫米，0–10）" hint="无底纸连续卷填 0；普通带底纸的模切不干胶一般填 2">
+                    <Input value={draft.labelGapMm} inputMode="numeric" onChange={(e) => set({ labelGapMm: e.target.value.replace(/\D/g, '') })} data-testid="device-label-gap" />
+                  </Field>
+                )}
+              </>
+            )}
           </>
         )}
         {(draft.kind === 'printer' || draft.kind === 'label_printer') && (
@@ -509,7 +551,7 @@ function DeviceDialog({ target, devices, onClose, onSaved }: { target: { mode: '
             hint={
               draft.kind === 'printer'
                 ? '汤崎样式适用于 80 毫米厨房单（总单、分单、退菜催单、补打单）、水吧与果吧制作单和顾客结账单；58 毫米及超长单据沿用通用文字版式。'
-                : '汤崎 C 款适用于 TSPL 40×30 或 50×70 毫米。已发布的饮品可扫码查看介绍。其他规格、超长内容沿用通用样式。'
+                : '已在「品牌与设计 → 标签与票据」发布 40×30 或 50×70 毫米版式时，TSPL 与 ESC/POS 标签机均自动生效；未发布时开启本项使用内置汤崎 C 款。其他规格或超长内容沿用通用文字版式。'
             }
           >
             <Select value={draft.touchill ? 'touchill' : 'standard'} onChange={(event) => set({ touchill: event.target.value === 'touchill' })}>

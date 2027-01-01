@@ -24,6 +24,7 @@ import {
   DEVICE_STATUSES,
   isDeviceErrorCode,
   isDocJobKind,
+  LABEL_CUT_MODES,
   macOf,
   NETWORK_CONNECTIONS,
   OFFLINE_AFTER_MS,
@@ -202,6 +203,9 @@ const DeviceFields = z.object({
       labelLanguage: z.enum(['tspl', 'escpos']).optional(),
       labelWidthMm: z.number().int().min(10).max(120).optional(),
       labelHeightMm: z.number().int().min(10).max(200).optional(),
+      labelCut: z.enum(LABEL_CUT_MODES).optional(),
+      labelLeftMarginMm: z.number().int().min(0).max(20).optional(),
+      labelGapMm: z.number().int().min(0).max(10).optional(),
     })
     .default({}),
   note: z.string().trim().max(200, '备注最多 200 字').default(''),
@@ -255,6 +259,9 @@ async function normalizeFields(db: Db, f: Fields, before: Device | null) {
             labelLanguage: f.options.labelLanguage ?? 'tspl',
             labelWidthMm: f.options.labelWidthMm ?? 40,
             labelHeightMm: f.options.labelHeightMm ?? 30,
+            ...(f.options.labelLanguage === 'escpos' && f.options.labelCut && f.options.labelCut !== 'none' ? { labelCut: f.options.labelCut } : {}),
+            ...(f.options.labelLanguage === 'escpos' && f.options.labelLeftMarginMm ? { labelLeftMarginMm: f.options.labelLeftMarginMm } : {}),
+            ...(f.options.labelLanguage === 'escpos' && f.options.labelCut === 'cut' && f.options.labelGapMm ? { labelGapMm: f.options.labelGapMm } : {}),
             ...(mac ? { mac } : {}),
           }
         : {};
@@ -346,6 +353,9 @@ export async function saveDeviceChange(
     before.options.labelLanguage !== n.options.labelLanguage ||
     before.options.labelWidthMm !== n.options.labelWidthMm ||
     before.options.labelHeightMm !== n.options.labelHeightMm ||
+    (before.options.labelCut ?? 'none') !== (n.options.labelCut ?? 'none') ||
+    (before.options.labelLeftMarginMm ?? 0) !== (n.options.labelLeftMarginMm ?? 0) ||
+    (before.options.labelGapMm ?? 0) !== (n.options.labelGapMm ?? 0) ||
     !!before.options.touchill !== !!n.options.touchill;
   if (moved || printingChanged)
     await tx`

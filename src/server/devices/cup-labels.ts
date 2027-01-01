@@ -7,9 +7,9 @@
 // 两种都不切纸、不补走纸（devices.ts 发送时不给杯贴补 finishSlip）。
 
 import { clockTextOf } from '@shared/business-date';
-import { labelType, cupFields } from '@shared/print-design';
-import { printRaster } from './print-raster';
-import { PRINT_PAYLOAD_MAX_BYTES } from '@shared/devices';
+import { labelType, cupFields, originalLayout, type PrintLayout } from '@shared/print-design';
+import { encodeRasterEscPos, printRaster } from './print-raster';
+import { PRINT_PAYLOAD_MAX_BYTES, type LabelCutMode } from '@shared/devices';
 import { touchillCup, cupDestination } from '@shared/touchill-print';
 import type { CupLabels } from '@shared/dining';
 import { pickupLabel } from '@shared/dining-meals';
@@ -25,12 +25,17 @@ const HALF_DOTS = 12;
 const TSPL_MARGIN = 16;
 /** GS FF：走到下一张标签的开头（ESC/POS 标签模式） */
 export const NEXT_LABEL = Buffer.from([0x1d, 0x0c]);
+/** ESC/POS 黑标寻标切纸指令（爱普生 TM-L100：FS ( L fn=66 + GS V 1） */
+export const BLACK_MARK_CUT = Buffer.from([0x1c, 0x28, 0x4c, 0x02, 0x00, 0x42, 0x31, 0x1d, 0x56, 0x01]);
 
 export interface CupLabelPrintOptions {
   touchill?: boolean;
   labelLanguage: 'tspl' | 'escpos';
   labelWidthMm: number;
   labelHeightMm: number;
+  labelCut?: LabelCutMode;
+  labelLeftMarginMm?: number;
+  labelGapMm?: number;
   timeZone: string;
 }
 
@@ -40,9 +45,21 @@ export function labelSpecOf(o: { labelLanguage?: 'tspl' | 'escpos'; labelWidthMm
 }
 
 /** 按那台标签机登记的标签排杯贴的设置 */
-export function cupLabelOptionsOf(o: { touchill?: boolean; labelLanguage?: 'tspl' | 'escpos'; labelWidthMm?: number; labelHeightMm?: number }, timeZone: string): CupLabelPrintOptions {
+export function cupLabelOptionsOf(
+  o: { touchill?: boolean; labelLanguage?: 'tspl' | 'escpos'; labelWidthMm?: number; labelHeightMm?: number; labelCut?: LabelCutMode; labelLeftMarginMm?: number; labelGapMm?: number },
+  timeZone: string,
+): CupLabelPrintOptions {
   const l = labelSpecOf(o);
-  return { ...(o.touchill ? { touchill: true } : {}), labelLanguage: l.language, labelWidthMm: l.widthMm, labelHeightMm: l.heightMm, timeZone };
+  return {
+    ...(o.touchill ? { touchill: true } : {}),
+    labelLanguage: l.language,
+    labelWidthMm: l.widthMm,
+    labelHeightMm: l.heightMm,
+    ...(o.labelCut && o.labelCut !== 'none' ? { labelCut: o.labelCut } : {}),
+    ...(o.labelLeftMarginMm ? { labelLeftMarginMm: o.labelLeftMarginMm } : {}),
+    ...(o.labelGapMm ? { labelGapMm: o.labelGapMm } : {}),
+    timeZone,
+  };
 }
 
 export interface CupLabelLine {
@@ -122,16 +139,19 @@ export function cupLabelLines(d: CupLabels, label: CupLabels['labels'][number], 
   return out;
 }
 
-/** 整单杯贴的打印内容：一杯一张 */
-function brandedLabels(data: CupLabels, opts: CupLabelPrintOptions): Buffer | null {
+/** 整单杯贴的 TSPL 品牌/已发布版式打印内容：一杯一张 */
+function brandedLabels(data: CupLabels, opts: CupLabelPrintOptions, custom: PrintLayout | undefined): Buffer | null {
   const buffers: Buffer[] = [];
   const command = (value: string) => buffers.push(Buffer.from(encodeGb18030(value + '\r\n')));
   const type = labelType(opts.labelWidthMm, opts.labelHeightMm);
-  const custom = type && data.prints?.[type];
   const fits = data.labels.length * (type === 'compact' ? 9728 : 27008) <= PRINT_PAYLOAD_MAX_BYTES;
   for (const label of data.labels) {
     const image = custom && fits ? printRaster(custom, cupFields(data, label, opts.timeZone, custom.type)) : null;
-    const layout = image ? { parts: [{ kind: 'image' as const, left: 0, top: 0, image }] } : touchillCup(data, label, { widthMm: opts.labelWidthMm, heightMm: opts.labelHeightMm }, opts.timeZone);
+    const layout = image
+      ? { parts: [{ kind: 'image' as const, left: 0, top: 0, image }] }
+      : opts.touchill
+        ? touchillCup(data, label, { widthMm: opts.labelWidthMm, heightMm: opts.labelHeightMm }, opts.timeZone)
+        : null;
     if (!layout) return null;
     command(`SIZE ${opts.labelWidthMm} mm,${opts.labelHeightMm} mm`);
     command('GAP 2 mm,0 mm');
@@ -150,11 +170,48 @@ function brandedLabels(data: CupLabels, opts: CupLabelPrintOptions): Buffer | nu
   return Buffer.concat(buffers);
 }
 
+/** ESC/POS 标签收尾：走纸不切（GS FF，默认）/ 定长切纸（补齐高度+间隙后 GS V 66 0）/ 黑标寻标切纸 */
+function finishEscPosLabel(p: EscPos, opts: CupLabelPrintOptions, printedDots: number): Buffer {
+  const cutMode = opts.labelCut ?? 'none';
+  if (cutMode === 'black_mark') return p.blackMarkCut().bytes();
+  if (cutMode === 'cut') {
+    const gapDots = Math.max(0, Math.round((opts.labelGapMm ?? 0) * DOTS_PER_MM));
+    let rest = Math.max(0, opts.labelHeightMm * DOTS_PER_MM + gapDots - printedDots);
+    while (rest > 0) {
+      const step = Math.min(255, rest);
+      p.feedDots(step);
+      rest -= step;
+    }
+    return p.cutAt(0).bytes();
+  }
+  return Buffer.concat([p.bytes(), NEXT_LABEL]);
+}
+
+/** 整单杯贴的 ESC/POS 光栅打印内容（已发布版式或汤崎样式，支持 TM-L100 左边距校正与切纸） */
+function escPosRasterLabels(data: CupLabels, opts: CupLabelPrintOptions, layout: PrintLayout): Buffer | null {
+  const leftMm = Math.max(0, Math.round(opts.labelLeftMarginMm ?? 0));
+  const chunks: Buffer[] = [];
+  let total = 0;
+  for (const label of data.labels) {
+    const img = printRaster(layout, cupFields(data, label, opts.timeZone, layout.type));
+    if (!img) return null;
+    const p = encodeRasterEscPos(img, { leftMarginBytes: leftMm, trimRight: true, maxBytes: PRINT_PAYLOAD_MAX_BYTES });
+    if (!p) return null;
+    const chunk = finishEscPosLabel(p, opts, img.height);
+    total += chunk.length;
+    if (total > PRINT_PAYLOAD_MAX_BYTES) return null;
+    chunks.push(chunk);
+  }
+  return Buffer.concat(chunks);
+}
+
 export function buildCupLabels(d: CupLabels, opts: CupLabelPrintOptions): Buffer {
   const grid = labelGrid(opts);
+  const type = labelType(opts.labelWidthMm, opts.labelHeightMm);
+  const custom = type ? d.prints?.[type] : undefined;
   if (opts.labelLanguage === 'tspl') {
-    if (opts.touchill) {
-      const branded = brandedLabels(d, opts);
+    if (custom || opts.touchill) {
+      const branded = brandedLabels(d, opts, custom);
       if (branded && branded.length <= PRINT_PAYLOAD_MAX_BYTES) return branded;
     }
     const destination = opts.touchill ? cupDestination(d) : null;
@@ -178,16 +235,25 @@ export function buildCupLabels(d: CupLabels, opts: CupLabelPrintOptions): Buffer
     parts.push('');
     return Buffer.from(encodeGb18030(parts.join('\r\n')));
   }
+  if (type && (custom || opts.touchill)) {
+    const raster = escPosRasterLabels(d, opts, custom ?? originalLayout(type));
+    if (raster) return raster;
+  }
+  const leftDots = Math.max(0, Math.round((opts.labelLeftMarginMm ?? 0) * DOTS_PER_MM));
   const chunks: Buffer[] = [];
   for (const label of d.labels) {
-    const p = new EscPos().init().lineSpacing(LINE_DOTS).align(0);
+    const p = new EscPos().init();
+    if (leftDots > 0) p.leftMargin(leftDots);
+    p.lineSpacing(LINE_DOTS).align(0);
+    let usedDots = 0;
     for (const l of cupLabelLines(d, label, grid, opts.timeZone)) {
       p.bold(!!l.bold).size(1, l.tall ? 2 : 1);
       if (l.right) p.pair(l.text, l.right, grid.cols);
       else p.line(l.text);
+      usedDots += l.tall ? 48 : LINE_DOTS;
     }
     p.size(1, 1).bold(false);
-    chunks.push(p.bytes(), NEXT_LABEL);
+    chunks.push(finishEscPosLabel(p, opts, usedDots));
   }
   return Buffer.concat(chunks);
 }

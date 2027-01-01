@@ -6,8 +6,10 @@
 import { expect } from 'vitest';
 import { test } from './steps';
 import type { CupLabels } from '../src/shared/dining';
-import { buildCupLabels, clipByWidth, cupLabelLines, labelGrid, NEXT_LABEL, wrapByWidth } from '../src/server/devices/cup-labels';
-import { decodePrintedText, textWidth } from '../src/server/devices/escpos';
+import { PRINT_PAYLOAD_MAX_BYTES } from '../src/shared/devices';
+import { originalLayout } from '../src/shared/print-design';
+import { BLACK_MARK_CUT, buildCupLabels, clipByWidth, cupLabelLines, labelGrid, NEXT_LABEL, wrapByWidth } from '../src/server/devices/cup-labels';
+import { buildTestLabel, decodePrintedText, textWidth } from '../src/server/devices/escpos';
 
 const order: CupLabels = {
   orderNo: 'CD20261212-0007',
@@ -82,5 +84,97 @@ test('杯贴的版面', async ({ step }) => {
     expect(wrapByWidth('', 4)).toEqual(['']);
     expect(clipByWidth('柠檬绿茶', 6)).toBe('柠檬…');
     expect(clipByWidth('柠檬', 6)).toBe('柠檬');
+  });
+  await step('ESC/POS 已发布 50×70 版式与 TM-L100 左边距校正、定长/黑标自动切纸', () => {
+    const published: CupLabels = { ...order, prints: { portrait: originalLayout('portrait') } };
+    const cutAtZero = Buffer.from([0x1d, 0x56, 0x42, 0x00]);
+    const rasterHdr = Buffer.from([0x1d, 0x76, 0x30, 0x00]);
+    const buf = buildCupLabels(published, {
+      labelLanguage: 'escpos',
+      labelWidthMm: 50,
+      labelHeightMm: 70,
+      labelCut: 'cut',
+      labelLeftMarginMm: 4,
+      labelGapMm: 2,
+      timeZone: tz,
+    });
+    // 未显式开 touchill 时，门店已发布的 50×70 版式也在 ESC/POS 标签机上直接生效
+    expect(buf.length).toBeLessThanOrEqual(PRINT_PAYLOAD_MAX_BYTES);
+    expect(count(buf, rasterHdr)).toBeGreaterThanOrEqual(2);
+    expect(count(buf, cutAtZero)).toBe(2);
+    expect(count(buf, NEXT_LABEL)).toBe(0);
+    // 核对每个光栅条带左侧 4 字节（32 点 = 4mm）全白，且每张标签总走纸点高 = (70 + 2) * 8 = 576 点
+    const cupDots: number[] = [];
+    let curDots = 0;
+    for (let i = 0; i < buf.length; i++) {
+      if (buf[i] === 0x1b && buf[i + 1] === 0x4a) {
+        curDots += buf[i + 2]!;
+        i += 2;
+      } else if (buf[i] === 0x1d && buf[i + 1] === 0x76 && buf[i + 2] === 0x30 && i + 7 < buf.length) {
+        const stride = buf.readUInt16LE(i + 4);
+        const rows = buf.readUInt16LE(i + 6);
+        const payloadStart = i + 8;
+        expect(stride).toBeGreaterThan(4);
+        for (let r = 0; r < rows; r++) {
+          for (let col = 0; col < 4; col++) expect(buf[payloadStart + r * stride + col], `row ${r} col ${col}`).toBe(0);
+        }
+        curDots += rows;
+        i += 7 + stride * rows;
+      } else if (buf[i] === 0x1d && buf[i + 1] === 0x56 && buf[i + 2] === 0x42) {
+        cupDots.push(curDots);
+        curDots = 0;
+        i += 3;
+      }
+    }
+    expect(cupDots).toEqual([576, 576]);
+    // 黑标寻标切纸：发 FS ( L fn=66 + GS V 1
+    const bm = buildCupLabels(published, {
+      labelLanguage: 'escpos',
+      labelWidthMm: 50,
+      labelHeightMm: 70,
+      labelCut: 'black_mark',
+      timeZone: tz,
+    });
+    expect(count(bm, BLACK_MARK_CUT)).toBe(2);
+    expect(count(bm, NEXT_LABEL)).toBe(0);
+    // 未发布版式但开启汤崎样式时，ESC/POS 50×70 也走内置光栅版式
+    const builtIn = buildCupLabels(order, { labelLanguage: 'escpos', labelWidthMm: 50, labelHeightMm: 70, touchill: true, labelCut: 'cut', timeZone: tz });
+    expect(count(builtIn, rasterHdr)).toBeGreaterThanOrEqual(2);
+    expect(count(builtIn, cutAtZero)).toBe(2);
+    // 通用文字回退（非标尺寸）同样生效 GS L 左边距 + 定长切纸，且 decodePrintedText 正常还原中文
+    const plain = buildCupLabels(order, {
+      labelLanguage: 'escpos',
+      labelWidthMm: 58,
+      labelHeightMm: 40,
+      labelCut: 'cut',
+      labelLeftMarginMm: 4,
+      labelGapMm: 2,
+      timeZone: tz,
+    });
+    expect(count(plain, Buffer.from([0x1d, 0x4c, 32, 0]))).toBe(2);
+    expect(count(plain, cutAtZero)).toBe(2);
+    expect(decodePrintedText(plain)).toContain('柠檬茶');
+    // TSPL 标签机未开 touchill 但门店已发布 40×30 版式时也自动生效
+    const tsplPublished = buildCupLabels({ ...order, prints: { compact: originalLayout('compact') } }, { labelLanguage: 'tspl', labelWidthMm: 40, labelHeightMm: 30, timeZone: tz });
+    expect(tsplPublished.includes('BITMAP 0,0,40,240,0,')).toBe(true);
+    // ESC/POS 测试标签支持左边距校准与定长切纸
+    const testLbl = buildTestLabel({
+      storeName: '汤崎宝安',
+      instanceLabel: '正式服',
+      production: true,
+      version: '8.5.310',
+      device: { code: 'LBL-SB-20', name: '标签机1', area: '水吧', model: 'TM-L100', host: '10.1.1.50', port: 9100 },
+      printedAt: '2027-01-01 18:00:00',
+      jobId: 1,
+      labelLanguage: 'escpos',
+      labelWidthMm: 50,
+      labelHeightMm: 70,
+      labelCut: 'cut',
+      labelLeftMarginMm: 4,
+      labelGapMm: 2,
+    });
+    expect(count(testLbl, Buffer.from([0x1d, 0x4c, 32, 0]))).toBe(1);
+    expect(count(testLbl, cutAtZero)).toBe(1);
+    expect(decodePrintedText(testLbl)).toContain('左边距 4mm · 间隙 2mm');
   });
 });
