@@ -4,7 +4,7 @@ import { clockTextOf, stampTextOf } from '@shared/business-date';
 import { CHECKOUT_METHOD_LABELS, COUPON_PLATFORM_LABELS, type CheckoutMethod, type ShiftRecord, type ShiftSummary } from '@shared/checkout';
 import { PAYMENT_METHOD_LABELS } from '@shared/labels';
 import { formatHkd } from '@shared/cashier-v8230';
-import { shiftCashConclusion, shiftHandBy, shiftVoidedCounts } from '@shared/shift-cash';
+import { drawerDelegate, shiftCashConclusion, shiftHandBy, shiftVoidedCounts } from '@shared/shift-cash';
 import type { PrintLayout } from '@shared/print-design';
 import { api, errorMessage } from '../../lib/api';
 import { useSession } from '../../lib/session';
@@ -60,6 +60,7 @@ function ShiftSlipBody({ s, tz, storeName, instance, layout }: { s: ShiftRecord;
   const expectedCash = s.expectedCash ?? sum.cash.expected;
   const diff = closed && s.countedCash !== null && s.expectedCash !== null ? s.countedCash - s.expectedCash : null;
 
+  const delegate = drawerDelegate(s);
   const native = (
     <>
       {!closed && <TouchillStripeBanner left="当班中，尚未交班（预览）" right="PREVIEW" />}
@@ -106,6 +107,7 @@ function ShiftSlipBody({ s, tz, storeName, instance, layout }: { s: ShiftRecord;
             : {
                 left: pair('交班人', shiftHandBy(s)),
               },
+          ...(delegate ? [{ left: pair('代交', delegate) }] : []),
           {
             left: pair('开班', stampTextOf(s.startedAt, tz), 'num'),
           },

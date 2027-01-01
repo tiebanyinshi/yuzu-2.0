@@ -8,7 +8,7 @@ import { clockTextOf, stampTextOf } from '@shared/business-date';
 import { CHECKOUT_METHOD_LABELS, type CheckoutMethod, type CheckoutPreview, type RefundDetail, type ShiftRecord, type ShiftSummary } from '@shared/checkout';
 import { PAYMENT_METHOD_LABELS } from '@shared/labels';
 import { formatYuan } from '@shared/money';
-import { shiftCashConclusion, shiftHandBy, shiftVoidedCounts } from '@shared/shift-cash';
+import { shiftCashConclusion, shiftPrintOwner, shiftVoidedCounts } from '@shared/shift-cash';
 import { prebillLineView, prebillTicketView } from '@shared/print';
 import type { PaperData, PrintLayout, PrintType } from '@shared/print-design';
 import { rectangles } from '@shared/print-painter';
@@ -160,6 +160,7 @@ export function shiftDesignFields(s: ShiftRecord, opts: { storeName: string; tz:
   const closed = s.status === 'closed';
   const expectedCash = s.expectedCash ?? sum.cash.expected;
   const conclusion = shiftCashConclusion(s);
+  const owner = shiftPrintOwner(s);
 
   const checkoutLines = [
     `前台结账 ${sum.checkouts.count} 张\t${formatYuan(sum.checkouts.total)}`,
@@ -186,7 +187,7 @@ export function shiftDesignFields(s: ShiftRecord, opts: { storeName: string; tz:
     fields: {
       shift_no: s.shiftNo,
       business_date: s.businessDate,
-      staff_or_drawer: s.drawerName ?? s.staffName,
+      staff_or_drawer: owner.field,
       shift_period: `${stampTextOf(s.startedAt, opts.tz)} – ${s.endedAt ? stampTextOf(s.endedAt, opts.tz) : '当班中'}`,
       opening_cash: formatYuan(s.openingCash),
       checkout_summary: checkoutLines,
@@ -202,7 +203,7 @@ export function shiftDesignFields(s: ShiftRecord, opts: { storeName: string; tz:
       ...instanceLines(opts.instance),
       `班次\t${s.shiftNo}`,
       `营业日\t${s.businessDate}`,
-      s.drawerName ? `钱箱\t${s.drawerName}` : `交班人\t${shiftHandBy(s)}`,
+      ...owner.meta,
       `开班\t${stampTextOf(s.startedAt, opts.tz)}`,
       `交班\t${s.endedAt ? stampTextOf(s.endedAt, opts.tz) : '当班中（预览）'}`,
     ],

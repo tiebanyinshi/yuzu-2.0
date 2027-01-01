@@ -88,7 +88,7 @@ test('夜班跨营业日交班', async ({ step }) => {
     expect(early.body.error?.code).toBe('BLIND_COUNT_REQUIRED');
     await ok(api(ctx.app, duty, 'POST', `/api/shifts/${left.id}/blind-count`, { countedCash: 19_000 }));
     const done = await ok<ShiftRecord>(api(ctx.app, duty, 'POST', `/api/shifts/${left.id}/close`, { countedCash: 19_000, expectedCash: 20_000, note: '忘了交班就走了' }));
-    expect(done).toMatchObject({ staffName: '测试店员', closedByName: '值班经理', countedCash: 19_000, expectedCash: 20_000, note: '忘了交班就走了' });
+    expect(done).toMatchObject({ staffName: '测试店员', closedByName: '值班经理', closedOnBehalf: true, countedCash: 19_000, expectedCash: 20_000, note: '忘了交班就走了' });
     expect(nos(await today_(ctx.clerk))).toContain(left.shiftNo);
   });
 });

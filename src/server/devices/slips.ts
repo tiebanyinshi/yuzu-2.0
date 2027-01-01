@@ -9,7 +9,7 @@ import { businessBreakdown, COUPON_PLATFORM_LABELS, type RefundDetail, type Shif
 import { describeDate, PAYMENT_METHOD_LABELS, PAYMENT_METHODS } from '@shared/labels';
 import { formatYuan } from '@shared/money';
 import { formatHkd } from '@shared/cashier-v8230';
-import { shiftCashConclusion, shiftHandBy, shiftVoidedCounts } from '@shared/shift-cash';
+import { drawerDelegate, shiftCashConclusion, shiftHandBy, shiftPrintOwner, shiftVoidedCounts } from '@shared/shift-cash';
 import type { CheckoutPrint } from '@shared/print';
 import type { SettlementSummary } from '@shared/types';
 import { EscPos } from './escpos';
@@ -129,13 +129,14 @@ export function buildShiftSlip(r: ShiftRecord, meta: SlipMeta): Buffer {
   if (meta.layout && meta.paperWidth !== 58) {
     const expectedCash = r.expectedCash ?? sum.cash.expected;
     const conclusion = shiftCashConclusion(r);
+    const owner = shiftPrintOwner(r);
     const fields: PaperData = {
       brand: meta.storeName,
       notice: !meta.production ? `【${meta.instanceLabel} · 不是正式服】` : !closed ? '当班中，尚未交班（预览）' : undefined,
       fields: {
         shift_no: r.shiftNo,
         business_date: r.businessDate,
-        staff_or_drawer: r.drawerName ?? shiftHandBy(r),
+        staff_or_drawer: owner.field,
         shift_period: `${stampTextOf(r.startedAt, tz)} – ${r.endedAt ? stampTextOf(r.endedAt, tz) : '当班中'}`,
         opening_cash: yuan(r.openingCash),
         checkout_summary: [`前台结账 ${sum.checkouts.count} 张\t${yuan(sum.checkouts.total)}`, ...sum.checkoutByMethod.map((m) => `  ${methodLabel(m.method)} ${m.count}笔\t${yuan(m.amount)}`)],
@@ -151,7 +152,7 @@ export function buildShiftSlip(r: ShiftRecord, meta: SlipMeta): Buffer {
         ...(!meta.production ? [`【${meta.instanceLabel} · 不是正式服】`] : []),
         ...(!closed ? ['当班中，尚未交班（预览）'] : []),
         `班次\t${r.shiftNo}`,
-        r.drawerName ? `钱箱\t${r.drawerName}` : `交班人\t${shiftHandBy(r)}`,
+        ...owner.meta,
         `营业日\t${r.businessDate}`,
         `开班\t${stampTextOf(r.startedAt, tz)}`,
         `交班\t${r.endedAt ? stampTextOf(r.endedAt, tz) : '—'}`,
@@ -184,6 +185,8 @@ export function buildShiftSlip(r: ShiftRecord, meta: SlipMeta): Buffer {
   // 按钱箱交班：钱箱名与在上面待过的人；按人交班：交班人
   if (r.drawerName) s.pair('钱箱', r.drawerName).text(`当班：${shiftPeople(r, tz)}`);
   else s.pair('交班人', shiftHandBy(r));
+  const delegate = drawerDelegate(r);
+  if (delegate) s.pair('代交', delegate);
   s.pair('营业日', r.businessDate)
     .pair('开班', stampTextOf(r.startedAt, tz))
     .pair('交班', r.endedAt ? stampTextOf(r.endedAt, tz) : '—');
