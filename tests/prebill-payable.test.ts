@@ -4,7 +4,7 @@
 
 import { randomUUID } from 'node:crypto';
 import { afterAll, beforeAll, expect, test } from 'vitest';
-import type { CheckoutPreview, CheckoutRecord } from '../src/shared/checkout';
+import type { CheckoutDetail, CheckoutPreview } from '../src/shared/checkout';
 import { previewPayable } from '../src/shared/checkout-payable';
 import type { GroupPackage, GroupPackageOptions } from '../src/shared/group-reception';
 import type { PrepayQuote } from '../src/shared/tag-deposit';
@@ -78,7 +78,7 @@ const settle = async (ids: number[], extra: (p: CheckoutPreview) => Record<strin
   const r = await postCheckout(ctx, ids, desk.total, [...desk.payments, ...cash(desk.payable)], { expectedLineDiscount: p.lineDiscountAmount, ...extra(p) });
   expect(r.status, JSON.stringify(r.body)).toBe(200);
   await frontdeskChecksOk(ctx);
-  const payments = (r.body as CheckoutRecord).payments;
+  const payments = (r.body as CheckoutDetail).payments;
   const paid = (method: string) => payments.filter((x) => x.method === method).reduce((n, x) => n + x.amount, 0);
   return { quote: quote.payableCents, prebill: previewPayable(p), cash: paid('cash'), memberDiscount: paid('member_discount'), coupon: paid('coupon') };
 };

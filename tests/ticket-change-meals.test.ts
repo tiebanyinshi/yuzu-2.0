@@ -16,7 +16,7 @@ import { previewCheckout } from '../src/server/modules/frontdesk/checkout-previe
 import { setVisitTicket, visitTicket } from '../src/server/modules/frontdesk/tickets';
 import { checkin } from '../src/server/modules/frontdesk/visits';
 import { api, setup, type TestContext } from './helpers';
-import { cash, frontdeskChecksOk, seqTag } from './desk-kit';
+import { frontdeskChecksOk, seqTag } from './desk-kit';
 import { clerkActor } from './usage-kit';
 
 type Guest = { id: number; tagCode: string };
@@ -51,7 +51,7 @@ const due = async (g: Guest, at: Date) => {
 const settle = async (g: Guest, at: Date) => {
   const p = await previewCheckout(deps, [g.id], at);
   const amount = p.totalAmount - (p.lineDiscountAmount ?? 0);
-  await checkout(deps, { clientKey: randomUUID(), visitIds: [g.id], expectedTotal: p.totalAmount, payments: cash(amount) }, { actor: clerk, at });
+  await checkout(deps, { clientKey: randomUUID(), visitIds: [g.id], expectedTotal: p.totalAmount, payments: [{ method: 'cash', amount }] }, { actor: clerk, at });
   return amount;
 };
 const saveType = async (name: string, patch: Partial<TicketType>) => {
