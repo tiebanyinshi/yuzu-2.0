@@ -42,7 +42,7 @@ jobs:
           # 以完整的第一父历史核对实际合入的候选提交。
           fetch-depth: 0
           persist-credentials: false
-      - uses: actions/setup-node@v5
+      - uses: actions/setup-node@v6
         with:
           node-version: 22
       - name: 算记分卡，更新 Issue

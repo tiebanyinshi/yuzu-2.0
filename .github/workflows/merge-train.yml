@@ -57,7 +57,7 @@ jobs:
         with:
           ref: main # 只跑 main 上的列车脚本；不检出 PR 的代码
           fetch-depth: 0 # 编组、算版本号要完整的历史与标签
-      - uses: actions/setup-node@v5
+      - uses: actions/setup-node@v6
         with:
           node-version: 22
       - name: 发车（编组 → 全量 → 到站；没过的拆半）
