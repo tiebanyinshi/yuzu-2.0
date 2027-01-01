@@ -1,6 +1,6 @@
 // 退款单（v0.7.20，飞书 RQ-006；docs/CASHIER.md 第 3 节）：在「结账记录」里对已结的单按项部分退款，以及这张单的退款单列表（作废、打印）。
 //   · 按项目选（同名项目合并成一行）：份数默认全退，金额默认按份数比例退实收，可以改小；份数可以填 0（只退钱）；
-//     团购券、次卡抵掉的客人没付钱，不能退现金：列出来写明去路，不能勾（@shared/refund-hints）；
+//     团购券、次卡抵掉的客人没付钱，不能退现金：列出来写明去路，不能勾；退掉换来免票的按摩时提醒一句，不拦（@shared/refund-hints）；
 //   · 按原收款方式退：只列原单收过的现金类方式与还能退多少；扫码、银行卡登记商户后台的退款单号，「其他」写明怎么退的；
 //   · 退现金选钱箱（与反结账同一套）；不退现金时记到自己的班次（要先开班）；
 //   · 带操作编号，断网走「结果待确认」（查回、原样重提、确认作废）。
@@ -13,7 +13,7 @@ import { defaultRefundAmount, refundNeedsRef, type RefundDetail, type RefundMeth
 import type { CashierRequestView } from '@shared/cashier-v8230';
 import { PAYMENT_METHOD_LABELS } from '@shared/labels';
 import { centsToInput, formatYuan, parseYuan } from '@shared/money';
-import { correctByVoid, refundCoverText } from '@shared/refund-hints';
+import { correctByVoid, refundCoverText, refundGiftNotice } from '@shared/refund-hints';
 import { api, errorMessage } from '../../lib/api';
 import { useCan, useReasons, useSession } from '../../lib/session';
 import { ReasonChips } from '../../components/ReasonChips';
@@ -94,6 +94,16 @@ export function RefundPanel({
     const d = o?.drawers;
     if (d) setDrawer((cur) => (cur !== null && d.shifts.some((x) => x.id === cur) ? cur : d.suggested));
   }, [o?.drawers]);
+
+  const giftNotice = o
+    ? refundGiftNotice(
+        o,
+        items.flatMap((i) => {
+          const p = picked[keyOf(i)];
+          return p ? [{ category: i.category, name: i.name, quantity: Number(p.quantity), amount: parseYuan(p.amount) ?? 0 }] : [];
+        }),
+      )
+    : null;
 
   const payCents = (m: RefundMethod) => parseYuan(pays[m]?.amount ?? '') ?? 0;
   const terminalOf = (m: RefundMethod) => o?.terminal?.find((t) => t.method === m) ?? null;
@@ -299,6 +309,7 @@ export function RefundPanel({
               {correctByVoid(o!.items)}。
             </p>
           )}
+          {giftNotice && <Notice tone="warning" title={giftNotice} data-testid="refund-gift-notice" />}
           <div className="space-y-2 rounded-md border border-line bg-card p-3" data-testid="refund-methods">
             <p className="flex items-baseline justify-between text-[13px] font-bold text-ink-2">
               <span>退款方式（按原收款方式）</span>

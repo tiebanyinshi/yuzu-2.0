@@ -1,5 +1,6 @@
-// 退款单的核对：结账单每一项里，写明抵哪几项的团购券、次卡抵掉了多少。客人这部分没付钱，不能退成现金（docs/CASHIER.md 第 3 节）。
-// 只读，不加锁；开退款单时在结账单一行的锁里读（refunds.ts 调）。
+// 退款单的核对要读的两样（只读，不加锁；开退款单时在结账单一行的锁里读，refunds.ts 调）：
+//   · 结账单每一项里，写明抵哪几项的团购券、次卡抵掉了多少：客人这部分没付钱，不能退成现金（docs/CASHIER.md 第 3 节）；
+//   · 按摩礼遇免过门票的，算进去的按摩是哪几项、还剩多少：给退款区提醒用，不改能退多少（docs/CASHIER_GIFTS.md 第 1.2 节）。
 // 没写抵哪一项的团购券（通用代金券、手输的）、会员储值、挂账对不到项目，不在这里扣，照旧只按收款方式封顶。
 // 次卡只记了卡、次数与金额：按同一批明细、同一个算法重算，几张卡都和当时记的对得上才用，对不上不猜。
 
@@ -8,6 +9,8 @@ import { allocateCountCards } from '@shared/count-cards';
 import { distributeInteger } from '@shared/kangmei-sales';
 import type { Db } from '../../db';
 import { couponLines } from '../coupon-checkout';
+import { loadFrontdeskRules } from './common';
+import { massageLinesOf } from './massage-gift';
 
 interface ItemKey {
   category: string;
@@ -130,4 +133,51 @@ export async function coveredByItem(db: Db, checkoutId: number, items: readonly 
     }
   }
   return (i) => out.get(refundItemKey(i)) ?? NO_COVER;
+}
+
+/**
+ * 按摩礼遇免掉的门票与换来它的按摩（只给退款区提醒，@shared/refund-hints 的 refundGiftNotice）。门槛按后台此刻的规则与这几位挂没挂会员取；
+ * 几张手牌一起结的取最低的门槛、按摩合在一起算。照此刻的规则一张都够不上（结账以后改过门槛）就说不准，不提醒
+ */
+export async function refundGiftOf(db: Db, checkoutId: number, items: readonly (SnapshotItem & { refundedAmount: number })[]): Promise<RefundOptions['massageGift']> {
+  const gifts = await db<{ off: number; cards: number }[]>`
+    SELECT (d.list_amount - d.final_amount)::bigint AS off,
+           (SELECT count(*) FROM jsonb_array_elements(coalesce(cb.ticket_detail->'cards', '[]'::jsonb)) t WHERE (t->>'base')::bigint > 0)::int AS cards
+    FROM checkout_bills cb JOIN bill_line_discounts d ON d.bill_id = cb.bill_id AND d.status = 'active' AND d.rule = 'massage_gift'
+    WHERE cb.checkout_id = ${checkoutId} ORDER BY d.id`;
+  if (gifts.length === 0) return null;
+  const visits = await db<{ billId: number; member: boolean }[]>`
+    SELECT cb.bill_id, v.member_id IS NOT NULL AS member FROM checkout_bills cb JOIN visits v ON v.id = cb.visit_id WHERE cb.checkout_id = ${checkoutId}`;
+  const rules = (await loadFrontdeskRules(db)).massageGift;
+  const bound = await boundCoupons(db, checkoutId);
+  const massage = (
+    await massageLinesOf(
+      db,
+      visits.map((v) => Number(v.billId)),
+    )
+  ).filter((l) => !bound.some((g) => g.lineIds.has(Number(l.id))));
+  const earned = visits.map((v) => {
+    const every = v.member ? rules.memberEvery : rules.guestEvery;
+    const sum = massage.filter((l) => Number(l.billId) === Number(v.billId)).reduce((n, l) => n + (l.finalAmount ?? l.amount), 0);
+    return { every, n: every > 0 ? Math.floor(sum / every) : 0 };
+  });
+  // 用掉几张：得了几张与这几位能减的票取少的（massageGiftPlan 先减本牌、多的减同行，票减完为止）
+  const count = Math.min(
+    earned.reduce((n, e) => n + e.n, 0),
+    gifts.reduce((n, g) => n + Math.max(1, g.cards), 0),
+  );
+  if (count === 0) return null;
+  const lines = await checkoutLines(db, checkoutId);
+  const match = itemMatcher(lines, items);
+  const ids = new Set(massage.map((l) => Number(l.id)));
+  const keys = new Set(lines.filter((l) => ids.has(Number(l.id))).flatMap((l) => match(l).keys));
+  const mine = items.filter((i) => keys.has(refundItemKey(i)));
+  return {
+    amount: gifts.reduce((n, g) => n + Number(g.off), 0),
+    count,
+    each: gifts.length === count && gifts.every((g) => g.off === gifts[0]!.off) ? Number(gifts[0]!.off) : null,
+    every: Math.min(...earned.filter((e) => e.n > 0).map((e) => e.every)),
+    massage: Math.max(0, massage.reduce((n, l) => n + (l.finalAmount ?? l.amount), 0) - mine.reduce((n, i) => n + i.refundedAmount, 0)),
+    items: mine.map((i) => ({ category: i.category, name: i.name })),
+  };
 }

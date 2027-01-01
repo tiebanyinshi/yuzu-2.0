@@ -26,7 +26,7 @@ import { loadSettings } from '../settings';
 import { lockPaymentShift, lockRefundShift, openShiftOf, shiftDrawerLabel } from '../shifts';
 import { businessDate, hashRequest, nextDocNo, runIdempotent, saveKey, setTxTimeouts } from './common';
 import { assertNoPendingRequest } from './cashier-request-guard';
-import { coveredByItem } from './refund-covered';
+import { coveredByItem, refundGiftOf } from './refund-covered';
 import { RefundInput } from './refund-input';
 import { processRefunds, queueCheckoutRefund } from '../pay-terminal';
 import { currentStoreId } from '../../lib/store-context';
@@ -170,6 +170,7 @@ export async function refundOptions(db: Db, checkoutId: number, actor: Actor, at
     nonRefundable,
     blocked,
     refunds: await listRefundsOf(db, c.id),
+    massageGift: await refundGiftOf(db, c.id, items),
   };
 }
 

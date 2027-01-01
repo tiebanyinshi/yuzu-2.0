@@ -364,6 +364,11 @@ export interface RefundOptions {
   /** 不能开退款单的原因（已反结账、没有能退的方式、都退完了、超过时限只有店主……）；能开时为 null */
   blocked: { code: string; message: string } | null;
   refunds: RefundSummary[];
+  /**
+   * 这张单有按摩礼遇免掉的门票（只用来提醒，不改能退多少，见 @shared/refund-hints）：免了多少、几张、每张多少（几张不一样的为 null），
+   * 每满多少免一张，算进去的按摩扣掉已退的还剩多少、是哪几项。没有的为空
+   */
+  massageGift?: { amount: number; count: number; each: number | null; every: number; massage: number; items: { category: string; name: string }[] } | null;
   /** 退现金可以选的钱箱（与反结账同一套）；接口返回时附上 */
   drawers?: RefundShiftOptions;
 }

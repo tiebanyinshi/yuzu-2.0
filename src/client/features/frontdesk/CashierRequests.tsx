@@ -11,6 +11,7 @@ import { CASHIER_REQUEST_KIND_LABELS, CASHIER_REQUEST_STATUS_LABELS, type Cashie
 import { PAYMENT_METHOD_LABELS, type PaymentMethod } from '@shared/labels';
 import { formatYuan } from '@shared/money';
 import type { RefundOptions, RefundShiftOptions } from '@shared/checkout';
+import { refundGiftNotice } from '@shared/refund-hints';
 import { api, errorMessage } from '../../lib/api';
 import { useLivePoll } from '../../lib/livePoll';
 import { useCan, useSession } from '../../lib/session';
@@ -183,6 +184,8 @@ function RequestCard({ r, mode, onChanged }: { r: CashierRequestView; mode: 'tod
   const viaOf = (m: string) => canVia(m) && !exec[m]?.manual;
   const execPayments = nonCash.map((p) => (viaOf(p.method) ? { method: p.method, viaTerminal: true } : { method: p.method, viaTerminal: false, ref: (exec[p.method]?.ref ?? '').trim() }));
   const execReady = nonCash.length === 0 || (!!opts.data && nonCash.every((p) => viaOf(p.method) || (exec[p.method]?.ref.trim().length ?? 0) >= 2));
+  // 要退的按摩换过免票：批的人也要看到（退多少是申请人填的，批准时不拦，见 @shared/refund-hints）
+  const giftNotice = todo && !op.pending && r.kind === 'refund' && opts.data ? refundGiftNotice(opts.data, r.items, true) : null;
   const setExecOf = (m: string, patch: Partial<{ manual: boolean; ref: string }>) => setExec((e) => ({ ...e, [m]: { manual: e[m]?.manual ?? false, ref: e[m]?.ref ?? '', ...patch } }));
   const approved = (x: Approved) => {
     const money = cash && from.label ? `；现金 ${formatYuan(cash)} 从${from.label}退，记进那个班的交班表` : '';
@@ -261,6 +264,7 @@ function RequestCard({ r, mode, onChanged }: { r: CashierRequestView; mode: 'tod
         </div>
       )}
       {mode === 'todo' && op.pending && !pendingHere && <Notice tone="warning" className="mt-3" title={`这张结账单上还有一笔${FRONTDESK_OP_LABELS[op.pending.type]}结果待确认，先处理那一笔再批`} />}
+      {giftNotice && <Notice tone="warning" className="mt-3" title={giftNotice} data-testid="request-gift-notice" />}
       {todo && !op.pending && nonCash.length > 0 && (
         <div className="mt-3 space-y-2 rounded-md border border-line bg-paper/60 p-3" data-testid="request-exec">
           <p className="text-[12.5px] font-semibold text-ink-2">怎么退（由你定，申请人不填）</p>
