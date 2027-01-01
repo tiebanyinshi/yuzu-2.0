@@ -440,6 +440,8 @@ test.describe('前端线 · 桌台（新版）', () => {
 
       // 客人只报桌号：收银台敲桌号回车也到那张桌
       await page.goto('/crm/cashier');
+      // 手牌板取回来以后再敲：没取回来时按回车，页面只提示「手牌还在取，再按一次回车」，不跳（#537 P2）
+      await expect(page.getByTestId('cashier-desk')).toContainText('未结合计');
       await page.getByTestId('cashier-search').fill(T1);
       await page.keyboard.press('Enter');
       await expect(page).toHaveURL(new RegExp(NEW_URL));
