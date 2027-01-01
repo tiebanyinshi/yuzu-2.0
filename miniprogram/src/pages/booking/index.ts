@@ -99,7 +99,7 @@ Page({
     this.shown = false;
     this.slotSeq++;
     this.stopWatching();
-    if (this.data.techs.length) this.setData({ techs: [] });
+    if (this.data.state === 'ready') this.setData({ slot: '', slots: [], rawSlots: [], technicianId: 0, techs: [] });
   },
 
   onUnload() {
@@ -122,14 +122,19 @@ Page({
   },
 
   async load() {
+    if (!this.shown || this.data.busy) return;
+    const seq = ++this.slotSeq;
     this.stopWatching();
+    this.setData({ state: 'loading', slot: '', slots: [], rawSlots: [], technicianId: 0, techs: [] });
     // 上次预约时结果不确定：先请门店系统确认，确认之前不能再约
     if (readBookingPending().state !== 'none') {
       const outcome = await resolveBookingPending();
+      if (seq !== this.slotSeq) return;
       if (outcome && this.after(outcome)) return;
     }
     try {
       const home = await member<MpBookingHome>('GET', '/v1/bookings');
+      if (seq !== this.slotSeq) return;
       const kinds: { kind: Kind; label: string }[] = [];
       if (home.items.length) kinds.push({ kind: 'technician', label: '预约技师' });
       if (home.spaces.length) kinds.push({ kind: 'space', label: '派对房等' });
@@ -153,6 +158,7 @@ Page({
       });
       if (home.canBook) this.loadSlots();
     } catch (e) {
+      if (seq !== this.slotSeq) return;
       this.setData({ state: isOffline(e) ? 'offline' : 'error', message: messageOf(e) });
     }
   },
@@ -228,7 +234,8 @@ Page({
   },
 
   onTech(e: WechatMiniprogram.TouchEvent) {
-    this.setData({ technicianId: Number(e.currentTarget.dataset.id) });
+    const id = Number(e.currentTarget.dataset.id);
+    if (id === 0 || this.data.techs.some((t) => t.id === id)) this.setData({ technicianId: id });
   },
 
   onGuests(e: WechatMiniprogram.TouchEvent) {
@@ -243,16 +250,26 @@ Page({
   onSubmit() {
     const d = this.data;
     const home = d.home;
-    if (!home || !home.canBook || !d.slot || d.busy || d.slotsLoading) return;
-    // 选的时段要在现在这张列表里（换了日子、列表刷新以后旧的不算）
-    if (!d.rawSlots.some((s) => s.startsAt === d.slot && s.free > 0)) {
+    if (!this.shown || d.state !== 'ready' || !home?.canBook || !d.slot || d.busy || d.slotsLoading) return;
+    // 确认框和提交必须对应同一次加载、同一个时段、同一位技师。setData 会原地更新 d。
+    const seq = this.slotSeq;
+    const { slot, kind, itemId, spaceId, duration, guests, technicianId, note } = d;
+    const tech = d.techs.find((t) => t.id === technicianId);
+    const stillAvailable = () => {
+      const raw = this.data.rawSlots.find((s) => s.startsAt === slot && s.free > 0);
+      if (!raw) return false;
+      if (!technicianId) return true;
+      if (!tech || !this.data.techs.some((t) => t.id === technicianId && t.label === tech.label)) return false;
+      return raw.technicians.some((t) => t.id === technicianId && t.techNo + ' 号' === tech.label);
+    };
+    if (!stillAvailable()) {
       this.stopWatching();
       this.setData({ slot: '', techs: [], technicianId: 0 });
       return;
     }
     const what =
       d.kind === 'technician'
-        ? (home.items.find((i) => i.id === d.itemId) || { name: '' }).name + ' · ' + (d.technicianId ? (d.techs.find((t) => t.id === d.technicianId) || { label: '' }).label + '技师' : '不指定技师')
+        ? (home.items.find((i) => i.id === itemId) || { name: '' }).name + ' · ' + (tech ? tech.label + '技师' : '不指定技师')
         : (home.spaces.find((s) => s.id === d.spaceId) || { name: '' }).name + ' · ' + durationText(d.duration) + ' · ' + d.guests + ' 位';
     wx.showModal({
       title: '确认预约',
@@ -260,7 +277,11 @@ Page({
       content: what + '，' + slotWhen(d.slot) + '。提交后等门店确认；开始前 ' + Math.round(home.rules.cancelLeadMinutes / 60) + ' 小时以前可以自己取消，过了开始时间 ' + home.rules.noShowMinutes + ' 分钟没到店记爽约。',
       confirmText: '提交',
       success: (r) => {
-        if (r.confirm) this.submit();
+        const now = this.data;
+        if (!r.confirm || !this.shown || seq !== this.slotSeq || now.busy || now.slotsLoading || now.state !== 'ready' || !now.home?.canBook) return;
+        if (now.slot !== slot || now.technicianId !== technicianId || now.kind !== kind || now.itemId !== itemId || now.spaceId !== spaceId) return;
+        if (now.duration !== duration || now.guests !== guests || now.note !== note || !stillAvailable()) return;
+        this.submit();
       },
     });
   },
@@ -274,9 +295,10 @@ Page({
       d.kind === 'technician'
         ? { kind: d.kind, itemId: d.itemId, technicianId: d.technicianId || null, startsAt: d.slot, guests: 1, note: d.note.trim(), bindVersion: home.bindVersion }
         : { kind: d.kind, spaceId: d.spaceId, durationMinutes: d.duration, startsAt: d.slot, guests: d.guests, note: d.note.trim(), bindVersion: home.bindVersion };
+    const seq = this.slotSeq;
     const out = await sendBooking(body, uuid());
     this.setData({ busy: false });
-    if (!this.after(out)) this.load();
+    if (!this.after(out) || (seq !== this.slotSeq && this.data.state === 'ready')) this.load();
   },
 
   /** 按门店系统的回答显示；返回 true 表示已经显示好了，不用再取 */
