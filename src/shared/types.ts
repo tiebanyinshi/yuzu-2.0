@@ -589,6 +589,8 @@ export interface CheckoutDaySummary {
 }
 
 export interface SettlementSummary extends SettlementTotals {
+  /** 日结页同一快照的核对版本。仅有前台查看权限时带未归班合计。 */
+  review?: { storeId: number; version: string; unshifted?: CheckoutDaySummary['unshifted'] };
   businessDate: string;
   isToday: boolean;
   isFuture: boolean;

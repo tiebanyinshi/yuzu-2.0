@@ -6,6 +6,7 @@ import { BACKFILL_KIND_LABELS, type BackfillKind } from '@shared/backfill';
 import { businessDateOf } from '@shared/business-date';
 import { PAYMENT_METHOD_LABELS, type PaymentMethod } from '@shared/labels';
 import { formatAmount, formatYuan } from '@shared/money';
+import { can } from '@shared/permissions';
 import { sensitiveOpsOf } from '@shared/sensitive-ops';
 import { businessBreakdown, CHECKOUT_METHOD_LABELS, COUPON_PLATFORM_LABELS } from '@shared/checkout';
 import type { BusinessTotals, CheckoutDaySummary, SettlementAnomaly, SettlementCheck, SettlementDeposits, SettlementSummary, SettlementTotals } from '@shared/types';
@@ -14,12 +15,14 @@ import { guard } from '../auth/guard';
 import { writeAudit } from '../lib/audit';
 import { currentStoreId, DEFAULT_STORE_ID } from '../lib/store-context';
 import type { Deps } from '../lib/context';
-import { unprocessable } from '../lib/errors';
+import { hashRequest } from '../lib/idempotency';
+import { setTxTimeouts } from '../lib/tx';
+import { conflict, unprocessable } from '../lib/errors';
 import { toCsv, CSV_TYPE, attachment, csvReply } from '../lib/csv';
 import { dateSchema, parse } from '../lib/validate';
 import { resolveReadableDate } from './ledger';
 import { loadFrontdeskRules } from './frontdesk';
-import { loadSettings } from './settings';
+import { businessDay, loadSettings } from './settings';
 import { countCardDayTotals } from './count-cards';
 import { cardDepositDayTotals } from './member-card-deposits';
 import { EMPTY_COUNT_CARD_TOTALS } from '@shared/count-cards';
@@ -188,16 +191,20 @@ async function businessTotals(db: Db, date: string): Promise<BusinessTotals> {
 /** 结账记录的合计（8.0.8，A02）：与日结同一个口径（businessTotals），另列没开班时收的结账 */
 export async function checkoutDaySummary(db: Db, date: string): Promise<CheckoutDaySummary> {
   const b = await businessTotals(db, date);
-  const [u] = await db<{ count: number; total: number }[]>`
-    SELECT count(*)::int AS count, coalesce(sum(total_amount), 0)::bigint AS total FROM checkouts WHERE business_date = ${date} AND shift_id IS NULL AND store_id = ${sid()}`;
   return {
     businessDate: date,
     checkouts: b.checkouts,
     voids: b.voids,
     refunds: { count: b.refunds.count, total: Number(b.refunds.total) },
     net: b.net,
-    unshifted: { count: u!.count, total: Number(u!.total) },
+    unshifted: await unshiftedTotals(db, date),
   };
+}
+
+async function unshiftedTotals(db: Db, date: string): Promise<CheckoutDaySummary['unshifted']> {
+  const [u] = await db<{ count: number; total: number }[]>`
+    SELECT count(*)::int AS count, coalesce(sum(total_amount), 0)::bigint AS total FROM checkouts WHERE business_date = ${date} AND shift_id IS NULL AND store_id = ${sid()}`;
+  return { count: u!.count, total: Number(u!.total) };
 }
 
 const EMPTY_REFUNDS: BusinessTotals['refunds'] = { count: 0, total: 0, byMethod: [] };
@@ -304,7 +311,7 @@ const pairText = (p: Pair) => `本金 ${formatYuan(p.principal)} / 赠金 ${form
 /** 补录隔了多久：90 → 1.5 小时 */
 const describeDelay = (minutes: number) => (minutes < 60 ? `${Math.max(minutes, 0)} 分钟` : `${Number((minutes / 60).toFixed(1))} 小时`);
 
-export async function computeSettlement(db: Db, date: string, today: string): Promise<SettlementSummary> {
+async function reconcile(db: Db, date: string) {
   const totals = await computeTotals(db, date);
 
   const [bal] = await db<{ opening: Pair; closing: Pair; ledgerNow: Pair; membersNow: Pair }[]>`
@@ -435,6 +442,21 @@ export async function computeSettlement(db: Db, date: string, today: string): Pr
     },
   ];
 
+  return { totals, balances, checks, chainBreaks, mismatches };
+}
+
+type Reconciliation = Awaited<ReturnType<typeof reconcile>>;
+
+function closeReview(date: string, today: string, revision: number, { totals, balances, checks }: Reconciliation, unshifted?: CheckoutDaySummary['unshifted']) {
+  const storeId = sid();
+  // 只比核对的内容。刷新时间、展示顺序和备注不参与；另一个人重新确认也必须重新看。
+  const version = hashRequest(canonical({ storeId, date, isToday: date === today, revision, totals: withNewSections(totals), balances, checks, unshifted }));
+  return { storeId, version, unshifted };
+}
+
+export async function computeSettlement(db: Db, date: string, today: string, page?: { frontdesk: boolean; data?: Reconciliation }): Promise<SettlementSummary> {
+  const data = page?.data ?? (await reconcile(db, date));
+  const { totals, balances, checks, chainBreaks, mismatches } = data;
   const anomalies: SettlementAnomaly[] = [];
   const reversals = await db<
     {
@@ -844,6 +866,7 @@ export async function computeSettlement(db: Db, date: string, today: string): Pr
     isToday: date === today,
     isFuture: date > today,
     ...totals,
+    ...(page && { review: closeReview(date, today, closedRow?.revision ?? 0, data, page.frontdesk ? await unshiftedTotals(db, date) : undefined) }),
     balances,
     checks,
     anomalies,
@@ -973,7 +996,14 @@ export function settlementCsv(s: SettlementSummary): string {
 }
 
 const DateParam = z.object({ date: dateSchema() });
-const CloseInput = z.object({ note: z.string().trim().max(200, '备注最多 200 字').default('') });
+const CloseInput = z.object({
+  note: z.string().trim().max(200, '备注最多 200 字').default(''),
+  // 兼容仅提交备注的旧客户端。新版页面拿不到版本时不允许确认。
+  version: z
+    .string()
+    .regex(/^[a-f0-9]{64}$/, '日结核对版本无效，请刷新后重新核对')
+    .optional(),
+});
 
 export function registerSettlementRoutes(app: FastifyInstance, deps: Deps) {
   const { sql, config } = deps;
@@ -985,7 +1015,7 @@ export function registerSettlementRoutes(app: FastifyInstance, deps: Deps) {
     // 交班盲点（8.2.30）：还没提交实点的当班的人不看日结（按方式的合计推得出应有现金）
     if (await blindRestricted(sql, req.actor)) throw shiftBlindError();
     const today = await todayNow();
-    return readSnapshot(sql, (tx) => computeSettlement(tx, target, today));
+    return readSnapshot(sql, (tx) => computeSettlement(tx, target, today, { frontdesk: can(req.actor, 'frontdesk.read') }));
   });
 
   // 8.3.33（PRD I16 敏感操作日报）：某个营业日的敏感操作汇总（与日结「敏感操作汇总」、每天推企业微信的同一份；权限、交班盲点同日结）
@@ -1007,33 +1037,53 @@ export function registerSettlementRoutes(app: FastifyInstance, deps: Deps) {
 
   app.post('/api/settlements/:date/close', { preHandler: guard('settlement.close') }, async (req) => {
     const { date } = parse(DateParam, req.params);
-    const { note } = parse(CloseInput, req.body ?? {});
-    const today = await todayNow();
-    if (date > today) throw unprocessable('FUTURE_DATE', '营业日尚未开始，不能日结');
-    // 快照取自同一时刻的数据；写入单独一个事务，并串行化同一营业日的日结确认
-    const totals = await readSnapshot(sql, (tx) => computeTotals(tx, date));
-    await sql.begin(async (tx) => {
-      // 日结按门店各一份：锁也按门店分（本店照旧用原来的键）
-      await tx`SELECT pg_advisory_xact_lock(hashtext(${'settle:' + (isDefaultStore() ? '' : `${sid()}:`) + date}))`;
-      const [prev] = await tx<{ snapshot: SettlementTotals; revision: number }[]>`
-        SELECT snapshot, revision FROM daily_settlements WHERE business_date = ${date} AND store_id = ${sid()}`;
-      await tx`
-        INSERT INTO daily_settlements (business_date, closed_by, closed_at, note, snapshot, revision)
-        VALUES (${date}, ${req.actor.id}, now(), ${note}, ${tx.json(totals as never)}, 1)
-        ON CONFLICT (store_id, business_date) DO UPDATE
-          SET closed_by = EXCLUDED.closed_by, closed_at = now(), note = EXCLUDED.note,
-              snapshot = EXCLUDED.snapshot, revision = daily_settlements.revision + 1`;
-      await writeAudit(tx, {
-        staffId: req.actor.id,
-        action: 'settlement_closed',
-        targetType: 'settlement',
-        targetId: date,
-        detail: { note, totals, previous: prev ?? null },
-        ip: req.ip,
-        businessDate: date,
+    const { note, version } = parse(CloseInput, req.body ?? {});
+    // REPEATABLE READ 从第一条查询就固定快照。先在同一连接取原门店日结锁，避免等锁期间仍用旧账。
+    const key = 'settle:' + (isDefaultStore() ? '' : `${sid()}:`) + date;
+    const conn = await sql.reserve();
+    let locked = false;
+    try {
+      const [lock] = await conn<{ ok: boolean }[]>`SELECT pg_try_advisory_lock(hashtext(${key})) AS ok`;
+      if (!lock?.ok) throw conflict('SETTLEMENT_BUSY', '正在核对这一天的日结，请刷新后重新核对');
+      locked = true;
+      return await conn.begin('isolation level repeatable read', async (tx) => {
+        await setTxTimeouts(tx);
+        if (!isDefaultStore()) await tx`SELECT set_config('yuzu.store', ${String(sid())}, true)`;
+        const today = await businessDay(tx, config.timezone);
+        if (date > today) throw unprocessable('FUTURE_DATE', '营业日尚未开始，不能日结');
+        const frontdesk = can(req.actor, 'frontdesk.read') && (date === today || can(req.actor, 'ledger.readHistory'));
+        const [prev] = await tx<{ snapshot: SettlementTotals; revision: number }[]>`
+          SELECT snapshot, revision FROM daily_settlements WHERE business_date = ${date} AND store_id = ${sid()}`;
+        const data = await reconcile(tx, date);
+        if (version !== undefined) {
+          const current = closeReview(date, today, prev?.revision ?? 0, data, frontdesk ? await unshiftedTotals(tx, date) : undefined);
+          if (current.version !== version) throw conflict('SETTLEMENT_CHANGED', '日结数据已变化，请重新核对后再确认');
+        }
+        const { totals } = data;
+        await tx`
+          INSERT INTO daily_settlements (business_date, closed_by, closed_at, note, snapshot, revision)
+          VALUES (${date}, ${req.actor.id}, now(), ${note}, ${tx.json(totals as never)}, 1)
+          ON CONFLICT (store_id, business_date) DO UPDATE
+            SET closed_by = EXCLUDED.closed_by, closed_at = now(), note = EXCLUDED.note,
+                snapshot = EXCLUDED.snapshot, revision = daily_settlements.revision + 1`;
+        await writeAudit(tx, {
+          staffId: req.actor.id,
+          action: 'settlement_closed',
+          targetType: 'settlement',
+          targetId: date,
+          detail: { note, totals, previous: prev ?? null, version },
+          ip: req.ip,
+          businessDate: date,
+        });
+        return computeSettlement(tx, date, today, { frontdesk, data });
       });
-    });
-    return readSnapshot(sql, (tx) => computeSettlement(tx, date, today));
+    } finally {
+      try {
+        if (locked) await conn`SELECT pg_advisory_unlock(hashtext(${key}))`;
+      } finally {
+        conn.release();
+      }
+    }
   });
 
   app.get('/api/settlements/:date/export', { preHandler: guard('ledger.export') }, async (req, reply) => {
