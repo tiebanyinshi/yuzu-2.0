@@ -1,0 +1,47 @@
+name: 取回 CI 测试计划或分组结果
+description: 下载并校验原始 ZIP，只将计划或各组的 JSON 交给原有汇总检查。
+inputs:
+  report:
+    description: test-plan、vitest-results 或 e2e-results
+    required: true
+runs:
+  using: composite
+  steps:
+    # download-artifact v8 的内置解压仍调用已弃用的 Buffer()。保留原来的压缩包与名称，供用时统计复用。
+    - uses: actions/download-artifact@v8
+      with:
+        pattern: ${{ inputs.report == 'test-plan' && 'test-plan' || format('{0}-*', inputs.report) }}
+        path: ${{ runner.temp }}/ci-reports/${{ inputs.report }}
+        skip-decompress: true
+        digest-mismatch: error
+    - name: 读取报告，缺件、重名或格式不符时失败
+      shell: bash
+      env:
+        REPORT: ${{ inputs.report }}
+      run: |
+        python3 -I - <<'PY'
+        import os, re, shutil, zipfile
+        from pathlib import Path
+
+        report = os.environ["REPORT"]
+        if report not in {"test-plan", "vitest-results", "e2e-results"}:
+            raise SystemExit("未知的报告类型")
+        plan = report == "test-plan"
+        target = Path(".") if plan else Path(report)
+        root = Path(os.environ["RUNNER_TEMP"]) / "ci-reports" / report
+        target.mkdir(exist_ok=True)
+        # 单份下载直接落在根目录，多份按包分目录。只接受平铺的 JSON，重名不覆盖。
+        files = [p for p in root.rglob("*") if p.is_file()]
+        if not files:
+            raise SystemExit(f"没有下载到 {report}")
+        for path in files:
+            with zipfile.ZipFile(path) as archive:
+                if not archive.infolist():
+                    raise SystemExit(f"{report} 压缩包为空")
+                for item in archive.infolist():
+                    name = item.filename
+                    if not re.fullmatch(r"[\w-]+\.json", name) or (plan and name != "test-plan.json"):
+                        raise SystemExit(f"{report} 压缩包内的文件名不符合约定")
+                    with archive.open(item) as source, (target / name).open("xb") as dest:
+                        shutil.copyfileobj(source, dest)
+        PY
