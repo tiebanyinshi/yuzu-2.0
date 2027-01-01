@@ -4,10 +4,12 @@
 import { randomUUID } from 'node:crypto';
 import { afterAll, beforeAll, expect } from 'vitest';
 import { test } from './steps';
+import type { TechnicianReport } from '../src/shared/technicians';
 import { createStaff } from '../src/server/modules/staff';
 import { buildDailyRecon } from '../src/server/ops/recon';
 import { api, login, PASSWORD, setup, type TestContext } from './helpers';
 import { checkinTag, seqTag, addItem } from './desk-kit';
+import { pinBusinessDayAwayFromNow } from './business-day-pin';
 
 let ctx: TestContext;
 let boss: string;
@@ -30,6 +32,7 @@ const report = (cookie = ctx.owner) => api(ctx.app, cookie, 'GET', `/api/reports
 
 beforeAll(async () => {
   ctx = await setup();
+  await pinBusinessDayAwayFromNow(ctx);
   await createStaff(ctx.sql, { username: 'boss', displayName: '店总', role: 'store_manager', password: PASSWORD, mustChangePassword: false });
   await createStaff(ctx.sql, { username: 'duty', displayName: '值班经理', role: 'duty_manager', password: PASSWORD, mustChangePassword: false });
   boss = await login(ctx.app, 'boss');
@@ -45,7 +48,7 @@ beforeAll(async () => {
   gua = await add({ name: '刮痧', category: '理疗', price: 12800 });
   scrub = await add({ name: '搓澡', category: '洗浴', price: 6800 });
 });
-afterAll(async () => ctx.close());
+afterAll(async () => ctx?.close());
 
 test('技师名册', async ({ step }) => {
   await step('店主、店总可以新建与编辑；店员、值班经理不能；工号唯一且保存后不变；改动记审计', async () => {
@@ -292,9 +295,15 @@ test('挂账选技师', async ({ step }) => {
 
 test('技师业绩', async ({ step }) => {
   await step('按结账计：结账那一刻的技师明细计入，反结账冲回；在职技师没有钟也列出；店员看不到', async () => {
-    const base = (await report()).body;
-    const li = await techId('08');
-    const wang = await techId('12');
+    // 用结账前的报表同时核对两位在职技师，免去两次重复读取整个名册。
+    const base: TechnicianReport = (await report()).body;
+    const row = (b: TechnicianReport, no: string) => b.rows.find((r) => r.techNo === no);
+    const before08 = row(base, '08')!;
+    const before12 = row(base, '12')!;
+    expect(before08).toMatchObject({ active: true, name: '李娜' });
+    expect(before12).toMatchObject({ active: true, name: '小王' });
+    const li = before08.technicianId;
+    const wang = before12.technicianId;
     const v = await enter();
     // 8.1.37：前台选的轮钟按排位核对——先让小王上牌（在岗、排第一）
     expect((await api(ctx.app, ctx.clerk, 'POST', `/api/clockroom/technicians/${wang}/state`, { action: 'sign_in' })).status).toBe(200);
@@ -319,9 +328,6 @@ test('技师业绩', async ({ step }) => {
     });
     expect(pay.status, JSON.stringify(pay.body)).toBe(200);
     const after = (await report()).body;
-    const row = (b: typeof after, no: string) => b.rows.find((r: { techNo: string }) => r.techNo === no);
-    const before08 = row(base, '08') ?? { clocks: 0, designated: 0, rotation: 0, amount: 0 };
-    const before12 = row(base, '12') ?? { clocks: 0, designated: 0, rotation: 0, amount: 0 };
     expect(row(after, '08')).toMatchObject({ clocks: before08.clocks + 1, designated: before08.designated + 1, amount: before08.amount + 23800 });
     expect(row(after, '12')).toMatchObject({ clocks: before12.clocks + 2, rotation: before12.rotation + 2, amount: before12.amount + 25600 });
     expect(after.totals.clocks).toBe(base.totals.clocks + 3);
@@ -348,7 +354,7 @@ test('技师业绩', async ({ step }) => {
     expect((await report(duty)).status).toBe(200);
     expect((await api(ctx.app, ctx.owner, 'GET', '/api/reports/technicians?from=2026-13-01&to=2026-13-02')).status).toBe(400);
   });
-  await step('暂不指定技师的技师项目单列为「未指定」；对账包有技师业绩表', async () => {
+  await step('暂不指定技师的技师项目单列为「未指定」', async () => {
     await setRules({ requireTechnician: false });
     const v = await enter();
     await post(v, [{ itemId: gua, quantity: 1 }], 12800);
@@ -363,7 +369,8 @@ test('技师业绩', async ({ step }) => {
     const r = (await report()).body;
     expect(r.unassigned).toEqual({ clocks: 1, amount: 12800 });
     await setRules({ requireTechnician: true });
-
+  });
+  await step('每日对账包核对技师业绩、未指定钟数和作废明细', async () => {
     const recon = await buildDailyRecon(ctx.sql, ctx.config, today);
     const csv = recon.files.find((f) => f.name === '06-技师业绩.csv')!.content;
     expect(csv).toContain('工号,技师,等级,状态,钟数,点钟,轮钟,金额（元）');

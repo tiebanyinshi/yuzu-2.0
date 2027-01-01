@@ -8,7 +8,7 @@ import { DEFAULT_OUTLET_GROUPS, type DiningAdmin } from '../src/shared/dining';
 import type { FrontdeskBoard } from '../src/shared/frontdesk';
 import { getJson } from './api';
 import { closeOrderTable, ensureOrderTable, orderAtTable } from './dining-table';
-import { ensureDish, offDish } from './dish-fixture';
+import { ensureDish, ensureStation, offDish, offStation } from './dish-fixture';
 import { refreshOnReturn } from './refresh-on-return';
 import { loginToMain as login } from './portal';
 import { closeShiftAtExpected } from './shift';
@@ -236,6 +236,20 @@ test('按钱箱交班：后台切换 → 选钱箱开班 → 别人加入、收�
     await expect(page.getByTestId('shift-closed-print')).toBeVisible();
     await page.goto(`/print/shift/${shift.id}`);
     await expect(page.getByTestId('print-shift-conclusion')).toHaveText(shortage);
+    await expect(page.getByTestId('print-shift')).not.toContainText('代交');
+
+    // ⑤ 阿杰重新开同一钱箱，林岚没加入，代交时提示和交班表都写清谁交的。
+    const reopened = await ajie.post('/api/shifts', { data: { drawer: k1.key, openingCash: 0 } });
+    expect(reopened.ok(), await reopened.text()).toBe(true);
+    const delegatedShift = (await reopened.json()) as ShiftRecord;
+    await page.goto('/crm/shift');
+    await page.getByTestId(`shift-behalf-${delegatedShift.shiftNo}`).click();
+    await expect(page.getByTestId('shift-behalf')).toContainText('打印的交班表上写「代交：林岚」');
+    const record = await getJson<ShiftRecord>(page, `/api/shifts/${delegatedShift.id}`);
+    expect((await closeShiftAtExpected(page.request, record, 'E2E：替同事交班')).ok()).toBe(true);
+    await page.goto(`/print/shift/${delegatedShift.id}`);
+    await expect(page.getByTestId('print-shift-members')).toContainText('阿杰');
+    await expect(page.getByTestId('print-shift')).toContainText(/代交\s*林岚/);
   } finally {
     // 交班方式是全店的规则：切回按人交班，之后的用例照旧；中途失败留下的钱箱班次交掉
     await offShift(ajie, true);
@@ -267,6 +281,7 @@ async function cashSale(req: APIRequestContext) {
 test('没开班时从桌台结账：光标就在备用金框，敲完回车开班，接着收得了款', async ({ page, playwright, baseURL }, info) => {
   test.skip(info.project.name !== '门店电脑', '会开台、开班、收款，只在门店电脑尺寸执行一次');
   const TABLE = 'E2E开班桌';
+  const STATION = 'E2E开班档口';
   const owner = await playwright.request.newContext({ baseURL });
   expect((await owner.post('/api/auth/login', { data: { username: 'linlan', password: PASSWORD } })).ok()).toBe(true);
   await login(page, 'zhangjl');
@@ -281,8 +296,8 @@ test('没开班时从桌台结账：光标就在备用金框，敲完回车开�
     await offShift(page.request);
     await clearTable();
     const admin = (await (await owner.get('/api/admin/dining')).json()) as DiningAdmin;
-    const station = admin.stations.find((x) => x.active)!;
-    dishId = await ensureDish(owner, { ...dish, stationId: station.id, slot: `restaurant:${admin.rules.outletGroups.restaurant[0] ?? DEFAULT_OUTLET_GROUPS.restaurant[0]}` });
+    const stationId = await ensureStation(owner, STATION);
+    dishId = await ensureDish(owner, { ...dish, stationId, slot: `restaurant:${admin.rules.outletGroups.restaurant[0] ?? DEFAULT_OUTLET_GROUPS.restaurant[0]}` });
     const table = await ensureOrderTable(owner, TABLE);
     await orderAtTable(owner, table.sessionId, [{ itemId: dishId, quantity: 1 }], dish.price);
 
@@ -307,6 +322,7 @@ test('没开班时从桌台结账：光标就在备用金框，敲完回车开�
     await closeOrderTable(owner, TABLE);
     await clearTable();
     if (dishId) await offDish(owner, dishId);
+    await offStation(owner, STATION);
     const t = ((await (await owner.get('/api/admin/dining/tables')).json()) as { tables: { id: number; name: string; area: string; seats: number }[] }).tables.find((x) => x.name === TABLE);
     if (t) await owner.put(`/api/admin/dining/tables/${t.id}`, { data: { name: t.name, area: t.area, seats: t.seats, active: false } });
     await offShift(page.request);

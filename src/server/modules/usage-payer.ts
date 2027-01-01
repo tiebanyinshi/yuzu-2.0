@@ -12,6 +12,15 @@ export const payerVisitSql = (db: Db | Tx) => db`
            CASE WHEN NOT EXISTS (SELECT 1 FROM space_usage_guests pg WHERE pg.usage_id = u.id) THEN u.visit_id END)`;
 
 /**
+ * 房间历史、使用单导出和开房单的主手牌。结束时登记段一起关闭，但最后的主手牌仍有 payer 标记。
+ * 单人旧单没有登记段。按人按小时的各段可分别挂账，保留原使用人，不把付费人当作全房主手牌。
+ */
+export const roomDocumentVisitSql = (db: Db | Tx) => db`
+  CASE WHEN u.price->'plan'->>'mode' = 'person' THEN u.visit_id
+       ELSE coalesce((SELECT pg.visit_id FROM space_usage_guests pg WHERE pg.usage_id = u.id AND pg.payer
+                      ORDER BY pg.left_at DESC NULLS FIRST, pg.joined_at DESC, pg.id DESC LIMIT 1), u.visit_id) END`;
+
+/**
  * 这间房开着的使用单里，这位客人是不是主手牌或还登记着（在店的）：是的话返回手牌号。房态挂零售、开瓶费时用（店主 2026-12-20：
  * 轰趴房、棋牌房的费用挂主手牌，房里没人做康美项目也能挂）。只读、不加锁
  */

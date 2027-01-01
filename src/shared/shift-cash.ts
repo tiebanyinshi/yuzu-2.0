@@ -23,15 +23,23 @@ export function shiftCashConclusion(s: ShiftRecord) {
   return differences.length ? differences : ['账实相符'];
 }
 
-/** 交班表上写谁交的班（试营业前排查，2026-12-31）：别人代交的写清楚替谁。原来只印当班的那一位，和签字的人对不上 */
-export const shiftHandBy = (s: Pick<ShiftRecord, 'staffName' | 'closedByName'>) => (s.closedByName && s.closedByName !== s.staffName ? `${s.closedByName}（代 ${s.staffName}）` : s.staffName);
+/** 按人交班，代交时写清替谁。旧接口只能按姓名判断。 */
+export const shiftHandBy = (s: Pick<ShiftRecord, 'staffName' | 'closedByName' | 'closedOnBehalf'>) =>
+  s.closedByName && (s.closedOnBehalf ?? s.closedByName !== s.staffName) ? `${s.closedByName}（代 ${s.staffName}）` : s.staffName;
 
-/**
- * 替别人交班的面板上写：打出来的交班表怎么写谁交的（和打印同一个口径）。按人交班的印「交班人 你（代 他）」；按钱箱交班的只印钱箱和当班的人。
- * 原来一律写「打印的交班表上不写」，印上了以后这句没跟上（试营业前排查，2026-12-31）
- */
+/** 钱箱成员交班照常列当班人，只有班外代交才另列一行。 */
+export const drawerDelegate = (s: ShiftRecord) => (s.drawerName && s.closedOnBehalf ? s.closedByName : null);
+
+/** 自定义交班表可按单个字段或整段表头排版，浏览器和小票机共用。 */
+export function shiftPrintOwner(s: ShiftRecord) {
+  const owner = s.drawerName ?? shiftHandBy(s);
+  const delegate = drawerDelegate(s);
+  const extra = delegate ? [`代交\t${delegate}`] : [];
+  return { field: delegate ? [owner, ...extra] : owner, meta: [`${s.drawerName ? '钱箱' : '交班人'}\t${owner}`, ...extra] };
+}
+
 export const shiftBehalfPrint = (s: Pick<ShiftRecord, 'staffName' | 'drawerName'>, me: string) =>
-  s.drawerName ? '系统里记着是你交的，打印的交班表上只写钱箱和当班的人' : `打印的交班表上写「交班人 ${shiftHandBy({ staffName: s.staffName, closedByName: me })}」`;
+  s.drawerName ? `打印的交班表上写「代交：${me}」` : `打印的交班表上写「交班人 ${shiftHandBy({ staffName: s.staffName, closedByName: me, closedOnBehalf: true })}」`;
 
 /** 作废过的实点，一次一行：报了实点以后又有现金进出、重新点过的。日后查长短款时，纸上要看得到前面报过多少 */
 export const shiftVoidedCounts = (s: Pick<ShiftRecord, 'blindVoided'>, tz: string) =>

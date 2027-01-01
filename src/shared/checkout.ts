@@ -1010,6 +1010,8 @@ export interface ShiftRecord {
   note: string;
   handedToName: string | null;
   closedByName: string | null;
+  /** 已交班且交班人不是本人（按钱箱时，交班时不在这个钱箱上）。旧接口没有这一项。 */
+  closedOnBehalf?: boolean;
   summary: ShiftSummary;
   /** 按钱箱交班开的班：钱箱名（开班时的名字）；按人交班的为 null */
   drawerName: string | null;

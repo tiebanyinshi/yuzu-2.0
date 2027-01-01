@@ -142,7 +142,7 @@ test('按钱箱交班', async ({ step }) => {
     const closed = await api(ctx.app, amy.cookie, 'POST', `/api/shifts/${shift.id}/close`, { countedCash: 50000, expectedCash: 50000, note: '1 号钱箱交班' });
     expect(closed.status, JSON.stringify(closed.body)).toBe(200);
     const rec = closed.body as ShiftRecord;
-    expect(rec).toMatchObject({ status: 'closed', drawerName: '1 号钱箱', countedCash: 50000, expectedCash: 50000 });
+    expect(rec).toMatchObject({ status: 'closed', drawerName: '1 号钱箱', closedOnBehalf: false, countedCash: 50000, expectedCash: 50000 });
     expect(rec.members.every((m) => m.leftAt !== null)).toBe(true);
     expect(rec.summary.byOperator?.map((o) => o.staffName)).toEqual(['前台小本', '前台小艾']);
     expect(await current(amy.cookie)).toBeNull();
@@ -150,9 +150,13 @@ test('按钱箱交班', async ({ step }) => {
     expect((await api(ctx.app, duty.cookie, 'POST', `/api/shifts/${shift.id}/join`, {})).body.error.code).toBe('SHIFT_CLOSED');
     // 值班经理可以替别人交班（2 号钱箱上只有小本）
     const k2 = (await current(ben.cookie))!;
+    // 曾加入后提前离开的经理仍是代交。
+    expect((await api(ctx.app, duty.cookie, 'POST', `/api/shifts/${k2.id}/join`, {})).status).toBe(200);
+    expect((await api(ctx.app, duty.cookie, 'POST', `/api/shifts/${k2.id}/leave`, {})).status).toBe(200);
     const byDuty = await api(ctx.app, duty.cookie, 'POST', `/api/shifts/${k2.id}/close`, { countedCash: 8000, expectedCash: 8000 });
     expect(byDuty.status, JSON.stringify(byDuty.body)).toBe(200);
     expect(byDuty.body.closedByName).toBe('值班经理');
+    expect(byDuty.body.closedOnBehalf).toBe(true);
     // 成员记录只追加
     await expect(ctx.sql`DELETE FROM shift_members WHERE shift_id = ${shift.id}`).rejects.toThrow(/禁止删除/);
     await expect(ctx.sql`UPDATE shift_members SET left_at = now() WHERE shift_id = ${shift.id}`).rejects.toThrow(/只能离开一次/);
@@ -187,7 +191,11 @@ test('按钱箱交班', async ({ step }) => {
       ['k2', true, null],
     ]);
     // 停用的钱箱不能新开
-    expect((await api(ctx.app, amy.cookie, 'POST', `/api/shifts/${k1.body.id}/close`, { countedCash: 1000, expectedCash: 1000 })).status).toBe(200);
+    // 加入后还在当班的成员可以直接交班，即使他是经理且不是开班人。
+    expect((await api(ctx.app, duty.cookie, 'POST', `/api/shifts/${k1.body.id}/join`, {})).status).toBe(200);
+    const done = await api(ctx.app, duty.cookie, 'POST', `/api/shifts/${k1.body.id}/close`, { countedCash: 1000, expectedCash: 1000 });
+    expect(done.status).toBe(200);
+    expect(done.body).toMatchObject({ closedByName: '值班经理', closedOnBehalf: false });
     expect((await api(ctx.app, amy.cookie, 'POST', '/api/shifts', { openingCash: 0, drawer: 'k1' })).status).toBe(400);
     const checks = await frontdeskChecks(ctx.sql);
     expect(checks.filter((c) => !c.ok)).toEqual([]);

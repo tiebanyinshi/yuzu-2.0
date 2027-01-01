@@ -1,5 +1,4 @@
-// 替别人交班（试营业前排查，2026-12-31）：交班表上已经印「交班人 你（代 他）」，面板上那句还写「打印的交班表上不写」。
-// 面板写的和打出来的（小票机、浏览器打印）是同一个口径：按人交班的写谁代谁，按钱箱交班的只写钱箱和当班的人。秒级，不连数据库。
+// 代交面板、浏览器模板和小票机写同一位交班人。
 
 import { expect } from 'vitest';
 import { test } from './steps';
@@ -27,6 +26,7 @@ const shift: ShiftRecord = {
   note: '人先走了，替他交',
   handedToName: null,
   closedByName: '合成经理',
+  closedOnBehalf: true,
   summary: {
     from: '2026-12-31T02:00:00Z',
     to: '2026-12-31T10:00:00Z',
@@ -58,12 +58,23 @@ test('替别人交班：面板写的和打出来的是同一句', async ({ step 
     expect(slip(shift)).toContain('合成经理（代 合成店员）');
     expect(page(shift)).toContain('合成经理（代 合成店员）');
   });
-  await step('按钱箱交班：打出来的只有钱箱和当班的人，面板也这样写，不说会印上代交的人', () => {
-    expect(shiftBehalfPrint(drawer, '合成经理')).toBe('系统里记着是你交的，打印的交班表上只写钱箱和当班的人');
+  await step('按钱箱交班：保留钱箱和当班名单，另列代交人，不写成替某一人交班', () => {
+    expect(shiftBehalfPrint(drawer, '合成经理')).toBe('打印的交班表上写「代交：合成经理」');
     expect(slip(drawer)).toContain('1 号钱箱');
     expect(slip(drawer)).toContain('合成店员');
     expect(slip(drawer)).not.toContain('（代 ');
     expect(page(drawer)).not.toContain('（代 ');
+    expect(slip(drawer)).toContain('代交 合成经理');
+    expect(page(drawer)).toContain('代交\t合成经理');
+    const field = (s: ShiftRecord) => shiftDesignFields(s, { storeName: meta.storeName, tz: meta.timeZone }).fields!.staff_or_drawer;
+    expect(field(drawer)).toEqual(['1 号钱箱', '代交\t合成经理']);
+    expect(field(shift)).toBe('合成经理（代 合成店员）');
+  });
+  await step('同名也按交班身份区分，钱箱当班成员正常交班不印代交', () => {
+    expect(shiftHandBy({ ...shift, closedByName: shift.staffName })).toBe('合成店员（代 合成店员）');
+    const member = { ...drawer, closedOnBehalf: false };
+    expect(slip(member)).not.toContain('代交');
+    expect(page(member)).not.toContain('代交');
   });
   await step('备注照旧一起印出来', () => {
     for (const s of [shift, drawer]) expect(slip(s)).toContain('人先走了，替他交');

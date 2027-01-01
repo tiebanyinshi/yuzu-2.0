@@ -12,6 +12,7 @@ import { useLivePoll } from '../../lib/livePoll';
 import { useSession } from '../../lib/session';
 import { useFrontdeskOp } from '../frontdesk/pending';
 import { roomsKey } from '../../lib/rooms';
+import type { RoomTalk } from './roomDeskModel';
 
 export const roomCenterKey = ['room-center'] as const;
 /**
@@ -24,6 +25,25 @@ export const clockroomKey = ['clockroom'] as const;
 export function useClockroom() {
   return useQuery({ queryKey: clockroomKey, queryFn: () => api.get<ClockroomBoard>('/api/clockroom'), refetchInterval: 10_000 });
 }
+
+/** 别台签到不会改变钟单。开始补排时只查一次，筛客人、排位、按工号选人和核价共用本次结果。 */
+export function useAssignClock({ no, fail }: Pick<RoomTalk, 'no' | 'fail'>, load: () => Promise<ClockroomBoard | undefined>) {
+  const loading = useRef(false);
+  return async () => {
+    if (loading.current) return;
+    loading.current = true;
+    try {
+      const clock = await load();
+      if (!clock) no('技师名单刷新失败', '请重新排技师');
+      return clock;
+    } catch (e) {
+      fail('技师名单刷新失败', e);
+    } finally {
+      loading.current = false;
+    }
+  };
+}
+
 const historyKey = (spaceId: number | null) => ['room-center', 'history', spaceId] as const;
 
 /** 多台终端同时登记、退房、改房态：看板多久刷新一次 */
