@@ -135,7 +135,7 @@ export function PoolDeskPage() {
   const [level, setLevel] = useState<Level>('menu');
   // 这台设备上次看的是哪一边（试营业前排查，2026-12-31：原来每次打开都是男汤，女宾部每单要多答一次「是女宾，这里是男汤」）
   const [side, setSide] = useState<PoolSide>(() => (readPref(SIDE_PREF) === 'female' ? 'female' : 'male'));
-  useEffect(() => savePref(SIDE_PREF, side), [side]);
+  useEffect(() => savePref(SIDE_PREF, side === 'female' ? 'female' : 'male'), [side]);
   const queues = allQueues.filter((q) => q.side === side);
   const [kind, setKind] = useState('');
   const cur = queues.find((q) => q.kind === kind) ?? queues[0] ?? null;
@@ -292,7 +292,8 @@ export function PoolDeskPage() {
     const o = orderRef.current;
     // 二级是男汤还是女汤：只限一边的项目到那一边；回来换项目、手牌还在的到客人那一边；都不是的留在上一次那一边
     const guestSide = o?.guest && (o.guest.zone === 'male' || o.guest.zone === 'female') ? o.guest.zone : null;
-    const to = it.gender ?? guestSide ?? side;
+    const itemSide: PoolSide | null = it.gender === 'female' ? 'female' : it.gender === 'male' ? 'male' : null;
+    const to = itemSide ?? guestSide ?? side;
     if (to !== side) {
       setSide(to);
       setKind('');
