@@ -107,7 +107,9 @@ export interface ErrorTexts {
 export function installErrorHandler(app: FastifyInstance, t: ErrorTexts): void {
   app.setErrorHandler((error, req: FastifyRequest, reply: FastifyReply) => {
     if (error instanceof AppError) {
-      if (error.status === 503 && error.code === 'OVERLOADED') reply.header('retry-after', '2');
+      if ((error.status === 503 && error.code === 'OVERLOADED') || (error.status === 429 && error.code === 'RATE_LIMITED')) {
+        if (!reply.hasHeader('retry-after')) reply.header('retry-after', '2');
+      }
       reply.status(error.status).send({ error: { code: error.code, message: error.message, ...(t.details ? { details: error.details } : {}) } });
       return;
     }

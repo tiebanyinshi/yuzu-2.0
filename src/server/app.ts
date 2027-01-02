@@ -385,7 +385,7 @@ export async function buildApp(sql: Sql, config: AppConfig): Promise<FastifyInst
     }
   });
 
-  app.addHook('onRequest', async (req, reply) => {
+  app.addHook('onRequest', async (req) => {
     // 按解码后的路径认接口：/%61pi/… 与 /api/… 进的是同一个接口，来源检查、读会话都要一样
     if (!isApiRequest(req)) return;
     // 页面问「连不连得上」：不读会话、不查库
@@ -415,9 +415,10 @@ export async function buildApp(sql: Sql, config: AppConfig): Promise<FastifyInst
         if (verdict === 'invalid') {
           protection.noteInvalidCookieSkipped();
         } else if (verdict === 'cooldown') {
-          // 登录/退出路由本身不依赖旧会话，避免冷却期挡住员工重新登录或清 Cookie；其余路由回 429 RATE_LIMITED（绝不回 401 误踢有效会话）
+          // 绝大多数冷却期请求已在 protection.gate 提前拦截（不占并发名额）；此处兜底并发瞬态，绝不回 401 误踢有效会话
           if (matchedRoute !== '/api/auth/login' && matchedRoute !== '/api/auth/logout') {
-            return protection.rejectSessionCooldown(reply);
+            protection.noteInvalidCookieSkipped();
+            throw new AppError(429, 'RATE_LIMITED', '请求太频繁，这次没有处理，请稍等几秒');
           }
           protection.noteInvalidCookieSkipped();
         } else {

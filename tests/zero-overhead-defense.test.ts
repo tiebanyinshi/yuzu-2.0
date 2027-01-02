@@ -217,6 +217,31 @@ describe('畸形与高频无效 yuzu_sid 零查库快速过滤', () => {
       expect(res.json().error.code).toBe('RATE_LIMITED');
       await app.close();
 
+      // 验证 gate 本身在冷却期拦截未知合法格式 yuzu_sid 时不占 inFlight 名额，并豁免 login/logout
+      const gateProtection = createProtection({ ...DEFAULT_PROTECTION, maxLagMs: 0, maxMemoryPercent: 0, ipPerMin: 300 });
+      const realNow = Date.now();
+      for (let i = 0; i < 30; i++) gateProtection.noteSessionLookup(ip, loginMark(randomToken()), false, realNow);
+      const gateApp = Fastify();
+      gateApp.addHook('onRequest', async (req) => {
+        (req as { cookies?: Record<string, string> }).cookies = { yuzu_sid: unknownToken };
+      });
+      gateApp.addHook('onRequest', gateProtection.gate);
+      gateApp.addHook('onResponse', gateProtection.done);
+      gateApp.get('/api/frontdesk/board', async () => ({ ok: true }));
+      gateApp.post('/api/auth/login', async () => ({ ok: true }));
+      gateApp.post('/api/auth/logout', async () => ({ ok: true }));
+      try {
+        const cooled = await gateApp.inject({ method: 'GET', url: '/api/frontdesk/board', remoteAddress: ip });
+        expect(cooled.statusCode).toBe(429);
+        expect(cooled.headers['retry-after']).toBe('2');
+        expect((await gateApp.inject({ method: 'POST', url: '/api/auth/login', remoteAddress: ip })).statusCode).toBe(200);
+        expect((await gateApp.inject({ method: 'POST', url: '/api/auth/logout', remoteAddress: ip })).statusCode).toBe(200);
+        expect(gateProtection.stats()).toMatchObject({ invalidCookieSkipped: 1, limited: 1, inFlight: 0 });
+      } finally {
+        gateProtection.close();
+        await gateApp.close();
+      }
+
       protection.noteInvalidCookieSkipped();
       expect(protection.stats()).toMatchObject({ invalidCookieSkipped: 2, limited: 1 });
 

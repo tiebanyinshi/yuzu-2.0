@@ -12,7 +12,7 @@ import v8 from 'node:v8';
 import type { FastifyReply, FastifyRequest } from 'fastify';
 import { decodedPath } from './paths';
 import { getScryptShedCount } from '../auth/password';
-import { loginMark, SESSION_COOKIE } from '../auth/session';
+import { isValidSessionTokenFormat, loginMark, SESSION_COOKIE } from '../auth/session';
 
 declare module 'fastify' {
   interface FastifyRequest {
@@ -165,6 +165,10 @@ const PROBE_PATHS = new Set(['/api/ping', '/api/health', '/api/canteen/ping']);
 const AUTH_PATHS = new Set(['/api/auth/login', '/api/auth/change-password', '/api/auth/authorize', '/api/staffmp/auth/login', '/api/staffmp/auth/password']);
 /** 访问网段放行的：供应商、对账链接（对外） */
 const PUBLIC_PREFIX = '/api/public/';
+/** 会话 Cookie 冷却期豁免路径：登录/退出不依赖旧会话，避免冷却期挡住重登或清 Cookie */
+const COOLDOWN_EXEMPT_PATHS = new Set(['/api/auth/login', '/api/auth/logout']);
+/** 会话 Cookie 冷却期豁免前缀：对外公开接口、服务端密钥通道与设备钥匙通道 */
+const COOLDOWN_EXEMPT_PREFIXES = ['/api/public', '/api/erp/mall', '/api/lockers/bridge', '/api/room-terminal'];
 /** 同一来源 IP 60 秒内发送超过该数量的未命中会话 Cookie 后短暂冷却 60 秒（只针对查库未命中的 Cookie，有界内存） */
 const INVALID_COOKIE_MISS_LIMIT = 30;
 const INVALID_COOKIE_WINDOW_MS = 60_000;
@@ -374,6 +378,44 @@ export function createProtection(cfg: ProtectionConfig, rejectionCodes?: WeakMap
     });
   }
 
+  const checkSessionCookie: Protection['checkSessionCookie'] = (ip, token, now = Date.now()) => {
+    if (!invalidTokenMarks || !blockedInvalidIps) return 'check';
+    if (invalidTokenMarks.size === 0 && blockedInvalidIps.size === 0) return 'check';
+    const mark = loginMark(token);
+    if (invalidTokenMarks.size > 0) {
+      const invalidUntil = invalidTokenMarks.get(mark);
+      if (invalidUntil !== undefined) {
+        if (invalidUntil > now) return 'invalid';
+        invalidTokenMarks.delete(mark);
+      }
+    }
+    if (blockedInvalidIps.size > 0) {
+      const until = blockedInvalidIps.get(ip);
+      if (until !== undefined) {
+        if (until <= now) {
+          blockedInvalidIps.delete(ip);
+          return 'check';
+        }
+        if (knownSessionMarks && knownSessionMarks.size > 0) {
+          const knownUntil = knownSessionMarks.get(mark);
+          if (knownUntil !== undefined) {
+            if (knownUntil > now) return 'check';
+            knownSessionMarks.delete(mark);
+          }
+        }
+        return 'cooldown';
+      }
+    }
+    return 'check';
+  };
+
+  const rejectSessionCooldown: Protection['rejectSessionCooldown'] = (reply) => {
+    counters.invalidCookieSkipped += 1;
+    counters.limited += 1;
+    reply.request.log.warn({ ip: reply.request.ip, path: decodedPath(reply.request.url) }, '同来源高频出现未知无效会话令牌，暂按限流拒绝');
+    return reject(reply, 429, 'RATE_LIMITED', '请求太频繁，这次没有处理，请稍等几秒', 2);
+  };
+
   return {
     async gate(req, reply) {
       const path = decodedPath(req.url);
@@ -390,6 +432,15 @@ export function createProtection(cfg: ProtectionConfig, rejectionCodes?: WeakMap
           counters.authLimited += 1;
           req.log.warn({ ip: req.ip, path }, '认证接口请求太频繁，在进入数据库与密码校验前拒绝');
           return reject(reply, 429, 'RATE_LIMITED', '请求太频繁，这次没有处理，请稍等几秒', hit.retryAfterSec);
+        }
+      }
+      // 冷却期未知合法格式 yuzu_sid 在占并发名额与查库前直接回 429 RATE_LIMITED（平时 blockedInvalidIps 为空，1ns 短路）
+      if (blockedInvalidIps && blockedInvalidIps.size > 0 && (req.routeOptions?.url ?? '').startsWith('/api/')) {
+        const token = req.cookies?.[SESSION_COOKIE];
+        if (token && !COOLDOWN_EXEMPT_PATHS.has(path) && !COOLDOWN_EXEMPT_PREFIXES.some((p) => path === p || path.startsWith(`${p}/`)) && isValidSessionTokenFormat(token)) {
+          if (checkSessionCookie(req.ip, token) === 'cooldown') {
+            return rejectSessionCooldown(reply);
+          }
         }
       }
       const low = canWait(req.method, path);
@@ -428,43 +479,9 @@ export function createProtection(cfg: ProtectionConfig, rejectionCodes?: WeakMap
       return reject(reply, 429, 'RATE_LIMITED', '请求太频繁，这次没有处理，请稍等几秒', hit.retryAfterSec);
     },
 
-    checkSessionCookie(ip, token, now = Date.now()) {
-      if (!invalidTokenMarks || !blockedInvalidIps) return 'check';
-      if (invalidTokenMarks.size === 0 && blockedInvalidIps.size === 0) return 'check';
-      const mark = loginMark(token);
-      if (invalidTokenMarks.size > 0) {
-        const invalidUntil = invalidTokenMarks.get(mark);
-        if (invalidUntil !== undefined) {
-          if (invalidUntil > now) return 'invalid';
-          invalidTokenMarks.delete(mark);
-        }
-      }
-      if (blockedInvalidIps.size > 0) {
-        const until = blockedInvalidIps.get(ip);
-        if (until !== undefined) {
-          if (until <= now) {
-            blockedInvalidIps.delete(ip);
-            return 'check';
-          }
-          if (knownSessionMarks && knownSessionMarks.size > 0) {
-            const knownUntil = knownSessionMarks.get(mark);
-            if (knownUntil !== undefined) {
-              if (knownUntil > now) return 'check';
-              knownSessionMarks.delete(mark);
-            }
-          }
-          return 'cooldown';
-        }
-      }
-      return 'check';
-    },
+    checkSessionCookie,
 
-    rejectSessionCooldown(reply) {
-      counters.invalidCookieSkipped += 1;
-      counters.limited += 1;
-      reply.request.log.warn({ ip: reply.request.ip, path: decodedPath(reply.request.url) }, '同来源高频出现未知无效会话令牌，暂按限流拒绝');
-      return reject(reply, 429, 'RATE_LIMITED', '请求太频繁，这次没有处理，请稍等几秒', 2);
-    },
+    rejectSessionCooldown,
 
     noteSessionLookup(ip, mark, found, now = Date.now()) {
       if (!invalidMisses || !blockedInvalidIps || !invalidTokenMarks || !knownSessionMarks) return;
