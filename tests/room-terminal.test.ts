@@ -575,3 +575,129 @@ test('包房终端与前厅部技师权限收敛（店主 2026-12-30，迁移 11
     expect((await api(ctx.app, wellnessStaff.cookie, 'GET', '/api/guest-massage/admin')).status).toBe(200);
   });
 });
+
+// 重点观察：康美部响应包房呼叫后允许终端再次呼叫且不可再取消已响应呼叫，并确保呼叫记录随包房订单周期刷新清空；到期 2027-03-01
+test('包房钟控呼叫联动：康美响应后即可再次呼叫，呼叫记录跟随订单周期刷新清空', async ({ step }) => {
+  const sleep = (ms: number) => new Promise((r) => setTimeout(r, ms));
+  const roomState = async (code: string) => ((await api(ctx.app, ctx.clerk, 'GET', '/api/room-center')).body as RoomCenterBoard).rooms.find((r) => r.spaceId === spaceId[code])!;
+  const resetRoomToIdle = async (code: string) => {
+    let r = await roomState(code);
+    if (r.guests.length > 0) {
+      for (const g of r.guests) {
+        for (const s of g.sessions) {
+          if (s.status === 'waiting') {
+            expect((await api(ctx.app, ctx.clerk, 'POST', `/api/clockroom/sessions/${s.id}/void`, { reason: '测试清房' })).status).toBe(200);
+          } else if (s.status === 'serving') {
+            expect((await api(ctx.app, ctx.clerk, 'POST', `/api/clockroom/sessions/${s.id}/finish`)).status).toBe(200);
+          }
+        }
+      }
+      r = await roomState(code);
+      if (r.guests.length > 0) {
+        const pv = (await api(ctx.app, ctx.clerk, 'GET', `/api/room-center/rooms/${spaceId[code]}/checkout-preview`)).body as { unpaidTotal: number; roomFee: { amount: number } | null };
+        expect(
+          (
+            await api(ctx.app, ctx.clerk, 'POST', `/api/room-center/rooms/${spaceId[code]}/checkout`, {
+              clientKey: randomUUID(),
+              expectedVersion: r.version,
+              seenUnpaid: pv.unpaidTotal,
+              inHouse: true,
+              seenRoomFee: pv.roomFee?.amount ?? null,
+            })
+          ).status,
+        ).toBe(200);
+      }
+    }
+    r = await roomState(code);
+    if (r.status === 'dirty') {
+      expect((await api(ctx.app, ctx.clerk, 'POST', `/api/room-center/rooms/${spaceId[code]}/cleaned`, { clientKey: randomUUID(), expectedVersion: r.version })).status).toBe(200);
+      r = await roomState(code);
+    }
+    if (r.status === 'inspect') {
+      expect((await api(ctx.app, ctx.clerk, 'POST', `/api/room-center/rooms/${spaceId[code]}/inspected`, { clientKey: randomUUID(), expectedVersion: r.version })).status).toBe(200);
+    }
+  };
+
+  let devCookie = '';
+  let order1: Awaited<ReturnType<typeof register>>;
+
+  await step('同订单内：待响应拦重复呼叫，康美响应后不可再取消且立即允许再次呼叫并累计本单次数', async () => {
+    await resetRoomToIdle('F311');
+    const devKey = randomBytes(32).toString('base64url');
+    devCookie = withDevice(await login(ctx.app, 'rt0001'), devKey);
+    expect((await bindRoom(devCookie, devKey, 'F311', true)).status).toBe(200);
+
+    await sleep(5);
+    order1 = await register('F311', '01');
+    const initView = await view(devCookie);
+    expect(initView.orderActive).toBe(true);
+    expect(initView.calls).toHaveLength(0);
+
+    // 第 1 次呼叫：pending 期间拒绝重复呼叫
+    const c1 = await term(devCookie, 'POST', '/api/room-terminal/calls', { clientKey: randomUUID(), note: '' });
+    expect(c1.status, JSON.stringify(c1.body)).toBe(200);
+    const id1 = c1.body.calls[0]!.id;
+    expect((await term(devCookie, 'POST', '/api/room-terminal/calls', { clientKey: randomUUID(), note: '' })).body.error!.code).toBe('CALL_OPEN');
+
+    // 康美部点「响应」（acked）：终端不能再取消已响应呼叫，且立刻可以发起第 2 次呼叫
+    expect((await term<TerminalAdminView>(ctx.clerk, 'POST', `/api/room-terminals/calls/${id1}/ack`)).status).toBe(200);
+    expect((await term(devCookie, 'POST', `/api/room-terminal/calls/${id1}/cancel`)).body.error!.code).toBe('CALL_CLOSED');
+
+    const c2 = await term(devCookie, 'POST', '/api/room-terminal/calls', { clientKey: randomUUID(), note: '' });
+    expect(c2.status, JSON.stringify(c2.body)).toBe(200);
+    const id2 = c2.body.calls.find((c) => c.status === 'pending')!.id;
+    expect(id2).not.toBe(id1);
+    expect(c2.body.calls.map((c) => c.id)).toEqual([id2, id1]);
+
+    // 康美部响应第 2 次后，本单累计留存 2 条呼叫记录
+    expect((await term<TerminalAdminView>(ctx.clerk, 'POST', `/api/room-terminals/calls/${id2}/ack`)).status).toBe(200);
+    const afterTwo = await view(devCookie);
+    expect(afterTwo.orderActive).toBe(true);
+    expect(afterTwo.calls.map((c) => [c.id, c.status])).toEqual([
+      [id2, 'acked'],
+      [id1, 'acked'],
+    ]);
+  });
+
+  await step('退房结束订单后立即清空上一单呼叫记录；空房新呼叫响应后在开新单时自动清空', async () => {
+    expect((await term(devCookie, 'POST', `/api/room-terminal/sessions/${order1.sessionId}/start`, { technicianId: tech['01'], tagCode: order1.tagCode })).status).toBe(200);
+    expect((await term(devCookie, 'POST', `/api/room-terminal/sessions/${order1.sessionId}/finish`)).status).toBe(200);
+    await sleep(5);
+    const beforeCo = await roomState('F311');
+    const pv = (await api(ctx.app, ctx.clerk, 'GET', `/api/room-center/rooms/${spaceId.F311}/checkout-preview`)).body as { unpaidTotal: number; roomFee: { amount: number } | null };
+    expect(
+      (
+        await api(ctx.app, ctx.clerk, 'POST', `/api/room-center/rooms/${spaceId.F311}/checkout`, {
+          clientKey: randomUUID(),
+          expectedVersion: beforeCo.version,
+          seenUnpaid: pv.unpaidTotal,
+          inHouse: true,
+          seenRoomFee: pv.roomFee?.amount ?? null,
+        })
+      ).status,
+    ).toBe(200);
+
+    // 退房后：上一单 2 条已响应呼叫记录立刻清空
+    const afterCo = await view(devCookie);
+    expect(afterCo.orderActive).toBe(false);
+    expect(afterCo.calls).toHaveLength(0);
+
+    // 清洁并查房转空闲后，空房发起 1 次呼叫并由康美响应，空房阶段仍能看到「已完成响应」反馈
+    await resetRoomToIdle('F311');
+    await sleep(5);
+    const idleCall = await term(devCookie, 'POST', '/api/room-terminal/calls', { clientKey: randomUUID(), note: '' });
+    expect(idleCall.status, JSON.stringify(idleCall.body)).toBe(200);
+    const idleCallId = idleCall.body.calls[0]!.id;
+    expect((await term<TerminalAdminView>(ctx.clerk, 'POST', `/api/room-terminals/calls/${idleCallId}/ack`)).status).toBe(200);
+    const idleView = await view(devCookie);
+    expect(idleView.orderActive).toBe(false);
+    expect(idleView.calls.map((c) => [c.id, c.status])).toEqual([[idleCallId, 'acked']]);
+
+    // 下一笔新订单入房后，空房阶段的旧呼叫记录自动清空，新单从 0 次起计
+    await sleep(5);
+    await register('F311', '02');
+    const nextOrderView = await view(devCookie);
+    expect(nextOrderView.orderActive).toBe(true);
+    expect(nextOrderView.calls).toHaveLength(0);
+  });
+});

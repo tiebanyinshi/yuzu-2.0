@@ -181,7 +181,7 @@ function sessionView(
 }
 
 /** 这间房里还没结束的钟（同一个营业日的房态事实；做完的不给） */
-async function roomSessions(deps: Deps, spaceId: number): Promise<{ sessions: TerminalSession[]; visitIds: number[] }> {
+async function roomSessions(deps: Deps, spaceId: number): Promise<{ sessions: TerminalSession[]; visitIds: number[]; facts: RoomFacts | undefined }> {
   const at = new Date();
   const [factsMap, clockRules] = await Promise.all([loadRoomFacts(deps.sql, await businessDate(deps.sql, deps, at), [spaceId]), loadClockroomRules(deps.sql)]);
   const facts = factsMap.get(spaceId);
@@ -209,7 +209,7 @@ async function roomSessions(deps: Deps, spaceId: number): Promise<{ sessions: Te
     }
   }
   sessions.sort((a, b) => a.createdAt.localeCompare(b.createdAt) || a.id - b.id);
-  return { sessions, visitIds: [...new Set(visitIds)] };
+  return { sessions, visitIds: [...new Set(visitIds)], facts };
 }
 
 interface RequestRow {
@@ -295,18 +295,72 @@ export async function touchTerminalSeen(db: Db, terminalId: number): Promise<voi
     WHERE id = ${terminalId} AND (last_seen_at IS NULL OR last_seen_at < now() - make_interval(secs => ${SEEN_THROTTLE_SECONDS}))`;
 }
 
+/**
+ * 本房终端视图里要展示的呼叫记录（跟随包房订单周期刷新清空）：
+ *   · 房里有在用订单（开着的登记单、未结束的钟单或开着的使用单）时，只带本笔订单开始以后的呼叫记录（待响应始终保留），换单自动清零；
+ *   · 房里空闲（无在用订单）时，只带最近一次退房 / 结账 / 自动退房 / 撤房 / 钟单结束 / 使用单结束 / 换房标待清 / 清洁完成之后的呼叫，
+ *     上一笔订单的呼叫次数记录随订单结束立即清空。
+ */
+async function terminalOrderCalls(sql: Db, t: Bound, facts: RoomFacts | undefined, sessions: TerminalSession[]): Promise<{ calls: CallRow[]; orderActive: boolean }> {
+  const store = currentStoreId();
+  const openRegIds = (facts?.guests ?? []).flatMap((g) => (g.registration ? [Number(g.registration.id)] : []));
+  const activeSessionIds = sessions.map((s) => Number(s.id));
+  const orderActive = openRegIds.length > 0 || activeSessionIds.length > 0 || Boolean(facts?.usageOpen);
+  if (orderActive) {
+    const calls = await sql<CallRow[]>`
+      WITH scope AS (
+        SELECT nullif(
+          least(
+            coalesce((SELECT min(r.opened_at) FROM room_registrations r WHERE r.id = ANY(${openRegIds}::bigint[])), 'infinity'::timestamptz),
+            coalesce((SELECT min(s.created_at) FROM technician_sessions s WHERE s.id = ANY(${activeSessionIds}::bigint[])), 'infinity'::timestamptz),
+            coalesce((SELECT min(u.opened_at) FROM space_usages u WHERE u.space_id = ${t.spaceId} AND u.store_id = ${store} AND u.status = 'open'), 'infinity'::timestamptz)
+          ),
+          'infinity'::timestamptz
+        ) AS since
+      )
+      ${callsSql(sql)} CROSS JOIN scope
+      WHERE c.terminal_id = ${t.id}
+        AND (
+          c.status = 'pending'
+          OR (scope.since IS NOT NULL AND (c.created_at >= scope.since OR (c.status IN ('acked', 'done') AND c.acked_at >= scope.since)))
+          OR (scope.since IS NULL AND c.created_at > now() - interval '12 hours')
+        )
+      ORDER BY c.id DESC LIMIT 20`;
+    return { calls, orderActive: true };
+  }
+  const calls = await sql<CallRow[]>`
+    WITH scope AS (
+      SELECT nullif(
+        greatest(
+          coalesce((SELECT max(r.closed_at) FROM room_registrations r WHERE r.space_id = ${t.spaceId} AND r.store_id = ${store} AND r.status = 'closed'), '-infinity'::timestamptz),
+          coalesce((SELECT max(s.ended_at) FROM technician_sessions s WHERE s.space_id = ${t.spaceId} AND s.store_id = ${store} AND s.status IN ('done', 'cancelled', 'rejected')), '-infinity'::timestamptz),
+          coalesce((SELECT max(u.closed_at) FROM space_usages u WHERE u.space_id = ${t.spaceId} AND u.store_id = ${store} AND u.status IN ('closed', 'cancelled')), '-infinity'::timestamptz),
+          coalesce((SELECT greatest(st.cleaned_at, coalesce(st.dirty_at, '-infinity'::timestamptz)) FROM space_room_states st WHERE st.space_id = ${t.spaceId} AND st.store_id = ${store}), '-infinity'::timestamptz)
+        ),
+        '-infinity'::timestamptz
+      ) AS since
+    )
+    ${callsSql(sql)} CROSS JOIN scope
+    WHERE c.terminal_id = ${t.id}
+      AND (
+        c.status = 'pending'
+        OR (c.created_at > now() - interval '12 hours' AND (scope.since IS NULL OR c.created_at > scope.since))
+      )
+    ORDER BY c.id DESC LIMIT 20`;
+  return { calls, orderActive: false };
+}
+
 /** 已知绑定行的终端整页视图（供旧登录绑房与 6 位设备码免登包房钟控面板共用） */
 export async function terminalViewForBound(deps: Deps, t: Bound): Promise<TerminalView> {
   const { sql } = deps;
   const serverTime = new Date().toISOString();
   await touchTerminalSeen(sql, t.id);
   const [room] = await sql<RoomRow[]>`${roomsSql(sql)} WHERE sp.id = ${t.spaceId}`;
-  const { sessions } = await roomSessions(deps, t.spaceId);
-  // 申请与呼叫：还没办完的，加上最近 12 小时办完的（技师看得到钟房怎么回的）
+  const { sessions, facts } = await roomSessions(deps, t.spaceId);
+  // 申请：还没办完的，加上最近 12 小时办完的（技师看得到钟房怎么回的）；呼叫：跟随本房订单周期刷新清空
   const requests = await sql<RequestRow[]>`
     ${requestsSql(sql)} WHERE r.terminal_id = ${t.id} AND (r.status = 'pending' OR r.handled_at > now() - interval '12 hours') ORDER BY r.id DESC LIMIT 20`;
-  const calls = await sql<CallRow[]>`
-    ${callsSql(sql)} WHERE c.terminal_id = ${t.id} AND (c.status IN ('pending', 'acked') OR c.closed_at > now() - interval '12 hours') ORDER BY c.id DESC LIMIT 20`;
+  const { calls, orderActive } = await terminalOrderCalls(sql, t, facts, sessions);
   return {
     serverTime,
     terminal: { id: t.id, note: t.note, byDevice: t.byDevice },
@@ -314,6 +368,7 @@ export async function terminalViewForBound(deps: Deps, t: Bound): Promise<Termin
     sessions,
     requests: requests.map(requestView),
     calls: calls.map(callView),
+    orderActive,
   };
 }
 
@@ -321,7 +376,7 @@ export async function terminalViewForBound(deps: Deps, t: Bound): Promise<Termin
 export async function terminalView(deps: Deps, actor: Actor, deviceHash: string | null): Promise<TerminalView> {
   const { sql } = deps;
   const t = await boundOf(sql, actor, deviceHash);
-  if (!t) return { serverTime: new Date().toISOString(), terminal: null, room: null, sessions: [], requests: [], calls: [] };
+  if (!t) return { serverTime: new Date().toISOString(), terminal: null, room: null, sessions: [], requests: [], calls: [], orderActive: false };
   return terminalViewForBound(deps, t);
 }
 
@@ -785,16 +840,16 @@ export async function createCall(deps: Deps, t: Bound, raw: unknown, ctx: OpCont
         return Number(same.id);
       }
       if (input.target !== UNIFIED_CALL_TARGET) throw unprocessable('CALL_TARGET_CLOSED', `呼叫服务不再分类别，请刷新后点「${CALL_BUTTON_LABEL}」`, { field: 'target' });
-      // 同一台终端的呼叫排队写：锁终端这一行
+      // 同一台终端的呼叫排队写：锁终端这一行；仅拦截尚未响应的待处理呼叫，康美响应后允许再次发起一键呼叫
       await tx`SELECT id FROM room_terminals WHERE id = ${t.id} FOR UPDATE`;
       const [open] = await tx<{ id: number }[]>`
-        SELECT id FROM room_service_calls WHERE terminal_id = ${t.id} AND target = ${input.target} AND status IN ('pending', 'acked') LIMIT 1`;
-      if (open) throw conflict('CALL_OPEN', `已经呼叫过${SERVICE_CALL_TARGET_LABELS[input.target]}，还没响应完，请稍等`);
-      const [row] = await tx<{ id: number }[]>`
-        INSERT INTO room_service_calls (store_id, terminal_id, space_id, target, note, client_key, created_by)
-        VALUES (${currentStoreId()}, ${t.id}, ${t.spaceId}, ${input.target}, ${input.note}, ${input.clientKey}, ${ctx.actor.id})
-        RETURNING id`;
+        SELECT id FROM room_service_calls WHERE terminal_id = ${t.id} AND target = ${input.target} AND status = 'pending' LIMIT 1`;
+      if (open) throw conflict('CALL_OPEN', `已经呼叫过${SERVICE_CALL_TARGET_LABELS[input.target]}，正在等待响应，请稍等`);
       const at = ctx.at ?? new Date();
+      const [row] = await tx<{ id: number }[]>`
+        INSERT INTO room_service_calls (store_id, terminal_id, space_id, target, note, client_key, created_by, created_at)
+        VALUES (${currentStoreId()}, ${t.id}, ${t.spaceId}, ${input.target}, ${input.note}, ${input.clientKey}, ${ctx.actor.id}, ${at})
+        RETURNING id`;
       await auditOp(tx, ctx, {
         action: 'room_terminal_call',
         targetType: 'room_service_call',
@@ -809,12 +864,13 @@ export async function createCall(deps: Deps, t: Bound, raw: unknown, ctx: OpCont
   return id;
 }
 
-/** 呼叫的状态：终端取消（只能是自己的、还没完成的），后台响应、完成 */
+/** 呼叫的状态：终端取消（只能是自己的、还没被响应的），后台响应、完成 */
 export async function moveCall(deps: Deps, id: number, to: 'acked' | 'done' | 'cancelled', ctx: OpContext, terminal: Bound | null): Promise<void> {
   await withTx(deps.sql, async (tx) => {
     const [c] = await tx<{ status: string; terminalId: number }[]>`SELECT status, terminal_id FROM room_service_calls WHERE id = ${id} AND store_id = ${currentStoreId()} FOR UPDATE`;
     if (!c || (terminal && Number(c.terminalId) !== terminal.id)) throw notFound('呼叫不存在');
     if (c.status === to || (to === 'acked' && c.status === 'done')) return;
+    if (to === 'cancelled' && c.status === 'acked') throw conflict('CALL_CLOSED', '康美已经响应了这次呼叫，无需取消');
     if (c.status === 'done' || c.status === 'cancelled') throw conflict('CALL_CLOSED', c.status === 'done' ? '这次呼叫已经完成了' : '终端已经取消了这次呼叫');
     const at = ctx.at ?? new Date();
     if (to === 'acked') await tx`UPDATE room_service_calls SET status = 'acked', acked_by = ${ctx.actor.id}, acked_at = ${at} WHERE id = ${id}`;
@@ -829,10 +885,12 @@ export async function moveCall(deps: Deps, id: number, to: 'acked' | 'done' | 'c
   wakeCallWatchers();
 }
 
-/** 康美养生页的呼叫弹窗（TO3）：本店还没完成的呼叫，与最近 2 小时完成、取消的；version 是这份名单（编号、状态、谁响应的）的摘要 */
+/** 康美养生页的呼叫弹窗（TO3）：本店待响应的呼叫，与最近 2 小时已响应、完成、取消的；version 是这份名单（编号、状态、谁响应的）的摘要 */
 async function liveCalls(db: Db): Promise<ServiceCallLive> {
   const rows = await db<CallRow[]>`
-    ${callsSql(db)} WHERE c.store_id = ${currentStoreId()} AND (c.status IN ('pending', 'acked') OR c.closed_at > now() - interval '2 hours')
+    ${callsSql(db)}
+    WHERE c.store_id = ${currentStoreId()}
+      AND (c.status = 'pending' OR (c.status = 'acked' AND c.acked_at > now() - interval '2 hours') OR c.closed_at > now() - interval '2 hours')
     ORDER BY c.id DESC LIMIT 60`;
   const calls = rows.map(callView);
   const version = createHash('sha256')
@@ -898,7 +956,10 @@ export async function adminView(deps: Deps, canManage: boolean): Promise<Termina
   const requests = await sql<RequestRow[]>`
     ${requestsSql(sql)} WHERE r.store_id = ${store} AND (r.status = 'pending' OR r.handled_at > now() - interval '12 hours') ORDER BY (r.status = 'pending') DESC, r.id DESC LIMIT 60`;
   const calls = await sql<CallRow[]>`
-    ${callsSql(sql)} WHERE c.store_id = ${store} AND (c.status IN ('pending', 'acked') OR c.closed_at > now() - interval '12 hours') ORDER BY (c.status IN ('pending', 'acked')) DESC, c.id DESC LIMIT 60`;
+    ${callsSql(sql)}
+    WHERE c.store_id = ${store}
+      AND (c.status = 'pending' OR (c.status = 'acked' AND c.acked_at > now() - interval '12 hours') OR c.closed_at > now() - interval '12 hours')
+    ORDER BY (c.status IN ('pending', 'acked')) DESC, c.id DESC LIMIT 60`;
   const paused = await sql<
     { sessionId: number; pauseId: number; sessionNo: string; roomCode: string | null; roomName: string | null; techNo: string; techName: string; pausedAt: string; reason: string }[]
   >`
