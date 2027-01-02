@@ -12,6 +12,7 @@ import type { TabletOrdered, TabletZones } from '@shared/emenu-menus';
 import { LoadFailed } from '../../components/LoadFailed';
 import { api, errorMessage } from '../../lib/api';
 import { useLivePoll } from '../../lib/livePoll';
+import { cn } from '../../lib/utils';
 import { deskView } from './deskModel';
 import { DeskTables } from './deskTables';
 import { DeskBar, DeskKey, MenusPage, ZonesPage } from './deskZones';
@@ -31,8 +32,8 @@ export interface DeskPick {
 export interface DeskProps {
   /** 从一张桌返回来的：直接到上次那个区域的桌；刚打开的从选区域开始 */
   back: boolean;
-  /** 断网、补发、结果待确认、「A1 还有 3 道没下单」：顶上一条，有 onOpen 的能点 */
-  notice?: { text: string; onOpen?: () => void } | null;
+  /** 断网、补发、结果待确认、「A1 还有 3 道没下单」：顶上一条，有 onOpen 的能点。calm：只是告诉一声，不用红底 */
+  notice?: { text: string; calm?: boolean; onOpen?: () => void } | null;
   /** 手牌和桌都核对过了：马上进菜单 */
   onEnter: (pick: DeskPick) => void;
   /** 断网了、店里有自助桌（ZB21）才给 */
@@ -148,10 +149,12 @@ export function TableDesk({ back, notice, onEnter, onOffline, onExit }: DeskProp
 
 /** 顶上一条：避开 iPad 的状态栏 */
 function DeskNotice({ notice }: { notice: NonNullable<DeskProps['notice']> }) {
-  const cls =
-    'w-full shrink-0 bg-clay pt-[max(0.625rem,env(safe-area-inset-top))] pr-[max(1.25rem,env(safe-area-inset-right))] pb-2.5 pl-[max(1.25rem,env(safe-area-inset-left))] text-center text-[15px] text-paper';
+  const cls = cn(
+    'w-full shrink-0 pt-[max(0.625rem,env(safe-area-inset-top))] pr-[max(1.25rem,env(safe-area-inset-right))] pb-2.5 pl-[max(1.25rem,env(safe-area-inset-left))] text-center text-[15px]',
+    notice.calm ? 'bg-pine-tint text-ink' : 'bg-clay text-paper',
+  );
   return notice.onOpen ? (
-    <button type="button" className={`min-h-11 font-semibold ${cls}`} onClick={notice.onOpen} data-testid="emenu-desk-notice">
+    <button type="button" className={cn('min-h-11 font-semibold', cls)} onClick={notice.onOpen} data-testid="emenu-desk-notice">
       {notice.text}，点这里处理
     </button>
   ) : (

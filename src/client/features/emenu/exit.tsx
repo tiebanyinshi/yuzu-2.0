@@ -144,7 +144,9 @@ export function useHoldPress({ disabled, onDone, onTap, onTouch }: { disabled?: 
       const p = Math.min(1, (Date.now() - began) / LEAVE_HOLD_MS);
       setProgress(p);
       if (p >= 1) {
+        // 走满就收回来：清台被拒绝、弹窗还开着时，键不能一直停在「继续按住… 0.1 秒」
         run.current = null;
+        setProgress(0);
         live.current.onDone();
         return;
       }

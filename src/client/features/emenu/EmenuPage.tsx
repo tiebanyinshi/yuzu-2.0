@@ -543,7 +543,7 @@ export function EmenuPage() {
     setOverlay({ kind: 'pending' });
     flow.checkOnce();
   };
-  const deskNotice = deskText ? { text: deskText, ...(pending ? { onOpen: openPending } : {}) } : null;
+  const deskNotice = deskText ? { text: deskText, calm: !pending && bar?.tone !== 'alert', ...(pending ? { onOpen: openPending } : {}) } : null;
 
   // ───────────── 页面 ─────────────
   // 每一页菜单页的上下文（8.1.6，QZ4）：按分类各一份、只在分类或「闪一下的那道菜」变了时换新的——菜单页用 memo 包着，

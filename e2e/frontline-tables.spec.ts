@@ -12,6 +12,7 @@
 //      问人数时滴卡不读；没绑的写原因；人手 150 毫秒敲 8 位照旧是敲的字；
 //   ③' 原因与预计恢复时间（审稿后补，只在门店电脑跑）：点空桌格子直接开台（照 demo）；维修原因空着回车只提示、不默认选第 1 项；
 //      预计恢复时间空着回车只提示，人手每个字 0.2 秒敲「18:30」记成 18:30（头一个「1」不被当成快捷项）；
+//   ③'' 自助桌另收费的酒水（店主 2027-01-02，只在门店电脑跑）：详情里「另收费酒水 · 记在手牌」按手牌列着，不算进桌上的金额；
 //   ④ 五个尺寸（docs/DEVICES.md 三台目标设备 + 1024×768）下不横向溢出（另开窗口，只读）；
 //   ⑤ 8.3.25 换到原地址：开台响应丢失（原来测旧版的 dining-tables.spec.ts 改过来，只在门店电脑跑），横幅「去处理」回到原地址那一笔；
 //   ⑥ 餐厅第 4 批 · 包房结单（docs/DINING_BUFFET_ROOM.md 第 5.3 节，只在门店电脑跑）：专用桌挂专用房型（低消 ¥0）→ F9 提示先结单 → 菜没上不能结单 →
@@ -28,7 +29,8 @@ import type { CheckoutDetail } from '../src/shared/checkout';
 import type { BoardTag, VisitDetail } from '../src/shared/frontdesk';
 import { formatYuan } from '../src/shared/money';
 import { DEMO_PASSWORD } from '../src/server/seed';
-import { ensureDish as fixtureDish, offDish } from './dish-fixture';
+import { cancelGuest, checkinGuests, clearPlace, patchDining, placeTables, sessionAt, tileOf, type TagGuest } from './buffet-drinks';
+import { ensureDish as fixtureDish, ensureStation, offDish, offStation } from './dish-fixture';
 import { expectFits } from './fits';
 import { holdBoard } from './hold-board';
 import { passPortal } from './portal';
@@ -1343,6 +1345,70 @@ test.describe('前端线 · 桌台（新版）· 平板手牌开的台（#661）
     expect(clears).toHaveLength(1);
     expect(clears[0]).toMatchObject({ sessionId: SESSION, clientKey: expect.any(String) });
     await expect(tile).toHaveAttribute('data-state', 'free', { timeout: 15_000 });
+  });
+});
+
+// 店主 2027-01-02（docs/EMENU_BUFFET_DRINKS.md 第 6 节，MX6）：自助桌上的酒水记客人手牌，桌台页只列出来看
+test.describe('前端线 · 桌台（新版）· 自助桌另收费的酒水', () => {
+  test('自助桌的详情：桌上 ¥0，另有一段「另收费酒水 · 记在手牌」按手牌列名字、份数、上没上、多少钱', async ({ page }, testInfo) => {
+    test.skip(testInfo.project.name !== '门店电脑', '会开台、点单，只在门店电脑尺寸跑一次');
+    test.setTimeout(120_000);
+    const AREA = 'E2E 桌台自助区';
+    const TABLE = 'E2E桌台自助桌';
+    const STATION = 'E2E 桌台自助档口';
+    const FOOD = { name: 'E2E 桌台自助烤鱼', price: 6800, category: 'E2E 自助', slot: 'restaurant:餐饮' };
+    const BEER = { name: 'E2E 桌台瓶装啤酒', price: 1800, category: 'E2E 自助酒水', slot: 'restaurant:酒水' };
+    await login(page, 'linlan');
+    const owner = page.request;
+    const restoreRules = await patchDining(owner, { tablesEnabled: true });
+    let guests: TagGuest[] = [];
+    try {
+      await placeTables(owner, AREA, [TABLE], true);
+      const stationId = await ensureStation(owner, STATION);
+      const food = await fixtureDish(owner, { ...FOOD, stationId });
+      const beer = await fixtureDish(owner, { ...BEER, stationId });
+      guests = await checkinGuests(owner, 2, 'E2E 桌台自助酒水');
+      const [a, b] = guests as [TagGuest, TagGuest];
+      const session = await send<TableSessionDetail>(page, 'post', '/api/dining/tables/open', { clientKey: randomUUID(), tableId: (await tileOf(owner, TABLE)).id, guests: 2 });
+      const order = (g: TagGuest, lines: { itemId: number; quantity: number }[], expectedTotal: number, expectedPaid: number) =>
+        send(page, 'post', `/api/dining/tables/sessions/${session.id}/orders`, { clientKey: randomUUID(), lines, expectedTotal, expectedPaid, visitId: g.visitId, tagCode: g.tag });
+      await order(
+        a,
+        [
+          { itemId: food, quantity: 1 },
+          { itemId: beer, quantity: 3 },
+        ],
+        FOOD.price + 3 * BEER.price,
+        3 * BEER.price,
+      );
+      await order(b, [{ itemId: beer, quantity: 1 }], BEER.price, BEER.price);
+
+      await page.goto(NEW_URL);
+      await page.getByTestId(`tables-tile-${TABLE}`).click();
+      const detail = page.getByTestId('tables-detail');
+      await expect(detail).toContainText(FOOD.name);
+      const drinks = detail.getByTestId('tables-tag-drinks');
+      await expect(drinks).toContainText('另收费酒水 · 记在手牌');
+      await expect(drinks).toContainText('¥72.00');
+      await expect(drinks).not.toContainText(FOOD.name);
+      const mine = drinks.getByTestId(`tables-tag-drinks-${a.tag}`);
+      await expect(mine).toContainText(`手牌 ${a.tag}`);
+      await expect(mine).toContainText(`${BEER.name} ×3`);
+      await expect(mine).toContainText('差 3 份没上');
+      await expect(mine).toContainText('¥54.00');
+      await expect(drinks.getByTestId(`tables-tag-drinks-${b.tag}`)).toContainText('¥18.00');
+      await expect(drinks).toContainText('不算在这张桌里');
+      await expectFits(page);
+      // 桌上的金额里没有酒水
+      expect((await sessionAt(owner, TABLE)).amount).toBe(0);
+    } finally {
+      await clearPlace(owner, AREA, [TABLE]);
+      for (const g of guests) await cancelGuest(owner, g);
+      await offDish(owner, FOOD.name);
+      await offDish(owner, BEER.name);
+      await offStation(owner, STATION);
+      await restoreRules();
+    }
   });
 });
 

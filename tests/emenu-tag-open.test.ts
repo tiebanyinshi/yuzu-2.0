@@ -349,6 +349,25 @@ test('改人数、换手牌（MU20）', async ({ step }) => {
     expect(code(r)).toBe('TABLE_CHANGED');
     expect((await sessionOf('B1')).visitId).toBe(visit.T006);
   });
+  await step('两张桌对着换手牌：两张来访按编号一次锁，不互相等死；两边都还开着，都答 TAG_SEATED', async () => {
+    const [b1, a2] = [await sessionOf('B1'), await sessionOf('A2')];
+    expect([b1.visitId, a2.visitId, a2.status]).toEqual([visit.T006, visit.T003, 'open']);
+    // 拿住两张来访：两笔都排到锁后面，再一起放（各锁各的旧手牌、再去等对方那张，就会等死一笔）
+    let release!: () => void;
+    const held = new Promise<void>((r) => (release = r));
+    const holder = ctx.sql.begin(async (tx) => {
+      await tx`SELECT id FROM visits WHERE id IN ${tx([visit.T003!, visit.T006!])} ORDER BY id FOR UPDATE`;
+      await held;
+    });
+    const swaps = [
+      api(ctx.app, pad, 'POST', `/api/emenu/tables/${table.B1}/edit`, { clientKey: randomUUID(), pin, sessionId: b1.id, visitId: visit.T003, tagCode: 'T003' }),
+      api(ctx.app, pad, 'POST', `/api/emenu/tables/${table.A2}/edit`, { clientKey: randomUUID(), pin, sessionId: a2.id, visitId: visit.T006, tagCode: 'T006' }),
+    ];
+    await new Promise((r) => setTimeout(r, 300));
+    release();
+    await holder;
+    expect((await Promise.all(swaps)).map((r) => code(r))).toEqual(['TAG_SEATED', 'TAG_SEATED']);
+  });
 });
 
 test('选桌页清自助桌、清台记成桌台记录（店主 2026-12-16 MU41，#661）', async ({ step }) => {
