@@ -1,6 +1,6 @@
 // v0.7.8 浏览器验收（飞书需求 RQ-005 第二步，见 docs/REQUISITIONS.md）：
 //   ① 店主替部门提需求单（新产品带链接与图片 + 已有物料）→ 采购通过 → 待转采购单里勾选 → 转采购单：
-//      已有物料直接带入（数量换成采购单位），新产品在采购单里新建物料（名称、规格带过来）→ 提交采购单
+//      已有物料直接带入（数量换成采购单位），新产品在采购单里新建物料（名称、库存单位带过来，采购单位另填）→ 提交采购单
 //      → 需求单每一行显示「已下单」与采购单号；采购单详情显示对应的需求单；自检全部通过。
 //   ② 报销登记断网（v0.7.7 审查修正）：响应丢了 → 进页面自动查回、只登记一次；请求没发出去 → 刷新后仍显示
 //      「结果待确认」，按原内容重新提交只登记一次。
@@ -81,10 +81,13 @@ test.describe('部门采购需求单', () => {
     await expect(page).toHaveURL(/\/purchasing\/new\?requestLines=/);
     await expect(page.getByTestId('po-from-requests')).toContainText('来自需求单');
 
-    // 已有物料的行直接带入（2 箱）；新产品先新建物料（名称、单位带过来）
+    // 已有物料的行直接带入（2 箱）；新产品先新建物料（名称、库存单位带过来，采购单位要另填）
     const newLineId = request.lines[0]!.id;
     await page.getByTestId(`po-unmatched-create-${newLineId}`).click();
     await expect(page.locator('#m-name')).toHaveValue(newName);
+    await expect(page.locator('#m-unit')).toHaveValue('个');
+    await expect(page.locator('#m-punit')).toHaveValue('');
+    await page.locator('#m-punit').fill('个');
     if ((await page.getByTestId('material-spec').inputValue()) === '') await page.getByTestId('material-spec').fill('通用');
     await page.getByTestId('material-category').click();
     await page.getByTestId('material-category-0208').click();

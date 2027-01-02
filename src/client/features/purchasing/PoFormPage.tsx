@@ -684,7 +684,7 @@ function PoForm({ mode, existing }: { mode: Mode; existing?: PurchaseOrder }) {
                             >
                               新建物料
                             </Button>
-                            <Button size="sm" variant="ghost" disabled={locked} onClick={() => setUnmatched((u) => u.filter((x) => x.id !== o.id))}>
+                            <Button size="sm" variant="ghost" disabled={locked} title="只从这张采购单拿掉，需求行仍留在待转列表" onClick={() => setUnmatched((u) => u.filter((x) => x.id !== o.id))}>
                               这次不转
                             </Button>
                           </div>
@@ -839,9 +839,7 @@ function PoForm({ mode, existing }: { mode: Mode; existing?: PurchaseOrder }) {
         editing={creating ? 'new' : null}
         onClose={() => setCreating(null)}
         initial={
-          creating
-            ? { name: creating.name, specification: creating.details.slice(0, 80), inventoryUnit: creating.unit, purchaseUnit: creating.unit, supplierId: supplierId ? String(supplierId) : '' }
-            : undefined
+          creating ? { name: creating.name, specification: creating.details.slice(0, 80), inventoryUnit: creating.unit, purchaseUnit: '', supplierId: supplierId ? String(supplierId) : '' } : undefined
         }
         onSaved={(m) => creating && placeRequest(m, creating)}
       />
@@ -917,6 +915,11 @@ function PoLineRow({
           <span className="flex shrink-0 items-center border-l border-line bg-paper-2/70 px-2.5 text-[12.5px] font-bold text-ink-2">{l.purchaseUnit}</span>
         </div>
         <p className="num mt-1 text-right text-[12px] text-ink-3">{row.base !== null ? `= ${formatQty(row.base)} ${l.inventoryUnit}` : ''}</p>
+        {!l.qty.trim() && l.requests.length > 0 && (
+          <p className="mt-1 text-right text-[12px] text-clay" data-testid="po-qty-need-fill">
+            需求是 {l.requests.map((r) => `${formatQty(r.qtyMilli)} ${r.unit}`).join('、')}，请按 {l.purchaseUnit} 填写采购数量
+          </p>
+        )}
       </div>
       <div>
         <MoneyInput

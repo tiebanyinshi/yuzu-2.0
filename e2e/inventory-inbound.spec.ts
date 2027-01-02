@@ -44,6 +44,7 @@ test.describe('库存入库优化（2026-12-07）', () => {
 
     // ① 已带出的行保留人工数量；删掉的行还能通过搜索与扫码接回。
     await page.goto(`/inventory/new/receipt?po=${po.id}`);
+    await expect(page.getByRole('button', { name: '存草稿' })).toBeVisible();
     await expect(page.getByTestId('receipt-place')).toHaveCount(2);
     const qty = page.getByRole('textbox', { name: /^送达数量/ });
     await qty.first().fill('2');
