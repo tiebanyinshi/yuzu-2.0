@@ -281,4 +281,23 @@ describe('已经到店、又不做了的', () => {
     expect([no.status, no.body.error?.code]).toEqual([409, 'BOOKING_DISPATCHED']);
     expect((await booking(done.b.id)).status).toBe('arrived');
   });
+
+  it('前台取消的同一刻，钟房正在派这张预约：取消先成的，这一钟派不出去', async () => {
+    const { b, g } = await early('T02', 120);
+    const desk = await ctx.sql.reserve();
+    try {
+      // 前台那一笔：锁住预约单、改成已取消，还没提交；钟房那一笔这时核对到的还是「已到店」
+      await desk`BEGIN`;
+      await desk`SELECT 1 FROM bookings WHERE id = ${b.id} FOR UPDATE`;
+      await desk`UPDATE bookings SET status = 'cancelled', cancelled_by = ${ctx.ownerId}, cancelled_at = now(), cancel_reason = '客人不做了', arrived_at = NULL, arrived_by = NULL WHERE id = ${b.id}`;
+      const [me] = await desk`SELECT pg_backend_pid() AS pid`;
+      const sending = refused(g.visitId, 'T02', { bookingId: b.id });
+      await expect.poll(async () => (await ctx.sql`SELECT 1 FROM pg_stat_activity WHERE ${me!.pid} = ANY (pg_blocking_pids(pid))`).length, { timeout: 10_000 }).toBe(1);
+      await desk`COMMIT`;
+      expect(await sending).toMatchObject({ code: 'BOOKING_CLOSED' });
+    } finally {
+      desk.release();
+    }
+    expect(await ctx.sql`SELECT id FROM technician_sessions WHERE booking_id = ${b.id}`).toEqual([]);
+  });
 });

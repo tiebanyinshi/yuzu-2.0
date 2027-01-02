@@ -267,10 +267,18 @@ async function assertBookingDispatchable(tx: Tx, bookingId: number, visitId: num
   if (s) throw conflict('BOOKING_DISPATCHED', `预约 ${b.bookingNo} 已经派过钟（${s.sessionNo}），不用再派`);
 }
 
-/** 建钟单：同一张预约并发派两次时，后到的撞上部分唯一索引，按「已派过」拒绝（整笔回滚） */
-async function insertSession<T>(_tx: Tx, bookingId: number | null, run: () => Promise<T>): Promise<T> {
+/**
+ * 建钟单：同一张预约并发派两次时，后到的撞上部分唯一索引，按「已派过」拒绝（整笔回滚）。
+ * 前台同一刻取消这张已到店的预约（JD7）：写钟单时外键要在预约单上取共享锁，和取消那一笔排队，写完再读一次，取消先成的这一钟不派
+ */
+async function insertSession<T>(tx: Tx, bookingId: number | null, run: () => Promise<T>): Promise<T> {
   try {
-    return await run();
+    const row = await run();
+    if (bookingId !== null) {
+      const [b] = await tx<{ status: string }[]>`SELECT status FROM bookings WHERE id = ${bookingId}`;
+      if (b?.status !== 'arrived') throw conflict('BOOKING_CLOSED', '这张预约刚刚取消了，请刷新');
+    }
+    return row;
   } catch (e) {
     if (bookingId !== null && isUniqueViolation(e, 'technician_sessions_booking_uq')) throw conflict('BOOKING_DISPATCHED', '这张预约刚刚已经派过钟了，请刷新');
     throw e;
