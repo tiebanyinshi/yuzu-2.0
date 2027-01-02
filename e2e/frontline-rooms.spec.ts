@@ -1390,7 +1390,7 @@ test.describe('前端线 · 房态（新版）· 8.3.23 第二批', () => {
       }
     }
 
-    // R-14：房间历史带日期；多于 8 条的先列 8 条，「看全部」列出取到的全部
+    // R-14（2027-01-02 合并入统一「房态记录」）：ls 与 cx 一致打开单房「房态记录」弹窗，支持按轮次分段与切平铺查看
     await page.goto(NEW_URL);
     await expect(page.getByTestId('room-desk')).toBeVisible();
     let pick: { code: string; n: number } | null = null;
@@ -1403,13 +1403,11 @@ test.describe('前端线 · 房态（新版）· 8.3.23 第二批', () => {
       await page.getByTestId(`room-${pick.code}`).click();
       await expect(page.getByTestId('room-detail').locator('h2')).toContainText(pick.code);
       await typeEnter(page, 'ls');
-      const rows = page.getByTestId('room-history').getByTestId('room-history-row');
-      await expect(rows.first()).toContainText(/\d{1,2}\/\d{1,2} \d{2}:\d{2}/);
-      await expect(rows).toHaveCount(Math.min(pick.n, 8));
-      if (pick.n > 8) {
-        await page.getByTestId('room-history-more').click();
-        await expect(rows).toHaveCount(pick.n);
-      }
+      const dialog = page.getByRole('dialog');
+      await expect(dialog.getByTestId('room-records-one')).toBeVisible();
+      await expect(dialog.getByTestId('rr-only-room')).toContainText(`只看 ${pick.code}`);
+      await page.keyboard.press('Escape');
+      await expect(page.locator('[role="dialog"]')).toHaveCount(0);
     }
 
     // R-16：今天有预订的房间（库里此刻有才查）：详情里写预约号，「去预约看板」去预约页
@@ -1491,12 +1489,14 @@ test.describe('前端线 · 房态（新版）· 8.3.23 第二批', () => {
       await expect(ask).toContainText(`取消占用 · ${ROOM}`);
       await page.keyboard.press('Enter');
       await expect(status).toHaveText('空闲');
-      // 房间历史里有这两句说明
+      // 统一「房态记录」弹窗里有这几句房态说明（标待清、恢复、占用均已纳入房态记录）
       await typeEnter(page, 'ls');
-      const hist = page.getByTestId('room-history');
-      if (await page.getByTestId('room-history-more').isVisible()) await page.getByTestId('room-history-more').click();
-      await expect(hist).toContainText('E2E打翻了茶');
-      await expect(hist).toContainText('E2E配件换好了');
+      const dialog = page.getByRole('dialog');
+      await expect(dialog.getByTestId('room-records-one')).toBeVisible();
+      await expect(dialog).toContainText('E2E打翻了茶');
+      await expect(dialog).toContainText('E2E配件换好了');
+      await page.keyboard.press('Escape');
+      await expect(page.locator('[role="dialog"]')).toHaveCount(0);
 
       // R-16：专用派对房今天订一场（库里有这间才做，走完取消）：详情里写预约号，「去预约看板」去预约页
       const party = (await getJson<SpaceLedger>(page, '/api/admin/spaces')).spaces.find((x) => x.code === PARTY);
@@ -1827,29 +1827,20 @@ test.describe('前端线 · 房态（新版）· 8.3.23 第三批', () => {
       await expect(go).toHaveCount(0);
       expect((await getJson<BookingDetail>(page, `/api/bookings/${booking.id}`)).service?.kind).toBe('stay');
 
-      // R-21：ls 客房详情：入住、房费、房态记录；按类别筛；近 30 天；换日子（看不懂的写原因）
+      // R-21（2027-01-02 客房详情合并进统一「房态记录」）：ls 与 cx 统一打开单房「房态记录」弹窗，含入住、房费、房态变更，支持按类别筛与切近 31 天
       await typeEnter(page, 'ls');
-      const tl = page.getByTestId('room-timeline');
-      await expect(tl).toContainText(`客房详情 · `);
-      await expect(page.getByTestId('room-timeline-totals')).toContainText('188');
-      await expect(page.getByTestId('room-timeline-entry').filter({ hasText: '入住' }).first()).toBeVisible();
-      await page.getByTestId('room-timeline-kind-housekeeping').click();
-      await expect(tl).toContainText('E2E空调不凉');
-      await expect(page.getByTestId('room-timeline-entry').filter({ hasText: '房费' })).toHaveCount(0);
-      await page.getByTestId('room-timeline-kind-all').click();
-      const range = page.getByTestId('room-timeline-range');
-      const to = (await range.textContent())!.match(/\d{4}-\d{2}-\d{2}/g)![1]!;
-      await page.getByTestId('room-timeline-days-30').click();
-      await expect(range).not.toContainText(`${to} 至 ${to}`);
-      await page.getByTestId('room-timeline-pick').click();
-      await expect(ask).toContainText('客房详情 · 换日子');
-      await typeEnter(page, 'abc');
-      await expect(page.getByText('日期看不懂').first()).toBeVisible();
-      // 这一问里不认刷卡：10 个字的日期按 90 毫秒一个字敲（像慢的读卡器）照样是敲的日期
-      await page.getByTestId('room-timeline-pick').click();
-      await typeEnter(page, to);
-      await expect(range).toContainText(`${to} 至 ${to}`);
-      await expect(page.getByTestId('room-timeline-entry').filter({ hasText: '入住' }).first()).toBeVisible();
+      const dialog = page.getByRole('dialog');
+      await expect(dialog.getByTestId('room-records-one')).toBeVisible();
+      await expect(dialog.getByTestId('rr-only-room')).toContainText(`只看 ${HOTEL_NO}`);
+      await expect(dialog).toContainText('入住');
+      await expect(dialog).toContainText('188');
+      await dialog.getByTestId('rr-kind-clean').click();
+      await expect(dialog).toContainText('E2E空调不凉');
+      await dialog.getByTestId('rr-kind-all').click();
+      await dialog.getByTestId('rr-days-31').click();
+      await expect(dialog.getByTestId('rr-days-31')).toHaveAttribute('aria-pressed', 'true');
+      await expect(dialog).toContainText('入住');
+      await page.keyboard.press('Escape');
       await expect(page.locator('[role="dialog"]')).toHaveCount(0);
     } finally {
       await clearHotel(page, h.roomId);

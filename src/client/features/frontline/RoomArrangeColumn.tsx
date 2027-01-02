@@ -20,6 +20,7 @@ import { Badge, Button, IconButton, Input, Segmented } from '../../components/ui
 import { composing } from '../../lib/keymap';
 import { cn, formatTime } from '../../lib/utils';
 import { DeskPresenceNote } from '../frontdesk/DeskPresence';
+import { GuestNoteStrip } from '../frontdesk/guest';
 import { NightPick } from './NightPick';
 import { NightSlipDraft } from './NightSlip';
 import { GuestItemNotes } from './roomDeskGuest';
@@ -163,14 +164,16 @@ export function ArrangeColumn(p: ArrangeColumnProps) {
             />
             <p className={cn('mt-1 text-[12.5px]', r.lookupError ? 'font-medium text-clay' : 'text-ink-3')} data-testid={`arrange-guest-${n}`}>
               {r.guest ? (
-                <>
+                <span className="inline-flex flex-wrap items-center gap-1.5">
                   <span className="font-semibold text-ink">{r.guest.guest}</span>
-                  {r.guest.profile.gender && <span className="ml-1.5">{r.guest.profile.gender}</span>}
-                </>
+                  {r.guest.profile.gender && <span>{r.guest.profile.gender}</span>}
+                  {r.guest.memberGradeLabel && <Badge tone="yuzu">{r.guest.memberGradeLabel}</Badge>}
+                </span>
               ) : (
                 (r.lookupError ?? '刷手牌带出姓名')
               )}
             </p>
+            {r.guest && <GuestNoteStrip visitId={r.guest.visitId} remarks={false} className="mt-1.5" />}
             {r.guest && <DeskPresenceNote visitIds={[r.guest.visitId]} className="mt-1" />}
             {r.booking ? (
               <div className="mt-1.5 flex flex-wrap items-center gap-1.5 rounded-md border border-pine/40 bg-pine-soft/40 px-2 py-1.5 text-[12px]" data-testid={`arrange-booking-active-${n}`}>
@@ -201,6 +204,13 @@ export function ArrangeColumn(p: ArrangeColumnProps) {
               )
             )}
           </div>
+          {/* 2027-01-02 店主确认：康美部全员安排项目时清晰看到前台备注与上次项目备注 */}
+          {r.guest && !!r.guest.profile.remark && (
+            <div className="rounded-md border border-yuzu/70 bg-yuzu-soft/50 px-2.5 py-1.5 text-[12px]" data-testid={`arrange-front-remark-${n}`}>
+              <span className="font-bold text-yuzu-deep">前台备注</span>
+              <p className="mt-0.5 break-words whitespace-pre-wrap text-ink">{r.guest.profile.remark}</p>
+            </div>
+          )}
           {/* 店主 2026-12-16：这次在店早先安排项目写的备注，再安排时看得到（没有不写） */}
           {r.guest && !!r.guest.itemNotes?.length && (
             <div className="rounded-md bg-paper-2 px-2 py-1.5 text-[12px]">

@@ -9,7 +9,8 @@ import { randomUUID } from 'node:crypto';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import { test } from './steps';
 import type { RoomBoard, RoomBoardRoom, RoomTimeline } from '../src/shared/rooms';
-import { api, mapItems, setup, type TestContext } from './helpers';
+import type { RoomRecordsResult } from '../src/shared/room-center-1211';
+import { api, login, mapItems, PASSWORD, setup, type TestContext } from './helpers';
 import { checkinTag, seqTag, addItem, addTechnician } from './desk-kit';
 
 let ctx: TestContext;
@@ -178,5 +179,18 @@ describe('房间详情汇总（B07）', () => {
     expect((await api(ctx.app, ctx.clerk, 'GET', `/api/rooms/${room['W301']}/timeline?from=2026-01-01&to=2026-06-30`)).status).toBe(400);
     expect((await events('W301')).map((e) => [e.source, e.note])).toEqual([['auto', '换房到 W304']]);
     expect((await events('W304')).map((e) => [e.source, e.note])).toEqual([['auto', '退房']]);
+
+    // 2027-01-02 店主确认：所有康美部员工可查看客房统一「房态记录」（并入原客房详情）与客房时间线；打扫完成后 cycleRole 标为 clean_done
+    expect((await housekeep('W304', { status: 'clean', expectedFrom: 'dirty', note: '打扫完毕' })).status).toBe(200);
+    expect((await api(ctx.app, ctx.owner, 'POST', '/api/staff', { username: 'km_hotel_rec', displayName: '康美看客房', position: 'kangmei.staff', password: PASSWORD })).status).toBe(201);
+    await ctx.sql`UPDATE staff SET must_change_password = false WHERE username = 'km_hotel_rec'`;
+    const km = await login(ctx.app, 'km_hotel_rec');
+    expect((await api(ctx.app, km, 'GET', `/api/rooms/${room['W304']}/timeline`)).status).toBe(200);
+    const today = (await api(ctx.app, km, 'GET', '/api/business-day')).body.calendarToday as string;
+    const near = (n: number) => new Date(Date.parse(`${today}T00:00:00Z`) + n * 86_400_000).toISOString().slice(0, 10);
+    const unified = await api<RoomRecordsResult>(ctx.app, km, 'GET', `/api/room-center/records/list?kind=all&hotelRoomId=${room['W304']}&from=${near(-1)}&to=${near(1)}`);
+    expect(unified.status, JSON.stringify(unified.body)).toBe(200);
+    expect(unified.body.rows.some((r) => r.action.includes('退房') && r.cycleRole === 'close')).toBe(true);
+    expect(unified.body.rows.some((r) => r.action.includes('已打扫') && r.cycleRole === 'clean_done')).toBe(true);
   });
 });

@@ -363,7 +363,7 @@ test.describe('康美部开房、在房间里点单（店主 2026-12-15）', () 
     }
   });
 
-  test('#635 康美部只看房态与手牌号：平面图上没有技师、项目、钟单号，使用单没有开单人与备注；「这一单」没有手机号、消费金额与前台备注', async ({ page: owner, browser }, info) => {
+  test('#635 康美部只看房态与手牌号：平面图上没有技师、项目、钟单号，使用单没有开单人与备注；「这一单」可见前台备注、没有手机号与消费金额', async ({ page: owner, browser }, info) => {
     test.skip(info.project.name !== '门店电脑', '会建账号、会员，派钟、开单，只在门店电脑跑一次');
     await login(owner, 'linlan');
     const { spaceId, itemId, techId } = await prepare(owner);
@@ -383,19 +383,16 @@ test.describe('康美部开房、在房间里点单（店主 2026-12-15）', () 
     const km = await kangmeiPage(owner, browser);
     const page = km.page;
     try {
-      // 「这一单」：康美养生选中空房敲手牌，客人那一块只有手牌、姓名、性别；联系方式、金额、备注都没有，写明这个账号看不到
+      // 「这一单」：2027-01-02 店主确认全康美部员工安排项目时可看客人前台备注与偏好；手机号、消费金额仍继续隐藏
       await clickNav(page, '康美养生');
       await page.getByTestId(`room-${ROOM}`).click();
       await typeEnter(page, tag);
       const head = page.getByTestId('room-order-guest');
       await expect(page.getByTestId('room-order-手牌')).toContainText(tag, { timeout: 30_000 });
-      // 不写成「没有联系方式」「备注 无」：会当成客人没留电话、前台没交代（kang4-1，试营业前排查 2026-12-31）
       await expect(page.getByTestId('room-order-手牌')).not.toContainText('没有联系方式');
-      await expect(page.getByTestId('room-guest-hidden')).toContainText('这个账号看不到');
+      await expect(page.getByTestId('room-guest-remark')).toContainText(REMARK);
       await expect(head).not.toContainText('****');
-      await expect(head).not.toContainText(REMARK);
       await expect(head).not.toContainText('¥');
-      await expect(page.getByTestId('room-guest-remark')).toHaveCount(0);
       await expect(page.getByTestId('room-guest-spend-按摩项目')).toHaveCount(0);
       await page.keyboard.press('Escape');
       await expect(page.getByTestId('room-order')).toHaveCount(0);
@@ -448,8 +445,8 @@ test.describe('康美部开房、在房间里点单（店主 2026-12-15）', () 
     }
   });
 
-  // 项目安排页本来就不画这几样：只看页面上的字，服务端哪天不裁剪了照样是绿的，所以连页面收到的回复一起核对
-  test('#635 康美部在项目安排刷会员手牌：页面与收到的数据都没有电话、会员等级、消费、前台备注、技师备注', async ({ page: owner, browser }, info) => {
+  // 2027-01-02 店主确认：全康美部员工在项目安排可查看会员档阶与前台备注（力度/偏好等），但手机号、消费金额、技师备注仍保持隐藏
+  test('#635 康美部在项目安排刷会员手牌：可见会员档阶与前台备注，页面与收到的数据仍没有电话、消费与技师备注', async ({ page: owner, browser }, info) => {
     test.skip(info.project.name !== '门店电脑', '会建账号、会员，充值、挂账，只在门店电脑跑一次');
     await login(owner, 'linlan');
     const { spaceId, techId } = await prepare(owner);
@@ -498,21 +495,28 @@ test.describe('康美部开房、在房间里点单（店主 2026-12-15）', () 
       const clock = (await (await page.waitForResponse((r) => new URL(r.url()).pathname === '/api/clockroom' && r.ok())).json()) as ClockroomBoard;
       expect(clock.sessions).toEqual([]);
       expect(noteOf(clock)).toBe('');
-      // 刷手牌：回来的只有出单要的，电话、等级、账单与消费、前台备注都是空的
+      // 刷手牌：保留会员档阶与前台备注，电话、账单与消费保持隐藏并标明 spendHidden
       const guestRes = page.waitForResponse((r) => new URL(r.url()).pathname === '/api/room-center/guest');
       await page.getByTestId('arrange-tag-1').fill(tag);
       await page.getByTestId('arrange-tag-1').press('Enter');
       const got = (await (await guestRes).json()) as RoomGuestLookup;
       const none = { amount: 0, count: 0, lastAt: null };
-      expect(got).toMatchObject({ tagCode: tag, memberGradeLabel: null, billAmount: 0, profile: { phone: null, remark: '', dining: none, massage: none } });
+      expect(got).toMatchObject({
+        tagCode: tag,
+        memberGradeLabel: full.memberGradeLabel,
+        billAmount: 0,
+        profile: { spendHidden: true, phone: null, remark: expect.stringContaining(REMARK), dining: none, massage: none },
+      });
 
-      // 页面上：带出姓名；整页没有那几样。敲工号、选上这位技师以后也没有技师备注
+      // 页面上：带出姓名、会员档阶与前台备注；整页没有电话、消费金额与技师备注
       await expect(page.getByTestId('arrange-guest-1')).toContainText(NAME);
+      await expect(page.getByTestId('arrange-guest-1')).toContainText(full.memberGradeLabel!);
+      await expect(page.getByTestId('arrange-front-remark-1')).toContainText(REMARK);
       await page.getByTestId('arrange-tech-1').fill(TECH.techNo);
       const option = page.getByTestId(`arrange-tech-opt-1-${TECH.techNo}`);
       await expect(option).toBeVisible();
       const arrange = page.getByTestId('room-arrange');
-      for (const hidden of ['****', phone, full.memberGradeLabel!, REMARK, '¥66', TECH_NOTE]) await expect(arrange).not.toContainText(hidden);
+      for (const hidden of ['****', phone, '¥66', TECH_NOTE]) await expect(arrange).not.toContainText(hidden);
       await option.click();
       await expect(page.getByTestId('arrange-tech-picked-1')).toContainText(TECH.techNo);
       await expect(arrange).not.toContainText(TECH_NOTE);

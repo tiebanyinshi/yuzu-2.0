@@ -41,12 +41,14 @@ import {
   type StayDetail,
   type StaySummary,
 } from '@shared/rooms';
+import { isRoomStatusOnly } from '@shared/room-center';
 import { ROOM_BUSINESS_TYPE } from '@shared/spaces';
+import { can } from '@shared/permissions';
 import type { Db, Tx } from '../db';
 import { guard, guardAny } from '../auth/guard';
 import { writeAudit } from '../lib/audit';
 import type { Deps, OpContext } from '../lib/context';
-import { badRequest, conflict, notFound, unprocessable } from '../lib/errors';
+import { badRequest, conflict, forbidden, notFound, unprocessable } from '../lib/errors';
 import { auditOp } from '../lib/op-audit';
 import { withTx } from '../lib/tx';
 import { cents, idParam, parse, positiveCents } from '../lib/validate';
@@ -1446,6 +1448,11 @@ export function registerRoomRoutes(app: FastifyInstance, deps: Deps) {
     await revertHousekeeping(deps, parse(idParam, req.params).id, req.body, ctxOf(req));
     return roomsBoard(deps);
   });
-  // 房间详情（8.0.8，B07）：只读，与房态看板同样的岗位能看
-  app.get('/api/rooms/:id/timeline', { preHandler: readGuard }, async (req) => roomTimeline(deps, parse(idParam, req.params).id, req.query));
+  // 房间详情 / 房态记录（8.0.8，B07；2027-01-02 店主放开给所有康美部员工）：只读
+  const timelinePerms = ['room.operate', 'room.housekeep', 'frontdesk.checkout', 'technician.dispatch', 'room.arrange', 'room.dispatch', 'room.session'] as const;
+  const timelineGuard = async (req: { actor: Parameters<typeof can>[0] & { role: string; position?: string | null; duties: readonly string[] } }) => {
+    if (isRoomStatusOnly(req.actor) || timelinePerms.some((p) => can(req.actor, p))) return;
+    throw forbidden('没有查看房态记录的权限');
+  };
+  app.get('/api/rooms/:id/timeline', { preHandler: timelineGuard }, async (req) => roomTimeline(deps, parse(idParam, req.params).id, req.query));
 }

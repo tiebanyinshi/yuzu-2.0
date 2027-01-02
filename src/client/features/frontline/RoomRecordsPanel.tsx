@@ -1,14 +1,12 @@
 /**
- * 记录查询的内容（房态优化需求 9，docs/CRM_ROOM_FLOW.md 第 36、48 节）：排房、下单、提醒、清扫四种记录，列时间、做了什么、房间、手牌、
- * 操作人、结果，点一行看详情，能导出 CSV。数据都是现成的留痕（房间事件、客人提醒、清扫任务），一次最多查 31 天、列 1000 行。
- * 两种用法（店主 2026-12-13）：
- *   · 全店（RoomRecordsAll）：按营业日起止、房号、手牌、操作人查，一次看一种——房态页页头「记录查询」的窗口与 /crm/room-records 这一页；
- *   · 只看一间房（RoomRecordsOne）：房态页选中房间点「房态记录」——四类合在一起按时间倒排，能只看一类，今天 / 近 7 天 / 近 31 天。
- * RoomRecordsDialog 把这两种装进弹窗，盖在房态页上，关掉还在原来的地方。
+ * 记录查询与统一「房态记录」（docs/CRM_ROOM_FLOW.md 第 36、48 节；2027-01-02 合并原「房间历史」「客房详情」并按开房/开台至清台分段）：
+ *   · 全店（RoomRecordsAll）：按营业日起止、房号、手牌、操作人查，一次看一种——房态页页头「记录查询」与 /crm/room-records；
+ *   · 只看一间房 / 一台位（RoomRecordsOne）：选中房间或台位点「房态记录」——排房、下单、提醒、房态/清扫全量合一并去重，
+ *     默认按「开房/开台 → 服务/退房 → 清洁/查房完成」分轮次卡片展示，轮次之间有清晰分割；支持切平铺、切正/倒序、点行看详情、导出 CSV。
  */
-import { useState } from 'react';
+import { useMemo, useState } from 'react';
 import { useQuery } from '@tanstack/react-query';
-import { ChevronRight, Download, Search, X } from 'lucide-react';
+import { ChevronDown, ChevronRight, Download, Search, X } from 'lucide-react';
 import {
   RECORD_RANGE_DAYS,
   ROOM_RECORD_ALL,
@@ -17,6 +15,9 @@ import {
   ROOM_RECORD_SHORT_LABELS,
   recentRecordRange,
   recordRangeProblem,
+  segmentRoomRecords,
+  type RoomCycleStatus,
+  type RoomRecordCycleBlock,
   type RoomRecordKind,
   type RoomRecordRow,
   type RoomRecordScope,
@@ -24,14 +25,15 @@ import {
 } from '@shared/room-center-1211';
 import { api } from '../../lib/api';
 import { useBusinessDays } from '../../lib/revenue';
-import { cn, downloadUrl, formatDateTime } from '../../lib/utils';
+import { cn, downloadUrl, formatDateTime, formatTime } from '../../lib/utils';
 import { DataTable, type DataColumn } from '../../components/DataTable';
 import { Dialog } from '../../components/Overlay';
 import { Badge, Button, Card, Field, Input, Notice, Segmented } from '../../components/ui';
 
-/** 只看哪一间房：空间编号（没挂空间台账的客房为 null，四类记录里都没有它）、显示的名字、是不是客房 */
+/** 只看哪一间房（或台位）：空间编号、客房编号（客房合并统一入口）、显示名称、是不是客房 */
 export interface RecordsRoom {
   spaceId: number | null;
+  hotelRoomId?: number | null;
   name: string;
   hotel: boolean;
 }
@@ -40,6 +42,13 @@ const list = (params: Record<string, string>) => api.get<RoomRecordsResult>(`/ap
 const exportCsv = (params: Record<string, string>) => downloadUrl(`/api/room-center/records/export.csv?${new URLSearchParams(params)}`);
 
 const KIND_TONES: Record<RoomRecordKind, 'pine' | 'lake' | 'yuzu' | 'neutral'> = { arrange: 'pine', order: 'lake', remind: 'yuzu', clean: 'neutral' };
+
+const CYCLE_META: Record<RoomCycleStatus, { label: string; tone: 'pine' | 'yuzu' | 'lake' | 'clay'; card: string; dot: string }> = {
+  active: { label: '进行中', tone: 'pine', card: 'border-l-4 border-l-pine bg-pine-tint/40', dot: 'bg-pine' },
+  dirty: { label: '待清中', tone: 'yuzu', card: 'border-l-4 border-l-yuzu bg-yuzu-tint/50', dot: 'bg-yuzu' },
+  done: { label: '已清台闭环', tone: 'lake', card: 'border-l-4 border-l-moss bg-card', dot: 'bg-moss' },
+  revoked: { label: '已撤房 / 撤单', tone: 'clay', card: 'border-l-4 border-l-clay/70 bg-paper-2/50', dot: 'bg-clay' },
+};
 
 const COLUMNS = {
   at: { key: 'at', header: '时间', cell: (r) => formatDateTime(r.at), className: 'whitespace-nowrap' },
@@ -54,6 +63,24 @@ const COLUMNS = {
 const ALL_COLUMNS: DataColumn<RoomRecordRow>[] = [COLUMNS.at, COLUMNS.action, COLUMNS.room, COLUMNS.tags, COLUMNS.text, COLUMNS.operator, COLUMNS.result];
 /** 只看一间房：不用再列房间，多一列类别 */
 const ONE_COLUMNS: DataColumn<RoomRecordRow>[] = [COLUMNS.at, COLUMNS.kind, COLUMNS.action, COLUMNS.tags, COLUMNS.text, COLUMNS.operator, COLUMNS.result];
+
+function spanText(c: RoomRecordCycleBlock): string {
+  const start = formatDateTime(c.startedAt);
+  const endAt = c.cleanedAt ?? c.endedAt;
+  const parts = [`${start} 开`];
+  if (c.endedAt && c.cleanedAt && c.endedAt !== c.cleanedAt) parts.push(`${formatTime(c.endedAt)} 结束`, `${formatTime(c.cleanedAt)} 清台完成`);
+  else if (c.cleanedAt) parts.push(`${formatTime(c.cleanedAt)} 清台完成`);
+  else if (c.endedAt) parts.push(`${formatTime(c.endedAt)} 结束`);
+  else parts.push('进行中');
+  if (endAt) {
+    const mins = Math.max(0, Math.round((new Date(endAt).getTime() - new Date(c.startedAt).getTime()) / 60_000));
+    const h = Math.floor(mins / 60);
+    const m = mins % 60;
+    const dur = h > 0 ? `${h} 小时${m ? ` ${m} 分` : ''}` : `${m} 分钟`;
+    return `${parts.join(' → ')} · 全程 ${dur}`;
+  }
+  return parts.join(' → ');
+}
 
 /** 点一行看的详情 */
 function RecordDetail({ row, onClose }: { row: RoomRecordRow; onClose: () => void }) {
@@ -85,7 +112,6 @@ export function RoomRecordsAll() {
   const [draft, setDraft] = useState<Filter>({ kind: 'arrange', from: today, to: today, room: '', tag: '', operator: '' });
   const [filter, setFilter] = useState<Filter>(draft);
   const [open, setOpen] = useState<RoomRecordRow | null>(null);
-  // 营业日刚取到时（页面一打开先用的是本机日期）跟着换
   const [seenToday, setSeenToday] = useState(today);
   if (today !== seenToday) {
     setSeenToday(today);
@@ -93,7 +119,6 @@ export function RoomRecordsAll() {
     setFilter((d) => ({ ...d, from: d.from === seenToday ? today : d.from, to: d.to === seenToday ? today : d.to }));
   }
   const q = useQuery({ queryKey: ['room-center', 'records-list', filter], queryFn: () => list(filter), retry: false });
-  // 选的日期超出一次能查的天数（或开始晚于结束）：「到」旁边写一句、先不查；平时不写，免得这一格比别的高（店主 2026-12-14）
   const rangeProblem = recordRangeProblem(draft.from, draft.to);
   const search = (patch: Partial<Filter> = {}) => {
     const next = { ...draft, ...patch };
@@ -176,7 +201,6 @@ export function RoomRecordsAll() {
 }
 
 const RANGE_LABELS: Record<number, string> = { 1: '今天' };
-/** 只看一间房的页签：全部在前，后面四类 */
 const SCOPES: RoomRecordScope[] = [ROOM_RECORD_ALL, ...ROOM_RECORD_KINDS];
 const rangeLabel = (days: number) => RANGE_LABELS[days] ?? `近 ${days} 天`;
 const pill = (on: boolean) =>
@@ -185,22 +209,34 @@ const pill = (on: boolean) =>
     on ? 'border-pine bg-pine-tint text-ink' : 'border-line bg-paper-2 text-ink-2 hover:border-line-strong',
   );
 
-/** 只看一间房：四类合在一起按时间倒排（新的在上），能只看一类；今天 / 近 7 天 / 近 31 天 */
+/** 只看一间房 / 一台位：默认按「开房/开台 → 清台/清洁完成」分轮次卡片展示，可切平铺或正/倒序；今天 / 近 7 天 / 近 31 天 */
 export function RoomRecordsOne({ room }: { room: RecordsRoom }) {
   const { today, calendarToday } = useBusinessDays();
   const [kind, setKind] = useState<RoomRecordScope>(ROOM_RECORD_ALL);
   const [days, setDays] = useState<number>(RECORD_RANGE_DAYS[0]);
+  const [view, setView] = useState<'cycles' | 'flat'>('cycles');
+  const [chronological, setChronological] = useState(true);
+  const [collapsed, setCollapsed] = useState<Record<string, boolean>>({});
   const [open, setOpen] = useState<RoomRecordRow | null>(null);
   const range = recentRecordRange(today, calendarToday, days);
-  // 一次把四类都取来，页签在这边筛：换页签不用再等，每一类有几条也数得出来
-  const params = room.spaceId === null ? null : { kind: ROOM_RECORD_ALL, space: String(room.spaceId), from: range.from, to: range.to };
+  const params = useMemo(() => {
+    if (room.spaceId === null && !room.hotelRoomId) return null;
+    const p: Record<string, string> = { kind: ROOM_RECORD_ALL, from: range.from, to: range.to };
+    if (room.spaceId !== null) p.space = String(room.spaceId);
+    if (room.hotelRoomId) p.hotelRoomId = String(room.hotelRoomId);
+    return p;
+  }, [room.spaceId, room.hotelRoomId, range.from, range.to]);
+
   const q = useQuery({ queryKey: ['room-center', 'records-list', params], queryFn: () => list(params!), enabled: !!params, retry: false });
   const all = params ? q.data?.rows : [];
   const count = (k: RoomRecordScope) => (all ?? []).filter((r) => k === ROOM_RECORD_ALL || r.kind === k).length;
-  const rows = all?.filter((r) => kind === ROOM_RECORD_ALL || r.kind === kind);
+  const rows = useMemo(() => all?.filter((r) => kind === ROOM_RECORD_ALL || r.kind === kind), [all, kind]);
+  const segments = useMemo(() => (rows ? segmentRoomRecords(rows, chronological) : []), [rows, chronological]);
   const problem = q.isError ? (q.error as Error).message : null;
   const what = kind === ROOM_RECORD_ALL ? '记录' : ROOM_RECORD_KIND_LABELS[kind];
   const when = days === 1 ? `今天（营业日 ${today}）` : `${range.from} 至 ${range.to}`;
+  const toggleBlock = (id: string) => setCollapsed((m) => ({ ...m, [id]: !m[id] }));
+
   return (
     <div className="space-y-3" data-testid="room-records-one">
       <div className="flex flex-wrap items-center gap-x-3 gap-y-2">
@@ -218,7 +254,21 @@ export function RoomRecordsOne({ room }: { room: RecordsRoom }) {
           }))}
           ariaLabel="看哪一类记录"
         />
-        <div className="ml-auto flex flex-wrap items-center gap-1.5" role="group" aria-label="看哪几天">
+        <div className="ml-auto flex flex-wrap items-center gap-1.5" role="group" aria-label="视图与时间范围">
+          <button
+            type="button"
+            onClick={() => setView((v) => (v === 'cycles' ? 'flat' : 'cycles'))}
+            className={pill(view === 'cycles')}
+            title="切换按开房至清台轮次分段或平铺表格"
+            data-testid="rr-view-toggle"
+          >
+            {view === 'cycles' ? '按轮次分段' : '平铺列表'}
+          </button>
+          {view === 'cycles' && (
+            <button type="button" onClick={() => setChronological((x) => !x)} className={pill(false)} title="切换每一轮内部的时间先后顺序" data-testid="rr-order-toggle">
+              轮内{chronological ? '正序' : '倒序'}
+            </button>
+          )}
           {RECORD_RANGE_DAYS.map((n) => (
             <button key={n} type="button" onClick={() => setDays(n)} aria-pressed={n === days} className={pill(n === days)} data-testid={`rr-days-${n}`}>
               {rangeLabel(n)}
@@ -237,14 +287,10 @@ export function RoomRecordsOne({ room }: { room: RecordsRoom }) {
           </Button>
         </div>
       </div>
-      {room.hotel && (
-        <Notice tone="info" title="客房的入住、换房、退房、房费与改房态在「客房详情」里看" data-testid="rr-hotel-note">
-          关掉这个窗口，选中这间客房输 ls；这里列的是排房、下单、提醒、清扫
-        </Notice>
-      )}
+
       {!params && (
-        <Notice tone="info" title={`${room.name}没有挂到空间台账，没有这四类记录`} data-testid="rr-no-space">
-          排房、下单、提醒、清扫都按空间台账里的房间记；挂上以后做的会列在这里
+        <Notice tone="info" title={`${room.name}没有挂到空间台账，暂无记录`} data-testid="rr-no-space">
+          排房、下单、提醒与房态变更都按空间或客房记录；关联后产生的记录会统一列在这里
         </Notice>
       )}
       {problem && <Notice tone="error" title={problem} />}
@@ -253,28 +299,131 @@ export function RoomRecordsOne({ room }: { room: RecordsRoom }) {
           换成近 7 天或今天再看
         </Notice>
       )}
-      <DataTable
-        columns={ONE_COLUMNS}
-        rows={problem ? [] : rows}
-        rowKey={(r) => r.key}
-        loading={!!params && q.isFetching && !q.data}
-        onRowClick={setOpen}
-        rowLabel={(r) => `${ROOM_RECORD_SHORT_LABELS[r.kind]} ${r.action} ${formatDateTime(r.at)}`}
-        rowTestId={(r) => `rr-row-${r.key}`}
-        empty={`${room.name}${days === 1 ? '今天' : `这 ${days} 天`}没有${what}`}
-        emptyDescription={days === RECORD_RANGE_DAYS[RECORD_RANGE_DAYS.length - 1] ? '更早的在「记录查询」里按日期查' : '换成更长的时间再看'}
-        caption={rows ? `${room.name} · ${when} · ${rows.length} 条` : undefined}
-        testId="rr-table"
-      />
+
+      {view === 'flat' ? (
+        <DataTable
+          columns={ONE_COLUMNS}
+          rows={problem ? [] : rows}
+          rowKey={(r) => r.key}
+          loading={!!params && q.isFetching && !q.data}
+          onRowClick={setOpen}
+          rowLabel={(r) => `${ROOM_RECORD_SHORT_LABELS[r.kind]} ${r.action} ${formatDateTime(r.at)}`}
+          rowTestId={(r) => `rr-row-${r.key}`}
+          empty={`${room.name}${days === 1 ? '今天' : `这 ${days} 天`}没有${what}`}
+          emptyDescription={days === RECORD_RANGE_DAYS[RECORD_RANGE_DAYS.length - 1] ? '更早的在「记录查询」里按日期查' : '换成更长的时间再看'}
+          caption={rows ? `${room.name} · ${when} · ${rows.length} 条` : undefined}
+          testId="rr-table"
+        />
+      ) : !!params && q.isFetching && !q.data ? (
+        <p className="py-10 text-center text-[13px] text-ink-3">正在加载房态记录……</p>
+      ) : !segments.length ? (
+        <div className="rounded-xl border border-dashed border-line bg-paper-2/40 px-4 py-10 text-center" data-testid="rr-empty">
+          <p className="text-[14px] font-semibold text-ink-2">
+            {room.name}
+            {days === 1 ? '今天' : `这 ${days} 天`}没有{what}
+          </p>
+          <p className="mt-1 text-[12.5px] text-ink-3">
+            {days === RECORD_RANGE_DAYS[RECORD_RANGE_DAYS.length - 1] ? '更早的在「查全部房间的记录」里按日期查' : '可以点右上「近 7 天 / 近 31 天」扩大时间范围'}
+          </p>
+        </div>
+      ) : (
+        <div className="relative max-h-[60dvh] space-y-3.5 overflow-y-auto pr-1" data-testid="rr-cycles">
+          <p className="text-[12px] text-ink-3">
+            {room.name} · {when} · 共 {rows?.length ?? 0} 条，按「开房 / 开台 → 清台 / 清洁完成」分为 {segments.filter((s) => s.type === 'cycle').length} 轮（点任意一行看详情）
+          </p>
+          {segments.map((seg) => {
+            if (seg.type === 'standalone') {
+              return (
+                <div key={seg.id} className="rounded-xl border border-dashed border-line-strong bg-paper-2/60 p-3" data-testid="rr-standalone">
+                  <div className="mb-1.5 flex items-center justify-between text-[12px] font-semibold text-ink-3">
+                    <span>轮次间独立房态事件（维修 / 占用 / 空房改房态）</span>
+                    <span className="num">{seg.rows.length} 条</span>
+                  </div>
+                  <ul className="space-y-1">
+                    {seg.rows.map((r) => (
+                      <li key={r.key}>
+                        <button
+                          type="button"
+                          onClick={() => setOpen(r)}
+                          data-testid={`rr-row-${r.key}`}
+                          className="tap relative flex w-full flex-wrap items-baseline gap-x-2.5 gap-y-0.5 rounded-lg border border-line bg-card px-3 py-2 text-left text-[13px] transition-colors hover:border-pine"
+                        >
+                          <span className="num shrink-0 text-[12px] font-semibold text-ink-3">{formatDateTime(r.at)}</span>
+                          <Badge tone={KIND_TONES[r.kind]}>{ROOM_RECORD_SHORT_LABELS[r.kind]}</Badge>
+                          <span className="shrink-0 font-bold text-ink">{r.action}</span>
+                          <span className="min-w-0 flex-1 text-ink-2">{r.text}</span>
+                          <span className="shrink-0 text-[12px] text-ink-3">· {r.operator}</span>
+                        </button>
+                      </li>
+                    ))}
+                  </ul>
+                </div>
+              );
+            }
+            const meta = CYCLE_META[seg.status];
+            const isCollapsed = !!collapsed[seg.id];
+            return (
+              <section key={seg.id} className={cn('overflow-hidden rounded-[14px] border border-line shadow-xs', meta.card)} data-testid={`rr-cycle-${seg.round}`}>
+                <button
+                  type="button"
+                  onClick={() => toggleBlock(seg.id)}
+                  className={cn(
+                    'tap relative flex w-full flex-wrap items-center justify-between gap-2 px-4 py-2.5 text-left transition-colors hover:bg-paper-2/50',
+                    !isCollapsed && 'border-b border-line',
+                  )}
+                >
+                  <div className="min-w-0 space-y-0.5">
+                    <div className="flex flex-wrap items-center gap-2">
+                      <span className="text-[14px] font-bold text-ink">第 {seg.round} 轮</span>
+                      <Badge tone={meta.tone}>{meta.label}</Badge>
+                      {seg.tags.length > 0 && <span className="num text-[13px] font-semibold text-ink">手牌 {seg.tags.join('、')}</span>}
+                    </div>
+                    <p className="num text-[12px] text-ink-3">{spanText(seg)}</p>
+                  </div>
+                  <span className="inline-flex shrink-0 items-center gap-1 text-[12.5px] font-semibold text-pine">
+                    {isCollapsed ? (
+                      <>
+                        展开 {seg.rows.length} 条 <ChevronRight className="size-3.5" aria-hidden />
+                      </>
+                    ) : (
+                      <>
+                        收起 ({seg.rows.length} 条) <ChevronDown className="size-3.5" aria-hidden />
+                      </>
+                    )}
+                  </span>
+                </button>
+                {!isCollapsed && (
+                  <ol className="relative space-y-1 px-4 py-2.5 before:absolute before:top-4 before:bottom-4 before:left-[23px] before:w-[2px] before:bg-line">
+                    {seg.rows.map((r) => (
+                      <li key={r.key} className="relative pl-5">
+                        <span className={cn('absolute top-3 left-[4px] size-2 rounded-full ring-2 ring-card', meta.dot)} aria-hidden />
+                        <button
+                          type="button"
+                          onClick={() => setOpen(r)}
+                          data-testid={`rr-row-${r.key}`}
+                          className="tap relative flex w-full flex-wrap items-baseline gap-x-2.5 gap-y-0.5 rounded-lg px-2.5 py-1.5 text-left text-[13px] transition-colors hover:bg-paper-2/80"
+                        >
+                          <span className="num w-[96px] shrink-0 text-[12px] font-semibold text-ink-3">{formatDateTime(r.at)}</span>
+                          <Badge tone={KIND_TONES[r.kind]}>{ROOM_RECORD_SHORT_LABELS[r.kind]}</Badge>
+                          <span className="shrink-0 font-bold text-ink">{r.action}</span>
+                          <span className="min-w-0 flex-1 text-ink-2">{r.text}</span>
+                          <span className="shrink-0 text-[12px] text-ink-3">· {r.operator}</span>
+                        </button>
+                      </li>
+                    ))}
+                  </ol>
+                )}
+              </section>
+            );
+          })}
+        </div>
+      )}
       {open && <RecordDetail row={open} onClose={() => setOpen(null)} />}
     </div>
   );
 }
 
-/**
- * 记录查询的窗口（店主 2026-12-13）：盖在房态页上。room 有值只看那一间（标题旁的「只看 …」点一下、或左下「查全部房间的记录」换到全店），
- * 没有就是全店的查询。弹窗开着时房态页的全页按键不接（Esc 只关最上面这一层）
- */
+/** 记录查询与统一「房态记录」弹窗：盖在房态页 / 台位页上，关掉回到原处 */
 export function RoomRecordsDialog({ room, onAllRooms, onClose }: { room: RecordsRoom | null; onAllRooms: () => void; onClose: () => void }) {
   return (
     <Dialog
@@ -300,11 +449,13 @@ export function RoomRecordsDialog({ room, onAllRooms, onClose }: { room: Records
           <span data-testid="rr-dialog-title">记录查询</span>
         )
       }
-      description={room ? '这间房的排房、下单、提醒、清扫，新的在上；点一行看详情' : '排房、下单、提醒、清扫的留痕：按时间、房号、手牌、操作人查，点一行看详情，能导出'}
+      description={
+        room ? '从开房 / 开台到清台 / 清洁完成按轮次清晰分段，含排房、下单、提醒与房态变更；点一行看详情' : '排房、下单、提醒、房态与清扫的全店留痕：按时间、房号、手牌、操作人查，点一行看详情，能导出'
+      }
     >
       {room ? (
         <>
-          <RoomRecordsOne key={room.spaceId ?? room.name} room={room} />
+          <RoomRecordsOne key={`${room.spaceId ?? 'none'}-${room.hotelRoomId ?? 'none'}-${room.name}`} room={room} />
           <button
             type="button"
             onClick={onAllRooms}

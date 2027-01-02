@@ -7,13 +7,13 @@
 import type { CheckoutDetail } from '@shared/checkout';
 import type { DeductionRule } from '@shared/deduction';
 import { DINING_OUTLET_LABELS, type DiningMenu, type PendingDish, type TableSessionDetail } from '@shared/dining';
-import { MAX_TABLE_ACTION_REASON, TABLE_HISTORY_LABELS, VOID_BLAME_LABELS, VOID_BLAMES, type TableHistory, type VoidBlame } from '@shared/dining-v8115';
+import { MAX_TABLE_ACTION_REASON, VOID_BLAME_LABELS, VOID_BLAMES, type VoidBlame } from '@shared/dining-v8115';
 import { voidBlockedText } from '@shared/frontdesk-v8117';
 import type { LineVoidGrantRequest } from '@shared/grants';
 import { formatYuan } from '@shared/money';
 import type { Permission } from '@shared/permissions';
 import type { WalletAuth } from '@shared/wallet-proof';
-import { api, ApiError, errorMessage } from '../../lib/api';
+import { api, ApiError } from '../../lib/api';
 import { serverNowMs } from '../../lib/serverClock';
 import { displayTimeZone, formatDateTime } from '../../lib/utils';
 import type { useAsk } from './deskKit';
@@ -78,6 +78,8 @@ export interface FlowCtx {
   paid: (d: CheckoutDetail, tableNames: string[]) => void;
   lastPaid: (tableId: number) => number | null;
   /** 在右栏看这张单的点菜单小票 */
+  /** 打开这一张桌的「桌台历史」分段弹窗（2027-01-02） */
+  openHistory: (table: { id: number; name: string }) => void;
   showReceipt: (sessionId: number) => void;
   /** 选中那一桌（tableId）的那张单：拼台的另一张、挂账的（挂账的 tableId 为 null） */
   pickBill: (tableId: number | null, bill: BillPick) => void;
@@ -302,21 +304,7 @@ export async function fixFlow(c: FlowCtx, t: Tile) {
   if (r) c.say(`${t.name} 设为维修中`, `${reason.trim()}，预计 ${formatDateTime(at.toISOString())} 恢复；修好了按 F8 选「恢复使用」`, t.id);
 }
 
-/** 桌台历史：最近的在上面，数字键选一条写进「刚刚」 */
+/** 桌台历史：打开按「开台 → 清台」分段展示的弹窗 */
 export async function histFlow(c: FlowCtx, t: Tile) {
-  let h: TableHistory;
-  try {
-    h = await api.get<TableHistory>(`/api/dining/tables/${t.id}/history`);
-  } catch (e) {
-    return c.say(`${t.name} 的历史没取到`, errorMessage(e), t.id, 'error');
-  }
-  if (!h.entries.length) return c.no(`${t.name} 还没有记录`);
-  const rows = h.entries.slice(0, 9);
-  const v = await c.kit.askFor({
-    title: `${t.name} · 桌台历史 · ${h.entries.length} 条`,
-    prompt: '最近的在上面；选一条写进「刚刚」，Esc 关掉',
-    options: rows.map((e, i) => ({ label: `${formatDateTime(e.at)} ${TABLE_HISTORY_LABELS[e.kind]}`, sub: `${e.text}${e.operatorName ? ` · ${e.operatorName}` : ''}`, value: String(i) })),
-  });
-  const e = v === null ? null : rows[Number(v)];
-  if (e) c.say(`${t.name} · ${formatDateTime(e.at)} ${TABLE_HISTORY_LABELS[e.kind]}`, `${e.text}${e.sessionNo ? ` · ${e.sessionNo}` : ''} · ${e.operatorName}`, t.id, 'warn');
+  c.openHistory({ id: t.id, name: t.name });
 }

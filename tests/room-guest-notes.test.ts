@@ -121,6 +121,17 @@ describe('手牌上次安排项目写的备注（店主 2026-12-16，docs/CRM_RO
       rows: [{ tagCode: a.tagCode, spaceId: spaceId.S723, itemId: massage, tier: 'standard', technicianId: tech['03'], callType: 'designated', note: '要女技师', expectedTotal: 98000 }],
     });
     expect(r.status, JSON.stringify(r.body)).toBe(200);
+    // 给这位客人的来访补一条前台备注，验证全康美部员工刷手牌时可看前台备注、会员档阶与上次项目备注，同时仍隐藏手机号与消费金额
+    expect(
+      (
+        await api(ctx.app, ctx.clerk, 'POST', `/api/frontdesk/visits/${a.visitId}/remarks`, {
+          clientKey: randomUUID(),
+          scope: 'single',
+          tag: '力度',
+          note: '按脚力度偏轻，茶水不加冰',
+        })
+      ).status,
+    ).toBe(200);
     const full = await lookup(a.tagCode);
     expect(full.itemNotes.map((n) => [n.room, n.item, n.note])).toEqual([
       ['S723 · 合成SPA 丙', ITEM, '要女技师'],
@@ -128,16 +139,19 @@ describe('手牌上次安排项目写的备注（店主 2026-12-16，docs/CRM_RO
     ]);
     expect(Date.parse(full.itemNotes[0]!.at)).toBeGreaterThanOrEqual(Date.parse(full.itemNotes[1]!.at));
 
-    // 康美部的账户（FT-13）：备注与房间照给，项目名称、账、消费不给
+    // 康美部的账户（2027-01-02 店主确认全员放开）：前台备注、会员档阶与上次项目备注（含项目名、房间）完整可见；
+    // 手机号、账单与消费金额继续隐藏并标明 spendHidden: true
     const mine = await lookup(a.tagCode, km);
     expect(mine.itemNotes.map((n) => [n.room, n.item, n.note])).toEqual([
-      ['S723 · 合成SPA 丙', null, '要女技师'],
-      ['S721 · 合成SPA 甲', null, '力度轻，肩颈怕痒'],
+      ['S723 · 合成SPA 丙', ITEM, '要女技师'],
+      ['S721 · 合成SPA 甲', ITEM, '力度轻，肩颈怕痒'],
     ]);
-    // 清成 0 的要标明是不给看（kang4-1）：页面照这个写「这个账号看不到」，不写「按摩项目 0 项」「备注 无」
-    expect(mine).toMatchObject({ billAmount: 0, memberGradeLabel: null, profile: { hidden: true, remark: '', massage: { amount: 0, count: 0 } } });
-    expect(full.profile.hidden).toBeUndefined();
-    expect(JSON.stringify(mine)).not.toContain(ITEM);
+    expect(mine).toMatchObject({
+      billAmount: 0,
+      memberGradeLabel: full.memberGradeLabel,
+      profile: { spendHidden: true, phone: null, remark: expect.stringContaining('按脚力度偏轻，茶水不加冰'), dining: { amount: 0, count: 0 }, massage: { amount: 0, count: 0 } },
+    });
+    expect(full.profile.spendHidden).toBeUndefined();
     await release('S723');
   });
 

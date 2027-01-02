@@ -154,13 +154,16 @@ test.describe('8.1.15 餐饮：桌台动作、台账退菜', () => {
       await expect(tile(SUB)).toHaveAttribute('data-state', 'fix');
       await expect(tile(SUB)).toContainText('E2E 桌腿松了');
 
-      // ⑥ 历史：维修、结账、并台、开台都在；然后恢复使用
+      // ⑥ 历史（2027-01-02 升级为按开台到清台分段弹窗）：维修、结账、并台、开台都在；然后恢复使用
       await page.keyboard.press('F8');
       await pick(/桌台历史/);
-      await expect(ask).toContainText(`${SUB} · 桌台历史`);
-      for (const label of ['维修', '结账', '并台', '开台']) await expect(page.getByTestId('ask-panel'), label).toContainText(label);
-      await expect(page.getByTestId('ask-panel')).toContainText(MAIN);
+      const historyDialog = page.getByRole('dialog');
+      await expect(historyDialog.getByTestId('table-history-title')).toContainText('桌台房态记录');
+      await expect(historyDialog.getByTestId('table-history-title')).toContainText(SUB);
+      for (const label of ['维修', '结账', '并台', '开台']) await expect(historyDialog, label).toContainText(label);
+      await expect(historyDialog).toContainText(MAIN);
       await page.keyboard.press('Escape');
+      await expect(page.locator('[role="dialog"]')).toHaveCount(0);
       await page.reload();
       await typeEnter(page, SUB);
       await page.keyboard.press('F8');

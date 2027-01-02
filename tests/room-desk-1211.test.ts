@@ -14,7 +14,7 @@ import type { InspectorBoard, RoomRecordsResult } from '../src/shared/room-cente
 import type { RoomCenterRules } from '../src/shared/room-center-rules';
 import { sweepRoomReminders } from '../src/server/modules/room-reminders';
 import { createStaff } from '../src/server/modules/staff';
-import { api, setup, type TestContext, waitForLockWaiters as lockWaiters } from './helpers';
+import { api, login, PASSWORD, setup, type TestContext, waitForLockWaiters as lockWaiters } from './helpers';
 import { payInCash, addItem, addTechnician } from './desk-kit';
 import { allowAllRoomMatrix, roomKit, importSpaces } from './room-kit';
 
@@ -578,10 +578,11 @@ test('需求 7 待清房指派、需求 9 记录查询', async ({ step }) => {
     expect(csv.status).toBe(200);
     expect(String(csv.body)).toContain('房间');
   });
-  await step('只看一间房（店主 2026-12-13）：四类合在一起按时间倒排、每行带类别；别的房间的不混进来；不带房间不能四类一起查；导出多一列类别', async () => {
-    // S503 排一位、设一条提醒；S501 上一条用例里排过、清扫过
+  await step('只看一间房（店主 2026-12-13；2027-01-02 合并房态记录并去重、全康美部员工可查）：四类合在一起按时间倒排、带 cycleRole，单类查询与全类一致，康美部可查可导出', async () => {
+    // S503 排一位、下钟、设一条提醒；S501 上一条用例里排过、清扫过
     const [g] = await enter();
     expect((await register('S503', { tagCode: g!.tagCode, technicianId: tech['01'] })).status).toBe(200);
+    await finishAll('S503');
     const remind = await post('S503', 'reminders', { visitId: g!.visitId, remindAt: new Date(Date.now() + 30 * 60_000).toISOString(), content: '只看这间房的提醒' });
     expect(remind.status, JSON.stringify(remind.body)).toBe(200);
     const one = await records('all', { space: String(spaceId.S503) });
@@ -589,8 +590,15 @@ test('需求 7 待清房指派、需求 9 记录查询', async ({ step }) => {
     expect(one.space).toBe(spaceId.S503);
     expect(one.rows.length).toBeGreaterThan(0);
     expect(one.rows.every((x) => x.room.includes('S503'))).toBe(true);
-    // 登记项目记一条排房、一条下单；这间房没派过清扫
-    expect(new Set(one.rows.map((x) => x.kind))).toEqual(new Set(['arrange', 'order', 'remind']));
+    // 登记在 kind=all 中按事件号去重（不再同时显示排房和下单两条重复登记），下钟记入下单、提醒记入提醒
+    const registerRows = one.rows.filter((x) => x.tags.includes(g!.tagCode) && x.action.startsWith('登记'));
+    expect(registerRows).toHaveLength(1);
+    expect(registerRows[0]!.kind).toBe('arrange');
+    expect(registerRows[0]!.cycleRole).toBe('open');
+    expect(one.rows.some((x) => /^e\d+o$/.test(x.key))).toBe(false);
+    expect(one.rows.some((x) => x.action === '下钟' && x.kind === 'order')).toBe(true);
+    // 登记在 kind=all 中按事件号去重，下钟记入下单、提醒记入提醒、前序 tidy 的清洁完成记入房态与清扫（四类齐全）
+    expect(new Set(one.rows.map((x) => x.kind))).toEqual(new Set(['arrange', 'order', 'remind', 'clean']));
     expect(one.rows.map((x) => x.at)).toEqual(
       one.rows
         .map((x) => x.at)
@@ -601,10 +609,19 @@ test('需求 7 待清房指派、需求 9 记录查询', async ({ step }) => {
     // 单看一类也能只看这一间：与合在一起时那一类的行一样
     const arrangeOnly = await records('arrange', { space: String(spaceId.S503) });
     expect(arrangeOnly.rows.map((x) => x.key)).toEqual(one.rows.filter((x) => x.kind === 'arrange').map((x) => x.key));
-    // 另一间房的四类里有清扫，没有 S503 的
+    // 另一间房的四类里有清扫及房态变更，没有 S503 的
     const other = await records('all', { space: String(spaceId.S501) });
     expect(other.rows.some((x) => x.kind === 'clean')).toBe(true);
+    expect(other.rows.some((x) => x.cycleRole === 'clean_done')).toBe(true);
     expect(other.rows.every((x) => x.room.includes('S501'))).toBe(true);
+    // 所有康美部员工均有权限查询与导出房态记录（2027-01-02 店主确认）
+    await createStaff(ctx.sql, { username: 'rd-km-rec', displayName: '康美查记录', role: 'clerk', position: 'kangmei.staff', password: PASSWORD, mustChangePassword: false });
+    const kmCookie = await login(ctx.app, 'rd-km-rec');
+    const kmList = await api(ctx.app, kmCookie, 'GET', `/api/room-center/records/list?kind=all&space=${spaceId.S503}&from=${one.from}&to=${one.to}`);
+    expect(kmList.status, JSON.stringify(kmList.body)).toBe(200);
+    expect((kmList.body as RoomRecordsResult).rows.length).toBe(one.rows.length);
+    const kmCsv = await api(ctx.app, kmCookie, 'GET', `/api/room-center/records/export.csv?kind=all&space=${spaceId.S503}&from=${one.from}&to=${one.to}`);
+    expect(kmCsv.status).toBe(200);
     // 四类合在一起只能看一间房
     const today = (await api(ctx.app, ctx.clerk, 'GET', '/api/business-day')).body.today as string;
     const whole = await api(ctx.app, ctx.clerk, 'GET', `/api/room-center/records/list?kind=all&from=${today}&to=${today}`);

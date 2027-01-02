@@ -8,11 +8,10 @@ import { OUTLET_VOID_PERMISSIONS } from '@shared/frontdesk-v8117';
 import type { Permission } from '@shared/permissions';
 import type { BookingDetail } from '@shared/bookings';
 import { cupLines } from '@shared/drink-cups';
-import { shiftDate } from '@shared/labels';
 import { formatYuan } from '@shared/money';
 import { ROOM_START_LABELS, ROOM_STATUSES, type RoomCard, type RoomCategoryView, type RoomOrder, type RoomStartMode, type RoomStatus } from '@shared/room-center';
 import type { RoomOrderHistory, RoomOrderLineView, RoomOrderView } from '@shared/room-orders';
-import { HOUSEKEEPING_LABELS, MAX_ROOM_TIMELINE_DAYS, MAX_STAY_GUESTS, type Housekeeping, type RoomBoardRoom } from '@shared/rooms';
+import { HOUSEKEEPING_LABELS, MAX_STAY_GUESTS, type Housekeeping, type RoomBoardRoom } from '@shared/rooms';
 import { MAX_USAGE_GUESTS } from '@shared/usages';
 import { formatTime } from '../../lib/utils';
 import type { FrontdeskOpType } from '../frontdesk/pending';
@@ -81,13 +80,6 @@ export const canVoidOrder = (o: Pick<RoomOrderView, 'outlet'>, can: (p: Permissi
 /** 点单记录里能撤的几行：客人还在店（没结账）、这一行没退、这个岗位能撤；新的在前 */
 export const voidableLines = (h: Pick<RoomOrderHistory, 'orders'>, can: (p: Permission) => boolean): { o: RoomOrderView; l: RoomOrderLineView }[] =>
   h.orders.filter((o) => o.visitOpen && canVoidOrder(o, can)).flatMap((o) => o.lines.filter((l) => l.status === 'posted').map((l) => ({ o, l })));
-
-/**
- * 「房间历史」（输 ls）为什么看不了（能看为 null）：康美部的账户（看板 statusOnly，FT-13）服务端不给（里面有客人、项目、技师），
- * 原来按钮照样亮着、点了才报 403「没取到」（试营业前排查，2026-12-31）。客房那一键看的是客房详情，照旧
- */
-export const historyWhy = (r: Pick<RoomCard, 'hotel' | 'spaceId'>, statusOnly: boolean): string | null =>
-  r.hotel ? null : r.spaceId === null ? '这间没有房间历史' : statusOnly ? '康美部的账户不看房间历史（带客人、项目和技师）；排房、下单、清扫的经过看「房态记录」' : null;
 
 // ── 地址上的筛选（R-13）：照柚子旧版房态（8.3.23 删了）认的那几样 ──
 
@@ -337,35 +329,3 @@ export const bookingCheckin = (bk: Pick<BookingDetail, 'arrivalTagCode' | 'guest
 
 /** 标出来的空房：空闲、同房型的客房 */
 export const bookingFits = (r: Pick<RoomCard, 'kind' | 'hotel'>, roomTypeName: string | null) => r.kind === 'hotel' && r.hotel?.status === 'vacant' && r.hotel.typeName === roomTypeName;
-
-// ── 客房详情的日子（R-21）：照旧版房间详情，止日不晚于今天、一次最多 MAX_ROOM_TIMELINE_DAYS 天 ──
-
-/**
- * 敲的起止日期：「2026-11-01 2026-11-30」「11-01~11-30」「2026-11-03」（只一天）；不写年份的按今年，算出来晚于今天的按去年。
- * 看不懂、不合规矩的给出原因
- */
-export function parseDateRange(raw: string, today: string): { from: string; to: string } | { error: string } {
-  const parts = raw
-    .trim()
-    .replace(/[／/.]/g, '-')
-    .split(/\s*(?:\s|~|～|至|到|—|–)\s*/)
-    .filter(Boolean);
-  if (parts.length < 1 || parts.length > 2) return { error: '输起止日期，例如 2026-11-01 2026-11-30' };
-  const day = (t: string): string | null => {
-    const m = t.match(/^(?:(\d{4})-)?(\d{1,2})-(\d{1,2})$/);
-    if (!m) return null;
-    const pad = (n: string) => n.padStart(2, '0');
-    const at = (y: string) => `${y}-${pad(m[2]!)}-${pad(m[3]!)}`;
-    let d = at(m[1] ?? today.slice(0, 4));
-    if (!m[1] && d > today) d = at(String(Number(today.slice(0, 4)) - 1));
-    const ms = Date.parse(`${d}T00:00:00Z`);
-    return Number.isNaN(ms) || new Date(ms).toISOString().slice(0, 10) !== d ? null : d;
-  };
-  const from = day(parts[0]!);
-  const to = parts[1] ? day(parts[1]) : from;
-  if (!from || !to) return { error: '日期看不懂，例如 2026-11-01 或 11-01' };
-  if (from > to) return { error: '开始日期不能晚于结束日期' };
-  if (to > today) return { error: '结束日期不能晚于今天' };
-  if (shiftDate(from, MAX_ROOM_TIMELINE_DAYS - 1) < to) return { error: `一次最多查 ${MAX_ROOM_TIMELINE_DAYS} 天` };
-  return { from, to };
-}

@@ -760,8 +760,10 @@ export interface RoomGuestSpend {
 
 /** 需求 4：手牌、姓名之外的几样——性别（按入场的区）、联系方式（会员的手机号，打码）、这次在店的消费（餐饮娱乐、按摩项目两类）、前台登记的备注（原样） */
 export interface RoomGuestProfile {
-  /** 这个账号不给看联系方式、这次的消费与前台备注（FT-13，arrangeOnlyGuest）：页面写明看不到，不写成「0 项」「无」（kang4-1，试营业前排查 2026-12-31） */
+  /** 这个账号不给看联系方式、这次的消费与前台备注（旧口径保留兼容） */
   hidden?: boolean;
+  /** 只隐藏消费金额与手机号，照常展示前台备注、客人偏好与会员档阶（康美部全员可见备注，2027-01-02） */
+  spendHidden?: boolean;
   gender: string;
   phone: string | null;
   dining: RoomGuestSpend;

@@ -6,7 +6,7 @@ import { useEffect, useMemo, useRef } from 'react';
 import { keepPreviousData, useQuery, useQueryClient } from '@tanstack/react-query';
 import type { ClockroomBoard } from '@shared/clockroom';
 import type { TagByCard } from '@shared/frontdesk-risk';
-import type { RoomCard, RoomCenterBoard, RoomHistory } from '@shared/room-center';
+import type { RoomCard, RoomCenterBoard } from '@shared/room-center';
 import { api } from '../../lib/api';
 import { useLivePoll } from '../../lib/livePoll';
 import { useSession } from '../../lib/session';
@@ -44,8 +44,6 @@ export function useAssignClock({ no, fail }: Pick<RoomTalk, 'no' | 'fail'>, load
   };
 }
 
-const historyKey = (spaceId: number | null) => ['room-center', 'history', spaceId] as const;
-
 /** 多台终端同时登记、退房、改房态：看板多久刷新一次 */
 const ROOM_CENTER_REFRESH_MS = 10_000;
 
@@ -75,9 +73,6 @@ export function useClockFollowsRooms(rooms: readonly RoomCard[], refetch: () => 
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [sig, on]);
 }
-
-export const useRoomHistory = (spaceId: number | null) =>
-  useQuery({ queryKey: historyKey(spaceId), queryFn: () => api.get<RoomHistory>(`/api/room-center/rooms/${spaceId}/history`), enabled: spaceId !== null });
 
 /** 房态中心动过以后别的页面也要跟着变的几份数据：钟房看板、客房看板与平面图（都在 ['rooms'] 下）、派对房看板 */
 export function useRefreshRoomCenter() {

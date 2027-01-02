@@ -70,6 +70,7 @@ import { DetailBox, LeisureRulesBox, RecentBox, SpaceCard, statusOf, TodayBox } 
 import { askNote, askRepairUntil } from './roomDeskModel';
 import { LeisureSwitch } from './LeisureSwitch';
 import { DeskSideDrawer, DeskSideToggle } from './DeskSideDrawer';
+import { RoomRecordsDialog, type RecordsRoom } from './RoomRecordsPanel';
 import { keyed, noKeys } from '../../lib/keysMode';
 import { useUsageOp } from './usageOps';
 
@@ -173,6 +174,8 @@ export function LeisureDeskPage() {
   const [recent, setRecent] = useState<Recent | null>(null);
   /** 平板竖屏 / 窄屏（< 1024px）右侧抽屉是否打开 */
   const [drawerOpen, setDrawerOpen] = useState(false);
+  /** 单台或全店「房态记录」弹窗（2027-01-02 补齐台位入口，与房间统一分段展示） */
+  const [records, setRecords] = useState<'all' | RecordsRoom | null>(null);
   const maintOf = (s: Space) => statusOf(s, roomOf.get(s.id)) === 'maintenance';
   const freeIn = (list: Space[]) => list.filter((s) => !s.usage && !s.transfer && !maintOf(s));
   const today = useMemo(
@@ -887,7 +890,7 @@ export function LeisureDeskPage() {
               no(`选中了刚才那一台：${s.code}`);
             }}
           />
-          {sel && <DetailBox space={sel} room={roomOf.get(sel.id)} now={now} acts={acts} canSetup={canSetup} />}
+          {sel && <DetailBox space={sel} room={roomOf.get(sel.id)} now={now} acts={acts} canSetup={canSetup} onRecords={() => setRecords({ spaceId: sel.id, name: sel.code, hotel: false })} />}
           <TodayBox list={today} />
           <LeisureRulesBox />
         </DeskSideDrawer>
@@ -973,6 +976,7 @@ export function LeisureDeskPage() {
           )}
         </div>
       </footer>
+      {records && <RoomRecordsDialog room={records === 'all' ? null : records} onAllRooms={() => setRecords('all')} onClose={() => setRecords(null)} />}
     </div>
   );
 }
