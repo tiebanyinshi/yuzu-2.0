@@ -101,7 +101,7 @@ describe('样式换算、颜色与主题变量（docs/STUDIO_MP.md 第 1、3 节
       fonts: { zh: 'serif', en: 'serif' },
     });
     expect(css).toContain('--bg:#FAF6EF;');
-    expect(css).toContain('--card-a:#5B4432;');
+    expect(css).toContain('--card-a:#20160F;');
     expect(css).not.toContain('--wood:var(');
     expect(css).toContain("--font-zh:'Songti SC'");
     expect(css).toContain('--font-en:Georgia');
@@ -135,9 +135,9 @@ describe('五份官方样例逐份核对（tests/fixtures/studio/mp/01..05.json�
     expect(rendered).not.toBeNull();
     expect(rendered.nodes.map((n) => [n.id, n.type, n.blockSlot])).toEqual([
       ['home-banner', 'block', 'banner'],
-      ['home-store', 'block', 'store'],
-      ['home-pillars', 'frame', ''],
+      ['home-jumps', 'frame', ''],
       ['home-services', 'frame', ''],
+      ['home-store', 'block', 'store'],
     ]);
     expect(rendered.bannerProps).toMatchObject({ shade: 0.2, wordmark: true, autoplay: true });
     expect(rendered.storeProps).toMatchObject({ cardBg: 'var(--surface)', buttons: true });
@@ -149,17 +149,22 @@ describe('五份官方样例逐份核对（tests/fixtures/studio/mp/01..05.json�
     }
 
     const byId = Object.fromEntries(all.map((n) => [n.id, n]));
-    // 三块业务：不换行横排 gap=8 -> 16rpx，前两个带 margin-right:16rpx，最后一个不带
-    expect(byId['home-taste']!.style).toContain('flex:1 1 0%;min-width:0;');
-    expect(byId['home-taste']!.style).toContain('margin-right:16rpx;');
-    expect(byId['home-wellness']!.style).toContain('margin-right:16rpx;');
-    expect(byId['home-exp']!.style).not.toContain('margin-right:');
+    // 预约 / 行程 / 会籍：不换行横排 gap=8 -> 16rpx，前两个带 margin-right:16rpx，最后一个不带
+    expect(byId['home-book']!.style).toContain('flex:1 1 0%;min-width:0;');
+    expect(byId['home-book']!.style).toContain('margin-right:16rpx;');
+    expect(byId['home-trip']!.style).toContain('margin-right:16rpx;');
+    expect(byId['home-level']!.style).not.toContain('margin-right:');
+    expect(byId['home-book']!.action).toEqual({ action: 'open.page', arg: 'booking' });
+    expect(byId['home-trip']!.action).toEqual({ action: 'open.page', arg: 'trip' });
+    expect(byId['home-level']!.action).toEqual({ action: 'open.page', arg: 'member-level' });
 
-    // 服务入口：换行横排 gap=11 -> 22rpx，内层包 width:calc(100% + 22rpx) 负外边距，4 个 152rpx 卡片一行排满
-    expect(byId['home-services-grid']!.innerWrapStyle).toContain('width:calc(100% + 22rpx);margin-right:-22rpx;margin-bottom:-22rpx;');
-    expect(byId['home-code']!.style).toContain('width:152rpx;');
-    expect(byId['home-code']!.style).toContain('margin-right:22rpx;margin-bottom:22rpx;');
-    expect(byId['home-code']!.action).toEqual({ action: 'open.page', arg: 'code' });
+    // 常用服务：五个入口一行排开，不换行，gap=8 -> 16rpx
+    expect(byId['home-prices']!.style).toContain('flex:1 1 0%;min-width:0;');
+    expect(byId['home-prices']!.style).toContain('margin-right:16rpx;');
+    expect(byId['home-support']!.style).not.toContain('margin-right:');
+    expect(byId['home-prices']!.action).toEqual({ action: 'open.page', arg: 'prices' });
+    expect(byId['home-food']!.action).toEqual({ action: 'open.page', arg: 'food' });
+    expect(byId['home-support']!.action).toEqual({ action: 'open.page', arg: 'support' });
   });
 
   it('02-member-default：会员卡功能块渐变色与 8 个宫格入口动作', () => {
@@ -173,14 +178,18 @@ describe('五份官方样例逐份核对（tests/fixtures/studio/mp/01..05.json�
       .filter((n) => n.hasAction)
       .map((n) => `${n.action!.action}:${n.action!.arg}`);
     expect(actions).toEqual([
+      'open.page:member-level',
+      'open.page:trip',
+      'open.page:code',
+      'open.page:support',
+      'open.page:recharge',
+      'open.page:ledger',
       'open.page:coupons',
       'open.page:benefits',
-      'open.page:ledger',
-      'open.page:recharge',
-      'open.page:bookings',
       'open.page:invite',
       'open.page:coupon-center',
-      'open.page:code',
+      'open.page:prices',
+      'open.page:guide',
     ]);
   });
 
@@ -417,7 +426,7 @@ describe('定时发布前台刷新、缓存兜底与解绑清理（studio.ts + A
     serverLayout = { id: 10, version: 1, publishedAt: new Date().toISOString(), doc: f1 };
     appOptions!.onShow!();
     await vi.waitFor(() => expect(page.data.studioScreen).not.toBeNull());
-    expect(page.data.themeStyle).toContain('--bg:#F5F1EA;');
+    expect(page.data.themeStyle).toContain('--bg:#EEE8DD;');
 
     // 3. 再次进页面（Page.onShow），id 仍是 10：重新问了网关，但不重复触发 studioScreen 重绘闪烁
     await new Promise((r) => setTimeout(r, 60));

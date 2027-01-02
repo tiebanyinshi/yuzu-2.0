@@ -387,25 +387,25 @@ export const MP_SURFACE: StudioSurfaceDef = {
     { key: 'member', label: '会员页（我的）', hint: '会员卡（等级、余额、会员码）与各个入口；会员的数据照旧由小程序取', background: '$bg' },
   ],
   colors: [
-    { key: 'bg', label: '页面底色', default: '#F5F1EA' },
-    { key: 'surface', label: '卡片底色', default: '#FCFAF6' },
-    { key: 'ink', label: '主文字', default: '#1C1A17' },
-    { key: 'muted', label: '次要文字', default: '#776C60' },
-    { key: 'line', label: '细线', default: '#E0D7C9' },
-    { key: 'wood', label: '主色', default: '#937051' },
+    { key: 'bg', label: '页面底色', default: '#EEE8DD' },
+    { key: 'surface', label: '卡片底色', default: '#FEFCF9' },
+    { key: 'ink', label: '主文字', default: '#1A1511' },
+    { key: 'muted', label: '次要文字', default: '#7B7064' },
+    { key: 'line', label: '细线', default: '#E2D7C7' },
+    { key: 'wood', label: '主色', default: '#916E4F' },
     { key: 'wood2', label: '辅色', default: '#AD8E69' },
     { key: 'wood3', label: '浅木色', default: '#C4A67E' },
     { key: 'wood4', label: '更浅木色', default: '#D2B993' },
     { key: 'wood5', label: '浅底', default: '#E4D0B3' },
-    { key: 'wood6', label: '卡片浅底', default: '#EBDECA' },
+    { key: 'wood6', label: '卡片浅底', default: '#EFE8DC' },
     { key: 'organic', label: '概念色：有机（绿）', default: '#5D6B3B' },
     { key: 'relax', label: '概念色：放松（蓝）', default: '#4E6B82' },
     { key: 'energy', label: '概念色：活力（橙）', default: '#B5532F' },
     { key: 'danger', label: '出错', default: '#A6452F' },
-    { key: 'cardA', label: '会员卡深色', default: '#5B4432' },
-    { key: 'cardB', label: '会员卡浅色', default: '#937051' },
-    { key: 'cardInk', label: '会员卡上的字', default: '#FBF6EE' },
-    { key: 'cardMuted', label: '会员卡上的次要字', default: '#E2CFB2' },
+    { key: 'cardA', label: '会员卡深色', default: '#20160F' },
+    { key: 'cardB', label: '会员卡浅色', default: '#3E2D20' },
+    { key: 'cardInk', label: '会员卡上的字', default: '#FAF4E8' },
+    { key: 'cardMuted', label: '会员卡上的次要字', default: '#DFC8A6' },
   ],
   fonts: {
     zh: [
@@ -536,7 +536,8 @@ function defaultEmenuDoc(): StudioDoc {
 }
 
 // ───────────────────────── 小程序的默认版面 ─────────────────────────
-// 照小程序现在的首页、「我的」排的：一段一段往下排（整屏竖排）。小程序线照这一份做「没发布过时」的样子也可以，
+// 照小程序现在的首页、「我的」排的：一段一段往下排（整屏竖排）。首页是版头、预约 / 行程 / 会籍、常用服务、门店信息；
+// 「我的」是会员卡、会籍与行程、常用会员服务。小程序线照这一份做「没发布过时」的样子也可以，
 // 自己原来的页面也可以（docs/STUDIO_MP.md 第 6 节）。
 
 const at = (x: number, y: number, w: number, h: number) => ({ x, y, w, h, rotate: 0, opacity: 1, hidden: false, locked: false });
@@ -599,15 +600,25 @@ const entry = (id: string, icon: string, label: string, page: string): StudioFra
     ],
     { layout: flow('column', 6, [16, 4, 14, 4], 'center', 'center'), sizing: { w: 'fixed', h: 'fixed' }, action: { action: 'open.page', arg: page } },
   );
-/** 三块业务（品牌书）：英文大写小标题 + 中文名 */
-const pillar = (id: string, en: string, zh: string, color: string, page: string): StudioFrameNode =>
+/** 首页上能点的一块：预约、行程、会籍 */
+const jump = (id: string, title: string, hint: string, page: string): StudioFrameNode =>
+  card(id, title, 0, 88, [txt(`${id}-t`, '标题', title, title, 15, { weight: 600 }), txt(`${id}-h`, '说明', hint, hint, 12, { color: '$muted' })], {
+    layout: flow('column', 4, [14, 12, 14, 12], 'start', 'center'),
+    sizing: { w: 'fill', h: 'fixed' },
+    action: { action: 'open.page', arg: page },
+  });
+/** 五个常用入口：一行排开，宽撑满 */
+const tile = (id: string, icon: string, label: string, page: string): StudioFrameNode =>
   card(
     id,
-    zh,
+    label,
     0,
-    96,
-    [txt(`${id}-en`, '英文', en, en, 10, { font: 'en', weight: 700, letterSpacing: 0.1, color: '$cardInk' }), txt(`${id}-zh`, '中文', zh, zh, 15, { weight: 500, color: '$cardInk' })],
-    { fill: color, stroke: null, strokeWidth: 0, layout: flow('column', 6, [18, 12, 18, 12], 'start', 'end'), sizing: { w: 'fill', h: 'fixed' }, action: { action: 'open.page', arg: page } },
+    84,
+    [
+      { ...txt(`${id}-ic`, '图标', icon, '', 18, { align: 'center', color: '$wood', weight: 700 }), sizing: { w: 'fill', h: 'hug' } },
+      { ...txt(`${id}-lb`, '名字', label, '', 11, { align: 'center', color: '$muted' }), sizing: { w: 'fill', h: 'hug' } },
+    ],
+    { layout: flow('column', 4, [12, 2, 12, 2], 'center', 'center'), sizing: { w: 'fill', h: 'fixed' }, action: { action: 'open.page', arg: page } },
   );
 /** 只管排版的容器：没有底色和边框，宽度撑满、高度跟内容 */
 const plainFrame = (id: string, name: string, w: number, layout: StudioLayout, children: StudioNode[]): StudioFrameNode => ({
@@ -635,37 +646,44 @@ const section = (id: string, name: string, eyebrow: string, title: string, body:
 const entryGrid = (id: string, entries: StudioNode[]): StudioFrameNode => plainFrame(id, '入口', 339, flow('row', 11, [0, 0, 0, 0], 'start', 'start', true), entries);
 
 function defaultMpDoc(): StudioDoc {
-  const pillars = plainFrame('home-pillars', '三块业务', 375, flow('row', 8, [20, 18, 4, 18], 'start'), [
-    pillar('home-taste', 'TASTE', '美食餐饮', '$energy', 'food'),
-    pillar('home-wellness', 'WELLNESS', '按摩疗愈', '$relax', 'booking'),
-    pillar('home-exp', 'EXPERIENCE', '日常娱乐', '$organic', 'guide'),
+  const jumps = plainFrame('home-jumps', '预约与行程', 375, flow('row', 8, [16, 18, 4, 18], 'stretch'), [
+    jump('home-book', '预约', '技师 / 包房', 'booking'),
+    jump('home-trip', '行程', '在店与预约', 'trip'),
+    jump('home-level', '会籍', '等级与权益', 'member-level'),
   ]);
   const services = section(
     'home-services',
-    '服务',
+    '常用服务',
     'SERVICES',
-    '服务',
-    entryGrid('home-services-grid', [
-      entry('home-code', '码', '会员码', 'code'),
-      entry('home-prices', '价', '价目表', 'prices'),
-      entry('home-guide', '导', '楼层导览', 'guide'),
-      entry('home-coupons', '券', '我的券', 'coupons'),
+    '常用服务',
+    plainFrame('home-services-grid', '入口', 339, flow('row', 8, [0, 0, 0, 0], 'stretch'), [
+      tile('home-prices', '价', '门店价目', 'prices'),
+      tile('home-food', '餐', '扫码点餐', 'food'),
+      tile('home-coupons', '券', '我的券包', 'coupons'),
+      tile('home-guide', '导', '楼层导览', 'guide'),
+      tile('home-support', '服', '官方客服', 'support'),
     ]),
   );
+  const memberShortcuts = plainFrame('member-shortcuts', '会籍与行程', 375, flow('row', 8, [16, 18, 4, 18], 'stretch'), [
+    jump('member-level', '会籍', '等级与权益', 'member-level'),
+    jump('member-trip', '行程', '在店与预约', 'trip'),
+    jump('member-code', '会员码', '到店核销', 'code'),
+    jump('member-support', '客服', '在线咨询', 'support'),
+  ]);
   const memberEntries = section(
     'member-entries',
-    '我的入口',
+    '常用会员服务',
     'MY TOUCHILL',
-    '我的',
+    '常用会员服务',
     entryGrid('member-entries-grid', [
-      entry('member-coupons', '券', '我的券', 'coupons'),
-      entry('member-benefits', '益', '会员权益', 'benefits'),
-      entry('member-ledger', '账', '账单流水', 'ledger'),
-      entry('member-recharge', '充', '充值', 'recharge'),
-      entry('member-bookings', '约', '我的预约', 'bookings'),
+      entry('member-recharge', '充', '在线充值', 'recharge'),
+      entry('member-ledger', '账', '透明流水', 'ledger'),
+      entry('member-coupons', '券', '券包转赠', 'coupons'),
+      entry('member-benefits', '益', '本月可享', 'benefits'),
       entry('member-invite', '邀', '邀请好友', 'invite'),
       entry('member-center', '领', '领券中心', 'coupon-center'),
-      entry('member-code', '码', '会员码', 'code'),
+      entry('member-prices', '价', '门店价目', 'prices'),
+      entry('member-guide', '导', '楼层导览', 'guide'),
     ]),
   );
   const activityTitle = txt('activity-title', '活动标题', '本季活动', 'This season', 22, { weight: 600, align: 'center' });
@@ -704,16 +722,16 @@ function defaultMpDoc(): StudioDoc {
         layout: flow('column', 0, [0, 0, 24, 0], 'stretch'),
         nodes: [
           mpBlock('home-banner', 'mp.banner', '版头大图', 375, 300, { shade: 0.2, wordmark: true, autoplay: true }),
-          mpBlock('home-store', 'mp.store', '门店信息', 375, 280, { card: '$surface', buttons: true }),
-          pillars,
+          jumps,
           services,
+          mpBlock('home-store', 'mp.store', '门店信息', 375, 280, { card: '$surface', buttons: true }),
         ],
       },
       activity: { background: '$bg', layout: flow('column', 16, [120, 24, 24, 24], 'center'), nodes: [activityTitle, activityNote, backHome] },
       member: {
         background: '$bg',
         layout: flow('column', 0, [0, 0, 24, 0], 'stretch'),
-        nodes: [mpBlock('member-card', 'mp.memberCard', '会员卡', 375, 220, { from: '$cardA', to: '$cardB', ink: '$cardInk' }), memberEntries],
+        nodes: [mpBlock('member-card', 'mp.memberCard', '会员卡', 375, 220, { from: '$cardA', to: '$cardB', ink: '$cardInk' }), memberShortcuts, memberEntries],
       },
     },
   };
