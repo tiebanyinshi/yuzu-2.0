@@ -80,7 +80,11 @@ async function restore(before: ItemRoomGroupsAdmin) {
       const allItems = (await call<Catalog>('get', '/api/catalog?all=1')).items;
       for (const id of toDeactivate) {
         const item = allItems.find((x) => x.id === id);
-        if (item?.active && !item.catalogManaged) await call('put', `/api/items/${id}`, { ...bodyOf(item), active: false });
+        // 有旧分类可迁回时只停用非价目表项目；当通道开始前原本无项目分类（fallbackGroupId === null）时，
+        // 本次用例新激活价目表建出的项目也需停用，才能把自动补建的临时分类清空并删净
+        if (item?.active && (!item.catalogManaged || fallbackGroupId === null)) {
+          await call('put', `/api/items/${id}`, { ...bodyOf(item), active: false });
+        }
       }
       now = await call('get', URL);
     }
@@ -109,7 +113,9 @@ async function restore(before: ItemRoomGroupsAdmin) {
         });
       }
     }
-    if (now.groups.map((g) => g.id).join() !== before.groups.map((g) => g.id).join()) now = await call('put', `${URL}/order`, { ids: before.groups.map((g) => g.id) });
+    if (before.groups.length > 0 && now.groups.map((g) => g.id).join() !== before.groups.map((g) => g.id).join()) {
+      now = await call('put', `${URL}/order`, { ids: before.groups.map((g) => g.id) });
+    }
     expect(groupsOf(now), '用例留下了按摩项目分类').toEqual(groupsOf(before));
   } finally {
     await dispose();
