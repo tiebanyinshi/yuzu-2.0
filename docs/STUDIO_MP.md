@@ -165,8 +165,8 @@
 
 `open.page` 的 `arg`：
 
-- `home`、`prices`、`guide`、`me`：tabBar 的页；
-- `code`、`coupons`、`coupon-center`、`benefits`、`ledger`、`recharge`、`invite`、`food`、`booking`、`bookings`：对应 `pages/<名>/index`；
+- `home`、`trip`、`member-level`、`me`：tabBar 的页；
+- `code`、`coupons`、`coupon-center`、`benefits`、`ledger`、`recharge`、`invite`、`food`、`booking`、`bookings`、`support`：对应 `pages/<名>/index`；
 - `activity`：按版面画的活动页（小程序线新加一页，或在已有的页里显示 `activity` 这一屏）。
 
 认不出的 `action` 或 `arg`：点了不做事。

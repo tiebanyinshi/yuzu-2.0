@@ -352,10 +352,13 @@ export const EMENU_SURFACE: StudioSurfaceDef = {
 /** 小程序能打开的页（与 miniprogram/src/app.json 的页对应；activity 是工作台里排的活动页） */
 const MP_PAGES = [
   { value: 'home', label: '首页' },
+  { value: 'trip', label: '行程' },
+  { value: 'member-level', label: '会籍' },
   { value: 'activity', label: '活动页（工作台里排的）' },
   { value: 'prices', label: '价目表' },
   { value: 'guide', label: '楼层导览' },
   { value: 'me', label: '我的' },
+  { value: 'support', label: '客服咨询' },
   { value: 'code', label: '会员码' },
   { value: 'coupons', label: '我的券' },
   { value: 'coupon-center', label: '领券中心' },
@@ -384,17 +387,17 @@ export const MP_SURFACE: StudioSurfaceDef = {
     { key: 'member', label: '会员页（我的）', hint: '会员卡（等级、余额、会员码）与各个入口；会员的数据照旧由小程序取', background: '$bg' },
   ],
   colors: [
-    { key: 'bg', label: '页面底色（米白）', default: '#F5F1EA' },
+    { key: 'bg', label: '页面底色', default: '#F5F1EA' },
     { key: 'surface', label: '卡片底色', default: '#FCFAF6' },
     { key: 'ink', label: '主文字', default: '#1C1A17' },
     { key: 'muted', label: '次要文字', default: '#776C60' },
     { key: 'line', label: '细线', default: '#E0D7C9' },
-    { key: 'wood', label: '主色（木色）', default: '#937051' },
-    { key: 'wood2', label: '木色 2', default: '#AD8E69' },
-    { key: 'wood3', label: '木色 3', default: '#C4A67E' },
-    { key: 'wood4', label: '木色 4', default: '#D2B993' },
-    { key: 'wood5', label: '木色 5', default: '#E4D0B3' },
-    { key: 'wood6', label: '木色 6', default: '#EBDECA' },
+    { key: 'wood', label: '主色', default: '#937051' },
+    { key: 'wood2', label: '辅色', default: '#AD8E69' },
+    { key: 'wood3', label: '浅木色', default: '#C4A67E' },
+    { key: 'wood4', label: '更浅木色', default: '#D2B993' },
+    { key: 'wood5', label: '浅底', default: '#E4D0B3' },
+    { key: 'wood6', label: '卡片浅底', default: '#EBDECA' },
     { key: 'organic', label: '概念色：有机（绿）', default: '#5D6B3B' },
     { key: 'relax', label: '概念色：放松（蓝）', default: '#4E6B82' },
     { key: 'energy', label: '概念色：活力（橙）', default: '#B5532F' },
@@ -665,8 +668,8 @@ function defaultMpDoc(): StudioDoc {
       entry('member-code', '码', '会员码', 'code'),
     ]),
   );
-  const activityTitle = txt('activity-title', '活动标题', '活动页还没有排', 'Coming soon', 22, { weight: 600, align: 'center' });
-  const activityNote = txt('activity-note', '说明', '在工作台里放海报、文字、按钮，发布以后这里就是新的活动页。', 'Posters, text and buttons go here.', 13, { align: 'center', color: '$muted' });
+  const activityTitle = txt('activity-title', '活动标题', '本季活动', 'This season', 22, { weight: 600, align: 'center' });
+  const activityNote = txt('activity-note', '说明', '把海报、时间和按钮排在这里。', 'Posters, dates and buttons go here.', 13, { align: 'center', color: '$muted' });
   const backHome: StudioButtonNode = {
     type: 'button',
     id: 'activity-home',

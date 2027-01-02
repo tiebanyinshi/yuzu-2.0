@@ -28,6 +28,7 @@ import {
 import {
   componentUses,
   defaultStudioDoc,
+  isFlow,
   isLayoutNode,
   isPageNode,
   SHADOWS,
@@ -51,6 +52,8 @@ import {
   canAddNode,
   componentIdOf,
   findNode,
+  freezeFrameToFree,
+  freezeScreenToFree,
   geometryRules,
   makeBlock,
   makeButton,
@@ -68,6 +71,7 @@ import {
   round1,
   screenOf,
   TEXT_PRESETS,
+  type Box,
 } from './model';
 
 const SHADOW_LABELS: Record<(typeof SHADOWS)[number], string> = { none: '无', sm: '轻', md: '中', lg: '重' };
@@ -84,7 +88,7 @@ export function PanelTitle({ children, aside }: { children: ReactNode; aside?: R
 export function Row({ label, children, narrow }: { label: string; children: ReactNode; narrow?: boolean }) {
   return (
     <label className="flex items-center gap-2 text-[12.5px]">
-      <span className={cn('shrink-0 whitespace-nowrap text-ink-3', narrow ? 'w-7' : 'w-16')}>{label}</span>
+      <span className={cn('shrink-0 text-ink-3', narrow ? 'w-7 whitespace-nowrap' : 'min-w-16 max-w-[46%] leading-snug')}>{label}</span>
       <div className="flex min-w-0 flex-1 items-center gap-1.5">{children}</div>
     </label>
   );
@@ -397,7 +401,7 @@ export function InsertPanel({
   return (
     <div className="space-y-4" data-testid="studio-insert">
       <div data-testid="studio-insert-texts">
-        <PanelTitle aside={<span className="text-[12px] text-ink-3">起始页、菜单页都能加</span>}>文字</PanelTitle>
+        <PanelTitle aside={<span className="text-[12px] text-ink-3">{phone ? '这一屏都能加' : '起始页、菜单页都能加'}</span>}>文字</PanelTitle>
         <textarea
           className={cn(inputCls, 'h-16 resize-none py-1.5')}
           value={quickZh}
@@ -583,7 +587,7 @@ export function ThemePanel({ doc, surface, onChange }: { doc: StudioDoc; surface
       <div>
         <PanelTitle
           aside={
-            <button type="button" className="text-[12px] text-pine hover:underline" onClick={() => onChange((d) => ({ ...d, theme: defaultStudioDoc(surface.key).theme }))}>
+            <button type="button" className="shrink-0 whitespace-nowrap text-[12px] text-pine hover:underline" onClick={() => onChange((d) => ({ ...d, theme: defaultStudioDoc(surface.key).theme }))}>
               恢复默认
             </button>
           }
@@ -630,7 +634,9 @@ export function ThemePanel({ doc, surface, onChange }: { doc: StudioDoc; surface
               </select>
             </Row>
           ))}
-          <p className="text-[12px] leading-snug text-ink-3">只列有授权、平板上有的字体（品牌字体随应用打包；系统字体是平板自带的）。</p>
+          <p className="text-[12px] leading-snug text-ink-3">
+            {surface.kind === 'phone' ? '小程序用系统字体或宋体；改完发布后，没开放结构的页也跟着换。' : '只列有授权、平板上有的字体（品牌字体随应用打包；系统字体是平板自带的）。'}
+          </p>
         </div>
       </div>
     </div>
@@ -659,7 +665,7 @@ function BlockPropField({ def, value, onChange, surface, doc }: { def: StudioPro
         </div>
       );
     case 'boolean':
-      return <input type="checkbox" className="size-4 accent-[var(--color-pine)]" checked={Boolean(value ?? def.default)} onChange={(e) => onChange(e.target.checked)} />;
+      return <input type="checkbox" className="size-4 shrink-0 accent-[var(--color-pine)]" checked={Boolean(value ?? def.default)} onChange={(e) => onChange(e.target.checked)} />;
     case 'select':
       return (
         <select className={inputCls} value={String(value ?? def.default)} onChange={(e) => onChange(e.target.value)}>
@@ -684,22 +690,18 @@ function LayoutEditor({ value, onChange, allowFree = true, testId }: { value: St
     <div className="space-y-1.5" data-testid={testId}>
       <Row label="排列">
         {allowFree && (
-          <button type="button" className={seg(!flow)} onClick={() => onChange(undefined)}>
+          <button type="button" className={seg(!flow)} onClick={() => onChange({ ...v, mode: 'free' })} data-testid={testId && `${testId}-free`}>
             自由摆放
           </button>
         )}
-        <button type="button" className={seg(v.mode === 'column')} onClick={() => set({ ...(flow ? {} : DEFAULT_LAYOUT), mode: 'column' })} data-testid={testId && `${testId}-column`}>
+        <button type="button" className={seg(v.mode === 'column')} onClick={() => set({ mode: 'column' })} data-testid={testId && `${testId}-column`}>
           竖排
         </button>
-        <button
-          type="button"
-          className={seg(v.mode === 'row')}
-          onClick={() => set({ ...(flow ? {} : DEFAULT_LAYOUT), mode: 'row', align: v.align === 'stretch' && !flow ? 'center' : v.align })}
-          data-testid={testId && `${testId}-row`}
-        >
+        <button type="button" className={seg(v.mode === 'row')} onClick={() => set({ mode: 'row' })} data-testid={testId && `${testId}-row`}>
           横排
         </button>
       </Row>
+      {flow && <p className="text-[12px] leading-snug text-ink-3">自动排列里拖一块可以换先后；方向键、右边「前后」也可以。</p>}
       {flow && (
         <>
           <div className="grid grid-cols-2 gap-1.5">
@@ -901,6 +903,7 @@ export function PropsPanel({
   components,
   image,
   cover,
+  getBoxes,
 }: {
   doc: StudioDoc;
   screen: string;
@@ -921,6 +924,8 @@ export function PropsPanel({
   image?: ImageOps;
   /** 每份菜单的氛围大图（2026-12-16，docs/EMENU_STUDIO_1216.md 第 3 节）：平板菜单才有 */
   cover?: MenuCoverOps;
+  /** 画布上量到的位置：自动排列改成自由摆放时写回 x / y / w / h（点下去那一刻再取，避免量完还没重画） */
+  getBoxes?: () => ReadonlyMap<string, Box>;
 }) {
   const screenDef = surface.screens.find((s) => s.key === screen);
   const s = screenOf(doc, screen);
@@ -983,6 +988,10 @@ export function PropsPanel({
               onChange={(v) =>
                 onChange((d) => {
                   const cur = screenOf(d, screen);
+                  const goingFree = !v || !isFlow(v);
+                  const wasFlow = !!(cur.layout && isFlow(cur.layout));
+                  const boxes = getBoxes?.();
+                  if (goingFree && wasFlow && boxes?.size) return freezeScreenToFree(d, screen, boxes);
                   const next = { ...cur };
                   if (v) next.layout = v;
                   else delete next.layout;
@@ -1248,6 +1257,10 @@ export function PropsPanel({
             value={n.layout}
             onChange={(v) =>
               onChange((d) => {
+                const goingFree = !v || !isFlow(v);
+                const wasFlow = !!(n.layout && isFlow(n.layout));
+                const boxes = getBoxes?.();
+                if (goingFree && wasFlow && boxes?.size) return freezeFrameToFree(d, screen, n.id, boxes);
                 const next = structuredClone(d);
                 const x = findNode(next, screen, n.id);
                 if (x && x.node.type === 'frame') {
@@ -1351,7 +1364,7 @@ export function PropsPanel({
         <div className="space-y-2">
           <PanelTitle>这一块的样子</PanelTitle>
           {block.props.map((p) => (
-            <Row key={p.key} label={p.label.split('（')[0]!.slice(0, 8)}>
+            <Row key={p.key} label={p.label.split('（')[0]!}>
               <BlockPropField def={p} value={n.props[p.key]} surface={surface} doc={doc} onChange={(v) => set({ props: { ...n.props, [p.key]: v } } as Partial<StudioNode>, `prop.${p.key}`)} />
             </Row>
           ))}

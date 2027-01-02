@@ -171,6 +171,66 @@ export function moveOutOfFrame(doc: StudioDoc, screen: string, id: string): Stud
   });
 }
 
+/**
+ * 自动排列改成自由摆放时，把画布上量到的位置、大小写回 x / y / w / h。
+ * 排列里宽高跟着内容的节点，版面里的 w / h 经常是 0：不写回去，字和按钮会缩成看不见。
+ * 框里的坐标换成相对这个框的。sizing 留着，再切回排列时还能按原来的撑满 / 跟内容。
+ */
+export function bakeFlowToFree(nodes: StudioNode[], boxes: ReadonlyMap<string, Box>, origin: { x: number; y: number } = { x: 0, y: 0 }): StudioNode[] {
+  return nodes.map((n) => {
+    const b = boxes.get(n.id);
+    let next = n;
+    if (b) {
+      next = {
+        ...n,
+        x: round1(b.x - origin.x),
+        y: round1(b.y - origin.y),
+        w: round1(Math.max(4, b.w)),
+        h: round1(Math.max(4, b.h)),
+      } as StudioNode;
+    }
+    if (next.type === 'frame') {
+      const childOrigin = b ? { x: b.x, y: b.y } : origin;
+      next = { ...next, children: bakeFlowToFree(next.children, boxes, childOrigin) };
+    }
+    return next;
+  });
+}
+
+/** 整屏从自动排列改成自由摆放：量到的位置写回去，并记下刚才的排列（再切回来时用） */
+export function freezeScreenToFree(doc: StudioDoc, screen: string, boxes: ReadonlyMap<string, Box>): StudioDoc {
+  return withScreen(doc, screen, (s) => {
+    s.nodes = bakeFlowToFree(s.nodes, boxes);
+    if (s.layout && isFlow(s.layout)) s.layout = { ...s.layout, mode: 'free' };
+    else delete s.layout;
+  });
+}
+
+/** 一个框从自动排列改成自由摆放 */
+export function freezeFrameToFree(doc: StudioDoc, screen: string, id: string, boxes: ReadonlyMap<string, Box>): StudioDoc {
+  return withScreen(doc, screen, (s) => {
+    const f = findIn(s.nodes, id, null, { x: 0, y: 0 }, null, false);
+    if (!f || f.node.type !== 'frame') return;
+    const box = boxes.get(id);
+    const origin = box ? { x: box.x, y: box.y } : { x: 0, y: 0 };
+    const frame = { ...f.node, children: bakeFlowToFree(f.node.children, boxes, origin) };
+    if (frame.layout && isFlow(frame.layout)) frame.layout = { ...frame.layout, mode: 'free' };
+    else delete frame.layout;
+    f.list[f.index] = frame;
+  });
+}
+
+/** 自动排列里把一块挪到同一列的第 to 个位置（拖着换先后） */
+export function reorderNode(doc: StudioDoc, screen: string, id: string, to: number): StudioDoc {
+  return withScreen(doc, screen, (s) => {
+    const f = findIn(s.nodes, id, null, { x: 0, y: 0 }, null, false);
+    if (!f) return;
+    const [n] = f.list.splice(f.index, 1);
+    const idx = Math.max(0, Math.min(to, f.list.length));
+    f.list.splice(idx, 0, n!);
+  });
+}
+
 /** 调前后：在同一列里往上（盖住别的）、往下、到最上、到最下 */
 export function moveLayer(doc: StudioDoc, screen: string, id: string, dir: 'up' | 'down' | 'top' | 'bottom'): StudioDoc {
   return withScreen(doc, screen, (s) => {

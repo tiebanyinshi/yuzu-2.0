@@ -21,17 +21,35 @@ function MpBanner({ node, surface }: { node: StudioBlockNode; surface: StudioSur
         height: '100%',
         overflow: 'hidden',
         color: colorValue('$cardInk', surface.cssVar),
-        background: 'radial-gradient(90% 70% at 78% 18%, rgba(235, 222, 202, 0.42) 0%, rgba(235, 222, 202, 0) 62%), linear-gradient(168deg, #8e6c4f 0%, #54402f 100%)',
+        background: 'radial-gradient(90% 70% at 78% 18%, rgba(239, 232, 220, 0.42) 0%, rgba(239, 232, 220, 0) 62%), linear-gradient(168deg, #3e2d20 0%, #20160f 100%)',
       }}
     >
       <div style={{ position: 'absolute', inset: 0, background: `rgb(0 0 0 / ${shade})` }} />
       {node.props.wordmark !== false && (
         <div style={{ position: 'absolute', left: 18, right: 18, bottom: 22 }}>
-          <div style={{ fontSize: 30, fontWeight: 600, lineHeight: '34px', letterSpacing: '0.2em' }}>汤崎</div>
-          <div style={{ ...eyebrow, fontSize: 9, letterSpacing: '0.32em', marginTop: 6 }}>TOUCHILL</div>
-          <div style={{ width: 32, height: 1, margin: '14px 0 11px', background: colorValue('$cardMuted', surface.cssVar) }} />
-          <div style={{ fontSize: 17, fontWeight: 500, letterSpacing: '0.1em' }}>都市新旅生活目的地</div>
-          <div style={{ ...eyebrow, fontSize: 9, letterSpacing: '0.24em', marginTop: 3 }}>YOUR NEXT URBAN PLEASURE</div>
+          <div style={{ display: 'flex', alignItems: 'flex-end', gap: 12 }}>
+            <div
+              style={{
+                width: 52,
+                height: 52,
+                borderRadius: 8,
+                border: `1px solid ${colorValue('$cardMuted', surface.cssVar)}`,
+                display: 'flex',
+                alignItems: 'center',
+                justifyContent: 'center',
+                fontSize: 22,
+                fontWeight: 600,
+                letterSpacing: '0.12em',
+              }}
+            >
+              崎
+            </div>
+            <div>
+              <div style={{ ...eyebrow, fontSize: 9, letterSpacing: '0.28em' }}>TOUCHILL</div>
+              <div style={{ fontSize: 20, fontWeight: 600, lineHeight: '26px', marginTop: 4 }}>都市新旅生活目的地</div>
+              <div style={{ fontSize: 12, opacity: 0.82, marginTop: 4 }}>隐于木石汤泉间</div>
+            </div>
+          </div>
         </div>
       )}
       <span style={tag}>版头大图：小程序后台配的轮播图{node.props.autoplay === false ? '（不自动轮播）' : ''}</span>
@@ -111,6 +129,28 @@ function MpMemberCard({ node, surface }: { node: StudioBlockNode; surface: Studi
           <div style={{ fontSize: 13 }}>会员码 ›</div>
         </div>
         <span style={{ ...tag, left: 'auto', right: 8 }}>会员卡（小程序取真实数据）</span>
+      </div>
+    </div>
+  );
+}
+
+/** 编辑器里的手机外壳：状态栏、画布、底部四个标签，让设计师看到接近真机的样子 */
+export function PhoneStudioFrame({ children }: { children: ReactNode }) {
+  return (
+    <div className="flex flex-col items-center" data-testid="studio-phone-frame">
+      <div className="overflow-hidden rounded-[32px] border-[10px] border-ink bg-ink shadow-[0_16px_40px_rgb(0_0_0/0.22)]">
+        <div className="flex h-7 items-center justify-between bg-ink px-4 text-[12px] text-paper">
+          <span className="tabular-nums">9:41</span>
+          <span>汤崎</span>
+        </div>
+        {children}
+        <div className="grid h-12 grid-cols-4 bg-card text-center text-[12px] text-ink-3">
+          {['首页', '行程', '会籍', '我的'].map((t) => (
+            <span key={t} className="flex items-center justify-center">
+              {t}
+            </span>
+          ))}
+        </div>
       </div>
     </div>
   );
