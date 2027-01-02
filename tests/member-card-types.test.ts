@@ -326,7 +326,7 @@ test('发卡、挂失、补卡、退卡与押金', async ({ step }) => {
     const m = (await create(physical({ name: '丢卡不补' }))).body as MemberSummary;
     const card = (await cardsOf(m.id))[0]!;
     expect((await api(ctx.app, ctx.clerk, 'POST', `/api/member-cards/${card.id}/lost`, { reason: '卡丢了' })).status).toBe(200);
-    const r = await giveBack(m.id, { expectedDeposit: DEPOSIT, method: 'alipay', ref: 'TK20261119001', reason: '卡丢了不补了' });
+    const r = await giveBack(m.id, { expectedDeposit: DEPOSIT, method: 'alipay', ref: 'TK20261119001', reason: '卡丢了不补了', methodReason: '客人人不在店' });
     expect(r.status, JSON.stringify(r.body)).toBe(200);
     const dep = await depositsOf(m.id);
     expect(dep.held).toBe(0);

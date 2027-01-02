@@ -37,6 +37,7 @@ import { ctxOf, type Deps, type OpContext } from '../lib/context';
 import { badRequest, conflict, notFound, unprocessable } from '../lib/errors';
 import { assertNotFenced } from '../lib/fences';
 import { hashRequest } from '../lib/idempotency';
+import { MethodReason, refundMethodDecision } from '../lib/refund-method';
 import { nextDocNo, setTxTimeouts } from '../lib/tx';
 import { cents, idParam, parse, positiveCents } from '../lib/validate';
 import { productWrite } from './product-library-hook';
@@ -293,10 +294,15 @@ export const RefundInput = z.object({
   method: z.enum(PAYMENT_METHODS, '请选择退款方式'),
   ref: z.string().trim().max(64, '退款单号最多 64 字').default(''),
   reason: z.string('请填写原因').trim().min(2, '请填写原因（至少 2 个字）').max(200, '原因最多 200 字'),
+  /** 没照买卡时的方式退的原因（JD12） */
+  methodReason: MethodReason,
 });
 export type CountCardRefundInput = z.input<typeof RefundInput>;
 
-/** 退卡：退剩下的次数，默认按售价折算，可以改少；现金从经办人当班的钱箱退，扫码、银行卡登记退款单号 */
+/**
+ * 退卡：退剩下的次数，默认按售价折算，可以改少；现金从经办人当班的钱箱退，扫码、银行卡登记退款单号。
+ * 照买卡时的方式退；换成别的方式要写原因（JD12），接在退卡原因后面存。期初导入的旧次卡没有买卡时的方式，任选
+ */
 export async function refundCountCard(deps: Deps, cardId: number, raw: CountCardRefundInput, ctx: OpContext): Promise<{ card: CountCard; replayed: boolean }> {
   const input = parse(RefundInput, raw);
   if (input.amount > 0 && input.method !== 'cash' && input.ref.length < 2) {
@@ -319,30 +325,33 @@ export async function refundCountCard(deps: Deps, cardId: number, raw: CountCard
       if (prior !== null) return { id: prior, replayed: true };
       const shiftId = await lockPaymentShift(tx, ctx.actor.id, seenShift);
       const at = ctx.at ?? new Date();
-      const [c] = await tx<{ cardNo: string; memberId: number; name: string; status: string; remaining: number; totalUses: number; price: number; version: number }[]>`
-        SELECT card_no, member_id, name, status, remaining, total_uses, price, version FROM count_cards WHERE id = ${cardId} FOR UPDATE`;
+      const [c] = await tx<
+        { cardNo: string; memberId: number; name: string; status: string; remaining: number; totalUses: number; price: number; version: number; paymentMethod: PaymentMethod | null }[]
+      >`
+        SELECT card_no, member_id, name, status, remaining, total_uses, price, version, payment_method FROM count_cards WHERE id = ${cardId} FOR UPDATE`;
       if (!c) throw notFound('次卡不存在');
       if (c.status !== 'active' || c.remaining <= 0) throw conflict('COUNT_CARD_CLOSED', `次卡 ${c.cardNo} 已${c.status === 'refunded' ? '退卡' : c.status === 'expired' ? '过期' : '用完'}，不能再退`);
       if (c.version !== input.expectedVersion) throw conflict('COUNT_CARD_CHANGED', `次卡 ${c.cardNo} 刚刚有变化（现在剩 ${c.remaining} 次），请核对后重新确认`, { remaining: c.remaining });
       const max = defaultCountCardRefund({ price: Number(c.price), remaining: c.remaining, totalUses: c.totalUses });
       if (input.amount > max) throw unprocessable('COUNT_CARD_REFUND_EXCEEDS', `最多退 ${formatYuan(max)}（售价 × 剩下次数 ÷ 总次数）`, { max });
+      const { reason, audit } = refundMethodDecision({ origin: c.paymentMethod, method: input.method, amount: input.amount, methodReason: input.methodReason }, input.reason);
       const date = await businessDay(tx, deps.config.timezone, at);
       const refundNo = await nextDocNo(tx, 'count_card_refund', 'TK', date);
       const [r] = await tx<{ id: number }[]>`
         INSERT INTO count_card_refunds (refund_no, card_id, uses, amount, method, ref, reason, operator_id, shift_id, business_date, created_at, client_key, request_hash)
-        VALUES (${refundNo}, ${cardId}, ${c.remaining}, ${input.amount}, ${input.method}, ${input.ref}, ${input.reason}, ${ctx.actor.id}, ${shiftId}, ${date}, ${at},
+        VALUES (${refundNo}, ${cardId}, ${c.remaining}, ${input.amount}, ${input.method}, ${input.ref}, ${reason}, ${ctx.actor.id}, ${shiftId}, ${date}, ${at},
                 ${key}, ${requestHash})
         RETURNING id`;
       await tx`
         INSERT INTO count_card_moves (card_id, kind, delta, amount, refund_id, note, staff_id, at, business_date)
-        VALUES (${cardId}, 'refund', ${-c.remaining}, ${input.amount}, ${r!.id}, ${input.reason}, ${ctx.actor.id}, ${at}, ${date})`;
+        VALUES (${cardId}, 'refund', ${-c.remaining}, ${input.amount}, ${r!.id}, ${reason}, ${ctx.actor.id}, ${at}, ${date})`;
       await tx`UPDATE count_cards SET remaining = 0, status = 'refunded', version = version + 1 WHERE id = ${cardId}`;
       await writeAudit(tx, {
         staffId: ctx.actor.id,
         action: 'count_card_refund',
         targetType: 'member',
         targetId: Number(c.memberId),
-        detail: { docNo: refundNo, cardNo: c.cardNo, name: c.name, uses: c.remaining, amount: input.amount, method: input.method, ref: input.ref || undefined, reason: input.reason },
+        detail: { docNo: refundNo, cardNo: c.cardNo, name: c.name, uses: c.remaining, amount: input.amount, method: input.method, ref: input.ref || undefined, reason: input.reason, ...audit },
         ip: ctx.ip,
         businessDate: date,
       });
