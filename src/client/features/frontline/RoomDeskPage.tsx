@@ -878,8 +878,7 @@ export function RoomDeskPage({ dept = 'kangmei' }: { dept?: RoomDepartment }) {
     if (order) return arrange.step();
     if (!sel) return no('刷手牌开始安排，或选中一间房');
     if (byEnter && ['dirty', 'inspect'].includes(sel.status) && justDone(recent, sel.key)) return no(`${roomName(sel)}刚做完上一步，多按的这一下没算`, '看清现在是什么状态，再按一次');
-    if (sel.status === 'dirty') return roomState(sel, 'cleaned');
-    if (sel.status === 'inspect') return roomState(sel, 'inspected');
+    if (sel.status === 'dirty' || sel.status === 'inspect') return roomState(sel, sel.status === 'dirty' ? 'cleaned' : 'inspected');
     if (sel.status === 'maintenance') return roomState(sel, 'restore');
     if (sel.status === 'blocked') return ops.unblock(sel); // 店主 2026-12-18（第 70 节）：占用的回车是取消占用（先确认一次）
     if (sel.status === 'in_use') {
