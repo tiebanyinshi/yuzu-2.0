@@ -294,7 +294,7 @@ test('每分钟的自动处理', async ({ step }) => {
 });
 
 describe('前台派钟、加钟与技师预约不重叠（测试会话 ded1958 的 P2）', () => {
-  it('这位技师有预约的时段派钟、加钟拒绝（TECHNICIAN_BOOKED）；别的技师、预约之后、约了这位技师的会员本人不拦；到店之后不再占时段', async () => {
+  it('这位技师有预约的时段派钟、加钟拒绝（TECHNICIAN_BOOKED）；别的技师、预约之后、约了这位技师的会员本人、到店挂了手牌的客人本人不拦', async () => {
     const owner = { id: ctx.ownerId, username: 'owner', displayName: '测试店主', role: 'owner' as const, duties: [], mustChangePassword: false };
     // 后天门店时间 13:00乙有 60 分钟的预约；钟房按那一天上牌
     const day = new Date(Date.parse(`${tomorrow}T12:00:00Z`) + 86_400_000).toISOString().slice(0, 10);
@@ -378,7 +378,7 @@ describe('前台派钟、加钟与技师预约不重叠（测试会话 ded1958 �
     expect(mine.status, JSON.stringify(mine.body)).toBe(200);
     const v3 = await visitOf(m);
     await dispatchAt(v3, tech['B2']!, atStore(14, 45));
-    // 到店之后预约不再占时段：13:00 那张点到店以后，别的客人这时派给乙不再因为它拒绝
+    // 13:00 那张点到店、挂上这张手牌以后，这位客人自己派给乙不再因为它拒绝（别的客人照拦，tests/bookings-arrived-hold.test.ts）
     const v4 = await visitOf();
     const [t4] = await ctx.sql<{ code: string }[]>`SELECT h.code FROM visits v JOIN hand_tags h ON h.id = v.tag_id WHERE v.id = ${v4}`;
     const arrived = await change(booked.body.id, { action: 'arrive', tagCode: t4!.code });

@@ -7,7 +7,9 @@
 import { randomUUID } from 'node:crypto';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import { test } from './steps';
+import { zonedTime } from '../src/shared/business-date';
 import { todayIn } from '../src/server/modules/inventory/common';
+import { assetCountStatus } from '../src/server/modules/inventory/count-assets';
 import { seedInventoryDemo } from '../src/server/seed-inventory';
 import { api, login, setup, type TestContext, useLegacyQuoteThreshold, milli as q, ok as expectOk } from './helpers';
 
@@ -139,5 +141,11 @@ describe('扫码盘点', () => {
     // 结束了的盘点不能再改、盘点记录不能删
     await expect(ctx.sql`UPDATE asset_stocktakes SET note = '改一下' WHERE id = ${st.id}`).rejects.toThrow(/已经结束的盘点不能再改/);
     await expect(ctx.sql`DELETE FROM asset_stocktakes WHERE id = ${st.id}`).rejects.toThrow(/不能删除/);
+
+    // 这一期第一天凌晨盘完的算这一期盘了（按门店的日子，不按数据库会话的时区算成上一期最后一天）
+    await ctx.sql`
+      INSERT INTO asset_stocktakes (doc_no, department_id, status, started_by, closed_by, closed_at)
+      VALUES ('PD-DAWN', ${deptId}, 'closed', ${ctx.ownerId}, ${ctx.ownerId}, ${zonedTime('2099-01-01', 0, 30, ctx.config.timezone)})`;
+    expect((await assetCountStatus(ctx.sql, [deptId], '2099-01-02')).get(deptId)).toMatchObject({ lastOn: '2099-01-01', due: false });
   });
 });

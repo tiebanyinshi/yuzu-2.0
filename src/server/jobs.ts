@@ -55,7 +55,7 @@ import { sweepShiftEnds } from './modules/technician-shift-end';
 import { sweepQueuedClocks } from './modules/room-center-queue';
 import { sweepPrepOverdue } from './modules/clockroom-prep';
 import { sweepMobileDispatchTimeouts } from './modules/clockroom-mobile-timeout';
-import { sweepRoomWaits } from './modules/room-waits';
+import { remindHeldWaits, sweepRoomWaits } from './modules/room-waits';
 import { sweepAutoDirty } from './modules/room-center-auto';
 import { syncProductLibrary } from './modules/product-library';
 import { sweepVirtualAssetExpiry } from './modules/virtual-assets';
@@ -269,6 +269,11 @@ export async function runMinuteJobs(deps: { sql: Sql; config: AppConfig }, log: 
   await step('排队等房', '排队等房没留完，下一分钟重试', async () => {
     const n = await sweepRoomWaits({ sql, config }, now);
     if (n > 0) log.info(`排队等房：留了 ${n} 间房`);
+  });
+  // 留好的房满 30 分钟还没安排的，提醒负责安排的员工一次（店主 2027-01-02，JD11；不自动放）
+  await step('留房提醒', '留好的房没安排的提醒没发完，下一分钟重试', async () => {
+    const n = await remindHeldWaits({ sql }, now);
+    if (n > 0) log.info(`留房提醒：提醒了 ${n} 间`);
   });
   // CRM 房态 P02 需求 2：下钟后房里客人的钟都做完了，过后台设的分钟数自动按退房收尾、转待清（过夜的不动；经办人「系统」）
   await step('下钟转待清', '下钟后自动转待清没做完，下一分钟重试', async () => {

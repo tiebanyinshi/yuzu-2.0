@@ -88,10 +88,11 @@ export function statusOnlyCard(r: RoomCard, fee = false): RoomCard {
 }
 
 /**
- * 技师有预约被拦（TECHNICIAN_BOOKED，booking-guard.ts）的那一句里，去掉预约的单号与称呼，几点到几点照留。
+ * 技师有预约被拦（TECHNICIAN_BOOKED，booking-guard.ts）的那一句里，去掉预约的单号与称呼、已到店那位的手牌，几点到几点照留。
  * 排着的钟没派成时这一句整句记在库里（queued_clocks.hold_reason），前厅要看全，所以是给康美部看时再去
  */
-export const withoutBookedGuest = (text: string): string => text.replace(/ 有预约（.*），这一钟会和预约冲突/, ' 有预约，这一钟会和预约冲突');
+export const withoutBookedGuest = (text: string): string =>
+  text.replace(/ 有预约（.*），这一钟会和预约冲突/, ' 有预约，这一钟会和预约冲突').replace(/这位客人已经在店（手牌 [^）]*）/, '这位客人已经在店');
 
 /**
  * 有「房内项目操作」的康美部账户（RF125，店主 2026-12-18，docs/CRM_ROOM_FLOW.md 第 66 节）在技师房、休息床位、开着的轰趴房看到的卡片：

@@ -125,6 +125,10 @@ describe('有「房内项目操作」的康美部看到的房间卡片（RF125�
     const told = (r: RoomCard) => r.guests[0]!.queued[0]!.holdReason;
     expect(told(sessionDetailCard(queued(why)))).toBe('02 号 合成技师02 13:30–14:30 有预约，这一钟会和预约冲突：是预约的客人到了，请先在「预约」里点到店');
     expect(told(sessionDetailCard(queued(why), false, false, true))).toBe(why);
+    // 约的客人已经在店的（JD7）：手牌号也不给，约的几点照给
+    const here = '02 号 合成技师02 13:30–14:30 有预约（YY-SYN-T2，王合成（老客）），这一钟会和预约冲突：这位客人已经在店（手牌 E003），约的是 13:30，请换一位技师或等他做完';
+    expect(told(sessionDetailCard(queued(here)))).toBe('02 号 合成技师02 13:30–14:30 有预约，这一钟会和预约冲突：这位客人已经在店，约的是 13:30，请换一位技师或等他做完');
+    expect(told(sessionDetailCard(queued(here), false, false, true))).toBe(here);
     // 别的原因（停牌、下牌）与还没到点的原样
     expect(told(sessionDetailCard(queued('02 号 合成技师02停牌中')))).toBe('02 号 合成技师02停牌中');
     expect(told(sessionDetailCard(queued(null)))).toBeNull();

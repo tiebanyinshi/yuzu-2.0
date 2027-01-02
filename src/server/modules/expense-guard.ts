@@ -4,6 +4,7 @@
 import { formatAmount } from '@shared/money';
 import type { Db, Tx } from '../db';
 import { toCsv } from '../lib/csv';
+import { storeTimeZone } from '../lib/dates';
 import { pendingStuck } from './approvals';
 import { notify } from './oa';
 
@@ -29,8 +30,10 @@ export async function alertIfNoApprover(tx: Tx, claimId: number, docNo: string) 
  * WCP 审批里的报销：已通过、一级审批都没有。只读，不改任何单据
  */
 async function autoApprovedRows(db: Db) {
+  // 写门店时间：数据库会话的时区可能是 UTC，直接 to_char 会差 8 小时
+  const tz = storeTimeZone();
   const erp = await db<{ docNo: string; department: string; creator: string; amountCents: number; createdAt: string; confirmedAt: string | null; confirmer: string | null; issue: string }[]>`
-    SELECT c.doc_no, d.name AS department, cs.display_name AS creator, c.amount_cents, to_char(c.created_at, 'YYYY-MM-DD HH24:MI') AS created_at, to_char(c.confirmed_at, 'YYYY-MM-DD HH24:MI') AS confirmed_at, fs.display_name AS confirmer,
+    SELECT c.doc_no, d.name AS department, cs.display_name AS creator, c.amount_cents, to_char(c.created_at AT TIME ZONE ${tz}, 'YYYY-MM-DD HH24:MI') AS created_at, to_char(c.confirmed_at AT TIME ZONE ${tz}, 'YYYY-MM-DD HH24:MI') AS confirmed_at, fs.display_name AS confirmer,
            CASE WHEN NOT c.needs_approval THEN '未超过门槛，登记即确认（没有审批）'
                 WHEN c.confirmed_by = c.created_by THEN '登记人自己确认'
                 WHEN c.confirmed_by = c.handler_id THEN '经办人自己确认'
@@ -39,7 +42,7 @@ async function autoApprovedRows(db: Db) {
     WHERE c.status = 'confirmed' AND (NOT c.needs_approval OR c.confirmed_by IN (c.created_by, c.handler_id) OR c.confirmed_at < c.created_at)
     ORDER BY c.created_at`;
   const wcp = await db<{ id: number; title: string; applicant: string; amount: unknown; createdAt: string; finishedAt: string | null }[]>`
-    SELECT a.id, a.title, s.display_name AS applicant, a.form->'amount' AS amount, to_char(a.submitted_at, 'YYYY-MM-DD HH24:MI') AS created_at, to_char(a.finished_at, 'YYYY-MM-DD HH24:MI') AS finished_at
+    SELECT a.id, a.title, s.display_name AS applicant, a.form->'amount' AS amount, to_char(a.submitted_at AT TIME ZONE ${tz}, 'YYYY-MM-DD HH24:MI') AS created_at, to_char(a.finished_at AT TIME ZONE ${tz}, 'YYYY-MM-DD HH24:MI') AS finished_at
     FROM oa_approvals a JOIN staff s ON s.id = a.applicant_id
     WHERE a.template_code = 'expense' AND a.status = 'approved' AND NOT EXISTS (SELECT 1 FROM oa_approval_steps t WHERE t.approval_id = a.id)
     ORDER BY a.submitted_at`;

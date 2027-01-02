@@ -7,11 +7,12 @@
 import { useEffect, useRef, useState } from 'react';
 import { Clock } from 'lucide-react';
 import { stuckInRoom, type RoomCard, type RoomCenterBoard, type RoomGuestLookup, type RoomGuestView } from '@shared/room-center';
-import { waitText, type RoomWaitView } from '@shared/room-waits';
+import { heldText, heldTooLong, waitText, type RoomWaitView } from '@shared/room-waits';
 import { PRIORITY_PROTECT_MINUTES, waitedMinutesAt } from '@shared/vip-priority-queue';
 import { Badge, Button } from '../../components/ui';
 import { api, errorMessage, isRejected } from '../../lib/api';
 import { keyed, noKeys } from '../../lib/keysMode';
+import { cn } from '../../lib/utils';
 import { PendingPanel, useFrontdeskOp, useFrontdeskPending } from '../frontdesk/pending';
 import { openPrintWindow } from '../print/localPrint';
 import type { useAsk } from './deskKit';
@@ -204,6 +205,7 @@ export function WaitsBar({
           <p key={w.id} className="font-semibold text-pine" data-testid="room-wait-held">
             {roomName(room)} 空出来了，留给排队第 {w.position} 位的{tagMark(w)}手牌 {w.tagCode}
             {w.guest ? `（${w.guest}）` : ''} · {w.itemName}
+            {w.heldAt && <span className={cn('num', heldTooLong(w, now) && 'text-ember-deep')}> · {heldText(w, now)}</span>}
             {!readOnly && (
               <>
                 {' '}

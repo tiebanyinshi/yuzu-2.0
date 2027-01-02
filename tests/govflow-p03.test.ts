@@ -10,6 +10,7 @@ import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import { test } from './steps';
 import { createStaff } from '../src/server/modules/staff';
 import { todayIn } from '../src/server/lib/dates';
+import { zonedTime } from '../src/shared/business-date';
 import { act, mapRole, setupPeople, yuan, type People } from './govflow-helpers';
 import { api, login, PASSWORD, setup, type TestContext } from './helpers';
 
@@ -297,6 +298,20 @@ describe('逾期限制', () => {
     expect((await api(ctx.app, c('gf_cfo'), 'POST', '/api/gf/petty/overdue-reviews', { staffId: p.ids.gf_clerk, note: '已核实' })).status).toBe(403);
     await api(ctx.app, c('gf_chief'), 'POST', '/api/gf/petty/overdue-reviews', { staffId: p.ids.gf_clerk, note: '已核实，限期验收' });
     expect((await petty(c('gf_clerk'), d, { amountCents: yuan(50) })).status).toBe(200);
+  });
+
+  it('昨天到期、财总今天凌晨复核的：今天就恢复，不算成昨天复核的', async () => {
+    const d = await dept('凌晨复核部门');
+    const today = todayIn(ctx.config.timezone);
+    const r = await petty(c('gf_clerk2'), d, { amountCents: yuan(50) });
+    await approve(r.body.docId);
+    await ctx.sql`UPDATE gf_docs SET due_on = ${today}::date - 1 WHERE id = ${r.body.docId}`;
+    expect((await petty(c('gf_clerk2'), d, { amountCents: yuan(50) })).body.error.code).toBe('GF_OVERDUE_BLOCK');
+    await ctx.sql`
+      INSERT INTO gf_overdue_reviews (staff_id, reviewed_by, note, created_at)
+      VALUES (${p.ids.gf_clerk2!}, ${p.ids.gf_chief!}, '凌晨复核', ${zonedTime(today, 0, 30, ctx.config.timezone)})`;
+    const again = await petty(c('gf_clerk2'), d, { amountCents: yuan(50) });
+    expect(again.status, JSON.stringify(again.body)).toBe(200);
   });
 });
 

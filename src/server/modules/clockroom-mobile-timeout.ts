@@ -111,7 +111,13 @@ interface LockedDue {
  * 「排在前面的人」同一个口径（clockroom-order.ts 的 queueOrderSharing），从前往后，第一位不在钟上（派了没上的也算在忙）、没停牌、挂了牌、没记「下钟后下牌」、
  * 这一钟的时段没有别的客人的预约、能做这张钟单上每一条明细（项目与价格档）的。找不到返回 null。在技师队列锁里调用
  */
-export async function pickReassignTarget(tx: Tx, s: Pick<LockedDue, 'id' | 'technicianId' | 'minutes' | 'memberId'>, lines: TransferLine[], today: string, at: Date): Promise<Technician | null> {
+export async function pickReassignTarget(
+  tx: Tx,
+  s: Pick<LockedDue, 'id' | 'technicianId' | 'minutes' | 'memberId' | 'visitId'>,
+  lines: TransferLine[],
+  today: string,
+  at: Date,
+): Promise<Technician | null> {
   const statuses = await statusMap(tx, today);
   const techs = await loadTechnicians(tx);
   const order = queueOrderSharing(statuses, techs, Number(s.technicianId)).filter((id) => id !== Number(s.technicianId) && techs.has(id));
@@ -127,7 +133,7 @@ export async function pickReassignTarget(tx: Tx, s: Pick<LockedDue, 'id' | 'tech
     const t = techs.get(id)!;
     return !busy.has(id) && !t.suspendedAt && t.listed && !statuses.get(id)?.offAfter;
   });
-  const booked = await bookedTechnicianIds(tx, { technicianIds: free, from: at.getTime(), to: at.getTime() + Number(s.minutes) * 60_000, memberId: s.memberId });
+  const booked = await bookedTechnicianIds(tx, { technicianIds: free, from: at.getTime(), to: at.getTime() + Number(s.minutes) * 60_000, visitId: Number(s.visitId), memberId: s.memberId });
   for (const id of free) {
     if (booked.has(id)) continue;
     try {

@@ -5,8 +5,8 @@
 //   · 合并：店主、店总（「合并会员」），来源会员并进目标会员，不能撤销：
 //       余额全部转过去（两条余额流水「合并转出」「合并转入」），赠金批次按原来的到期日搬过去，
 //       目标会员取两位里高的状态（记一条状态变化「合并」），来源会员停用、记「合并到」；
-//     前提：两位都在用、不是同一位；来源会员没有在店手牌、没有体验中的临时身份、没有能用的券、今天没有储值消费
-//     （今天的单子可能还要撤销、反结账；合并以后来源会员合并之前的消费不能再撤销到这份档案上）。
+//     前提：两位都在用、不是同一位；来源会员没有在店手牌、没有体验中的临时身份、没有能用的券、没有没用完的次卡、今天没有储值消费
+//     （次卡不跟着搬，合并了次数就留在停用的旧档案上；今天的单子可能还要撤销、反结账；合并以后来源会员合并之前的消费不能再撤销到这份档案上）。
 //
 // 加锁：先取操作编号的咨询锁（与「确认作废」串行）→ 会员一行（合并按 id 升序锁两位）；赠金批次在会员之后（与消费、撤销一样）。
 
@@ -150,6 +150,14 @@ async function mergeProblems(db: Db, source: MergeMemberRow, target: MergeMember
   const [coupons] = await db<{ n: number }[]>`
     SELECT count(*)::int AS n FROM coupons WHERE member_id = ${source.id} AND status = 'available' AND valid_to >= ${today}::date`;
   if (coupons!.n > 0) out.push(`「${source.name}」还有 ${coupons!.n} 张能用的券：先用掉，或作废后给「${target.name}」补发`);
+  // 没用完的次卡：结账只认这位会员自己名下的卡，合并以后这些次数就用不了了。售价是 0 的（旧系统导入时没填的）退卡也只能退 0 元，另外提醒
+  const [cards] = await db<{ n: number; uses: number; free: number }[]>`
+    SELECT count(*)::int AS n, coalesce(sum(remaining), 0)::int AS uses, (count(*) FILTER (WHERE price = 0))::int AS free FROM count_cards
+    WHERE member_id = ${source.id} AND status = 'active' AND remaining > 0 AND (expires_on IS NULL OR expires_on >= ${today}::date)`;
+  if (cards!.n > 0) {
+    const free = cards!.free > 0 ? `（其中 ${cards!.free} 张售价是 0，退卡退不出钱，请先用掉）` : '';
+    out.push(`「${source.name}」还有 ${cards!.n} 张没用完的次卡（共剩 ${cards!.uses} 次）：先用掉或退卡再合并${free}`);
+  }
   const [spent] = await db<{ n: number }[]>`
     SELECT (SELECT count(*) FROM consumptions WHERE member_id = ${source.id} AND status = 'completed' AND business_date = ${today})::int
          -- 团员结账离场时刷的卡（CX103）今天才转到团队的结账单：消费是前几天的，反结账也要退回这张卡

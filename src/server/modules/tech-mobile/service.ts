@@ -49,11 +49,12 @@ import { readSnapshot, type Db, type Sql, type Tx } from '../../db';
 import { writeAudit } from '../../lib/audit';
 import type { Actor, Deps } from '../../lib/context';
 import { AppError, conflict, forbidden, notFound, unprocessable } from '../../lib/errors';
+import { storeTimeZone } from '../../lib/dates';
 import { hashRequest } from '../../lib/idempotency';
 import { currentStoreId } from '../../lib/store-context';
 import { withTx } from '../../lib/tx';
 import { parse } from '../../lib/validate';
-import { checkVersion, lockBooking, stillOpen } from '../bookings';
+import { checkVersion, lockBooking, monthDayTime, stillOpen } from '../bookings';
 import { finishLocked, lockQueue, lockSession, logEvent, queueSnapshot } from '../clockroom';
 import { arriveCore } from '../clockroom-arrive';
 import { notifyEarlyFinishClockroomTx } from '../clockroom-early-finish';
@@ -153,7 +154,7 @@ export async function pushBookingToTechTx(tx: Tx, bookingId: number, actorId: nu
         tech_confirmed_by = NULL,
         tech_decline_reason = ''
     WHERE id = ${bookingId}`;
-  const startLabel = new Date(b.startsAt).toISOString().slice(11, 16);
+  const startLabel = monthDayTime(new Date(b.startsAt), storeTimeZone());
   const summary = `预约 ${b.bookingNo}：${b.itemName ?? '技师项目'} · 客人 ${b.guestName}${b.tagCode ? `（手牌 ${b.tagCode}）` : ''}，待 ${b.techNo ?? ''} 号本人确认接钟`;
   await tx`
     INSERT INTO tech_mobile_events (store_id, technician_id, booking_id, kind, source_side, target_side, ref_no, summary, actor_id)

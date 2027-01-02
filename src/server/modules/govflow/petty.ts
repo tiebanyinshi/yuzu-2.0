@@ -45,7 +45,7 @@ import type { Db, Sql, Tx } from '../../db';
 import { guard } from '../../auth/guard';
 import { writeAudit } from '../../lib/audit';
 import type { Actor, Deps } from '../../lib/context';
-import { todayIn } from '../../lib/dates';
+import { storeTimeZone, todayIn } from '../../lib/dates';
 import { conflict, forbidden, notFound, unprocessable } from '../../lib/errors';
 import { hashRequest } from '../../lib/idempotency';
 import { nextDocNo, withTx } from '../../lib/tx';
@@ -160,7 +160,7 @@ async function overdueBlock(db: Db, staffId: number, today: string): Promise<str
     SELECT count(*)::int AS n, min(d.biz_no) AS first FROM gf_docs d
     WHERE d.doc_type = 'petty_purchase' AND d.created_by = ${staffId} AND d.withdrawn_at IS NULL AND d.completed_at IS NULL
       AND d.due_on < ${today}::date
-      AND d.due_on >= coalesce((SELECT max(created_at)::date FROM gf_overdue_reviews WHERE staff_id = ${staffId}), '-infinity'::date)
+      AND d.due_on >= coalesce((SELECT (max(created_at) AT TIME ZONE ${storeTimeZone()})::date FROM gf_overdue_reviews WHERE staff_id = ${staffId}), '-infinity'::date)
       AND EXISTS (SELECT 1 FROM gf_flows f WHERE f.doc_id = d.id AND f.status = 'approved')`;
   return r && r.n > 0 ? `你有 ${r.n} 笔零星采购逾期没验收（${r.first} 等），先处理并请财总复核后才能新增` : null;
 }

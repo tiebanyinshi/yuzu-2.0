@@ -57,7 +57,7 @@ import { loadPricedItems } from './pricing';
 import { loadUsageRules, openUsageTx } from './usages';
 import { ClaimKey, lockClaim, mpContext, saveClaim } from './mp-entries';
 import { randomUUID } from 'node:crypto';
-import { lockTechnicianBookings } from './booking-guard';
+import { arrivedBookingState, heldTechnicianBookings, lockTechnicianBookings, technicianHoldMs } from './booking-guard';
 import { settingRow } from '../lib/store-settings';
 import { currentStoreId, forEachStore } from '../lib/store-context';
 import { eachIsolated } from '../lib/throttle';
@@ -242,13 +242,13 @@ function daySlots(date: string, rules: BookingRules, duration: number, timezone:
 
 type Busy = { start: number; end: number };
 
-/** 这几位技师在 [from, to) 里占着的时段：还占着时段的预约（指定了技师的）、没结束的钟单（按计划的时长） */
+/** 这几位技师在 [from, to) 里占着的时段：还占着时段的预约（指定了技师的，已到店还没做的也算，booking-guard.ts）、没结束的钟单（按计划的时长） */
 async function technicianBusy(db: Db, ids: number[], from: number, to: number, excludeBookingId?: number): Promise<Map<number, Busy[]>> {
   const out = new Map<number, Busy[]>(ids.map((id) => [id, []]));
   if (ids.length === 0) return out;
   const bookings = await db<{ technicianId: number; startsAt: string; endsAt: string }[]>`
-    SELECT technician_id, starts_at, ends_at FROM bookings
-    WHERE technician_id IN ${db(ids)} AND status IN ${db(ACTIVE_BOOKING_STATUSES)} AND starts_at < ${new Date(to)} AND ends_at > ${new Date(from)}
+    SELECT b.technician_id, b.starts_at, b.ends_at FROM ${heldTechnicianBookings(db, await technicianHoldMs(db))} b
+    WHERE b.technician_id IN ${db(ids)} AND b.starts_at < ${new Date(to)} AND ends_at > ${new Date(from)}
       AND id <> ${excludeBookingId ?? 0}`;
   for (const b of bookings) out.get(Number(b.technicianId))?.push({ start: Date.parse(b.startsAt), end: Date.parse(b.endsAt) });
   // 钟单的 minutes 已经是全部钟数的分钟数（加钟时一起加），不再乘钟数
@@ -264,12 +264,12 @@ async function technicianBusy(db: Db, ids: number[], from: number, to: number, e
   return out;
 }
 
-/** 「不指定」的预约在 [from, to) 里的时段 */
+/** 「不指定」的预约在 [from, to) 里的时段（已到店还没做的照样算一位） */
 async function unassignedBusy(db: Db, from: number, to: number, excludeBookingId?: number): Promise<Busy[]> {
   const rows = await db<{ startsAt: string; endsAt: string }[]>`
-    SELECT starts_at, ends_at FROM bookings
-    WHERE kind = 'technician' AND technician_id IS NULL AND status IN ${db(ACTIVE_BOOKING_STATUSES)}
-      AND starts_at < ${new Date(to)} AND ends_at > ${new Date(from)} AND id <> ${excludeBookingId ?? 0} AND store_id = ${currentStoreId()}`;
+    SELECT b.starts_at, b.ends_at FROM ${heldTechnicianBookings(db, await technicianHoldMs(db))} b
+    WHERE b.technician_id IS NULL
+      AND b.starts_at < ${new Date(to)} AND b.ends_at > ${new Date(from)} AND b.id <> ${excludeBookingId ?? 0} AND b.store_id = ${currentStoreId()}`;
   return rows.map((r) => ({ start: Date.parse(r.startsAt), end: Date.parse(r.endsAt) }));
 }
 
@@ -817,6 +817,10 @@ async function changeBookingTx(tx: Tx, deps: Deps, id: number, p: ChangePayload,
       rules,
       id,
     );
+    // 还没确认的小程序预约改到「自动取消的提前分钟」以内：改成了下一分钟也会被自动取消，不收（与 createBookingFromMp 同一条）
+    if (b.status === 'pending' && b.source === 'mp' && startsAt.getTime() - rules.confirmLeadMinutes * 60_000 <= at.getTime()) {
+      throw unprocessable('BOOKING_TOO_SOON', `预约 ${b.bookingNo} 还没确认，改到 ${rules.confirmLeadMinutes} 分钟以内开始会被系统自动取消：请先点「确认」，再改时间`);
+    }
     const prevTechId = b.technicianId === null ? null : Number(b.technicianId);
     const techChanged = technicianId !== prevTechId;
     const timeChanged = startsAt.getTime() !== Date.parse(b.startsAt);
@@ -846,7 +850,7 @@ async function changeBookingTx(tx: Tx, deps: Deps, id: number, p: ChangePayload,
           LEFT JOIN service_items i ON i.id = b.item_id
           LEFT JOIN technicians t ON t.id = b.technician_id
           WHERE b.id = ${id}`;
-        const startLabel = startsAt.toISOString().slice(11, 16);
+        const startLabel = monthDayTime(startsAt, deps.config.timezone);
         const summary = `预约 ${b.bookingNo} 已${techChanged ? '改派' : '调整时间'}：${meta?.itemName ?? '技师项目'} · 客人 ${meta?.guestName ?? ''}${meta?.tagCode ? `（手牌 ${meta.tagCode}）` : ''}，待 ${meta?.techNo ?? ''} 号本人重新确认接钟`;
         await tx`
           INSERT INTO tech_mobile_events (store_id, technician_id, booking_id, kind, source_side, target_side, ref_no, summary, actor_id)
@@ -873,9 +877,15 @@ async function changeBookingTx(tx: Tx, deps: Deps, id: number, p: ChangePayload,
     return;
   }
   if (p.action === 'cancel') {
-    stillOpen(b);
-    await tx`UPDATE bookings SET status = 'cancelled', cancelled_by = ${ctx.actor.id}, cancelled_at = ${at}, cancel_reason = ${p.reason}, version = version + 1 WHERE id = ${id}`;
-    await audit('booking_cancel', { reason: p.reason });
+    // 点了到店、还占着技师的也能取消（JD7）：到店以后技师照样留着，客人在店里说不做了，不给取消就要锁到约定结束。派过钟的不能取消
+    const arrived = b.status === 'arrived' && b.kind === 'technician' ? await arrivedBookingState(tx, id, at) : null;
+    if (arrived === 'served') throw conflict('BOOKING_DISPATCHED', `预约 ${b.bookingNo} 已经派过钟了，不能取消；这一钟不做了的，请在房态中心点开这位客人「退项目」`);
+    if (arrived !== 'held') stillOpen(b);
+    await tx`
+      UPDATE bookings SET status = 'cancelled', cancelled_by = ${ctx.actor.id}, cancelled_at = ${at}, cancel_reason = ${p.reason}, arrived_at = NULL, arrived_by = NULL,
+             version = version + 1
+      WHERE id = ${id}`;
+    await audit('booking_cancel', { reason: p.reason, ...(arrived ? { arrived: true } : {}) });
     return;
   }
   if (p.action === 'no_show') {
@@ -922,15 +932,26 @@ export async function sweepBookings(sql: Sql, now = new Date()): Promise<{ cance
   return { cancelled, noShow };
 }
 
+/**
+ * 挂了会员的技师预约，这位会员其实来了（MP37 只记「没到店」的）：约好的时段里在本店，或者那个营业日约好的技师给他做过这个项目（提早来、做完先走的）。
+ * 单子停在「待接单」、先拿散客牌后挂的会员，发牌时不会自动标到店，不能凭单子的状态就当没来；
+ * 看来访的时段、不看此刻在不在店：只看此刻的话，客人做完离店，下一分钟又会被记
+ */
+const memberCame = (db: Db) => db`(kind = 'technician' AND member_id IS NOT NULL AND EXISTS (
+  SELECT 1 FROM visits v WHERE v.member_id = bookings.member_id AND v.store_id = bookings.store_id AND v.status <> 'cancelled'
+    AND ((v.checked_in_at < bookings.ends_at AND coalesce(v.closed_at, 'infinity'::timestamptz) > bookings.starts_at)
+      OR EXISTS (SELECT 1 FROM technician_sessions s WHERE s.visit_id = v.id AND s.status IN ('waiting', 'serving', 'done') AND s.item_id = bookings.item_id
+                   AND s.business_date = bookings.business_date AND (bookings.technician_id IS NULL OR s.technician_id = bookings.technician_id)))))`;
+
 async function sweepStoreBookings(sql: Sql, now: Date): Promise<{ cancelled: number; noShow: number }> {
   const rules = await loadBookingRules(sql);
-  // 到了的：没确认的小程序预约到了自动取消的时刻；其余过了记爽约的时刻（客房：过了保留时间）
+  // 到了的：没确认的小程序预约到了自动取消的时刻；其余过了记爽约的时刻（客房：过了保留时间），会员来了的不算、留给前台处理
   const due = await sql<{ id: number }[]>`
     SELECT id FROM bookings
     WHERE ((status = 'pending' AND source = 'mp' AND starts_at - ${`${rules.confirmLeadMinutes} minutes`}::interval <= ${now})
        OR (status IN ('pending', 'confirmed') AND (
              (kind <> 'room' AND starts_at + ${`${rules.noShowMinutes} minutes`}::interval <= ${now}) OR (kind = 'room' AND hold_until <= ${now}))))
-      AND store_id = ${currentStoreId()}
+      AND store_id = ${currentStoreId()} AND ((status = 'pending' AND source = 'mp') OR NOT ${memberCame(sql)})
     ORDER BY id`;
   let cancelled = 0;
   let noShow = 0;
@@ -948,6 +969,7 @@ async function sweepStoreBookings(sql: Sql, now: Date): Promise<{ cancelled: num
         const unconfirmed = b.status === 'pending' && b.source === 'mp' && start - rules.confirmLeadMinutes * 60_000 <= t;
         const missed = b.kind === 'room' ? !!b.holdUntil && new Date(b.holdUntil).getTime() <= t : start + rules.noShowMinutes * 60_000 <= t;
         if (!unconfirmed && !missed) return null;
+        if (!unconfirmed && (await tx`SELECT 1 FROM bookings WHERE id = ${d.id} AND ${memberCame(tx)}`).length > 0) return null;
         const staffId = await systemStaffId(tx);
         // 还没确认的小程序预约（停机后两个条件同时到了也一样）：自动取消，不算顾客爽约
         if (unconfirmed) {

@@ -11,7 +11,19 @@ import { notFitText, waitableCategories } from '../src/client/features/frontline
 import { roomOpenDesignFields, roomWaitDesignFields, roomWaitHeldDesignFields } from '../src/client/features/print/printDesignFields';
 import type { RoomCard } from '../src/shared/room-center';
 import type { RoomOpenPrintRoom, RoomWaitPrintData } from '../src/shared/room-print';
-import { categoryIdOfKey, itemFitsRoom, itemNotFitText, itemRoomLimited, pickedRooms, planHolds, roomsFromPicked, waitText, type ItemRoomOptions } from '../src/shared/room-waits';
+import {
+  categoryIdOfKey,
+  heldText,
+  heldTooLong,
+  itemFitsRoom,
+  itemNotFitText,
+  itemRoomLimited,
+  pickedRooms,
+  planHolds,
+  roomsFromPicked,
+  waitText,
+  type ItemRoomOptions,
+} from '../src/shared/room-waits';
 
 const SPA = 1;
 const FOOT = 2;
@@ -73,6 +85,14 @@ test('空出来的房间按排队先后留', async ({ step }) => {
   await step('排队那一行写手牌、项目、等了几分钟', () => {
     const at = Date.parse('2026-12-07T12:00:00Z');
     expect(waitText({ tagCode: 'H012', itemName: '足疗', createdAt: '2026-12-07T11:48:30Z' }, at)).toBe('H012 · 足疗 · 等了 11 分钟');
+  });
+  await step('留好的房写已留几分钟（JD11）：没满一分钟写 0，设备钟偏早也不写负数；没留着房的不写；满 30 分钟算久了', () => {
+    const at = Date.parse('2026-12-07T12:00:00Z');
+    expect(heldText({ heldAt: '2026-12-07T11:48:30Z' }, at)).toBe('已留 11 分钟');
+    expect(heldText({ heldAt: '2026-12-07T11:59:30Z' }, at)).toBe('已留 0 分钟');
+    expect(heldText({ heldAt: '2026-12-07T12:00:30Z' }, at)).toBe('已留 0 分钟');
+    expect(heldText({ heldAt: null }, at)).toBe('');
+    expect([29, 30].map((m) => heldTooLong({ heldAt: new Date(at - m * 60_000).toISOString() }, at))).toEqual([false, true]);
   });
 });
 
