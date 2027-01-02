@@ -6,7 +6,7 @@ import net from 'node:net';
 import Fastify from 'fastify';
 import { afterEach, describe, expect, it } from 'vitest';
 import { configureScryptBulkhead, getScryptBulkheadStats, hashPassword, verifyPassword } from '../src/server/auth/password';
-import { isValidSessionTokenFormat } from '../src/server/auth/session';
+import { isValidSessionTokenFormat, loginMark } from '../src/server/auth/session';
 import { AppError } from '../src/server/lib/errors';
 import { HTTP_CONNECTIONS_CHECK_INTERVAL_MS, HTTP_HEADERS_TIMEOUT_MS, HTTP_KEEP_ALIVE_TIMEOUT_MS, HTTP_REQUEST_TIMEOUT_MS, baseServerOptions, installErrorHandler } from '../src/server/lib/http-kit';
 import { DEFAULT_PROTECTION, createProtection, loadProtectionConfig } from '../src/server/lib/protect';
@@ -157,46 +157,74 @@ describe('畸形与高频无效 yuzu_sid 零查库快速过滤', () => {
     expect(isValidSessionTokenFormat(valid.slice(0, 42) + '/')).toBe(false);
   });
 
-  it('同 IP 60 秒内 30 次未命中进入冷却，冷却期豁免已验证会话与新登录会话，校时与过期自动恢复', () => {
+  it('单令牌负缓存不误触 IP 冷却；同 IP 30 个不同无效令牌触发冷却后豁免闲置已知会话与新登录会话，未知令牌回 429 而非 401', async () => {
     const protection = createProtection({ ...DEFAULT_PROTECTION, maxLagMs: 0, maxMemoryPercent: 0, ipPerMin: 300 });
     try {
       const t0 = 1_000_000;
+      const idleValidToken = randomToken();
       const onlineToken = randomToken();
       const freshLoginToken = randomToken();
-      const badToken = randomToken();
+      const repeatedBadToken = randomToken();
+      const unknownToken = randomToken();
       const ip = '198.51.100.88';
 
-      // 平时无冷却时直接放行
-      expect(protection.shouldSkipSessionLookup(ip, badToken, t0)).toBe(false);
+      // 平时无负缓存与冷却时直接放行（2ns 短路）
+      expect(protection.checkSessionCookie(ip, unknownToken, t0)).toBe('check');
 
-      // 前 29 次未命中不进冷却；其间同 IP 在线同事的合法会话被记入短暂豁免
-      for (let i = 0; i < 29; i++) {
-        protection.noteSessionLookup(ip, randomToken(), false, t0);
-        if (i === 5) protection.noteSessionLookup(ip, onlineToken, true, t0);
+      // 很久以前登录/验证过、随后一直闲置的合法会话（发生任何未命中之前就已经登记短标记）
+      protection.noteSessionLookup(ip, loginMark(idleValidToken), true, t0);
+
+      // 同一个无效/过期 Cookie 反复发 50 次：第 2 次起直接命中负缓存 'invalid'，且不触发整个 IP 冷却
+      protection.noteSessionLookup(ip, loginMark(repeatedBadToken), false, t0);
+      for (let i = 0; i < 49; i++) {
+        expect(protection.checkSessionCookie(ip, repeatedBadToken, t0 + 100)).toBe('invalid');
+        protection.noteSessionLookup(ip, loginMark(repeatedBadToken), false, t0 + 100);
       }
-      expect(protection.shouldSkipSessionLookup(ip, badToken, t0)).toBe(false);
+      expect(protection.checkSessionCookie(ip, unknownToken, t0 + 100)).toBe('check');
 
-      // 第 30 次未命中触发 60 秒冷却
-      protection.noteSessionLookup(ip, randomToken(), false, t0);
-      expect(protection.shouldSkipSessionLookup(ip, badToken, t0 + 1000)).toBe(true);
+      // 再加 28 个不同的未命中令牌（合计 29 个），仍不进冷却
+      for (let i = 0; i < 28; i++) {
+        protection.noteSessionLookup(ip, loginMark(randomToken()), false, t0 + 200);
+        if (i === 5) protection.noteSessionLookup(ip, loginMark(onlineToken), true, t0 + 200);
+      }
+      expect(protection.checkSessionCookie(ip, unknownToken, t0 + 200)).toBe('check');
+
+      // 第 30 个不同未命中令牌触发 60 秒 IP 冷却
+      protection.noteSessionLookup(ip, loginMark(randomToken()), false, t0 + 200);
+      expect(protection.checkSessionCookie(ip, unknownToken, t0 + 1000)).toBe('cooldown');
       // 其它 IP 不受影响
-      expect(protection.shouldSkipSessionLookup('198.51.100.99', badToken, t0 + 1000)).toBe(false);
-      // 同 IP 冷却前已验证过的合法会话依然豁免查库
-      expect(protection.shouldSkipSessionLookup(ip, onlineToken, t0 + 1000)).toBe(false);
-      // 冷却期间新登录签发的会话立刻豁免查库
+      expect(protection.checkSessionCookie('198.51.100.99', unknownToken, t0 + 1000)).toBe('check');
+      // 闲置很久但此前在本进程出现过的合法会话照常放行（不误踢、不 429）
+      expect(protection.checkSessionCookie(ip, idleValidToken, t0 + 1000)).toBe('check');
+      // 冷却前验证过的在线会话照常放行
+      expect(protection.checkSessionCookie(ip, onlineToken, t0 + 1000)).toBe('check');
+      // 冷却期间新登录签发的会话立刻豁免（即使此前曾被误记负缓存也清除）
+      protection.noteSessionLookup(ip, loginMark(freshLoginToken), false, t0 + 1500);
       protection.allowSessionCookie(freshLoginToken, t0 + 2000);
-      expect(protection.shouldSkipSessionLookup(ip, freshLoginToken, t0 + 2000)).toBe(false);
+      expect(protection.checkSessionCookie(ip, freshLoginToken, t0 + 2000)).toBe('check');
+      // 已登出/失效的已知会话查库未命中后立即移出已知集合并进负缓存
+      protection.noteSessionLookup(ip, loginMark(onlineToken), false, t0 + 2500);
+      expect(protection.checkSessionCookie(ip, onlineToken, t0 + 2600)).toBe('invalid');
       // 超过 60 秒冷却期后恢复
-      expect(protection.shouldSkipSessionLookup(ip, badToken, t0 + 60_000)).toBe(false);
+      expect(protection.checkSessionCookie(ip, unknownToken, t0 + 60_200)).toBe('check');
+
+      // 冷却拒绝对外统一回 429 RATE_LIMITED + Retry-After: 2（绝不回 401）
+      const app = Fastify();
+      app.get('/api/frontdesk/board', async (_req, reply) => protection.rejectSessionCooldown(reply));
+      const res = await app.inject({ method: 'GET', url: '/api/frontdesk/board' });
+      expect(res.statusCode).toBe(429);
+      expect(res.headers['retry-after']).toBe('2');
+      expect(res.json().error.code).toBe('RATE_LIMITED');
+      await app.close();
 
       protection.noteInvalidCookieSkipped();
-      expect(protection.stats().invalidCookieSkipped).toBe(1);
+      expect(protection.stats()).toMatchObject({ invalidCookieSkipped: 2, limited: 1 });
 
-      // ipPerMin = 0 时关闭 IP 冷却
+      // ipPerMin = 0 时关闭全部负缓存与 IP 冷却
       const off = createProtection({ ...DEFAULT_PROTECTION, maxLagMs: 0, maxMemoryPercent: 0, ipPerMin: 0 });
       try {
-        for (let i = 0; i < 50; i++) off.noteSessionLookup(ip, randomToken(), false, t0);
-        expect(off.shouldSkipSessionLookup(ip, badToken, t0)).toBe(false);
+        for (let i = 0; i < 50; i++) off.noteSessionLookup(ip, loginMark(randomToken()), false, t0);
+        expect(off.checkSessionCookie(ip, unknownToken, t0)).toBe('check');
       } finally {
         off.close();
       }

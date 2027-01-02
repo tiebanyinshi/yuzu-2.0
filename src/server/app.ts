@@ -385,7 +385,7 @@ export async function buildApp(sql: Sql, config: AppConfig): Promise<FastifyInst
     }
   });
 
-  app.addHook('onRequest', async (req) => {
+  app.addHook('onRequest', async (req, reply) => {
     // 按解码后的路径认接口：/%61pi/… 与 /api/… 进的是同一个接口，来源检查、读会话都要一样
     if (!isApiRequest(req)) return;
     // 页面问「连不连得上」：不读会话、不查库
@@ -406,18 +406,31 @@ export async function buildApp(sql: Sql, config: AppConfig): Promise<FastifyInst
     }
     req.allowSessionCookie = protection.allowSessionCookie;
     const token = req.cookies[SESSION_COOKIE];
+    const matchedRoute = req.routeOptions.url ?? '';
     if (token) {
-      if (!isValidSessionTokenFormat(token) || protection.shouldSkipSessionLookup(req.ip, token)) {
+      if (!isValidSessionTokenFormat(token)) {
         protection.noteInvalidCookieSkipped();
       } else {
-        const actor = await resolveSession(sql, token, config.sessionTtlHours);
-        if (actor) {
-          req.actor = actor;
-          req.hasSession = true;
-          req.login = loginMark(token);
-          protection.noteSessionLookup(req.ip, token, true);
+        const verdict = protection.checkSessionCookie(req.ip, token);
+        if (verdict === 'invalid') {
+          protection.noteInvalidCookieSkipped();
+        } else if (verdict === 'cooldown') {
+          // 登录/退出路由本身不依赖旧会话，避免冷却期挡住员工重新登录或清 Cookie；其余路由回 429 RATE_LIMITED（绝不回 401 误踢有效会话）
+          if (matchedRoute !== '/api/auth/login' && matchedRoute !== '/api/auth/logout') {
+            return protection.rejectSessionCooldown(reply);
+          }
+          protection.noteInvalidCookieSkipped();
         } else {
-          protection.noteSessionLookup(req.ip, token, false);
+          const actor = await resolveSession(sql, token, config.sessionTtlHours);
+          const mark = loginMark(token);
+          if (actor) {
+            req.actor = actor;
+            req.hasSession = true;
+            req.login = mark;
+            protection.noteSessionLookup(req.ip, mark, true);
+          } else {
+            protection.noteSessionLookup(req.ip, mark, false);
+          }
         }
       }
     }
