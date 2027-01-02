@@ -469,10 +469,14 @@ export interface SettlementAnomaly {
     | 'guest_handled'
     // 房间第 3 批 3d-1（FJ41、FJ32）：撤销计费（开始计费以来挂上的房费作废）、房费换付费人（已挂没结的房费转到另一张牌）
     | 'room_fee_revoke'
-    | 'room_fee_payer';
+    | 'room_fee_payer'
+    // 同一位店员一个营业日里手填金额扣同一位会员的储值，合计超过单笔要授权的数（店主 2027-01-02，JD10）
+    | 'manual_consume_split';
   at: string | null;
   docNo: string | null;
   memberName: string | null;
+  /** 会员编号：给了的能点到会员页（目前只有「手填扣储值超限」给） */
+  memberId?: number;
   description: string;
   amount: number | null;
   /** 经办人（CX71 日报按收银员分）；加这一项以前确认的日结快照里没有 */

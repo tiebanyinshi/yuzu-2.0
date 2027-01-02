@@ -306,6 +306,7 @@ const ANOMALY_LABELS: Record<SettlementAnomaly['kind'], string> = {
   guest_handled: '客人待处理：已处理',
   room_fee_revoke: '撤销计费（房费）',
   room_fee_payer: '房费换付费人',
+  manual_consume_split: '手填扣储值超限',
 };
 const pairText = (p: Pair) => `本金 ${formatYuan(p.principal)} / 赠金 ${formatYuan(p.bonus)}`;
 /** 补录隔了多久：90 → 1.5 小时 */

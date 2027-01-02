@@ -105,7 +105,7 @@ export async function runDailySensitiveNotice(deps: { sql: Sql; config: AppConfi
 type OaSensitiveReport = Omit<SensitiveOpsReport, 'byStaff'>;
 const masked = ({ byStaff: _byStaff, ...r }: SensitiveOpsReport): OaSensitiveReport => ({
   ...r,
-  groups: r.groups.map((g) => ({ ...g, items: g.items.map((i) => ({ ...i, description: maskPhonesInText(i.description) })) })),
+  groups: r.groups.map((g) => ({ ...g, items: g.items.map(({ memberId: _memberId, ...i }) => ({ ...i, description: maskPhonesInText(i.description) })) })),
 });
 
 const DayQuery = z.object({ date: dateSchema().optional() });

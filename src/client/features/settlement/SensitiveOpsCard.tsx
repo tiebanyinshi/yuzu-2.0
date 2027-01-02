@@ -1,8 +1,9 @@
 import { useState } from 'react';
-import { useSearchParams } from 'react-router';
+import { Link, useSearchParams } from 'react-router';
 import { ChevronDown, Download } from 'lucide-react';
 import type { SettlementSummary } from '@shared/types';
 import { sensitiveGroupText, sensitiveOpsOf, SENSITIVE_NO_AMOUNT, type SensitiveOpGroup, type SensitiveOpKind } from '@shared/sensitive-ops';
+import { useCan } from '../../lib/session';
 import { cn, downloadUrl, formatTime } from '../../lib/utils';
 import { Money } from '../../components/Money';
 import { Card, SectionTitle } from '../../components/ui';
@@ -54,6 +55,7 @@ export function SensitiveOpsCard({ s }: { s: SettlementSummary }) {
 
 function GroupRow({ g, date, open, onToggle }: { g: SensitiveOpGroup; date: string; open: boolean; onToggle: () => void }) {
   const noAmount = SENSITIVE_NO_AMOUNT.has(g.kind);
+  const can = useCan();
   return (
     <li className="py-1.5" data-testid={`sensitive-group-${g.kind}`}>
       <button
@@ -79,6 +81,11 @@ function GroupRow({ g, date, open, onToggle }: { g: SensitiveOpGroup; date: stri
               <span className="min-w-0 flex-1">
                 {i.docNo && <span className="num mr-1.5 text-ink-3">{i.docNo}</span>}
                 {i.description}
+                {i.memberId && can('member.read') && (
+                  <Link to={`/crm?m=${i.memberId}`} className="ml-1.5 font-semibold text-pine hover:underline" data-testid="sensitive-member">
+                    看会员
+                  </Link>
+                )}
               </span>
               {!noAmount && i.amount !== null && <Money cents={i.amount} className="shrink-0 text-ink" />}
             </li>

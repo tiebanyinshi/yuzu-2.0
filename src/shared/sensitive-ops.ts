@@ -4,6 +4,7 @@
 //   · CX70（店主 2026-12-07）加团购、手工登记的电子支付、押金 / 预付退款、挂账、补录、自动抹零、结账前才挂会员并用储值、只记账不派钟、
 //     外出满 24 小时、外出没收预付、收款中原路退回、线下已退；CX71 每类能展开完整清单，另按经办人（收银员）分一节（docs/CASHIER_REVAMP.md 第 5 节）。
 
+import { MANUAL_CONSUME_SELF_LIMIT_CENTS } from './deduction';
 import { formatYuan } from './money';
 import type { SettlementAnomaly } from './types';
 
@@ -52,6 +53,8 @@ export const SENSITIVE_OP_KINDS = [
   // 房间第 3 批 3d-1：撤销计费（FJ41）、房费换付费人（FJ32，照「扫码收款挪到别的手牌」也列进来，待确认 FJ53）
   'room_fee_revoke',
   'room_fee_payer',
+  // 手填金额拆成几笔扣储值（店主 2027-01-02，JD10）
+  'manual_consume_split',
 ] as const satisfies readonly SettlementAnomaly['kind'][];
 export type SensitiveOpKind = (typeof SENSITIVE_OP_KINDS)[number];
 
@@ -60,7 +63,8 @@ export type SensitiveOpKind = (typeof SENSITIVE_OP_KINDS)[number];
  * CX70 的几类：团购是券抵的、手工电子支付与挂账是记的那一笔、押金退款与原路退回 / 线下已退是退出去的、补录是那一步的金额、
  * 抹零是抹掉的、挂会员是储值付的、只记账不派钟是那一行的金额；作废了的那一笔不算金额（写「已作废」）；
  * 预授权（CX23）是登记的金额，做单、撤销那一行不算金额（写做了多少、为什么撤）；
- * 撤销计费是作废的房费，房费换付费人是转到新牌的房费（原牌已经结账、没转的不算）
+ * 撤销计费是作废的房费，房费换付费人是转到新牌的房费（原牌已经结账、没转的不算）；
+ * 手填扣储值是同一位店员这一天给同一位会员扣的合计（一位店员一位会员一行）
  */
 export const SENSITIVE_OP_LABELS: Record<SensitiveOpKind, string> = {
   ticket_downgrade: '门票降档',
@@ -97,6 +101,7 @@ export const SENSITIVE_OP_LABELS: Record<SensitiveOpKind, string> = {
   guest_handled: '客人待处理：已处理',
   room_fee_revoke: '撤销计费（房费）',
   room_fee_payer: '房费换付费人',
+  manual_consume_split: `手填金额扣储值，一天合计超过 ¥${MANUAL_CONSUME_SELF_LIMIT_CENTS / 100}`,
 };
 
 export interface SensitiveOpItem {
@@ -109,6 +114,8 @@ export interface SensitiveOpItem {
   staffName: string | null;
   /** 经办人编号（#332）；没记的为 null */
   staffId: number | null;
+  /** 会员编号：给了的能点到会员页 */
+  memberId?: number;
 }
 
 /** CX71 按经办人（收银员）分：这个人这一天各类几笔 */
@@ -152,7 +159,15 @@ export function sensitiveOpsOf(date: string, anomalies: readonly SettlementAnoma
     const g = groups.get(a.kind) ?? { kind: a.kind, label: SENSITIVE_OP_LABELS[a.kind], count: 0, amount: 0, items: [] };
     g.count += 1;
     g.amount += a.amount ?? 0;
-    g.items.push({ at: a.at, docNo: a.docNo, amount: a.amount, description: a.description, staffName: a.staffName ?? null, staffId: a.staffId ?? null });
+    g.items.push({
+      at: a.at,
+      docNo: a.docNo,
+      amount: a.amount,
+      description: a.description,
+      staffName: a.staffName ?? null,
+      staffId: a.staffId ?? null,
+      ...(a.memberId ? { memberId: a.memberId } : {}),
+    });
     groups.set(a.kind, g);
   }
   const list = SENSITIVE_OP_KINDS.flatMap((k) => (groups.has(k) ? [groups.get(k)!] : []));

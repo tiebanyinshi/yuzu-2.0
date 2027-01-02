@@ -90,6 +90,7 @@ const ANOMALY_LABELS: Record<string, string> = {
   ticket_discount: '门票打折',
   line_discount: '单项打折',
   bill_unlock: '解开锁单',
+  manual_consume_split: '手填扣储值超限',
 };
 const COVERED = new Set(['checkout_void', 'line_void', 'visit_cancel', 'ticket_override']);
 /** 说明文件里分别计数的异常类别（按类别名开头匹配，「改票种」含降档与改为免票） */
