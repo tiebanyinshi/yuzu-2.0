@@ -18,6 +18,8 @@ const ROOM = 'Q389';
 const KM = 'e2e-inspector';
 const KM_NAME = 'E2E 清房员';
 const HAND_DELAY = 90;
+/** 同一间刚做完一步，不到一秒的回车不往下推（roomDeskSel.ts 的 justDone） */
+const PRESS_AGAIN_MS = 1100;
 
 async function command(page: Page, text: string) {
   await page.getByTestId('room-input').focus();
@@ -174,6 +176,8 @@ test.describe('前端线 · 房态 · 清房员与查房员（店主 2026-12-14�
       const step = (await json<RoomCenterBoard>(page, 'get', '/api/room-center')).inspectStep !== false;
       await page.getByTestId(`room-${ROOM}`).click();
       await page.getByTestId('room-input').focus();
+      // 刚派完清房员，一秒内的回车当连按、不算清洁完成（NC9）：用例按得比人快，停一下再按
+      await page.waitForTimeout(PRESS_AGAIN_MS);
       await page.keyboard.press('Enter');
       if (step) {
         await expect.poll(async () => (await card(page, spaceId)).status).toBe('inspect');
@@ -183,6 +187,7 @@ test.describe('前端线 · 房态 · 清房员与查房员（店主 2026-12-14�
         await expect(page.getByTestId('room-assign-inspect')).toContainText('还没派查房员');
         await page.getByTestId(`room-${ROOM}`).click();
         await page.getByTestId('room-input').focus();
+        await page.waitForTimeout(PRESS_AGAIN_MS);
         await page.keyboard.press('Enter');
       }
       await expect.poll(async () => (await card(page, spaceId)).status).toBe('free');

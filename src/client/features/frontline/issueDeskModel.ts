@@ -80,6 +80,9 @@ export type IssueGroup = { key: string; lead: BoardTag; tags: BoardTag[]; latest
 /** 发牌时少用哪几张（防并发 BK19）：2 别处正在发，1 这一单开始以后别处发过、又放回来的（不跟着跳回去：牌可能已经拿在手上了） */
 export type AvoidTags = ReadonlyMap<string, 1 | 2>;
 const NO_AVOID: AvoidTags = new Map();
+const NO_KEEP: Record<Sex, readonly string[]> = { male: [], female: [] };
+/** 分牌先后（见 planTags 的 cost）归成三档：0 好发，1 锁报离线、没有好柜才用，2 别处正在发 */
+const tierOf = (cost: number) => (cost >= 16 ? 2 : cost >= 8 ? 1 : 0);
 
 /**
  * 男 / 女格：人数和牌号共用一格（满三位、或字母开头就是牌号）。原来一律接在后面：8001 进单后格子写着 1，接着敲 8002 成了「18002」；
@@ -116,7 +119,9 @@ export const missCell = (c: CountCell, tried: string): CountCell => (c.text === 
 
 /**
  * 分牌（照 demo）：手点 / 手输的牌先占位；其余先找一个能一次放下的区（想要的区优先，再按推荐顺序），放不下就接着往下一个区分。
- * 别处正在发的排在最后：只有别的空牌都用完了才分到（发之前会问要不要接手），不会因为别处开着接待单就说空牌不够
+ * 别处正在发的排在最后：只有别的空牌都用完了才分到（发之前会问要不要接手），不会因为别处开着接待单就说空牌不够。
+ * keep：这一单上次自动分到的。还能发的原样留着，不因为推荐的区变了、别的牌打扫好了就换（手里可能已经拿着这几张）；
+ * 不能发了的、别处正在发或锁离线而还有更好的，只换那几张，补在原来的位置上（类型、儿童按先后算，不跟着串）
  */
 export function planTags(
   tags: readonly BoardTag[],
@@ -125,6 +130,7 @@ export function planTags(
   pref: Record<Sex, string | null>,
   manual: Record<Sex, string[]>,
   avoid: AvoidTags = NO_AVOID,
+  keep: Record<Sex, readonly string[]> = NO_KEEP,
 ): IssuePlan {
   const out: Record<Sex, { codes: string[]; short: number; areas: string[] }> = { male: { codes: [], short: 0, areas: [] }, female: { codes: [], short: 0, areas: [] } };
   for (const s of SEXES) {
@@ -138,26 +144,35 @@ export function planTags(
       const held = avoid.get(t.code);
       return (held === 2 ? 16 : 0) + (t.lockerFault ? 8 : 0) + (held === 1 ? 4 : 0) + (pref[s] !== null && tagArea(t.code) !== pref[s] ? 2 : 0) + (t.needsCleaning ? 1 : 0);
     };
-    const free = tags
+    const open = tags
       .filter((t) => t.zone === s && t.kind === 'normal' && (tagAutoIssuable(t) || tagOfflineIssuable(t)) && !taken.includes(t.code))
       .map((t) => ({ code: t.code, area: tagArea(t.code), cost: cost(t) }));
+    const prior = keep[s].filter((c) => !taken.includes(c)).slice(0, need);
+    const better = Math.min(...open.filter((t) => !prior.includes(t.code)).map((t) => tierOf(t.cost)));
+    const stay = open.filter((t) => prior.includes(t.code) && tierOf(t.cost) <= better);
+    const left = need - stay.length;
+    const free = open.filter((t) => !stay.includes(t));
     // 没选区时，最好的那一档里有一个区放得下就都放那个区
     const best = Math.min(...free.map((t) => t.cost));
-    const fit = pref[s] === null ? wanted.find((a) => free.filter((t) => t.area === a && t.cost === best).length >= need) : undefined;
+    const fit = pref[s] === null ? wanted.find((a) => free.filter((t) => t.area === a && t.cost === best).length >= left) : undefined;
     let seq = fit !== undefined ? [fit, ...wanted.filter((a) => a !== fit)] : wanted;
+    // 有留着的：补的先从他们那个区里拿
+    if (stay.length) seq = [...seq].sort((a, b) => Number(stay.some((t) => t.area === b)) - Number(stay.some((t) => t.area === a)));
     const auto: string[] = [];
     for (const c of [...new Set(free.map((t) => t.cost))].sort((a, b) => a - b)) {
       const more = free
         .filter((t) => t.cost === c && seq.includes(t.area))
         .sort((a, b) => seq.indexOf(a.area) - seq.indexOf(b.area) || byCode(a.code, b.code))
-        .slice(0, need - auto.length);
+        .slice(0, left - auto.length);
       auto.push(...more.map((t) => t.code));
       // 这一档不够、要用下一档的：先从已经拿了牌的区里拿，一行人少分几个区
       const used = new Set(more.map((t) => t.area));
       seq = [...seq.filter((a) => used.has(a)), ...seq.filter((a) => !used.has(a))];
     }
-    const codes = [...taken, ...auto];
-    out[s] = { codes, short: need - auto.length, areas: [...new Set(codes.map((c) => tagArea(c)))] };
+    const short = left - auto.length;
+    const inPlace = prior.flatMap((c) => (stay.some((t) => t.code === c) ? [c] : auto.splice(0, 1)));
+    const codes = [...taken, ...inPlace, ...auto];
+    out[s] = { codes, short, areas: [...new Set(codes.map((c) => tagArea(c)))] };
   }
   return out;
 }

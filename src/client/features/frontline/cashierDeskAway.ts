@@ -44,6 +44,7 @@ import { autoFocusField } from '../../lib/keysMode';
 export function applyAwayUnlock(qc: QueryClient, visitId: number, lockId: number, result: VisitDetail) {
   if (result.id !== visitId || result.status !== 'open' || result.awayLock !== null || result.awaySince !== null) return;
   const key = fk.visit(visitId);
+  // 直接放：只清这一把锁，别的照屏上的；调它的两处都接着重取这张牌
   qc.setQueryData<VisitDetail>(key, (current) => {
     // 在同组换牌时，屏上可能只有批量查询的占位详情。此时用解锁回包补齐这张牌。
     const shown = current ?? (qc.getQueryCache().find({ queryKey: key, exact: true })?.isActive() ? batchedVisit(qc, visitId) : undefined);

@@ -44,6 +44,7 @@ import { OFFLINE_BANNER_DELAY_MS } from '../../components/NetworkBanner';
 import { Dialog, DialogActions } from '../../components/Overlay';
 import { DataTable } from '../../components/DataTable';
 import { bindOps, extendBlocked as extendBlockedBy, extendOp, pauseOp, requestOp, resumeOp, terminalOpLabel, terminalOps } from './terminalOps';
+import { askedSession, pickedSession } from './terminalPick';
 import { BindPanel } from './BindPanel';
 
 const POLL_MS = 5_000;
@@ -92,7 +93,9 @@ function RoomTerminalBody({ staffId, panelDevice, onLost }: { staffId: number; p
   const [showOfflineBadge, setShowOfflineBadge] = useState(false);
   const [selected, setSelected] = useState<number | null>(null);
   const [notice, setNotice] = useState<{ tone: 'success' | 'error' | 'warning'; text: string } | null>(null);
-  const [dialog, setDialog] = useState<null | 'extend' | 'finish' | 'pause' | 'bill' | 'more'>(null);
+  const [billOpen, setBillOpen] = useState(false);
+  /** 正在问的那一框，是给哪一钟开的（开框时就记下，terminalPick.ts） */
+  const [dialog, setDialog] = useState<{ kind: 'extend' | 'finish' | 'pause' | 'more'; of: TerminalSession } | null>(null);
   // 加钟、下钟确认后的 5 秒倒计时（同一时刻只有一个）
   const [undo, setUndo] = useState<
     { kind: 'finish'; session: TerminalSession; left: number } | { kind: 'extend'; session: TerminalSession; left: number; extendMode: ExtendMode; minutes: number; amount: number } | null
@@ -155,12 +158,22 @@ function RoomTerminalBody({ staffId, panelDevice, onLost }: { staffId: number; p
   }, [offlineSince]);
 
   const sessions = view?.sessions ?? [];
-  const current = sessions.find((s) => s.id === selected) ?? sessions.find((s) => s.status === 'serving') ?? sessions[0] ?? null;
+  const current = pickedSession(sessions, selected);
+  const gone = sessions.length === 0;
   useEffect(() => {
     if (current && current.id !== selected) setSelected(current.id);
-  }, [current, selected]);
+    // 这间房的钟都做完了：下一钟派过来照旧自动选上
+    else if (gone) setSelected(null);
+  }, [current, selected, gone]);
 
   const say = (tone: 'success' | 'error' | 'warning', text: string) => setNotice({ tone, text });
+  // 框还开着，那一钟在别处结束了：框关上、说一句，什么都没发（内测复盘，2027-01-01）
+  const asked = dialog && askedSession(sessions, dialog.of.id);
+  useEffect(() => {
+    if (!dialog || asked) return;
+    setDialog(null);
+    say('warning', `${dialog.of.techNo} 号 ${dialog.of.techName} 这一钟已经结束了，不用再做；要做别的钟，点左边选好是哪一位`);
+  }, [dialog, asked]);
 
   /** 发一笔带编号的写操作：成功刷新；被拒绝写原因；没收到结果的留在上方「结果待确认」 */
   const send = async (op: Parameters<typeof terminalOps.send>[0], done: string) => {
@@ -341,10 +354,10 @@ function RoomTerminalBody({ staffId, panelDevice, onLost }: { staffId: number; p
           )}
           {!current ? (
             <div className="grid flex-1 place-items-center text-center text-ink-3">
-              <div>
+              <div data-testid={gone ? undefined : 'rt-pick'}>
                 <Hand className="mx-auto size-10" aria-hidden />
-                <p className="mt-3 text-[15px]">这间房现在没有钟</p>
-                <p className="mt-1 text-[13px]">钟房派好钟以后会出现在这里</p>
+                <p className="mt-3 text-[15px]">{gone ? '这间房现在没有钟' : '刚才看的那一钟已经结束了'}</p>
+                <p className="mt-1 text-[13px]">{gone ? '钟房派好钟以后会出现在这里' : '要做别的钟，点左边选好是哪一位'}</p>
               </div>
             </div>
           ) : current.status === 'waiting' ? (
@@ -363,18 +376,18 @@ function RoomTerminalBody({ staffId, panelDevice, onLost }: { staffId: number; p
               serverTime={view.serverTime}
               busy={extendBlocked(current.id)}
               finishBusy={undo !== null || finishing !== null}
-              onExtend={() => setDialog('extend')}
-              onFinish={() => setDialog('finish')}
-              onPause={() => setDialog('pause')}
+              onExtend={() => setDialog({ kind: 'extend', of: current })}
+              onFinish={() => setDialog({ kind: 'finish', of: current })}
+              onPause={() => setDialog({ kind: 'pause', of: current })}
               onResume={() => current.pauseId !== null && void send(resumeOp(current.id, current.pauseId, staffId), '已恢复计时')}
-              onMore={() => setDialog('more')}
+              onMore={() => setDialog({ kind: 'more', of: current })}
             />
           )}
         </main>
 
         <aside className="flex min-h-0 flex-col border-l border-line bg-paper-2">
           <div className="grid grid-cols-1 gap-2 p-3">
-            <Button size="lg" variant="secondary" icon={<ReceiptText className="size-4" aria-hidden />} onClick={() => setDialog('bill')} data-testid="rt-bill">
+            <Button size="lg" variant="secondary" icon={<ReceiptText className="size-4" aria-hidden />} onClick={() => setBillOpen(true)} data-testid="rt-bill">
               只读账单
             </Button>
           </div>
@@ -453,50 +466,51 @@ function RoomTerminalBody({ staffId, panelDevice, onLost }: { staffId: number; p
         </aside>
       </div>
 
-      {current && current.status === 'serving' && (
+      {asked && dialog?.kind === 'extend' && (
         <ExtendDialog
-          open={dialog === 'extend'}
-          s={current}
+          open
+          s={asked}
           serverTime={view.serverTime}
           onClose={() => setDialog(null)}
           onConfirm={(picked) => {
             setDialog(null);
-            if (extendBlocked(current.id)) return say('warning', '上一笔加钟还没确认，请先在上方「结果待确认」里原样重新提交核对');
+            if (extendBlocked(asked.id)) return say('warning', '上一笔加钟还没确认，请先在上方「结果待确认」里原样重新提交核对');
             setNotice(null);
-            setUndo({ kind: 'extend', session: current, left: EXTEND_UNDO_SECONDS, extendMode: picked.mode, minutes: picked.minutes, amount: picked.unitPrice });
+            setUndo({ kind: 'extend', session: asked, left: EXTEND_UNDO_SECONDS, extendMode: picked.mode, minutes: picked.minutes, amount: picked.unitPrice });
           }}
         />
       )}
-      {current && current.status === 'serving' && (
+      {asked && dialog?.kind === 'finish' && (
         <FinishDialog
-          open={dialog === 'finish'}
-          s={current}
+          open
+          s={asked}
           serverTime={view.serverTime}
           onClose={() => setDialog(null)}
           onConfirm={() => {
             setDialog(null);
             if (undo || finishing !== null) return say('warning', '上一笔还在倒计时或正在发，请稍等');
             setNotice(null);
-            setUndo({ kind: 'finish', session: current, left: EXTEND_UNDO_SECONDS });
+            setUndo({ kind: 'finish', session: asked, left: EXTEND_UNDO_SECONDS });
           }}
         />
       )}
-      {current && (
+      {asked && dialog?.kind === 'pause' && (
         <PauseDialog
-          open={dialog === 'pause'}
+          open
+          s={asked}
           onClose={() => setDialog(null)}
-          onConfirm={async (reason) => (await send(pauseOp(current.id, reason, staffId), '已暂停计时：暂停的时间不算钟数，恢复后接着计时')) && setDialog(null)}
+          onConfirm={async (reason) => (await send(pauseOp(asked.id, reason, staffId), '已暂停计时：暂停的时间不算钟数，恢复后接着计时')) && setDialog(null)}
         />
       )}
-      {current && (
+      {asked && dialog?.kind === 'more' && (
         <RequestDialog
-          open={dialog === 'more'}
-          s={current}
+          open
+          s={asked}
           onClose={() => setDialog(null)}
-          onConfirm={async (kind, reason, detail) => (await send(requestOp(current.id, kind, reason, detail, staffId), `已提交「${TERMINAL_REQUEST_LABELS[kind]}」，等钟房确认`)) && setDialog(null)}
+          onConfirm={async (kind, reason, detail) => (await send(requestOp(asked.id, kind, reason, detail, staffId), `已提交「${TERMINAL_REQUEST_LABELS[kind]}」，等钟房确认`)) && setDialog(null)}
         />
       )}
-      <BillDialog open={dialog === 'bill'} onClose={() => setDialog(null)} />
+      <BillDialog open={billOpen} onClose={() => setBillOpen(false)} />
     </Shell>
   );
 }
@@ -920,7 +934,7 @@ function ReasonPicker({ options, value, onChange }: { options: readonly string[]
   );
 }
 
-function PauseDialog({ open, onClose, onConfirm }: { open: boolean; onClose: () => void; onConfirm: (reason: string) => Promise<unknown> }) {
+function PauseDialog({ open, s, onClose, onConfirm }: { open: boolean; s: TerminalSession; onClose: () => void; onConfirm: (reason: string) => Promise<unknown> }) {
   const [reason, setReason] = useState('');
   const [busy, setBusy] = useState(false);
   useEffect(() => {
@@ -931,7 +945,7 @@ function PauseDialog({ open, onClose, onConfirm }: { open: boolean; onClose: () 
       open={open}
       onClose={onClose}
       title="暂停计时"
-      description="暂停期间倒计时停住，暂停的时间不算钟数、不算提成；恢复后接着计时。钟房看得到每一次暂停"
+      description={`${s.techNo} 号 ${s.techName} · ${s.itemName}：暂停期间倒计时停住，暂停的时间不算钟数、不算提成；恢复后接着计时。钟房看得到每一次暂停`}
       footer={
         <DialogActions
           onCancel={onClose}

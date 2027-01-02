@@ -487,6 +487,8 @@ export function MealGateDeskPage() {
     if (text) return setText('');
     const g = groupRef.current;
     if (!g.length) return;
+    // 正在逐位登记：名单按 Enter 那一刻就定了，这时去掉的那位照样会登上（内测复盘，2027-01-01）
+    if (busy.current === 'register') return no('正在登记这一组，登完再改', '登错的那位登完以后选中他那一行按 F8 作废');
     const last = g[g.length - 1]!;
     setGroup(g.slice(0, -1));
     cardSwipe.forget(last.code);

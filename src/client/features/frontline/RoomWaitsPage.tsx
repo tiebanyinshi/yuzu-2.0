@@ -34,6 +34,7 @@ import { triggerRoomAutoPrint } from '../print/silentPrint';
 import { lookupCard } from '../frontdesk/TagCardInput';
 import { useDeskCardSwipe } from './deskCard';
 import { canSeeRooms } from '../../components/storeNav';
+import { useLatestOnly } from './deskLatest';
 import { FRONTLINE_PATHS } from './frontlinePaths';
 import { canHost, fitsItem, isDual, prefersItem, roomItemsFor, roomName, waitableCategories, waitFound } from './roomDeskModel';
 import { useRefreshRoomCenter, useRoomCenter } from './roomQueries';
@@ -171,37 +172,49 @@ export function RoomWaitsPage() {
   }, [targetCatId, waitCategories]);
 
   // ── 刷卡器 & 手牌查询 ──
-  const doLookup = useCallback(async (raw: string) => {
-    const trimmed = raw.trim();
-    if (!trimmed) {
-      setGuest(null);
-      setLookupErr(null);
-      return;
-    }
-    setLookupBusy(true);
-    setLookupErr(null);
-    try {
-      let code = normalizeTagCode(trimmed);
-      if (!TAG_CODE_PATTERN.test(code) && CARD_UID_PATTERN.test(normalizeCardUid(trimmed))) {
-        const hit = await lookupCard(normalizeCardUid(trimmed));
-        if (hit && 'tagCode' in hit && typeof hit.tagCode === 'string') code = hit.tagCode;
-      }
-      if (!TAG_CODE_PATTERN.test(code)) {
+  const tagNow = useRef(tagText);
+  tagNow.current = tagText;
+  // 连着刷两张、没等结果就改了手牌：只认最后那一张，先刷的后回来不盖掉（内测复盘，2027-01-01）——原来框里写 B、排进去的是 A
+  const latest = useLatestOnly();
+  const doLookup = useCallback(
+    async (raw: string) => {
+      const mine = latest.take();
+      const trimmed = raw.trim();
+      if (!trimmed) {
         setGuest(null);
-        setLookupErr('手牌号格式不正确（例如 A023、H088）');
+        setLookupErr(null);
+        setLookupBusy(false);
         return;
       }
-      setTagText(code);
-      const found = await api.get<RoomGuestLookup>(`/api/room-center/guest?tag=${encodeURIComponent(code)}`);
-      setGuest(found);
+      setLookupBusy(true);
       setLookupErr(null);
-    } catch (e) {
-      setGuest(null);
-      setLookupErr(errorMessage(e));
-    } finally {
-      setLookupBusy(false);
-    }
-  }, []);
+      try {
+        let code = normalizeTagCode(trimmed);
+        if (!TAG_CODE_PATTERN.test(code) && CARD_UID_PATTERN.test(normalizeCardUid(trimmed))) {
+          const hit = await lookupCard(normalizeCardUid(trimmed));
+          if (!mine()) return;
+          if (hit && 'tagCode' in hit && typeof hit.tagCode === 'string') code = hit.tagCode;
+        }
+        if (!TAG_CODE_PATTERN.test(code)) {
+          setGuest(null);
+          setLookupErr('手牌号格式不正确（例如 A023、H088）');
+          return;
+        }
+        setTagText(code);
+        const found = await api.get<RoomGuestLookup>(`/api/room-center/guest?tag=${encodeURIComponent(code)}`);
+        if (!mine()) return;
+        setGuest(found);
+        setLookupErr(null);
+      } catch (e) {
+        if (!mine()) return;
+        setGuest(null);
+        setLookupErr(errorMessage(e));
+      } finally {
+        if (mine()) setLookupBusy(false);
+      }
+    },
+    [latest],
+  );
 
   useDeskCardSwipe({
     active: canOp && !protectTarget && !cancelTarget,
@@ -209,6 +222,7 @@ export function RoomWaitsPage() {
     onTag: (hit) => {
       setMobilePane('form');
       setTagText(hit.code);
+      setGuest(null); // 上一位不留着：查回来以前点「确认」排的是他，框里写的已经是这一张
       void doLookup(hit.code);
     },
     onMessage: (m) => {
@@ -271,6 +285,7 @@ export function RoomWaitsPage() {
       body: useVip ? '已进入优先服务队列（按 2:1 规则优先留房）' : '房间空出后将自动留房并提醒员工',
     });
     setActiveTab(targetId);
+    if (tagNow.current !== tagText) return; // 提交的这会儿已经换了下一位：不清掉他
     setGuest(null);
     setTagText('');
     setVip(false);
@@ -467,6 +482,8 @@ export function RoomWaitsPage() {
                       autoCapitalize="characters"
                       enterKeyHint="search"
                       onChange={(e) => {
+                        latest.drop();
+                        setLookupBusy(false);
                         setTagText(e.target.value);
                         setGuest(null);
                         setLookupErr(null);

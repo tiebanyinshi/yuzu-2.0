@@ -39,6 +39,7 @@ import { BookingDialog, CountDialog, GroupOpsPanel, groupKeys, SignatureView, Si
 import { closeOp, useGroupOp } from '../frontdesk/groupOps';
 import { FrontdeskTabs } from './FrontdeskTabs';
 import { useDeskCardSwipe } from './deskCard';
+import { useHeldKeys } from './deskHeldKeys';
 import { LeaderReturn } from './groupDeskLeaderReturn';
 
 /** 一批最多几张：服务端接待发牌的上限（店主 2026-12-16 取消原来的 12 张，现在 = 团队人数上限，一个团一批就发得完） */
@@ -61,6 +62,7 @@ export function GroupDeskPage() {
   const today = useBusinessToday();
   const qc = useQueryClient();
   const toast = useToast();
+  useHeldKeys(); // 敲完牌号按住回车：自动重复的那几下不把这一批发出去（内测复盘，2027-01-01）
   const [q, setQ] = useState('');
   const [picked, setPicked] = useState<number | null>(null);
   const [creating, setCreating] = useState(false);
@@ -74,7 +76,15 @@ export function GroupDeskPage() {
   useLivePoll(() => qc.invalidateQueries({ queryKey: ['group-bookings'] }), [qc], { intervalMs: 15_000 });
   const bookings = list.data?.bookings ?? [];
   const ended = list.data?.ended ?? [];
-  const current = picked ?? bookings[0]?.id ?? null;
+  // 没点过哪个团时右边默认是清单第一个：看到了就认定是它（按搜的字记），清单自己变了（别处新建了团、这个团在别处结束了）也不换成另一个团，
+  // 不然接着滴的牌就发进那个团了（内测复盘，2027-01-01）；它结束了就停在它上面，同点过的一样
+  const term = q.trim();
+  const top = bookings[0]?.id ?? null;
+  const [first, setFirst] = useState<{ term: string; id: number } | null>(null);
+  useEffect(() => {
+    if (top !== null) setFirst((f) => (f?.term === term ? f : { term, id: top }));
+  }, [top, term]);
+  const current = picked ?? (first?.term === term ? first.id : top);
   // 前台体验 03：搜着别的（还在找也算）、选中的团不在结果里：右边只能看，不能录牌发牌
   const offList = picked !== null && q.trim() !== '' && ![...bookings, ...ended].some((b) => b.id === picked);
   const drafts = draftsOf(`${session.store.id}:${session.staff.id}`);
@@ -298,7 +308,7 @@ function GroupDetail({
   const needMaster = b.openCount === 0;
   const masterOfBatch = needMaster ? (codes.length === 1 ? codes[0]!.code : codes.some((c) => c.code === masterCode) ? masterCode : null) : null;
   const issue = async () => {
-    if (!codes.length || offList) return;
+    if (!codes.length || offList || op.locked) return;
     if (needMaster && !masterOfBatch) return toast({ tone: 'info', title: '先点一张设为主手牌', body: '主手牌单独选，不默认第一位；发了以后在「已发的牌」里也能换' });
     const first = b.issuedCount === 0;
     const ordered = masterOfBatch ? [...codes.filter((c) => c.code === masterOfBatch), ...codes.filter((c) => c.code !== masterOfBatch)] : codes;
@@ -317,8 +327,10 @@ function GroupDetail({
     if (done) settled(done);
   };
   const settled = (done: CheckinResult) => {
-    setCodes([]);
-    setMasterCode(null);
+    // 只清掉发出去的：提交的时候又滴进来的还没发，留在这一批里（内测复盘，2027-01-01）
+    const gone = new Set(done.visits.map((v) => v.tagCode));
+    setCodes((x) => x.filter((c) => !gone.has(c.code)));
+    setMasterCode((m) => (m && gone.has(m) ? null : m));
     onChanged();
     void detail.refetch();
     toast({

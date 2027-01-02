@@ -37,6 +37,7 @@ import { NoPaperNotice } from '../dining/NoPaperNotice';
 import { kitchenKey, tablesKey, useKitchenBoard, useServerNow, useTablesBoard } from '../dining/queries';
 import { PendingPanel } from '../frontdesk/pending';
 import { useDeskCardSwipe, type CardMessage } from './deskCard';
+import { useDeskPick } from './barDeskPick';
 import { useDigitPick } from './deskDigitPick';
 import { useDeskKeys } from './deskKeys';
 import { AskPanel, DeskInput, pressKey, typeIntoInput, useAsk } from './deskKit';
@@ -95,8 +96,14 @@ export function TabletDeskPage() {
   const shown = useMemo(() => (kit.ask ? rows : filterRows(rows, text)), [rows, text, kit.ask]);
   /** 表里一行都没显示时：敲了字说对不上，没敲字写空状态（就地问一句时表不筛） */
   const empty = emptyNote(rows.length, kit.ask ? '' : text);
-  const [selKey, setSelKey] = useState<string | null>(null);
-  const sel = shown.find((r) => r.key === selKey) ?? rows.find((r) => r.key === selKey && kit.ask) ?? shown[0] ?? null;
+  /** 选中的是哪一桌，不是第几行：这一行没了（退光了、结账走了）谁也不选，不退回第一行（barDeskPick.ts，内测复盘，2027-01-01） */
+  const pick = useDeskPick(
+    shown.map((r) => r.key),
+    { filter: text },
+  );
+  const sel = shown.find((r) => r.key === pick.key) ?? null;
+  const selName = useRef('');
+  if (sel) selName.current = sel.label;
   const [recent, setRecent] = useState<Recent | null>(null);
   const [stuckAll, setStuckAll] = useState(false);
   const stuck = useMemo(() => allStuck(rows), [rows]);
@@ -128,7 +135,6 @@ export function TabletDeskPage() {
 
   const say = (title: string, body: string | undefined, row: DeskRow | null, tone: Recent['tone'] = 'ok') => {
     setRecent({ title, body, rowKey: row?.key ?? null, label: row?.label ?? null, tone, at: now });
-    if (row) setSelKey(row.key);
     toast({ tone: tone === 'ok' ? 'success' : tone === 'warn' ? 'info' : 'error', title, body });
   };
   const no = (title: string, body?: string) => toast({ tone: 'info', title, body });
@@ -200,6 +206,7 @@ export function TabletDeskPage() {
     can,
     say,
     no,
+    // 直接放：划菜、撤回写完都接着 refresh()，重取会取消在路上的那次
     setBoard: (b: KitchenBoard) => qc.setQueryData(kitchenKey, b),
     refresh,
     setBusy: (w) => {
@@ -210,9 +217,14 @@ export function TabletDeskPage() {
   };
   /** 平板开台：正在问手牌（刷卡填进去）、这一桌已经刷过的 */
   const seating = useRef({ asking: false, tags: [] as string[], seq: 0 }).current;
+  const seatFrom = pick.picked();
   const seatCtx: SeatCtx = {
     kit,
-    say,
+    // 开台做完选中那一桌；做的路上员工已经选了别的桌就不拉回来
+    say: (title, body, row, tone) => {
+      say(title, body, row, tone);
+      if (row && pick.is(seatFrom)) pick.select(row.key);
+    },
     no,
     canMeal,
     canOrder: canFlag,
@@ -229,7 +241,8 @@ export function TabletDeskPage() {
   };
 
   const need = (): DeskRow | null => {
-    if (!sel) no('先选一桌', '输桌号（或手牌）回车，或 ↑↓ 选');
+    if (pick.lost) no(`刚才选中的 ${selName.current} 已经不在表里了`, '按 ↑ ↓ 选好再按一次');
+    else if (!sel) no('先选一桌', '输桌号（或手牌）回车，或 ↑↓ 选');
     return sel;
   };
   const needFlag = (what = '起菜、催菜、加急') => {
@@ -287,29 +300,20 @@ export function TabletDeskPage() {
     if (!raw) return runKey('Enter');
     const p = parseInput(raw, rows, tableNames);
     setText('');
-    if (p.kind === 'row') return setSelKey(p.row.key);
+    if (p.kind === 'row') return pick.select(p.row.key);
     if (p.kind === 'seat') return needFlag('平板开台') && void seatFlow(seatCtx, { table: p.table, tags: p.tags });
     if (p.kind === 'tag') {
       if (p.row) {
-        setSelKey(p.row.key);
+        pick.select(p.row.key);
         return no(p.row.kind === 'tag' ? `选中了手牌 ${p.code}` : `手牌 ${p.code} 在 ${p.row.label}`);
       }
       return no(`手牌 ${p.code} 还没有没上完的菜`, '平板开台按 F2，或敲「桌号 手牌」回车（例如 A05 A8062）');
     }
     if (p.kind === 'search') {
-      setSelKey(p.rows[0]!.key);
+      pick.select(p.rows[0]!.key);
       return void serveFlow(dishCtx, p.rows[0]!);
     }
     no(`没有对得上「${raw}」的桌`, '输桌号（A03）或手牌找桌；空桌按 F2 平板开台');
-  };
-  const moveSel = (d: number) => {
-    if (!shown.length) return;
-    const i = Math.max(
-      0,
-      shown.findIndex((r) => r.key === sel?.key),
-    );
-    const next = shown[Math.max(0, Math.min(shown.length - 1, i + d))];
-    if (next) setSelKey(next.key);
   };
 
   // 认刷卡（共用部件 deskCard.ts，需求方 2026-12-01）：键盘式读卡器光标在不在输入框里都认，本机设备服务报的读卡也收。
@@ -339,7 +343,7 @@ export function TabletDeskPage() {
       const row = rowOfTag(hit.code, rows);
       if (row) {
         setText('');
-        setSelKey(row.key);
+        pick.select(row.key);
         no(row.kind === 'tag' ? `选中了手牌 ${hit.code}` : `手牌 ${hit.code} 在 ${row.label}`);
       } else no(`手牌 ${hit.code} 还没有没上完的菜`, '平板开台按 F2 再刷');
       // 找桌不算「一次操作」：马上再刷照样找
@@ -365,7 +369,7 @@ export function TabletDeskPage() {
         else if (text) setText('');
       } else if (e.key === 'ArrowDown' || e.key === 'ArrowUp') {
         e.preventDefault();
-        moveSel(e.key === 'ArrowDown' ? 1 : -1);
+        pick.move(e.key === 'ArrowDown' ? 1 : -1);
       } else typeIntoInput(e, inputRef, setText, 60);
     },
   });
@@ -469,7 +473,7 @@ export function TabletDeskPage() {
                   selected={r.key === sel?.key}
                   just={!!fresh && fresh.rowKey === r.key}
                   onPick={() => {
-                    setSelKey(r.key);
+                    pick.select(r.key);
                     autoFocusField(inputRef.current);
                   }}
                 />
@@ -484,7 +488,7 @@ export function TabletDeskPage() {
             recent={recent}
             onGo={() => {
               const r = rows.find((x) => x.key === recent?.rowKey);
-              if (r) setSelKey(r.key);
+              if (r) pick.select(r.key);
             }}
           />
           <StuckBox
@@ -494,7 +498,7 @@ export function TabletDeskPage() {
             onMore={() => setStuckAll((x) => !x)}
             onGo={(r) => {
               setText('');
-              setSelKey(r.key);
+              pick.select(r.key);
             }}
           />
           {sel && <DetailBox row={sel} now={now} warnMinutes={warn} acts={acts} />}

@@ -118,6 +118,7 @@ export function ScreenDeskPage() {
       if (!canCall) return;
       try {
         const next = await api.get<ClockroomBoard>('/api/clockroom');
+        // 直接放：刚取回来的，不是写完的结果
         if (isLive()) qc.setQueryData(clockroomKey, next);
       } catch {
         /* 取不到：下一轮再取，页面照旧显示上一次的 */
@@ -149,6 +150,7 @@ export function ScreenDeskPage() {
   const board = canRest ? (boardQ.data ?? null) : null;
   const guide = canGuide ? (guideQ.data ?? null) : null;
   const now = useServerNow(clock?.serverTime ?? board?.serverTime, 15_000);
+  // 直接放：这一页每 5 秒自己取一次排位（useLivePoll，不是 react-query 的刷新），没有可取消的；晚到的旧的下一轮就换掉
   const setClock = useCallback((b: ClockroomBoard) => qc.setQueryData(clockroomKey, b), [qc]);
   // 播报也看候钟大屏的数据（接单、起钟快超时与超时、第一位换人）：能播报的岗位都读得到 /api/tech-board
   const ann = useScreenAnnouncer(clock, setClock, board);
@@ -447,6 +449,7 @@ export function ScreenDeskPage() {
         let g: GuideData | null = null;
         try {
           g = await api.get<GuideData>('/api/guide');
+          // 直接放：断网后刚查回来的，不是写完的结果
           qc.setQueryData(guideKey, g);
         } catch {
           /* 取不回来：照旧不确定 */

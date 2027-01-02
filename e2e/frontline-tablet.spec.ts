@@ -414,6 +414,106 @@ test.describe('前端线 · 平板点餐与上菜（新版）· 刷卡', () => {
   });
 });
 
+// 内测复盘（2027-01-01）：选中的是哪一桌就认哪一桌。做完回话晚到不把人拉回去；选中的那一行没了谁也不选，不退回第一行
+test.describe('前端线 · 平板点餐与上菜（新版）· 选中的不被换掉', () => {
+  type Guest = { code: string; visitId: number; ids: number[] };
+  /** 几张手牌各点几杯奶茶（一杯一张出品单）；用完收拾。list 照屏上的先后排；posts 是页面自己发的划菜、催菜，写成「哪一步 编号」 */
+  async function withRows(page: Page, cups: number[], done: boolean, run: (list: Guest[], posts: string[]) => Promise<void>) {
+    await login(page, 'linlan');
+    const tea = (await getJson<DiningMenu>(page, '/api/dining/menu')).dishes.find((x) => x.name === TEA)!;
+    const visits: number[] = [];
+    try {
+      const list: Guest[] = [];
+      for (const [i, g] of (
+        await checkin(
+          page,
+          cups.map((_, n) => `E2E 平板选中${n + 1}`),
+        )
+      ).entries()) {
+        visits.push(g.visitId);
+        for (let n = 0; n < cups[i]!; n++)
+          await send(page, 'post', '/api/dining/orders', { clientKey: randomUUID(), visitId: g.visitId, lines: [{ itemId: tea.id, quantity: 1 }], expectedTotal: tea.price });
+        const ids = (await getJson<KitchenBoard>(page, '/api/kitchen')).items.filter((k) => k.tagCode === g.code && k.status === 'queued').map((k) => k.id);
+        expect(ids).toHaveLength(cups[i]!);
+        if (done) for (const id of ids) await send(page, 'post', `/api/kitchen/items/${id}/done`, { from: 'queued' });
+        list.push({ ...g, ids });
+      }
+      const posts: string[] = [];
+      page.on('request', (r) => {
+        const step = /^\/api\/(?:kitchen|dining)\/items\/(\d+)\/(serve|rush)$/.exec(new URL(r.url()).pathname);
+        if (r.method() === 'POST' && step) posts.push(`${step[2]} ${step[1]}`);
+      });
+      await page.goto(NEW_URL);
+      for (const g of list) await expect(rowOf(page, g)).toBeVisible();
+      const order = await page.locator('[data-testid^="tablet-row-"]').evaluateAll((els) => els.map((e) => e.getAttribute('data-testid')));
+      const at = (g: Guest) => order.indexOf(`tablet-row-手牌 ${g.code}`);
+      await run(
+        [...list].sort((a, b) => at(a) - at(b)),
+        posts,
+      );
+      await expect(page.locator('[role="dialog"]')).toHaveCount(0);
+    } finally {
+      await page.unrouteAll({ behavior: 'ignoreErrors' });
+      await tearDown(page, visits);
+    }
+  }
+  const rowOf = (page: Page, g: Guest) => page.getByTestId(`tablet-row-手牌 ${g.code}`);
+  async function choose(page: Page, g: Guest) {
+    await rowOf(page, g).click();
+    await page.getByTestId('tablet-input').focus();
+    await expect(rowOf(page, g)).toHaveAttribute('data-selected', 'true');
+  }
+
+  test('给一桌催菜、没等完就选了下一桌：催完不把选中拨回去，再按 F4 催的是自己选的那一桌', async ({ page }, testInfo) => {
+    test.skip(testInfo.project.name !== '门店电脑', '会下单、催菜，只在门店电脑尺寸跑一次');
+    test.setTimeout(120_000);
+    await withRows(page, [2, 2], false, async (list, posts) => {
+      const [a, b] = list as [Guest, Guest];
+      await page.route('**/api/dining/items/*/rush', async (r) => {
+        await new Promise((ok) => setTimeout(ok, 300));
+        await r.continue();
+      });
+      await choose(page, a);
+      await page.keyboard.press('F4');
+      await expect.poll(() => posts.length).toBeGreaterThan(0);
+      await page.keyboard.press('ArrowDown');
+      await expect(rowOf(page, b)).toHaveAttribute('data-selected', 'true');
+      const recent = page.getByTestId('tablet-recent');
+      await expect(recent).toContainText(`手牌 ${a.code} 催菜`);
+      await expect(rowOf(page, b)).toHaveAttribute('data-selected', 'true');
+      await page.keyboard.press('F4');
+      await expect(recent).toContainText(`手牌 ${b.code} 催菜`);
+      expect([...posts].sort(), '两桌各催一遍').toEqual([...a.ids, ...b.ids].map((id) => `rush ${id}`).sort());
+    });
+  });
+
+  test('选中的那一行在收银那边退了、不见了：谁也不选，按回车说一句，不把第一行的菜划成已上；↑ 选好再按照常', async ({ page }, testInfo) => {
+    test.skip(testInfo.project.name !== '门店电脑', '会下单、退菜，只在门店电脑尺寸跑一次');
+    test.setTimeout(120_000);
+    await withRows(page, [1, 1], true, async (list, posts) => {
+      const [a, b] = list as [Guest, Guest];
+      await expect(rowOf(page, b)).toContainText('已出餐');
+      await choose(page, b);
+      const line = (await getJson<VisitDetail>(page, `/api/frontdesk/visits/${b.visitId}`)).lines.find((l) => l.status === 'active' && l.name.includes(TEA))!;
+      await send(page, 'post', `/api/frontdesk/lines/${line.id}/void`, { reason: 'E2E 别处退了' });
+      await expect(rowOf(page, b)).toHaveCount(0, { timeout: 30_000 });
+      await page.keyboard.press('Enter');
+      await page.keyboard.press('F4');
+      await page.waitForTimeout(800);
+      expect(posts, '别的桌的菜不能动').toEqual([]);
+      const statusOf = async (id: number) => (await getJson<KitchenBoard>(page, '/api/kitchen')).items.find((k) => k.id === id)!.status;
+      expect(await statusOf(a.ids[0]!)).toBe('done');
+      await expect(page.getByText(`刚才选中的 手牌 ${b.code} 已经不在表里了`).first()).toBeVisible();
+      // ↑ 选上面那一行（原来紧挨着的），回车照常划菜
+      await page.keyboard.press('ArrowUp');
+      await expect(rowOf(page, a)).toHaveAttribute('data-selected', 'true');
+      await page.keyboard.press('Enter');
+      await expect.poll(() => statusOf(a.ids[0]!)).toBe('served');
+      expect(posts).toEqual([`serve ${a.ids[0]}`]);
+    });
+  });
+});
+
 test.describe('前端线 · 平板点餐与上菜（新版）· 目标设备', () => {
   test('六个尺寸下不横向溢出，输入框看得到', async ({ browser }, testInfo) => {
     test.skip(testInfo.project.name !== '门店电脑', '另开窗口量几个尺寸，只在门店电脑这一组跑一次');

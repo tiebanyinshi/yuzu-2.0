@@ -4,6 +4,7 @@
 //      退出、开完都放开；只开房（一问一答）做到一半也占着，被接手了停下来；
 //   ② 发卡台：两台同时敲人数，不会分到同一张；一台手点了另一台自动分的，那台自动换一张、称呼跟过去；两台都手点同一张当场问；
 //   ③ 项目安排：选房里写着谁在用，自动排房排开；手选了别处的先问；被接手的那一位只空出房间；
+//      核对框已经打开时才问到这位客人别处正在安排：选「先不安排」，核对框跟着收起来，不给他出单（内测复盘，2027-01-01；别处那一份是假的）；
 //   ④ 窗口切到后台照旧占着；报到接口整个坏掉：照样选房、发牌，不弹报错；
 //   ⑤ 技师（第 2 步 BK25）：点名选了谁，别处的钟房、选技师都写着；点到当场问，换一位、接手都不丢已填的；点了正忙的先说前面还有几位。
 // 依赖演示数据（店主 linlan、值班经理 zhangjl、前台 xiaozhou，密码 yuzu2026；仅独立演示库）。
@@ -11,6 +12,7 @@
 import { randomUUID } from 'node:crypto';
 import { expect, test, type Browser, type Page } from '@playwright/test';
 import type { ClockroomBoard } from '../src/shared/clockroom';
+import type { DeskPresenceReply } from '../src/shared/desk-presence';
 import type { BoardTag } from '../src/shared/frontdesk';
 import type { RoomCenterBoard } from '../src/shared/room-center';
 import type { SpaceLedger } from '../src/shared/spaces';
@@ -148,6 +150,9 @@ async function prepareParty(page: Page): Promise<readonly [string, string]> {
   }
   return codes;
 }
+
+// 看板是定时取的：用例结束时常有一次还在路上，拦截随页面关掉就报「Response has been disposed」。先放开拦截
+test.afterEach(({ page }) => page.unrouteAll({ behavior: 'ignoreErrors' }));
 
 test.describe('先占住房间、手牌（防并发 BK19）', () => {
   test.skip(({ viewport }) => (viewport?.width ?? 0) < 1280, '两处登录对着开房、发牌，只在门店电脑尺寸执行一次');
@@ -419,6 +424,66 @@ test.describe('先占住房间、手牌（防并发 BK19）', () => {
       await leave(page, li);
       await release(page, [tag]);
       await li.context().close();
+    }
+  });
+
+  test('项目安排：核对框开着时才问到别处正在安排这位客人，选「先不安排」，核对框也收起来，不会接着给他出单', async ({ page }) => {
+    // 选上客人 1.5 秒以内问到的才问：机器忙时赶不及打开核对框，页面上算「过了多久」的钟放慢十倍
+    await page.addInitScript(() => {
+      const real = performance.now.bind(performance);
+      performance.now = () => real() / 10;
+    });
+    await login(page, 'linlan');
+    const itemId = await prepare(page);
+    const tag = await checkin(page, 'E2E 先占住 己');
+    const visitId = (await tagsOf(page)).find((t) => t.code === tag)!.visit!.id;
+    try {
+      let gate: Promise<void> | null = null;
+      let open = () => {};
+      await page.route(PRESENCE, async (route) => {
+        if (!gate) return route.continue();
+        await gate;
+        const res = await route.fetch();
+        const r = (await res.json()) as DeskPresenceReply;
+        r.others = [{ id: 990001, by: 'E2E 小王', device: '', sameStaff: false, action: 'plan', visitIds: [visitId], sessionIds: [] }];
+        await route.fulfill({ response: res, json: r });
+      });
+      const sent: unknown[] = [];
+      await page.route('**/api/room-center/arrange-batch', (route) => {
+        sent.push(route.request().postDataJSON());
+        return route.abort();
+      });
+      await page.goto('/crm/room-arrange');
+      await expect(page.getByTestId('arrange-columns')).toBeVisible();
+      await page.getByTestId('arrange-item-1').click();
+      await page.getByTestId(`arrange-item-option-${itemId}`).click();
+      await page.getByTestId('arrange-room-1').click();
+      await page.getByTestId('arrange-room-search').fill(ONE);
+      await page.getByTestId(`arrange-room-option-${ONE}`).click();
+      await expect(page.getByTestId('arrange-room-1')).toContainText(ONE);
+
+      // 手牌最后刷，马上按 Ctrl+Enter 打开核对框；别处正在安排的消息这才到
+      gate = new Promise<void>((resolve) => (open = resolve));
+      await page.getByTestId('arrange-tag-1').fill(tag);
+      await page.getByTestId('arrange-tag-1').press('Enter');
+      await expect(page.getByTestId('arrange-guest-1')).toContainText('E2E 先占住 己');
+      await page.keyboard.press('Control+Enter');
+      await expect(page.getByTestId('arrange-review-1')).toContainText(tag);
+      open();
+      await expect(page.getByTestId('guest-plan')).toContainText('E2E 小王 正在安排项目');
+      await page.getByTestId('guest-plan-swap').click();
+      await expect(page.getByTestId('guest-plan')).toHaveCount(0);
+      await expect(page.getByTestId('arrange-tag-1')).toHaveValue('');
+      expect(await page.getByTestId('arrange-review').allInnerTexts(), '先不安排的那一位不能还在核对框里').toEqual([]);
+      await expect(page.getByTestId('arrange-confirm')).toHaveCount(0);
+      // 项目、房间还在，少的是手牌：再出单先说要补
+      await expect(page.getByTestId('arrange-room-1')).toContainText(ONE);
+      await page.getByTestId('arrange-submit').click();
+      await expect(page.getByTestId('arrange-problems')).toBeVisible();
+      expect(sent).toEqual([]);
+    } finally {
+      await leave(page);
+      await release(page, [tag]);
     }
   });
 

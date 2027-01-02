@@ -37,6 +37,12 @@ describe('工位清单选中哪一行', () => {
     expect(step([], { key: 12, row: 1 }, 'none', 1)).toBe(FIRST);
   });
 
+  it('刚办出来、清单里还没有的那条：见到以前谁也不选，见到了就是它', () => {
+    const p = { key: 20, row: 0 };
+    expect(rowAt([11, 12], settle([11, 12], p, 'none'), 'none')).toBe(-1);
+    expect(settle([11, 20, 12], p, 'none')).toEqual({ key: 20, row: 1 });
+  });
+
   it('到头了：平常停住，要绕的绕回去', () => {
     expect(step([11, 12], { key: 12, row: 1 }, 'none', 1)).toEqual({ key: 12, row: 1 });
     expect(step([11, 12], { key: 12, row: 1 }, 'none', 1, true)).toEqual({ key: 11, row: 0 });

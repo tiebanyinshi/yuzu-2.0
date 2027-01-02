@@ -447,7 +447,7 @@ export function useArrange(c: ArrangeCtx) {
     const pre = next.roomKey && !next.join ? rooms.find((r) => r.key === next.roomKey) : null;
     const held = pre ? heldFor(c.board?.waits, pre) : null;
     if (pre && (!fitsItem(i, pre) || (held && held.visitId !== cur.guest.visitId))) next.roomKey = null;
-    setOrder(next);
+    setOrder((o) => ({ ...next, photos: o?.photos ?? next.photos })); // 问档次的时候传完的留夜确认单留着
     if (!next.roomKey) await pickRoom(next);
   };
 
@@ -657,6 +657,8 @@ export function useArrange(c: ArrangeCtx) {
     if (order) void setItem(order, i, tier);
   };
 
+  /** 技师、上钟方式写进这一单。改现在的这一份，不写回弹问句以前的：问句开着时传完的留夜确认单会被盖掉（内测复盘，2027-01-01） */
+  const setTech = (x: Pick<Order, 'techId' | 'call' | 'skipReason'>) => setOrder((o) => (o ? { ...o, ...x, awaitTech: false, back: null } : o));
   /** 定了一位技师：排第一的就是轮钟；点名的就是点钟；有技师邀约预约且选原预约技师自动记扩钟；钟房派钟权限可手选扩钟 */
   const chooseTech = async (techId: number, direct: boolean) => {
     const t = techs.find((x) => x.id === techId);
@@ -666,7 +668,7 @@ export function useArrange(c: ArrangeCtx) {
     const bookedCall = order.booking ? bookingCallType(order.booking.bookingType, order.booking.technicianId, t.id) : null;
     // 命中「技师邀约 + 原预约固定技师」：自动记扩钟，不受点钟空闲开关拦阻
     if (bookedCall === 'call') {
-      setOrder({ ...order, techId: t.id, call: 'call', skipReason: null, awaitTech: false, back: null });
+      setTech({ techId: t.id, call: 'call', skipReason: null });
       return no(`${techLabel(t)} · 扩钟（按技师邀约预约 ${order.booking!.bookingNo}）`);
     }
     const switchedFromBooked = !!order.booking && order.booking.technicianId !== null && order.booking.technicianId !== t.id;
@@ -682,7 +684,7 @@ export function useArrange(c: ArrangeCtx) {
     if (direct || solo || !queue[0] || queue[0].id === t.id || t.busy) {
       // 敲 #工号 是点钟；在钟上的只能点钟（要等钟）
       const call: CallType = queue[0]?.id === t.id && !direct ? 'rotation' : 'designated';
-      setOrder({ ...order, techId: t.id, call, skipReason: null, awaitTech: false, back: null });
+      setTech({ techId: t.id, call, skipReason: null });
       if (switchedFromBooked) no(`已换为非预约技师 ${techLabel(t)}，按${CALL_TYPE_LABELS[call]}记`, '换人后不自动记扩钟');
       return;
     }
@@ -695,12 +697,12 @@ export function useArrange(c: ArrangeCtx) {
         { label: '轮钟改派', sub: c.clock?.rules.skipNeedsReason ? '记轮钟，要写改派原因；跳过的技师记进钟房日志' : '记轮钟；跳过的技师记进钟房日志', value: 'rotation' },
       ],
     });
-    if (how === 'designated' || how === 'call') return setOrder({ ...order, techId: t.id, call: how, skipReason: null, awaitTech: false, back: null });
+    if (how === 'designated' || how === 'call') return setTech({ techId: t.id, call: how, skipReason: null });
     if (how !== 'rotation') return;
     const reason = await kit.askFor({ title: `轮钟改派 · ${techLabel(t)}`, prompt: `为什么不派 ${techLabel(queue[0])}？至少 2 个字`, placeholder: '改派原因', tooShort: '改派原因至少写 2 个字' });
     if (reason === null) return;
     if (c.clock?.rules.skipNeedsReason && reason.trim().length < 2) return c.bad('写一下原因，至少 2 个字');
-    setOrder({ ...order, techId: t.id, call: 'rotation', skipReason: reason.trim() || null, awaitTech: false, back: null });
+    setTech({ techId: t.id, call: 'rotation', skipReason: reason.trim() || null });
   };
   /** F3（或点「开单员」那一行）填开单员：输工号（或系统账号的登录名），柚子核对是谁；清空了回到「没填，记登录账号」 */
   const pickSeller = async () => {
@@ -819,14 +821,14 @@ export function useArrange(c: ArrangeCtx) {
     });
     if (v === null) return;
     if (v === 'toggle-call' && named && !solo) {
-      setOrder({ ...order, call: 'call', skipReason: null, back: null });
+      setOrder((o) => (o ? { ...o, call: 'call', skipReason: null, back: null } : o));
       return no(`${techLabel(named)} 已改记扩钟`, '结账后到「技师管理 → 扩钟提成」确认金额');
     }
     if (v === 'toggle-designated' && named && !solo) {
-      setOrder({ ...order, call: 'designated', skipReason: null, back: null });
+      setOrder((o) => (o ? { ...o, call: 'designated', skipReason: null, back: null } : o));
       return no(`${techLabel(named)} 已改记点钟`);
     }
-    if (v === 'rotation') return setOrder({ ...order, techId: null, call: 'rotation', skipReason: null, awaitTech: false, back: null });
+    if (v === 'rotation') return setTech({ techId: null, call: 'rotation', skipReason: null });
     const t = list.find((x) => String(x.id) === v) ?? techs.find((x) => x.techNo.toUpperCase() === v.replace(/^[#＃jJ]/, '').toUpperCase());
     if (!t) return no(`没有 ${v.replace(/^[#＃jJ]/, '')} 号技师`);
     await chooseTech(t.id, /^[#＃jJ]/.test(v));

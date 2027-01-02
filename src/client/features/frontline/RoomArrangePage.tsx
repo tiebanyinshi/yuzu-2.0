@@ -241,9 +241,11 @@ export function RoomArrangePage() {
   });
   const excluded = new Set(board?.autoExcluded ?? []);
   // 别处正在给同一位客人安排、加单、结账（防并发 BK30）：刷上手牌就问，先不安排的只清掉这一位的手牌
-  const planAsk = useGuestPlan(op.locked ? [] : rows.flatMap((r) => (r.guest ? [r.guest] : [])), (visitId) =>
-    setRows((list) => list.map((r) => (r.guest?.visitId === visitId ? { ...r, tag: '', guest: null, lookupError: null } : r))),
-  );
+  const planAsk = useGuestPlan(op.locked ? [] : rows.flatMap((r) => (r.guest ? [r.guest] : [])), (visitId) => {
+    setRows((list) => list.map((r) => (r.guest?.visitId === visitId ? { ...r, tag: '', guest: null, lookupError: null } : r)));
+    // 核对框是按那时候填的算好的，还列着这一位：收起来，再出单重新核对（内测复盘，2027-01-01）
+    setConfirm(null);
+  });
   const holds = useArrangeHolds({
     rooms: board?.rooms ?? [],
     rows,
