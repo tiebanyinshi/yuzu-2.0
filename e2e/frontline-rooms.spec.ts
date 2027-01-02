@@ -622,7 +622,8 @@ test.describe('前端线 · 房态（新版）· 刷卡', () => {
       await expect(page.getByTestId('room-ask')).toContainText('选房间');
 
       // 这次人为选择推荐的专用房间，完整流程用例另测直接输入房号。
-      const options = page.getByTestId('room-ask').getByRole('button');
+      // 「确定」也是按钮、排在选项前面，不数进去：别的用例留下几间房时会按成另一间
+      const options = page.getByTestId('room-ask').locator('button:not([data-testid="ask-confirm"])');
       const index = (await options.allTextContents()).findIndex((label) => label.includes(ROOM));
       expect(index).toBeGreaterThanOrEqual(0);
       await page.keyboard.press(String(index + 1));
