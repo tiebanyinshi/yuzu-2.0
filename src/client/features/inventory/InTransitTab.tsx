@@ -160,7 +160,7 @@ export function InTransitTab() {
                   cell: (l: InTransitLine) => (
                     <Link
                       to={`/inventory/new/receipt?po=${l.poId}`}
-                      className="tap inline-flex h-9 items-center rounded-md border border-line-strong bg-card px-3 text-[13px] font-semibold text-ink-2 hover:border-pine hover:text-pine"
+                      className="tap relative inline-flex h-9 items-center rounded-md border border-line-strong bg-card px-3 text-[13px] font-semibold text-ink-2 hover:border-pine hover:text-pine"
                       data-testid={`in-transit-receive-${l.poLineId}`}
                     >
                       去收货
