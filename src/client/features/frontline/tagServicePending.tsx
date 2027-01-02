@@ -157,7 +157,7 @@ export function TagServicePendingBox({
     lockerDeskPending.touch(p.id, new Date().toISOString());
     try {
       const req = tagOpRequest(p.op, p.tagId, p.reason, p.expectedVersion);
-      await api.post(req.url, req.body);
+      await api.post(req.url, req.body, { pendingRetry: true });
       lockerDeskPending.remove(p.id);
       void qc.invalidateQueries({ queryKey: fk.board });
       onNotice?.('ok', `按原内容重提成功：${TAG_OP_LABELS[p.op]} ${p.code}`);

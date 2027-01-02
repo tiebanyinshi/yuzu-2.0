@@ -19,8 +19,10 @@ export interface ConnectionSnapshot {
   state: LinkState;
   /** 最近一次问到服务器的时间 */
   lastOkAt: number | null;
-  /** 从什么时候开始连不上 */
+  /** 从什么时候开始没有新数据（最近一次连上服务器的时间，「数据截至」用） */
   downSince: number | null;
+  /** 确认进入离线状态的时刻（用于计算持续断连是否满 60 秒） */
+  offlineSince: number | null;
   /** 断了以后已经重新问了几次 */
   attempts: number;
   /** 最近一次问服务器的往返时间（毫秒） */
@@ -33,7 +35,8 @@ export interface ConnectionSnapshot {
   recoveredAt: number | null;
 }
 
-const PROBE_TIMEOUT_MS = 5_000;
+// 店主 2027-01-02：5 秒超时在门店弱 Wi-Fi 环境下偏短、容易误判，放宽到 10 秒
+export const PROBE_TIMEOUT_MS = 10_000;
 const RETRY_DELAYS_MS = [2_000, 4_000, 8_000, 15_000];
 const HEARTBEAT_MS = 60_000;
 // 只有本页实际在核对的记录才提早恢复，不从其他账号或标签页读取单据。
@@ -46,7 +49,7 @@ export function prioritizePending() {
 }
 const pageDelay = () => reconnectDelay(typeof location === 'undefined' ? '' : location.pathname, pendingOwners > 0);
 
-let snap: ConnectionSnapshot = { state: 'online', lastOkAt: null, downSince: null, attempts: 0, rttMs: null, server: null, updated: false, recoveredAt: null };
+let snap: ConnectionSnapshot = { state: 'online', lastOkAt: null, downSince: null, offlineSince: null, attempts: 0, rttMs: null, server: null, updated: false, recoveredAt: null };
 const listeners = new Set<() => void>();
 const reconnectListeners = new Set<() => void>();
 let failures = 0;
@@ -175,7 +178,7 @@ function markUpgrading(remaining: number) {
   if (snap.state !== 'upgrading') {
     signalSeq += 1;
     pauseQueries();
-    set({ state: 'upgrading', recoveredAt: null, downSince: null, attempts: 0 });
+    set({ state: 'upgrading', recoveredAt: null, downSince: null, offlineSince: null, attempts: 0 });
   }
   scheduleRetry();
 }
@@ -186,7 +189,7 @@ function markReachable(reply?: PingReply, rttMs?: number, spread = false) {
   const now = Date.now();
   lastContact = now;
   const wasOffline = snap.state === 'offline';
-  const patch: Partial<ConnectionSnapshot> = { state: 'online', lastOkAt: now, attempts: 0, downSince: null };
+  const patch: Partial<ConnectionSnapshot> = { state: 'online', lastOkAt: now, attempts: 0, downSince: null, offlineSince: null };
   if (reply) {
     patch.server = { version: reply.version, commit: reply.commit, client: reply.client };
     if (rttMs !== undefined) patch.rttMs = rttMs;
@@ -221,7 +224,8 @@ function markUnreachable() {
   }
   if (failures >= 2 && snap.state !== 'offline') {
     pauseQueries();
-    set({ state: 'offline', downSince: lastContact ?? Date.now(), attempts: 0 });
+    const now = Date.now();
+    set({ state: 'offline', downSince: lastContact ?? now, offlineSince: now, attempts: 0 });
     noteProblem('offline', '连不上服务器（网络断了或很慢）');
   } else if (snap.state === 'offline') {
     set({ attempts: snap.attempts + 1 });

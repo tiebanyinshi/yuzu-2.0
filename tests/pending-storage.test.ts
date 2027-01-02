@@ -290,7 +290,7 @@ describe('网络恢复后的发牌重提', () => {
       const current = { ...op, body: { ...body, ...extra } };
       records.set(storageKey, JSON.stringify([current]));
       expect(await reconcilePending(current, true)).toMatchObject({ kind: 'resent' });
-      expect(post).toHaveBeenLastCalledWith('/api/frontdesk/checkins', current.body);
+      expect(post).toHaveBeenLastCalledWith('/api/frontdesk/checkins', current.body, { silent: true });
       expect(records.has(storageKey)).toBe(false);
     }
     get.mockResolvedValueOnce({ found: true, type: 'checkin', checkin: { visits: [] } });

@@ -40,6 +40,7 @@ import { useSpeech } from '../../lib/speech';
 import { composing } from '../../lib/keymap';
 import { cn, formatTime } from '../../lib/utils';
 import { Badge, Button, Field, Input, Notice, Spinner } from '../../components/ui';
+import { OFFLINE_BANNER_DELAY_MS } from '../../components/NetworkBanner';
 import { Dialog, DialogActions } from '../../components/Overlay';
 import { DataTable } from '../../components/DataTable';
 import { bindOps, extendBlocked as extendBlockedBy, extendOp, pauseOp, requestOp, resumeOp, terminalOpLabel, terminalOps } from './terminalOps';
@@ -87,6 +88,8 @@ export function RoomTerminalPanelView({ staffId, onLost }: { staffId: number; on
 function RoomTerminalBody({ staffId, panelDevice, onLost }: { staffId: number; panelDevice: boolean; onLost?: () => void }) {
   const [view, setView] = useState<TerminalView | null>(null);
   const [loadError, setLoadError] = useState<string | null>(null);
+  const [offlineSince, setOfflineSince] = useState<number | null>(null);
+  const [showOfflineBadge, setShowOfflineBadge] = useState(false);
   const [selected, setSelected] = useState<number | null>(null);
   const [notice, setNotice] = useState<{ tone: 'success' | 'error' | 'warning'; text: string } | null>(null);
   const [dialog, setDialog] = useState<null | 'extend' | 'finish' | 'pause' | 'bill' | 'more'>(null);
@@ -118,6 +121,8 @@ function RoomTerminalBody({ staffId, panelDevice, onLost }: { staffId: number; p
         }
         setView(v);
         setLoadError(null);
+        setOfflineSince(null);
+        setShowOfflineBadge(false);
       } catch (e) {
         if (!isLive()) return;
         if (panelDevice && e instanceof ApiError && (e.status === 401 || e.status === 403 || e.code === 'TERMINAL_NOT_BOUND' || e.code === 'TERMINAL_ACCOUNT_OFF')) {
@@ -125,11 +130,29 @@ function RoomTerminalBody({ staffId, panelDevice, onLost }: { staffId: number; p
           return;
         }
         setLoadError(errorMessage(e));
+        setOfflineSince((prev) => prev ?? Date.now());
       }
     },
     [panelDevice, onLost],
   );
-  useLivePoll(load, [load], { intervalMs: POLL_MS });
+  useLivePoll(load, [load], {
+    intervalMs: POLL_MS,
+    onOffline: () => setOfflineSince((prev) => prev ?? Date.now()),
+  });
+
+  useEffect(() => {
+    if (offlineSince === null) {
+      setShowOfflineBadge(false);
+      return;
+    }
+    const left = offlineSince + OFFLINE_BANNER_DELAY_MS - Date.now();
+    if (left <= 0) {
+      setShowOfflineBadge(true);
+      return;
+    }
+    const t = window.setTimeout(() => setShowOfflineBadge(true), left + 50);
+    return () => window.clearTimeout(t);
+  }, [offlineSince]);
 
   const sessions = view?.sessions ?? [];
   const current = sessions.find((s) => s.id === selected) ?? sessions.find((s) => s.status === 'serving') ?? sessions[0] ?? null;
@@ -213,7 +236,7 @@ function RoomTerminalBody({ staffId, panelDevice, onLost }: { staffId: number; p
   if (!bound || (!panelDevice && (changingRoom || bindPending))) {
     if (panelDevice) {
       return (
-        <Shell roomLabel={null} serverTime={view.serverTime} offline={!!loadError} panelDevice onReload={() => void load()}>
+        <Shell roomLabel={null} serverTime={view.serverTime} offline={showOfflineBadge} panelDevice onReload={() => void load()}>
           <div className="grid flex-1 place-items-center">
             <Spinner className="size-6" />
           </div>
@@ -221,7 +244,7 @@ function RoomTerminalBody({ staffId, panelDevice, onLost }: { staffId: number; p
       );
     }
     return (
-      <Shell roomLabel={bound?.label ?? null} serverTime={view.serverTime} offline={!!loadError} panelDevice={false} onReload={() => void load()}>
+      <Shell roomLabel={bound?.label ?? null} serverTime={view.serverTime} offline={showOfflineBadge} panelDevice={false} onReload={() => void load()}>
         <BindPanel
           staffId={staffId}
           currentSpaceId={bound?.id ?? null}
@@ -244,7 +267,7 @@ function RoomTerminalBody({ staffId, panelDevice, onLost }: { staffId: number; p
     <Shell
       roomLabel={bound.label}
       serverTime={view.serverTime}
-      offline={!!loadError}
+      offline={showOfflineBadge}
       panelDevice={panelDevice}
       onReload={() => void load()}
       onChangeRoom={panelDevice ? undefined : () => setChangingRoom(true)}
@@ -502,7 +525,7 @@ function Shell({
       <header className="flex h-12 shrink-0 items-center justify-between gap-4 border-b border-line bg-card px-4 xl:h-14 xl:px-5">
         <div className="flex items-center gap-3">
           <span className="text-[18px] font-bold">{roomLabel ?? '包房终端'}</span>
-          {offline && <Badge tone="clay">连不上服务器，显示的是上一次的数据</Badge>}
+          {offline && <Badge tone="yuzu">网络同步中（显示上次数据）</Badge>}
         </div>
         <div className="flex items-center gap-2">
           <span className="num flex items-center gap-1.5 text-[16px] font-semibold text-ink-2">

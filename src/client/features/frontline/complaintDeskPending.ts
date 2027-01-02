@@ -145,7 +145,7 @@ export function useComplaintPending(staffId: number) {
       }
       setBusy(true);
       try {
-        const result = await api.post<unknown>(op.url, op.body);
+        const result = await api.post<unknown>(op.url, op.body, isRetry ? { pendingRetry: true } : undefined);
         write(null);
         return { kind: 'done', op, how: isRetry ? 'resent' : 'sent', result };
       } catch (raw) {

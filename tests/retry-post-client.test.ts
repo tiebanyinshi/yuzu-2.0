@@ -38,7 +38,8 @@ describe('按原内容找回操作编号', () => {
     unbind();
     unbind = bindRetryScope(1, 2);
     await expect(retryPost(url, file)).resolves.toEqual({ id: 42 });
-    expect(post.mock.calls[1]).toEqual(post.mock.calls[0]);
+    expect(post.mock.calls[1]?.slice(0, 2)).toEqual(post.mock.calls[0]?.slice(0, 2));
+    expect(post.mock.calls[1]?.[2]).toEqual({ pendingRetry: true });
     expect(storage.size).toBe(0);
     await retryPost(url, file);
     expect(post.mock.calls[2]).not.toEqual(post.mock.calls[0]);
@@ -86,7 +87,8 @@ describe('按原内容找回操作编号', () => {
     expect(post).toHaveBeenCalledOnce();
     expect([...storage]).toEqual(saved);
     await retryPost(url, file);
-    expect(post.mock.calls[1]).toEqual(post.mock.calls[0]);
+    expect(post.mock.calls[1]?.slice(0, 2)).toEqual(post.mock.calls[0]?.slice(0, 2));
+    expect(post.mock.calls[1]?.[2]).toEqual({ pendingRetry: true });
   });
 
   it('另一页正在提交相同内容，拿不到锁不发，不在它成功后补发', async () => {
@@ -113,7 +115,8 @@ describe('按原内容找回操作编号', () => {
     post.mockRejectedValueOnce(new UncertainError('timeout'));
     await expect(retryPost(url, file)).rejects.toThrow();
     await expect(retryPost(url, file)).rejects.toThrow();
-    expect(post.mock.calls[2]).toEqual(post.mock.calls[1]);
+    expect(post.mock.calls[2]?.slice(0, 2)).toEqual(post.mock.calls[1]?.slice(0, 2));
+    expect(post.mock.calls[2]?.[2]).toEqual({ pendingRetry: true });
     expect(storage.size).toBe(1);
   });
 

@@ -195,7 +195,7 @@ export async function sendApproval<T = unknown>(act: Omit<SentApproval, 'created
     throw e;
   }
   try {
-    const result = await api.post<T>(sent.url, sent.body);
+    const result = await api.post<T>(sent.url, sent.body, stored ? { pendingRetry: true } : undefined);
     remove([key]);
     return result;
   } catch (e) {

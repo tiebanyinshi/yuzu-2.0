@@ -277,7 +277,7 @@ function LockerDesk() {
     setBusy(true);
     lockerDeskPending.touch(p.id, new Date().toISOString());
     try {
-      await api.post(req.url, req.body);
+      await api.post(req.url, req.body, { pendingRetry: true });
       lockerDeskPending.remove(p.id);
       say({ title: `按原内容重提：${TAG_OP_LABELS[p.op]} ${p.code} 做成了`, body: `原因：${p.reason}`, code: p.code, tone: 'ok' });
     } catch (raw) {

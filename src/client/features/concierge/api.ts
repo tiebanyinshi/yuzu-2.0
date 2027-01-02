@@ -73,11 +73,15 @@ export async function retryPending(value: Pending) {
   inFlight.add(value.requestId);
   changed();
   try {
-    const result = await api.post('/api/concierge/workspace', {
-      action: value.action,
-      payload: value.payload,
-      requestId: value.requestId,
-    });
+    const result = await api.post(
+      '/api/concierge/workspace',
+      {
+        action: value.action,
+        payload: value.payload,
+        requestId: value.requestId,
+      },
+      { pendingRetry: true },
+    );
     forgetPending(value.requestId);
     cached = undefined;
     return result;
@@ -184,7 +188,7 @@ export async function conciergeFetch(url: string, init: RequestInit = {}): Promi
     inFlight.add(operation.requestId);
     changed();
     try {
-      const result = await request<{ id: string }>(method, url, body);
+      const result = await request<{ id: string }>(method, url, body, previous ? { pendingRetry: true } : undefined);
       forgetPending(operation.requestId);
       cached = undefined;
       return response(result);

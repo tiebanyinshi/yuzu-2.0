@@ -93,7 +93,7 @@ export function useDocSubmission({ today, scope, editing, draft, form, setForm, 
         const doc = await api.put<InvDoc>(`${scope.api}/${editing.id}`, body);
         finish(doc, false);
       } else {
-        const result = await api.post<{ doc: InvDoc; docs?: InvDoc[]; replayed: boolean }>(scope.api, pending.body, { timeoutMs: 20_000 });
+        const result = await api.post<{ doc: InvDoc; docs?: InvDoc[]; replayed: boolean }>(scope.api, pending.body, { timeoutMs: 20_000, ...(retry ? { pendingRetry: true } : {}) });
         if (!result?.doc?.id) throw new Error('没有收到完整单据');
         finish(result.doc, result.replayed, result.docs);
       }
