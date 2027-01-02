@@ -63,7 +63,7 @@ import { assertOrderOutlets, assertStationOutlets, OrderNoteField, VoidBlameFiel
 import { assertCanCustomAmount, customAudit, CustomDishesField, customFlagsOf, loadCustomStations, type CustomDishInput } from './custom-dishes';
 import { DishLineFields, KitchenFlagFields, kitchenFlagsOf, kitchenPartsOf, limitLinesOf, planDishLines } from './dish-lines';
 import { applyPriceMode, PriceModeFields } from './dish-price-mode';
-import { applyTableCharges, tableChargesOf } from './table-charges';
+import { applyTableCharges, assertShortfallKept, orderedShortfall, tableChargesOf } from './table-charges';
 import { MAX_SERVICE_FEE_BP } from '@shared/table-charges';
 import { lockAddonLines, pendingAddonsColumn, voidAddonLines, WithAddonsField } from './dish-addon-void';
 import { pendingPartsColumn, servedWithHeldParts } from './part-hold';
@@ -442,13 +442,19 @@ export async function updateTableSession(deps: Deps, id: number, raw: unknown, c
     assertSessionOpen(s);
     assertNotParked(s);
     await assertMember(tx, input.memberId);
+    const before = input.guests === s.guests ? null : await orderedShortfall(tx, s, deps.config.timezone);
     await tx`
       UPDATE table_sessions SET guests = ${input.guests}, guest_label = ${input.guestLabel}, member_id = ${input.memberId ?? null} WHERE id = ${id}`;
+    // JD1：点了菜再把人数改小，低消会变中消的，要能返台的人来改
+    const waived = assertShortfallKept(ctx.actor, before, before && (await orderedShortfall(tx, s, deps.config.timezone)), {
+      change: `${s.guests} 位改成 ${input.guests} 位`,
+      next: '来改（选这一桌按 F5）。这次的称呼、会员也没有存，只登记这两样的，人数不动再存一次',
+    });
     await auditOp(tx, ctx, {
       action: 'table_update',
       targetType: 'table_session',
       targetId: id,
-      detail: { sessionNo: s.sessionNo, guests: { from: s.guests, to: input.guests }, guestLabel: input.guestLabel, memberId: input.memberId ?? null },
+      detail: { sessionNo: s.sessionNo, guests: { from: s.guests, to: input.guests }, guestLabel: input.guestLabel, memberId: input.memberId ?? null, ...waived },
       businessDate: await businessDate(tx, deps, ctx.at ?? new Date()),
     });
   });
@@ -484,7 +490,10 @@ export async function moveTable(deps: Deps, id: number, raw: unknown, ctx: OpCon
     await assertSameKindTable(tx, s.kind, to);
     const [busy] = await tx<{ sessionNo: string }[]>`SELECT session_no FROM table_sessions WHERE table_id = ${to.id} AND status = 'open' AND parked_at IS NULL`;
     if (busy) throw conflict('TABLE_TAKEN', `桌台「${to.name}」正在用餐（${busy.sessionNo}），请换一张空桌`);
+    const before = await orderedShortfall(tx, s, deps.config.timezone);
     await tx`UPDATE table_sessions SET table_id = ${to.id} WHERE id = ${id}`;
+    // JD1：点了菜再从包房换到大厅、低一档的包房，低消会少补的，要能返台的人来换
+    const waived = assertShortfallKept(ctx.actor, before, before && (await orderedShortfall(tx, s, deps.config.timezone)), { change: `换到「${to.name}」`, next: '来换（选这一桌按 F6 转台）' });
     await tx`
       INSERT INTO table_session_moves (session_id, from_table_id, to_table_id, reason, operator_id)
       VALUES (${id}, ${peek.tableId}, ${to.id}, ${input.reason}, ${ctx.actor.id})`;
@@ -493,7 +502,7 @@ export async function moveTable(deps: Deps, id: number, raw: unknown, ctx: OpCon
       action: 'table_move',
       targetType: 'table_session',
       targetId: id,
-      detail: { sessionNo: s.sessionNo, from: from.name, to: to.name, reason: input.reason },
+      detail: { sessionNo: s.sessionNo, from: from.name, to: to.name, reason: input.reason, ...waived },
       businessDate: await businessDate(tx, deps, ctx.at ?? new Date()),
     });
   });

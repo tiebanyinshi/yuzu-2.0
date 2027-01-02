@@ -12,6 +12,7 @@
 import type { FastifyInstance } from 'fastify';
 import { z } from 'zod';
 import { formatYuan } from '@shared/money';
+import { can } from '@shared/permissions';
 import { serviceFeeText, type TableCharge } from '@shared/table-charges';
 import { DEFAULT_DINING_RULES, type DiningRules } from '@shared/dining';
 import { tableRuleOf, type DiningRoomType, type ServiceFeeDefault } from '@shared/dining-v8224';
@@ -20,8 +21,8 @@ import { auditOp } from '../lib/op-audit';
 import { settingRow } from '../lib/store-settings';
 import type { Db, Tx } from '../db';
 import { guard, guardAny } from '../auth/guard';
-import { ctxOf, type Deps, type OpContext } from '../lib/context';
-import { conflict, notFound } from '../lib/errors';
+import { ctxOf, type Actor, type Deps, type OpContext } from '../lib/context';
+import { AppError, conflict, notFound } from '../lib/errors';
 import { withTx } from '../lib/tx';
 import { idParam, parse } from '../lib/validate';
 import { currentStoreId } from '../lib/store-context';
@@ -86,6 +87,39 @@ export async function tableChargesOf(db: Db, sessionIds: number[], timeZone: str
         },
       ];
     }),
+  );
+}
+
+/**
+ * 点了菜的桌还差多少低消（换台、改人数前后各取一次，店主 2027-01-02 JD1）；不用管的为 null：
+ * 没点菜的（账单上没有有效的菜；结账自动记的服务费、低消补足、房费不算）是开错台、填错人数，
+ * 自助桌不结账，平板刷手牌开的台菜记在手牌上。调用方已锁住这次开台：加菜、退菜都要先锁它，前后两次之间账单不会变
+ */
+export async function orderedShortfall(tx: Tx, s: { id: number; billId: number; kind: SessionKind }, timeZone: string): Promise<{ tableName: string; shortfall: number } | null> {
+  if (s.kind !== 'regular') return null;
+  const [dish] = await tx<{ id: number }[]>`SELECT id FROM bill_lines WHERE bill_id = ${s.billId} AND status = 'active' AND charge_kind IS NULL LIMIT 1`;
+  return dish ? (await tableChargesOf(tx, [s.id], timeZone)).get(s.id)! : null;
+}
+
+/**
+ * 点了菜以后换台、改人数，会让还差的低消变少的，只有能返台的人（值班经理及以上、餐饮主管）能做（店主 2027-01-02 JD1）：
+ * 低消只看结账那一刻坐哪张桌、填几位，原来店员换到大厅、把人数改小就不用补了。差额不变、变多的照旧谁都能做。
+ * 放行的返回差额从多少变成多少（记审计，没变少的为空）
+ */
+export function assertShortfallKept(
+  actor: Actor,
+  before: { tableName: string; shortfall: number } | null,
+  after: { tableName: string; shortfall: number } | null,
+  text: { change: string; next: string },
+): { shortfall?: { from: number; to: number } } {
+  if (!before || !after || after.shortfall >= before.shortfall) return {};
+  const shortfall = { from: before.shortfall, to: after.shortfall };
+  if (can(actor, 'dining.returnTable')) return { shortfall };
+  throw new AppError(
+    403,
+    'MIN_SPEND_DROP',
+    `「${before.tableName}」已经点了菜，低消还差 ${formatYuan(shortfall.from)}，${text.change}以后变成还差 ${formatYuan(shortfall.to)}。会少补低消的，请值班经理及以上或餐饮主管用自己的账号${text.next}`,
+    { shortfall },
   );
 }
 
