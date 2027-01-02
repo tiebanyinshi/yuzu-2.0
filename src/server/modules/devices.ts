@@ -435,6 +435,7 @@ export async function setDeviceEnabled(deps: Deps, id: number, raw: unknown, ctx
             UNION ALL SELECT 1 FROM kitchen_pass_printers WHERE device_id=${id} AND store_id=yuzu_store()
             UNION ALL SELECT 1 FROM kitchen_area_printers WHERE device_id=${id} AND store_id=yuzu_store()
             UNION ALL SELECT 1 FROM cup_label_settings WHERE device_id=${id} AND store_id=yuzu_store()
+            UNION ALL SELECT 1 FROM cup_label_station_printers WHERE device_id=${id} AND store_id=yuzu_store()
             UNION ALL SELECT 1 FROM settings WHERE key = 'bar_master_printer:' || yuzu_store() AND (value->>'deviceId')::bigint = ${id} LIMIT 1`;
           if (binding) throw conflict('DEVICE_IN_USE', '请先在餐饮设置中解除这台打印机的档口、传菜、区域或杯贴关联');
         }

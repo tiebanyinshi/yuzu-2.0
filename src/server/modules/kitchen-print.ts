@@ -149,12 +149,46 @@ export async function registerKitchenTickets(tx: Tx, a: { orderNo: string; date:
   for (const d of dishes) addTo(tops, Number(d.stationId));
   for (const c of copies) addTo(copyTops, Number(c.stationId));
   const sortedIds = (set: Iterable<number>) => [...set].sort((x, y) => x - y);
+  // 包房、平板或桌台下单（店主 2027-01-01 确认）：若本单跨了多个水吧/果吧档口（例如 1 咖啡 + 1 奶茶，或 1 咖啡 + 1 水果），
+  // 本单有商品且已配出单机的独立水吧/果吧档口直接各出 1 张含本单全部水吧/果吧商品的总单（不再重复多吐一张本档口制作单；
+  // 若两档口共用同一台物理小票机则去重只出 1 张）；本单未涉及的档口不出任何单。吧台现场手牌自取不出总单。
+  const isDelivery = Boolean(a.delivery || head?.isDelivery);
+  const barStations = sortedIds(
+    new Set(
+      dishes
+        .map((d) => Number(d.stationId))
+        .filter((id) => {
+          const o = outletOf.get(id);
+          return o === 'water' || o === 'fruit';
+        }),
+    ),
+  );
+  const barMasterEmit = new Set<number>();
+  const barMasterSuppressed = new Set<number>();
+  if (isDelivery && barStations.length > 1) {
+    const seenBarDevices = new Set<number>();
+    for (const sid of barStations) {
+      if (parentOf.get(sid) !== null || hasChildren.has(sid)) continue;
+      const devId = stationPrinterOf.get(sid);
+      if (devId === undefined) continue;
+      if (seenBarDevices.has(devId)) barMasterSuppressed.add(sid);
+      else {
+        seenBarDevices.add(devId);
+        barMasterEmit.add(sid);
+      }
+    }
+  }
   for (const top of sortedIds(new Set([...tops.keys(), ...copyTops.keys()]))) {
     const members = tops.get(top);
     const master = hasChildren.has(top);
     const printed = new Set([...(members ?? []), ...(copyTops.get(top) ?? [])]);
-    const scope = master ? { kind: 'master' as const, stationIds: sortedIds(printed) } : { kind: 'station' as const, stationIds: null };
-    if (printing.has(top)) plans.push({ ...base, ...scope, route: 'station', stationId: top });
+    if (barMasterEmit.has(top)) {
+      const barScope = sortedIds(new Set([...barStations, ...(copyTops.get(top) ?? [])]));
+      plans.push({ ...base, kind: 'master', route: 'station', stationId: top, stationIds: barScope });
+    } else if (!barMasterSuppressed.has(top)) {
+      const scope = master ? { kind: 'master' as const, stationIds: sortedIds(printed) } : { kind: 'station' as const, stationIds: null };
+      if (printing.has(top)) plans.push({ ...base, ...scope, route: 'station', stationId: top });
+    }
     // 传菜口：一样的总单（只有主档口的菜）
     if (members && passing.has(top)) plans.push({ ...base, kind: 'master', stationIds: sortedIds(members), route: 'pass', stationId: top });
   }
@@ -186,26 +220,13 @@ export async function registerKitchenTickets(tx: Tx, a: { orderNo: string; date:
   }
   // 区域：一单全部的菜合成一张（区域记桌台当时的，打的时候区域没配就打到「其他」）
   if (areaPrinter) plans.push({ ...base, kind: 'order', route: 'area', stationId: null, area });
-  // 水吧果吧送房/平板总单（店主 2026-12-30 A1）：只在包房、平板或桌台下单且含水吧/果吧商品时，把这一单的水吧与果吧合成一张总单打到配好的总单机
-  // （吧台现场手牌自取单不出总单；若整单只有一个独立水吧档口且该档口已配在同一台总单机上，不重复吐第二张完全一样的单）
-  const isDelivery = Boolean(a.delivery || head?.isDelivery);
-  if (barMasterDeviceId !== null && isDelivery) {
-    const barStations = sortedIds(
-      new Set(
-        dishes
-          .map((d) => Number(d.stationId))
-          .filter((id) => {
-            const o = outletOf.get(id);
-            return o === 'water' || o === 'fruit';
-          }),
-      ),
-    );
-    if (barStations.length > 0) {
-      const single = barStations.length === 1 ? barStations[0]! : null;
-      const singleAlreadyOnMaster = single !== null && !hasChildren.has(single) && stationPrinterOf.get(single) === barMasterDeviceId;
-      if (!singleAlreadyOnMaster && !plans.some((p) => p.kind === 'master' && p.route === 'area' && p.area === BAR_MASTER_AREA)) {
-        plans.push({ ...base, kind: 'master', route: 'area', stationId: null, stationIds: barStations, area: BAR_MASTER_AREA });
-      }
+  // 水吧果吧送房/平板兜底总单（店主 2026-12-30 A1、2027-01-01 扩展）：
+  // 仅当包房/平板/桌台单中涉及的所有水吧/果吧档口均未配出单机时（例如单点免费果吧水果送房），由兜底总单机打出「水吧果吧 · 总单」，避免漏单；
+  // 若已有水吧档口配出单机，则只由有单的档口自行出单/出总单，不再向无单档口或兜底总单机多吐一张。
+  if (barMasterDeviceId !== null && isDelivery && barStations.length > 0) {
+    const anyBarStationPrinting = barStations.some((s) => printing.has(s) || printing.has(topOf(s)));
+    if (!anyBarStationPrinting && !plans.some((p) => p.kind === 'master' && p.route === 'area' && p.area === BAR_MASTER_AREA)) {
+      plans.push({ ...base, kind: 'master', route: 'area', stationId: null, stationIds: barStations, area: BAR_MASTER_AREA });
     }
   }
   for (const p of plans) {
