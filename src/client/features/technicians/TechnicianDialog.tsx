@@ -1,6 +1,6 @@
 // 新建、编辑技师的对话框：门店「技师管理 → 名册」与后台「技师 → 技师名册」共用（8.1.15 从后台的名册卡片里搬出来，
 // 补上花名、类型、入职日期）。保存走原来的名册接口（/api/admin/technicians，要「维护技师名册」权限）。
-// 8.2.2：手机（只显示打码的，留空不改）、身高、体重、星级。
+// 8.2.2：手机（只显示打码的，留空不改）、身高、体重（2027-01-02 店主取消技师星级）。
 // 1205-10：挂牌 / 未挂牌（未挂牌的不能上牌、排班、派钟）；挂牌的选「能做的项目」。
 // 1206-04：「能做的项目」只列要技师的项目（按摩及助浴），按单个项目勾（SkillPicker）；等级做不了的项目灰掉。
 // 12.13 第 4 条：「离职」页签点「复职」也用它（rehire）：原来的个人信息与岗位照原样带出来、状态先放成在职，改好保存就回到名册。
@@ -19,7 +19,6 @@ import {
   TECH_GRADE_LABELS,
   TECH_GRADES,
   TECH_TIER_LABELS,
-  MAX_TECH_STAR,
   pickedSkillIds,
   skillsFromPicked,
   TECH_NO_PATTERN,
@@ -84,7 +83,6 @@ export function TechnicianDialog({
   const [clearPhone, setClearPhone] = useState(false);
   const [height, setHeight] = useState('');
   const [weight, setWeight] = useState('');
-  const [star, setStar] = useState('');
   // 对客资料（技师板块第 5 批）：一句话简介、擅长标签（逗号或空格隔开）、对客展示（JF22）
   const [intro, setIntro] = useState('');
   const [tags, setTags] = useState('');
@@ -111,7 +109,6 @@ export function TechnicianDialog({
     setClearPhone(false);
     setHeight(existing?.heightCm ? String(existing.heightCm) : '');
     setWeight(existing?.weightKg ? String(existing.weightKg) : '');
-    setStar(existing?.star ? String(existing.star) : '');
     setIntro(existing?.intro ?? '');
     setTags((existing?.skillTags ?? []).join('、'));
     setVisible(existing?.customerVisible ?? false);
@@ -147,17 +144,15 @@ export function TechnicianDialog({
               ? '身高写 100–230 的整数厘米'
               : !between(weight, 30, 200)
                 ? '体重写 30–200 的整数公斤'
-                : !between(star, 1, MAX_TECH_STAR)
-                  ? `星级写 1–${MAX_TECH_STAR}`
-                  : extraPicked.length && !kind
-                    ? '先选主工种（类型），再选兼做工种'
-                    : extraPicked.length > MAX_EXTRA_KINDS
-                      ? `兼做工种最多 ${MAX_EXTRA_KINDS} 个`
-                      : tagList.length > MAX_SKILL_TAGS
-                        ? `擅长标签最多 ${MAX_SKILL_TAGS} 个`
-                        : tagList.some((x) => x.length > MAX_SKILL_TAG)
-                          ? `擅长标签每个最多 ${MAX_SKILL_TAG} 字`
-                          : null;
+                : extraPicked.length && !kind
+                  ? '先选主工种（类型），再选兼做工种'
+                  : extraPicked.length > MAX_EXTRA_KINDS
+                    ? `兼做工种最多 ${MAX_EXTRA_KINDS} 个`
+                    : tagList.length > MAX_SKILL_TAGS
+                      ? `擅长标签最多 ${MAX_SKILL_TAGS} 个`
+                      : tagList.some((x) => x.length > MAX_SKILL_TAG)
+                        ? `擅长标签每个最多 ${MAX_SKILL_TAG} 字`
+                        : null;
 
   const save = async () => {
     const body = {
@@ -178,7 +173,6 @@ export function TechnicianDialog({
       ...(phone.trim() ? { phone: phone.trim() } : clearPhone ? { phone: '' } : {}),
       heightCm: num(height),
       weightKg: num(weight),
-      star: num(star),
       intro: intro.trim(),
       skillTags: tagList,
       customerVisible: visible,
@@ -339,7 +333,7 @@ export function TechnicianDialog({
             <Input id="t-sort" value={sortOrder} inputMode="numeric" maxLength={4} onChange={(e) => setSortOrder(e.target.value)} className="num" />
           </Field>
         </div>
-        <div className="grid grid-cols-2 gap-4 sm:grid-cols-4">
+        <div className="grid grid-cols-1 gap-4 sm:grid-cols-3">
           <Field label="手机" htmlFor="t-phone" hint={existing?.phoneMasked ? (clearPhone ? '保存后清掉' : `现在 ${existing.phoneMasked}，留空不改`) : '选填'}>
             <Input id="t-phone" value={phone} inputMode="tel" maxLength={13} onChange={(e) => setPhone(e.target.value)} className="num" data-testid="technician-phone" />
             {existing?.phoneMasked && !phone && (
@@ -353,9 +347,6 @@ export function TechnicianDialog({
           </Field>
           <Field label="体重（公斤）" htmlFor="t-weight" hint="只作记录，别处不显示">
             <Input id="t-weight" value={weight} inputMode="numeric" maxLength={3} onChange={(e) => setWeight(e.target.value)} className="num" />
-          </Field>
-          <Field label="星级" htmlFor="t-star" hint="只用于显示和对客榜单，提成不按星级算">
-            <Input id="t-star" value={star} inputMode="numeric" maxLength={2} onChange={(e) => setStar(e.target.value)} className="num" placeholder={`1–${MAX_TECH_STAR}`} />
           </Field>
         </div>
         <fieldset className="grid grid-cols-1 gap-4 rounded-md border border-line p-4" data-testid="technician-facing">

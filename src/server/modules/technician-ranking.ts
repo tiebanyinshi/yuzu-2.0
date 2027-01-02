@@ -83,7 +83,7 @@ const RulesInput = z
       .int('每榜几位写整数')
       .min(RANKING_BOARD_SIZE_RANGE[0], `每榜显示 ${RANKING_BOARD_SIZE_RANGE[0]}–${RANKING_BOARD_SIZE_RANGE[1]} 位`)
       .max(RANKING_BOARD_SIZE_RANGE[1], `每榜显示 ${RANKING_BOARD_SIZE_RANGE[0]}–${RANKING_BOARD_SIZE_RANGE[1]} 位`),
-    display: z.object({ star: z.boolean(), status: z.boolean(), popularity: z.boolean(), overallClocks: z.boolean() }).strict(),
+    display: z.object({ star: z.boolean().optional().default(false), status: z.boolean(), popularity: z.boolean(), overallClocks: z.boolean() }).strict(),
   })
   .strict();
 
@@ -112,7 +112,6 @@ interface ProfileRow {
   nickname: string;
   kind: string;
   grade: string;
-  star: number | null;
   hiredOn: string | null;
   listed: boolean;
   suspendedAt: string | null;
@@ -127,7 +126,7 @@ interface ProfileRow {
 /** 在职技师的对客资料，按名册顺序 */
 async function profilesOf(db: Db): Promise<ProfileRow[]> {
   const rows = await db<ProfileRow[]>`
-    SELECT t.id, t.tech_no, t.name, t.nickname, t.kind, t.grade, t.star, to_char(t.hired_on, 'YYYY-MM-DD') AS hired_on, t.listed, t.suspended_at,
+    SELECT t.id, t.tech_no, t.name, t.nickname, t.kind, t.grade, to_char(t.hired_on, 'YYYY-MM-DD') AS hired_on, t.listed, t.suspended_at,
            t.customer_visible, t.intro, t.skill_tags, t.photo_id, t.photo2_id, t.photo3_id
     FROM technicians t
     WHERE t.store_id = ${currentStoreId()} AND t.active
@@ -204,7 +203,7 @@ async function compute(db: Db, deps: Deps): Promise<Computed> {
       eligible: st !== null && p.listed && p.suspendedAt === null && p.customerVisible && photosOf(p).length > 0,
       status: st?.status ?? 'rest',
       freeInMinutes: st?.freeInMinutes ?? null,
-      star: p.star,
+      star: null,
       stats: stats.get(p.id) ?? EMPTY_STATS,
     };
   });
@@ -231,7 +230,7 @@ function customerTech(c: Computed, p: ProfileRow): CustomerTech {
     kind: p.kind,
     grade: p.grade,
     gradeLabel: gradeLabel(p.grade as never),
-    star: d.star ? p.star : null,
+    star: null,
     photos: photosOf(p),
     intro: p.intro,
     skillTags: p.skillTags,
@@ -495,7 +494,8 @@ export function registerTechnicianRankingRoutes(app: FastifyInstance, deps: Deps
       RANKING_SETTING_KEY,
       loadRankingRules,
       async (before, tx) => {
-        const next = parse(RulesInput, { ...before, ...parse(RulesInput.partial(), req.body) });
+        const parsed = parse(RulesInput, { ...before, ...parse(RulesInput.partial(), req.body) });
+        const next: TechnicianRankingRules = { ...parsed, display: { ...parsed.display, star: false } };
         await assertPinned(tx, next.pinnedNewcomers);
         return next;
       },

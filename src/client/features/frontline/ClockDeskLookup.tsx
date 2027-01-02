@@ -251,7 +251,7 @@ const clocksBoxOf = (t: BoardTechnician) => CLOCKS_BOX[Math.min(3, roundsOf(t).t
 
 /**
  * 选中技师的「技师查询」（F8）：今天的班、近 7 天出勤、资料。
- * 查询结果比看板晚到（换一位也重新取）：看板上已经有的（班次、上牌、入职、星级）照看板写，要等的（迟到早到、每一钟、7 天、电话）先把位置占住，
+ * 查询结果比看板晚到（换一位也重新取）：看板上已经有的（班次、上牌、入职）照看板写，要等的（迟到早到、每一钟、7 天、电话）先把位置占住，
  * 到了只换字、不把下面的链接和按钮往下推（Issue #976，与房态页 #975 同一类）
  */
 export function TechLookupPanel({ t, board }: { t: BoardTechnician; board: ClockroomBoard }) {
@@ -338,7 +338,6 @@ export function TechLookupPanel({ t, board }: { t: BoardTechnician; board: Clock
         <ul className="mt-0.5 grid gap-0.5 text-[12.5px] text-ink-2">
           <li>
             {kindName(t.kind)} · {gradeLabel(t.grade)}
-            {t.star ? ` · ${t.star} 星` : ''}
             {t.hiredOn ? ` · ${t.hiredOn} 入职（${hired} 天）` : ''}
           </li>
           <li>会做：{skillsText(t)}</li>

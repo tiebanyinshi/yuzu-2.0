@@ -1,8 +1,8 @@
-// 网页导入技师（8.2.2，《技师排班系统需求沟通会》五.2；docs/V8222_TECHNICIANS.md 第 8 节）：后台「技师名册」上传 Excel / CSV，
-// 自动认表头（姓名、工号、花名、电话、组别、身高、体重、星级，及旧系统模板的别名，见 @shared/technician-import），先预览逐行核对，
-// 有一处问题一行都不写；确认后生效。再导一次同一份文件结果一样（已有的、没变的都是「不变」）。
+// 网页导入技师（8.2.2，《技师排班系统需求沟通会》五.2；docs/V8222_TECHNICIANS.md 第 8 节）：技师名册上传 Excel / CSV，
+// 自动认表头（工号、姓名、花名、性别、电话、组别、身高、体重、技师等级、入职日期、可做项目分类，及旧系统模板的别名，见 @shared/technician-import；
+// 2027-01-02 店主取消技师星级，旧表残留星级列时自动忽略），先预览逐行核对，有一处问题一行都不写；确认后生效。再导一次同一份文件结果一样（已有的、没变的都是「不变」）。
 //   · 工号本店没有的新建（性别没写的按页面上选的「没写性别的按」，没选的报出来要补）；
-//   · 工号已有的只更新表里有值、和名册不一样的资料：花名、电话、组别、身高、体重、星级（格子空着是不改；姓名、性别、等级、入职日期不改，有出入的写在预览里）；
+//   · 工号已有的只更新表里有值、和名册不一样的资料：花名、电话、组别、身高、体重与追加可做项目分类（格子空着是不改；姓名、性别、等级、入职日期不改，有出入的写在预览里）；
 //   · 组别没有的建（停用的同名组重新启用），与命令行 import-technicians 同一个比法。
 // 生效带回预览的摘要（planHash）：预览以后名册被别人改过、文件换过，算出来的不一样就拒绝，请重新预览。
 // 锁：这家店的「技师导入」咨询锁（与命令行导入同一把）→ 技师（只插新行；改的那几位按 id 升序 FOR UPDATE）→ 技师组。
@@ -53,7 +53,6 @@ interface Existing {
   groupId: number | null;
   heightCm: number | null;
   weightKg: number | null;
-  star: number | null;
   updatedAt: string;
 }
 
@@ -74,7 +73,7 @@ async function plan(
   const existing = new Map(
     (
       await tx<Existing[]>`
-        SELECT id, tech_no, name, gender, grade, all_items, skill_item_ids, nickname, phone, group_id, height_cm, weight_kg, star, updated_at
+        SELECT id, tech_no, name, gender, grade, all_items, skill_item_ids, nickname, phone, group_id, height_cm, weight_kg, updated_at
         FROM technicians WHERE store_id = ${storeId}`
     ).map((t) => [t.techNo, { ...t, skillItemIds: (t.skillItemIds ?? []).map(Number) }]),
   );
@@ -161,7 +160,6 @@ async function plan(
     }
     if (r.heightCm !== null && r.heightCm !== had.heightCm) changes.push(`身高 ${had.heightCm ?? '空'} → ${r.heightCm} 厘米`);
     if (r.weightKg !== null && r.weightKg !== had.weightKg) changes.push(`体重 ${had.weightKg ?? '空'} → ${r.weightKg} 公斤`);
-    if (r.star !== null && r.star !== had.star) changes.push(`星级 ${had.star ?? '空'} → ${r.star} 星`);
     if (cats.length > 0 && !had.allItems) {
       const added = expandedSkillIds.filter((id) => !had.skillItemIds.includes(id));
       if (added.length > 0) {
@@ -207,7 +205,6 @@ function profileText(r: TechnicianImportRowLoose): string[] {
     r.group ? `组别 ${r.group}` : '',
     r.heightCm !== null ? `身高 ${r.heightCm} 厘米` : '',
     r.weightKg !== null ? `体重 ${r.weightKg} 公斤` : '',
-    r.star !== null ? `${r.star} 星` : '',
   ].filter(Boolean);
 }
 
@@ -249,7 +246,7 @@ export async function applyTechnicianImport(deps: Deps, raw: unknown, ctx: OpCon
         INSERT INTO technicians (store_id, tech_no, name, gender, grade, all_items, skills, skill_item_ids, active, sort_order, note, created_by, nickname, kind, hired_on, group_id,
                                  phone, height_cm, weight_kg, star, listed)
         VALUES (${storeId}, ${r.techNo}, ${r.name}, ${r.gender ?? f.defaultGender!}, ${r.grade}, false, '{}'::text[], ${skillItemIds}::bigint[], true, 0, '', ${ctx.actor.id}, ${r.nickname}, '', ${r.hiredOn},
-                ${groupOf(r.group)}, ${r.phone ?? ''}, ${r.heightCm}, ${r.weightKg}, ${r.star}, true)
+                ${groupOf(r.group)}, ${r.phone ?? ''}, ${r.heightCm}, ${r.weightKg}, ${null}, true)
         RETURNING id::int AS id`;
       if (skillItemIds.length === 0 && ins) createdUnskilledIds.push(ins.id);
     }
@@ -267,7 +264,7 @@ export async function applyTechnicianImport(deps: Deps, raw: unknown, ctx: OpCon
       const nextSkillIds = !had.allItems && addIds.length > 0 ? [...new Set([...had.skillItemIds, ...addIds])] : had.skillItemIds;
       await tx`
         UPDATE technicians SET nickname = ${r.nickname || had.nickname}, phone = ${r.phone ?? had.phone}, group_id = ${r.group ? groupOf(r.group) : had.groupId},
-               height_cm = ${r.heightCm ?? had.heightCm}, weight_kg = ${r.weightKg ?? had.weightKg}, star = ${r.star ?? had.star},
+               height_cm = ${r.heightCm ?? had.heightCm}, weight_kg = ${r.weightKg ?? had.weightKg},
                skill_item_ids = ${nextSkillIds}::bigint[], updated_at = now()
         WHERE id = ${had.id}`;
     }
@@ -291,7 +288,7 @@ export async function applyTechnicianImport(deps: Deps, raw: unknown, ctx: OpCon
 export function technicianImportTemplate(): string {
   return toCsv([
     [
-      '填写须知：一行一位技师；工号、姓名必填，新技师还要写性别；电话 11 位；身高写厘米、体重写公斤（写「斤」的按一半算）；星级 1–10；技师等级写 专业 / 资深（不写按专业）；可做项目分类选填（多个用顿号或逗号分隔，按分类展开当前在用单品；不填则导入后暂未开通技能）；这一行导入时跳过',
+      '填写须知：一行一位技师；工号、姓名必填，新技师还要写性别（表里不填可在导入页统一选默认性别）；其余列均可留空或删去，不填请保持空白勿填「无」或「-」；电话 11 位；身高写厘米、体重写公斤（写「斤」的按一半算）；技师等级写 专业 / 资深（不写按专业）；可做项目分类选填（多个用顿号或逗号分隔，按分类展开当前在用单品；不填则导入后暂未开通技能）；这一行导入时跳过',
     ],
     [...TECHNICIAN_IMPORT_HEADERS],
   ]);

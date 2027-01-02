@@ -56,8 +56,8 @@ test('三张榜的排法', async ({ step }) => {
     expect(yearsInStoreOf('2024-12-17', TODAY)).toBe(1);
     expect(yearsInStoreOf('2026-06-01', TODAY)).toBe(0);
   });
-  await step('设置缺项按默认补（旧设置、嵌套的权重与显示各自补）', () => {
-    const r = withRankingDefaults({ windowDays: 14, weights: { designated: 3 } as never, display: { star: false } as never });
+  await step('设置缺项按默认补（旧设置、嵌套的权重与显示各自补；取消星级后 display.star 恒为 false）', () => {
+    const r = withRankingDefaults({ windowDays: 14, weights: { designated: 3 } as never, display: { star: true } as never });
     expect(r).toMatchObject({ windowDays: 14, newcomerDays: 90, minClocks: 1, boardSize: 10, overallIncludesExtension: true });
     expect(r.weights).toEqual({ designated: 3, call: 1, extension: 1 });
     expect(r.display).toEqual({ star: false, status: true, popularity: true, overallClocks: false });
@@ -82,7 +82,7 @@ test('三张榜的排法', async ({ step }) => {
     r = rankBoards(list, rules({ display: { ...DEFAULT_TECHNICIAN_RANKING_RULES.display, popularity: false } }));
     expect(r.boards.popular.every((e) => e.value === null)).toBe(true);
   });
-  await step('综合榜：出单量（全部钟数，加钟算不算看设置）；同分人气高的在前，再按名册顺序；写星级', () => {
+  await step('综合榜：出单量（全部钟数，加钟算不算看设置）；同分人气高的在前，再按名册顺序；不再显示星级，开写钟数时写钟数', () => {
     const list = [
       cand(11, { star: 4, stats: { designated: 0, call: 0, rotation: 5, extension: 0 } }), // 5 钟，人气 0
       cand(12, { star: 5, stats: { designated: 1, call: 0, rotation: 2, extension: 2 } }), // 5 钟（含加钟 2），人气 3
@@ -90,7 +90,7 @@ test('三张榜的排法', async ({ step }) => {
     ];
     let r = rankBoards(list, rules());
     expect(ids(r.boards.overall)).toEqual([12, 11, 13]);
-    expect(r.boards.overall.map((e) => e.value)).toEqual([5, 4, null]);
+    expect(r.boards.overall.map((e) => e.value)).toEqual([null, null, null]);
     r = rankBoards(list, rules({ overallIncludesExtension: false }));
     expect(ids(r.boards.overall)).toEqual([11, 13, 12]);
     expect(r.clocks.get(12)).toBe(3);
