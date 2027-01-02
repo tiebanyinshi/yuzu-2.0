@@ -232,8 +232,10 @@ test('对客屏的技师榜单', async ({ step }) => {
     s = await saveRules({ overallIncludesExtension: false });
     r = await ranking();
     expect(idsOf(r.body.boards.overall)).toEqual(['37', '34', '32']);
-    expect(r.body.boards.overall.map((e) => e.value)).toEqual([null, null, null]); // 没填星级
-    s = await saveRules({ display: { star: false, status: true, popularity: false, overallClocks: true } });
+    expect(r.body.boards.overall.map((e) => e.value)).toEqual([null, null, null]); // 取消星级后默认不给数
+    // 即使旧请求传 star: true，服务端也归为 false 且不返回星级
+    s = await saveRules({ display: { star: true, status: true, popularity: false, overallClocks: true } });
+    expect(s.body.rules.display.star).toBe(false);
     r = await ranking();
     expect(r.body.boards.overall.map((e) => e.value)).toEqual([2, 1, 1]);
     expect(r.body.boards.popular.every((e) => e.value === null)).toBe(true);

@@ -4,7 +4,7 @@
 
 import { useState } from 'react';
 import { useQueryClient } from '@tanstack/react-query';
-import { Plus, Tags, X } from 'lucide-react';
+import { FileUp, Plus, Tags, X } from 'lucide-react';
 import { normalizeQuery } from '@shared/pinyin-initials';
 import { LEAVE_TYPE_LABELS, matchesTechnician, MAX_TECH_KIND, MAX_TECH_KINDS, shiftTimeText, type RosterTechnician, type TechnicianAdminView } from '@shared/technician-admin';
 import { gradeName, skillsText } from '@shared/technicians';
@@ -21,6 +21,7 @@ import { TechnicianDialog } from './TechnicianDialog';
 import { GradeMigration } from './GradeMigration';
 import { PhoneReveal, StaffLinkDialog } from './StaffLink';
 import { TechnicianSearch } from './TechnicianSearch';
+import { TechnicianImportDialog } from '../admin/TechnicianImportCard';
 
 /** 宽屏上排成表格的列：工号、名字、类型、等级、可做项目、组别、入职、状态、操作 */
 const COLUMNS = 'lg:grid lg:grid-cols-[56px_minmax(130px,1.1fr)_84px_64px_minmax(120px,1.4fr)_minmax(72px,0.7fr)_104px_minmax(132px,1fr)_minmax(72px,auto)] lg:items-center lg:gap-x-3';
@@ -30,6 +31,7 @@ export function RosterTab({ view }: { view: TechnicianAdminView }) {
   const [kind, setKind] = useState<string | null>(null);
   const [editing, setEditing] = useState<RosterTechnician | 'new' | null>(null);
   const [editingKinds, setEditingKinds] = useState(false);
+  const [importing, setImporting] = useState(false);
   const [linking, setLinking] = useState<RosterTechnician | null>(null);
   const query = normalizeQuery(text);
   const all = view.technicians;
@@ -48,6 +50,9 @@ export function RosterTab({ view }: { view: TechnicianAdminView }) {
           <>
             <Button size="lg" variant="secondary" icon={<Tags className="size-4" />} onClick={() => setEditingKinds(true)} data-testid="tech-kinds-edit">
               类型清单
+            </Button>
+            <Button size="lg" variant="secondary" icon={<FileUp className="size-4" />} onClick={() => setImporting(true)} data-testid="tech-roster-import">
+              批量导入
             </Button>
             <Button size="lg" variant="primary" icon={<Plus className="size-4" />} onClick={() => setEditing('new')} data-testid="tech-roster-new">
               新建技师
@@ -70,12 +75,17 @@ export function RosterTab({ view }: { view: TechnicianAdminView }) {
         <EmptyState
           art="leaf"
           title={all.length ? '没有在职的技师' : '还没有技师'}
-          description={all.length ? '离职的在「离职」页签，可以复职。' : view.canManage ? '点「新建技师」录入工号、名字、类型与等级。' : '请有「维护技师名册」权限的同事录入。'}
+          description={all.length ? '离职的在「离职」页签，可以复职。' : view.canManage ? '点「新建技师」录入，或点「批量导入」上传 Excel / CSV 一次导入。' : '请有「维护技师名册」权限的同事录入。'}
           action={
             view.canManage && (
-              <Button variant="primary" size="lg" icon={<Plus className="size-4" />} onClick={() => setEditing('new')}>
-                新建技师
-              </Button>
+              <div className="flex flex-wrap justify-center gap-2">
+                <Button variant="secondary" size="lg" icon={<FileUp className="size-4" />} onClick={() => setImporting(true)}>
+                  批量导入
+                </Button>
+                <Button variant="primary" size="lg" icon={<Plus className="size-4" />} onClick={() => setEditing('new')}>
+                  新建技师
+                </Button>
+              </div>
             )
           }
         />
@@ -170,6 +180,7 @@ export function RosterTab({ view }: { view: TechnicianAdminView }) {
       )}
       <p className="mt-3 text-[12.5px] text-ink-3">工号保存后不变；编辑里状态选「离职」的归档到「离职」页签（不删除，历史明细照常显示，可以复职）。规则与提成在「后台 → 技师」。</p>
       <TechnicianDialog target={editing} skillOptions={view.skillOptions} tierByGrade={view.tierByGrade} kinds={view.kinds} onClose={() => setEditing(null)} />
+      <TechnicianImportDialog open={importing} onClose={() => setImporting(false)} />
       <KindsDialog open={editingKinds} kinds={view.kinds} onClose={() => setEditingKinds(false)} />
       <StaffLinkDialog target={linking} onClose={() => setLinking(null)} />
     </Card>

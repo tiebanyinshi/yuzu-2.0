@@ -4,7 +4,7 @@
 
 import { afterAll, beforeAll, expect } from 'vitest';
 import { test } from './steps';
-import { legacyDate, parseGradeMap, parseTechnicianTable } from '../src/shared/technician-import';
+import { legacyDate, parseGradeMap, parseTechnicianTable, parseTechnicianTableLoose, TECHNICIAN_IMPORT_HEADERS } from '../src/shared/technician-import';
 import { csvToTable } from '../src/shared/csv-read';
 import { importTechnicians } from '../src/server/modules/technician-import';
 import { runInStore } from '../src/server/lib/store-context';
@@ -72,6 +72,25 @@ test('技师导入模板解析', async ({ step }) => {
     expect(p.errors[1]!.message).toContain('重复');
     expect(p.errors[2]!.message).toMatch(/技师号.*等级|1–6 位/);
     expect(parseTechnicianTable([['a', 'b']]).errors[0]!.message).toContain('表头');
+  });
+  await step('取消技师星级（2027-01-02）：模板不含星级列，旧表残留星级列静默忽略，仅填工号与姓名时选填列漏填或删列不报错', () => {
+    expect(TECHNICIAN_IMPORT_HEADERS).not.toContain('星级');
+    const withStar = parseTechnicianTableLoose([
+      ['工号', '姓名', '星级'],
+      ['301', '陈一', '3星'],
+      ['302', '陈二', '无效星级文本'],
+    ]);
+    expect(withStar.errors).toEqual([]);
+    expect(withStar.rows.map((r) => ({ techNo: r.techNo, name: r.name, gender: r.gender, grade: r.grade, star: r.star }))).toEqual([
+      { techNo: '301', name: '陈一', gender: null, grade: 'professional', star: null },
+      { techNo: '302', name: '陈二', gender: null, grade: 'professional', star: null },
+    ]);
+    const minimal = parseTechnicianTableLoose([
+      ['工号', '姓名'],
+      ['303', '陈三'],
+    ]);
+    expect(minimal.errors).toEqual([]);
+    expect(minimal.rows[0]).toMatchObject({ techNo: '303', name: '陈三', gender: null, grade: 'professional', phone: null, heightCm: null, weightKg: null, star: null });
   });
 });
 
