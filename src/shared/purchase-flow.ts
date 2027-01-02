@@ -130,6 +130,8 @@ export interface FlowSourcingFact {
   createdByName: string;
   /** 有效报价的家数 */
   activeQuotes: number;
+  /** 其中有凭据的：供应商在链接里报的、或附了报价截图的（JD6）；不够家数的要负责人定标 */
+  provedQuotes: number;
   lastQuoteAt: string | null;
   /** 有效报价里最低的综合到价 */
   lowestLandedCents: number | null;
@@ -452,7 +454,15 @@ export function buildPurchaseFlow(f: FlowFacts): PurchaseFlow {
         drafts.push({ key: 'award', title: '比价定标', role: '采购', state: 'pending', text: '待报价齐', link });
       } else {
         drafts.push({ key: 'sourcing', title: '询价比价', role: `采购 · ${sourcing.createdByName}`, state: 'done', text: got, at: sourcing.lastQuoteAt ?? sourcing.createdAt, link });
-        drafts.push({ key: 'award', title: '比价定标', role: '采购', state: 'current', text: '报价已齐，待定标', since: sourcing.lastQuoteAt ?? sourcing.createdAt, link });
+        drafts.push({
+          key: 'award',
+          title: '比价定标',
+          role: '采购',
+          state: 'current',
+          text: sourcing.provedQuotes < minQuotes ? '报价已齐，待补附报价截图或请负责人定标' : '报价已齐，待定标',
+          since: sourcing.lastQuoteAt ?? sourcing.createdAt,
+          link,
+        });
       }
     } else {
       const start = upstream && !rejected && !cancelled;

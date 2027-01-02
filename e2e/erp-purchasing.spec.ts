@@ -202,7 +202,7 @@ test.describe('ERP 采购五项（v0.7.29）', () => {
     await expect(page.getByTestId(`suggest-line-${mat.id}`)).toHaveCount(0);
   });
 
-  test('⑤ 询价比价：新建询价单、两家报价、定标、转采购单', async ({ page }) => {
+  test('⑤ 询价比价：新建询价单、两家报价（登记时附截图、事后补附）、定标、转采购单', async ({ page }) => {
     const { tag } = await setup(page);
     const a = await newSupplier(page, tag);
     const b = await newSupplier(page, `${tag}b`);
@@ -220,22 +220,57 @@ test.describe('ERP 采购五项（v0.7.29）', () => {
     const ev = (await (await page.request.get(`/api/purchase-sourcing/${eventId}`)).json()) as { lines: { id: number }[] };
     const lineId = ev.lines[0]!.id;
 
-    const quote = async (supplierId: number, price: string, terms: string) => {
+    // 报价截图（店主 2027-01-02，JD6）：每次一张不同的图，同一张不能附给两家
+    const shot = async (color: string) => {
+      const data = await page.evaluate((c) => {
+        const canvas = document.createElement('canvas');
+        canvas.width = canvas.height = 24;
+        const g = canvas.getContext('2d')!;
+        g.fillStyle = c;
+        g.fillRect(0, 0, 24, 24);
+        return canvas.toDataURL('image/png').split(',')[1]!;
+      }, color);
+      return { name: '报价.png', mimeType: 'image/png', buffer: Buffer.from(data, 'base64') };
+    };
+    const quote = async (supplierId: number, price: string, terms: string, picture?: string) => {
       await page.getByTestId('quote-new').click();
       await pickItem(page, 'qt-supplier', supplierId);
       await page.getByTestId(`qt-price-${lineId}`).fill(price);
       await page.getByTestId('qt-terms').fill(terms);
+      if (picture) {
+        await page.getByTestId('qt-images-input').setInputFiles(await shot(picture));
+        await expect(page.getByRole('dialog', { name: '登记报价' }).getByLabel('删除图片 1')).toBeVisible();
+      }
       await page.getByTestId('quote-save').click();
       await expect(page.getByTestId('quote-save')).toHaveCount(0);
     };
     await quote(a.id, '29', '月结 30 天');
-    await quote(b.id, '31', '现付');
+    await quote(b.id, '31', '现付', '#2f6f73');
     // 比价表：两家，甲综合到价更低
     const compare = page.getByTestId('sourcing-compare');
     await expect(compare).toContainText(a.name);
     await expect(compare).toContainText(b.name);
 
+    // 甲没附截图：比价表写明谁登记的、没有截图；补附一张以后点得开，乙的那一张还在乙名下
+    const quotes = ((await (await page.request.get(`/api/purchase-sourcing/${eventId}`)).json()) as { quotes: { id: number; supplier: { id: number }; createdByName: string }[] }).quotes;
+    const [qa, qb] = [a, b].map((s) => quotes.find((x) => x.supplier.id === s.id)!);
+    await expect(compare).toContainText(`采购登记 · ${qa!.createdByName}`);
+    const proof = compare.getByTestId(`quote-proof-${qa!.id}`);
+    await expect(proof).toContainText('没有截图');
+    await expect(compare.getByTestId(`quote-proof-${qb!.id}`).getByLabel('查看图片 1')).toBeVisible();
     await page.getByTestId('award-open').click();
+    await expect(page.getByTestId('award-no-proof')).toContainText(a.name);
+    await page.keyboard.press('Escape');
+    await page.getByTestId(`quote-attach-${qa!.id}`).click();
+    await page.getByTestId('quote-attach-images-input').setInputFiles(await shot('#b5651d'));
+    await page.getByTestId('quote-attach-save').click();
+    await expect(proof).not.toContainText('没有截图');
+    await proof.getByLabel('查看图片 1').click();
+    await expect(page.getByRole('dialog', { name: '图片' }).locator('img')).toBeVisible();
+    await page.keyboard.press('Escape');
+
+    await page.getByTestId('award-open').click();
+    await expect(page.getByTestId('award-no-proof')).toHaveCount(0);
     await page.getByTestId('award-reason').fill('综合到价最低，月结');
     await page.getByTestId('award-save').click();
     await expect(page.getByTestId('sourcing-awarded')).toContainText(a.name);

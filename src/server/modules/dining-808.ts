@@ -1,6 +1,7 @@
 // 8.0.8 前台整改 · 餐饮（docs/FRONTDESK_V808.md 第 5 节）：
 //   · 退菜分级（B02）：小额（单条 ≤ 上限，默认 ¥50）能下单的（前台挂账，桌台上的还要点单）就能直接退；超过的照旧（本人 15 分钟内、经理），
 //     或值班经理及以上当场授权（line_void）；怎么批的记在审计里，「退菜记录」按日期列出；
+//     桌台送菜（赠送）不走小额、本人这两条：店员一律当场请经理授权（店主 2027-01-02 JD4，并入 QY6）；
 //   · 餐饮台账（B06）：按营业日起止、菜品分类、状态筛选，页面与导出用同一个查询，合计一致。
 //   · 8.1.7（docs/DINING_V817.md 第 5 节）：台账、退菜记录都带点单分类（餐厅 / 水吧 / 果吧 与小分类），能按它筛（outlet、groups）。
 //   · 8.1.15（docs/DINING_V8115.md 第 3 节，块 B2）：退菜并进台账——按类型筛（全部 / 正常 / 退菜 / 赠送 / 折扣），退菜的行带审批与责任岗位，
@@ -46,11 +47,12 @@ export type VoidApproval = { approval: 'small' | 'self' | 'manager' | 'grant'; a
 /**
  * 退一条明细要怎么批（8.0.8，B02）：小额的菜（单条 ≤ 上限）直接退；有更正权限的直接退；餐饮的菜带了当场授权的核销授权；
  * 其余按原来的「本人 15 分钟内」。餐饮的菜超过上限又不能自己退时，提示请值班经理及以上当场授权（VOID_NEEDS_GRANT）。
+ * gift（桌台送菜，JD4）：不看金额、不看是不是自己点的，没有更正权限的一律要当场授权——按一行算的小额，同样的菜分几行点就能全送掉。
  * 调用前已锁好来访 / 桌台、账单与这条明细
  */
 export async function authorizeLineVoid(
   tx: Tx,
-  opts: { line: { id: number; source: string; amount: number; name: string; postedBy: number; postedAt: string }; actor: Actor; at: Date; grantId?: string; what: string },
+  opts: { line: { id: number; source: string; amount: number; name: string; postedBy: number; postedAt: string }; actor: Actor; at: Date; grantId?: string; what: string; gift?: boolean },
 ): Promise<VoidApproval> {
   const { line, actor } = opts;
   // 8.1.17（BW-4）：退菜按出品口——餐饮的菜要这道菜所在出品口的「退菜」权限（康美部有水吧、果吧），别的明细照旧要「前台挂账」。
@@ -58,14 +60,17 @@ export async function authorizeLineVoid(
   await assertLineVoidPermission(tx, actor, line);
   const dining = await loadDiningRules(tx);
   // 小额直接退：能退这个出品口的菜的就能直接退（上一步已核对；原来是「前台挂账」，Codex 审查 f14210c）
-  if (isSmallDishVoid(dining, { source: line.source, amount: Number(line.amount) })) {
+  if (!opts.gift && isSmallDishVoid(dining, { source: line.source, amount: Number(line.amount) })) {
     return { approval: 'small' };
   }
   if (can(actor, 'frontdesk.correct')) return { approval: 'manager' };
   // 当场授权只用于餐饮的菜：别的明细带着授权也不核销，照原来的「本人 15 分钟内」（Codex 审查 d034bc6）
   if (opts.grantId && line.source === 'dining') {
-    const g = await consumeLineVoidGrant(tx, { grantId: opts.grantId, actor, lineId: line.id, amount: Number(line.amount), usedRef: `line:${line.id}` });
+    const g = await consumeLineVoidGrant(tx, { grantId: opts.grantId, actor, lineId: line.id, amount: Number(line.amount), gift: !!opts.gift, usedRef: `line:${line.id}` });
     return { approval: 'grant', approverName: g.approverName, approverId: g.approverId };
+  }
+  if (opts.gift) {
+    throw new AppError(403, 'VOID_NEEDS_GRANT', `送菜都要值班经理及以上点一下：「${line.name}」${formatYuan(Number(line.amount))}，请他们当场授权后再送`);
   }
   try {
     assertCanFix(actor, line.postedBy, line.postedAt, await loadFrontdeskRules(tx), opts.at, opts.what);

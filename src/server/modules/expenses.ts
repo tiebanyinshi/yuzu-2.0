@@ -2,7 +2,7 @@
 //
 // 口径：
 //   · 每笔打款单独平账，只算已确认的报销：应退回 = 打款 − 支出；实际退回 = 退回 − 补付；未退回 = 应退回 − 实际退回。
-//   · 报销单都要审批（8.2.12，《业财法审批与 WCP 需求变更》B1：原来门槛以内登记即确认，现在默认关）；提交人不能审自己的单；
+//   · 报销单都要审批（8.2.12，《业财法审批与 WCP 需求变更》B1：原来门槛以内登记即确认，现在默认关）；登记人、经办人不能审自己的单；
 //     查不到能审的人时单据停在待审、告诉店主，不自动通过。内容不可改，错了撤回或冲销后重新登记。
 //   · 按采购单报销只能选现付供应商的采购单；采购单的每一行只能在一张有效的报销单里。
 //   · 打款、退回、补付登记即生效，错了由负责人冲销。
@@ -946,6 +946,8 @@ export async function actOnClaim(deps: Deps, claimId: number, action: 'approve' 
         await submitForApproval(tx, 'expense_claim', claimId, ctx, {
           fallback: true,
           forbidSelf: true,
+          // 同事代为重新提交的，审批单的提交人还是登记人：自己不能审、也不能借代理审（3.2）
+          submittedBy: c!.createdBy,
           defaultPlan: budget.overBudget ? await overBudgetPlan(tx, { amountCents: Number(cur!.amountCents), departmentId: Number(cur!.departmentId), fallback: true }) : undefined,
         });
         await alertIfNoApprover(tx, claimId, c!.docNo);

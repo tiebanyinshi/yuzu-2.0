@@ -250,6 +250,8 @@ const sourcingFact = (c: Ctx, id: number) =>
                ab.display_name AS awarded_by_name,
                (SELECT sp.name FROM sourcing_quotes q JOIN suppliers sp ON sp.id = q.supplier_id WHERE q.id = e.awarded_quote_id) AS awarded_supplier_name,
                (SELECT count(*)::int FROM sourcing_quotes q WHERE q.event_id = e.id AND q.status = 'active') AS active_quotes,
+               (SELECT count(*)::int FROM sourcing_quotes q WHERE q.event_id = e.id AND q.status = 'active'
+                  AND (q.via_link_id IS NOT NULL OR cardinality(q.image_ids) > 0)) AS proved_quotes,
                (SELECT max(q.created_at) FROM sourcing_quotes q WHERE q.event_id = e.id AND q.status = 'active') AS last_quote_at,
                (SELECT min(q.goods_cents + q.freight_cents) FROM sourcing_quotes q WHERE q.event_id = e.id AND q.status = 'active')::float8 AS lowest_landed_cents,
                coalesce((SELECT array_agg(DISTINCT rl.request_id ORDER BY rl.request_id) FROM sourcing_lines sl
@@ -267,6 +269,7 @@ const sourcingFact = (c: Ctx, id: number) =>
       createdAt: iso(e.createdAt)!,
       createdByName: String(e.createdByName),
       activeQuotes: Number(e.activeQuotes),
+      provedQuotes: Number(e.provedQuotes),
       lastQuoteAt: iso(e.lastQuoteAt),
       lowestLandedCents: e.lowestLandedCents == null ? null : Math.round(Number(e.lowestLandedCents)),
       singleSource: Boolean(e.singleSource),

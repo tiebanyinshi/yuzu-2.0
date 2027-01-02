@@ -114,6 +114,11 @@ export function Overview({ data, onNavigate }: { data: CustomerOverview; onNavig
         </Card>
         <Card className="customer-section">
           <SectionTitle>支付构成 · 按原单追溯</SectionTitle>
+          {data.blind && (
+            <p className="customer-caption" data-testid="customer-payments-blind">
+              店里开了交班盲点：在交班页提交实点以后才显示
+            </p>
+          )}
           <div className="customer-mini-facts">
             {data.payments.map((payment) => (
               <button type="button" key={payment.method} onClick={() => onNavigate('daily', undefined, 'settlement')}>

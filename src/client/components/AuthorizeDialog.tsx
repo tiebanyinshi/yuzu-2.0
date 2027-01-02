@@ -33,6 +33,10 @@ const TEXT: Record<GrantPurpose, { title: string; who: string }> = {
   wallet_pay: { title: '没带手机和会员卡，用储值付款', who: '请值班经理、店总或店主向客人核对身份与手机后 4 位后授权（不能由收银的本人授权）' },
 };
 
+/** 桌台送菜（店主 2027-01-02 JD4）用退菜的同一种授权，授权人看到的要写明是送 */
+const GIFT_TEXT = { title: '送菜（菜照出、不收钱）', who: '请值班经理、店总或店主看过菜名、金额与原因后授权' };
+const textOf = (r: GrantRequest) => (r.purpose === 'line_void' && r.scope.gift ? GIFT_TEXT : TEXT[r.purpose]);
+
 /**
  * 当场授权：服务端核对授权人后签发 5 分钟内一次有效的授权，业务请求只带授权编号。
  * 授权人怎么证明是自己（8.3.29，I17，D4）：刷自己的权限卡，或点选自己、输 6 位授权密码；手机号 + 登录密码收在「其他方式」里。
@@ -117,10 +121,10 @@ export function AuthorizeDialog<R extends GrantRequest>({
       onClose={busy ? () => {} : onClose}
       title={
         <span className="flex items-center gap-2">
-          <ShieldCheck className="size-5 text-pine" /> 当场授权 · {TEXT[request.purpose].title}
+          <ShieldCheck className="size-5 text-pine" /> 当场授权 · {textOf(request).title}
         </span>
       }
-      description={`${TEXT[request.purpose].who}。授权 ${GRANT_TTL_MINUTES} 分钟内有效，只能用于这一次办理。`}
+      description={`${textOf(request).who}。授权 ${GRANT_TTL_MINUTES} 分钟内有效，只能用于这一次办理。`}
       footer={
         <DialogActions onCancel={onClose} cancelDisabled={busy} loading={busy} disabled={shown === 'quick' ? !pinReady : !passwordReady} onClick={go} data-testid="authorize-submit">
           授权

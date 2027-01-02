@@ -8,7 +8,7 @@ import { todayIn } from '../src/server/modules/inventory/common';
 import { createStaff } from '../src/server/modules/staff';
 import { seedInventoryDemo } from '../src/server/seed-inventory';
 import { api, login, PASSWORD, setup, type TestContext, confirmSmallClaim, milli as q } from './helpers';
-import { postClaim, postAdvance } from './erp-kit';
+import { postClaim, postAdvance, quoteImage } from './erp-kit';
 
 let ctx: TestContext;
 let today: string;
@@ -526,9 +526,10 @@ test('⑤ 询价比价与定标（E5–E8）', async ({ step }) => {
     const lineId = e1.lines[0].id;
 
     // 报价：甲 ¥450/箱、无运费；乙 ¥440/箱 + 运费 ¥300（综合到价更高）
-    const a = await quote(e1.id, { supplierId: s1.id, prices: [{ lineId, priceCents: 45_000 }], creditDays: 30 });
+    // 两家都附了报价截图：采购自己能定标（店主 2027-01-02，JD6；没附的见 sourcing-quote-proof.test.ts）
+    const a = await quote(e1.id, { supplierId: s1.id, prices: [{ lineId, priceCents: 45_000 }], creditDays: 30, imageIds: [await quoteImage(ctx, buyer)] });
     expect(a.status, JSON.stringify(a.body)).toBe(200);
-    const b = await quote(e1.id, { supplierId: s2.id, freightCents: 30_000, payTerms: '预付 50%', prices: [{ lineId, priceCents: 44_000 }] });
+    const b = await quote(e1.id, { supplierId: s2.id, freightCents: 30_000, payTerms: '预付 50%', prices: [{ lineId, priceCents: 44_000 }], imageIds: [await quoteImage(ctx, buyer)] });
     expect(b.status).toBe(200);
     expect((await quote(e1.id, { supplierId: s1.id, prices: [{ lineId, priceCents: 1 }] })).body.error.code).toBe('QUOTE_EXISTS');
     expect((await quote(e1.id, { supplierId: s3.id, prices: [{ lineId: lineId + 9999, priceCents: 1 }] })).body.error.code).toBe('QUOTE_LINES');
