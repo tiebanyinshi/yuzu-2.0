@@ -109,6 +109,9 @@ function RechargeSteps({ member, onClose, onSwitchToConsume, due, onPhase }: Rec
   const bonus = useCustom ? (bonusText.trim() ? parseYuan(bonusText) : 0) : (outcome?.bonusCents ?? 0);
   const afterLabel = rules && outcome ? gradeLabel(rules, outcome.gradeAfter, outcome.upgraded ? 0 : (g?.state.tier ?? null)) : null;
   const bonusRate = rules && outcome ? rules.grades[outcome.gradeAfter]!.bonusBp / 100 : 0;
+  // 因退储值掉过档、又充回来的，这一档的升级礼以前发过就不再发（JD9）：收款前写明，免得客人问
+  const giftNoteOf = (grade: number) => (g && grade > g.state.grade ? (g.giftNotes.find((x) => x.grade === grade)?.text ?? null) : null);
+  const giftNote = outcome ? giftNoteOf(outcome.gradeAfter) : null;
 
   const before = { principal: member.principalBalance, bonus: member.bonusBalance };
   const after = { principal: before.principal + (paid ?? 0), bonus: before.bonus + (bonus ?? 0) };
@@ -278,6 +281,7 @@ function RechargeSteps({ member, onClose, onSwitchToConsume, due, onPhase }: Rec
             <span data-testid="recharge-result-grade">{rules ? gradeLabel(rules, r.member.grade, r.member.tier) : `L${r.member.grade}`}</span>
             {g && r.member.grade > g.state.grade && <span className="ml-1.5 font-bold text-pine">升档</span>}
           </SummaryRow>
+          {giftNoteOf(r.member.grade) && <SummaryRow label="升级礼">{giftNoteOf(r.member.grade)}</SummaryRow>}
           <SummaryRow label="经办">{r.recharge.operatorName}</SummaryRow>
           {r.recharge.overLimitApproverName && <SummaryRow label="超限授权">{r.recharge.overLimitApproverName}</SummaryRow>}
         </div>
@@ -337,6 +341,11 @@ function RechargeSteps({ member, onClose, onSwitchToConsume, due, onPhase }: Rec
                   {afterLabel}
                   {outcome?.upgraded && <span className="ml-1.5 font-bold text-pine">升档（周期从今天起算）</span>}
                 </span>
+              </SummaryRow>
+            )}
+            {giftNote && (
+              <SummaryRow label="升级礼">
+                <span data-testid="recharge-confirm-gift">{giftNote}</span>
               </SummaryRow>
             )}
             <SummaryRow label={useCustom ? '赠金（自定义）' : `赠金（按档 ${bonusRate}%）`}>
@@ -579,6 +588,7 @@ function RechargeSteps({ member, onClose, onSwitchToConsume, due, onPhase }: Rec
                   </>
                 )}
               </p>
+              {giftNote && !belowMin && <p className="mt-0.5 text-ink-2">{giftNote}</p>}
               {outcome.next && !belowMin && (
                 <p className="mt-0.5 text-ink-3" data-testid="recharge-grade-next">
                   这笔再加 <Money cents={outcome.next.needCents} className="font-semibold text-ink-2" />

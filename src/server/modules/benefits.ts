@@ -85,7 +85,7 @@ import { sameJson } from '../lib/rule-settings';
 import { setTxTimeouts } from '../lib/tx';
 import { csvReply, toCsv } from '../lib/csv';
 import { issueBenefitCoupons, listTemplates } from './coupons';
-import { loadMembershipRules, memberFamily, projectedGrade, settleMemberDue } from './membership';
+import { loadMembershipRules, memberFamily, projectedGrade, settleMemberDue, upsBeforeRefund } from './membership';
 import { benefitState } from './member-trials';
 import { settledLeaveDiscounts } from './team-leave-discounts';
 import { GIFT_BENEFIT_CODE } from '@shared/trials';
@@ -282,6 +282,31 @@ async function grantDue(tx: Tx, g: Grantee, reason: 'monthly' | 'top_up', benefi
   return (await topUpPeriodic(tx, g, reason, benefits)) + (await grantBirthday(tx, g, benefits)) + (await grantFestivals(tx, g, benefits));
 }
 
+/**
+ * 充值升到 grades 这几档时，升级礼里哪几项以前发过、这次不再发（店主 2027-01-02，JD9）：因退储值掉了档、又充回这一档或更低的档，
+ * 一充一退不能每轮拿一份。到期没保住降下来再升的、升到比以前更高的新档照旧发（upsBeforeRefund 只给掉档以前那一段的充值升档）；
+ * 那次升档其实没发成的（权益还没发布、模板停着）也照旧发。返回这几档里要写明的，没有的为空
+ */
+export async function upgradeGiftRepeats(db: Db, memberId: number, grades: number[]): Promise<{ grade: number; benefitIds: number[]; text: string }[]> {
+  const ups = await upsBeforeRefund(db, memberId);
+  if (!ups.length) return [];
+  const gifts = (await publishedForGrants(db)).filter((b) => b.category === 'event' && b.events.includes('grade_up'));
+  if (!gifts.length) return [];
+  const keyOf = (eventId: number) => `grade_up:e${eventId}`;
+  const given = await db<{ benefitId: number; eventKey: string }[]>`
+    SELECT benefit_id, event_key FROM benefit_grants
+    WHERE member_id IN ${db([...new Set(ups.map((u) => u.memberId))])} AND event_key IN ${db(ups.map((u) => keyOf(u.eventId)))}`;
+  return grades.flatMap((grade) => {
+    const keys = new Set(ups.filter((u) => u.toGrade >= grade).map((u) => keyOf(u.eventId)));
+    const due = gifts.filter((b) => benefitEligible(b, grade, 0) && (benefitQuantity(b, grade, 0) ?? 0) > 0);
+    const again = due.filter((b) => given.some((g) => Number(g.benefitId) === b.id && keys.has(g.eventKey)));
+    if (!again.length) return [];
+    // 每升一档送几样、只发过其中几样的，写明是哪几样
+    const text = again.length === due.length ? '这一档的升级礼已经发过，这次不再发' : `升级礼里的「${again.map((b) => b.name).join('」「')}」已经发过，这次不再发`.slice(0, 200);
+    return [{ grade, benefitIds: again.map((b) => b.id), text }];
+  });
+}
+
 const EVENT_OF_KIND: Partial<Record<GradeEventKind, BenefitEvent>> = { recharge_up: 'grade_up', spend_up: 'tier_up', retain: 'retain', grace_retain: 'retain' };
 
 /**
@@ -292,14 +317,19 @@ const EVENT_OF_KIND: Partial<Record<GradeEventKind, BenefitEvent>> = { recharge_
  * deferPeriodic：停机后补跑到期、一次连走几步时（例如补充期开始、接着降档），中间那几步只发事件礼（保级礼按那次保级），
  * 其余留到最后一步之后按处理完的状态补（onDueSettled）：中间的档阶早就过去了，按它发的券降档后也收不回
  * （Codex 自动审查 98806a3）
+ *
+ * giftGiven：退储值掉档又充回来、以前发过的升级礼（upgradeGiftRepeats，JD9），这次跳过；别的权益照常
  */
-export async function onGradeChanged(tx: Tx, o: { memberId: number; kind: GradeEventKind; eventId: number; date: string; to: GradeState; staffId: number | null; deferPeriodic?: boolean }) {
+export async function onGradeChanged(
+  tx: Tx,
+  o: { memberId: number; kind: GradeEventKind; eventId: number; date: string; to: GradeState; staffId: number | null; deferPeriodic?: boolean; giftGiven?: number[] },
+) {
   const benefits = await publishedForGrants(tx);
   if (!benefits.length) return;
   const g = await granteeOf(tx, o.memberId, o.date, o.staffId);
   if (!g) return;
   const event = EVENT_OF_KIND[o.kind];
-  if (event) await grantEvent(tx, g, event, `${event}:e${o.eventId}`, benefits);
+  if (event) await grantEvent(tx, g, event, `${event}:e${o.eventId}`, o.giftGiven ? benefits.filter((b) => !o.giftGiven!.includes(b.id)) : benefits);
   if (!o.deferPeriodic) await grantDue(tx, g, 'top_up', benefits);
 }
 
