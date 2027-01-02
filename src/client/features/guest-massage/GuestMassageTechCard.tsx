@@ -91,6 +91,7 @@ export const TechPhotoCard = memo(function TechPhotoCard({
   now,
   priceCents,
   tierLabel,
+  actionLabel,
   selected = false,
   className = '',
   onPick,
@@ -100,6 +101,7 @@ export const TechPhotoCard = memo(function TechPhotoCard({
   now: number;
   priceCents?: number;
   tierLabel?: string;
+  actionLabel?: string;
   selected?: boolean;
   className?: string;
   onPick: (techId: number) => void;
@@ -158,6 +160,11 @@ export const TechPhotoCard = memo(function TechPhotoCard({
           ) : selected ? (
             <span className="flex size-5 shrink-0 items-center justify-center rounded-full bg-gm-gold text-gm-ink-dark">
               <Check className="size-3.5" aria-hidden />
+            </span>
+          ) : actionLabel ? (
+            <span className="inline-flex shrink-0 items-center gap-0.5 text-[12px] font-medium text-gm-gold 2xl:text-[14px]">
+              {actionLabel}
+              <ChevronRight className="size-3.5 shrink-0 2xl:size-4" aria-hidden />
             </span>
           ) : (
             <ChevronRight className="size-4 shrink-0 text-gm-muted" aria-hidden />

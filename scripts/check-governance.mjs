@@ -213,7 +213,8 @@ export const CONVENTION_RULES = [
     pattern: /\banimate-bounce\b|\bscale-0\b|scale\(\s*0\s*\)|user-scalable\s*=\s*no|maximum-scale\s*=\s*1(?![\d.])/g,
     files: /\.(tsx?|css)$/,
     scope: ['src/client/'],
-    allow: [],
+    // 店主 2027-01-02：对客双 APK（/guest-massage/*）为固定触摸屏终端，专门禁用双指/多指缩放且离开路由自动还原，不影响员工端与手机端
+    allow: ['src/client/features/guest-massage/useDisablePinchZoom.ts'],
     hint: '不用 animate-bounce、不从 scale-0 出现（从 0.96–0.98 加透明度起）、不禁止缩放（docs/UI_CRAFT.md 第 6、7 节）',
   },
 ];
