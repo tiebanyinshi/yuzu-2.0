@@ -9,7 +9,7 @@
 import { readFile } from 'node:fs/promises';
 import { describe, expect, it } from 'vitest';
 import { migrate } from '../src/server/migrate';
-import { migrateBefore, schemaWhere, upgradeSql } from './helpers';
+import { migrateBefore, migrationsFrom, schemaWhere, upgradeSql } from './helpers';
 
 const FILE = '1199_massage_matrix_party_rooms.sql';
 const sql = upgradeSql();
@@ -110,7 +110,7 @@ describe('迁移 1199 · 升级时漏掉、填少了的房型补上「项目与�
     const branchFoot = await category('分店足浴包房', 'party', null, branch!.id);
     await space('F401', '足浴', branchFoot, bz, branch!.id);
 
-    expect(await migrate(sql)).toEqual([FILE]);
+    expect(await migrate(sql)).toEqual(migrationsFrom(FILE));
     const r = (await rulesOf())!;
     expect(r.itemCategories![missed]).toEqual(['大堂按摩', '包房足浴', '采耳']);
     expect((r.itemCategoryIds![missed] as number[]).slice(0, 2)).toEqual([a, b]);
@@ -178,7 +178,7 @@ describe('迁移 1199 · 升级时漏掉、填少了的房型补上「项目与�
     await item('新上的SPA', 'SPA身体', { active: false });
     expect((await canDo(whole)).ids).toEqual([on]);
 
-    expect(await migrate(sql)).toEqual([FILE]);
+    expect(await migrate(sql)).toEqual(migrationsFrom(FILE));
     expect((await canDo(whole)).ids).toEqual(byId(on, off));
     expect((await canDo(saved)).ids).toEqual([on]);
 
@@ -190,7 +190,7 @@ describe('迁移 1199 · 升级时漏掉、填少了的房型补上「项目与�
   it('全新空库（没有项目分类）：不写多余的设置行', async () => {
     await schemaWhere(sql, before(1199));
     await category('四人足浴包房', 'party', null);
-    expect(await migrate(sql)).toEqual([FILE]);
+    expect(await migrate(sql)).toEqual(migrationsFrom(FILE));
     expect(await rulesOf()).toBeUndefined();
   });
 });

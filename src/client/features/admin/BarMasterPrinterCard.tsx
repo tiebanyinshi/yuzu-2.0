@@ -45,8 +45,8 @@ export function BarMasterPrinterCard({ data, queryKey, editable }: { data: Dinin
       if (!resent) setDraft(undefined);
       toast({
         tone: 'success',
-        title: deviceId === null ? '水吧果吧送房/平板总单：不自动出' : `水吧果吧送房/平板总单打到「${nameOf(deviceId)}」`,
-        body: '之后包房或平板下的水吧、果吧单照新的出总单；吧台现场当面自取单不出总单。',
+        title: deviceId === null ? '水吧果吧兜底送房总单机：不自动出' : `水吧果吧兜底送房总单打到「${nameOf(deviceId)}」`,
+        body: '包房/平板同时跨多个水吧档口时，有单且已配出单机的水吧档口会各自出总单；这里仅在涉及档口都未配出单机（如纯果吧）时兜底出总单。',
       });
     },
     onRefused: (e) => {
@@ -72,8 +72,9 @@ export function BarMasterPrinterCard({ data, queryKey, editable }: { data: Dinin
     <Card className="p-5" data-testid="dining-bar-master-printer">
       <SectionTitle>水吧果吧送房/平板总单</SectionTitle>
       <p className="mt-1 text-[12.5px] text-ink-3">
-        只在包房（足浴房、按摩房、客房、轰趴包房）或平板、桌台下单且含水吧/果吧商品时，把这一单的水吧饮品与果吧水果合成一张「水吧果吧 ·
-        总单」打到这台小票机（推荐选「水吧-奶茶出单机」），方便服务员照单端齐一起送房。吧台现场手牌当面自取的单不出总单；果吧现场免费自取无需配出单机。
+        包房（足浴房、按摩房、客房、轰趴包房）、平板或桌台下单且同时含多个水吧/果吧档口（如咖啡 + 奶茶）时，本单有商品且已配出单机的水吧档口会各自出 1
+        张含本单全部水吧/果吧商品的总单（不再重复出本档口制作单）；本单没涉及的档口不出单。下方仅作兜底总单机：当本单涉及的所有水吧/果吧档口都未配出单机时（例如单点免费果吧水果送房），由这台打出「水吧果吧
+        · 总单」；吧台现场手牌自取不出总单。
       </p>
       <div className="mt-3 flex flex-wrap items-center gap-3">
         <Select

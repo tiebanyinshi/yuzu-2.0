@@ -640,7 +640,9 @@ function BarDesk() {
     if (!t) return info(`先选中${BAR_OUTLET_LABELS[outlet]}的一单再按 F7`, '↑↓ 选单，或点一下');
     if (t.kind === 'part') return info('子项单不打杯贴', '套餐是餐厅的单，随套餐上');
     if (t.state === 'gone') return info(`${labelOf(t)} 已经撤了，不打杯贴`);
-    const missed = cups?.tickets.find((x) => x.orderNo === t.orderNo);
+    const missedList = cups?.tickets.filter((x) => x.orderNo === t.orderNo) ?? [];
+    const ticketStations = new Set(t.items.map((k) => k.stationId));
+    const missed = missedList.find((x) => x.stationId !== null && ticketStations.has(x.stationId)) ?? missedList[0];
     if (missed) return void reprintMissed(t, missed);
     const w = window.open(`/print/cup-labels/${encodeURIComponent(t.orderNo)}?auto=1`, '_blank', 'popup,width=420,height=760');
     if (!w) return deny('打印窗口被浏览器拦下了', '请在地址栏右侧允许本站弹出窗口，再按一次 F7');
@@ -650,9 +652,11 @@ function BarDesk() {
   /** 补打没打出来的那张（带操作编号、走「结果待确认」；没收到结果的只能在右栏原样重提） */
   const reprintMissed = async (t: BarCard, missed: CupLabelAlert) => {
     if (cupPending.has(missed.ticketId)) return deny(`${labelOf(t)} 的杯贴上次补打没收到结果`, '在右栏「杯贴」里点「原样重提」核对，不会多打');
+    const targetName = (missed.stationId !== null ? cups?.stationPrinters?.find((sp) => sp.stationId === missed.stationId)?.name : undefined) ?? cups?.printer?.name ?? null;
     try {
       await sendCupOp(cupOpFor(missed, 'reprint', session.staff.id));
-      say({ tone: 'ok', title: `补打 ${labelOf(t)} 的杯贴（${missed.cups} 张）`, sub: cups?.printer ? `打到「${cups.printer.name}」` : '打到上一次那台标签机' });
+      const scope = missed.stationName ? `（${missed.stationName}）` : '';
+      say({ tone: 'ok', title: `补打 ${labelOf(t)}${scope} 的杯贴（${missed.cups} 张）`, sub: targetName ? `打到「${targetName}」` : '打到上一次那台标签机' });
     } catch (e) {
       const uncertain = e instanceof UncertainError;
       say({

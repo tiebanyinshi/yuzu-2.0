@@ -1,4 +1,4 @@
-// 水吧下单自动出杯贴（店主 2026-12-12，docs/HARDWARE.md 第 11.4 节）：服务端、吧台页、后台共用的类型与常量。
+// 水吧下单自动出杯贴（店主 2026-12-12，docs/HARDWARE.md 第 11.4 节；2027-01-01 扩展按档口分机）：服务端、吧台页、后台共用的类型与常量。
 import type { DeviceErrorCode, DeviceStatus } from './devices';
 import type { KitchenTicketState } from './kitchen-print';
 
@@ -24,6 +24,10 @@ export type CupLabelState = KitchenTicketState;
 export interface CupLabelAlert {
   ticketId: number;
   orderNo: string;
+  /** 按档口单独出杯贴时的出品档口编号；走门店默认机时为 null */
+  stationId: number | null;
+  /** 按档口单独出杯贴时的出品档口名；走门店默认机时为 null */
+  stationName: string | null;
   /** 水吧的取餐号；没有为 null */
   pickupNo: number | null;
   /** 「手牌 A012」「桌 A1」 */
@@ -52,19 +56,35 @@ export interface CupLabelPrinter {
   problem: string | null;
 }
 
+/** 吧台页按档口展示的杯贴标签机状态 */
+export interface CupLabelStationPrinterStatus extends CupLabelPrinter {
+  stationId: number;
+  stationName: string;
+}
+
+/** 后台配置的单个档口杯贴标签机映射 */
+export interface CupLabelStationPrinter {
+  stationId: number;
+  deviceId: number;
+}
+
 /** 吧台页右栏「杯贴」：下单自动出打到哪台、现在怎样，没打出来的杯贴 */
 export interface CupLabelStatus {
-  /** 后台「餐饮 → 餐饮设置 → 水吧杯贴」选的标签机；没选为 null（下单不自动出） */
+  /** 后台「餐饮 → 餐饮设置 → 水吧杯贴」选的默认兜底标签机；没选为 null */
   printer: CupLabelPrinter | null;
+  /** 按档口单独配的标签机状态（例如 水吧-奶茶、水吧-咖啡）；未分档口时为空数组 */
+  stationPrinters: CupLabelStationPrinterStatus[];
   /** 打印方式是「本机打印」：服务器不往标签机发，下单不自动出 */
   localMode: boolean;
   tickets: CupLabelAlert[];
 }
 
-/** 后台「餐饮 → 餐饮设置 → 水吧杯贴」：这家店选的标签机 */
+/** 后台「餐饮 → 餐饮设置 → 水吧杯贴」：这家店选的默认标签机与按档口标签机 */
 export interface CupLabelConfig {
-  /** 下单自动出杯贴打到哪台标签机；null = 不自动出 */
+  /** 未单独指定档口标签机时默认打到哪台；null = 未单独配的不自动出 */
   deviceId: number | null;
+  /** 按水吧/果吧档口单独绑定的标签机 */
+  stationPrinters: CupLabelStationPrinter[];
   /** 每存一次加 1：存的时候带上，对不上（别人先存了）拒绝 */
   version: number;
   updatedAt: string | null;

@@ -42,8 +42,8 @@ async function device(body: Record<string, unknown>) {
   return d.body.id as number;
 }
 const admin = async () => (await api<DiningAdmin>(ctx.app, ctx.owner, 'GET', '/api/admin/dining')).body;
-const saveCup = (deviceId: number | null, expectedVersion: number, clientKey = randomUUID(), cookie = ctx.owner) =>
-  api(ctx.app, cookie, 'PUT', '/api/admin/dining/cup-printer', { clientKey, deviceId, expectedVersion });
+const saveCup = (deviceId: number | null, expectedVersion: number, clientKey = randomUUID(), cookie = ctx.owner, stationPrinters?: { stationId: number; deviceId: number }[]) =>
+  api(ctx.app, cookie, 'PUT', '/api/admin/dining/cup-printer', { clientKey, deviceId, expectedVersion, ...(stationPrinters === undefined ? {} : { stationPrinters }) });
 /** 桌台下一单，返回单号 */
 async function order(lines: { name: string; quantity: number; takeaway?: boolean }[]) {
   const r = await api(ctx.app, ctx.clerk, 'POST', `/api/dining/tables/sessions/${session}/orders`, {
@@ -117,7 +117,7 @@ afterAll(async () => {
 test('后台：选杯贴标签机', async ({ step }) => {
   await step('没选时下单不登记；可选的只有标签打印机；小票机选不了', async () => {
     const a = await admin();
-    expect(a.cupLabels).toEqual({ deviceId: null, version: 0, updatedAt: null, updatedBy: null });
+    expect(a.cupLabels).toEqual({ deviceId: null, stationPrinters: [], version: 0, updatedAt: null, updatedBy: null });
     expect(a.labelPrinters?.map((p) => p.name)).toEqual(['水吧标签机', '备用标签机']);
     const o = await order([{ name: '柠檬茶', quantity: 1 }]);
     expect(await ticketOf(o)).toBeNull();
@@ -376,7 +376,7 @@ describe('下单自动出杯贴', () => {
         const other = await saveCup(labelId, 0);
         expect(other.status).toBe(404);
         const s2 = (await api<CupLabelStatus>(ctx.app, ctx.owner, 'GET', '/api/dining/cup-print')).body;
-        expect(s2).toEqual({ printer: null, localMode: false, tickets: [] });
+        expect(s2).toEqual({ printer: null, stationPrinters: [], localMode: false, tickets: [] });
         expect((await api(ctx.app, ctx.owner, 'POST', `/api/dining/cup-print/${mine.id}/dismiss`, { clientKey: randomUUID() })).status).toBe(404);
         const dev = await device({ code: 'LBL-SB-21', name: '二店标签机', kind: 'label_printer', host: '10.0.0.21', port: 9100 });
         expect((await saveCup(dev, 0)).status).toBe(200);
@@ -390,6 +390,241 @@ describe('下单自动出杯贴', () => {
       await resumeWaitingJobs(ctx);
       await settle();
       expect((await prints(mine.id)).map((p) => [Number(p.deviceId), p.status])).toEqual([[labelId, 'done']]);
+    });
+  });
+
+  test('按档口分开配杯贴标签机：双机各自出纸、整单连编杯号、退杯重算、离线隔离与设备删除保护（店主 2027-01-01）', async ({ step }) => {
+    let milkStationId = 0;
+    let coffeeStationId = 0;
+    let kitchenStationId = 0;
+    let milkTeaId = 0;
+    let coffeeId = 0;
+    const ticketsOf = async (orderNo: string) =>
+      (
+        await ctx.sql<{ id: number; stationId: number | null; kitchenItemIds: number[]; dismissedAt: Date | null }[]>`
+          SELECT id, station_id, kitchen_item_ids, dismissed_at FROM cup_label_tickets WHERE order_no = ${orderNo} ORDER BY id`
+      ).map((t) => ({
+        id: Number(t.id),
+        stationId: t.stationId == null ? null : Number(t.stationId),
+        kitchenItemIds: t.kitchenItemIds.map(Number),
+        dismissedAt: t.dismissedAt,
+      }));
+    const orderByIds = async (lines: { itemId: number; quantity: number; price: number }[]) => {
+      const r = await api(ctx.app, ctx.clerk, 'POST', `/api/dining/tables/sessions/${session}/orders`, {
+        clientKey: randomUUID(),
+        lines: lines.map((l) => ({ itemId: l.itemId, quantity: l.quantity })),
+        expectedTotal: lines.reduce((n, l) => n + l.price * l.quantity, 0),
+      });
+      expect(r.status, JSON.stringify(r.body)).toBe(200);
+      const [k] = await ctx.sql<{ orderNo: string }[]>`SELECT order_no FROM kitchen_items ORDER BY id DESC LIMIT 1`;
+      return k!.orderNo;
+    };
+
+    await step('建水吧-奶茶、水吧-咖啡档口并校验非水吧/果吧档口不能配杯贴标签机', async () => {
+      const s1 = await api<DiningAdmin>(ctx.app, ctx.owner, 'POST', '/api/admin/dining/stations', { name: '水吧-奶茶', outlet: 'water' });
+      expect(s1.status, JSON.stringify(s1.body)).toBe(200);
+      milkStationId = s1.body.stations.find((x) => x.name === '水吧-奶茶')!.id;
+      const s2 = await api<DiningAdmin>(ctx.app, ctx.owner, 'POST', '/api/admin/dining/stations', { name: '水吧-咖啡', outlet: 'water' });
+      expect(s2.status, JSON.stringify(s2.body)).toBe(200);
+      coffeeStationId = s2.body.stations.find((x) => x.name === '水吧-咖啡')!.id;
+      kitchenStationId = s2.body.stations.find((x) => x.name === '中厨')!.id;
+
+      const d1 = await api(ctx.app, ctx.owner, 'POST', '/api/dining/dishes', {
+        clientKey: randomUUID(),
+        category: '手作奶茶',
+        slot: 'water:手作饮料',
+        stationId: milkStationId,
+        name: '烤布蕾奶茶',
+        prices: { standard: 2800 },
+      });
+      expect(d1.status, JSON.stringify(d1.body)).toBe(201);
+      milkTeaId = Number(d1.body.dish.id);
+      const d2 = await api(ctx.app, ctx.owner, 'POST', '/api/dining/dishes', {
+        clientKey: randomUUID(),
+        category: '现磨咖啡',
+        slot: 'water:手作饮料',
+        stationId: coffeeStationId,
+        name: '冰美式',
+        prices: { standard: 2400 },
+      });
+      expect(d2.status, JSON.stringify(d2.body)).toBe(201);
+      coffeeId = Number(d2.body.dish.id);
+
+      const ver = (await admin()).cupLabels!.version;
+      const badOutlet = await saveCup(null, ver, randomUUID(), ctx.owner, [{ stationId: kitchenStationId, deviceId: labelId }]);
+      expect(badOutlet.status).toBe(422);
+      expect(badOutlet.body.error.code).toBe('STATION_OUTLET_INVALID');
+
+      const dupStation = await saveCup(null, ver, randomUUID(), ctx.owner, [
+        { stationId: milkStationId, deviceId: labelId },
+        { stationId: milkStationId, deviceId: spareId },
+      ]);
+      expect(dupStation.status).toBe(400);
+
+      // 绑定双机：水吧-奶茶 → 水吧标签机，水吧-咖啡 → 备用标签机；默认机清空（null）
+      const key = randomUUID();
+      const saved = await saveCup(null, ver, key, ctx.owner, [
+        { stationId: milkStationId, deviceId: labelId },
+        { stationId: coffeeStationId, deviceId: spareId },
+      ]);
+      expect(saved.status, JSON.stringify(saved.body)).toBe(200);
+      expect((saved.body as DiningAdmin).cupLabels).toMatchObject({
+        deviceId: null,
+        version: ver + 1,
+        stationPrinters: [
+          { stationId: milkStationId, deviceId: labelId },
+          { stationId: coffeeStationId, deviceId: spareId },
+        ],
+      });
+      // 原样重提算成功，旧版本冲突拒绝
+      expect(
+        (
+          await saveCup(null, ver, key, ctx.owner, [
+            { stationId: coffeeStationId, deviceId: spareId },
+            { stationId: milkStationId, deviceId: labelId },
+          ])
+        ).status,
+      ).toBe(200);
+      const stale = await saveCup(labelId, ver, randomUUID(), ctx.owner, []);
+      expect(stale.status).toBe(409);
+      expect(stale.body.error.code).toBe('VERSION_CONFLICT');
+
+      // 删除已绑定在档口杯贴里的标签机须被拦截
+      const [devRow] = await ctx.sql<{ version: number }[]>`SELECT version FROM devices WHERE id = ${spareId}`;
+      const delBlocked = await api(ctx.app, ctx.owner, 'POST', `/api/devices/${spareId}/enabled`, {
+        clientKey: randomUUID(),
+        enabled: false,
+        action: 'remove',
+        expectedVersion: Number(devRow!.version),
+      });
+      expect(delBlocked.status, JSON.stringify(delBlocked.body)).toBe(409);
+      expect(delBlocked.body.error.code).toBe('DEVICE_IN_USE');
+    });
+
+    await step('同单 2 杯奶茶 + 1 杯咖啡：双标签机各自只出本档口饮品，且杯号按整单连编（1/3、2/3 与 3/3）', async () => {
+      const m0 = label.jobs.length;
+      const c0 = spare.jobs.length;
+      const o = await orderByIds([
+        { itemId: milkTeaId, quantity: 2, price: 2800 },
+        { itemId: coffeeId, quantity: 1, price: 2400 },
+      ]);
+      const ts = await ticketsOf(o);
+      expect(ts.map((t) => t.stationId)).toEqual([milkStationId, coffeeStationId]);
+      expect(await dispatchCupLabels(deps())).toBe(2);
+      await settle();
+
+      expect(label.jobs.length - m0).toBe(1);
+      expect(spare.jobs.length - c0).toBe(1);
+
+      const milkBuf = label.jobs.at(-1)!;
+      const coffeeBuf = spare.jobs.at(-1)!;
+      expect(count(milkBuf, NEXT_LABEL)).toBe(2);
+      expect(count(coffeeBuf, NEXT_LABEL)).toBe(1);
+      const milkText = decodePrintedText(milkBuf);
+      const coffeeText = decodePrintedText(coffeeBuf);
+      for (const s of ['烤布蕾奶茶', '1/3', '2/3', o]) expect(milkText, s).toContain(s);
+      expect(milkText).not.toContain('冰美式');
+      expect(milkText).not.toContain('3/3');
+      for (const s of ['冰美式', '3/3', o]) expect(coffeeText, s).toContain(s);
+      expect(coffeeText).not.toContain('烤布蕾奶茶');
+      expect(coffeeText).not.toContain('1/3');
+    });
+
+    await step('只点 1 杯咖啡：只出咖啡标签机（1/1），奶茶标签机不出单', async () => {
+      const m0 = label.jobs.length;
+      const c0 = spare.jobs.length;
+      const o = await orderByIds([{ itemId: coffeeId, quantity: 1, price: 2400 }]);
+      const ts = await ticketsOf(o);
+      expect(ts.map((t) => t.stationId)).toEqual([coffeeStationId]);
+      expect(await dispatchCupLabels(deps())).toBe(1);
+      await settle();
+      expect(label.jobs.length - m0).toBe(0);
+      expect(spare.jobs.length - c0).toBe(1);
+      const coffeeText = decodePrintedText(spare.jobs.at(-1)!);
+      expect(coffeeText).toContain('冰美式');
+      expect(coffeeText).toContain('1/1');
+    });
+
+    await step('混点后派发前退掉咖啡：奶茶杯贴自动重算连编为 1/1，咖啡不打', async () => {
+      const m0 = label.jobs.length;
+      const c0 = spare.jobs.length;
+      const o = await orderByIds([
+        { itemId: milkTeaId, quantity: 1, price: 2800 },
+        { itemId: coffeeId, quantity: 1, price: 2400 },
+      ]);
+      const [cfLine] = await ctx.sql<{ billLineId: number }[]>`SELECT bill_line_id FROM kitchen_items WHERE order_no = ${o} AND item_id = ${coffeeId}`;
+      const voidRes = await api(ctx.app, ctx.clerk, 'POST', `/api/dining/tables/lines/${cfLine!.billLineId}/void`, {
+        reason: '不要咖啡了',
+        blame: 'guest',
+      });
+      expect(voidRes.status, JSON.stringify(voidRes.body)).toBe(200);
+      expect(await dispatchCupLabels(deps())).toBe(1);
+      await settle();
+      expect(label.jobs.length - m0).toBe(1);
+      expect(spare.jobs.length - c0).toBe(0);
+      const milkText = decodePrintedText(label.jobs.at(-1)!);
+      expect(milkText).toContain('烤布蕾奶茶');
+      expect(milkText).toContain('1/1');
+    });
+
+    await step('单台离线隔离与吧台状态栏：咖啡机离线不影响奶茶机出杯贴，右栏仅报咖啡档口未出且可独立补打', async () => {
+      await spare.stop();
+      await checkDevicesOnce(ctx, later(6_000));
+      const m0 = label.jobs.length;
+      const o = await orderByIds([
+        { itemId: milkTeaId, quantity: 1, price: 2800 },
+        { itemId: coffeeId, quantity: 1, price: 2400 },
+      ]);
+      const [milkTicket, coffeeTicket] = await ticketsOf(o);
+      expect(await dispatchCupLabels(deps())).toBe(2);
+      await settle();
+      expect(label.jobs.length - m0).toBe(1);
+      expect((await prints(milkTicket!.id)).map((p) => p.status)).toEqual(['done']);
+      expect((await prints(coffeeTicket!.id)).map((p) => p.status)).toEqual(['waiting']);
+
+      const st = await status();
+      expect(st.printer).toBeNull();
+      expect(st.stationPrinters).toEqual(
+        expect.arrayContaining([
+          expect.objectContaining({ stationId: milkStationId, stationName: '水吧-奶茶', name: '水吧标签机', status: 'online' }),
+          expect.objectContaining({ stationId: coffeeStationId, stationName: '水吧-咖啡', name: '备用标签机', status: 'offline' }),
+        ]),
+      );
+      expect(st.tickets).toEqual([expect.objectContaining({ ticketId: coffeeTicket!.id, orderNo: o, stationId: coffeeStationId, stationName: '水吧-咖啡', state: 'waiting', cups: 1 })]);
+
+      await spare.start();
+      await checkDevicesOnce(ctx);
+      const c1 = spare.jobs.length;
+      expect((await reprint(coffeeTicket!.id)).status).toBe(200);
+      await settle();
+      expect(spare.jobs.length - c1).toBe(1);
+      expect((await status()).tickets).toEqual([]);
+    });
+
+    await step('未单独绑定的果吧档口回退默认兜底标签机，而已绑定的奶茶/咖啡照旧各走各机', async () => {
+      const ver = (await admin()).cupLabels!.version;
+      expect(
+        (
+          await saveCup(labelId, ver, randomUUID(), ctx.owner, [
+            { stationId: milkStationId, deviceId: labelId },
+            { stationId: coffeeStationId, deviceId: spareId },
+          ])
+        ).status,
+      ).toBe(200);
+      const m0 = label.jobs.length;
+      const c0 = spare.jobs.length;
+      const o = await orderByIds([
+        { itemId: coffeeId, quantity: 1, price: 2400 },
+        { itemId: dish['西瓜汁']!, quantity: 1, price: price['西瓜汁']! },
+      ]);
+      const ts = await ticketsOf(o);
+      expect(ts.map((t) => t.stationId)).toEqual([coffeeStationId, null]);
+      expect(await dispatchCupLabels(deps())).toBe(2);
+      await settle();
+      expect(spare.jobs.length - c0).toBe(1);
+      expect(label.jobs.length - m0).toBe(1);
+      expect(decodePrintedText(spare.jobs.at(-1)!)).toContain('1/2');
+      expect(decodePrintedText(label.jobs.at(-1)!)).toContain('2/2');
     });
   });
 });

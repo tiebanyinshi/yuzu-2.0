@@ -333,12 +333,13 @@ describe('果吧免费供应与水吧果吧送房/平板总单', () => {
     expect(hist.body.current).toEqual({ count: 1, amount: 0 });
   });
 
-  it('包房/送房同时点咖啡 + 奶茶 + 水果：咖啡机出咖啡制作单，奶茶机出奶茶制作单 + 合一的「水吧果吧 · 总单」；只点奶茶不重复出第二张', async () => {
+  it('包房/送房多档口各出总单、单档口不出他机总单，且退菜同步补变更小单（店主 2027-01-01 规则）', async () => {
     const v = await checkinTag(ctx, seqTag('B', ++tagSeq));
     const c0 = coffeePrinter.jobs.length;
     const m0 = milkTeaPrinter.jobs.length;
 
-    // 1) 送房混合单：美式咖啡 + 杨枝甘露 + 时令鲜切果盘
+    // 1) 送房混合单（美式咖啡 + 杨枝甘露 + 时令鲜切果盘）：
+    //    咖啡机与奶茶机各自只出 1 张总单（均含本单全部 3 样水吧/果吧商品，不再重复多吐本档口制作单）
     const mix = await api(ctx.app, entLead, 'POST', '/api/dining/orders', {
       clientKey: randomUUID(),
       visitId: v.id,
@@ -353,22 +354,36 @@ describe('果吧免费供应与水吧果吧送房/平板总单', () => {
     expect(mix.status, JSON.stringify(mix.body)).toBe(200);
     await flushPrints();
 
-    // 咖啡机 1 张（美式咖啡）；奶茶机 2 张（1 张水吧-奶茶制作单 + 1 张水吧果吧送房总单）
     expect(coffeePrinter.jobs.length - c0).toBe(1);
-    expect(milkTeaPrinter.jobs.length - m0).toBe(2);
+    expect(milkTeaPrinter.jobs.length - m0).toBe(1);
 
     const [mixOrd] = await ctx.sql<{ orderNo: string }[]>`SELECT order_no FROM kitchen_items WHERE visit_id = ${v.id} ORDER BY id DESC LIMIT 1`;
     const mixDocs = await ticketDocsOf(mixOrd!.orderNo);
-    const masterDoc = mixDocs.find((d) => d.kind === 'master' && d.route === 'area' && d.area === BAR_MASTER_AREA);
-    expect(masterDoc).toMatchObject({
-      deviceId: printerId['水吧-奶茶出单机'],
-      stationName: '水吧果吧',
-      title: '总单',
-      where: expect.stringContaining('房 F301'),
-    });
-    expect(masterDoc!.lines.map((l) => l.name)).toEqual(['美式咖啡', '杨枝甘露', '时令鲜切果盘']);
+    expect(mixDocs).toHaveLength(2);
+    const cfMaster = mixDocs.find((d) => d.deviceId === printerId['水吧-咖啡出单机']);
+    const mtMaster = mixDocs.find((d) => d.deviceId === printerId['水吧-奶茶出单机']);
+    expect(cfMaster).toMatchObject({ kind: 'master', route: 'station', stationName: '水吧-咖啡', title: '总单', where: expect.stringContaining('房 F301') });
+    expect(mtMaster).toMatchObject({ kind: 'master', route: 'station', stationName: '水吧-奶茶', title: '总单', where: expect.stringContaining('房 F301') });
+    expect(cfMaster!.lines.map((l) => l.name)).toEqual(['美式咖啡', '杨枝甘露', '时令鲜切果盘']);
+    expect(mtMaster!.lines.map((l) => l.name)).toEqual(['美式咖啡', '杨枝甘露', '时令鲜切果盘']);
 
-    // 2) 送房只点奶茶：奶茶机只出 1 张（不重复吐第 2 张一样的总单）
+    // 1b) 混单送房后退掉美式咖啡：打过总单的两台出单机各补 1 张退菜变更小单
+    const [cfLine] = await ctx.sql<{ billLineId: number }[]>`
+      SELECT bill_line_id FROM kitchen_items WHERE order_no = ${mixOrd!.orderNo} AND item_id = ${dishId['美式咖啡']!}`;
+    const cVoid0 = coffeePrinter.jobs.length;
+    const mVoid0 = milkTeaPrinter.jobs.length;
+    const voided = await api(ctx.app, entLead, 'POST', `/api/frontdesk/lines/${cfLine!.billLineId}/void`, {
+      clientKey: randomUUID(),
+      reason: '客人不要咖啡了',
+      blame: 'guest',
+    });
+    expect(voided.status, JSON.stringify(voided.body)).toBe(200);
+    await flushPrints();
+    expect(coffeePrinter.jobs.length - cVoid0).toBe(1);
+    expect(milkTeaPrinter.jobs.length - mVoid0).toBe(1);
+
+    // 2) 送房只点 1 杯奶茶（咖啡没单）：奶茶机只出 1 张奶茶制作单，咖啡机 0 张
+    const c1 = coffeePrinter.jobs.length;
     const m1 = milkTeaPrinter.jobs.length;
     const onlyMt = await api(ctx.app, entLead, 'POST', '/api/dining/orders', {
       clientKey: randomUUID(),
@@ -380,8 +395,9 @@ describe('果吧免费供应与水吧果吧送房/平板总单', () => {
     expect(onlyMt.status).toBe(200);
     await flushPrints();
     expect(milkTeaPrinter.jobs.length - m1).toBe(1);
+    expect(coffeePrinter.jobs.length - c1).toBe(0);
 
-    // 3) 送房只点咖啡：咖啡机出 1 张制作单，奶茶机出 1 张送房总单（避免送房漏配）
+    // 3) 送房只点 1 杯咖啡（奶茶没单）：咖啡机只出 1 张咖啡制作单，奶茶机不出任何单（绝不乱出总单）
     const c2 = coffeePrinter.jobs.length;
     const m2 = milkTeaPrinter.jobs.length;
     const onlyCf = await api(ctx.app, entLead, 'POST', '/api/dining/orders', {
@@ -394,7 +410,34 @@ describe('果吧免费供应与水吧果吧送房/平板总单', () => {
     expect(onlyCf.status).toBe(200);
     await flushPrints();
     expect(coffeePrinter.jobs.length - c2).toBe(1);
-    expect(milkTeaPrinter.jobs.length - m2).toBe(1);
+    expect(milkTeaPrinter.jobs.length - m2).toBe(0);
+    const [onlyCfOrd] = await ctx.sql<{ orderNo: string }[]>`SELECT order_no FROM kitchen_items WHERE visit_id = ${v.id} ORDER BY id DESC LIMIT 1`;
+    const onlyCfDocs = await ticketDocsOf(onlyCfOrd!.orderNo);
+    expect(onlyCfDocs).toHaveLength(1);
+    expect(onlyCfDocs[0]).toMatchObject({ kind: 'station', route: 'station', deviceId: printerId['水吧-咖啡出单机'], stationName: '水吧-咖啡' });
+
+    // 4) 送房只点咖啡 + 水果（奶茶没单）：咖啡机出 1 张总单（含咖啡 + 水果），奶茶机 0 张
+    const c3 = coffeePrinter.jobs.length;
+    const m3 = milkTeaPrinter.jobs.length;
+    const cfFruit = await api(ctx.app, entLead, 'POST', '/api/dining/orders', {
+      clientKey: randomUUID(),
+      visitId: v.id,
+      deliverRoom: 'F301',
+      lines: [
+        { itemId: dishId['美式咖啡']!, quantity: 1 },
+        { itemId: dishId['时令鲜切果盘']!, quantity: 1 },
+      ],
+      expectedTotal: dishPrice['美式咖啡']! + dishPrice['时令鲜切果盘']!,
+    });
+    expect(cfFruit.status).toBe(200);
+    await flushPrints();
+    expect(coffeePrinter.jobs.length - c3).toBe(1);
+    expect(milkTeaPrinter.jobs.length - m3).toBe(0);
+    const [cfFruitOrd] = await ctx.sql<{ orderNo: string }[]>`SELECT order_no FROM kitchen_items WHERE visit_id = ${v.id} ORDER BY id DESC LIMIT 1`;
+    const cfFruitDocs = await ticketDocsOf(cfFruitOrd!.orderNo);
+    expect(cfFruitDocs).toHaveLength(1);
+    expect(cfFruitDocs[0]).toMatchObject({ kind: 'master', route: 'station', deviceId: printerId['水吧-咖啡出单机'], stationName: '水吧-咖啡', title: '总单' });
+    expect(cfFruitDocs[0]!.lines.map((l) => l.name)).toEqual(['美式咖啡', '时令鲜切果盘']);
   });
 
   it('桌台下单含水吧 + 果吧：打「水吧果吧 · 总单」，且收费桌台结账预览中果吧实收 ¥0.00', async () => {
@@ -418,8 +461,13 @@ describe('果吧免费供应与水吧果吧送房/平板总单', () => {
     expect(ordered.status, JSON.stringify(ordered.body)).toBe(200);
     await flushPrints();
 
-    // 奶茶机出 1 张水吧-奶茶单 + 1 张水吧果吧总单（桌 W01）
-    expect(milkTeaPrinter.jobs.length - m0).toBe(2);
+    // 奶茶机仅出 1 张「水吧-奶茶 · 总单」（含杨枝甘露 + 时令鲜切果盘，不重复吐第 2 张分制作单）
+    expect(milkTeaPrinter.jobs.length - m0).toBe(1);
+    const [tabOrd] = await ctx.sql<{ orderNo: string }[]>`SELECT order_no FROM kitchen_items WHERE table_session_id = ${sessionId} ORDER BY id DESC LIMIT 1`;
+    const tabDocs = await ticketDocsOf(tabOrd!.orderNo);
+    expect(tabDocs).toHaveLength(1);
+    expect(tabDocs[0]).toMatchObject({ kind: 'master', route: 'station', deviceId: printerId['水吧-奶茶出单机'], stationName: '水吧-奶茶', title: '总单' });
+    expect(tabDocs[0]!.lines.map((l) => l.name)).toEqual(['杨枝甘露', '时令鲜切果盘']);
 
     const preview = await api(ctx.app, ctx.owner, 'GET', `/api/dining/tables/checkout-preview?ids=${sessionId}`);
     expect(preview.status, JSON.stringify(preview.body)).toBe(200);
@@ -622,7 +670,7 @@ describe('果吧免费供应与水吧果吧送房/平板总单', () => {
     const p0 = passPrinter.jobs.length;
     const m0 = milkTeaPrinter.jobs.length;
 
-    // 1) 送房同时点咖啡 + 水果：咖啡机出制作单、传菜口打印机出「水吧-咖啡 · 传菜单」、奶茶机出「水吧果吧 · 总单」
+    // 1) 送房同时点咖啡 + 水果（奶茶没单）：咖啡机出 1 张总单（含咖啡 + 水果）、传菜口打印机照常出「水吧-咖啡 · 传菜单」、奶茶机不出单
     const r1 = await api(ctx.app, entLead, 'POST', '/api/dining/orders', {
       clientKey: randomUUID(),
       visitId: v.id,
@@ -638,19 +686,34 @@ describe('果吧免费供应与水吧果吧送房/平板总单', () => {
 
     expect(coffeePrinter.jobs.length - c0).toBe(1);
     expect(passPrinter.jobs.length - p0).toBe(1);
-    expect(milkTeaPrinter.jobs.length - m0).toBe(1);
+    expect(milkTeaPrinter.jobs.length - m0).toBe(0);
 
     const [ord1] = await ctx.sql<{ orderNo: string }[]>`SELECT order_no FROM kitchen_items WHERE visit_id = ${v.id} ORDER BY id DESC LIMIT 1`;
     const docs1 = await ticketDocsOf(ord1!.orderNo);
+    expect(docs1).toHaveLength(2);
     expect(docs1).toEqual(
       expect.arrayContaining([
-        expect.objectContaining({ kind: 'station', route: 'station', deviceId: printerId['水吧-咖啡出单机'], stationName: '水吧-咖啡' }),
+        expect.objectContaining({ kind: 'master', route: 'station', deviceId: printerId['水吧-咖啡出单机'], stationName: '水吧-咖啡', title: '总单' }),
         expect.objectContaining({ kind: 'master', route: 'pass', deviceId: passPrinterId, stationName: '水吧-咖啡', title: '传菜单' }),
-        expect.objectContaining({ kind: 'master', route: 'area', area: BAR_MASTER_AREA, deviceId: printerId['水吧-奶茶出单机'], stationName: '水吧果吧', title: '总单' }),
       ]),
     );
 
-    // 2) 清空水吧果吧送房总单机后，原有独立档口的传菜口打印机仍照常出传菜单
+    // 1b) 送房纯点免费果吧（无档口出单机）仍走兜底总单机，与传菜口通道彻底隔离
+    const mFruit0 = milkTeaPrinter.jobs.length;
+    const pFruit0 = passPrinter.jobs.length;
+    const rFruit = await api(ctx.app, entLead, 'POST', '/api/dining/orders', {
+      clientKey: randomUUID(),
+      visitId: v.id,
+      deliverRoom: 'F301',
+      lines: [{ itemId: dishId['时令鲜切果盘']!, quantity: 1 }],
+      expectedTotal: dishPrice['时令鲜切果盘']!,
+    });
+    expect(rFruit.status).toBe(200);
+    await flushPrints();
+    expect(milkTeaPrinter.jobs.length - mFruit0).toBe(1);
+    expect(passPrinter.jobs.length - pFruit0).toBe(0);
+
+    // 2) 清空兜底送房总单机后：跨档口混点咖啡 + 奶茶仍两边各自出总单，且原有独立档口的传菜口打印机照常出传菜单
     const curBarVer = savedPass.body.barMaster!.version;
     const cleared = await api<DiningAdmin>(ctx.app, diningSetter, 'PUT', '/api/admin/dining/bar-master-printer', {
       clientKey: randomUUID(),
@@ -659,20 +722,25 @@ describe('果吧免费供应与水吧果吧送房/平板总单', () => {
     });
     expect(cleared.status).toBe(200);
 
+    const c1 = coffeePrinter.jobs.length;
     const p1 = passPrinter.jobs.length;
     const m1 = milkTeaPrinter.jobs.length;
     const r2 = await api(ctx.app, entLead, 'POST', '/api/dining/orders', {
       clientKey: randomUUID(),
       visitId: v.id,
       deliverRoom: 'F301',
-      lines: [{ itemId: dishId['美式咖啡']!, quantity: 1 }],
-      expectedTotal: dishPrice['美式咖啡']!,
+      lines: [
+        { itemId: dishId['美式咖啡']!, quantity: 1 },
+        { itemId: dishId['杨枝甘露']!, quantity: 1 },
+      ],
+      expectedTotal: dishPrice['美式咖啡']! + dishPrice['杨枝甘露']!,
     });
     expect(r2.status).toBe(200);
     await flushPrints();
 
+    expect(coffeePrinter.jobs.length - c1).toBe(1);
+    expect(milkTeaPrinter.jobs.length - m1).toBe(1);
     expect(passPrinter.jobs.length - p1).toBe(1);
-    expect(milkTeaPrinter.jobs.length - m1).toBe(0);
 
     // 恢复配置
     await api(ctx.app, diningSetter, 'PUT', '/api/admin/dining/bar-master-printer', {
@@ -727,5 +795,45 @@ describe('果吧免费供应与水吧果吧送房/平板总单', () => {
     const mixEntry = hist.body.orders.find((o) => o.id === Number(ro!.id))!;
     expect(mixEntry.postedTotal).toBe(dishPrice['杨枝甘露']);
     expect(mixEntry.total).toBe(dishPrice['杨枝甘露']);
+  });
+
+  it('两个水吧档口共用同一台物理小票机时，送房混点咖啡 + 奶茶仅出 1 张总单不重吐', async () => {
+    await flushPrints();
+    // 临时把水吧-咖啡也指到水吧-奶茶出单机
+    const origRes = await api<DiningAdmin>(ctx.app, diningSetter, 'PUT', `/api/admin/dining/stations/${station['水吧-咖啡']}`, {
+      name: '水吧-咖啡',
+      sortOrder: 0,
+      active: true,
+      outlet: 'water',
+      printerDeviceId: printerId['水吧-奶茶出单机'],
+      parentId: null,
+    });
+    expect(origRes.status, JSON.stringify(origRes.body)).toBe(200);
+    try {
+      const v = await checkinTag(ctx, seqTag('B', ++tagSeq));
+      const m0 = milkTeaPrinter.jobs.length;
+      const r = await api(ctx.app, entLead, 'POST', '/api/dining/orders', {
+        clientKey: randomUUID(),
+        visitId: v.id,
+        deliverRoom: 'F301',
+        lines: [
+          { itemId: dishId['美式咖啡']!, quantity: 1 },
+          { itemId: dishId['杨枝甘露']!, quantity: 1 },
+        ],
+        expectedTotal: dishPrice['美式咖啡']! + dishPrice['杨枝甘露']!,
+      });
+      expect(r.status, JSON.stringify(r.body)).toBe(200);
+      await flushPrints();
+      expect(milkTeaPrinter.jobs.length - m0).toBe(1);
+    } finally {
+      await api<DiningAdmin>(ctx.app, diningSetter, 'PUT', `/api/admin/dining/stations/${station['水吧-咖啡']}`, {
+        name: '水吧-咖啡',
+        sortOrder: 0,
+        active: true,
+        outlet: 'water',
+        printerDeviceId: printerId['水吧-咖啡出单机'],
+        parentId: null,
+      });
+    }
   });
 });

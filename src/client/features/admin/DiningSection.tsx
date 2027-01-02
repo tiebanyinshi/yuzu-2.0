@@ -30,6 +30,7 @@ import {
   type TablesAdmin,
 } from '@shared/dining';
 import { MAX_DIRTY_ALERT_MINUTES } from '@shared/frontdesk-v8117';
+import type { KitchenPrinterOption } from '@shared/kitchen-print';
 import { centsToInput, formatYuan, parseYuan } from '@shared/money';
 import { api } from '../../lib/api';
 import { qk } from '../../lib/queries';
@@ -417,6 +418,8 @@ function StationsCard() {
   const editable = canStations(can);
   const stations = stationTree(admin.data.stations);
   const printing = stations.some((s) => s.active && s.printerDeviceId);
+  const labelById = new Map((admin.data.labelPrinters ?? []).map((p) => [p.id, p]));
+  const cupPrinterOf = new Map((admin.data.cupLabels?.stationPrinters ?? []).map((sp) => [sp.stationId, labelById.get(sp.deviceId)]));
   return (
     <Card className="p-5" data-testid="dining-stations">
       <SectionTitle aside={editable && <AddButton label="新建档口" onClick={() => setEditing('new')} data-testid="dining-station-new" />}>出品档口</SectionTitle>
@@ -469,7 +472,7 @@ function StationsCard() {
               )}
               <DishManageLink from="餐饮设置" station={s.id} label={`${s.itemCount} 道菜`} plain={`${s.itemCount} 道菜`} />
               <span className="num text-[12px] text-ink-4">排序 {s.sortOrder}</span>
-              <StationPrinter s={s} />
+              <StationPrinter s={s} cupLabel={cupPrinterOf.get(s.id)} />
               {!s.active && <Badge tone="clay">已停用</Badge>}
               {editable && <EditButton onClick={() => setEditing(s)} />}
             </li>
@@ -513,14 +516,26 @@ function StationRole({ s, all }: { s: KitchenStation; all: KitchenStation[] }) {
   return null;
 }
 
-/** 档口一行里的出单打印机：没配写「不出纸单」，有问题的标出来（缺纸、离线、停用） */
-function StationPrinter({ s }: { s: KitchenStation }) {
-  if (!s.printerDeviceId) return <span className="text-[12px] text-ink-4">不出纸单</span>;
-  const st = printerStateText({ enabled: s.printerEnabled ?? true, status: s.printerStatus, statusCode: s.printerStatusCode });
+/** 档口一行里的出单打印机与（水吧/果吧）专属杯贴标签机：没配写「不出纸单」，有问题的标出来（缺纸、离线、停用） */
+function StationPrinter({ s, cupLabel }: { s: KitchenStation; cupLabel?: KitchenPrinterOption }) {
+  const receiptSt = s.printerDeviceId ? printerStateText({ enabled: s.printerEnabled ?? true, status: s.printerStatus, statusCode: s.printerStatusCode }) : null;
+  const cupSt = cupLabel ? printerStateText(cupLabel) : null;
   return (
-    <span className="inline-flex items-center gap-1.5 text-[12.5px] text-ink-2" data-testid={`dining-station-printer-${s.id}`}>
-      出单 {s.printerName}
-      <Badge tone={st.ok ? 'pine' : 'clay'}>{st.text}</Badge>
+    <span className="inline-flex flex-wrap items-center gap-2 text-[12.5px] text-ink-2">
+      {s.printerDeviceId && receiptSt ? (
+        <span className="inline-flex items-center gap-1.5" data-testid={`dining-station-printer-${s.id}`}>
+          出单 {s.printerName}
+          <Badge tone={receiptSt.ok ? 'pine' : 'clay'}>{receiptSt.text}</Badge>
+        </span>
+      ) : (
+        <span className="text-[12px] text-ink-4">不出纸单</span>
+      )}
+      {cupLabel && cupSt && (
+        <span className="inline-flex items-center gap-1.5" data-testid={`dining-station-cup-printer-${s.id}`}>
+          杯贴 {cupLabel.name}
+          <Badge tone={cupSt.ok ? 'pine' : 'clay'}>{cupSt.text}</Badge>
+        </span>
+      )}
     </span>
   );
 }
@@ -605,7 +620,7 @@ function StationDialog({ target, onClose }: { target: KitchenStation | 'new' | n
           hint={
             printers.length === 0
               ? '还没有小票打印机：先在「设备」里添加网口打印机'
-              : '本店的打印机（各店各配）：下单后自动出这个档口的厨房单；缺纸、离线时等恢复后自动补打。水吧杯贴的标签机在本页「水吧杯贴」里另选'
+              : '本店的打印机（各店各配）：下单后自动出这个档口的厨房单；缺纸、离线时等恢复后自动补打。水吧杯贴的标签机在本页「水吧杯贴」里按档口另选'
           }
         >
           <Select id="station-printer" value={printer} onChange={(e) => setPrinter(e.target.value)} data-testid="dining-station-printer">
