@@ -15,6 +15,7 @@
 //      空牌、没绑的写原因；人手 150 毫秒一个字敲 8 位回车照旧是敲的字。走完解绑。
 //   ⑥ 台位改房态（店主 2026-12-15，只在门店电脑跑）：空闲的台 F9 用不上写为什么；F10 标待清 → F9 清洁完成（不走待查）；
 //      F11 维修写原因、选几时修好 → 维修中开不了台 → F9 恢复使用。
+//   ⑦ 开着的台，后台规则页改价（店主 2027-01-02，JD13，只在门店电脑跑）：改的时候「保存」上面列出这一台、已开多久，改回原价就不写；照常点一次保存，提示里再写一句。
 // 依赖演示数据（seed-demo、seed-frontdesk-demo：店主 linlan，密码 yuzu2026；仅独立演示库）。
 // 专用的业态、台位（三层 V951、V952）、计费项目留在库里下次沿用；「开单即占用」的规则用完恢复原样，「待清」点掉，来访撤销，可重复执行。
 import { randomUUID } from 'node:crypto';
@@ -323,6 +324,41 @@ test.describe('前端线 · 休闲娱乐（新版）', () => {
       // 关页面之前先离开：占着的马上放开
       for (const p of [page, li]) await p.goto('about:blank');
       await context.close();
+      await tearDown(page, original, tag);
+    }
+  });
+
+  test('开着的台，后台规则页改价：保存前列出这一台，改回去就不写；保存不多一步，提示里再写一句', async ({ page }, testInfo) => {
+    test.skip(testInfo.project.name !== '门店电脑', '会开台、改规则，只在门店电脑尺寸跑一次');
+    await login(page, 'linlan');
+    let original: UsageRules | null = null;
+    let tag: string | null = null;
+    try {
+      original = await setUp(page);
+      await tearDown(page, null, null);
+      tag = await checkin(page, 'E2E 前端线休闲改价');
+      const board = await getJson<UsageBoard>(page, '/api/usages/board');
+      await send(page, 'post', '/api/usages', { clientKey: randomUUID(), spaceId: board.spaces.find((s) => s.code === SPACES[0])!.id, tagCode: tag });
+
+      await page.goto('/admin/rooms/rules');
+      const card = page.getByTestId('usage-rules');
+      await card.locator('summary').click();
+      const price = card.getByTestId(`usage-pricing-price-${TYPE}`);
+      const notice = card.getByTestId('usage-rules-open');
+      await expect(price).toBeVisible();
+      await expect(notice).toHaveCount(0);
+      const line = `这几间还开着，会按新价收：${TYPE} ${SPACES[0]}（已开 `;
+      await price.fill('49');
+      await expect(notice).toContainText(line);
+      await price.fill('');
+      await expect(notice).toHaveCount(0);
+      await price.fill('49');
+      await expect(notice).toContainText(line);
+      await card.getByTestId('usage-rules-save').click();
+      const toast = page.locator('[data-mo-out="toast"]').filter({ hasText: '开单即占用的业态与计费已保存' });
+      await expect(toast).toContainText(line);
+      await expect(notice).toHaveCount(0);
+    } finally {
       await tearDown(page, original, tag);
     }
   });

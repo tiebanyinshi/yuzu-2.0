@@ -134,6 +134,7 @@ export const PRICE_WRITES = [
   { url: '/api/admin/room-center-rules/*', domain: 'rooms' },
   { url: '/api/admin/room-fee-plans', domain: 'rooms' },
   { url: '/api/admin/hall-zones/*', domain: 'rooms' },
+  { url: '/api/admin/usage-rules/open', domain: null, why: '保存前先看哪几间还开着，不写' },
   { url: '/api/admin/usage-rules', domain: 'rooms' },
   { url: '/api/admin/play-pass', domain: 'rooms' },
   { url: '/api/admin/rooms/*', domain: 'rooms' },
