@@ -2,16 +2,20 @@
 // 预计哪天到、是给哪些部门买的，收货与分发有依据、可以提前安排库位。只读，数据取已确认、没到齐的采购单，不带价格。
 
 import { useState } from 'react';
+import { Link } from 'react-router';
 import { useQuery } from '@tanstack/react-query';
 import type { InTransitDays, InTransitLine, InTransitList } from '@shared/inbound';
 import { formatQty } from '@shared/quantity';
 import { api, errorMessage } from '../../lib/api';
+import { useCan } from '../../lib/session';
 import { DataTable } from '../../components/DataTable';
 import { Badge, Button, Segmented } from '../../components/ui';
 
 const qty = (l: InTransitLine, milli: number) => `${formatQty(milli)} ${l.inventoryUnit}`;
 
 export function InTransitTab() {
+  const can = useCan();
+  const receive = can('inventory.operate');
   const [days, setDays] = useState<InTransitDays>(30);
   const [history, setHistory] = useState<number[]>([]);
   const cursor = history.at(-1);
@@ -148,6 +152,23 @@ export function InTransitTab() {
             ),
           },
           { key: 'location', header: '档案库位', cellClassName: 'text-ink-2', cell: (l) => l.location || <span className="text-ink-4">没填</span> },
+          ...(receive
+            ? [
+                {
+                  key: 'receive',
+                  header: '收货',
+                  cell: (l: InTransitLine) => (
+                    <Link
+                      to={`/inventory/new/receipt?po=${l.poId}`}
+                      className="tap inline-flex h-9 items-center rounded-md border border-line-strong bg-card px-3 text-[13px] font-semibold text-ink-2 hover:border-pine hover:text-pine"
+                      data-testid={`in-transit-receive-${l.poLineId}`}
+                    >
+                      去收货
+                    </Link>
+                  ),
+                },
+              ]
+            : []),
         ]}
       />
     </div>

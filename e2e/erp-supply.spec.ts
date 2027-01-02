@@ -142,6 +142,9 @@ test.describe('ERP 供应链优化 P03（2026-12-09）', () => {
     // 只看近 7 天也在（今天下的单）
     await page.getByRole('radio', { name: '近 7 天' }).click();
     await expect(row).toBeVisible();
+    await page.getByTestId(`in-transit-receive-${poLineId}`).click();
+    await expect(page).toHaveURL(new RegExp(`/inventory/new/receipt\\?po=${po.id}`));
+    await expect(page.getByTestId('receipt-place').first()).toBeVisible();
   });
 
   test('需求 8：盘点单选盘点库位（默认全部，可单选）', async ({ page }) => {

@@ -6,7 +6,7 @@
 
 | 情形 | 操作 |
 | --- | --- |
-| 按采购单收货 | 库存 → [收货入库](../src/client/features/inventory/DocFormPage.tsx)（`/inventory/new/receipt`），选供应商和已确认、未收齐的采购单。自购采购单选「自购（不选供应商）」。可收进总仓或在用的部门小仓。 |
+| 按采购单收货 | 库存 → [收货入库](../src/client/features/inventory/DocFormPage.tsx)（`/inventory/new/receipt`），选供应商和已确认、未收齐的采购单。自购采购单选「自购（不选供应商）」。可收进总仓或在用的部门小仓。库存 → [采购在途](../src/client/features/inventory/InTransitTab.tsx) 每一行可点「去收货」，带上这张采购单。新建收货单可以先「存草稿」，草稿不影响库存。 |
 | 临时急采 | 采购在「采购 → 急采」登记，受金额上限和审批约束。仓库到部门验收后进部门小仓，再由采购补单。 |
 | 供应商直送部门或部门自己买 | 走[部门入库](../src/server/modules/inventory/dept-inbounds.ts)，部门登记，库管复核签字后进部门小仓。直送须写明原因，有采购单按单收，无单由库管照票据填价。 |
 | 负责人用已审批的备用金自购 | 在原事项办[验收](../src/server/modules/govflow/petty-stock.ts)，同时入部门小仓。 |
@@ -57,7 +57,7 @@
 ## 7. 几张采购单一起收、逐行选仓、与采购单对不上的提醒（店主 2026-12-12）
 
 - **选单选仓**　新建收货单时，「采购单（可多选）」最多选同一供应商的 10 张。移出一张时只移出它带出的行。「入库仓库」选定后各行须一致，选「不选（在明细里逐行选）」可给不同行选不同仓。修改已有收货单不能再加采购单或拆到多个仓。急采不拆单。
-- **核对差异**　[页面](../src/client/features/inventory/ReceiptPos.tsx)按送达数量与采购单未到数量比较。缺行、少送或多送要核对，确认收货前勾「已核对」。差异行或差异类型变化后要重新勾，存草稿不用勾。送齐但有拒收或待判时仍按第 4 节填写。
+- **核对差异**　[页面](../src/client/features/inventory/ReceiptPos.tsx)按送达数量与采购单未到数量比较。缺行、少送或多送要核对，确认收货前勾「已核对」。采购单以外另加的行不能靠勾选放行，页脚写明删掉这些行、请采购补开采购单。差异行或差异类型变化后要重新勾，存草稿不用勾。送齐但有拒收或待判时仍按第 4 节填写。
 - **拆单前校验**　`POST /api/inventory/docs` 单张用 `purchaseOrderId`，多张用 `purchaseOrderIds`。每行都要带对应的 `poLineId`。采购行不属于所选单、物品不符或重复使用同一采购行，按页面行号报 `RECEIPT_LINE_INVALID`。物品在所选单内却缺采购行时，拆单前报 `PO_LINE_REQUIRED`。单外物品仍会被逐单校验拒绝。
 - **拆单与查回**　服务端按[采购单 × 入库仓库](../src/server/modules/inventory/receipt-batch.ts)分组，只给本次有收货行的组合开单。先按选单顺序，再按仓（总仓在前）取号。[整批提交](../src/server/modules/inventory/docs.ts)在同一事务中完成，任何一张失败整批回滚。拆出的单共用 `inv_docs.receipt_group`，详情的 `receiptGroup` 列出同批其他单。按原操作编号查 `GET /api/inventory/docs/by-key/:key`，核对 `docs` 中的每一张，原样重提不重复开单。
 

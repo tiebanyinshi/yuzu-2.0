@@ -556,11 +556,13 @@ function DocForm({
                 ? `还有 ${unfilled.length} 项没填实盘数`
                 : `还有 ${unfilled.length} 项没填：和账面一样的，勾上确认就不用填`
               : `还有 ${unfilled.length} 行没填完整`
-          : !poChecked
-            ? '明细与采购单有不一致的地方：核对后勾选「已核对」'
-            : photosShort
-              ? `请拍至少 ${photosMin} 张验收照片`
-              : null);
+          : poDiffs.some((d) => d.kind === 'extra')
+            ? '明细里有采购单以外的物品：删掉这些行，请采购补开采购单后再收'
+            : !poChecked
+              ? '明细与采购单有不一致的地方：核对后勾选「已核对」'
+              : photosShort
+                ? `请拍至少 ${photosMin} 张验收照片`
+                : null);
 
   const buildBody = (action: 'save' | 'submit') => {
     // 部门小仓的初始库存、耗用、报损、盘点记在本部门小仓（v0.7.11）
@@ -1251,7 +1253,7 @@ function DocForm({
             />
           )}
           {needsApproval && canApprove && <CheckLine checked={approveNow} onChange={setApproveNow} disabled={locked} label="同时以负责人身份确认" />}
-          {(type === 'count' || editing || type === 'opening') && (
+          {(type === 'count' || editing || type === 'opening' || (type === 'receipt' && !urgent)) && (
             <Button
               variant="secondary"
               // 照片还在上传时不能存（Codex 审查 b0dc8e4）：照片传完才进表单，这时存会漏掉它们
