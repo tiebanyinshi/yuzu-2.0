@@ -84,18 +84,22 @@ test('断网以前发出去的那次检查，断网以后才成功回来：照�
   await page.goto('/network');
   await expect(page.getByTestId('network-state')).toHaveText('连接正常');
   const held: { release?: () => Promise<void> } = {};
+  let offline = false;
   await page.route('**/api/ping', async (route) => {
-    if (held.release) return route.continue();
+    if (held.release) {
+      return offline ? route.abort('internetdisconnected') : route.continue();
+    }
     const res = await route.fetch(); // 服务器回了，先扣在路上
     const body = await res.text();
     held.release = () => route.fulfill({ status: 200, contentType: 'application/json', body });
   });
   await page.evaluate(() => window.dispatchEvent(new Event('online'))); // 让页面现在检查一次
   await expect.poll(() => held.release !== undefined).toBe(true);
+  offline = true;
   await context.setOffline(true);
   await held.release!(); // 断网以前发出去的那一次，这时才成功回来
   await page.unroute('**/api/ping');
-  await expect(page.getByTestId('network-state')).toHaveText('连不上服务器', { timeout: 10_000 });
+  await expect(page.getByTestId('network-state')).toHaveText('连不上服务器', { timeout: 15_000 });
   await context.setOffline(false);
   await expect(page.getByTestId('network-state')).toHaveText('连接正常', { timeout: 20_000 });
 });

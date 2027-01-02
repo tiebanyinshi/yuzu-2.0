@@ -9,6 +9,7 @@ import type { FrontdeskOpLookup } from '@shared/frontdesk';
 import { BILL_SETTLING_CODE, SETTLING_SEEN_HEADER, settlingOf } from '@shared/desk-presence';
 import { REPEAT_ORDER_CODE, REPEAT_SEEN_HEADER, repeatsOf, seenHeaderValue } from '@shared/repeat-order';
 import { api, errorMessage, isRejected, notSentAsRejection, UncertainError, type ApiError } from '../../lib/api';
+import { clearActionFailure } from '../../lib/actionFailure';
 import { pendingLookup } from '../../lib/pendingLookup';
 import { onReconnect } from '../../lib/connection';
 import { useOptionalSession } from '../../lib/session';
@@ -481,11 +482,13 @@ async function reconcileOnce(op: FrontdeskPendingOp, resend: boolean, active?: (
   }
   if (found.found) {
     removeFrontdeskPending(op);
+    clearActionFailure();
     settleUnplaced(op);
     return { kind: 'found', lookup: found };
   }
   if (found.abandoned) {
     removeFrontdeskPending(op);
+    clearActionFailure();
     return { kind: 'abandoned' };
   }
   if (!resend || op.type !== 'checkin' || op.autoRejected) return { kind: 'pending' };
@@ -769,6 +772,7 @@ export function useFrontdeskOp<T>(opts: {
     (op: FrontdeskPendingOp, found: FrontdeskOpLookup): T | null => {
       if (found.found) {
         removeFrontdeskPending(op);
+        clearActionFailure();
         settleUnplaced(op, unplaced.current);
         setState({ phase: 'idle' });
         return pick(found);
@@ -776,6 +780,7 @@ export function useFrontdeskOp<T>(opts: {
       if (found.abandoned) {
         // 服务端确认已作废：原操作永远不会生效，可以重新填写
         removeFrontdeskPending(op);
+        clearActionFailure();
         setState({ phase: 'idle' });
         return null;
       }

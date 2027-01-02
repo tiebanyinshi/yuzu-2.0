@@ -3,6 +3,7 @@ import { invalidateRevenue } from '../../lib/revenue';
 import { useQueryClient } from '@tanstack/react-query';
 import type { MemberDetail, OperationLookup, OperationResult } from '@shared/types';
 import { api, ApiError, isRejected, notSentAsRejection, UncertainError } from '../../lib/api';
+import { clearActionFailure } from '../../lib/actionFailure';
 import { PENDING_LABELS, PendingStoreError, removePending, savePending, setClaimed, setInFlight, type PendingOp, type PendingType } from '../../lib/pendingOps';
 import { qk } from '../../lib/queries';
 import { uuid } from '../../lib/utils';
@@ -84,6 +85,7 @@ export function useOperation(spec: OperationSpec) {
   const succeed = useCallback(
     (op: PendingOp | string, result: OperationResult, recovered: boolean) => {
       if (typeof op !== 'string') removePending(op);
+      clearActionFailure();
       unsettledRef.current.delete(typeof op === 'string' ? op : op.key);
       setState({ status: 'success', result, recovered });
       refreshAfter(result);
@@ -104,6 +106,7 @@ export function useOperation(spec: OperationSpec) {
   const voided = useCallback(
     (op: PendingOp) => {
       removePending(op);
+      clearActionFailure();
       unsettledRef.current.delete(op.key);
       reset();
       toast({ tone: 'info', title: `已作废这笔${PENDING_LABELS[op.type]}，没有入账`, body: '原请求即使稍后到达也不会入账，可以重新填写。' });

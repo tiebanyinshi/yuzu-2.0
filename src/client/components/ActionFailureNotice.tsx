@@ -1,7 +1,7 @@
 // 写操作失败纯弹窗（店主 2027-01-02）：
 // 平时网络抖动不反复弹横幅；一旦下单、结账、上钟、加钟、呼叫等写动作执行失败或结果未确认，
-// 立即在页面上方居中弹出醒目纯弹窗（无提示音、不自动消失），直到员工手动点「我知道了」或后续提交成功。
-// 外层点击穿透，避免挡住页面上现成的「原样重新提交 / 查回结果 / 确认作废」操作区。
+// 立即在页头下方居中弹出醒目纯弹窗（无提示音、不自动消失），直到员工手动点「我知道了」或该笔操作被查回/重提解决。
+// 电子菜单（/emenu）已有独立的双语全屏待确认弹窗，不重复叠盖；除「我知道了」按钮外其余区域点击穿透，不遮挡顶栏与页内重试操作。
 
 import { useEffect } from 'react';
 import { CircleAlert, TriangleAlert } from 'lucide-react';
@@ -19,25 +19,12 @@ export function ActionFailureNotice({ path }: { path: string }) {
     clearActionFailure();
   }, [path]);
 
-  // 按 Esc 优先关掉本弹窗（不穿透误清空点单菜篮）；若有更上层全屏模态框则交给模态框
-  useEffect(() => {
-    if (!failure) return;
-    const onKey = (e: KeyboardEvent) => {
-      if (e.key !== 'Escape') return;
-      if (document.querySelector('[role="dialog"]')) return;
-      e.preventDefault();
-      e.stopImmediatePropagation();
-      dismissActionFailure(failure.id);
-    };
-    window.addEventListener('keydown', onKey, true);
-    return () => window.removeEventListener('keydown', onKey, true);
-  }, [failure]);
-
-  if (!failure || conn.state === 'upgrading' || path.startsWith('/print')) return null;
+  // 电子菜单有自己的双语弹窗（与 RepeatOrderAsk.tsx 一致）；打印页和系统升级锁屏期不叠盖
+  if (!failure || conn.state === 'upgrading' || path.startsWith('/print') || path.startsWith('/emenu')) return null;
 
   const uncertain = failure.kind === 'uncertain';
   return (
-    <div className="pointer-events-none fixed inset-x-0 top-4 z-[85] flex justify-center px-4 print:hidden">
+    <div className="pointer-events-none fixed inset-x-0 top-16 z-[85] flex justify-center px-4 print:hidden">
       <div
         role="alertdialog"
         aria-live="assertive"
@@ -45,7 +32,7 @@ export function ActionFailureNotice({ path }: { path: string }) {
         aria-describedby="action-failure-detail"
         data-testid="action-failure-dialog"
         data-kind={failure.kind}
-        className={cn('pointer-events-auto w-full max-w-[460px] animate-dialog-in rounded-xl border-2 bg-card p-4 text-ink shadow-pop', uncertain ? 'border-ember' : 'border-clay')}
+        className={cn('pointer-events-none w-full max-w-[460px] animate-dialog-in rounded-xl border-2 bg-card p-4 text-ink shadow-pop', uncertain ? 'border-ember' : 'border-clay')}
       >
         <div className="flex items-start gap-3">
           <span className={cn('mt-0.5 grid size-9 shrink-0 place-items-center rounded-full', uncertain ? 'bg-ember-soft text-ember-deep' : 'bg-clay/15 text-clay')}>
@@ -61,7 +48,7 @@ export function ActionFailureNotice({ path }: { path: string }) {
           </div>
         </div>
         <div className="mt-3.5 flex justify-end">
-          <Button size="sm" variant={uncertain ? 'secondary' : 'primary'} onClick={() => dismissActionFailure(failure.id)} data-testid="action-failure-dismiss">
+          <Button size="sm" variant={uncertain ? 'secondary' : 'primary'} className="pointer-events-auto" onClick={() => dismissActionFailure(failure.id)} data-testid="action-failure-dismiss">
             我知道了
           </Button>
         </div>
