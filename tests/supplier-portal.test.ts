@@ -5,6 +5,7 @@ import { test } from './steps';
 import { todayIn } from '../src/server/modules/inventory/common';
 import { seedInventoryDemo } from '../src/server/seed-inventory';
 import { shiftDate } from '../src/shared/labels';
+import { quoteImage } from './erp-kit';
 import { api, login, setup, type TestContext, milli as q } from './helpers';
 
 let ctx: TestContext;
@@ -89,8 +90,9 @@ describe('报价链接', () => {
     const token2 = again.body.token as string;
     expect((await pub(token2)).json().quote).toMatchObject({ goodsCents: 400_000 });
 
-    // 第二家员工登记、定标以后链接显示已结束，不能再报
-    await api(ctx.app, buyer, 'POST', `/api/purchase-sourcing/${ev.id}/quotes`, { clientKey: randomUUID(), supplierId: s2.id, payTerms: '现付', prices: [{ lineId, priceCents: 45_000 }] });
+    // 第二家员工登记（附报价截图，JD6）、定标以后链接显示已结束，不能再报
+    const second = { clientKey: randomUUID(), supplierId: s2.id, payTerms: '现付', prices: [{ lineId, priceCents: 45_000 }], imageIds: [await quoteImage(ctx, buyer)] };
+    await api(ctx.app, buyer, 'POST', `/api/purchase-sourcing/${ev.id}/quotes`, second);
     const quoteId = detail.quotes.find((x: { status: string }) => x.status === 'active').id;
     const awarded = await api(ctx.app, buyer, 'POST', `/api/purchase-sourcing/${ev.id}/award`, { quoteId, reason: '链接报价最低' });
     expect(awarded.status, JSON.stringify(awarded.body)).toBe(200);

@@ -203,7 +203,7 @@ export function PurchaseRulesCard() {
           data-testid="pr-price-alert"
           hint="收货时比上次进价贵到这个数，提醒采购和财务；默认 10，填 0 不提醒"
         />
-        <Field label="定标至少要几家报价" htmlFor="pr-min" hint="默认 2 家；不够的标单一来源、由负责人定标">
+        <Field label="定标至少要几家报价" htmlFor="pr-min" hint="默认 2 家；只数供应商在链接里报的、附了报价截图的，不够的由负责人定标">
           <Input id="pr-min" inputMode="numeric" value={draft.minQuotes} disabled={!editable} onChange={(e) => setDraft({ ...draft, minQuotes: e.target.value })} className="h-10" />
         </Field>
         <Field label="可用天数少于几天建议补货" htmlFor="pr-reorder" hint="物料设了提醒天数的按物料的；默认 7 天">

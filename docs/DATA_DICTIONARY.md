@@ -7,7 +7,7 @@
 「只追加」的表（账本、流水、审批动作、归档表）有触发器拒绝改删，改错走冲正或作废登记。
 列表里「键」：`PK` 主键；「引用」是外键指向的表。
 
-共 679 张表、8211 列。
+共 679 张表、8212 列。
 
 ## 目录
 
@@ -7751,6 +7751,7 @@ v0.7.29 ERP 采购五项⑤（主线）：询价比价与定标（E5–E8，设�
 | created_by | bigint |  |  |  | staff |  |
 | created_at | timestamp with time zone |  |  | now() |  |  |
 | via_link_id | bigint |  | 是 |  | supplier_links | 报价从哪来：员工登记的为空；供应商在链接里报的记链接 |
+| image_ids | bigint[] |  |  | '{}'::bigint[] |  | 报价截图（erp_images，scope = quote；只给看得到单价的人看）；供应商在链接里报的不用附，为空 |
 
 ### space_aliases
 

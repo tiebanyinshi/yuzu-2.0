@@ -15,7 +15,7 @@ import { todayIn } from '../src/server/modules/inventory/common';
 import { createStaff } from '../src/server/modules/staff';
 import { seedInventoryDemo } from '../src/server/seed-inventory';
 import { addDepartment, api, errCode, login, milli as q, PASSWORD, setup, type TestContext } from './helpers';
-import { postClaim } from './erp-kit';
+import { postClaim, quoteImage } from './erp-kit';
 import { test } from './steps';
 
 type Who = { id: number; cookie: string };
@@ -59,7 +59,7 @@ async function approvedLine(m: { id: number; name: string }, boxes: number): Pro
   expect(r.status).toBe('approved');
   return r.lines[0]!.id;
 }
-/** 需求单 → 询价两家 → 按每箱 ¥450 定标 → 转采购单草稿 */
+/** 需求单 → 询价两家（都附报价截图，JD6）→ 按每箱 ¥450 定标 → 转采购单草稿 */
 async function sourced(boxes: number): Promise<{ line: number; po: PurchaseOrder }> {
   const line = await approvedLine(sheet, boxes);
   const { event } = await done<{ event: { id: number; lines: { id: number }[] } }>(
@@ -72,7 +72,8 @@ async function sourced(boxes: number): Promise<{ line: number; po: PurchaseOrder
   );
   const at = `/api/purchase-sourcing/${event.id}`;
   for (const [s, priceCents] of [[s1, 45_000] as const, [s2, 46_000] as const]) {
-    await done(api(ctx.app, staff.cookie, 'POST', `${at}/quotes`, { clientKey: randomUUID(), payTerms: '月结 30 天', supplierId: s.id, prices: [{ lineId: event.lines[0]!.id, priceCents }] }));
+    const body = { clientKey: randomUUID(), payTerms: '月结 30 天', supplierId: s.id, prices: [{ lineId: event.lines[0]!.id, priceCents }], imageIds: [await quoteImage(ctx, staff.cookie)] };
+    await done(api(ctx.app, staff.cookie, 'POST', `${at}/quotes`, body));
   }
   const { quotes } = await done<{ quotes: { id: number; supplier: { id: number } }[] }>(api(ctx.app, staff.cookie, 'GET', at));
   await done(api(ctx.app, staff.cookie, 'POST', `${at}/award`, { quoteId: quotes.find((x) => x.supplier.id === s1.id)!.id, reason: '单价最低' }));

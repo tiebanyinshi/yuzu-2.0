@@ -11,6 +11,7 @@ import { todayIn } from '../src/server/modules/inventory/common';
 import { sourcingChecks } from '../src/server/modules/inventory/sourcing';
 import { createStaff } from '../src/server/modules/staff';
 import { seedInventoryDemo } from '../src/server/seed-inventory';
+import { quoteImage } from './erp-kit';
 import { api, login, PASSWORD, setup, type TestContext, milli as q, addDepartment } from './helpers';
 
 let ctx: TestContext;
@@ -28,7 +29,9 @@ let other: { id: number; name: string };
 const supplier = async (code: string) => (await api(ctx.app, ctx.owner, 'GET', '/api/inventory/suppliers?all=1')).body.find((s: { code: string }) => s.code === code);
 const material = async (code: string) => (await api(ctx.app, ctx.owner, 'GET', '/api/inventory/materials?all=1')).body.find((m: { code: string }) => m.code === code);
 const sourcing = (body: Record<string, unknown>, cookie = buyer) => api(ctx.app, cookie, 'POST', '/api/purchase-sourcing', { clientKey: randomUUID(), ...body });
-const quote = (eventId: number, body: Record<string, unknown>) => api(ctx.app, buyer, 'POST', `/api/purchase-sourcing/${eventId}/quotes`, { clientKey: randomUUID(), payTerms: '月结 30 天', ...body });
+/** 采购登记一家的报价，附一张报价截图：没有截图的不算定标的家数（店主 2027-01-02，JD6） */
+const quote = async (eventId: number, body: Record<string, unknown>) =>
+  api(ctx.app, buyer, 'POST', `/api/purchase-sourcing/${eventId}/quotes`, { clientKey: randomUUID(), payTerms: '月结 30 天', imageIds: [await quoteImage(ctx, buyer)], ...body });
 const requestLine = (over: Record<string, unknown>) => ({ purpose: '客用消耗', unit: '箱', link: '', details: '', imageIds: [], ...over });
 // 新产品要带图片：最小的「JPEG」（服务端只核对文件头与大小）
 const jpeg = (seed: string) => Buffer.concat([Buffer.from([0xff, 0xd8, 0xff, 0xe0]), Buffer.from(`yuzu-${seed}`)]).toString('base64');
