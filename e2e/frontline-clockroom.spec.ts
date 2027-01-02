@@ -7,7 +7,7 @@
 //   ④ 8.3.23 换到原地址之前照旧版补的（docs/FRONTLINE_CLOCKROOM.md 第 2.10 节）：
 //      只读（每个尺寸都跑，看板与日志在页面里换成假数据，不写库）：看板点卡片只选中这位、不弹菜单（JF26）、页头今日统计、技师的性别等级与连续被退、「上钟中」倒计时与快到钟 / 超时标红、
 //      「待上钟」、「钟房日志」全天与筛选、上钟播报的提示和链接、「结果待确认」带回（?resume=）、预约不是已到店的技师预约（?booking=）；
-//      真的派一个钟（只在门店电脑跑）：专用技师（R96）、项目、在店客人，派钟不马上上钟 → 「待上钟」里 F5 重叫 → 上钟后「上钟中」倒计时在走 →
+//      真的派一个钟（只在门店电脑跑）：专用技师（R86）、项目、在店客人，派钟不马上上钟 → 「待上钟」里 F5 重叫 → 上钟后「上钟中」倒计时在走 →
 //      预约到店带入派钟就地问（预约是假的：问到预约的技师先 Esc，再进来回车提交一次，服务端拒绝、不派不挂账）；钟下钟、项目作废、来访撤销、技师停用、项目停用。
 //   ⑤ 8.3.23 第二组（第 2.10 节 C-15 起）：只读（每个尺寸都跑，看板换成假数据、写的接口换成假的，只看发了什么）：多个工种与项目分类叠加筛、按状态排、
 //      给空闲的叫号（8.3.44 起只在钟上的不叫）、暂离写回来排第几位与原因、暂离的不叫、暂离中直接下牌、取消休假、休假中停牌、批过的休假单「去销假」、休几天自填原因与「不自动上牌」、原因太短被拦；
@@ -920,7 +920,8 @@ async function r97Reset(page: Page, t: BoardTechnician) {
 }
 
 const CLOCK_ITEM = { name: 'E2E前端线钟房足疗', category: 'E2E前端线', price: 8800, durationMinutes: 60, technicianRequired: true };
-const CLOCK_TECH = { techNo: 'R96', name: 'E2E 前端线钟房乙', gender: 'male' as const };
+// 工号只给这份用：原来和 frontline-rooms 同用 R96，那边先跑会把他建成女技师
+const CLOCK_TECH = { techNo: 'R86', name: 'E2E 前端线钟房乙', gender: 'male' as const };
 type AdminTech = { id: number; techNo: string; name: string; gender: 'male' | 'female'; grade: string; kind: string; allItems?: boolean; active: boolean };
 type Items = { items: { id: number; name: string; active: boolean }[] };
 
