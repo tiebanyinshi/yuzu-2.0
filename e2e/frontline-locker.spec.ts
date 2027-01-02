@@ -513,6 +513,8 @@ test.describe('前端线 · 柜况（新版）· 确认问句', () => {
         await expect(ask).toContainText('开在用的柜 EZ96101');
         await typeEnter(page, '1');
         await expect(ask).toContainText('开在用的柜 EZ96101 · 再确认');
+        // 看过再按：刚弹出 0.3 秒内的空回车当连按，不算答（deskKit.tsx 的 settle）
+        await page.waitForTimeout(400);
       };
       await askOpen();
       // 点右栏那颗灰掉的「Enter 锁定 · 客人在用」、底部一排键的 Enter、按 Tab：确认都不被按下去

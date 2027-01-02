@@ -85,6 +85,9 @@ async function ownerRequest(): Promise<APIRequestContext> {
 }
 // 主流程是按厨房屏上开始做、做好写的（SM22 起厨房屏默认停用）：临时启用，跑完恢复
 let restoreScreen: ((api?: APIRequestContext) => Promise<void>) | null = null;
+// 看板是定时取的：用例结束时常有一次还在路上，拦截随页面关掉就报「Response has been disposed」。先放开拦截
+test.afterEach(({ page }) => page.unrouteAll({ behavior: 'ignoreErrors' }));
+
 test.beforeAll(async () => {
   const api = await ownerRequest();
   const res = await api.get('/api/admin/dining');

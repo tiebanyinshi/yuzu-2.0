@@ -163,6 +163,9 @@ async function openDevice(browser: Browser, baseURL: string, d: (typeof DEVICES)
   return { ctx, page };
 }
 
+// 看板是定时取的：用例结束时常有一次还在路上，拦截随页面关掉就报「Response has been disposed」。先放开拦截
+test.afterEach(({ page }) => page.unrouteAll({ behavior: 'ignoreErrors' }));
+
 test.describe('前端线 · 收银台（新版）', () => {
   test('原地址能打开：团队手牌、消费明细、小票三栏和底部的命令栏、结账区都在；没打开手牌时结账按钮是灰的', async ({ page }) => {
     await login(page, 'linlan');

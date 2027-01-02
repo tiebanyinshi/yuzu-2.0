@@ -107,6 +107,9 @@ const FULL_ITEM: ServiceItem = {
   catalogCode: null,
 };
 
+// 看板是定时取的：用例结束时常有一次还在路上，拦截随页面关掉就报「Response has been disposed」。先放开拦截
+test.afterEach(({ page }) => page.unrouteAll({ behavior: 'ignoreErrors' }));
+
 test.describe('康美养生排队等房二级页面与自适应排版', () => {
   test.setTimeout(60_000);
 

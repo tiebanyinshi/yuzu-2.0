@@ -151,6 +151,9 @@ async function prepareParty(page: Page): Promise<readonly [string, string]> {
   return codes;
 }
 
+// 看板是定时取的：用例结束时常有一次还在路上，拦截随页面关掉就报「Response has been disposed」。先放开拦截
+test.afterEach(({ page }) => page.unrouteAll({ behavior: 'ignoreErrors' }));
+
 test.describe('先占住房间、手牌（防并发 BK19）', () => {
   test.skip(({ viewport }) => (viewport?.width ?? 0) < 1280, '两处登录对着开房、发牌，只在门店电脑尺寸执行一次');
   test.setTimeout(150_000);

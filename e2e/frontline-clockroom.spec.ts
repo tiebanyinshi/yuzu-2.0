@@ -57,6 +57,9 @@ async function techRestore(page: Page, was: boolean) {
   if (!was) await page.request.put('/api/admin/technicians/rules', { data: { enabled: false } });
 }
 
+// 看板是定时取的：用例结束时常有一次还在路上，拦截随页面关掉就报「Response has been disposed」。先放开拦截
+test.afterEach(({ page }) => page.unrouteAll({ behavior: 'ignoreErrors' }));
+
 test.describe('前端线 · 钟房（新版）', () => {
   test('原地址能打开：一打开是看板、技师牌等页签、一个输入框、demo 的 F 键；不派钟；没有「旧版」按钮、侧栏「新版」不再列、旧地址跳回来；F8 技师查询', async ({ page, isMobile }) => {
     await login(page, 'linlan');

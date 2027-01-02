@@ -157,6 +157,9 @@ async function openDevice(browser: Browser, baseURL: string, d: (typeof DEVICES)
 // 新版点单页要餐饮功能开着：关着的临时打开，这个文件跑完恢复原样。下单后看「未上」是按厨房屏写的（SM22 起默认停用）：也临时启用
 let diningWasOff = false;
 let restoreScreen: ((api?: APIRequestContext) => Promise<void>) | null = null;
+// 看板是定时取的：用例结束时常有一次还在路上，拦截随页面关掉就报「Response has been disposed」。先放开拦截
+test.afterEach(({ page }) => page.unrouteAll({ behavior: 'ignoreErrors' }));
+
 test.beforeAll(async () => {
   const api = await ownerApi();
   diningWasOff = !(await send<DiningAdmin>(api, 'get', '/api/admin/dining')).rules.enabled;
