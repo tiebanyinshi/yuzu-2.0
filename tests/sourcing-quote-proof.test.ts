@@ -67,7 +67,8 @@ beforeAll(async () => {
   await createStaff(ctx.sql, { username: 'lead', displayName: '负责人', role: 'backoffice', duties: ['approve'], password: PASSWORD, mustChangePassword: false });
   lead = await login(ctx.app, 'lead');
   const suppliers = (await api(ctx.app, ctx.owner, 'GET', '/api/inventory/suppliers?all=1')).body as (Ref & { code: string })[];
-  [a, b, c] = ['S001', 'S002', 'S003'].map((code) => suppliers.find((s) => s.code === code)!) as [Ref, Ref, Ref];
+  const supplier = (code: string): Ref => suppliers.find((s) => s.code === code)!;
+  [a, b, c] = [supplier('S001'), supplier('S002'), supplier('S003')];
   mat = ((await api(ctx.app, ctx.owner, 'GET', '/api/inventory/materials?all=1')).body as (Ref & { code: string })[]).find((m) => m.code === 'M016')!;
 }, 120_000);
 afterAll(async () => ctx.close());
