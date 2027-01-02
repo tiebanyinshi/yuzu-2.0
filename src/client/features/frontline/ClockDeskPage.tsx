@@ -50,6 +50,7 @@ import { Kbd, Notice } from '../../components/ui';
 import { useTechHolds } from './techHolds';
 import { useDeskKeys } from './deskKeys';
 import { useRowPick } from './deskRowPick';
+import { useTechPick } from './clockDeskPick';
 import { AskPanel, DeskInput, KeyChip, typeIntoInput, useAsk } from './deskKit';
 import { PendingPanel, useFrontdeskOp, useFrontdeskPending } from '../frontdesk/pending';
 import { ClockPendingTable, dispatchBooking, dispatchPending } from './ClockDeskPending';
@@ -191,7 +192,6 @@ export function ClockDeskPage() {
   const [status, setStatus] = useState<State | null>(null);
   const [soonOnly, setSoonOnly] = useState(false);
   const [byState, setByState] = useState(false);
-  const [selId, setSelId] = useState<number | null>(null);
   const [recent, setRecent] = useState<{ text: string; techId: number | null; at: number } | null>(null);
   const [armed, setArmed] = useState<string | null>(null); // 要再按一次才做的：全部上牌（'qb'）、复牌（'resume-工号'）
   const [now, setNow] = useState(() => Date.now());
@@ -265,7 +265,10 @@ export function ClockDeskPage() {
     tab === 'board' && !boardList.length && text.trim() && !typedAll
       ? sorted.filter((t) => t.active && t.listed !== false && (kindTab === null || inKind(t, kindTab)) && tokens.every((q) => matchesQuery(q, fieldsOf(t))))
       : [];
-  const sel = tab === 'board' ? (boardList.find((t) => t.id === selId) ?? boardList[0] ?? null) : (shown.find((t) => t.id === selId) ?? shown[0] ?? null);
+  const { sel, setSelId, follow, step } = useTechPick(tab === 'board' ? boardList : shown, techs, {
+    filter: tab === 'board' ? `board|${kindTab ?? ''}|${showOff}` : [tab, kindsPicked.join(), cats.join(), status, soonOnly].join('|'),
+    text: text.trim(),
+  });
   const counts = useMemo(() => {
     const c = Object.fromEntries(TECH_STATUS_ORDER.map((s) => [s, 0])) as Record<State, number>;
     for (const t of techs) if (inScope(t, { kinds: kindsPicked, categories: cats })) c[techFilterOf(t, true)] += 1;
@@ -326,7 +329,7 @@ export function ClockDeskPage() {
   const say = (t: BoardTechnician | null, title: string, body?: string) => {
     setRecent({ text: body ? `${title}。${body}` : title, techId: t?.id ?? null, at: Date.now() });
     toast({ tone: 'success', title, body });
-    if (t) setSelId(t.id);
+    if (t) follow(t.id);
     setEventsTick((x) => x + 1);
   };
   const fail = (title: string, e: unknown) => toast({ tone: 'error', title, body: errorMessage(e) });
@@ -719,6 +722,7 @@ export function ClockDeskPage() {
       title: label(t),
       prompt: `${TECH_FILTER_LABELS[stateOf(t)]}${t.position ? ` · ${kindOf(t)}队第 ${t.position} 位` : ''}：做哪一件？`,
       options: able.map((a) => ({ label: a.name(t), sub: a.key, value: a.key })),
+      settle: true, // 第一项多半是「下牌」：回车连按两下不算选了它
     });
     const picked = able.find((a) => a.key === v);
     if (picked) act(picked, t);
@@ -919,16 +923,9 @@ export function ClockDeskPage() {
       } else if ((e.key === 'ArrowDown' || e.key === 'ArrowUp') && (tab === 'pending' || tab === 'serving' || tab === 'waiting')) {
         e.preventDefault();
         (tab === 'pending' ? pend : tab === 'serving' ? serv : wait).move(e.key === 'ArrowDown' ? 1 : -1);
-      } else if ((e.key === 'ArrowDown' || e.key === 'ArrowUp') && tab === 'board') {
+      } else if ((e.key === 'ArrowDown' || e.key === 'ArrowUp') && (tab === 'board' || tab === 'techs')) {
         e.preventDefault();
-        const i = boardList.findIndex((t) => t.id === sel?.id);
-        const next = boardList[Math.max(0, Math.min(boardList.length - 1, i + (e.key === 'ArrowDown' ? 1 : -1)))];
-        if (next) setSelId(next.id);
-      } else if ((e.key === 'ArrowDown' || e.key === 'ArrowUp') && tab === 'techs') {
-        e.preventDefault();
-        const i = shown.findIndex((t) => t.id === sel?.id);
-        const next = shown[Math.max(0, Math.min(shown.length - 1, i + (e.key === 'ArrowDown' ? 1 : -1)))];
-        if (next) setSelId(next.id);
+        step(e.key === 'ArrowDown' ? 1 : -1);
       } else typeIntoInput(e, inputRef, setText, 30, () => setArmed(null));
     },
   });

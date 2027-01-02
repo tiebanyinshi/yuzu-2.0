@@ -1,11 +1,12 @@
 // 包房终端在设备上绑房间（店主 2026-12-14《技师板块包房终端需求》，docs/ROOM_TERMINAL.md 第 2 节，BT13–BT15）：
 // 全店一个终端号，两台设备用它登录，在设备上 ① 选房型 ② 选房号 ③ 确认；第二台选到已经有终端的房间，确认框写「换成这台」，
 // 确认后第一台回到选房间。用例自己建终端号与一间足浴房 Q391（空间台账里没有就导入），开头先解绑这间上在用的终端（重跑不受上一次影响）。
+// 另有一条只读的（假数据，不写库）：一间房两位技师都在钟上，框开着时先开框的那一钟在别处结束了，框不换成同房另一位（内测复盘，2027-01-01）。
 import { randomUUID } from 'node:crypto';
 import { expect, test, type APIRequestContext, type Browser, type Page } from '@playwright/test';
-import type { TerminalAdminView, TerminalBindOptions } from '../src/shared/room-terminal';
+import type { TerminalAdminView, TerminalBindOptions, TerminalSession, TerminalView } from '../src/shared/room-terminal';
 import type { SpaceLedger } from '../src/shared/spaces';
-import { passPortal } from './portal';
+import { loginToMain, passPortal } from './portal';
 
 const ROOM = 'Q391';
 const PASSWORD = 'room-terminal-e2e-2026';
@@ -117,4 +118,97 @@ test('一个终端号绑两台设备：设备上选房型房号确认，第二�
     await first.context.close();
     await second.context.close();
   }
+});
+
+/** 一张上钟中的假钟单（只在页面里，不进库） */
+function fakeServing(id: number, techNo: string): TerminalSession {
+  const now = Date.now();
+  return {
+    id,
+    sessionNo: `E2ERT${id}`,
+    technicianId: id + 1000,
+    techNo,
+    techName: `E2E 终端技师${techNo}`,
+    visitId: id + 2000,
+    tagHint: `*${id % 100}`,
+    itemId: 990500,
+    itemName: 'E2E 终端足疗',
+    callType: 'rotation',
+    clocks: 1,
+    minutes: 60,
+    status: 'serving',
+    createdAt: new Date(now - 20 * 60_000).toISOString(),
+    startedAt: new Date(now - 15 * 60_000).toISOString(),
+    pausedAt: null,
+    pauseId: null,
+    pausedSeconds: 0,
+    plannedEnd: new Date(now + 45 * 60_000).toISOString(),
+    unitPrice: 19800,
+    perClockMinutes: 60,
+    clockCategory: 'single',
+  };
+}
+
+test('一间房两位技师都在钟上：「下钟 / 加钟 / 暂停 / 换人」框开着时那一钟在别处结束了，框关上、说一句，不换成同房另一位的钟', async ({ page }, info) => {
+  test.skip(info.project.name !== '门店电脑', '假数据、只读，门店电脑跑一次');
+  test.setTimeout(120_000);
+  await page.setViewportSize({ width: 1024, height: 600 });
+  await loginToMain(page, 'linlan');
+  const a = fakeServing(990318, 'T18');
+  const b = fakeServing(990326, 'T26');
+  let sessions = [a, b];
+  const sent: string[] = [];
+  const view = (): TerminalView => ({
+    serverTime: new Date().toISOString(),
+    terminal: { id: 990001, note: '', byDevice: true },
+    room: { id: 990002, code: 'E2ERT', displayName: 'E2E 终端房', label: 'E2E 终端房', businessType: '足浴', capacity: 2, floorCode: 'L3' },
+    sessions,
+    requests: [],
+    calls: [],
+  });
+  await page.route('**/api/room-terminal', (route) => route.fulfill({ json: view() }));
+  for (const url of ['**/api/room-terminal/sessions/*/*', '**/api/room-terminal/requests']) {
+    await page.route(url, async (route) => {
+      sent.push(new URL(route.request().url()).pathname);
+      await route.fulfill({ json: view() });
+    });
+  }
+  await page.goto('/room-terminal');
+  const rowOf = (s: TerminalSession) => page.getByTestId(`rt-session-${s.id}`);
+  const dialog = page.getByRole('dialog');
+  await expect(rowOf(a)).toBeVisible({ timeout: 30_000 });
+
+  for (const what of ['finish', 'extend', 'pause', 'more'] as const) {
+    sessions = [a, b];
+    await expect(rowOf(a)).toBeVisible({ timeout: 15_000 });
+    await rowOf(a).click();
+    await expect(page.getByTestId('rt-serving')).toContainText('T18 号');
+    await page.getByTestId(`rt-${what}`).click();
+    // 框里写着是哪位技师（原来暂停计时那一框没写）
+    await expect(dialog, `${what}：框里写是谁`).toContainText('T18 号');
+    // 钟房把 T18 这一钟下了：下一次取数（5 秒一次）就没有这一张了
+    sessions = [b];
+    await expect(rowOf(a)).toHaveCount(0, { timeout: 15_000 });
+    expect((await dialog.allInnerTexts()).join(), `${what}：框里不能换成 T26 号`).not.toContain('T26 号');
+    await expect(dialog, `${what}：框关上`).toHaveCount(0);
+    await expect(page.getByTestId('rt-notice')).toContainText('T18 号');
+    await expect(page.getByTestId('rt-notice')).toContainText('已经结束了');
+    // 中间也不替人换成 T26 号（手指正要点的「恢复计时」「下钟」会落到他那一钟上）：点左边选了才是他
+    await expect(page.getByTestId('rt-serving')).toHaveCount(0);
+    await expect(page.getByTestId('rt-pick')).toContainText('点左边');
+    await rowOf(b).click();
+    await expect(page.getByTestId('rt-serving')).toContainText('T26 号');
+  }
+  expect(sent, '一笔都没发').toEqual([]);
+
+  // 正常的照旧：给 T26 号下钟，框一直是他，确认后 5 秒发的是他那一钟；T18 又在也不换
+  await page.getByTestId('rt-finish').click();
+  await expect(dialog).toContainText('T26 号');
+  sessions = [a, b];
+  await expect(rowOf(a)).toBeVisible({ timeout: 15_000 });
+  await expect(dialog).toContainText('T26 号');
+  await page.getByTestId('rt-finish-confirm').click();
+  await expect(page.getByTestId('rt-undo')).toContainText('T26 号');
+  await expect(page.getByTestId('rt-notice')).toContainText('T26 号已下钟', { timeout: 15_000 });
+  expect(sent).toEqual([`/api/room-terminal/sessions/${b.id}/finish`]);
 });

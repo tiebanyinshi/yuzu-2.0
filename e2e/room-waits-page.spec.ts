@@ -9,8 +9,9 @@
 import { randomUUID } from 'node:crypto';
 import { expect, test, type Page } from '@playwright/test';
 import type { BoardTag } from '../src/shared/frontdesk';
-import type { RoomCategoriesAdmin, RoomCenterBoard } from '../src/shared/room-center';
+import type { RoomCard, RoomCategoriesAdmin, RoomCategoryView, RoomCenterBoard } from '../src/shared/room-center';
 import type { SpaceLedger } from '../src/shared/spaces';
+import type { Catalog, ServiceItem } from '../src/shared/types';
 import { loginToMain as login } from './portal';
 
 async function call<T>(page: Page, method: 'get' | 'post' | 'put', url: string, data?: unknown): Promise<T> {
@@ -35,8 +36,160 @@ async function checkinGuests(page: Page, count: number): Promise<{ visitId: numb
   return out;
 }
 
+/** 一个已经满了的房型（只在页面里，不进库）：一间在打扫的足浴房、一个能做的项目 */
+const FULL_CAT: RoomCategoryView = {
+  key: 'c990701',
+  id: 990701,
+  name: 'E2E 假满房型',
+  source: 'service',
+  group: 'E2E 假满房型',
+  department: 'kangmei',
+  counts: { total: 1, free: 0, inUse: 0, dirty: 1, inspect: 0, maintenance: 0, blocked: 0, booked: 0 },
+  hint: null,
+};
+const FULL_ROOM: RoomCard = {
+  key: 's990702',
+  categoryKey: FULL_CAT.key,
+  kind: 'service',
+  spaceId: 990702,
+  code: 'E2EW1',
+  name: 'E2E 假足浴房',
+  floor: 'L3',
+  businessType: '足浴',
+  capacity: 1,
+  status: 'dirty',
+  version: 1,
+  guests: [],
+  usage: null,
+  usageOpen: false,
+  usagePriced: false,
+  hotel: null,
+  maintenance: null,
+  dirtySince: null,
+  dirtyNote: '',
+  dirtyOvernight: false,
+  booking: null,
+  hallZone: null,
+  wormhole: null,
+  merged: [],
+  itemCategories: null,
+  preferredCategories: [],
+  guestText: null,
+  techText: null,
+  since: null,
+  amount: null,
+  phase: null,
+  plannedEnd: null,
+  autoDirtyAt: null,
+  department: 'kangmei',
+  orders: null,
+  orderOutlets: [],
+};
+const FULL_ITEM: ServiceItem = {
+  id: 990703,
+  name: 'E2E 假足疗',
+  category: 'E2E 假分类',
+  price: 9900,
+  prices: [{ tier: 'standard', price: 9900 }],
+  durationMinutes: 60,
+  gender: null,
+  strength: null,
+  essentialOil: false,
+  heatTherapy: false,
+  popular: false,
+  technicianRequired: true,
+  roomCategoryIds: [],
+  roomSpaceIds: [990702],
+  note: '',
+  active: true,
+  sortOrder: -1,
+  catalogCategory: null,
+  catalogCode: null,
+};
+
 test.describe('康美养生排队等房二级页面与自适应排版', () => {
   test.setTimeout(60_000);
+
+  test('连刷两张手牌：先刷的后回来不盖掉后刷的；排进去的就是框里写的那一位；提交还没回来就刷了下一位的不清掉他', async ({ page }, info) => {
+    test.skip(info.project.name !== '门店电脑', '只读（发两张牌、结束撤掉，排队的写接口换成假的），门店电脑跑一次');
+    await login(page, 'linlan');
+    const guests = await checkinGuests(page, 2);
+    const [a, b] = [guests[0]!, guests[1]!];
+    try {
+      // 看板多一个已经满了的假房型、假项目：能登记排队；排队的写接口换成假的，只看发了谁
+      let board: RoomCenterBoard | null = null;
+      await page.route('**/api/room-center', async (route) => {
+        const res = await route.fetch();
+        const json = (await res.json()) as RoomCenterBoard;
+        json.rooms = [FULL_ROOM];
+        json.categories = [FULL_CAT];
+        json.waits = [];
+        board = json;
+        await route.fulfill({ response: res, json });
+      });
+      await page.route('**/api/catalog', async (route) => {
+        const res = await route.fetch();
+        const json = (await res.json()) as Catalog;
+        await route.fulfill({ response: res, json: { ...json, items: [FULL_ITEM] } });
+      });
+      const sent: number[] = [];
+      let hold: { tag: string; gate: Promise<void> } | null = null;
+      let holdWait: Promise<void> | null = null;
+      await page.route('**/api/room-center/waits', async (route) => {
+        sent.push((route.request().postDataJSON() as { visitId: number }).visitId);
+        await holdWait;
+        await route.fulfill({ json: board });
+      });
+      await page.route('**/api/room-center/guest?*', async (route) => {
+        const gate = hold && new URL(route.request().url()).searchParams.get('tag') === hold.tag ? hold.gate : null;
+        const res = await route.fetch();
+        await gate;
+        await route.fulfill({ response: res }).catch(() => undefined);
+      });
+      await page.goto('/crm/room-center/waits');
+      const input = page.getByTestId('wait-tag-input');
+      const card = page.getByTestId('wait-guest-card');
+      await expect(input).toBeVisible({ timeout: 30_000 });
+      await expect(page.getByTestId('wait-submit-btn')).toBeVisible();
+
+      // 敲 A 回车，没等回来就改成 B 回车：B 先回来，A 后回来
+      let open = () => {};
+      hold = { tag: a.tagCode, gate: new Promise<void>((resolve) => (open = resolve)) };
+      const askedA = page.waitForRequest((r) => r.url().includes('/api/room-center/guest') && r.url().includes(a.tagCode));
+      const gotA = page.waitForResponse((r) => r.url().includes('/api/room-center/guest') && r.url().includes(a.tagCode));
+      await input.fill(a.tagCode);
+      await input.press('Enter');
+      await askedA;
+      await input.fill(b.tagCode);
+      await input.press('Enter');
+      await expect(card).toContainText(b.tagCode);
+      open();
+      await (await gotA).finished();
+      await page.waitForTimeout(300);
+      await expect(input).toHaveValue(b.tagCode);
+      await expect(card, '框里写的是 B，客人也是 B').toContainText(b.tagCode);
+      await expect(card).not.toContainText(a.tagCode);
+
+      // 排进去的是 B；还没回来时已经敲了下一位 A：回来以后 A 还在框里，不清掉
+      hold = null;
+      let done = () => {};
+      holdWait = new Promise<void>((resolve) => (done = resolve));
+      const posted = page.waitForRequest((r) => r.method() === 'POST' && r.url().endsWith('/api/room-center/waits'));
+      await page.getByTestId('wait-submit-btn').click();
+      await posted;
+      expect(sent, '排进去的是框里写的 B').toEqual([b.visitId]);
+      await input.fill(a.tagCode);
+      await input.press('Enter');
+      await expect(card).toContainText(a.tagCode);
+      done();
+      await expect(page.getByText(`手牌 ${b.tagCode} 已加入`).first()).toBeVisible();
+      await expect(input).toHaveValue(a.tagCode);
+      await expect(card).toContainText(a.tagCode);
+    } finally {
+      await page.goto('about:blank');
+      for (const g of guests) await page.request.post(`/api/frontdesk/visits/${g.visitId}/cancel`, { data: { clientKey: randomUUID(), reason: 'E2E 清理' } });
+    }
+  });
 
   test('入口跳转、未满房拦截、VIP 2:1 排队展示与四端视口零溢出', async ({ page, browser }, info) => {
     test.skip(info.project.name !== '门店电脑', '会建临时房型与手牌（结束全量清理），只在门店电脑项目跑一次并切换四端视口检查自适应');
