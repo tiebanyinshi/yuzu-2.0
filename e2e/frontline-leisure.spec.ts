@@ -15,6 +15,8 @@
 //      空牌、没绑的写原因；人手 150 毫秒一个字敲 8 位回车照旧是敲的字。走完解绑。
 //   ⑥ 台位改房态（店主 2026-12-15，只在门店电脑跑）：空闲的台 F9 用不上写为什么；F10 标待清 → F9 清洁完成（不走待查）；
 //      F11 维修写原因、选几时修好 → 维修中开不了台 → F9 恢复使用。
+//   ⑦ 回车多按几下、按住不放（内测复盘，2027-01-01，只在门店电脑跑）：开台还在路上时不落到停着的另一台上；
+//      选中在用的台按住、连按两下，「结束计时」那一问留着等人看过再按，不自己结束。
 // 依赖演示数据（seed-demo、seed-frontdesk-demo：店主 linlan，密码 yuzu2026；仅独立演示库）。
 // 专用的业态、台位（三层 V951、V952）、计费项目留在库里下次沿用；「开单即占用」的规则用完恢复原样，「待清」点掉，来访撤销，可重复执行。
 import { randomUUID } from 'node:crypto';
@@ -372,6 +374,128 @@ test.describe('前端线 · 休闲娱乐（新版）', () => {
     } finally {
       await tearDown(page, original, tag);
     }
+  });
+});
+
+test.describe('前端线 · 休闲娱乐（新版）· 回车多按（内测复盘，2027-01-01）', () => {
+  /** 第一台（V951）有客人甲在用、打开页面就选着它；另发一张牌给客人乙。发出去的结束计时记在 ended 里（拦下，不真的结束） */
+  async function withUsed(page: Page, run: (x: { used: string; tagB: string; ended: string[] }) => Promise<void>) {
+    await login(page, 'linlan');
+    let original: UsageRules | null = null;
+    const tags: string[] = [];
+    try {
+      original = await setUp(page);
+      await tearDown(page, null, null);
+      tags.push(await checkin(page, 'E2E 前端线休闲甲'), await checkin(page, 'E2E 前端线休闲乙'));
+      const space = (await getJson<UsageBoard>(page, '/api/usages/board')).spaces.find((s) => s.code === SPACES[0])!;
+      await send(page, 'post', '/api/usages', { clientKey: randomUUID(), spaceId: space.id, tagCode: tags[0], guests: 1, note: '' });
+      const ended: string[] = [];
+      await page.route('**/api/usages/*/end', async (route) => {
+        ended.push(new URL(route.request().url()).pathname);
+        await route.fulfill({ status: 409, contentType: 'application/json', body: JSON.stringify({ error: { code: 'E2E', message: '用例：没有真的结束' } }) });
+      });
+      await page.goto(NEW_URL);
+      const card = page.getByTestId(`leisure-space-${SPACES[0]}`);
+      await expect(card).toHaveAttribute('data-status', 'in_use');
+      await expect(page.getByTestId('leisure-detail')).toContainText(`手牌 ${tags[0]}`);
+      await run({ used: SPACES[0]!, tagB: tags[1]!, ended });
+      await expect(card).toHaveAttribute('data-status', 'in_use');
+    } finally {
+      await page.unrouteAll({ behavior: 'ignoreErrors' });
+      await tearDown(page, original, tags[0] ?? null);
+      await tearDown(page, null, tags[1] ?? null);
+    }
+  }
+  const askOf = (page: Page) => page.getByTestId('leisure-ask');
+
+  test('给另一位客人开台、还没回来时多按两下回车：停着的那一台（别的客人在用）不结束计时', async ({ page }, testInfo) => {
+    test.skip(testInfo.project.name !== '门店电脑', '会开台，只在门店电脑尺寸跑一次');
+    await withUsed(page, async ({ used, tagB, ended }) => {
+      await page.route(
+        (u) => u.pathname === '/api/usages',
+        async (route) => {
+          if (route.request().method() === 'POST') await new Promise((r) => setTimeout(r, 1_500));
+          await route.continue();
+        },
+      );
+      await typeEnter(page, tagB);
+      await expect(askOf(page)).toContainText(`开台 · 手牌 ${tagB}`);
+      await page.keyboard.press('Enter');
+      await expect(askOf(page)).toContainText('备注（选填');
+      const sent = page.waitForRequest((r) => r.method() === 'POST' && new URL(r.url()).pathname === '/api/usages');
+      await page.keyboard.press('Enter');
+      await sent;
+      await page.keyboard.press('Enter');
+      await page.keyboard.press('Enter');
+      await expect(page.getByTestId('leisure-recent')).toContainText(`开台了：手牌 ${tagB}`, { timeout: 15_000 });
+      expect(ended).toEqual([]);
+      // 也没有留下一句「结束计时」，被当成刚才那一步的确认
+      await expect(askOf(page).getByTestId('ask-panel')).toHaveCount(0);
+      await expect(page.getByTestId(`leisure-space-${used}`)).toHaveAttribute('data-status', 'in_use');
+    });
+  });
+
+  test('开台还没回来时员工换到别的类别：回来以后停在那一类，不拉回刚开的台', async ({ page }, testInfo) => {
+    test.skip(testInfo.project.name !== '门店电脑', '会开台，只在门店电脑尺寸跑一次');
+    await withUsed(page, async ({ tagB }) => {
+      // 收拾时规则放回原样；这一条要有第二类可换
+      const rules = await getJson<UsageRules>(page, '/api/admin/usage-rules');
+      const { spaces } = await getJson<UsageBoard>(page, '/api/usages/board');
+      const second = rules.businessTypes.find((t) => t !== TYPE && spaces.some((s) => s.businessType === t))!;
+      await send(page, 'put', '/api/admin/usage-rules', { businessTypes: rules.businessTypes, pricing: rules.pricing, leisureTypes: [TYPE, second] });
+      await page.reload();
+      await expect(page.getByTestId(`leisure-space-${SPACES[0]}`)).toHaveAttribute('data-status', 'in_use');
+      let back = () => {};
+      const gate = new Promise<void>((r) => (back = r));
+      await page.route(
+        (u) => u.pathname === '/api/usages',
+        async (route) => {
+          if (route.request().method() === 'POST') await gate;
+          await route.continue();
+        },
+      );
+      await typeEnter(page, tagB);
+      await expect(askOf(page)).toContainText(`开台 · 手牌 ${tagB}`);
+      await page.keyboard.press('Enter');
+      await expect(askOf(page)).toContainText('备注（选填');
+      const sent = page.waitForRequest((r) => r.method() === 'POST' && new URL(r.url()).pathname === '/api/usages');
+      await page.keyboard.press('Enter');
+      await sent;
+      const other = page.getByTestId('leisure-tabs').getByRole('tab').filter({ hasText: second });
+      await other.click();
+      await expect(other).toHaveAttribute('aria-selected', 'true');
+      back();
+      await expect(page.getByTestId('leisure-recent')).toContainText(`开台了：手牌 ${tagB}`, { timeout: 15_000 });
+      await expect(other).toHaveAttribute('aria-selected', 'true');
+    });
+  });
+
+  test('选中在用的台按住回车不放：停在「结束计时」那一问，不自己结束', async ({ page }, testInfo) => {
+    test.skip(testInfo.project.name !== '门店电脑', '会开台，只在门店电脑尺寸跑一次');
+    await withUsed(page, async ({ used, ended }) => {
+      for (let i = 0; i < 15; i++) {
+        await page.keyboard.down('Enter');
+        await page.waitForTimeout(40);
+      }
+      await page.keyboard.up('Enter');
+      expect(ended).toEqual([]);
+      await expect(askOf(page)).toContainText(`结束计时 · ${used}`);
+      await page.keyboard.press('Escape');
+    });
+  });
+
+  test('选中在用的台连按两下回车：第二下不当作答，看过以后再按才结束', async ({ page }, testInfo) => {
+    test.skip(testInfo.project.name !== '门店电脑', '会开台，只在门店电脑尺寸跑一次');
+    await withUsed(page, async ({ used, ended }) => {
+      await page.keyboard.press('Enter');
+      await page.keyboard.press('Enter');
+      await page.waitForTimeout(500);
+      expect(ended).toEqual([]);
+      await expect(askOf(page)).toContainText(`结束计时 · ${used}`);
+      await page.keyboard.press('Enter');
+      await expect(page.getByTestId('leisure-recent')).toContainText('结束没成');
+      expect(ended).toHaveLength(1);
+    });
   });
 });
 

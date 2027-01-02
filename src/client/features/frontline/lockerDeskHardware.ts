@@ -145,6 +145,8 @@ export function useLockerHardware(o: {
         { label: yes, sub, value: 'yes' },
         { label: '不做了', value: 'no' },
       ],
+      // 写原因那一下回车按重了，不算看过这一句（内测复盘，2027-01-01）
+      settle: true,
     })) === 'yes';
 
   // ── 发卡器 ──
@@ -276,20 +278,25 @@ export function useLockerHardware(o: {
     const inUse = !!t.visit;
     const reason = await o.askReason({ title: `${inUse ? '开在用的柜' : '开柜'} ${t.code}`, pre: inUse ? '柜里有客人的东西。' : undefined, options: ctl.reasons });
     if (reason === null) return;
-    if (inUse) {
-      const yes = await confirm(`开在用的柜 ${t.code} · 再确认`, `柜里有客人的东西。客人本人在场、核对过身份再开（原因：${reason}）。`, '客人在场，确认开柜', '记审计，留你的名字');
-      if (!yes) return o.say({ title: `没有开 ${t.code}`, code: t.code, tone: 'warn' });
+    // 柜里有客人的先确认本人在场，再去服务端重新取一次手牌板看（不拿上一次 10 秒轮询的）：写原因、确认期间客人退了牌的不开；
+    // 空柜刚好这一会儿发给了客人、换了一位客人的，照样要确认本人在场（内测复盘，2027-01-01：原来按 F5 那一刻就定下是空柜，问也不问就开了）
+    let guest = t.visit?.id ?? null;
+    for (;;) {
+      if (guest !== null) {
+        const yes = await confirm(`开在用的柜 ${t.code} · 再确认`, `柜里有客人的东西。客人本人在场、核对过身份再开（原因：${reason}）。`, '客人在场，确认开柜', '记审计，留你的名字');
+        if (!yes) return o.say({ title: `没有开 ${t.code}`, code: t.code, tone: 'warn' });
+      }
+      const now = await run(() => o.freshTag(t.id));
+      if (now === undefined) return o.say({ title: `没有开 ${t.code}：取不回最新的手牌板`, body: '看不准客人还在不在用，没有开；网络好了再按 F5', code: t.code, tone: 'error' });
+      const nowGuest = now?.visit?.id ?? null;
+      if (nowGuest === guest) break;
+      if (nowGuest === null) return o.say({ title: `${t.code} 现在不是在用了（客人已经退牌），没有开`, body: '按普通开柜重来：再按 F5', code: t.code, tone: 'error' });
+      guest = nowGuest;
     }
     await run(async () => {
-      if (inUse) {
-        // 确认以后去服务端重新取一次手牌板再看（不拿上一次 10 秒轮询的）：写原因、确认期间客人退了牌的不开
-        const now = await o.freshTag(t.id);
-        if (now === undefined) return o.say({ title: `没有开 ${t.code}：取不回最新的手牌板`, body: '看不准客人还在不在用，没有开；网络好了再按 F5', code: t.code, tone: 'error' });
-        if (!now?.visit) return o.say({ title: `${t.code} 现在不是在用了（客人已经退牌），没有开`, body: '按普通开柜重来：再按 F5', code: t.code, tone: 'error' });
-      }
       try {
         const r = await api.post<LockerOpenResult>(`/api/lockers/${t.id}/open`, { reason });
-        if (r.opened) o.say({ title: `${r.code} 已开（${reason}）`, body: [r.message, inUse ? '在用的柜，记了你的名字' : ''].filter(Boolean).join('；'), code: t.code, tone: 'ok' });
+        if (r.opened) o.say({ title: `${r.code} 已开（${reason}）`, body: [r.message, guest !== null ? '在用的柜，记了你的名字' : ''].filter(Boolean).join('；'), code: t.code, tone: 'ok' });
         else if (r.uncertain) o.say({ title: `${r.code} 开没开结果待确认`, body: `${r.message}：请到柜前看一眼，不要当成没开`, code: t.code, tone: 'warn' });
         else o.say({ title: `${r.code} 没有开`, body: r.message, code: t.code, tone: 'error' });
       } catch (e) {

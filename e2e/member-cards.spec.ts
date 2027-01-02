@@ -66,3 +66,49 @@ test('发卡 → 刷卡找会员 → 挂失后刷卡提醒 → 补卡', async ({
   await search.first().fill(second);
   await expect(results.first()).toContainText(`E2E 持卡 ${run}`);
 });
+
+// 内测复盘（2027-01-01）：刷卡、手快输完马上回车，清单还是「最近到店」那一份，原来就打开了那里的第一位，接着充值、消费对着不相干的会员。只读
+test('查找框空着刷会员卡、输手机号马上回车：不打开「最近到店」第一位，等结果回来打开刚输的那位；对上几位的不替人选', async ({ page }, info) => {
+  test.skip(info.project.name !== '门店电脑', '只在门店电脑尺寸跑一次');
+  await login(page, 'linlan');
+  type Row = { id: number; name: string; phone: string | null };
+  const find = async (q: string) => (await (await page.request.get(`/api/members?q=${encodeURIComponent(q)}`)).json()) as Row[];
+  const recent = await find('');
+  const other = recent.slice(1).find((m) => /^1\d{10}$/.test(m.phone ?? ''))!;
+  expect((await find(other.phone!)).map((m) => m.id)).toEqual([other.id]);
+
+  const two = '内测复盘两位';
+  await page.route(
+    (u) => u.pathname === '/api/members' && !!u.searchParams.get('q'),
+    async (route) => {
+      await new Promise((r) => setTimeout(r, 500));
+      if (new URL(route.request().url()).searchParams.get('q') === two) return route.fulfill({ json: recent.slice(0, 2) });
+      await route.continue();
+    },
+  );
+  const opened: string[] = [];
+  page.on('framenavigated', (f) => {
+    const m = f === page.mainFrame() ? new URL(f.url()).searchParams.get('m') : null;
+    if (m && opened.at(-1) !== m) opened.push(m);
+  });
+  await page.goto('/crm');
+  const search = page.getByLabel('搜索会员');
+  const rows = page.getByRole('listbox', { name: '会员列表' }).getByRole('option');
+  await expect(rows.first()).toContainText(recent[0]!.name);
+
+  // 手机号（读卡器打的卡号走的是同一条路）：只对上一位，回来就打开，中间没打开过别人
+  await search.focus();
+  await page.keyboard.type(other.phone!);
+  await page.keyboard.press('Enter');
+  await expect.poll(() => new URL(page.url()).searchParams.get('m')).not.toBeNull();
+  expect(opened).toEqual([String(other.id)]);
+
+  // 对上两位：结果回来不替人选；看过再按回车才打开高亮的那位
+  await search.fill(two);
+  await search.press('Enter');
+  await expect(rows).toHaveCount(2);
+  await page.waitForTimeout(300);
+  expect(opened).toEqual([String(other.id)]);
+  await search.press('Enter');
+  await expect.poll(() => new URL(page.url()).searchParams.get('m')).toBe(String(recent[0]!.id));
+});

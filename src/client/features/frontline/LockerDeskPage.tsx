@@ -90,6 +90,7 @@ import {
   type TagOp,
   type ZoneKey,
 } from './lockerDeskModel';
+import { PICK_AGAIN, useLockerPick } from './lockerDeskPick';
 import { canResend, lockerDeskPending, ofStore, resendable, useLockerDeskPending, type LockerDeskPending } from './lockerDeskPending';
 import { CleanBox, EncoderBox, LockerCard, LockerDetail, PhoneCard, PhoneDetail, RecentBox, RulesBox, STATE_STYLE, TagPendingPanel, TaigeSyncBox, type Act, type Recent } from './lockerDeskSide';
 import { LockerTriagePanel, type TriageTab } from './lockerDeskTriage';
@@ -166,7 +167,6 @@ function LockerDesk() {
   const parity = boardQ.data?.rules.cabinetParity ?? DEFAULT_FRONTDESK_RULES.cabinetParity;
   const zoneTierCounts = useMemo(() => countTiers(inZone, parity), [inZone, parity]);
   const hasTierChips = zoneTierCounts.upper + zoneTierCounts.lower + zoneTierCounts.full > 0;
-  const [selNo, setSelNo] = useState<string | null>(null);
   const [text, setText] = useState('');
   const [recent, setRecent] = useState<Recent[]>([]);
   const say = (r: Omit<Recent, 'at'>) => {
@@ -310,6 +310,12 @@ function LockerDesk() {
   };
 
   // ── 柜锁：开柜、发卡器、手机柜 ──
+  /** 去服务端重新取一次手牌板，再看这张牌此刻有没有客人；取不回来给 undefined */
+  const freshTag = async (id: number) => {
+    setMsg({ tone: 'ok', text: '再取一次手牌板，看客人还在不在用……' });
+    const r = await boardQ.refetch();
+    return r.isError || !r.data ? undefined : (r.data.tags.find((t) => t.id === id) ?? null);
+  };
   const hw = useLockerHardware({
     kit,
     askReason: ra.askReason,
@@ -321,18 +327,16 @@ function LockerDesk() {
     canLockers,
     controller: ctl,
     liveTag: (id) => boardRef.current.find((t) => t.id === id) ?? null,
-    freshTag: async (id) => {
-      setMsg({ tone: 'ok', text: '再取一次手牌板，看客人还在不在用……' });
-      const r = await boardQ.refetch();
-      return r.isError || !r.data ? undefined : (r.data.tags.find((t) => t.id === id) ?? null);
-    },
+    freshTag,
     liveCode: (code) => boardRef.current.find((t) => t.code === code) ?? null,
     blocked,
     phoneOn: isPhone,
   });
   const phones = hw.phones ?? [];
   const phoneList = phones.filter((s) => phoneMatches(s, pfilter));
-  const selPhone = phoneList.find((s) => s.no === selNo) ?? phoneList[0] ?? null;
+  const phonePick = useLockerPick(phoneList.map((s) => s.no));
+  const setSelNo = phonePick.set;
+  const selPhone = phoneList[phonePick.row] ?? null;
   const holding = useMemo(() => new Map(phones.filter((s) => s.holder).map((s) => [s.holder!.code, s.no])), [phones]);
   const syncEnabled = hw.syncOverview?.enabled ?? ctl?.canSync ?? tags.some((t) => !!t.lockerReport);
   // 页面断网后轮询不再成功，旧快照也必须到期。
@@ -376,8 +380,9 @@ function LockerDesk() {
             : byTier;
     return idleSort ? idleFirst(bySub, now) : bySub;
   }, [inZone, filter, tierFilter, subFilter, syncByTagId, parity, idleSort, now]);
-  const [selCode, setSelCode] = useState<string | null>(null);
-  const sel = list.find((t) => t.code === selCode) ?? list[0] ?? null;
+  const tagPick = useLockerPick(list.map((t) => t.code));
+  const setSelCode = tagPick.set;
+  const sel = list[tagPick.row] ?? null;
 
   // ── 找柜子、换区 ──
   const goTo = (t: BoardTag) => {
@@ -512,12 +517,12 @@ function LockerDesk() {
     if (isPhone) {
       if (key !== 'Enter' && key !== 'F5') return no(`${key} 在手机柜页签没有用`, '手机柜只有 Enter 释放、F5 远程开');
       if (!ctl?.canSelect) return no('这家店还没有接手机柜（自选柜）的锁');
-      if (!selPhone) return no('先选一个手机柜：输柜号（P012），或用方向键选');
+      if (!selPhone) return phoneList.length ? no(...PICK_AGAIN) : no('先选一个手机柜：输柜号（P012），或用方向键选');
       return void (key === 'Enter' ? hw.phoneRelease(selPhone) : hw.phoneOpen(selPhone));
     }
     if (!['Enter', 'F3', 'F4', 'F5', 'F10'].includes(key)) return no(`${key} 在这一页没有用`, '看底下的快捷键');
     if (noLockers) return no(noLockersText.title, noLockersText.body);
-    if (!sel) return no('先选一个柜子：输柜号，或用方向键选');
+    if (!sel) return list.length ? no(...PICK_AGAIN) : no('先选一个柜子：输柜号，或用方向键选');
     if (key === 'Enter') return void actMain(sel);
     if (key === 'F3') return void actRepair(sel);
     if (key === 'F4') return void actPause(sel);
@@ -670,14 +675,12 @@ function LockerDesk() {
   };
   /** 方向键选柜：左右一个，上下一行（行宽按网格现在排了几列） */
   const moveSel = (key: string) => {
-    const codes = isPhone ? phoneList.map((s) => s.no) : list.map((t) => t.code);
-    if (!codes.length) return;
+    const [pick, n] = isPhone ? [phonePick, phoneList.length] : [tagPick, list.length];
+    // 选中的离开清单了：从它原来那个位置接着选
+    if (pick.row < 0) return pick.move(key === 'ArrowRight' || key === 'ArrowDown' ? 1 : -1);
     const cols = gridRef.current ? Math.max(1, getComputedStyle(gridRef.current).gridTemplateColumns.split(' ').length) : 1;
-    const at = Math.max(0, codes.indexOf(isPhone ? (selPhone?.no ?? '') : (sel?.code ?? '')));
     const d = key === 'ArrowRight' ? 1 : key === 'ArrowLeft' ? -1 : key === 'ArrowDown' ? cols : -cols;
-    const next = codes[Math.max(0, Math.min(codes.length - 1, at + d))]!;
-    if (isPhone) setSelNo(next);
-    else setSelCode(next);
+    pick.pick(Math.max(0, Math.min(n - 1, pick.row + d)));
   };
 
   // ── 认刷卡：滴手牌 = 找到这张牌的柜（同敲柜号回车）；手机柜页签上，这张牌占着手机柜的选中那个手机柜 ──
@@ -738,8 +741,8 @@ function LockerDesk() {
       if (willHwActuate && !canTags) {
         return no(`触发联网柜锁控制器开柜${NEED_TAGS}`, `${ASK_TAGS}。或者在柜锁终端现场刷实体万能卡`);
       }
-      const inUse = !isPhone && !!sel?.visit;
-      if (inUse) {
+      const target = isPhone ? null : sel;
+      const sure = async () => {
         const yes = await kit.askFor({
           title: `万能卡 ${hit.masterTag.code} 刷开在用的柜 ${targetCode}`,
           prompt: '柜里有客人的东西，请确认客人本人在场或经值班授权后再刷开（全程实时写入万能卡独立日志）。',
@@ -747,9 +750,12 @@ function LockerDesk() {
             { label: '确认刷开在用锁柜', sub: `万能卡 ${masterTagLabel(hit.masterTag)}`, value: 'yes' },
             { label: '先不开', value: 'no' },
           ],
+          settle: true,
         });
-        if (yes !== 'yes') return say({ title: `取消万能卡开柜：${targetCode}`, code: targetCode, tone: 'warn' });
-      }
+        if (yes !== 'yes') say({ title: `取消万能卡开柜：${targetCode}`, code: targetCode, tone: 'warn' });
+        return yes === 'yes';
+      };
+      if (target?.visit && !(await sure())) return;
       const reason = await ra.askReason({
         title: `万能卡 ${hit.masterTag.code} 开启 ${targetCode}`,
         pre: `权限：全部锁柜 · 芯片号 ${maskMasterCardUid(hit.cardUid) ?? '—'}。`,
@@ -758,6 +764,12 @@ function LockerDesk() {
       if (reason === null) return;
       setBusy(true);
       try {
+        // 写原因这一会儿发卡台可能刚把它发给客人（内测复盘，2027-01-01）：重新取一次手牌板，换成有客人的了就补问一遍
+        if (target) {
+          const now = await freshTag(target.id);
+          if (now === undefined) return say({ title: `没有开 ${targetCode}：取不回最新的手牌板`, body: '看不准柜里有没有客人的东西，没有开；网络好了再刷一次万能卡', code: targetCode, tone: 'error' });
+          if (now?.visit && now.visit.id !== target.visit?.id && !(await sure())) return;
+        }
         const outcome = await startMasterSwipe({
           storeId,
           staffId,
@@ -1065,7 +1077,10 @@ function LockerDesk() {
                       <button
                         key={f}
                         type="button"
-                        onClick={() => setPfilter(f)}
+                        onClick={() => {
+                          setPfilter(f);
+                          setSelNo(null);
+                        }}
                         className={cn('tap relative h-8 rounded-full px-3 text-[12.5px] font-semibold', f === pfilter ? 'bg-ink text-paper' : 'bg-paper-3 text-ink-2')}
                       >
                         {PHONE_FILTER_LABELS[f]} <span className="num">{phones.filter((s) => phoneMatches(s, f)).length}</span>

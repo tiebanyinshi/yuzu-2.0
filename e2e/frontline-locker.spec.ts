@@ -13,6 +13,8 @@
 //   ④ 确认问句开着时点右栏、底部一排键的「Enter」不把确认按下去（审稿：点了写着「锁定」的灰按钮就开了在用的柜）：
 //      拦下 /api/lockers/* 模拟接了控制器、拦下手牌板把 EZ96101 改成在用（只改浏览器拿到的，库里没动）；确认那一下再取一次手牌板，
 //      客人已经退牌（不再改）→ 不开；
+//   ④b 选中与连按（内测复盘，2027-01-01，只在门店电脑跑）：筛着状态时选中的柜离开清单就谁也不选，回车、F5 不落到清单里第一个柜
+//      （衣柜、手机柜）；写完原因回车按重了，「客人在场，确认开柜」不自己答「是」；写原因时柜发给了客人，照样要确认；
 //   ⑤ 三台目标设备与平板的五个尺寸下不横向溢出（在门店电脑这一组里另开窗口，只读）。
 // 依赖演示数据（seed-demo、seed-frontdesk-demo：店主 linlan，密码 yuzu2026；仅独立演示库）。
 // 专用的两张柜用完解绑、解锁、恢复正常并删除（删除是软删，下次按清单导入同一个号会恢复），可重复执行。
@@ -552,6 +554,210 @@ test.describe('前端线 · 柜况（新版）· 确认问句', () => {
       await page.unrouteAll({ behavior: 'ignoreErrors' });
       await tearDown(page);
     }
+  });
+});
+
+test.describe('前端线 · 柜况（新版）· 选中与连按（内测复盘，2027-01-01）', () => {
+  /** 模拟接了柜锁控制器；记下发出去的开柜（不真的发） */
+  async function mockLocks(page: Page, over: Partial<LockerControllerInfo> = {}) {
+    const ctl: LockerControllerInfo & { reasons: string[]; cardReasons: string[]; selectReasons: string[] } = {
+      driver: 'mock',
+      canOpen: true,
+      canDoors: false,
+      canCard: false,
+      canSelect: false,
+      canSync: false,
+      reasons: ['客人忘带手牌', '手牌失灵'],
+      cardReasons: [],
+      selectReasons: ['客人忘带手牌', '手牌失灵'],
+      ...over,
+    };
+    const opened: string[] = [];
+    await page.route('**/api/lockers/controller', (r) => r.fulfill({ json: ctl }));
+    await page.route('**/api/lockers/*/open', (r) => {
+      opened.push(new URL(r.request().url()).pathname);
+      return r.fulfill({ json: { code: 'EZ96101', opened: true, uncertain: false, message: '用例：模拟开了' } });
+    });
+    return opened;
+  }
+  /** 浏览器拿到的手牌板里给这几张牌加上客人（库里没动）；返回的表随时可改，下一次取手牌板就照着来 */
+  async function mockGuests(page: Page) {
+    const guests = new Map<number, number>();
+    await page.route('**/api/frontdesk/board', async (r) => {
+      const res = await r.fetch();
+      const json = (await res.json()) as { tags: BoardTag[] };
+      for (const t of json.tags) {
+        const id = guests.get(t.id);
+        if (id === undefined) continue;
+        t.visit = {
+          id,
+          visitNo: 'E2E前端线',
+          billId: id,
+          checkedInAt: new Date(Date.now() - 3_600_000).toISOString(),
+          memberId: null,
+          memberName: null,
+          memberPhoneTail: null,
+          guestLabel: 'E2E前端线 客人',
+          groupId: null,
+          groupNo: null,
+          groupOpenCount: 1,
+          amountCents: 0,
+          lineCount: 0,
+          memberGradeLabel: null,
+          coupons: 0,
+          gifts: 0,
+          awaySince: null,
+          awayLockUntil: null,
+          openTodos: 0,
+          remarkTags: [],
+        } as unknown as NonNullable<BoardTag['visit']>;
+      }
+      await r.fulfill({ response: res, json });
+    });
+    return guests;
+  }
+  async function withLockers(page: Page, run: (ids: Record<(typeof CODES)[number], number>) => Promise<void>) {
+    test.setTimeout(120_000);
+    await login(page, 'linlan');
+    try {
+      await run(await setUp(page));
+    } finally {
+      await page.unrouteAll({ behavior: 'ignoreErrors' });
+      await tearDown(page);
+    }
+  }
+  /** 收着状态筛：点那一颗，再点中这个柜 */
+  async function pickIn(page: Page, filter: 'free' | 'in_use', code: string) {
+    await typeEnter(page, code.slice(2));
+    await expect(page.getByTestId(`locker-card-${code}`)).toBeVisible();
+    await page.getByTestId(`locker-filter-${filter}`).click();
+    await page.getByTestId(`locker-card-${code}`).click();
+    await expect(page.getByTestId(`locker-card-${code}`)).toHaveAttribute('data-selected', 'true');
+    await expect(page.getByTestId('locker-input')).toBeFocused();
+  }
+
+  test('筛着「空闲」锁定了选中的柜，照提示再按回车：不去锁定清单里的第一个柜', async ({ page }, testInfo) => {
+    test.skip(testInfo.project.name !== '门店电脑', '要建柜、锁柜，只在门店电脑尺寸跑一次');
+    await withLockers(page, async () => {
+      await openLockers(page);
+      const ask = page.getByTestId('locker-ask');
+      await pickIn(page, 'free', 'EZ96102');
+      await page.keyboard.press('Enter');
+      await expect(ask).toContainText('锁定 EZ96102');
+      await typeEnter(page, '1');
+      await expect(page.getByTestId('locker-recent')).toContainText('EZ96102 锁定了');
+      await expect(page.getByTestId('locker-card-EZ96102')).toHaveCount(0);
+      for (const key of ['Enter', 'F3', 'F4']) {
+        await page.keyboard.press(key);
+        await page.waitForTimeout(200);
+        await expect(ask).not.toContainText('EZ96101');
+        await expect(ask.getByTestId('ask-panel')).toHaveCount(0);
+      }
+      await expect(page.getByTestId('locker-hint')).toContainText('刚才选中的柜子已经不在这份清单里了');
+      expect((await tagOf(page, 'EZ96101'))!.locked).toBe(false);
+      // 方向键选好了再按才问
+      await page.keyboard.press('ArrowLeft');
+      await page.keyboard.press('Enter');
+      await expect(ask).toContainText('锁定 EZ96101');
+      await page.keyboard.press('Escape');
+    });
+  });
+
+  test('筛着「在用」时选中的客人退了牌：F5 不去开另一位客人的柜', async ({ page }, testInfo) => {
+    test.skip(testInfo.project.name !== '门店电脑', '要建柜，只在门店电脑尺寸跑一次');
+    await withLockers(page, async (ids) => {
+      const opened = await mockLocks(page);
+      const guests = await mockGuests(page);
+      guests.set(ids.EZ96101, -1).set(ids.EZ96102, -2);
+      await openLockers(page);
+      await pickIn(page, 'in_use', 'EZ96102');
+      guests.delete(ids.EZ96102);
+      // 手牌板 10 秒取一次
+      await expect(page.getByTestId('locker-card-EZ96102')).toHaveCount(0, { timeout: 30_000 });
+      await page.keyboard.press('F5');
+      await page.waitForTimeout(300);
+      await expect(page.getByTestId('locker-ask')).not.toContainText('EZ96101');
+      await expect(page.getByTestId('locker-hint')).toContainText('刚才选中的柜子已经不在这份清单里了');
+      expect(opened).toEqual([]);
+    });
+  });
+
+  test('手机柜筛着「占用」时选中的那个放掉了：F5、回车不落到另一位客人的手机柜', async ({ page }, testInfo) => {
+    test.skip(testInfo.project.name !== '门店电脑', '只在门店电脑尺寸跑一次');
+    test.setTimeout(120_000);
+    await login(page, 'linlan');
+    const opened = await mockLocks(page, { canSelect: true });
+    const held = new Set(['P901', 'P902', 'P903']);
+    await page.route('**/api/lockers/select', (r) =>
+      r.fulfill({ json: { slots: ['P901', 'P902', 'P903'].map((no) => ({ no, uid: held.has(no) ? `E2EP${no}` : null, holder: null, issue: held.has(no) ? 'unknown' : null })) } }),
+    );
+    await openLockers(page);
+    await page.getByTestId('locker-tab-phone').click();
+    await expect(page.getByTestId('locker-phone-P901')).toBeVisible();
+    await page.getByTestId('locker-filters').getByRole('button', { name: /^占用/ }).click();
+    await page.getByTestId('locker-phone-P902').click();
+    held.delete('P902');
+    await expect(page.getByTestId('locker-phone-P902')).toHaveCount(0, { timeout: 30_000 });
+    for (const key of ['F5', 'Enter']) {
+      await page.keyboard.press(key);
+      await page.waitForTimeout(300);
+      await expect(page.getByTestId('locker-ask')).not.toContainText(/P90[13]/);
+      await expect(page.getByTestId('locker-ask').getByTestId('ask-panel')).toHaveCount(0);
+      await expect(page.getByTestId('locker-hint')).toContainText('刚才选中的柜子已经不在这份清单里了');
+    }
+    expect(opened).toEqual([]);
+  });
+
+  test('开在用的柜写完原因回车按重了：「客人在场，确认开柜」不自己答，看过以后再按才开', async ({ page }, testInfo) => {
+    test.skip(testInfo.project.name !== '门店电脑', '要建柜，只在门店电脑尺寸跑一次');
+    await withLockers(page, async (ids) => {
+      const opened = await mockLocks(page);
+      (await mockGuests(page)).set(ids.EZ96101, -1);
+      await openLockers(page);
+      await typeEnter(page, '96101');
+      await expect(page.getByTestId('locker-card-EZ96101')).toHaveAttribute('data-state', 'in_use');
+      const ask = page.getByTestId('locker-ask');
+      await page.keyboard.press('F5');
+      await expect(ask).toContainText('开在用的柜 EZ96101');
+      await page.keyboard.press('1');
+      await page.keyboard.press('Enter');
+      await page.keyboard.press('Enter');
+      await page.waitForTimeout(600);
+      expect(opened).toEqual([]);
+      await expect(ask).toContainText('开在用的柜 EZ96101 · 再确认');
+      await page.keyboard.press('Enter');
+      await expect(page.getByTestId('locker-recent')).toContainText('EZ96101 已开');
+      expect(opened).toEqual([`/api/lockers/${ids.EZ96101}/open`]);
+    });
+  });
+
+  test('F5 开空柜、写原因这会儿柜发给了客人：先问「客人在场」，不直接开', async ({ page }, testInfo) => {
+    test.skip(testInfo.project.name !== '门店电脑', '要建柜，只在门店电脑尺寸跑一次');
+    await withLockers(page, async (ids) => {
+      const opened = await mockLocks(page);
+      const guests = await mockGuests(page);
+      await openLockers(page);
+      await typeEnter(page, '96101');
+      await expect(page.getByTestId('locker-card-EZ96101')).toHaveAttribute('data-selected', 'true');
+      const ask = page.getByTestId('locker-ask');
+      await page.keyboard.press('F5');
+      await expect(ask).toContainText('开柜 EZ96101');
+      guests.set(ids.EZ96101, -1);
+      await typeEnter(page, '1');
+      await expect(ask).toContainText('开在用的柜 EZ96101 · 再确认');
+      expect(opened).toEqual([]);
+      await page.keyboard.press('Escape');
+      await expect(page.getByTestId('locker-recent')).toContainText('没有开 EZ96101');
+      expect(opened).toEqual([]);
+      // 真的是空柜的照旧：写了原因就开，不多问
+      guests.delete(ids.EZ96101);
+      await expect(page.getByTestId('locker-card-EZ96101')).toHaveAttribute('data-state', 'free', { timeout: 30_000 });
+      await page.keyboard.press('F5');
+      await expect(ask).toContainText('开柜 EZ96101');
+      await typeEnter(page, '1');
+      await expect(page.getByTestId('locker-recent')).toContainText('EZ96101 已开');
+      expect(opened).toHaveLength(1);
+    });
   });
 });
 
