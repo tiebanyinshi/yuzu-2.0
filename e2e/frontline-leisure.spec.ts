@@ -50,15 +50,19 @@ async function send<T = unknown>(page: Page, method: 'post' | 'put', url: string
   return (await res.json()) as T;
 }
 
+/** 台位台账里没有这几个就建（台账删不掉，建一次以后都用它） */
+async function ensureSpaces(page: Page, codes: readonly string[], type: string) {
+  const ledger = await getJson<SpaceLedger>(page, '/api/admin/spaces');
+  const miss = codes.filter((c) => !ledger.spaces.some((s) => s.code === c));
+  if (!miss.length) return;
+  const csv = ['楼层,区域字母,编码,业态,容量(人),建议显示名,面积,编码图原始标注,备注', ...miss.map((c) => `L3,V,${c},${type},1,E2E 前端线 ${c},,E2E 前端线 ${c},E2E`)].join('\r\n');
+  await send(page, 'post', '/api/admin/spaces/imports', { kind: 'spaces', fileName: 'e2e-frontline-leisure.csv', csv, encoding: 'UTF-8', clientKey: randomUUID() });
+}
+
 /** 专用的台位、计费项目（没有就建），把专用业态加进「开单即占用」和休闲娱乐页；返回原来的规则，用完原样放回 */
 async function setUp(page: Page): Promise<UsageRules> {
   const original = await getJson<UsageRules>(page, '/api/admin/usage-rules');
-  const ledger = await getJson<SpaceLedger>(page, '/api/admin/spaces');
-  const miss = SPACES.filter((c) => !ledger.spaces.some((s) => s.code === c));
-  if (miss.length) {
-    const csv = ['楼层,区域字母,编码,业态,容量(人),建议显示名,面积,编码图原始标注,备注', ...miss.map((c) => `L3,V,${c},${TYPE},1,E2E 前端线 ${c},,E2E 前端线 ${c},E2E`)].join('\r\n');
-    await send(page, 'post', '/api/admin/spaces/imports', { kind: 'spaces', fileName: 'e2e-frontline-leisure.csv', csv, encoding: 'UTF-8', clientKey: randomUUID() });
-  }
+  await ensureSpaces(page, SPACES, TYPE);
   type Items = { items: { id: number; name: string; active: boolean }[] };
   let item = (await getJson<Items>(page, '/api/catalog?all=1')).items.find((i) => i.name === ITEM.name);
   if (!item || !item.active) {
@@ -438,11 +442,11 @@ test.describe('前端线 · 休闲娱乐（新版）· 回车多按（内测复�
   test('开台还没回来时员工换到别的类别：回来以后停在那一类，不拉回刚开的台', async ({ page }, testInfo) => {
     test.skip(testInfo.project.name !== '门店电脑', '会开台，只在门店电脑尺寸跑一次');
     await withUsed(page, async ({ tagB }) => {
-      // 收拾时规则放回原样；这一条要有第二类可换
+      // 第二类可换的自己建（库里不一定有别的台位）；收拾时规则放回原样
+      const second = 'E2E前端线棋牌';
+      await ensureSpaces(page, ['V953'], second);
       const rules = await getJson<UsageRules>(page, '/api/admin/usage-rules');
-      const { spaces } = await getJson<UsageBoard>(page, '/api/usages/board');
-      const second = rules.businessTypes.find((t) => t !== TYPE && spaces.some((s) => s.businessType === t))!;
-      await send(page, 'put', '/api/admin/usage-rules', { businessTypes: rules.businessTypes, pricing: rules.pricing, leisureTypes: [TYPE, second] });
+      await send(page, 'put', '/api/admin/usage-rules', { businessTypes: [...rules.businessTypes.filter((t) => t !== second), second], pricing: rules.pricing, leisureTypes: [TYPE, second] });
       await page.reload();
       await expect(page.getByTestId(`leisure-space-${SPACES[0]}`)).toHaveAttribute('data-status', 'in_use');
       let back = () => {};
@@ -467,6 +471,8 @@ test.describe('前端线 · 休闲娱乐（新版）· 回车多按（内测复�
       back();
       await expect(page.getByTestId('leisure-recent')).toContainText(`开台了：手牌 ${tagB}`, { timeout: 15_000 });
       await expect(other).toHaveAttribute('aria-selected', 'true');
+      // 换回来，收尾时核对甲那一台还在用
+      await page.getByTestId('leisure-tabs').getByRole('tab').filter({ hasText: TYPE }).click();
     });
   });
 

@@ -206,6 +206,7 @@ export function TabletDeskPage() {
     can,
     say,
     no,
+    // 直接放：划菜、撤回写完都接着 refresh()，重取会取消在路上的那次
     setBoard: (b: KitchenBoard) => qc.setQueryData(kitchenKey, b),
     refresh,
     setBusy: (w) => {

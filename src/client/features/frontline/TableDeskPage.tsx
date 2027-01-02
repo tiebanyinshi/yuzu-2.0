@@ -118,6 +118,7 @@ import { withOpenedTable } from './deskFresh';
 import { withMoved, withSettled, withTableAction } from './tableDeskFresh';
 import { DetailBox, Legend, RecentBox, TABLE_RULES, TableTile, WatchBox, ZoneHead, type Recent, type WatchItem } from './tableDeskSide';
 import { autoFocusField } from '../../lib/keysMode';
+import { putFresh } from '../../lib/putFresh';
 
 /** 底部一排键（照 demo 的键位） */
 const KEYS = [
@@ -286,11 +287,8 @@ export function TableDeskPage() {
     void qc.invalidateQueries({ queryKey: ['dining'] });
     void qc.invalidateQueries({ queryKey: ['frontdesk'] });
   };
-  /** 写完的结果先放进看板，紧接着按的键认得（deskFresh.ts、tableDeskFresh.ts）。先取消还在路上的定时刷新：动作之前发的那一份回来会盖回旧样子 */
-  const putBoard = async (to: (b: TablesBoard) => TablesBoard) => {
-    await qc.cancelQueries({ queryKey: tablesKey, exact: true });
-    qc.setQueryData<TablesBoard>(tablesKey, (b) => b && to(b));
-  };
+  /** 写完的结果先放进看板，紧接着按的键认得（deskFresh.ts、tableDeskFresh.ts） */
+  const putBoard = (to: (b: TablesBoard) => TablesBoard) => putFresh<TablesBoard>(qc, tablesKey, (b) => b && to(b));
   const toDirty = rules?.clearAfterCheckout !== false;
   /** 提交以后员工有没有自己选过别的桌：选过就不拉回来 */
   const written = useRef<() => boolean>(() => true);

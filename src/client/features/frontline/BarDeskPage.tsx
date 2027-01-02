@@ -177,7 +177,7 @@ function BarDesk() {
   });
   /** 取餐叫号：这台电脑念一声「请 A004 号取餐」，每单叫了几次存在服务端（pickup_calls，店主 2026-12-17） */
   const speech = useSpeech();
-  const [text, setTextState] = useState('');
+  const [text, setText] = useState('');
   const [recent, setRecent] = useState<BarRecent[]>([]);
   const [sheet, setSheet] = useState<Sheet | null>(null);
   const { busy, busyRef, setBusy } = useBusy();
@@ -208,10 +208,6 @@ function BarDesk() {
         : [p.marks, '核对后请手动选单'].filter(Boolean).join('；'),
     });
   };
-  const setText = (v: string) => {
-    setTextState(v);
-    ord.setHitCur(0);
-  };
   /** 点饮时换了出品口、筛成这位客人的单：选中的从第一单重新来 */
   const openOutlet = (o: BarOutlet) => {
     setOutlet(o);
@@ -221,7 +217,7 @@ function BarDesk() {
     setText(v);
     pick.restart();
   };
-  const ord = useBarOrder({ kit, outlet, setOutlet: openOutlet, text, setText: (v) => setText(v), onPlaced });
+  const ord = useBarOrder({ kit, outlet, setOutlet: openOutlet, text, setText, onPlaced });
   const voider = useBarVoid({
     kit,
     say,
@@ -737,6 +733,7 @@ function BarDesk() {
     }
     const d = ord.hit;
     if (d) return ord.add(d, ord.qty);
+    if (ord.hits.length) return info('刚才高亮的那一杯搜不到了', '按 ↑ ↓ 选好是哪一杯，再按回车');
     info(`没有找到「${q}」`, '敲饮品名首字母（bqcz），要几杯写 bqcz 2；Esc 清空');
   };
   const addDish = (d: MenuDish) => void ord.add(d, 1);
@@ -920,7 +917,7 @@ function BarDesk() {
         if (e.key === 'ArrowDown' || e.key === 'ArrowUp') {
           e.preventDefault();
           const d = e.key === 'ArrowDown' ? 1 : -1;
-          if (ord.searching) return ord.setHitCur((c) => Math.max(0, Math.min(ord.hits.length - 1, c + d)));
+          if (ord.searching) return ord.moveHit(d);
           return ord.setCur((c) => Math.max(0, Math.min(ord.cart.length - 1, c + d)));
         }
         if (empty && (e.key === '+' || e.key === '=')) {

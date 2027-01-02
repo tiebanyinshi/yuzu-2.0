@@ -217,6 +217,7 @@ function LockerDesk() {
 
   /** 写之前先把这一笔改进手牌板（不等下一次取数），紧接着再按也认得 */
   const patchTag = (id: number, op: TagOp, reason: string) =>
+    // 直接放：调它的三处写完都接着 refresh()，重取会取消在路上的那次
     qc.setQueryData<FrontdeskBoard>(fk.board, (b) =>
       b
         ? {

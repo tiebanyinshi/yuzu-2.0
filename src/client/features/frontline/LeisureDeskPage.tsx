@@ -168,6 +168,7 @@ export function LeisureDeskPage() {
   const current = type && types.includes(type) ? type : (types[0] ?? '');
   const spaces = all.filter((s) => s.businessType === current);
   const [selId, setSelId] = useState<number | null>(null);
+  // 退回第一条：台位是后台建的，一类里的先后不随开台、结束变
   const sel = spaces.find((s) => s.id === selId) ?? spaces[0] ?? null;
   /** 现在停在哪一类、哪一台：开台回来时还在原处才换到刚开的那台 */
   const at = useRef('');

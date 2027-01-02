@@ -95,6 +95,7 @@ import { RollDesk, useRollDesk } from './ClockDeskRoll';
 import { useCatalog } from '../../lib/queries';
 import { clockroomKey, useClockroom } from './roomQueries';
 import { autoFocusField } from '../../lib/keysMode';
+import { putFresh } from '../../lib/putFresh';
 
 type State = Exclude<TechFilter, 'all'>;
 type TabKey = 'board' | 'roll' | 'techs' | 'serving' | 'waiting' | 'pending' | 'log' | 'calls';
@@ -318,14 +319,8 @@ export function ClockDeskPage() {
     await dispatchPending(l, pendCtx(carry, true), carry);
   };
   const op = useFrontdeskOp<ClockroomBoard | true>({ type: 'technician_state', visitId: null, technicianId: sel?.id ?? null, staffName: session.staff.displayName, pick: doneOnFound });
-  /**
-   * 写进接口回来的新看板。先取消还在路上的定时刷新：在动作之前发出、之后才回来的那一份是旧的，会把技师盖回动作之前的状态，
-   * 接着按的 F 键就照旧状态做（暂离以后马上按 F2，提示少了「暂离中直接下牌」；main f6aec15 的浏览器用例）
-   */
-  const setBoard = async (b: ClockroomBoard) => {
-    await qc.cancelQueries({ queryKey: clockroomKey });
-    qc.setQueryData(clockroomKey, b);
-  };
+  /** 写接口回来的新看板（putFresh.ts；原来暂离以后马上按 F2，提示少了「暂离中直接下牌」：main f6aec15 的浏览器用例） */
+  const setBoard = (b: ClockroomBoard) => putFresh(qc, clockroomKey, b);
   const say = (t: BoardTechnician | null, title: string, body?: string) => {
     setRecent({ text: body ? `${title}。${body}` : title, techId: t?.id ?? null, at: Date.now() });
     toast({ tone: 'success', title, body });

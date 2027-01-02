@@ -1157,6 +1157,48 @@ test.describe('前端线 · 吧台（新版）· 选中的不被换掉', () => {
     });
   });
 
+  test('点饮搜着：高亮的那一杯刚好沽清、排到后面，回车说它卖完了，不把顶上来的另一杯加进单里', async ({ page }, testInfo) => {
+    test.skip(testInfo.project.name !== '门店电脑', '会发牌，只在门店电脑尺寸跑一次');
+    test.setTimeout(90_000);
+    await login(page, 'linlan');
+    const visits: number[] = [];
+    try {
+      const [g] = await checkin(page, ['E2E 吧台搜饮品']);
+      visits.push(g!.visitId);
+      // 菜单取真的，只把菜换成两杯合成的：不碰库里的菜
+      const syn: MenuDish = { id: 990_811, name: '合成葱油茶', category: '合成', price: 2800, stationId: 990_811, stationName: '合成档口', remaining: null, outlet: 'water', group: '手作饮料' };
+      const other: MenuDish = { ...syn, id: 990_812, name: '合成葱油奶' };
+      const dishes = [{ ...syn }, other];
+      await page.route('**/api/dining/menu', async (route) => {
+        const res = await route.fetch();
+        await route.fulfill({ response: res, json: { ...((await res.json()) as DiningMenu), dishes } });
+      });
+      await page.goto(NEW_URL);
+      await expect(page.getByTestId('bar-desk')).toBeVisible();
+      await typeEnter(page, g!.code);
+      await expect(page.getByTestId('bar-title')).toContainText('点饮');
+      await page.keyboard.type('hccy', { delay: 40 });
+      await expect(page.getByTestId(`bar-dish-${syn.name}`)).toHaveClass(/border-yuzu/);
+      // 沽清了高亮的这一杯，菜单 10 秒取一次：排到最后
+      dishes[0]!.remaining = 0;
+      await expect(page.getByTestId(`bar-dish-${syn.name}`)).toContainText('已沽清', { timeout: 25_000 });
+      await expect(page.getByTestId('bar-menu').getByRole('button').first()).toContainText(other.name);
+      await page.keyboard.type(' 2', { delay: 40 });
+      await page.keyboard.press('Enter');
+      await page.waitForTimeout(400);
+      await expect(page.getByTestId('bar-cart-line')).toHaveCount(0);
+      await expect(page.getByText(`「${syn.name}」现在不卖`).first()).toBeVisible();
+      // 自己改选另一杯，照样加得上
+      await page.keyboard.press('ArrowUp');
+      await page.keyboard.press('Enter');
+      await expect(page.getByTestId('bar-cart-line').first()).toContainText(other.name);
+      await expect(page.getByTestId('bar-cart-line').first()).toContainText('×2');
+    } finally {
+      await page.unrouteAll({ behavior: 'ignoreErrors' });
+      await tearDown(page, visits, null);
+    }
+  });
+
   test('开始做之前发出的那次刷新后到：屏上不退回「待制作」，接着按空格照样做好', async ({ page }, testInfo) => {
     test.skip(testInfo.project.name !== '门店电脑', '会下单、推进，只在门店电脑尺寸跑一次');
     test.setTimeout(120_000);

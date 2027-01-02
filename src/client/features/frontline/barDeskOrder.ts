@@ -29,6 +29,7 @@ import { cartNames, dueOf, FLAG_LABELS, FLAGS, type Flag } from './orderDeskCart
 import type { Picking, Step } from './orderDeskPick';
 import { afterPlaced, orderFound, recoveredOrder, sentFlags, type OrderResult, type Submission } from './placedOrder';
 import type { useAsk } from './deskKit';
+import { useRowPick } from './deskRowPick';
 import { useSubmitLatch } from './submitLatch';
 
 /** 点给谁：手牌（或按房号找到的客人），或者一张已开台的桌 */
@@ -63,7 +64,6 @@ export function useBarOrder(o: { kit: ReturnType<typeof useAsk>; outlet: BarOutl
   const [target, setTarget] = useState<BarTarget | null>(null);
   const [cart, setCart] = useState<CartLine[]>([]);
   const [cur, setCur] = useState(0);
-  const [hitCur, setHitCur] = useState(0);
   const [group, setGroup] = useState(ALL);
   const [orderNote, setOrderNote] = useState('');
   const [armed, setArmed] = useState(false);
@@ -101,7 +101,10 @@ export function useBarOrder(o: { kit: ReturnType<typeof useAsk>; outlet: BarOutl
   }, [dishes, searching, word, outlet]);
   const shown = searching ? hits : inOutlet.filter((d) => (atGroup === ALL || d.group === atGroup) && !unsellable(d));
   const hidden = searching ? [] : inOutlet.filter((d) => (atGroup === ALL || d.group === atGroup) && unsellable(d));
-  const hit = searching ? (hits[Math.min(hitCur, hits.length - 1)] ?? null) : null;
+  // 高亮的是那一杯，不是第几杯：它刚好沽清、排到后面去了，回车说它卖完了，不加顶上来的另一杯（内测复盘，2027-01-01；同点单页）
+  const hitIds = hits.map((d) => d.id);
+  const hitPick = useRowPick(hitIds, { scope: searching ? word : null, gone: 'none' });
+  const hit = hits[hitPick.row] ?? null;
 
   const lines = cart.map((l) => ({ ...l, dish: dishOf(l.dishId) }));
   const total = lines.reduce((sum, l) => sum + unitOf(l, l.dish) * l.quantity, 0);
@@ -491,8 +494,8 @@ export function useBarOrder(o: { kit: ReturnType<typeof useAsk>; outlet: BarOutl
     hidden,
     hits,
     hit,
-    hitCur,
-    setHitCur,
+    /** 搜着时 ↑ ↓ 换高亮的那一杯 */
+    moveHit: hitPick.move,
     searching,
     asCode,
     qty,

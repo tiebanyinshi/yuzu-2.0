@@ -312,6 +312,8 @@ test.describe('前端线 · 沽清（新版）· 看板在变', () => {
       });
       await login(page, 'linlan');
       await page.goto(NEW_URL);
+      // 表出来以后再敲：页面没起来时敲的字会丢，库里有别的菜时选中的就是别的
+      await expect(page.getByTestId(`dish-${id}`)).toBeVisible({ timeout: 30_000 });
       await typeEnter(page, DISH.word);
       await expect(pressed(page, `dish-${id}`)).toHaveAttribute('aria-pressed', 'true');
       await expect(page.getByTestId(`dish-today-${id}`)).toHaveText(`剩 ${remaining} 份`);

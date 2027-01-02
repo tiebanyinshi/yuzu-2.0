@@ -31,6 +31,7 @@ import { api, isRejected, notSentAsRejection } from '../../lib/api';
 import { useCan, useSession } from '../../lib/session';
 import { cn } from '../../lib/utils';
 import { invalidateDomain } from '../../lib/queryDomains';
+import { putFresh } from '../../lib/putFresh';
 import { LoadFailed } from '../../components/LoadFailed';
 import { useToast } from '../../components/Toast';
 import { Kbd, Notice } from '../../components/ui';
@@ -219,11 +220,8 @@ export function KitchenDeskPage() {
     }
     return false;
   };
-  // 先取消还在路上的定时刷新：在动作之前发出、之后才回来的那一份是旧的，会把菜盖回上一步，接着按的那一下就被拒绝
-  // （内测复盘，2027-01-01；同 ClockDeskPage 的 setBoard）
   const setBoard = async (b: KitchenBoard) => {
-    await qc.cancelQueries({ queryKey: kitchenKey });
-    qc.setQueryData(kitchenKey, b);
+    await putFresh(qc, kitchenKey, b);
     void qc.invalidateQueries({ queryKey: tablesKey });
   };
   /** 断网、超时、服务器出错：结果不确定。马上重新取一次，写清现在是什么样；每一下都带看到的状态，重按不会多走一步 */

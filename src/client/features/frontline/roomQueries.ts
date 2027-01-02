@@ -12,6 +12,7 @@ import { useLivePoll } from '../../lib/livePoll';
 import { useSession } from '../../lib/session';
 import { useFrontdeskOp } from '../frontdesk/pending';
 import { roomsKey } from '../../lib/rooms';
+import { putFresh } from '../../lib/putFresh';
 import type { RoomTalk } from './roomDeskModel';
 
 export const roomCenterKey = ['room-center'] as const;
@@ -83,12 +84,8 @@ export const useRoomHistory = (spaceId: number | null) =>
 export function useRefreshRoomCenter() {
   const qc = useQueryClient();
   return async (board?: RoomCenterBoard | null): Promise<void> => {
-    // 服务端回了最新的看板就直接用上，只让房间历史、退房预览这些重新取；没回（出错、结果不确定、查回的）整份重新取。
-    // 先取消还在路上的那次取看板：动作之前发出、之后才回来的是旧的，会把这间盖回动作之前，接着按就被拒（同 ClockDeskPage 的 setBoard）
-    if (board) {
-      await qc.cancelQueries({ queryKey: roomCenterKey, exact: true });
-      qc.setQueryData(roomCenterKey, board);
-    }
+    // 服务端回了最新的看板就直接用上，只让房间历史、退房预览这些重新取；没回（出错、结果不确定、查回的）整份重新取
+    if (board) await putFresh(qc, roomCenterKey, board);
     void qc.invalidateQueries({ predicate: (q) => q.queryKey[0] === roomCenterKey[0] && (!board || q.queryKey.length > 1) });
     void qc.invalidateQueries({ queryKey: clockroomKey });
     void qc.invalidateQueries({ queryKey: roomsKey });

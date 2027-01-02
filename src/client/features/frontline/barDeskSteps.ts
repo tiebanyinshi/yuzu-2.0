@@ -6,6 +6,7 @@
 import { useQueryClient } from '@tanstack/react-query';
 import type { KitchenBoard, KitchenStatus } from '@shared/dining';
 import { api, isRejected, notSentAsRejection } from '../../lib/api';
+import { putFresh } from '../../lib/putFresh';
 import { kitchenKey, tablesKey } from '../dining/queries';
 import { currentOf } from './kitchenDeskModel';
 import {
@@ -52,15 +53,6 @@ export function useBarSteps(ctx: StepsCtx) {
   const { kit, canCook, blocked, setBusy, say, info, deny, labelOf, landed } = ctx;
 
   /**
-   * 写进接口回来的新看板。先取消还在路上的定时刷新：在动作之前发出、之后才回来的那一份是旧的，会把单盖回上一步，
-   * 接着按的那一下就照旧样子发、被拒绝（内测复盘，2027-01-01；同 ClockDeskPage 的 setBoard）
-   */
-  const setBoard = async (b: KitchenBoard) => {
-    await qc.cancelQueries({ queryKey: kitchenKey });
-    qc.setQueryData(kitchenKey, b);
-  };
-
-  /**
    * 一下一下发（一杯一下）：都成了返回 true；被拒绝的写原因；结果不确定的重新取一次看板，写清几杯推上了、要不要再按 again。
    * 饮品的写照旧版刷新客人的单、桌台
    */
@@ -70,7 +62,7 @@ export function useBarSteps(ctx: StepsCtx) {
     try {
       let b: KitchenBoard | null = null;
       for (const c of calls) b = await api.post<KitchenBoard>(c.url, c.body);
-      if (b) await setBoard(b);
+      if (b) await putFresh(qc, kitchenKey, b);
       if (calls.some((c) => c.kind === 'item')) {
         void qc.invalidateQueries({ queryKey: tablesKey });
       }
@@ -86,7 +78,7 @@ export function useBarSteps(ctx: StepsCtx) {
       let state = '现在什么样也没取到，屏每 5 秒自己刷新一次，看屏上的';
       try {
         const b = await api.get<KitchenBoard>('/api/kitchen');
-        await setBoard(b);
+        await putFresh(qc, kitchenKey, b);
         const got = calls.filter((c) => {
           const now = currentOf(b, c.kind, c.id);
           return !!now && c.reached(now);

@@ -23,6 +23,7 @@ import { api, isRejected, notSentAsRejection } from '../../lib/api';
 import { useCan, useSession } from '../../lib/session';
 import { cn, formatTime } from '../../lib/utils';
 import { invalidateDomain } from '../../lib/queryDomains';
+import { putFresh } from '../../lib/putFresh';
 import { LoadFailed } from '../../components/LoadFailed';
 import { Money } from '../../components/Money';
 import { useToast } from '../../components/Toast';
@@ -118,6 +119,7 @@ export function SoldoutDeskPage() {
   const hitsAll = useMemo(() => (word && outlet ? findDishes(all, word) : hits), [all, hits, word, outlet]);
   useEffect(() => setHitCur(0), [word]);
   const searching = !!word;
+  // 退回第一条：菜按出品口、小类和菜品表的先后排，沽清、改份数不换先后
   const sel: MenuDish | null = searching ? (hits[Math.min(hitCur, hits.length - 1)] ?? null) : (hits.find((d) => d.id === selId) ?? hits[0] ?? null);
   const typedQty = parsed.kind === 'qty' ? parsed.qty : parsed.kind === 'find' ? parsed.qty : null;
   const counts = useMemo(() => {
@@ -137,11 +139,7 @@ export function SoldoutDeskPage() {
     setSelId(d.id);
     setText('');
   };
-  // 先取消还在路上的定时刷新：在改之前发出、之后才回来的那一份是旧的，会把刚改的份数盖回去（内测复盘，2027-01-01；同 ClockDeskPage 的 setBoard）
-  const setBoard = async (b: KitchenBoard) => {
-    await qc.cancelQueries({ queryKey: kitchenKey });
-    qc.setQueryData(kitchenKey, b);
-  };
+  const setBoard = (b: KitchenBoard) => putFresh(qc, kitchenKey, b);
   /**
    * 写：直接调用，跟旧版沽清（8.3.24 随旧版厨房出品删了）、前两波「不用留待确认的动作」一样。两个写接口没有操作编号，
    * 柚子的「结果待确认」（frontdesk/pending.tsx）接不上，整套查回 / 重提 / 作废交主线（FRONTLINE_SOLDOUT_API.md 第 3 项），这一页不另写一套。
