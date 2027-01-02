@@ -44,12 +44,20 @@ export interface TableSession {
   tagCode: string;
   tableName: string;
   guests: number;
-  /** 只填桌号的：下单前核对桌号时门店系统答的时刻（checkedAt），下单时带回 seenAt（#332）；断网的、带手牌的没有 */
+  /** 核对手牌与桌时门店系统答的时刻（checkedAt）与桌台版本，下单时原样带回（#332）：这之后清过台、换过台的不记。断网的没有 */
   seenAt?: string;
   tableRevision?: string;
   /** 平板开台（第 E3 批）：服务员这一餐选的菜单、交给客人的那一刻（下单时带回，到了下一餐照旧点完这一单） */
   menuId?: number;
   menuSince?: string;
+  /** 店主 2027-01-02（docs/EMENU_BUFFET_DRINKS.md）：选桌页点的那张桌。核对手牌、看已下单用它；断网点餐的没有 */
+  tableId?: number;
+  /** 桌在哪个区域（确认框里写） */
+  zone?: string;
+  /** 自助桌：酒水另收费、别的菜 ¥0 */
+  buffet?: boolean;
+  /** 进来时这张桌已经开着：人数照桌上记的，确认框里不给改。没开的下单那一刻按确认框里的人数开台（MX3、MX11） */
+  tableOpen?: boolean;
 }
 
 interface SavedState {
@@ -68,13 +76,30 @@ const PENDING_KEY = 'yuzu.emenu.pending.v1';
 const read = <T>(key: string) => readLocalJson(key) as T | null;
 
 const write = (key: string, value: unknown): boolean => writeLocal(key, value === null ? null : JSON.stringify(value));
+const isObject = (x: unknown): x is Record<string, unknown> => typeof x === 'object' && x !== null && !Array.isArray(x);
 
-/** 这一次点餐：maxIdleMs 之内动过的才要（0 为不限）；格式不对的当没有 */
-export function loadState(maxIdleMs: number): SavedState | null {
+/**
+ * 这一次点餐：maxIdleMs 之内动过的才要（0 为不限）；格式不对的当没有。两种接不下去，菜留在平板上、从选桌页重新进：
+ *   · 升级前（2027-01-02 以前）存下的没有桌台编号，核对不了手牌与桌（断网点餐的本来就没有，照旧接着点）；
+ *   · 这份菜发出过一单、结果待确认，那一单却是别的账号、别的门店的，在这里处理不了。
+ * 发出过一单、结果待确认的挂在那一单名下（#1278 审查 P1）：那一单要是其实下成了，再拿出来下就重复收钱
+ */
+export function loadState(maxIdleMs: number, here: OrderOrigin): SavedState | null {
   const s = read<SavedState>(STATE_KEY);
   if (!s || typeof s.session?.visitId !== 'number' || typeof s.session.tagCode !== 'string' || !Array.isArray(s.cart)) return null;
   if (maxIdleMs > 0 && Date.now() - (s.touchedAt ?? 0) > maxIdleMs) return null;
-  return { session: s.session, cart: s.cart.filter((l) => l && l.quantity > 0), remark: { ...EMPTY_REMARK, ...s.remark }, lang: s.lang === 'en' ? 'en' : 'zh', touchedAt: s.touchedAt };
+  const { visitId, tableName, tableId, menuId } = s.session;
+  const cart = s.cart.filter((l) => l && l.quantity > 0);
+  const remark = { ...EMPTY_REMARK, ...s.remark };
+  const waiting = current();
+  const sent = waiting && sentFrom(waiting, s.session) ? waiting : null;
+  if ((tableId === undefined && (visitId > 0 || menuId !== undefined)) || (sent && !pendingIsHere(sent, here))) {
+    parkCart(tableName, visitId, cart, remark, { heldBy: sent?.key, at: s.touchedAt });
+    write(STATE_KEY, null);
+    return null;
+  }
+  // 没有手牌的只有断网点餐，只点自助桌（升级前存下的没写）
+  return { session: visitId > 0 ? s.session : { ...s.session, buffet: true }, cart, remark, lang: s.lang === 'en' ? 'en' : 'zh', touchedAt: s.touchedAt };
 }
 
 export function saveState(state: Omit<SavedState, 'touchedAt'> | null) {
@@ -84,7 +109,7 @@ export function saveState(state: Omit<SavedState, 'touchedAt'> | null) {
 export const lastTable = () => read<string>(TABLE_KEY) ?? '';
 
 /**
- * 平板开台、选桌页清台的「结果待确认」（第 E3 批第三步，#634 审查 P1）：发之前先把操作编号与原请求存在平板上、读回核对，
+ * 选桌页清台、改人数换手牌的「结果待确认」（第 E3 批第三步，#634 审查 P1；开台 2027-01-02 起随下单一起，不单独发）：发之前先把操作编号与原请求存在平板上、读回核对，
  * 存不了就不发；没回话再试用存着的这一份原样重提（不按改过的表单重拼）。10 分钟以上的不再拿来重提（桌上可能已经换了一拨客人）
  */
 export interface DeskOp {
@@ -93,17 +118,11 @@ export interface DeskOp {
   body: Record<string, unknown>;
   at: number;
 }
-const OPEN_OP_KEY = 'yuzu.emenu.open.v1';
 const CLEAR_OP_KEY = 'yuzu.emenu.clear.v1';
 const EDIT_OP_KEY = 'yuzu.emenu.edit.v1';
-export type DeskOpKind = 'open' | 'clear' | 'edit';
+type DeskOpKind = 'clear' | 'edit';
 const DESK_OP_MS = 10 * 60_000;
-const opKeyOf = (kind: DeskOpKind) => (kind === 'open' ? OPEN_OP_KEY : kind === 'clear' ? CLEAR_OP_KEY : EDIT_OP_KEY);
-export function loadDeskOp(kind: DeskOpKind, tableId: number): DeskOp | null {
-  const op = read<DeskOp>(opKeyOf(kind));
-  if (!op || op.tableId !== tableId || typeof op.key !== 'string' || Date.now() - (op.at ?? 0) > DESK_OP_MS) return null;
-  return op;
-}
+const opKeyOf = (kind: DeskOpKind) => (kind === 'clear' ? CLEAR_OP_KEY : EDIT_OP_KEY);
 /** 存好并读回核对；存不了返回 false（调用方就不发） */
 export function saveDeskOp(kind: DeskOpKind, op: DeskOp): boolean {
   write(opKeyOf(kind), op);
@@ -118,21 +137,29 @@ export function loadAnyDeskOp(kind: DeskOpKind): DeskOp | null {
 }
 export const dropDeskOp = (kind: DeskOpKind) => void write(opKeyOf(kind), null);
 
-/** 平板开台（第 E3 批）：这台平板这一餐选的菜单、选桌页上次点的分区 */
+/** 选桌页记在这台平板上的（店主 2027-01-02「自动记住本台平板上次选的区域」）：上次选的区域、每个区域这一餐选的菜单、上次点的首字母分区 */
 export interface DeskState {
-  menuId: number | null;
-  menuName: string;
-  meal: string | null;
+  zoneId: number | null;
+  /** 有两份以上菜单的区域选了哪一份（键是区域编号）：换了一餐就不认，重新选 */
+  picks: Record<string, { menuId: number; meal: string }>;
   group: string;
 }
-const DESK_KEY = 'yuzu.emenu.desk.v1';
-export const loadDesk = (): DeskState => ({ menuId: null, menuName: '', meal: null, group: '', ...read<Partial<DeskState>>(DESK_KEY) });
+/** 升级前那一份（v1）记的是菜单，不认，从头选区域 */
+const DESK_KEY = 'yuzu.emenu.desk.v2';
+export function loadDesk(): DeskState {
+  const d = read<Partial<DeskState>>(DESK_KEY);
+  const picks: DeskState['picks'] = {};
+  for (const [zone, p] of Object.entries(isObject(d?.picks) ? d.picks : {})) {
+    if (isObject(p) && typeof p.menuId === 'number' && typeof p.meal === 'string') picks[zone] = { menuId: p.menuId, meal: p.meal };
+  }
+  return { zoneId: typeof d?.zoneId === 'number' ? d.zoneId : null, picks, group: typeof d?.group === 'string' ? d.group : '' };
+}
 export const saveDesk = (patch: Partial<DeskState>) => void write(DESK_KEY, { ...loadDesk(), ...patch });
 export const rememberTable = (name: string) => void write(TABLE_KEY, name);
 
 /**
- * 没下单的菜按桌留在这台平板上 3 小时（MU23）：客人页没人动锁回选桌页、服务员结束这一次点餐时存下；
- * 服务员再点到这张桌（同一拨客人：同一张手牌，自助桌按桌）接着点时拿回来。换一台平板看不到
+ * 没下单的菜按「桌 + 手牌」留在这台平板上 3 小时（MU23；店主 2027-01-02 起按手牌，同一张自助桌几位客人各留各的）：
+ * 返回选桌页、没人动自动回去时存下；同一张手牌再进这张桌时拿回来。换一台平板看不到
  */
 interface ParkedCart {
   table: string;
@@ -140,6 +167,8 @@ interface ParkedCart {
   cart: CartLine[];
   remark: Remark;
   at: number;
+  /** 从哪一单发出去的（操作编号）：那一单的结果没确认之前不给、不算「未下单」；确认没下成才放开，下成了就扔掉（settleParked） */
+  heldBy?: string;
 }
 const PARKED_KEY = 'yuzu.emenu.parked.v1';
 export const PARKED_MS = 3 * 3600_000;
@@ -148,26 +177,44 @@ const loadParked = (): ParkedCart[] => {
   const list = read<ParkedCart[]>(PARKED_KEY);
   return Array.isArray(list) ? list.filter((p) => p && typeof p.table === 'string' && Array.isArray(p.cart) && Date.now() - (p.at ?? 0) < PARKED_MS) : [];
 };
-export function parkCart(table: string, visitId: number, cart: CartLine[], remark: Remark): void {
-  const rest = loadParked().filter((p) => !sameTable(p.table, table));
-  write(PARKED_KEY, cart.length ? [...rest, { table, visitId, cart, remark, at: Date.now() }] : rest);
+export function parkCart(table: string, visitId: number, cart: CartLine[], remark: Remark, { heldBy, at = Date.now() }: { heldBy?: string; at?: number } = {}): void {
+  const rest = loadParked().filter((p) => !(sameTable(p.table, table) && p.visitId === visitId && p.heldBy === heldBy));
+  write(PARKED_KEY, cart.length ? [...rest, { table, visitId, cart, remark, at, heldBy }] : rest);
 }
 /**
- * 拿回这张桌留着的菜（拿了就从平板上去掉）。换了一拨客人的不给、扔掉：手牌不同；或者这张桌现在这次开台是存下以后才开的
- * （清过台重新开——自助桌每拨客人都没有手牌，只能看开台时刻，#646 审查 P1）。不知道开台时刻的也不给
+ * 拿回这位客人在这张桌留着的菜（拿了就从平板上去掉）。认手牌：同一次来访就是同一位客人，桌还没开台、清过台重新坐下都给。
+ * 升级前的自助桌不填手牌（visitId 为 0），只能看开台时刻：这张桌现在这次开台是存下以后才开的，不给、扔掉（#646 审查 P1）
  */
 export function takeParked(table: string, visitId: number, openedAt: string | null): { cart: CartLine[]; remark: Remark } | null {
   const all = loadParked();
-  const hit = all.find((p) => sameTable(p.table, table));
+  const mine = all.filter((p) => !p.heldBy && sameTable(p.table, table));
+  const hit = mine.find((p) => p.visitId === visitId) ?? mine.find((p) => p.visitId === 0);
   if (!hit) return null;
   write(
     PARKED_KEY,
     all.filter((p) => p !== hit),
   );
   const opened = openedAt ? new Date(openedAt).getTime() : NaN;
-  const same = hit.visitId === visitId && Number.isFinite(opened) && opened <= hit.at;
+  const same = hit.visitId > 0 || (Number.isFinite(opened) && opened <= hit.at);
   return same ? { cart: hit.cart, remark: hit.remark ?? EMPTY_REMARK } : null;
 }
+/** 那一单有结论了：下成了，挂在它名下的菜扔掉；确认没下成，放开，同一张手牌再进来还在 */
+function settleParked(key: string, placed: boolean): void {
+  const all = loadParked();
+  if (!all.some((p) => p.heldBy === key)) return;
+  write(PARKED_KEY, placed ? all.filter((p) => p.heldBy !== key) : all.map((p) => (p.heldBy === key ? { ...p, heldBy: undefined } : p)));
+}
+/** 这张桌清了台：留着的菜都扔掉（上一拨客人的） */
+export const dropParked = (table: string): void =>
+  void write(
+    PARKED_KEY,
+    loadParked().filter((p) => !sameTable(p.table, table)),
+  );
+/** 选桌页上「未下单 N 道」：这张桌在这台平板上留着几道（几张手牌的加在一起）。结果待确认的不算 */
+export const parkedCount = (table: string): number =>
+  loadParked()
+    .filter((p) => !p.heldBy && sameTable(p.table, table))
+    .reduce((n, p) => n + p.cart.reduce((k, l) => k + l.quantity, 0), 0);
 
 // ───────────────────────── 结果待确认 ─────────────────────────
 
@@ -194,6 +241,10 @@ export function pendingIsHere(order: PendingOrder, here: OrderOrigin): boolean {
   // 旧版已转出的离线单没有来源，保留原记录，不能猜是哪家店。旧在线单照常处理。
   return order.body.queuedAt === undefined && order.refused === undefined;
 }
+
+/** 待确认的那一单是不是从这一次点餐发出去的：同一张手牌、同一张桌。断网存下来补发的不算，那份菜存下时就清掉了 */
+export const sentFrom = ({ body }: PendingOrder, s: Pick<TableSession, 'visitId' | 'tableName'>): boolean =>
+  body.queuedAt === undefined && body.visitId === s.visitId && sameTable(body.tableName, s.tableName);
 
 /** 传给门店系统的是请求前提，原请求体及编号照旧。 */
 export function orderUrl(path: string, origin?: OrderOrigin): string {
@@ -245,7 +296,12 @@ export function savePending(p: PendingOrder): 'saved' | 'failed' | 'other' {
   return 'saved';
 }
 
-export function removePending(key: string) {
+/**
+ * 有结论了才删。placed：下成了；明确拒绝、确认作废（没下成）为 false。
+ * 先定挂在它名下的菜、再删记录：中间页面被系统关掉，也不会拿下成了的菜再下一遍
+ */
+export function removePending(key: string, placed: boolean) {
+  settleParked(key, placed);
   if (current()?.key !== key) return;
   if (!write(PENDING_KEY, null)) settled.add(key);
   notify();
@@ -299,8 +355,7 @@ export interface QueuedOrder {
 const QUEUE_KEY = 'yuzu.emenu.queue.v1';
 const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 const BODY_KEYS = new Set(['clientKey', 'visitId', 'tagCode', 'tableName', 'guests', 'lines', 'avoid', 'serve', 'customNote', 'expectedTotal', 'queuedAt']);
-const LINE_KEYS = new Set(['itemId', 'quantity', 'methods', 'addonOf', 'swaps']);
-const isObject = (x: unknown): x is Record<string, unknown> => typeof x === 'object' && x !== null && !Array.isArray(x);
+const LINE_KEYS = new Set(['itemId', 'quantity', 'methods', 'addonOf', 'swaps', 'note']);
 const intIn = (x: unknown, min: number, max = Number.MAX_SAFE_INTEGER) => Number.isInteger(x) && (x as number) >= min && (x as number) <= max;
 const strings = (x: unknown) => Array.isArray(x) && x.every((v) => typeof v === 'string');
 const lineOk = (l: unknown) =>
@@ -310,6 +365,7 @@ const lineOk = (l: unknown) =>
   intIn(l.quantity, 1) &&
   (l.methods === undefined || strings(l.methods)) &&
   (l.addonOf === undefined || intIn(l.addonOf, 0)) &&
+  (l.note === undefined || typeof l.note === 'string') &&
   (l.swaps === undefined || (Array.isArray(l.swaps) && l.swaps.every((w) => isObject(w) && Object.keys(w).length === 2 && intIn(w.from, 1) && intIn(w.to, 1))));
 
 /**

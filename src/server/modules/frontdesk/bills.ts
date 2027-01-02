@@ -142,10 +142,12 @@ export interface PostOptions {
    */
   toRoom?: (tx: Tx) => Promise<string>;
   /**
-   * 送到这张手牌开着的桌（平板刷手牌开的台，试营业前排查 2026-12-31）：出品单写哪张桌，与平板自己下单同一个口径；账照旧只记在手牌上。
-   * sessionId 是点单页提交上来的那次开台，算进摘要；没带、单里有餐厅的菜自动带上的不算。桌名在来访锁住以后才查（刚转了台写新桌名）
+   * 送到桌上，账照旧只记在手牌上；出品单写哪张桌，与平板自己下单同一个口径。桌名在来访锁住以后才查（刚转了台写新桌名）：
+   *   · 这张手牌开着的桌（平板刷手牌开的台，试营业前排查 2026-12-31）：sessionId 是点单页提交上来的那次开台，算进摘要；
+   *     没带、单里有餐厅的菜自动带上的不算；
+   *   · 自助桌（店主 2027-01-02 MX14，另收费的酒水）：buffetTableId 是点单页选的桌，算进摘要；桌开着的话带回是哪次自助开台
    */
-  toTable?: { sessionId?: number; name: (tx: Tx) => Promise<string> };
+  toTable?: { sessionId?: number; buffetTableId?: number; at: (tx: Tx) => Promise<DeliverTable> };
   /**
    * 发卡台「加项目」（8.1.17 BW-3，docs/FRONTDESK_V8117.md 第 3 节）：进厨房的菜按出品口的下单权限逐行核对（与点单页同一个函数 assertOrderOutlets），
    * 不进厨房的项目不受影响。点单页在事务外已经核对过；钟房、渠道入口、平板点餐不带
@@ -165,6 +167,12 @@ export interface PostOptions {
 
 export type PostInputParsed = z.output<typeof PostInput>;
 
+/** 出品单上「送到哪张桌」：桌名；自助桌开着台的带上是哪次自助开台 */
+export interface DeliverTable {
+  name: string;
+  buffetSessionId?: number | null;
+}
+
 /** 这一次挂账的编号与摘要；渠道入口（小程序扫码点餐，v0.7.28）另带限制 */
 export interface PostTxMeta {
   key: string;
@@ -182,6 +190,8 @@ export interface PostTxMeta {
    * 编号记成 visit_incident（查回、作废都按那一类），不带时与以前完全一样
    */
   opType?: 'bill_post' | 'visit_incident' | 'room_order_water' | 'room_order_fruit' | 'meal_entry';
+  /** 自助桌的一单拆成两张账（buffet-drinks.ts，店主 2027-01-02）：编号由调用方记一次，这里不记。别的入口不带，照旧在这里记 */
+  keyless?: true;
 }
 
 export interface PostedLine {
@@ -216,6 +226,7 @@ export async function postCharges(deps: Deps, visitId: number, raw: PostInputDat
     ...(bookingId === undefined ? {} : { bookingId }),
     ...(options.toRoom ? { toRoom: true } : {}),
     ...(options.toTable?.sessionId ? { tagTable: options.toTable.sessionId } : {}),
+    ...(options.toTable?.buffetTableId ? { deliverTable: options.toTable.buffetTableId } : {}),
   });
   // 补录纸质单：明细按纸质单上的实际时间登记（营业日按实际时间归属）；带出单员的是补单（8.2.3），只有挂账能补单
   const backfill = resolveBackfill(input.backfill, ctx.actor, undefined, 'charges');
@@ -259,7 +270,8 @@ export async function postChargesTx(tx: Tx, deps: Deps, visitId: number, input: 
     SELECT id, status, amount_cents, line_count FROM bills WHERE id = ${visit.billId} FOR UPDATE`;
   if (bill!.status !== 'open') throw conflict('BILL_CLOSED', '账单已结束，不能再挂账');
   // 送到客房：来访锁住以后才查住哪间（读入住单不加锁）；没在住的在这里拒绝
-  const deliverTo = meta.deliverTo ?? (options.toRoom ? await options.toRoom(tx) : await options.toTable?.name(tx));
+  const toTable = await options.toTable?.at(tx);
+  const deliverTo = meta.deliverTo ?? (options.toRoom ? await options.toRoom(tx) : toTable?.name);
   // 项目价格以服务端为准，按所选价格档计价；只限某一性别的项目（如私汤木桶浴仅女宾）按客人分区核对
   const items = await loadPricedItems(
     tx,
@@ -552,6 +564,7 @@ export async function postChargesTx(tx: Tx, deps: Deps, visitId: number, input: 
     orderNote: input.orderNote,
     deliverRoom: input.deliverRoom,
     fromChannel: meta.deliverTo !== undefined || !!channel,
+    buffetSessionId: toTable?.buffetSessionId,
   });
   await tx`
     UPDATE bills SET amount_cents = amount_cents + ${total}, line_count = line_count + ${lines.length} WHERE id = ${bill!.id}`;
@@ -602,7 +615,7 @@ export async function postChargesTx(tx: Tx, deps: Deps, visitId: number, input: 
       if (passes.length && cfg.passItem?.id === passId) await zero(passes, MANUAL_PASS_REASON);
     }
   }
-  await saveKey(tx, key, meta.opType ?? 'bill_post', requestHash, visit.id, ctx.actor.id);
+  if (!meta.keyless) await saveKey(tx, key, meta.opType ?? 'bill_post', requestHash, visit.id, ctx.actor.id);
   await writeAudit(tx, {
     staffId: ctx.actor.id,
     action: 'frontdesk_post',

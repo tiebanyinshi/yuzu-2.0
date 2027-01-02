@@ -1,6 +1,6 @@
 // 8.1.6 平板电子菜单与工作台的二次整改（docs/EMENU.md 第 15 节，docs/HANDOFF_V816.md）的浏览器验收。只在「门店电脑」这一组跑，
 // 平板那一段另开小米平板 6S Pro 12.4 大小的窗口（1355 × 903，3:2，HyperOS 默认显示大小）：
-//   ① 铺满屏幕（出血）：起始页的底、压暗层、抽屉、菜品大图铺到屏幕边，点两边与点压暗层一样；菜单页左右不露出相邻的页；
+//   ① 铺满屏幕（出血）：欢迎页的底（2027-01-02 起只有工作台预览有，在 ③ 里核对）、压暗层、抽屉、菜品大图铺到屏幕边，点两边与点压暗层一样；菜单页左右不露出相邻的页；
 //      大图开着时右上角四样照常能点、能切语言（合成菜单，只读）；
 //   ② 英文补齐：服务员那一步英文在上、中文在下；门店系统的拒绝按拒绝码给英文（合成接口，写请求不到门店系统）；
 //   ③ 菜品大图单独一层：设计师在菜单页上加的装饰压不到大图上（预览码打开草稿，只读）；
@@ -12,7 +12,7 @@ import { expect, test, type Browser, type Page } from '@playwright/test';
 import { getJson } from './api';
 import type { EmenuMenu } from '../src/shared/emenu';
 import { defaultStudioDoc, DocSchema, EMENU_HEADER_LAYOUT, findSlotDef, resolveSlot, slotDefault, slotSpot, type EmenuSlotMode, type StudioDoc, type StudioState } from '../src/shared/studio';
-import { enterPreview, enterViaDesk, fillOpen, tapWelcome, handTable, mockDesk, unlockDesk } from './emenu-tablet';
+import { enterPreview, enterViaDesk, expectDesk, fillSeat, mockDesk } from './emenu-tablet';
 import { passPortal } from './portal';
 
 const PASSWORD = 'yuzu2026';
@@ -132,7 +132,7 @@ async function xiaomiPad(
   return { ctx, page };
 }
 
-/** 平板：选桌页解锁、点桌、欢迎页填手牌人数；工作台预览（?studio=）直接欢迎页 */
+/** 平板：选桌页点桌、填手牌和人数，马上进菜单；工作台预览（?studio=）是欢迎页点一下 */
 async function enterMenu(page: Page) {
   if (new URL(page.url()).searchParams.has('studio')) await enterPreview(page);
   else await enterViaDesk(page);
@@ -151,6 +151,44 @@ const topAt = (page: Page, x: number, y: number) =>
 const within = (page: Page, x: number, y: number, testId: string) =>
   page.evaluate(([px, py, id]) => !!document.elementFromPoint(px as number, py as number)?.closest(`[data-testid="${id}"]`), [x, y, testId] as const);
 
+/**
+ * 一屏（不给 testId 就是开着的弹窗）放不放得下：整页与里面能滚的每一块都不出滚动条，按钮、输入框都完整在屏幕里、
+ * 不小于 44 像素、字不被截，输入框的字不小于 16 像素（小了 iPad 一点就自动放大）。答复不对的地方，空的就是都对
+ */
+const layoutProblems = (page: Page, testId?: string) =>
+  page.evaluate((id) => {
+    const root = document.querySelector<HTMLElement>(id ? `[data-testid="${id}"]` : '[role=dialog]');
+    if (!root) return ['没有这一屏'];
+    const out: string[] = [];
+    const doc = document.documentElement;
+    if (doc.scrollWidth > innerWidth + 1 || doc.scrollHeight > innerHeight + 1 || scrollX || scrollY) out.push(`整页能滚：${doc.scrollWidth}×${doc.scrollHeight}`);
+    if ((window.visualViewport?.scale ?? 1) !== 1) out.push('页面被放大');
+    for (const el of [root, ...root.querySelectorAll<HTMLElement>('*')]) {
+      const style = getComputedStyle(el);
+      const name = el.dataset.testid ?? el.getAttribute('aria-label') ?? (el.getAttribute('class') ?? el.tagName).slice(0, 40);
+      if (/auto|scroll/.test(style.overflowY) && el.scrollHeight > el.clientHeight + 1) out.push(`${name} 上下能滚`);
+      if (/auto|scroll/.test(style.overflowX) && el.scrollWidth > el.clientWidth + 1) out.push(`${name} 左右能滚`);
+      if (!el.matches('button, input')) continue;
+      const r = el.getBoundingClientRect();
+      if (r.left < -0.5 || r.top < -0.5 || r.right > innerWidth + 0.5 || r.bottom > innerHeight + 0.5) out.push(`${name} 出了屏幕`);
+      // 看着小的（弹窗的「关闭」）把接手指的范围往外放了：按中心往外 21 像素四个方向真的点得到才算
+      const [cx, cy] = [r.left + r.width / 2, r.top + r.height / 2];
+      const hit = [
+        [cx - 21, cy],
+        [cx + 21, cy],
+        [cx, cy - 21],
+        [cx, cy + 21],
+      ].every(([x, y]) => el.contains(document.elementFromPoint(x!, y!)));
+      if ((r.width < 43.5 || r.height < 43.5) && !hit) out.push(`${name} 太小：${Math.round(r.width)}×${Math.round(r.height)}`);
+      const text = document.createRange();
+      text.selectNodeContents(el);
+      const t = text.getBoundingClientRect();
+      if (el.matches('button') && (t.left < r.left - 1 || t.right > r.right + 1 || t.top < r.top - 1 || t.bottom > r.bottom + 1)) out.push(`${name} 的字被截`);
+      if (el.matches('input') && parseFloat(style.fontSize) < 16) out.push(`${name} 字号 ${style.fontSize}`);
+    }
+    return out;
+  }, testId);
+
 /** 把工作台的草稿放回内置的默认版面 */
 async function resetDraft(page: Page) {
   const s = await getJson<StudioState>(page, '/api/studio/emenu');
@@ -163,15 +201,12 @@ test.describe('8.1.6 平板电子菜单与工作台的二次整改', () => {
     const { ctx, page } = await xiaomiPad(browser, baseURL);
     try {
       await page.goto('/emenu');
-      await handTable(page);
+      await enterViaDesk(page);
       // 舞台照旧是 1024 × 768 等比放大、居中；左右各多出约 64 设计像素（出血）
       const stage = (await page.locator('[data-emenu-stage]').boundingBox())!;
       expect(stage.x).toBeCloseTo(LEFT, 0);
       expect(stage.width).toBeCloseTo(1024 * SCALE, 0);
       expect(Number(await page.locator('[data-emenu-stage]').getAttribute('data-bleed-x'))).toBeCloseTo(LEFT / SCALE, 0);
-      // 起始页：点两边空出来的地方与点中间一样，开始点餐
-      expect(await within(page, 8, 450, 'emenu-start')).toBe(true);
-      await tapWelcome(page);
 
       // 菜单页：两边是底色，不露出相邻的页
       expect(await page.evaluate(() => !!document.elementFromPoint(8, 450)?.closest('[data-page]'))).toBe(false);
@@ -230,9 +265,8 @@ test.describe('8.1.6 平板电子菜单与工作台的二次整改', () => {
     });
     try {
       await page.goto('/emenu');
-      await handTable(page);
+      await enterViaDesk(page);
       await page.getByTestId('emenu-lang').click();
-      await tapWelcome(page);
       await page.getByTestId('emenu-add-2').click();
       await page.getByTestId('emenu-order-open').click();
       await page.getByTestId('emenu-submit').click();
@@ -261,6 +295,10 @@ test.describe('8.1.6 平板电子菜单与工作台的二次整改', () => {
       const box = (await notice.boundingBox())!;
       expect(box.y + box.height).toBeLessThanOrEqual(XIAOMI.height);
       expect(posts).toBe(2);
+      // 明确没下成：菜还在「未下单」里，改了再下
+      await notice.getByTestId('emenu-notice-ok').click();
+      await expect(page.getByTestId('emenu-drawer')).toBeVisible();
+      await expect(page.getByTestId('emenu-order-count')).toHaveText('1');
     } finally {
       await ctx.close();
     }
@@ -277,6 +315,9 @@ test.describe('8.1.6 平板电子菜单与工作台的二次整改', () => {
       const { code } = await send<{ code: string }>(page, 'post', '/api/studio/emenu/preview-code', { doc });
       await page.goto(`/emenu?studio=${code}`);
       await expect(page.getByTestId('emenu-studio-preview')).toBeVisible();
+      // 欢迎页铺到屏幕边：点两边空出来的地方与点中间一样
+      await expect(page.getByTestId('emenu-start')).toBeVisible();
+      expect(await within(page, 8, 450, 'emenu-start')).toBe(true);
       await enterMenu(page);
       // 装饰本来不接点按（点下去落到下面的菜上）；量叠放的先后时只让这一行字接点按
       const decoText = page.getByText('E2E 装饰', { exact: true });
@@ -310,8 +351,7 @@ test.describe('8.1.6 平板电子菜单与工作台的二次整改', () => {
       const { ctx, page } = await xiaomiPad(browser, baseURL, undefined, c.textSize, { viewport: c.viewport, images });
       try {
         await page.goto('/emenu');
-        await handTable(page);
-        await tapWelcome(page);
+        await enterViaDesk(page);
         await page.getByTestId('emenu-photo-1').click();
         await expect(page.getByTestId('emenu-detail')).toHaveCount(0);
         await page.getByTestId('emenu-name-1').click();
@@ -410,6 +450,8 @@ test.describe('8.1.6 平板电子菜单与工作台的二次整改', () => {
       const pad = await xiaomiPad(browser, baseURL, undefined, rules.textSize);
       try {
         await pad.page.goto(`/emenu?studio=${code}`);
+        // 预览的版面取回来了才量：欢迎页先按默认版面画，点得快时量到的是没改过的顶栏
+        await expect(pad.page.getByTestId('emenu-studio-preview')).toBeVisible();
         await enterMenu(pad.page);
         const b = (await pad.page.getByTestId('emenu-search-open').boundingBox())!;
         expect(b.x).toBeCloseTo(LEFT + searchX * SCALE, 0);
@@ -425,8 +467,8 @@ test.describe('8.1.6 平板电子菜单与工作台的二次整改', () => {
     }
   });
 
-  // 重点观察：iPad Pro 11 英寸（第一代，1194×834 / Safari 1194×760 / 竖屏 834×1194）电子菜单与选桌页自适应不回归；到期 2027-02-26
-  test('iPad Pro 11 英寸（第一代）：横屏全屏、Safari 矮视口、竖屏引导与选桌页防缩放自适应（合成菜单，只读）', async ({ browser, baseURL }, info) => {
+  // 重点观察：iPad Pro 11 英寸（第一代，1194×834 / Safari 1194×760 / 竖屏 834×1194）电子菜单与选桌页（选区域、选桌、手牌和人数）自适应不回归；到期 2027-02-26
+  test('iPad Pro 11 英寸（第一代）：横屏全屏、Safari 矮视口、竖屏引导，选区域、选桌、手牌和人数三屏不缩放、不滚、不裁切（合成菜单，只读）', async ({ browser, baseURL }, info) => {
     test.skip(info.project.name !== '门店电脑', '另开 iPad Pro 11 英寸（第一代）窗口验证，只跑一次');
     const IPAD_LAND = { width: 1194, height: 834 };
     const IPAD_SAFARI = { width: 1194, height: 760 };
@@ -436,19 +478,40 @@ test.describe('8.1.6 平板电子菜单与工作台的二次整改', () => {
 
     const { ctx, page } = await xiaomiPad(browser, baseURL, undefined, 'large', { viewport: IPAD_LAND });
     try {
+      await mockDesk(page, ['A01', 'A02', 'Z1'], { buffet: ['Z1'] });
       await page.goto('/emenu');
-      // 选桌页锁屏与解锁：无横向滚动，搜索框字号 >= 16px（不触发 iPadOS Safari 自动放大）
-      await expect(page.getByTestId('emenu-desk-locked')).toBeVisible();
-      expect(await page.evaluate(() => document.documentElement.scrollWidth <= window.innerWidth + 1)).toBe(true);
-      await unlockDesk(page);
-      expect(await page.evaluate(() => document.documentElement.scrollWidth <= window.innerWidth + 1)).toBe(true);
-      const searchFont = await page.getByTestId('emenu-desk-search').evaluate((el) => Number.parseFloat(getComputedStyle(el).fontSize));
-      expect(searchFont).toBeGreaterThanOrEqual(16);
+      // 打开就是选区域，不输密码。选区域 → 选桌 → 手牌和人数：三种视口各看一遍，都不出滚动条、不裁切、手指按得准，
+      // 输入框字号 >= 16px（不触发 iPadOS Safari 自动放大）
+      for (const viewport of [IPAD_LAND, IPAD_SAFARI, IPAD_PORT]) {
+        const size = `${viewport.width}×${viewport.height}`;
+        await page.setViewportSize(viewport);
+        await expectDesk(page, 'zones');
+        await expect(page.getByTestId('emenu-desk-zone-2')).toBeVisible();
+        expect(await layoutProblems(page, 'emenu-desk'), `${size} 选区域`).toEqual([]);
 
-      // 开台进欢迎页与菜单页：舞台按 1194×834 精确居中，左右出血约 37.8 设计像素，不显示竖屏提示
+        await page.getByTestId('emenu-desk-zone-1').click();
+        await expectDesk(page, 'tables');
+        await expect(page.getByTestId('emenu-desk-table-A02')).toBeVisible();
+        expect(await layoutProblems(page, 'emenu-desk'), `${size} 选桌`).toEqual([]);
+
+        await page.getByTestId('emenu-desk-table-A01').click();
+        await expect(page.getByTestId('emenu-desk-seat')).toBeVisible();
+        expect(await layoutProblems(page), `${size} 手牌和人数`).toEqual([]);
+        // 没填就点：提示出来以后照样放得下
+        await page.getByTestId('emenu-desk-seat-ok').click();
+        await expect(page.getByTestId('emenu-desk-seat-error')).toBeVisible();
+        expect(await layoutProblems(page), `${size} 手牌和人数（有提示）`).toEqual([]);
+        await page.keyboard.press('Escape');
+        await expect(page.getByTestId('emenu-desk-seat')).toHaveCount(0);
+        await page.getByTestId('emenu-desk-change-zone').click();
+      }
+
+      // 填手牌人数直接进菜单页：舞台按 1194×834 精确居中，左右出血约 37.8 设计像素，不显示竖屏提示
+      await page.setViewportSize(IPAD_LAND);
+      await page.getByTestId('emenu-desk-zone-1').click();
       await page.getByTestId('emenu-desk-table-A01').click();
-      await fillOpen(page);
-      await expect(page.getByTestId('emenu-start')).toBeVisible();
+      await fillSeat(page);
+      await expect(page.getByTestId('emenu-header')).toBeVisible();
       await expect(page.getByTestId('emenu')).toHaveAttribute('data-orientation', 'landscape');
       await expect(page.getByTestId('emenu-portrait-hint')).toHaveCount(0);
       const stage = (await page.locator('[data-emenu-stage]').boundingBox())!;
@@ -456,8 +519,7 @@ test.describe('8.1.6 平板电子菜单与工作台的二次整改', () => {
       expect(stage.width).toBeCloseTo(1024 * scale11, 0);
       expect(Number(await page.locator('[data-emenu-stage]').getAttribute('data-bleed-x'))).toBeCloseTo(left11 / scale11, 0);
 
-      // 进菜单页：全屏锁定禁止上下滑动（仅允许左右翻页），订单抽屉铺到 1194 右沿，自定义备注与搜索框字号均 >= 16px
-      await tapWelcome(page);
+      // 菜单页：全屏锁定禁止上下滑动（仅允许左右翻页），订单抽屉铺到 1194 右沿，自定义备注与搜索框字号均 >= 16px
       expect(await page.evaluate(() => document.documentElement.classList.contains('emenu-page-lock'))).toBe(true);
       expect(await page.evaluate(() => document.documentElement.scrollHeight <= window.innerHeight + 1 && window.scrollY === 0)).toBe(true);
       expect(await page.getByTestId('emenu-strip').evaluate((el) => getComputedStyle(el).touchAction)).toBe('none');

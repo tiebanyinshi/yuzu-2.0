@@ -53,7 +53,7 @@ test('按房号找到客人、那间房没开放点单：选人这一刻就说�
   ] satisfies DiningGuest['roomClosed'];
   await step('休息床一处都没开：水吧、果吧改敲手牌，餐厅的菜要选桌台；人照样选中（看点菜单、催菜用得着）', async () => {
     const r = await enter('dining.staff', { code: 'R201', byRoom: guest({ roomClosed: rest }) });
-    expect(r.said).toEqual(['房 R201 没有开放餐饮、水吧、果吧点单｜水吧、果吧改敲手牌 A8061 就能下；餐饮要选桌台点']);
+    expect(r.said).toEqual(['房 R201 没有开放餐饮、水吧、果吧点单｜水吧、果吧改敲手牌 A8061 就能下；餐饮的菜要选桌台点，酒水改敲手牌 A8061 就能下']);
     expect(r.t).toMatchObject({ kind: 'guest', g: { visitId: 7 } });
   });
   await step('吧台只说水吧、果吧；敲的号没当手牌对上、服务端当房号找到的（byTag）一样', async () => {
@@ -64,9 +64,11 @@ test('按房号找到客人、那间房没开放点单：选人这一刻就说�
   await step('点单页一直写着、下单键上写的也是这一句：只说单里有的那几处；下得了的不写（原来照样能按，下了才被拒）', () => {
     const g = guest({ roomClosed: rest }).value;
     const line = (outlet: 'restaurant' | 'water' | 'fruit') => ({ dish: { outlet } });
-    expect(closedText(g)).toEqual({ title: '房 R201 没有开放餐饮、水吧、果吧点单', how: '水吧、果吧改敲手牌 A8061 就能下；餐饮要选桌台点', all: true });
+    expect(closedText(g)).toEqual({ title: '房 R201 没有开放餐饮、水吧、果吧点单', how: '水吧、果吧改敲手牌 A8061 就能下；餐饮的菜要选桌台点，酒水改敲手牌 A8061 就能下', all: true });
     expect(closedProblem({ kind: 'guest', g }, [line('water')])).toBe('房 R201 没有开放水吧点单：水吧改敲手牌 A8061 就能下');
-    expect(closedProblem({ kind: 'guest', g }, [line('water'), line('restaurant')])).toBe('房 R201 没有开放餐饮、水吧点单：水吧改敲手牌 A8061 就能下；餐饮要选桌台点');
+    expect(closedProblem({ kind: 'guest', g }, [line('water'), line('restaurant')])).toBe('房 R201 没有开放餐饮、水吧点单：水吧改敲手牌 A8061 就能下；餐饮的菜要选桌台点，酒水改敲手牌 A8061 就能下');
+    // 单里餐厅的只有酒水（2027-01-02 起谁点都不用选桌）：改敲手牌就行，不叫他选桌
+    expect(closedProblem({ kind: 'guest', g }, [{ dish: { outlet: 'restaurant', group: '酒水' } }])).toBe('房 R201 没有开放餐饮点单：餐饮改敲手牌 A8061 就能下');
     const water = guest({ roomClosed: rest.slice(0, 1) }).value;
     expect(closedProblem({ kind: 'guest', g: water }, [line('water'), { dish: null }])).toBeNull();
     expect(closedText(water)!.all).toBe(false);

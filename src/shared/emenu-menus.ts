@@ -9,6 +9,7 @@
 import { MEAL_PERIOD_KEYS, MEAL_PERIOD_LABELS, type MealPeriod, type MealPeriodKey } from './dining-meals';
 import { DISH_SHEET_ROOMS } from './dish-sheet';
 import { menuNameLines, tabletNameOf } from './dish-media-sheet';
+import type { EmenuOrderedLine } from './emenu';
 
 export const EMENU_MENU_MAX_NAME = 16;
 export const EMENU_MENU_MAX_NAME_EN = 32;
@@ -161,8 +162,59 @@ export interface TabletTable {
   sessionId?: number;
 }
 export interface TabletTables {
-  menuId: number;
+  /** 按菜单列的（?menu=，升级时还开着的旧页面）：哪一份 */
+  menuId?: number;
+  /** 按位置列的（?zone=，店主 2027-01-02 起的选桌页）：哪个位置 */
+  zone?: { id: number; name: string; buffet: boolean };
   tables: TabletTable[];
+}
+
+// ───────────────────────── 平板免密选区（店主 2027-01-02，docs/EMENU_BUFFET_DRINKS.md 第 2 节） ─────────────────────────
+
+/** 选区域（GET /api/emenu/zones）：启用、有桌的出餐位置（包房不在这里），各带这一餐能用的菜单 */
+export interface TabletZone {
+  id: number;
+  name: string;
+  /** 自助位置：酒水另收费、别的菜 ¥0 */
+  buffet: boolean;
+  /** 能点的桌几张 */
+  tables: number;
+  /** 这一餐这个位置能用的菜单：一份直接用，几份让服务员选，一份都没有的点不进去 */
+  menus: TabletMenus['menus'];
+}
+export interface TabletZones {
+  /** 这一餐（两段之间算下一段）；餐饮设置一段都没有的为 null */
+  meal: TabletMenus['meal'];
+  zones: TabletZone[];
+}
+
+/**
+ * 填好手牌以后的核对（GET /api/emenu/guest/verify?tag=&tableId=）：只读，不开台。只回「在店、是哪张、这张桌能用」，
+ * 不带消费（平板在客人手上，谁都能试手牌号，MX5）
+ */
+export interface TabletSeatCheck {
+  visitId: number;
+  tagCode: string;
+  tableId: number;
+  tableName: string;
+  buffet: boolean;
+  /** 这张桌现在开着（人数照它记的）；没开的下单那一刻才开（MX3） */
+  open: boolean;
+  /** 开着的这张桌记的人数；没开的为 null */
+  guests: number | null;
+  /** 核对的这一刻（门店系统的钟）与桌台版本：下单时原样带回（seenAt、tableRevision），这之后清过台、换过台的不记 */
+  checkedAt: string;
+  tableRevision: string;
+}
+
+/** 已下单（POST /api/emenu/ordered、resume 里带的那一份）：输过点单密码才给（MX5） */
+export interface TabletOrdered {
+  /** 门店系统给的这一刻（「截至 18:30」） */
+  at: string;
+  /** 自助桌：这次开台点的自助菜品（都是 ¥0）；收费区的桌为 null */
+  table: { name: string; lines: EmenuOrderedLine[] } | null;
+  /** 记在这张手牌上的餐饮（别处点的也在，DC11）：照价与要付的 */
+  tag: { visitId: number; tagCode: string; lines: EmenuOrderedLine[]; total: number; due: number };
 }
 
 /** 选桌页点了用餐中的桌（POST /api/emenu/tables/:id/resume，服务员输点单密码）：接着给哪张手牌点 */
@@ -170,7 +222,11 @@ export interface TabletResume {
   tableName: string;
   buffet: boolean;
   guests: number | null;
-  tags: { visitId: number; code: string }[];
+  /** 这次开台点过单、还在店的手牌（自助桌可能有几张，也可能还没记过，空着的接着填手牌）；各带已下单 */
+  tags: { visitId: number; code: string; ordered?: TabletOrdered }[];
+  /** 核对的这一刻与桌台版本：和填手牌核对给的一样，下单时原样带回 */
+  checkedAt: string;
+  tableRevision: string;
 }
 
 /** 平板开台（POST /api/emenu/tables/:id/open，第 E3 批第三步）：开好的这次台；收费区的桌连着手牌，自助餐区的没有 */

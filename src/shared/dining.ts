@@ -256,6 +256,13 @@ const isDrinkGroup = (group: string): boolean => DRINK_GROUP_WORDS.test(group) &
 /** 餐厅的酒水（「在餐厅下单（仅酒水）」「退菜：餐厅酒水」管的就是这些）；水吧、果吧的不算 */
 export const isRestaurantDrinkSlot = (s: DiningSlot): boolean => s.outlet === 'restaurant' && isDrinkGroup(s.group);
 
+/**
+ * 自助桌上也要另收费的菜（店主 2027-01-02 MX6、MX8，docs/EMENU_BUFFET_DRINKS.md 第 3.1 节）：餐厅的酒水。
+ * 自助桌上这些照原价记客人手牌，别的菜折成 0。平板、点单页、桌台页、后台提示与入账都只认这一个函数，
+ * 以后水吧、果吧的饮品也要收，只改这里
+ */
+export const isBuffetExtraChargeSlot = (s: DiningSlot): boolean => isRestaurantDrinkSlot(s);
+
 /** 显示用：「餐厅 · 酒水」「果吧」 */
 export const slotLabel = (s: DiningSlot): string => (s.group ? `${DINING_OUTLET_LABELS[s.outlet]} · ${s.group}` : DINING_OUTLET_LABELS[s.outlet]);
 
@@ -832,6 +839,25 @@ export interface TableSessionDetail {
   parkKind?: 'park' | 'close';
   /** 餐厅第 3 批：buffet 自助桌（菜不收钱、吃完清台不经收银），regular 收费台；tag 平板刷手牌开的台（明细是这一桌记在手牌账单上的菜，桌台账单是空的） */
   kind?: 'regular' | 'buffet' | 'tag';
+  /**
+   * 自助桌（kind = buffet，店主 2027-01-02 MX6）：这一桌另收费的酒水，记在各位客人的手牌账单上、离店一起结。
+   * 桌台账单（lines、amount）里没有它们，这里只给看；要退到前台按手牌退。没有的不带
+   */
+  tagDrinks?: TableTagDrink[];
+}
+
+/** 自助桌上记在客人手牌上的一条酒水（加料各一条） */
+export interface TableTagDrink {
+  lineId: number;
+  tagCode: string;
+  name: string;
+  quantity: number;
+  /** 要付的（分，扣掉优惠的） */
+  amount: number;
+  status: 'active' | 'voided';
+  /** 还差几份没上 */
+  pending: number;
+  postedAt: string;
 }
 
 /** 桌台结账前核对（只读） */

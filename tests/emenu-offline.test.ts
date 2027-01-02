@@ -74,7 +74,8 @@ beforeAll(async () => {
   expect(dev.status, JSON.stringify(dev.body)).toBe(200);
   await checkDevicesOnce(ctx);
   expect((await api(ctx.app, ctx.owner, 'PUT', '/api/admin/dining/rules', { enabled: true, tablesEnabled: true, clearAfterCheckout: false })).status).toBe(200);
-  expect((await rules({ enabled: true })).status).toBe(200);
+  // 点单密码 2027-01-02 起默认要（MX4）：这一份不测它，关掉
+  expect((await rules({ enabled: true, requirePin: false })).status).toBe(200);
   const st = await api(ctx.app, ctx.owner, 'POST', '/api/admin/dining/stations', { name: '中厨', printerDeviceId: dev.body.id });
   expect(st.status, JSON.stringify(st.body)).toBe(200);
   const stationId = st.body.stations.find((s: { name: string }) => s.name === '中厨').id;

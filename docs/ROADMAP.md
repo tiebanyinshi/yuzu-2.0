@@ -1,5 +1,7 @@
 # 柚子 yuzu 推进路线（ROADMAP）
 
+**2027-01-02 · 平板免密选区点单与餐厅酒水另收费（MX1–MX20）**　平板打开不用密码，选区域、点桌、填手牌和人数就点菜，下单才输点单密码、才开台。餐厅酒水在哪个位置都按原价记手牌，自助桌一单记两张账。见[设计与验收](EMENU_BUFFET_DRINKS.md)。
+
 **2026-12-31 · 点单页临时项目（TM1–TM7）**　菜单上没有的，点单页按 F6 敲名称和价格就能加进这一单，挂手牌、桌台都行，照常进厨房。沿用「手动输入消费金额」权限，不改表。见[点单接口第 4 项](FRONTLINE_ORDER_API.md)。
 
 **2026-12-31 · 门店自动回连（WL3、WL4）**　断网恢复或升级结束后，收银、充值、交班和待确认查回优先，其他工作台和客屏分批自动恢复。无需现场分组。见[断网与升级保护](RESILIENCE_V813.md)。
@@ -194,6 +196,7 @@ R1 是首个正式版本的范围（前台收银、会员储值、交班日结�
 - [#384 登记](https://github.com/tiebanyinshi/yuzu-2.0/issues/384#issuecomment-8288406790) · 团购券抵几项除不尽、剩下的整单免掉时结不了账（店主 2027-01-01 让排查），`1200_snapshot_coupon_floor.sql`：照 1169 的定义重建 `yuzu_snapshot_checkout_items`，只改券摊到各行的取整——先舍去零头、差的几分按固定先后各补 1 分，合计正好等于券抵的。不加列、不加约束、不改已写好的结账快照，只影响以后的结账。回滚见 [1200](rollback/1200_snapshot_coupon_floor.down.sql)（换回 1169 的定义）。
 - [#384 登记](https://github.com/tiebanyinshi/yuzu-2.0/issues/384#issuecomment-8297812723) · 水吧杯贴按档口分机出纸与包房/平板多档口各出总单（店主 2027-01-01，[硬件](HARDWARE.md) 第 11.4 节），`1201_cup_label_station_printers.sql` 新增 `cup_label_station_printers`（按门店与水吧/果吧档口绑定独立标签打印机，外键先 `NOT VALID`），为 `cup_label_tickets` 加可空列 `station_id` 并将唯一索引扩为 `(store_id, order_no, coalesce(station_id, 0::bigint))`、更新 `yuzu_cup_label_guard()` 保护 `station_id`；`1202_cup_label_station_printers_validate.sql` 无事务 `VALIDATE`。不改已有数据与账本。回滚见 [1202](rollback/1202_cup_label_station_printers_validate.down.sql)、[1201](rollback/1201_cup_label_station_printers.down.sql)。
 - [#384 登记](https://github.com/tiebanyinshi/yuzu-2.0/issues/384#issuecomment-8300389148) · 询价定标的家数只数有凭据的（店主 2027-01-02，JD6，[设计](ERP_PURCHASING.md) 第 6 节），`1203_sourcing_quote_images.sql`、`1204_sourcing_quote_images_validate.sql`：`sourcing_quotes` 加一列 `image_ids`（采购登记的报价附的截图，图片本体在 `erp_images`，默认空，最多 9 张），CHECK 先 `NOT VALID` 再校验。不改已有报价，已经定标的询价单不重算。回滚见 [1203](rollback/1203_sourcing_quote_images.down.sql)、[1204](rollback/1204_sourcing_quote_images_validate.down.sql)。
+- [#384 登记](https://github.com/tiebanyinshi/yuzu-2.0/issues/384#issuecomment-8303185839) · 平板免密选区点单与全区域酒水另收费（店主 2027-01-02，MX1–MX20，[设计](EMENU_BUFFET_DRINKS.md) 第 4.5 节），`1205_emenu_buffet_drinks.sql`、`1206_emenu_buffet_drinks_validate.sql`：`emenu_orders` 加两列可空的 `drinks_total`（另收费酒水合计）、`drinks_order_no`（酒水那张出品单号），放宽归属约束，自助桌带手牌的单来访和开台都记；`table_sessions.visit_id` 放宽到自助桌可有可无；`kitchen_items` 加可空列 `buffet_session_id`（酒水是哪次自助开台点的），外键与 CHECK、索引在 `1206` 校验和建；设置 `emenu_rules.requirePin` 存成「不要」的改成「要」，全公司和各门店都改（MX4）。约束先 `NOT VALID` 再校验，不改已有单据与账本。已有自助桌带手牌的单时回滚中止。回滚见 [1206](rollback/1206_emenu_buffet_drinks_validate.down.sql)、[1205](rollback/1205_emenu_buffet_drinks.down.sql)。
 
 ## 8. 店主决策（2026-10-29 已签认）
 

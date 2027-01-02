@@ -96,7 +96,8 @@ export function TabletOpsCard() {
         {row(
           '平板点餐',
           <>
-            开启后「点餐平板」账号登录直接进点餐页，客人翻菜单、加菜，核对手牌与桌号后下单（下面「点单密码」开着时还要服务员输密码确认），菜挂到手牌、进厨房屏。关闭时点餐页提示没有开启，其余与升级前一样。
+            开启后「点餐平板」账号登录直接进点餐页：选区域、选桌、填手牌和人数，客人翻菜单、加菜，下单时服务员输点单密码，菜进厨房。自助桌上的菜
+            ¥0，餐厅的酒水照原价记客人手牌。关闭时点餐页提示没有开启。
             {!data.diningEnabled && <b className="text-clay"> 餐饮功能还没开（上面的规则里），开了这里也用不了。</b>}
           </>,
           <OnOffSwitch ariaLabel="平板点餐" value={draft.enabled} onChange={(on) => set({ enabled: on })} on="开启" off="关闭" offFirst />,
@@ -104,20 +105,20 @@ export function TabletOpsCard() {
         {row(
           '点单密码',
           <>
-            <b>不要</b>（默认）：平板上核对手牌、桌号、人数后直接下单，这一单的经办人记这台平板登录的账号。
-            <b className="ml-1">要</b>：下单、重新提交、作废都要服务员输自己的 6 位点单密码，经办人记这位服务员（密码在「员工账号」里生成）。
-            <span className="text-clay"> 不要密码时，拿到平板的人知道一张在店手牌的号码就能往它上面点菜，平板请交给服务员或放在看得到的地方。</span>
+            平板打开不用密码就能选桌、填手牌、翻菜单，<b>下单这一步的密码是唯一的关口</b>。<b className="ml-1">要</b>
+            （默认）：下单、重新提交、作废都要服务员输自己的 6 位点单密码，经办人记这位服务员（密码在「员工账号」里生成）。
+            <b className="ml-1">不要</b>：核对手牌、桌号、人数后直接下单，经办人记这台平板登录的账号。
+            <span className="text-clay"> 不要密码时，拿到平板的人知道一张在店手牌的号码就能往它上面点菜、记酒水钱，平板请交给服务员或放在看得到的地方。</span>
             {draft.requirePin && data.pinHolders === 0 && <b className="text-clay"> 还没有员工设点单密码：开着时平板下不了单。</b>}
           </>,
           <OnOffSwitch ariaLabel="点单密码" value={draft.requirePin} onChange={(on) => set({ requirePin: on })} on="要" off="不要" offFirst />,
-          true,
         )}
         {row(
-          '平板开台',
+          '总是要密码的',
           <>
-            平板打开是锁着的选桌页：服务员输自己的点单密码解锁（不管上面「点单密码」要不要，都要有点单密码）、选这一餐的菜单，在选桌页点桌交给客人；下单后回到选桌页、锁着，选桌页 1
-            分钟没人动也自动锁。断网时锁着的选桌页上能点「断网点餐」，只填桌号点自助桌。
-            {data.pinHolders === 0 && <b className="text-clay"> 还没有员工设点单密码：平板解不了锁。</b>}
+            不管上面「点单密码」要不要，<b>清台、改人数、换手牌、看已下单、退出平板点餐</b>
+            都要服务员输自己的点单密码。下单后自动回到选桌页，这张桌在下单那一刻才开台，走开、刷新都不会留下空开台。断网时选桌页上能点「断网点餐」，只填桌号点自助桌的菜，酒水要等网通了再点。
+            {data.pinHolders === 0 && <b className="text-clay"> 还没有员工设点单密码：这几样都用不了，平板也退不出去。</b>}
           </>,
           <span className="text-[14px] text-ink-3" data-testid="dining-tablet-desk-pins">
             {data.pinHolders} 人设了点单密码

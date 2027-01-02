@@ -6,6 +6,7 @@
 //   ② 只读的操作：敲手牌号回车选中在店客人，对不上的号有提示；F8 点菜单就地问一句、Esc 退回；F6 临时项目问「名称 价格」、几个档口时问送到哪个，加进这一单，没权限的说清楚；
 //      敲菜名首字母搜菜、回车加进这一单、加减份数、F5 口味备注，Esc 按两次才清空（菜单用合成的菜，全程不下单）；
 //   ③ 完整流程（会点单，只在宽度 ≥ 1280 的项目里跑）：自己发一张牌、自己建一道专用菜 → 敲牌号 → 敲首字母加菜 → 回车下单 → F8 在点菜单里看到；临时项目自己开一桌，F6 加两份下单，记到桌上、点菜单里看得到；
+//   ③' 自助桌与酒水另收费（店主 2027-01-02，只在宽度 ≥ 1280 的项目里跑）：自助桌一单里有酒水先问记到哪张手牌、拆成两张账；按手牌点酒水不用选桌、可以写送到哪张自助桌；
 //   ④ 刷卡（需求方 2026-12-01，只在宽度 ≥ 1280 的项目里跑）：自己给三张空牌绑芯片号（E2EC4 开头）、发两张，键盘式读卡器快 / 慢两种滴卡，
 //      合成的菜、不下单，结束时撤销来访、解绑；
 //   ⑤ 三台目标设备的四个尺寸（docs/DEVICES.md）下不横向溢出（在门店电脑这一组里另开窗口，合成的菜，只读）；
@@ -19,11 +20,12 @@
 import { randomUUID } from 'node:crypto';
 import { expect, request, test, type APIRequestContext, type Browser, type BrowserContext, type Page } from '@playwright/test';
 import { getJson } from './api';
-import type { DiningAdmin, DiningMenu, DiningReceipt, DiningReceiptLine, MenuDish, PendingDish } from '../src/shared/dining';
+import type { DiningAdmin, DiningMenu, DiningReceipt, DiningReceiptLine, KitchenBoard, MenuDish, PendingDish } from '../src/shared/dining';
 import { formatYuan } from '../src/shared/money';
+import { cancelGuest, checkinGuests, clearPlace, patchDining, placeTables, sessionAt, tileOf, visitOf, type TagGuest } from './buffet-drinks';
 import { swipe } from './card-reader';
 import { closeOrderTable, ensureOrderTable } from './dining-table';
-import { ensureDish, offDish } from './dish-fixture';
+import { ensureDish, ensureStation, offDish, offStation } from './dish-fixture';
 import { expectFits } from './fits';
 import { navItem } from './nav';
 import { useKitchenScreen } from './kitchen-screen';
@@ -653,6 +655,132 @@ test.describe('前端线 · 点单（新版）· 临时项目下单', () => {
       if (station?.active) await owner.put(`/api/admin/dining/stations/${station.id}`, { data: { name: station.name, sortOrder: station.sortOrder, active: false } });
       await owner.dispose();
     }
+  });
+});
+
+// 店主 2027-01-02（docs/EMENU_BUFFET_DRINKS.md 第 6 节，MX6、MX14）：自助桌上的酒水照原价记客人手牌，按手牌点酒水不用选桌
+test.describe('前端线 · 点单（新版）· 自助桌与酒水另收费', () => {
+  test.skip(({ viewport }) => (viewport?.width ?? 0) < 1280, '会开台、点单的流程只在门店电脑尺寸执行一次');
+  test.setTimeout(120_000);
+  const AREA = 'E2E 点单自助区';
+  const TABLE = 'E2E自助点单桌';
+  const STATION = 'E2E 自助点单档口';
+  const FOOD = { name: 'E2E 自助炒时蔬', price: 2600, category: 'E2E 自助', slot: 'restaurant:餐饮' };
+  const BEER = { name: 'E2E 自助瓶装啤酒', price: 1800, category: 'E2E 自助酒水', slot: 'restaurant:酒水' };
+  let owner: APIRequestContext;
+  let restoreRules: (() => Promise<void>) | null = null;
+  let guest: TagGuest | null = null;
+  let food = 0;
+  let beer = 0;
+
+  test.beforeEach(async () => {
+    owner = await ownerApi();
+    restoreRules = await patchDining(owner, { tablesEnabled: true });
+    await placeTables(owner, AREA, [TABLE], true);
+    const stationId = await ensureStation(owner, STATION);
+    food = await ensureDish(owner, { ...FOOD, stationId });
+    beer = await ensureDish(owner, { ...BEER, stationId });
+    guest = (await checkinGuests(owner, 1, 'E2E 自助酒水'))[0]!;
+  });
+  test.afterEach(async () => {
+    // 按尺寸跳过的用例不跑上面那一步，这一步照样会来：什么都没建，不用收
+    if (!restoreRules) return;
+    await clearPlace(owner, AREA, [TABLE]);
+    if (guest) await cancelGuest(owner, guest);
+    guest = null;
+    await offDish(owner, FOOD.name);
+    await offDish(owner, BEER.name);
+    await offStation(owner, STATION);
+    await restoreRules?.();
+    restoreRules = null;
+    await owner.dispose();
+  });
+
+  test('自助桌一单里有菜有酒水：下单键写「自助 ¥0 · 酒水 ¥36.00」，先问记到哪张手牌（Esc 不下），答了才下，带酒水合计，拆成桌上 ¥0 与手牌两张账', async ({ page }) => {
+    const g = guest!;
+    await send(owner, 'post', '/api/dining/tables/open', { clientKey: randomUUID(), tableId: (await tileOf(owner, TABLE)).id, guests: 2 });
+    await login(page, 'xiaozhou');
+    const bodies: Record<string, unknown>[] = [];
+    page.on('request', (r) => {
+      if (r.method() === 'POST' && /\/api\/dining\/tables\/sessions\/\d+\/orders$/.test(new URL(r.url()).pathname)) bodies.push(r.postDataJSON() as Record<string, unknown>);
+    });
+    await openDesk(page);
+    const input = page.getByTestId('order-input');
+    await input.fill(TABLE);
+    await input.press('Enter');
+    await expect(page.getByTestId('order-target')).toContainText(`桌 ${TABLE}`);
+    await page.getByTestId('order-outlets').getByRole('tab', { name: '餐厅' }).click();
+    await page.getByTestId(`dish-${food}`).click();
+    const go = page.getByTestId('order-go');
+    // 只有菜：不收钱、不问手牌
+    await expect(go).toContainText('下单 1 道 · 自助 ¥0');
+    await expect(go).not.toContainText('酒水');
+    await expect(page.getByTestId('cart-0')).toContainText('自助 ¥0');
+    await page.getByTestId(`dish-${beer}`).click();
+    await page.getByTestId(`dish-${beer}`).click();
+    await expect(go).toContainText('下单 2 道 · 自助 ¥0 · 酒水 ¥36.00 记手牌');
+    await expect(page.getByTestId('cart-1')).toContainText(BEER.name);
+    await expect(page.getByTestId('cart-1')).not.toContainText('自助 ¥0');
+
+    // 没答记到哪张手牌：不下单，菜篮还在
+    const ask = page.getByTestId('ask-panel');
+    await go.click();
+    await expect(ask).toContainText('酒水记到哪张手牌');
+    await expect(ask).toContainText('2 份 ¥36.00');
+    await page.keyboard.press('Escape');
+    await expect(ask).toHaveCount(0);
+    await expect(page.getByTestId('cart-1')).toBeVisible();
+    expect(bodies).toEqual([]);
+
+    await go.click();
+    await expect(ask).toContainText('酒水记到哪张手牌');
+    await input.fill(g.tag);
+    await input.press('Enter');
+    await expect(page.getByText(`自助菜品记到桌 ${TABLE}（¥0），酒水 ¥36.00 记到手牌 ${g.tag}（送桌 ${TABLE}）`)).toBeVisible({ timeout: 30_000 });
+    expect(bodies).toHaveLength(1);
+    expect(bodies[0]).toMatchObject({ visitId: g.visitId, tagCode: g.tag, expectedTotal: FOOD.price + 2 * BEER.price, expectedPaid: 2 * BEER.price });
+    await expect(page.getByTestId('cart-0')).toHaveCount(0);
+
+    const session = await sessionAt(owner, TABLE);
+    expect(session.amount).toBe(0);
+    expect(session.lines.map((l) => [l.name, l.quantity, l.amount, l.discount?.finalAmount])).toEqual([[FOOD.name, 1, FOOD.price, 0]]);
+    const tagLines = (await visitOf(owner, g)).lines.filter((l) => l.status === 'active');
+    expect(tagLines.map((l) => [l.name, l.quantity, l.discount?.finalAmount ?? l.amount])).toEqual([[BEER.name, 2, 3600]]);
+  });
+
+  test('前台按手牌点餐厅的酒水：不问坐哪桌，照价挂手牌；写了送到哪张自助桌的，出品单写那张桌', async ({ page }) => {
+    const g = guest!;
+    await login(page, 'xiaozhou');
+    await openDesk(page);
+    await chooseGuest(page, g.tag);
+    await page.getByTestId('order-outlets').getByRole('tab', { name: '餐厅' }).click();
+    const ask = page.getByTestId('ask-panel');
+    const go = page.getByTestId('order-go');
+    await page.getByTestId(`dish-${beer}`).click();
+    await expect(page.getByTestId('cart-0')).toContainText(BEER.name);
+    await expect(ask).toHaveCount(0);
+    await expect(go).toContainText(`下单 1 道 · ${formatYuan(BEER.price)} · 挂手牌 ${g.tag}`);
+    await go.click();
+    await expect(page.getByText(`已下单 1 道，挂到手牌 ${g.tag}`)).toBeVisible({ timeout: 30_000 });
+
+    // 再来一单，写送到自助桌：记的还是这张手牌，出品单写桌名
+    await expect(page.getByTestId('order-target')).toHaveCount(0);
+    await chooseGuest(page, g.tag);
+    await page.getByTestId(`dish-${beer}`).click();
+    await page.getByTestId('order-deliver').click();
+    await expect(ask).toContainText('酒水送到哪桌');
+    await page.getByTestId('order-input').fill(TABLE);
+    await page.getByTestId('order-input').press('Enter');
+    await expect(page.getByTestId('order-deliver')).toContainText(`酒水送到桌 ${TABLE}`);
+    await go.click();
+    await expect(page.getByText(`已下单 1 道，挂到手牌 ${g.tag} · 桌 ${TABLE}`)).toBeVisible({ timeout: 30_000 });
+    const lines = (await visitOf(owner, g)).lines.filter((l) => l.status === 'active');
+    expect(lines.map((l) => [l.name, l.quantity, l.amount])).toEqual([
+      [BEER.name, 1, BEER.price],
+      [BEER.name, 1, BEER.price],
+    ]);
+    const kitchen = (await getJson<KitchenBoard>(page, '/api/kitchen')).items.filter((k) => k.visitId === g.visitId);
+    expect(kitchen.map((k) => k.deliverTo).sort()).toEqual(['', TABLE]);
   });
 });
 

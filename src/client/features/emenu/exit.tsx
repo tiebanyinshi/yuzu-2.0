@@ -1,12 +1,12 @@
 // 平板点餐页的返回 / 退出（8.1.15，docs/EMENU.md 第 18 节，PENDING_DECISIONS「8.1.15 追加」TC1–TC10）。
 //
-//   · ExitKey：左下角固定的一个带字的键——起始页写「退出」，菜单页写「返回」，工作台预览里写「退出预览」；
-//   · LeaveSheet：点它打开的「退出界面」。客人的：继续点餐、结束点餐回起始页；员工的：返回工作台（自己的账号有主系统时）、退出登录。
-//     平板开台（店主 2026-12-16 MU39、MU40）：平板在客人手上的欢迎页、菜单页不给返回工作台、退出登录——只在选桌页的「退出平板点餐」给。
-//     还没开台的欢迎页（断网点餐）给员工「回选桌页」，同样按住；开了台的菜单页、欢迎页（MU43 起服务员开好台才交给客人）
-//     只有客人的继续点餐、结束点餐回选桌页。
-//     员工的两个键要按住约 1.5 秒才生效（HoldButton，松手就取消），整个界面 15 秒没人碰自己收起；
-//     后台开了「点单密码」时，按住以后另要一位点单的同事输点单密码（与下单同一套，接口 /api/emenu/staff-check）。
+//   · ExitKey：左下角固定的一个带字的键——菜单页写「返回」，点了直接回选桌页（店主 2027-01-02，不再弹退出界面）；
+//     「平板点餐没有开启」「菜单取不回来」两屏写「退出」，工作台预览里写「退出预览」；
+//   · LeaveSheet：选桌页的「退出平板点餐」、上面那两屏的「退出」打开的退出界面：返回工作台（自己的账号有主系统时）、退出登录。
+//     两个键要按住约 1.5 秒才生效（HoldButton，松手就取消），整个界面 15 秒没人碰自己收起；
+//     按住以后总是要一位点单的同事输点单密码（接口 /api/emenu/staff-check；不看「点单密码」开关，
+//     docs/EMENU_BUFFET_DRINKS.md 第 2.3 节）——平板打开就能用、客人拿得到，这是离开平板点餐唯一的一关。
+//     只有连不上门店系统、菜单都取不回来的那一屏例外：密码核对不了，按住就能离开，免得卡在那里。
 //
 // 按住的进度是反馈、不是装饰：用定时器一帧一帧写宽度，后台「动效」关了、系统设了「减少动态效果」时照常走（样式表里那两种情况
 // 把动画与过渡都关了）。从哪个键长出来、离开前整屏淡出这些才是动效，关了就不播。
@@ -81,6 +81,7 @@ export function ExitKey({ kind, tone, onClick }: { kind: 'exit' | 'back' | 'prev
       aria-label={label}
       style={{
         ...box(40, 728),
+        // 看上去 28 高，点按区域放到 44（下面那一层）
         height: 28,
         padding: '0 11px 0 9px',
         display: 'flex',
@@ -97,6 +98,7 @@ export function ExitKey({ kind, tone, onClick }: { kind: 'exit' | 'back' | 'prev
       data-testid="emenu-leave-key"
       data-kind={kind}
     >
+      <span style={{ position: 'absolute', inset: '-9px -4px' }} />
       <Hairline color={tone} radius={14} />
       <DoorIcon color={tone} />
       <span className={en ? 'em-en' : undefined} style={{ fontSize: en ? 11.5 : 12.5, lineHeight: '14px', letterSpacing: en ? '0.06em' : '0.12em' }}>
@@ -142,7 +144,9 @@ export function useHoldPress({ disabled, onDone, onTap, onTouch }: { disabled?: 
       const p = Math.min(1, (Date.now() - began) / LEAVE_HOLD_MS);
       setProgress(p);
       if (p >= 1) {
+        // 走满就收回来：清台被拒绝、弹窗还开着时，键不能一直停在「继续按住… 0.1 秒」
         run.current = null;
+        setProgress(0);
         live.current.onDone();
         return;
       }
@@ -212,7 +216,7 @@ export function HoldButton({
       disabled={disabled}
       {...bind}
       style={{
-        ...box(x, y, w, 40),
+        ...box(x, y, w, 42),
         padding: 0,
         border: 0,
         borderRadius: 2,
@@ -244,13 +248,6 @@ export function HoldButton({
 const SHEET_W = 440;
 
 export interface LeaveSheetProps {
-  /** 在哪一屏打开的：起始页没有「结束点餐」 */
-  phase: 'start' | 'menu';
-  /** 这一次点餐的手牌（菜单页）；只填桌号的（餐厅第 3 批）是桌号，byTable 为真 */
-  tagCode: string | null;
-  byTable?: boolean;
-  /** 还没下单的份数 */
-  cartCount: number;
   /** 有一单结果待确认（记在平板上，重新进来还在） */
   pending: boolean;
   /** 现在登录的账号叫什么 */
@@ -259,18 +256,9 @@ export interface LeaveSheetProps {
   hasHome: boolean;
   /** 工作台预览（/emenu?studio=码）：只有「退出预览」，不用按住、不用密码 */
   preview: boolean;
-  /** 后台开了「点单密码」：员工离开另要输点单密码（TC5） */
-  requirePin: boolean;
-  /**
-   * 平板开台（MU39、MU40）：在欢迎页、菜单页打开的——平板在客人手上，不给返回工作台、退出登录（只在选桌页给）。
-   * 还没开台的欢迎页（断网点餐）给员工「回选桌页」；开了台的（菜单页，MU43 起也有欢迎页）只有客人的两样，phase 传 menu
-   */
-  desk?: boolean;
-  /** 欢迎页「回选桌页」按住走满：回锁着的选桌页（桌没开，什么都不留） */
-  onBackDesk?: () => void;
+  /** 连不上门店系统、点单密码核对不了（只有菜单取不回来的那一屏）：按住就能离开 */
+  unreachable?: boolean;
   onClose: () => void;
-  /** 结束这一次点餐、回起始页 */
-  onEnd: () => void;
   /** 真的离开：调用方清掉记在平板上的这一次点餐，再跳转 */
   onLeave: (action: LeaveAction) => void;
 }
@@ -278,13 +266,13 @@ export interface LeaveSheetProps {
 /** 一段小字：切到英文时英文在上、中文在下（给员工看的，QZ6） */
 const staffText = (pick: (t: Messages) => string, lang: 'zh' | 'en') => bothText(both(pick), lang);
 
-export function LeaveSheet({ phase, tagCode, byTable = false, cartCount, pending, staffName, hasHome, preview, requirePin, desk = false, onBackDesk, onClose, onEnd, onLeave }: LeaveSheetProps) {
+export function LeaveSheet({ pending, staffName, hasHome, preview, unreachable = false, onClose, onLeave }: LeaveSheetProps) {
   const m = useM();
   const lang = useLang();
   const en = lang === 'en';
   const { animated } = useStage();
   const [hint, setHint] = useState<string | null>(null);
-  // 按住走满以后：要点单密码的先输密码，不要的直接走
+  // 按住走满以后：先输点单密码
   const [asking, setAsking] = useState<LeaveAction | null>(null);
   const [leaving, setLeaving] = useState(false);
   const [touched, setTouched] = useState(0);
@@ -305,7 +293,7 @@ export function LeaveSheet({ phase, tagCode, byTable = false, cartCount, pending
     },
     [animated, onLeave],
   );
-  const held = (action: LeaveAction) => () => (requirePin ? setAsking(action) : go(action));
+  const held = (action: LeaveAction) => () => (unreachable ? go(action) : setAsking(action));
   const tapped = () => {
     touch();
     setHint(staffText((t) => t.leaveHoldHint, lang));
@@ -342,33 +330,17 @@ export function LeaveSheet({ phase, tagCode, byTable = false, cartCount, pending
     );
   }
 
-  const inMenu = phase === 'menu';
-  if (desk) return <DeskSheet {...{ inMenu, tagCode, byTable, cartCount, pending, staffName, touched, touch, hint, tapped, onBackDesk, onClose, onEnd }} />;
-  // 从上往下排：客人的一块（菜单页才有「结束点餐」）、员工的一块、底下一行「现在登录的是谁」
-  const guestH = inMenu ? 118 : 62;
-  const staffTop = 88 + guestH;
-  const warn = cartCount > 0 || pending;
-  const h = staffTop + 132 + (warn ? 22 : 0) + (en ? 14 : 0);
+  const staffTop = 150;
+  // 「核对不了密码」那一句长，英文折两行
+  const long = en || unreachable;
+  const h = staffTop + 132 + (pending ? 22 : 0) + (long ? 14 : 0);
   return (
     <Backdrop onClick={onClose} kind="leave">
       <Centered>
-        <Panel h={h} title={inMenu ? '要离开吗' : '退出电子菜单'} subtitle={inMenu ? 'LEAVING?' : 'EXIT THE MENU'} onTouch={touch}>
-          {/* ── 客人的 ── */}
+        <Panel h={h} title="退出电子菜单" subtitle="EXIT THE MENU" onTouch={touch}>
           <ModalButton x={28} y={96} w={SHEET_W - 56} primary onClick={onClose} testId="emenu-leave-stay">
-            {inMenu ? m.keepOrdering : m.leaveStay}
+            {m.leaveStay}
           </ModalButton>
-          {inMenu && (
-            <>
-              <ModalButton x={28} y={136} w={SHEET_W - 56} onClick={onEnd} testId="emenu-leave-end">
-                {m.leaveEnd}
-              </ModalButton>
-              <Lines y={172} mute small>
-                {tagCode ? m.leaveEndNote(tagCode, cartCount, byTable) : ''}
-              </Lines>
-            </>
-          )}
-
-          {/* ── 员工的 ── */}
           <StaffRule top={staffTop} />
           {hasHome ? (
             <>
@@ -412,110 +384,13 @@ export function LeaveSheet({ phase, tagCode, byTable = false, cartCount, pending
             />
           )}
           <Lines y={staffTop + 70} mute={!hint} error={!!hint} small testId="emenu-leave-hint">
-            {hint ?? staffText((t) => (hasHome ? t.leaveStaffNote : t.leaveStaffNoteDevice), lang)}
+            {hint ?? staffText((t) => (unreachable ? t.leaveNoPin : hasHome ? t.leaveStaffNote : t.leaveStaffNoteDevice), lang)}
           </Lines>
-          {warn && (
-            <Lines y={staffTop + 92 + (en ? 14 : 0)} small testId="emenu-leave-warn">
-              {pending ? m.leaveWarnPending : m.leaveWarnCart(cartCount)}
+          {pending && (
+            <Lines y={staffTop + 92 + (long ? 14 : 0)} small testId="emenu-leave-warn">
+              {m.leaveWarnPending}
             </Lines>
           )}
-          <SheetFoot h={h} staffName={staffName} touched={touched} />
-        </Panel>
-      </Centered>
-    </Backdrop>
-  );
-}
-
-/**
- * 平板开台的欢迎页、菜单页打开的退出界面（店主 2026-12-16 MU39、MU40）：平板在客人手上，没有返回工作台、退出登录。
- *   · 开了台的（菜单页；MU43 起服务员在选桌页开好台才交给客人，欢迎页也是开了台的）：继续点餐；
- *     结束点餐回选桌页（没下单的菜按桌留在这台平板上，MU23）；
- *   · 还没开台的欢迎页（断网点餐，客人还没填）：留在这里；员工「回选桌页」按住约 1.5 秒（不另要点单密码：选桌页锁着，解锁本来就要）。
- * 员工要回门店系统、换账号：先回选桌页，再点选桌页上的「退出平板点餐」
- */
-function DeskSheet({
-  inMenu,
-  tagCode,
-  byTable,
-  cartCount,
-  pending,
-  staffName,
-  touched,
-  touch,
-  hint,
-  tapped,
-  onBackDesk,
-  onClose,
-  onEnd,
-}: {
-  inMenu: boolean;
-  tagCode: string | null;
-  byTable: boolean;
-  cartCount: number;
-  pending: boolean;
-  staffName: string;
-  touched: number;
-  touch: () => void;
-  hint: string | null;
-  tapped: () => void;
-  onBackDesk?: () => void;
-  onClose: () => void;
-  onEnd: () => void;
-}) {
-  const m = useM();
-  const lang = useLang();
-  const en = lang === 'en';
-  if (inMenu) {
-    const h = 236 + (pending ? 22 : 0) + (en ? 14 : 0);
-    return (
-      <Backdrop onClick={onClose} kind="leave">
-        <Centered>
-          <Panel h={h} title="要离开吗" subtitle="LEAVING?" onTouch={touch}>
-            <ModalButton x={28} y={96} w={SHEET_W - 56} primary onClick={onClose} testId="emenu-leave-stay">
-              {m.leaveKeepDesk}
-            </ModalButton>
-            <ModalButton x={28} y={136} w={SHEET_W - 56} onClick={onEnd} testId="emenu-leave-end">
-              {m.leaveEndDesk}
-            </ModalButton>
-            <Lines y={172} mute small>
-              {tagCode ? m.leaveEndNoteDesk(tagCode, cartCount, byTable) : ''}
-            </Lines>
-            {pending && (
-              <Lines y={196 + (en ? 14 : 0)} small testId="emenu-leave-warn">
-                {m.leaveWarnPending}
-              </Lines>
-            )}
-            <SheetFoot h={h} staffName={staffName} touched={touched} />
-          </Panel>
-        </Centered>
-      </Backdrop>
-    );
-  }
-  const staffTop = 150;
-  const h = staffTop + 132 + (en ? 14 : 0);
-  return (
-    <Backdrop onClick={onClose} kind="leave">
-      <Centered>
-        <Panel h={h} title="返回选桌页" subtitle="BACK TO TABLES" onTouch={touch}>
-          <ModalButton x={28} y={96} w={SHEET_W - 56} primary onClick={onClose} testId="emenu-leave-stay">
-            {m.leaveStay}
-          </ModalButton>
-          <StaffRule top={staffTop} />
-          <HoldButton
-            x={28}
-            y={staffTop + 20}
-            w={SHEET_W - 56}
-            label={m.leaveDesk}
-            sub={m.leaveHoldSub}
-            holding={m.leaveHolding}
-            onDone={() => onBackDesk?.()}
-            onTap={tapped}
-            onTouch={touch}
-            testId="emenu-leave-desk"
-          />
-          <Lines y={staffTop + 70} mute={!hint} error={!!hint} small testId="emenu-leave-hint">
-            {hint ?? staffText((t) => t.leaveDeskNote, lang)}
-          </Lines>
           <SheetFoot h={h} staffName={staffName} touched={touched} />
         </Panel>
       </Centered>
@@ -607,7 +482,7 @@ function Lines({ y, children, mute, small, error, testId }: { y: number; childre
   );
 }
 
-/** 员工确认（TC5）：后台开了「点单密码」时，离开菜单另要一位点单的同事输点单密码 */
+/** 员工确认（TC5）：离开平板点餐要一位点单的同事输点单密码，不看「点单密码」开关 */
 function StaffCheck({ onCancel, onPassed }: { onCancel: () => void; onPassed: () => void }) {
   const m = useM();
   const lang = useLang();
@@ -615,6 +490,14 @@ function StaffCheck({ onCancel, onPassed }: { onCancel: () => void; onPassed: ()
   const [pin, setPin] = useState('');
   const [error, setError] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
+  // 填了一半没人动：收起，密码不留在屏幕上（与选桌页一分钟没人动一样，MX17）
+  const cancel = useRef(onCancel);
+  cancel.current = onCancel;
+  useEffect(() => {
+    if (busy) return;
+    const t = window.setTimeout(() => cancel.current(), 60_000);
+    return () => window.clearTimeout(t);
+  }, [pin, busy]);
   const submit = async () => {
     if (busy) return;
     if (pin.length !== EMENU_PIN_LENGTH) return setError(staffText((t) => t.pinStep, lang));

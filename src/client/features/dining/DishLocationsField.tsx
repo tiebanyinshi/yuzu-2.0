@@ -1,8 +1,10 @@
 // 菜品编辑框里的「出餐位置」（菜品 SKU 表第 3 批 3b，docs/DISH_SKU_MATRIX.md 第 4.3 节）：和菜品表的出餐位置那几列一样，
-// 勾在用的位置与最后一列「其他包房」。通用编辑框与水吧饮品弹窗（docs/WATER_DRINKS.md）共用。
+// 勾在用的位置与最后一列「其他包房」。自助位置旁边写这道菜在那里是「免费」还是「另收费（记手牌）」，
+// 和下单入账同一个判断（isBuffetExtraChargeSlot，店主 2027-01-02 MX8）。
+//通用编辑框与水吧饮品弹窗（docs/WATER_DRINKS.md）共用。
 
 import { useMemo } from 'react';
-import type { DiningOutlet } from '@shared/dining';
+import { isBuffetExtraChargeSlot, type DiningOutlet, type DiningSlot } from '@shared/dining';
 import { defaultRooms, defaultZoneAllowed } from '@shared/dish-locations';
 import { DISH_SHEET_ROOMS } from '@shared/dish-sheet';
 import type { DishesBoard } from '@shared/dishes';
@@ -27,7 +29,19 @@ export function useDishLocZones(board: DishesBoard) {
   }, [board.zones]);
 }
 
-export function DishLocationsField({ loc, locZones, onChange }: { loc: DishLocDraft; locZones: readonly { id: number; name: string; buffet?: boolean }[]; onChange: (loc: DishLocDraft) => void }) {
+export function DishLocationsField({
+  loc,
+  locZones,
+  slot,
+  onChange,
+}: {
+  loc: DishLocDraft;
+  locZones: readonly { id: number; name: string; buffet?: boolean }[];
+  /** 这道菜在哪一处、哪个分类（照正在填的算） */
+  slot: DiningSlot;
+  onChange: (loc: DishLocDraft) => void;
+}) {
+  const extra = isBuffetExtraChargeSlot(slot);
   return (
     <>
       <div className="flex flex-wrap gap-2" data-testid="dish-locations">
@@ -50,11 +64,16 @@ export function DishLocationsField({ loc, locZones, onChange }: { loc: DishLocDr
               data-testid={`dish-location-${z.name}`}
             >
               {z.name}
-              {z.buffet && <span className="text-[12px] font-normal text-ink-3">自助 · 免费</span>}
+              {z.buffet && <span className={cn('text-[12px]', extra ? 'font-semibold text-ember-deep' : 'font-normal text-ink-3')}>{extra ? '另收费（记手牌）' : '免费'}</span>}
             </button>
           );
         })}
       </div>
+      {extra && locZones.some((z) => z.buffet) && (
+        <p className="mt-1.5 text-[12.5px] text-ink-3" data-testid="dish-locations-extra">
+          勾自助位置只是让自助桌也能点：酒水照原价另收费，记在客人手牌上，不会免费。
+        </p>
+      )}
       {loc.zones.length === 0 && !loc.rooms && <p className="mt-1.5 text-[12.5px] text-clay">至少勾一个</p>}
     </>
   );

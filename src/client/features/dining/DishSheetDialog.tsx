@@ -9,6 +9,7 @@ import { useRef, useState } from 'react';
 import { useQuery } from '@tanstack/react-query';
 import { CircleAlert, CircleCheck, CupSoda, Download, FileSearch, FileUp, History, Undo2 } from 'lucide-react';
 import {
+  DISH_SHEET_BUFFET_NOTE,
   DISH_SHEET_CHANGE_LABELS,
   DISH_SHEET_FILE,
   DISH_SHEET_WATER_FILE,
@@ -393,6 +394,7 @@ export function DishSheetDialog({ open, onClose, onDone }: { open: boolean; onCl
               SKU 编码别改；编码空着的按菜名对上现有的菜，对不上的当新菜，上传后发号。表里没有的菜停售（只看表里出现的餐厅 / 水吧 / 果吧那几处），不删，不想停的点「留着在售」。有问题的直接在下面改。
             </li>
             <li>出餐时间、出餐位置写「√」；档口1 必填，档口2、档口3 是同时出单档口。售价写元；新菜空着先记成草稿。一次最多 {MAX_DISH_SHEET_ROWS} 行。</li>
+            <li>{DISH_SHEET_BUFFET_NOTE}。酒水要全天卖，四个出餐时间都勾。</li>
             <li>
               水吧饮品的温度、糖度在最后两列，几种用「/」隔开，如「正常冰/少冰/少少冰/去冰」「冰沙」「冷/热」，第一个是默认；空着 =
               不设。只配水吧的，导出「水吧饮品表」：只有水吧的饮品，传回去只改水吧。

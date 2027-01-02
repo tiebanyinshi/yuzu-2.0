@@ -289,7 +289,7 @@ export function WaterDrinkEditor({
         </Section>
 
         <Section title="出餐位置" hint="勾了的位置能点；「其他包房」是房态中心的房间。">
-          <DishLocationsField loc={loc} locZones={locZones} onChange={(next) => set({ loc: next })} />
+          <DishLocationsField loc={loc} locZones={locZones} slot={{ outlet: 'water', group: f.group.trim() }} onChange={(next) => set({ loc: next })} />
         </Section>
 
         {(!dish || dish.waterGift !== undefined) && (

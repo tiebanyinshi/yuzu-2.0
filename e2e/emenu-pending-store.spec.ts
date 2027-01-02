@@ -5,7 +5,7 @@ import { expect, test, type APIRequestContext, type Page } from '@playwright/tes
 import type { DiningAdmin, DiningZonesAdmin, KitchenBoard, TableSessionDetail } from '../src/shared/dining';
 import type { EmenuAdmin, EmenuMenu, EmenuOpLookup } from '../src/shared/emenu';
 import { ensureDish } from './dish-fixture';
-import { unlockDesk } from './emenu-tablet';
+import { expectDesk } from './emenu-tablet';
 import { afterPasswordChange, passPortal } from './portal';
 
 async function login(page: Page, username: string, password: string) {
@@ -108,7 +108,7 @@ test('离线补单被拒后，隔离待确认门店，回原店按原编号查�
       await request(owner, 'put', '/api/admin/emenu/rules', {
         rev: rulesRev,
         enabled: true,
-        requirePin: false,
+        requirePin: true,
       });
       // 自助餐区（菜单配置第 2 批起在「餐饮设置 → 分区」里开；建桌时区名自动进分区列表）
       const zones = await request<DiningZonesAdmin>(owner, 'get', '/api/admin/dining/zones');
@@ -125,7 +125,7 @@ test('离线补单被拒后，隔离待确认门店，回原店按原编号查�
     const destination = await configure(branch);
     expect(destination.id).not.toBe(original.id);
     await configStore(home);
-    // 选桌页解锁用的点单密码（电子菜单第 E4 批起平板打开是锁着的选桌页；结果待确认要解锁以后才点得开，#646 安全审查 P1）
+    // 员工点单密码（店主 2027-01-02 起选桌页不锁，结果待确认谁拿着平板都点得开、能查回；重新提交、作废要输密码）
     const { pin: waiterPin } = await request<{ pin: string }>(owner, 'post', '/api/auth/order-pin');
     const { id: staffId, temporaryPassword } = await request<{
       id: number;
@@ -174,14 +174,18 @@ test('离线补单被拒后，隔离待确认门店，回原店按原编号查�
       const scope = await request<Scope>(context.request, 'post', '/api/auth/store', { storeId });
       expect(scope.store.id).toBe(storeId);
     };
-    // 断网、补发没成、待确认的那一条：平板打开是选桌页（电子菜单第 E4 批），写在选桌页顶上，能处理的点开
+    // 断网、补发没成、待确认的那一条：平板打开是选桌页，写在选桌页顶上，能处理的点开
     const warning = pad.getByTestId('emenu-desk-notice');
     const pending = pad.getByTestId('emenu-pending');
+    /** 结果待确认里输点单密码 */
+    const typePin = async () => {
+      for (const digit of waiterPin) await pending.getByTestId(`emenu-key-${digit}`).click();
+    };
     const reloadAt = async (storeId: number) => {
       await switchPad(storeId);
       await pad.reload();
-      // 平板打开是锁着的选桌页（电子菜单第 E4 批）
-      await expect(pad.getByTestId('emenu-desk-locked')).toBeVisible();
+      // 平板打开就是选桌页，不输密码；这家店只有一个区域，直接是它的桌
+      await expectDesk(pad, 'tables');
       expect((await request<Scope>(context.request, 'get', '/api/auth/me')).store.id).toBe(storeId);
     };
     await reloadAt(home);
@@ -190,9 +194,8 @@ test('离线补单被拒后，隔离待确认门店，回原店按原编号查�
     offline = true;
     await pad.evaluate(() => window.dispatchEvent(new Event('offline')));
     await expect(warning).toContainText('断网了');
-    // 断网解不了锁：锁着的选桌页上点「断网点餐」，欢迎页只填桌号（ZB21）
+    // 断网核对不了手牌：选桌页上点「断网点餐」，只填桌号、人数（ZB21），不要密码（ZB20）
     await pad.getByTestId('emenu-desk-offline').click();
-    await pad.getByTestId('emenu-start').click();
     await expect(pad.getByTestId('emenu-field-tag')).toBeDisabled();
     await pad.getByTestId('emenu-field-table').click();
     await pad.getByTestId('emenu-key-clear').click();
@@ -206,9 +209,11 @@ test('离线补单被拒后，隔离待确认门店，回原店按原编号查�
     await pad.getByTestId(`emenu-add-${dishId}`).click();
     await pad.getByTestId('emenu-order-open').click();
     await pad.getByTestId('emenu-submit').click();
+    await expect(pad.getByTestId('emenu-confirm')).toBeVisible();
+    await expect(pad.getByTestId('emenu-field-pin')).toHaveCount(0);
     await pad.getByTestId('emenu-confirm-go').click();
     await expect(pad.getByTestId('emenu-queued')).toBeVisible();
-    await expect(pad.getByTestId('emenu-desk-locked')).toBeVisible();
+    await expectDesk(pad);
     const queued = await pad.evaluate(() => {
       return JSON.parse(localStorage.getItem('yuzu.emenu.queue.v1') ?? '[]') as {
         key: string;
@@ -242,8 +247,7 @@ test('离线补单被拒后，隔离待确认门店，回原店按原编号查�
     // 回原店仍使用同一编号查回，失败原因和待确认记录都还在。
     await reloadAt(home);
     await expect(warning).toContainText('1 单补发没成');
-    await expect(pad.getByRole('button').and(warning)).toHaveCount(0);
-    await unlockDesk(pad, waiterPin);
+    await expect(pad.getByRole('button').and(warning)).toHaveCount(1);
     await warning.click();
     await expect(pending).toContainText('清过台');
     await pending.getByTestId('emenu-pending-check').click();
@@ -255,6 +259,7 @@ test('离线补单被拒后，隔离待确认门店，回原店按原编号查�
     for (const action of ['check', 'retry', 'abandon']) {
       const button = pending.getByTestId(`emenu-pending-${action}`);
       if (!(await button.isVisible())) continue;
+      if (action !== 'check') await typePin();
       await button.click();
       await expect.poll(async () => !(await button.isVisible()) || (await button.isEnabled())).toBe(true);
     }
@@ -276,9 +281,14 @@ test('离线补单被拒后，隔离待确认门店，回原店按原编号查�
     // 切回 A 按原编号作废。留有服务端记录，不能把 B 的禁止操作当成已经作废。
     await reloadAt(home);
     await expect(warning).toContainText('1 单补发没成');
-    await expect(pad.getByRole('button').and(warning)).toHaveCount(0);
-    await unlockDesk(pad, waiterPin);
+    await expect(pad.getByRole('button').and(warning)).toHaveCount(1);
     await warning.click();
+    // 没输点单密码作废不了：请求不发出去，记录还在
+    const beforeAbandon = attempts.length;
+    await pending.getByTestId('emenu-pending-abandon').click();
+    await expect(pending.getByTestId('emenu-error')).toContainText('点单密码');
+    expect(attempts.slice(beforeAbandon).filter(({ kind }) => kind !== 'check')).toEqual([]);
+    await typePin();
     const abandoned = pad.waitForResponse((response) => new URL(response.url()).pathname === `/api/emenu/orders/by-key/${key}/abandon` && response.request().method() === 'POST');
     await pending.getByTestId('emenu-pending-abandon').click();
     const response = await abandoned;
@@ -287,8 +297,12 @@ test('离线补单被拒后，隔离待确认门店，回原店按原编号查�
       found: false,
       abandoned: true,
     });
-    await expect(warning).toBeHidden();
+    // 作废以后回选桌页：顶上只说一句已作废，没有待确认、补发没成的了，也点不开
+    await expectDesk(pad, 'tables');
+    await expect(warning).toHaveText('原来那一单已作废，没有下成；要点的话请重新开始点单');
+    await expect(pad.getByRole('button').and(warning)).toHaveCount(0);
     await expect(pending).toBeHidden();
+    expect(await pad.evaluate(() => localStorage.getItem('yuzu.emenu.pending.v1'))).toBeNull();
     const lookup = await request<EmenuOpLookup>(context.request, 'get', `/api/emenu/orders/by-key/${key}`);
     expect(lookup).toMatchObject({ found: false, abandoned: true });
 

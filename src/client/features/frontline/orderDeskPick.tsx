@@ -22,12 +22,15 @@ export type Picking = { dish: MenuDish; qty: number; steps: Step[]; at: number; 
 /** onPick：选第 k 组的第 i 项 */
 export function PickPanel({
   picking,
+  free = false,
   onAt,
   onPick,
   onNext,
   onCancel,
 }: {
   picking: Picking;
+  /** 点给自助桌的菜：做法加价、加料一起折成 0 */
+  free?: boolean;
   onAt: (k: number) => void;
   onPick: (i: number, k: number) => void;
   onNext: () => void;
@@ -40,6 +43,7 @@ export function PickPanel({
         {picking.qty > 1 && <span className="num text-[13px] text-ink-2">× {picking.qty}</span>}
         <span className="num ml-auto text-[14px] font-bold">
           {(() => {
+            if (free) return '自助 ¥0';
             const d = picking.dish;
             const of = (kind: Step['kind']) => picking.steps.flatMap((st, k) => (st.kind === kind ? picking.chosen[k]! : []));
             const swaps = picking.steps.flatMap((st, k) => (st.kind === 'swap' && Number(picking.chosen[k]![0]) !== st.from ? [{ from: st.from!, to: Number(picking.chosen[k]![0]) }] : []));

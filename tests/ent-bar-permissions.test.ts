@@ -428,16 +428,18 @@ test('娱乐部在餐厅只点、只退酒水：点单页、休闲娱乐的房�
     expect(menu.dishes.find((d) => d.id === beer.id)!.remaining).toBe(3);
   });
 
-  await step('点整个餐厅的岗位照旧：前厅部员工餐品、酒水都能点能退，刷手牌点餐厅的（酒水也一样）照旧要选桌', async () => {
+  await step('点整个餐厅的岗位：前厅部员工餐品、酒水都能点能退；刷手牌点酒水不用选桌，点餐品照旧要选桌', async () => {
     const g = await enter();
     expect((await order(front, g.visitId, ['啤酒鸭', '合成啤酒'], { deliverRoom: '大厅' })).status).toBe(200);
     for (const n of ['啤酒鸭', '合成啤酒']) {
       const v = await voidLine(front, (await lineOf(g.visitId, n)).id);
       expect(v.status, `${n} ${JSON.stringify(v.body)}`).toBe(200);
     }
-    for (const n of ['啤酒鸭', '合成啤酒']) {
-      const no = await order(front, g.visitId, [n]);
-      expect([no.status, code(no)], n).toEqual([422, 'TABLE_REQUIRED']);
+    // 店主 2027-01-02 MX14：餐厅的酒水谁刷手牌点都不用选桌（原来只有娱乐部）；餐品照旧要选桌，夹在一单里的也一样
+    expect((await order(front, g.visitId, ['合成啤酒'])).status).toBe(200);
+    for (const ns of [['啤酒鸭'], ['合成啤酒', '啤酒鸭']]) {
+      const no = await order(front, g.visitId, ns);
+      expect([no.status, code(no)], ns.join()).toEqual([422, 'TABLE_REQUIRED']);
     }
   });
 

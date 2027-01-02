@@ -133,7 +133,7 @@ export function buildTableDetailView(input: {
                 : isBuffet
                   ? '自助开台（未登手牌）'
                   : '散客（未挂手牌）',
-            subtitle: isBuffet ? '自助菜品不收钱、不结账，吃完按 F9 清台' : '餐费记在桌上，吃完按 F8 结账',
+            subtitle: isBuffet ? '自助菜品不收钱、不结账，酒水另收费记客人手牌；吃完按 F9 清台' : '餐费记在桌上，吃完按 F8 结账',
             tone: s.memberName ? 'pine' : 'neutral',
             action: canOrder && !parkedSel ? { label: '称呼 / 会员 / 人数', key: 'F5' } : undefined,
           };

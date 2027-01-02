@@ -75,7 +75,7 @@ export function stationsAt(menu: Pick<DiningMenu, 'stations' | 'dishes'> | undef
 /** 这一单现在为什么不能有临时项目；能有为 null。roomOutlet：房间点单照房态点单交的那一处；buffet：点给自助桌 */
 export function customBlocked(o: { roomOutlet: DiningOutlet | null; buffet: boolean }): string | null {
   if (o.roomOutlet) return `房间里点${DINING_OUTLET_LABELS[o.roomOutlet]}不能带临时项目，请到收银台「下单」里手动输入`;
-  return o.buffet ? '自助桌的菜不收钱，临时项目收不到：请到收银台「下单」记到客人的手牌上' : null;
+  return o.buffet ? '自助桌的账单折成 ¥0，临时项目收不到：请到收银台「下单」记到客人的手牌上' : null;
 }
 
 /** 问名称价格、问档口（只有一个不问）。取消、敲错为 null（敲错的弹一句怎么改） */

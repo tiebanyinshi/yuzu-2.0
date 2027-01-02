@@ -1,13 +1,16 @@
 // 平板点餐页盖在菜单上的几层：菜品详情（设计稿「菜品详情」）、搜索（「搜索页面」）、
 // 订单抽屉（「订单信息」未下单 / 已下单）与备注抽屉（「备注」忌口 / 起菜方式）。坐标都是设计稿 1024×768 上量的。
+// 自助桌（店主 2027-01-02，docs/EMENU_BUFFET_DRINKS.md）：酒水标「另收费」，未下单下面写两行数；已下单那一页在 ordered.tsx。
 
 import { useEffect, useLayoutEffect, useMemo, useRef, useState, type ReactNode } from 'react';
-import { dishBlock, EMENU_MAX_CUSTOM_NOTE, EMENU_MAX_DISH_NOTE, type EmenuDishView, type EmenuGuest, type EmenuSpecView } from '@shared/emenu';
+import type { BuffetTotals } from '@shared/buffet-drinks';
+import { dishBlock, EMENU_MAX_CUSTOM_NOTE, EMENU_MAX_DISH_NOTE, type EmenuDishView, type EmenuSpecView } from '@shared/emenu';
 import { blockLabel, dishAttrs, dishDescription, dishNames, dishTagline, dishUnit, EnName, marketPriceText, namePair, optionLabel, specLabel, useLang, useM, type NamePair } from './i18n';
 import { ArrowDot, CloseDot, MinusDot, PlusDot, SearchIcon } from './icons';
-import { Backdrop } from './modals';
+import { Backdrop, BiText } from './modals';
 import { FadeImg, ScrollArea, useExitGhost } from './motion';
 import { displaySpec, wrapParen, yuan } from './pages';
+import { PaidBadge, SplitLines } from './paid';
 import { BIG, Bleed, box, Hairline, HEADER_H, useBig, useBleed, useStage, ZoomAt } from './stage';
 import { DETAIL_CARD_BOTTOM, DETAIL_CARD_H, detailPhotoStage, fitDetailPhoto } from './viewport';
 import type { CartLine, Remark } from './store';
@@ -53,6 +56,7 @@ function DetailForegroundImage({ src, stage }: { src: string; stage: { x: number
 export function DishDetail({
   dish,
   open,
+  buffet = false,
   origin,
   onClose,
   onPrev,
@@ -62,6 +66,8 @@ export function DishDetail({
   dish: EmenuDishView;
   /** 这道菜所在的分类现在在供应时段里 */
   open: boolean;
+  /** 自助桌：要另收费的酒水在价格下面标「另收费」 */
+  buffet?: boolean;
   /** 从菜单上哪个位置点开的（设计稿坐标）：详情从那里放大出来、关掉时缩回去；没有就从正中 */
   origin?: { x: number; y: number } | null;
   onClose: () => void;
@@ -239,6 +245,7 @@ export function DishDetail({
                 {!unit.text ? null : unit.en ? <span style={{ fontSize: 11 }}>/{unit.text}</span> : <span style={{ fontFamily: 'var(--em-zh)', fontSize: 12, letterSpacing: 0 }}>/{unit.text}</span>}
               </div>
             )}
+            {buffet && spec?.extraCharge && <PaidBadge style={{ position: 'absolute', right: 32.5, top: 57 }} />}
             {dish.specs.length > 1 && (
               <div style={{ ...box(23.3, 118.9), display: 'flex', gap: 11 }}>
                 {dish.specs.map((s) => {
@@ -303,6 +310,7 @@ export function DishDetail({
             }}
             data-testid="emenu-detail-add"
           >
+            <span style={{ position: 'absolute', inset: '-10px -6px' }} />
             <svg width="14" height="14" viewBox="0 0 14 14" aria-hidden>
               <path d="M0 7h14M7 0v14" stroke="#fff" strokeWidth="1" />
             </svg>
@@ -324,7 +332,18 @@ export interface SearchHit {
 /** 一行结果的高度（设计稿） */
 const HIT_H = 34.2;
 
-export function SearchOverlay({ hits, onPick, onClose }: { hits: (q: string) => SearchHit[]; onPick: (hit: SearchHit) => void; onClose: () => void }) {
+export function SearchOverlay({
+  hits,
+  buffet = false,
+  onPick,
+  onClose,
+}: {
+  hits: (q: string) => SearchHit[];
+  /** 自助桌：要另收费的酒水那一行右边标「另收费」 */
+  buffet?: boolean;
+  onPick: (hit: SearchHit) => void;
+  onClose: () => void;
+}) {
   const lang = useLang();
   const m = useM();
   // 键盘弹起时（8.0.13）：页面不缩放，结果列表的高度按键盘上面剩下的空间收，放不下的在列表里滑
@@ -391,6 +410,8 @@ export function SearchOverlay({ hits, onPick, onClose }: { hits: (q: string) => 
               <ScrollArea style={{ maxHeight: room }} testId="emenu-search-list">
                 {found.map((h, i) => {
                   const name = dishNames(h.dish, lang);
+                  const paid = buffet && !!displaySpec(h.dish)?.extraCharge;
+                  const nameW = paid ? 570 : 656;
                   return (
                     <button
                       key={h.dish.id}
@@ -403,18 +424,19 @@ export function SearchOverlay({ hits, onPick, onClose }: { hits: (q: string) => 
                       {/* 设计稿：每行 34.2，菜名的文字框在行上沿往下 11.2、左边往右 16.2，英文名跟在后面同一条基线；行与行之间的线左右各缩进 17 */}
                       {i > 0 && <span style={{ ...box(17.9, 0, 654.7, 0), borderTop: LINE }} />}
                       {name.mainEn ? (
-                        <span className="em-en em-clip" style={{ ...box(16.2, 12.2, 656), fontSize: 14, lineHeight: '14px' }}>
+                        <span className="em-en em-clip" style={{ ...box(16.2, 12.2, nameW), fontSize: 14, lineHeight: '14px' }}>
                           <EnName>{name.main}</EnName>
                           <span style={{ fontFamily: 'var(--em-zh)', fontSize: 11, lineHeight: 0, color: MUTE, marginLeft: 6 }}>{name.sub}</span>
                         </span>
                       ) : (
-                        <span className="em-clip" style={{ ...box(16.2, 11.2, 656), fontSize: 16, lineHeight: '16px' }}>
+                        <span className="em-clip" style={{ ...box(16.2, 11.2, nameW), fontSize: 16, lineHeight: '16px' }}>
                           {name.main}
                           <span className="em-en-display" style={{ fontSize: 10, lineHeight: 0, color: MUTE, marginLeft: 3.2 }}>
                             {name.sub}
                           </span>
                         </span>
                       )}
+                      {paid && <PaidBadge style={{ position: 'absolute', right: 17, top: 11 }} />}
                     </button>
                   );
                 })}
@@ -528,6 +550,8 @@ export function DrawerButton({ onClick, disabled, children, testId, shift = 0 }:
       }}
       data-testid={testId}
     >
+      {/* 点按区域放到 44：上面挨着「整单备注」，多往下放。iPad 竖屏整页缩到 0.81 倍，照缩了以后还有 44 来留 */}
+      <span style={{ position: 'absolute', inset: '-3px 0 -24px' }} />
       {/* 字的文字框在按钮上沿往下 8.1（设计稿；浏览器自己居中的话是 6.15） */}
       <span style={{ position: 'absolute', left: shift * 2, right: 0, top: 8.1, textAlign: 'center', whiteSpace: 'nowrap' }}>{children}</span>
     </button>
@@ -569,17 +593,24 @@ export function Pill({
         background: on ? 'var(--em-tan)' : 'transparent',
         border: 0,
         color: on ? 'var(--em-light)' : MUTE,
-        overflow: 'hidden',
         transition: 'background-color var(--em-micro) ease, color var(--em-micro) ease',
       }}
       data-testid={testId}
     >
+      <span style={{ position: 'absolute', inset: '-7.9px 0' }} />
       {!on && <Hairline />}
       {/* 字的文字框在上沿往下 8.85（设计稿） */}
-      <span style={{ position: 'absolute', left: 0, right: 0, top: 8.85, textAlign: 'center', whiteSpace: 'nowrap' }}>{children}</span>
+      <span className="em-clip" style={{ position: 'absolute', left: 0, right: 0, top: 8.85, textAlign: 'center' }}>
+        {children}
+      </span>
     </button>
   );
 }
+
+/** 未下单一行的高（设计稿的像素） */
+const ROW_H = 45.4;
+/** 「另收费」小标在未下单一行里占的宽：菜名往右让 */
+const badgeW = (r: Pick<CartRow, 'paid'>, en: boolean) => (!r.paid ? 0 : en ? 72 : 40);
 
 export interface CartRow extends CartLine {
   /** 这一行的标识（store.ts 的 cartKey：老的一行就是项目编号） */
@@ -595,10 +626,14 @@ export interface CartRow extends CartLine {
   price: number;
   /** 现在不能点的原因（沽清了、下架了、过了供应时段）；能点为 null */
   problem: string | null;
+  /** 自助桌上另收费的酒水（连同配在它上面的加料） */
+  paid?: true;
+  /** 刚才下单时门店系统没收这一样：标出来，不拦着再下 */
+  refused?: string;
 }
 
 /**
- * 订单抽屉「菜品信息」：未下单（加减份数、备注、下单）与已下单（这张手牌点过的菜、整单合计）。
+ * 订单抽屉「菜品信息」：未下单（加减份数、备注、下单）与已下单（要点单密码，ordered.tsx）。
  * locked：有一单结果待确认没处理，这时不能改、不能再下单。
  */
 export function OrderDrawer({
@@ -606,12 +641,13 @@ export function OrderDrawer({
   swap,
   onTab,
   rows,
-  total,
-  guest,
-  guestLoading,
+  totals,
+  split,
+  ordered,
   tableName,
   remarkText,
   locked,
+  refused,
   problem,
   callStaff,
   onQuantity,
@@ -624,12 +660,16 @@ export function OrderDrawer({
   swap?: boolean;
   onTab: (tab: 'cart' | 'ordered') => void;
   rows: CartRow[];
-  total: number;
-  guest: EmenuGuest | null;
-  guestLoading: boolean;
+  totals: BuffetTotals;
+  /** 自助桌：写两行（自助几份、另收费多少记在哪张手牌；断网点餐的没有手牌，为空）。收费区的桌为 null，写一行合计 */
+  split: { tagCode: string } | null;
+  /** 已下单那一页 */
+  ordered: ReactNode;
   tableName: string;
   remarkText: string;
   locked: boolean;
+  /** 这一单刚被门店系统拒绝的原因（价格变了、售罄……）：写在最上面 */
+  refused?: string | null;
   /** 现在不能下单的原因（没点菜、有菜沽清了……） */
   problem: string | null;
   /** 下单要服务员输点单密码（后台开着「点单密码」）：按钮上写「请呼叫服务员」 */
@@ -646,6 +686,8 @@ export function OrderDrawer({
   const drop = useDrawerDrop();
   // 放大的一档：加减的圆点再大一点（连同抽屉的放大，屏幕上约 22），两个圆点离得开一点
   const large = drop > 0;
+  // 自助桌两行数占的高：菜的列表让出来
+  const splitH = split && rows.length > 0 ? 42 : 0;
   const dot = large ? 18 : 12.6;
   const step = (onClick: () => void, icon: ReactNode, x: number, label: string, testId: string, disabled?: boolean) => (
     <button
@@ -657,7 +699,13 @@ export function OrderDrawer({
       style={{ ...box(x, 20.9 - dot / 2, dot, dot), padding: 0, border: 0, background: 'none' }}
       data-testid={testId}
     >
-      <span style={{ position: 'absolute', inset: -12 }} />
+      {/* 点按区域上下占满这一行（iPad 竖屏整页缩到 0.81 倍，少一点就不到 44）；加号右边就是抽屉的边，多往左放，减号往右放 */}
+      <span
+        style={{
+          position: 'absolute',
+          inset: `${(dot - ROW_H) / 2}px ${testId.startsWith('emenu-plus') ? '-12px' : '-14px'} ${(dot - ROW_H) / 2}px ${testId.startsWith('emenu-plus') ? '-20px' : '-12px'}`,
+        }}
+      />
       {icon}
     </button>
   );
@@ -673,7 +721,17 @@ export function OrderDrawer({
 
       {tab === 'cart' ? (
         <>
-          <ScrollArea style={{ ...box(DX, 160, 343.3, 506 - drop) }} testId="emenu-cart">
+          <ScrollArea style={{ ...box(DX, 160, 343.3, 506 - drop - splitH) }} testId="emenu-cart">
+            {refused && (
+              <div
+                role="alert"
+                className={en ? 'em-en' : undefined}
+                style={{ padding: '8px 10px', border: '0.5px solid var(--em-error)', borderRadius: 2, fontSize: 12, lineHeight: '17px', color: 'var(--em-error)' }}
+                data-testid="emenu-error"
+              >
+                <BiText text={refused} />
+              </div>
+            )}
             {rows.length === 0 ? (
               <div className={en ? 'em-en' : undefined} style={{ paddingTop: 90, textAlign: 'center', fontSize: 13, lineHeight: '22px', color: MUTE }}>
                 {m.cartEmpty}
@@ -685,16 +743,25 @@ export function OrderDrawer({
                 const canNote = !!onDishNote && !r.addonOf && !r.problem;
                 const nameW = canNote ? (large ? 204 : 224) : large ? 252 : 270;
                 const noted = !!r.note?.trim();
+                const red = r.problem ?? r.refused;
                 return (
-                  <div key={r.key} className="em-rise" style={{ position: 'relative', height: 45.4, opacity: r.problem ? 0.55 : 1 }} data-testid={`emenu-cart-${r.key}`}>
-                    <div className={`em-clip${r.names.mainEn ? ' em-en' : ''}`} style={{ ...box(0.5, r.names.mainEn ? 16.9 : 15.9, nameW), fontSize: r.names.mainEn ? 13 : 14, lineHeight: '14px' }}>
+                  <div key={r.key} className="em-rise" style={{ position: 'relative', height: ROW_H, opacity: r.problem ? 0.55 : 1 }} data-testid={`emenu-cart-${r.key}`}>
+                    {r.paid && <PaidBadge style={{ position: 'absolute', left: 0.5, top: 15 }} />}
+                    <div
+                      className={`em-clip${r.names.mainEn ? ' em-en' : ''}`}
+                      style={{ ...box(0.5 + badgeW(r, en), r.names.mainEn ? 16.9 : 15.9, nameW - badgeW(r, en)), fontSize: r.names.mainEn ? 13 : 14, lineHeight: '14px' }}
+                    >
                       {r.names.mainEn ? <EnName>{r.names.main}</EnName> : r.names.main}
                       {r.label && <span style={{ fontSize: 10, lineHeight: 0, color: MUTE }}>{r.names.mainEn ? ` (${r.label})` : `（${r.label}）`}</span>}
                       {r.tagline.text && <span style={{ fontSize: 10, lineHeight: 0, color: MUTE, fontFamily: r.tagline.en ? undefined : 'var(--em-zh)' }}>{wrapParen(r.tagline.text)}</span>}
                     </div>
-                    {r.problem ? (
-                      <div className={`em-clip${en ? ' em-en' : ''}`} style={{ ...box(0.5, 30.6, nameW), fontSize: 8, lineHeight: '8px', color: 'var(--em-error)' }}>
-                        {r.problem}
+                    {red ? (
+                      <div
+                        className={`em-clip${en ? ' em-en' : ''}`}
+                        style={{ ...box(0.5, 31, nameW), fontSize: 10, lineHeight: '10px', color: 'var(--em-error)' }}
+                        data-testid={`emenu-cart-problem-${r.key}`}
+                      >
+                        {red}
                       </div>
                     ) : r.detail ? (
                       // 8.1.17 + 2026-12-31：选的做法、换菜、单品备注、加料配的哪道菜
@@ -730,6 +797,7 @@ export function OrderDrawer({
                         }}
                         data-testid={`emenu-line-note-${r.key}`}
                       >
+                        <span style={{ position: 'absolute', inset: '-11px -2px' }} />
                         {noted ? m.dishNoteEdit : m.dishNote}
                       </button>
                     )}
@@ -740,8 +808,8 @@ export function OrderDrawer({
                       className="em-en em-bump"
                       style={
                         large
-                          ? { ...box(282, 14.4, 43.3), textAlign: 'center', fontSize: 14, lineHeight: '14px', letterSpacing: 0 }
-                          : { ...box(296.2, 16.2, 34.5), textAlign: 'center', fontSize: 12, lineHeight: '12px', letterSpacing: 0 }
+                          ? { ...box(282, 14.4, 43.3), pointerEvents: 'none', textAlign: 'center', fontSize: 14, lineHeight: '14px', letterSpacing: 0 }
+                          : { ...box(296.2, 16.2, 34.5), pointerEvents: 'none', textAlign: 'center', fontSize: 12, lineHeight: '12px', letterSpacing: 0 }
                       }
                       data-testid={`emenu-qty-${r.key}`}
                     >
@@ -760,6 +828,7 @@ export function OrderDrawer({
               })
             )}
           </ScrollArea>
+          {splitH > 0 && <SplitLines totals={totals} tagCode={split!.tagCode} style={{ ...box(DX, 672 - drop - splitH, 343.3), fontSize: 12, lineHeight: '17px' }} />}
           <button
             type="button"
             onClick={onRemark}
@@ -768,6 +837,7 @@ export function OrderDrawer({
             style={{ ...box(DX, 674 - drop, 343.3, 26), padding: 0, border: 0, background: 'none', fontSize: 12, lineHeight: '12px', color: MUTE }}
             data-testid="emenu-remark-open"
           >
+            <span style={{ position: 'absolute', inset: '-14px 0 0' }} />
             <span className={`em-clip${en ? ' em-en' : ''}`} style={{ ...box(0, 8.8, 343.3), textAlign: 'center' }}>
               {remarkText ? m.remarkWith(remarkText) : m.remark}
             </span>
@@ -787,79 +857,25 @@ export function OrderDrawer({
           {rows.length > 0 && (
             <div
               className={en ? 'em-en' : undefined}
-              style={{ ...box(DX, 734 - drop, 343.3), textAlign: 'center', fontSize: en ? 10 : 11, lineHeight: '14px', color: problem ? 'var(--em-error)' : MUTE }}
+              style={{ ...box(DX, 734 - drop, 343.3), pointerEvents: 'none', textAlign: 'center', fontSize: en ? 10 : 11, lineHeight: '14px', color: problem ? 'var(--em-error)' : MUTE }}
               data-testid="emenu-cart-note"
             >
-              {problem ?? (
-                <>
-                  {m.cartNoteBefore}
-                  <span className="em-en">¥{yuan(total)}</span>
-                  {m.cartNoteAfter}
-                </>
-              )}
+              {problem ??
+                (split ? (
+                  m.splitNote
+                ) : (
+                  <>
+                    {m.cartNoteBefore}
+                    <span className="em-en">¥{yuan(totals.listTotal)}</span>
+                    {m.cartNoteAfter}
+                  </>
+                ))}
             </div>
           )}
         </>
       ) : (
         <>
-          <ScrollArea style={{ ...box(DX, 160, 343.3, 470 - drop) }} testId="emenu-ordered">
-            {!guest ? (
-              <div className={en ? 'em-en' : undefined} style={{ paddingTop: 90, textAlign: 'center', fontSize: 13, color: MUTE }}>
-                {guestLoading ? m.orderedLoading : m.orderedFailed}
-              </div>
-            ) : guest.ordered.length === 0 ? (
-              <div className={en ? 'em-en' : undefined} style={{ paddingTop: 90, textAlign: 'center', fontSize: 13, color: MUTE }}>
-                {m.orderedEmpty}
-              </div>
-            ) : (
-              guest.ordered.map((l) => {
-                const name = namePair(l.name, l.nameEn, lang);
-                return (
-                  <div key={l.lineId} style={{ position: 'relative', height: 46 }} data-testid={`emenu-ordered-${l.lineId}`}>
-                    <div className={`em-clip${name.mainEn ? ' em-en' : ''}`} style={{ ...box(0.5, name.mainEn ? 16.9 : 15.9, 270), fontSize: name.mainEn ? 13 : 14, lineHeight: '14px' }}>
-                      {name.mainEn ? <EnName>{name.main}</EnName> : name.main}
-                      {l.quantity > 1 && (
-                        <span className="em-en" style={{ fontSize: 11, lineHeight: 0, color: MUTE, marginLeft: 4 }}>
-                          × {l.quantity}
-                        </span>
-                      )}
-                    </div>
-                    {name.mainEn ? (
-                      <div className="em-clip" style={{ ...box(0.5, 31.2, 270), fontSize: 9, lineHeight: '9px', color: MUTE }}>
-                        {name.sub}
-                      </div>
-                    ) : (
-                      <div className="em-en-display em-clip" style={{ ...box(0.5, 30.6, 270), fontSize: 8, lineHeight: '8px', color: MUTE }}>
-                        {name.sub}
-                      </div>
-                    )}
-                    <div className="em-en" style={{ position: 'absolute', right: 0, top: 14.9, display: 'flex', alignItems: 'baseline' }}>
-                      <span style={{ fontSize: 8, width: 4.9, marginRight: 0.9 }}>¥</span>
-                      <span style={{ fontSize: 16, lineHeight: '16px' }}>{yuan(l.amount)}</span>
-                    </div>
-                  </div>
-                );
-              })
-            )}
-          </ScrollArea>
-          {guest && (
-            <div style={{ position: 'absolute', right: 42.1, top: 650.6 - drop, display: 'flex', alignItems: 'baseline', whiteSpace: 'nowrap' }} data-testid="emenu-ordered-total">
-              {en ? (
-                <span className="em-en" style={{ fontSize: 13, marginRight: 8 }}>
-                  {m.orderedTotal}
-                </span>
-              ) : (
-                <span style={{ fontSize: 14 }}>{m.orderedTotal}</span>
-              )}
-              {/* 设计稿里 ¥ 往回压在全角冒号的空白上 */}
-              <span className="em-en" style={{ fontSize: 16, marginLeft: en ? 0 : -4.6, marginRight: 1.9 }}>
-                ¥
-              </span>
-              <span className="em-en" style={{ fontSize: 34, lineHeight: '34px' }}>
-                {yuan(guest.orderedTotal)}
-              </span>
-            </div>
-          )}
+          {ordered}
           <DrawerButton onClick={onClose} testId="emenu-drawer-close">
             {en ? (
               <span className="em-en" style={{ fontSize: 14 }}>

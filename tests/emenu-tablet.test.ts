@@ -56,7 +56,8 @@ beforeAll(async () => {
   pad = await login(ctx.app, 'padtab');
   expect((await api(ctx.app, ctx.owner, 'PUT', '/api/admin/dining/rules', { enabled: true, tablesEnabled: true, clearAfterCheckout: false })).status).toBe(200);
   const adm = (await api<EmenuAdmin>(ctx.app, ctx.owner, 'GET', '/api/admin/emenu')).body;
-  expect((await api(ctx.app, ctx.owner, 'PUT', '/api/admin/emenu/rules', { rev: adm.rulesRev, enabled: true })).status).toBe(200);
+  // 点单密码 2027-01-02 起默认要（MX4）：这一份不测它，关掉
+  expect((await api(ctx.app, ctx.owner, 'PUT', '/api/admin/emenu/rules', { rev: adm.rulesRev, enabled: true, requirePin: false })).status).toBe(200);
   const st = await api(ctx.app, ctx.owner, 'POST', '/api/admin/dining/stations', { name: '中厨' });
   const stationId = st.body.stations.find((s: { name: string }) => s.name === '中厨').id;
   const c = await api(ctx.app, ctx.owner, 'POST', '/api/items', { name: '小炒肉', category: '热菜', price: 5800 });
@@ -84,9 +85,12 @@ beforeAll(async () => {
   const k = cat.body.categories.find((x) => x.name === '热菜' && x.menuId === all.id)!;
   expect((await api(ctx.app, ctx.owner, 'PUT', `/api/admin/emenu/categories/${k.id}/pages`, { version: k.version, pages: [{ layout: 'trio_row', dishIds: [dishId] }] })).status).toBe(200);
   expect((await api(ctx.app, ctx.owner, 'POST', '/api/frontdesk/tags/batch', { prefix: 'T', from: 1, to: 9, width: 3, zone: 'male' })).status).toBe(200);
-  const r = await api(ctx.app, ctx.clerk, 'POST', '/api/frontdesk/checkins', { clientKey: randomUUID(), guests: [{ tagCode: 'T001', zone: 'male' }] });
-  expect(r.status, JSON.stringify(r.body)).toBe(201);
-  visit.T001 = r.body.visits[0].id;
+  // T001 坐 A1，T002 坐 B1：下单就开台（MX3），一张手牌在收费区同时只开一张桌
+  for (const tag of ['T001', 'T002']) {
+    const r = await api(ctx.app, ctx.clerk, 'POST', '/api/frontdesk/checkins', { clientKey: randomUUID(), guests: [{ tagCode: tag, zone: 'male' }] });
+    expect(r.status, JSON.stringify(r.body)).toBe(201);
+    visit[tag] = r.body.visits[0].id;
+  }
 });
 afterAll(async () => ctx?.close());
 
@@ -159,11 +163,11 @@ test('带菜单下单（MU10）', async ({ step }) => {
   });
   await step('菜单不管这一餐：拒绝（请服务员选这一餐的菜单）；停用的拒绝', async () => {
     const other = (await adminMenus()).find((m) => m.name === '别的餐')!;
-    const r = await order({ table: 'B1', tag: 'T001', menuId: other.id });
+    const r = await order({ table: 'B1', tag: 'T002', menuId: other.id });
     expect(code(r), JSON.stringify(r.body)).toBe('MENU_ENDED');
     const off = (await adminMenus()).find((m) => m.name === '停用的')!;
-    expect(code(await order({ table: 'B1', tag: 'T001', menuId: off.id }))).toBe('MENU_STOPPED');
-    expect((await order({ table: 'B1', tag: 'T001', menuId: 999999 })).status).toBe(404);
+    expect(code(await order({ table: 'B1', tag: 'T002', menuId: off.id }))).toBe('MENU_STOPPED');
+    expect((await order({ table: 'B1', tag: 'T002', menuId: 999999 })).status).toBe(404);
   });
   await step('上一餐交给客人的桌：3 小时内照旧点完这一单；超过 3 小时的不收', async () => {
     const now = new Date();
@@ -172,23 +176,23 @@ test('带菜单下单（MU10）', async ({ step }) => {
     if (was === mealAt(now)) return; // 两个小时前与现在是同一餐（这个时刻测不出来，换个时刻跑的那一轮测）
     const last = await newMenu(`上一餐${was}`, { allZones: true, periods: [was as MealPeriodKey] });
     // 这份菜单不管这一餐，但这张桌是那一餐交出去的：收（菜单上没排菜，核对到菜单上没这道菜为止）
-    const ok = await order({ table: 'B1', tag: 'T001', menuId: last.id, menuSince: before.toISOString() });
+    const ok = await order({ table: 'B1', tag: 'T002', menuId: last.id, menuSince: before.toISOString() });
     expect(code(ok)).not.toBe('MENU_ENDED');
     const old = new Date(now.getTime() - 4 * 60 * 60 * 1000).toISOString();
-    expect(code(await order({ table: 'B1', tag: 'T001', menuId: last.id, menuSince: old }))).toBe('MENU_ENDED');
+    expect(code(await order({ table: 'B1', tag: 'T002', menuId: last.id, menuSince: old }))).toBe('MENU_ENDED');
   });
   await step('旧平板不带菜单：照以前自动挑的那份（排在最前、管这一餐的）', async () => {
     const hall = (await adminMenus()).find((m) => m.name === '大厅这餐')!;
     expect((await api(ctx.app, ctx.owner, 'PUT', `/api/admin/emenu/menus/${hall.id}`, { ...hall, active: false })).status).toBe(200);
-    const r = await order({ table: 'B1', tag: 'T001' });
+    const r = await order({ table: 'B1', tag: 'T002' });
     expect(r.status, JSON.stringify(r.body)).toBe(200);
   });
   await step('防并发 BK7：别处刚给这张手牌点过同样的，平板下单先问；带着看过的明细再下才入账；不带请求头的（断网补单）照常', async () => {
     const lines = [{ itemId: item['小炒肉'], quantity: 1 }];
-    const byClerk = await api(ctx.app, ctx.clerk, 'POST', `/api/frontdesk/visits/${visit.T001}/charges`, { clientKey: randomUUID(), lines, expectedTotal: 5800 });
+    const byClerk = await api(ctx.app, ctx.clerk, 'POST', `/api/frontdesk/visits/${visit.T002}/charges`, { clientKey: randomUUID(), lines, expectedTotal: 5800 });
     expect(byClerk.status, JSON.stringify(byClerk.body)).toBe(200);
     const send = async (seen: string) => {
-      const body = { clientKey: randomUUID(), visitId: visit.T001, tagCode: 'T001', tableName: 'B1', guests: 3, lines, avoid: [], serve: null, customNote: '', expectedTotal: 5800 };
+      const body = { clientKey: randomUUID(), visitId: visit.T002, tagCode: 'T002', tableName: 'B1', guests: 3, lines, avoid: [], serve: null, customNote: '', expectedTotal: 5800 };
       const res = await ctx.app.inject({ method: 'POST', url: '/api/emenu/orders', headers: { cookie: pad, [REPEAT_SEEN_HEADER]: seen }, payload: body });
       return { status: res.statusCode, body: res.json() };
     };
@@ -197,6 +201,6 @@ test('带菜单下单（MU10）', async ({ step }) => {
     // 平板自己刚才那一份是同一处点的，不算；只问店员点的那一份
     expect(ask.body.error.details.repeats.map((r: { by: string; name: string }) => [r.by, r.name])).toEqual([['测试店员', '小炒肉']]);
     expect((await send(String(ask.body.error.details.repeats[0].lineId))).status).toBe(200);
-    expect((await order({ table: 'B1', tag: 'T001' })).status).toBe(200);
+    expect((await order({ table: 'B1', tag: 'T002' })).status).toBe(200);
   });
 });

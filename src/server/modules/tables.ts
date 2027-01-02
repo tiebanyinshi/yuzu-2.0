@@ -68,11 +68,12 @@ import { MAX_SERVICE_FEE_BP } from '@shared/table-charges';
 import { lockAddonLines, pendingAddonsColumn, voidAddonLines, WithAddonsField } from './dish-addon-void';
 import { pendingPartsColumn, servedWithHeldParts } from './part-hold';
 import { markPaper } from './kitchen-screen';
-import { tagTableLineIds, tagTableStats } from './tag-tables';
+import { buffetDrinksOf, tagTableLineIds, tagTableStats } from './tag-tables';
 import type { TableState } from '@shared/dining-v8115';
 import { assertRoomTypeUsable, roomTypesOf } from './tables-v8224';
 import { activeBuffetAreas, assertNotBuffet, assertSameKindTable, sessionKindFor, zeroBuffetLines, type SessionKind } from './buffet-tables';
 import { assertDishLocations } from './dish-locations';
+import { assertNoDrinks } from './extra-charge';
 import { assertZoneOpen, ensureZone, zoneOrder } from './dining-zones';
 import { lineSkuCodeSql } from './product-sku-codes';
 
@@ -259,12 +260,23 @@ export async function getTableSession(db: Db, id: number): Promise<TableSessionD
     FROM table_session_moves mv JOIN dining_tables ft ON ft.id = mv.from_table_id JOIN dining_tables tt ON tt.id = mv.to_table_id
     JOIN staff st ON st.id = mv.operator_id WHERE mv.session_id = ${id} ORDER BY mv.id`;
   const { memberId, memberNo, memberName, mergedInto, ...rest } = s;
-  return { ...rest, amount, member: memberId ? { id: memberId, memberNo: memberNo!, name: memberName! } : null, lines, pending, moves, ...(await mergeInfoOf(db, s.id, mergedInto)) };
+  // 自助桌另收费的酒水记在客人手牌上（MX6）：桌台账单里没有，单列给店员看
+  const tagDrinks = s.kind === 'buffet' ? await buffetDrinksOf(db, id) : [];
+  return {
+    ...rest,
+    amount,
+    member: memberId ? { id: memberId, memberNo: memberNo!, name: memberName! } : null,
+    lines,
+    pending,
+    moves,
+    ...(await mergeInfoOf(db, s.id, mergedInto)),
+    ...(tagDrinks.length ? { tagDrinks } : {}),
+  };
 }
 
 // ───────────────────────── 开台、改人数、转台、撤台 ─────────────────────────
 
-interface LockedSession {
+export interface LockedSession {
   id: number;
   sessionNo: string;
   billId: number;
@@ -282,6 +294,8 @@ interface LockedSession {
   parkKind: 'park' | 'close';
   /** 餐厅第 3 批：自助桌 / 收费台（开台时定，之后不变） */
   kind: SessionKind;
+  /** 手牌开台：记菜的那位客人的来访；自助桌：第一张带手牌的单是谁点的（没有为空）；收费台为空 */
+  visitId: number | null;
 }
 
 /** 开台按 id 升序加锁 */
@@ -289,7 +303,7 @@ export async function lockSessions(tx: Tx, ids: number[]): Promise<Map<number, L
   const unique = [...new Set(ids)].sort((a, b) => a - b);
   if (unique.length === 0) return new Map();
   const rows = await tx<LockedSession[]>`
-    SELECT id, session_no, bill_id, table_id, guests, member_id, status, opened_by, opened_at, merged_into, parked_at, park_kind, kind
+    SELECT id, session_no, bill_id, table_id, guests, member_id, status, opened_by, opened_at, merged_into, parked_at, park_kind, kind, visit_id
     FROM table_sessions WHERE id IN ${tx(unique)} AND store_id = ${currentStoreId()} ORDER BY id FOR UPDATE`;
   // 别家店的开台（8.0.22）：与不存在一样
   if (rows.length !== unique.length) throw notFound('开台记录不存在，请刷新后重试');
@@ -415,10 +429,11 @@ export async function openSessionTx(
   ctx: { actor: { id: number }; at: Date },
 ): Promise<{ id: number; sessionNo: string; kind: SessionKind; date: string }> {
   await assertZoneOpen(tx, t, '开台');
-  // 平板手牌开台（电子菜单第 E3 批，迁移 919）：带了手牌来访的、桌不在自助餐区的是手牌开台；自助餐区照旧是自助桌（平板不带手牌）
+  // 平板手牌开台（电子菜单第 E3 批，迁移 919）：带了手牌来访的、桌不在自助餐区的是手牌开台；自助餐区照旧是自助桌，
+  // 带了手牌的也记下是谁（店主 2027-01-02 MX12，迁移 1205：另收费的酒水挂他的手牌）
   const byArea = await sessionKindFor(tx, t.area);
   const kind: SessionKind = input.visitId !== undefined && byArea === 'regular' ? 'tag' : byArea;
-  const visitId = kind === 'tag' ? input.visitId! : null;
+  const visitId = kind === 'regular' ? null : (input.visitId ?? null);
   const date = await businessDate(tx, deps, ctx.at);
   const billNo = await nextDocNo(tx, 'bill', 'ZD', date);
   const [bill] = await tx<{ id: number }[]>`
@@ -577,8 +592,16 @@ export const TablePostInput = z
     orderNote: OrderNoteField,
     /** 临时项目（点单页 F6）：菜单上没有的，名称、单价、送到哪个档口；不带时与升级前的请求完全相同（幂等摘要不变） */
     customLines: CustomDishesField,
+    /**
+     * 自助桌点了另收费的酒水（店主 2027-01-02 MX14）：记到哪位客人的手牌上、页面上写的酒水合计（分）。
+     * 不带时与升级前的请求完全相同（幂等摘要不变）；自助桌带酒水却没带的由 assertNoDrinks 拒绝（DRINK_TAG_REQUIRED）
+     */
+    visitId: z.number('请先刷客人的手牌').int().positive('请先刷客人的手牌').optional(),
+    tagCode: z.string().trim().min(1, '请先刷客人的手牌').max(16).optional(),
+    expectedPaid: cents('另收费酒水合计').optional(),
   })
-  .refine((v) => v.lines.length + (v.customLines?.length ?? 0) > 0, { message: '请至少点一道菜', path: ['lines'] });
+  .refine((v) => v.lines.length + (v.customLines?.length ?? 0) > 0, { message: '请至少点一道菜', path: ['lines'] })
+  .refine((v) => (v.visitId === undefined) === (v.tagCode === undefined), { message: '请重新刷客人的手牌', path: ['tagCode'] });
 
 /** 给一桌点菜（挂到这桌的账单上）：只能点进厨房的菜与临时项目；同一个事务里扣沽清、建出品单 */
 export async function postTableCharges(deps: Deps, id: number, raw: unknown, ctx: OpContext): Promise<TableSessionDetail> {
@@ -593,15 +616,19 @@ export async function postTableCharges(deps: Deps, id: number, raw: unknown, ctx
     if (ctx.settlingSeen !== undefined) await assertTableNotClosedBy(tx, s, { at, timeZone: deps.config.timezone }, '这次没有加上');
     assertSessionOpen(s);
     assertNotParked(s);
-    const posted = await postSessionLinesTx(
-      tx,
-      deps,
-      s,
-      { key, lines: input.lines, customLines: input.customLines, expectedTotal: input.expectedTotal, orderNote: input.orderNote },
-      { ...ctx, at },
-      // 8.1.15（块 B3）：按出品口逐行核对下单权限（重提时这里不再走：编号已有结果，照原样返回）
-      { checkOutlets: true },
-    );
+    // 自助桌点了酒水（店主 2027-01-02 MX14）：和平板同一个拆法，自助菜品记这桌、¥0，酒水照原价记客人手牌（buffet-drinks.ts）
+    const split = input.visitId === undefined ? null : await postTableSplit(tx, deps, s, { ...input, key, requestHash, visitId: input.visitId, tagCode: input.tagCode! }, { ...ctx, at });
+    const posted =
+      split ??
+      (await postSessionLinesTx(
+        tx,
+        deps,
+        s,
+        { key, lines: input.lines, customLines: input.customLines, expectedTotal: input.expectedTotal, orderNote: input.orderNote },
+        { ...ctx, at },
+        // 8.1.15（块 B3）：按出品口逐行核对下单权限（重提时这里不再走：编号已有结果，照原样返回）
+        { checkOutlets: true },
+      ));
     await saveKey(tx, key, 'table_post', requestHash, s.id, ctx.actor.id);
     await auditOp(tx, ctx, {
       action: 'table_post',
@@ -615,6 +642,7 @@ export async function postTableCharges(deps: Deps, id: number, raw: unknown, ctx
         // 临时项目逐行记金额与档口（与挂手牌的一样）
         ...(posted.manualLines.length ? { manualLines: posted.manualLines } : {}),
         ...(s.kind === 'buffet' ? { buffet: true } : {}),
+        ...(split ? { drinks: { tag: split.tagCode, total: split.drinksTotal, orderNo: split.drinksOrderNo } } : {}),
       },
       businessDate: posted.date,
     });
@@ -623,12 +651,27 @@ export async function postTableCharges(deps: Deps, id: number, raw: unknown, ctx
   return getTableSession(deps.sql, id);
 }
 
+/** 点单页给自助桌加菜、带了手牌的：锁住这位客人，拆成两张账。buffet-drinks.ts 反过来引用本文件，用到时再取 */
+async function postTableSplit(
+  tx: Tx,
+  deps: Deps,
+  s: LockedSession,
+  a: z.infer<typeof TablePostInput> & { key: string; requestHash: string; visitId: number; tagCode: string },
+  ctx: OpContext & { at: Date },
+) {
+  if (s.kind !== 'buffet') throw badRequest('这张桌不是自助桌，酒水直接记在桌台账单上，不用刷手牌：请刷新后重新下单');
+  const [t] = await tx<{ name: string }[]>`SELECT name FROM dining_tables WHERE id = ${s.tableId}`;
+  const { lockDrinkGuest, postBuffetSplitTx } = await import('./buffet-drinks');
+  const guest = await lockDrinkGuest(tx, a);
+  return postBuffetSplitTx(tx, deps, { ...a, expectedPaid: a.expectedPaid, session: s, tableName: t!.name, guest, from: 'desk' }, ctx);
+}
+
 export type TableOrderLine = z.infer<typeof TablePostInput>['lines'][number];
 
 /**
  * 给一次开台点菜的核心（调用方已锁好开台、核对过开着没转挂账）：账单 → 核对价格 → 明细 → 沽清 → 出品单。
  * 点单页（postTableCharges）与平板只填桌号的单（emenu/core.ts，餐厅第 3 批）都走这里；不写操作编号、不写审计。
- * 自助桌（ZB22、ZB23）：写完明细同一笔里折成 0「自助」。
+ * 自助桌（ZB22、ZB23）：写完明细同一笔里折成 0「自助」。所以另收费的酒水一道都不收（MX6，assertNoDrinks）：带手牌的先拆单，没手牌的拒绝。
  * 临时项目（点单页 F6）：要「手动输入消费金额」权限；自助桌不经收银、收不到钱，不能点。
  * 菜单配置第 3a 批（MC11）：按这张桌所在分区核对能点哪些分类（menu-rules.ts；自助桌没设过的和以前一样只点餐厅的菜）
  */
@@ -672,6 +715,12 @@ export async function postSessionLinesTx(
     { area: table?.area ?? '', buffet: s.kind === 'buffet' },
     input.lines.map((l) => l.itemId),
   );
+  if (s.kind === 'buffet') {
+    await assertNoDrinks(
+      tx,
+      input.lines.map((l) => l.itemId),
+    );
+  }
   // 8.1.39：售卖时段、档口时段按这一刻算
   const clock = { at, timeZone: deps.config.timezone };
   const stations = await kitchenStationsOf(

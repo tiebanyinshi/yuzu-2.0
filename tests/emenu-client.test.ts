@@ -371,12 +371,9 @@ test('中 / EN：每样内容取哪一份', async ({ step }) => {
     expect(bothText(note, 'en')).toBe('Wrong order PIN (the earlier order is still unconfirmed)');
     expect(zh.pendingAmount(2, '88.00')).toBe('2 份 ¥88.00');
     expect(en.pendingAmount(1, '28.00')).toBe('1 item · ¥28.00');
-    // 返回 / 退出（8.1.15）：英文那一份里没有中文；份数的单复数
+    // 返回 / 退出（8.1.15）：英文那一份里没有中文
     for (const text of [en.leaveKeyExit, en.leaveKeyBack, en.leaveHome, en.signOutFull, en.leaveStaffNote, en.leaveStaffNoteDevice, en.leaveHoldHint, en.leavePinHint, en.leaveWho('Lin')])
       expect(text).not.toMatch(/[一-鿿]/);
-    expect(en.leaveWarnCart(1)).toBe('1 item not ordered yet — cleared when you leave');
-    expect(en.leaveEndNote('A8060', 2)).toContain('2 items');
-    expect(zh.leaveEndNote('A8060', 0)).toBe('手牌 A8060：已经下单的不受影响');
   });
 });
 

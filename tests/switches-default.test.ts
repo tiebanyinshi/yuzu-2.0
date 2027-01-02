@@ -53,10 +53,10 @@ test('功能开关都默认开（8.0.20）', async ({ step }) => {
     expect(off.sort()).toEqual(['billUnlockRequireAuth', 'ticketDowngradeRequireAuth']);
     expect(DEFAULT_FRONTDESK_RULES.massageGift.enabled).toBe(true);
   });
-  await step('没有动的：售次卡仍是停售、点单密码仍是不要、员工自己登记仍关着（KG3）', async () => {
+  await step('没有动的：售次卡仍是停售、员工自己登记仍关着（KG3）；点单密码 2027-01-02 起默认要（MX4）', async () => {
     expect((await loadSettings(ctx.sql)).countCardSales).toBe(false);
     const emenu = await api(ctx.app, ctx.owner, 'GET', '/api/admin/emenu');
-    expect(emenu.body.rules).toMatchObject({ enabled: true, requirePin: false });
+    expect(emenu.body.rules).toMatchObject({ enabled: true, requirePin: true });
     const [reg] = await ctx.sql<{ value: { enabled?: boolean } }[]>`SELECT value FROM settings WHERE key = 'canteen_registration'`;
     expect(reg?.value?.enabled ?? false).toBe(false);
   });

@@ -34,9 +34,8 @@ import {
 import { pickupLabel } from '@shared/dining-meals';
 import { roomSetGuestsHint } from '@shared/room-sets';
 import { canOrderSlot, MAX_ORDER_NOTE, orderDrinksOnly, orderOutletLabel, outletBlockedText, VOID_BLAME_LABELS, VOID_BLAMES, type VoidBlame } from '@shared/dining-v8115';
-import { weighedAmount, weightText } from '@shared/dish-price-mode';
 import { MAX_CUSTOM_DISHES } from '@shared/dining-custom';
-import { comboChoice, composeLineNote, methodChoiceProblem, methodsExtra, pickedMethods, type DishSwapChoice } from '@shared/dishes';
+import { methodChoiceProblem, pickedMethods, type DishSwapChoice } from '@shared/dishes';
 import { windowsText } from '@shared/dining-v8139';
 import { voidBlockedText } from '@shared/frontdesk-v8117';
 import { isEntBarStaff } from '@shared/store-sections';
@@ -50,7 +49,6 @@ import { cn, uuid } from '../../lib/utils';
 import { AuthorizeDialog } from '../../components/AuthorizeDialog';
 import { LoadFailed } from '../../components/LoadFailed';
 import { GuestStay } from '../../components/GuestStay';
-import { Money } from '../../components/Money';
 import { useToast } from '../../components/Toast';
 import { Button, Kbd, Notice, Skeleton } from '../../components/ui';
 import { useLoneKey, useOrderCardSwipe } from './orderDeskCard';
@@ -69,27 +67,23 @@ import { afterPlaced, freeText, orderFound, recoveredOrder, sentFlags, type Orde
 import { useRowPick } from './deskRowPick';
 import { useSubmitLatch } from './submitLatch';
 import { addonSteps, askPrice, guestAt, guestAtTagTable, guestByTag, methodSteps, orderNosBefore, pendingOf, receiptOf, splitDrinks, tableBillOf, toggleOpt, whichTarget } from './dishOrderKit';
-import { cartNames, dueOf, dueText, FLAG_LABELS, FLAGS, forgetKeptCart, freeFruit, hasNote, QUICK_NOTES, toggleNote, useKeptCart, type CartLine, type Flag, type Target } from './orderDeskCart';
+import { cartNames, dueOf, dueText, FLAG_LABELS, forgetKeptCart, freeFruit, hasNote, QUICK_NOTES, toggleNote, unitOf, useKeptCart, type CartLine, type Flag, type Target } from './orderDeskCart';
 import { OrderSheet, putSheet, STATE_LABELS, useSheetPick, type Sheet } from './orderDeskSheet';
 import { PickPanel, type Picking, type Step } from './orderDeskPick';
 import { TeamCard } from './TeamCard';
 import { FloorPicker, MealTabs, roomSetParts, roomSetSmall, useMenuTiers, type MenuTier } from './orderDeskTiers';
-import { cartHold, holdPartsText, sheetHold } from './orderDeskRoomSet';
+import { cartHold, sheetHold } from './orderDeskRoomSet';
 import { askCustom, customBlocked, customDishOf, customLinesOf, putCustom, stationsAt } from './orderDeskCustom';
 import { autoFocusField } from '../../lib/keysMode';
-import { askSeat, closedProblem, isTableDish, lacksSeat, RoomLine, SeatLine, seatOf, whoText } from './orderDeskSeat';
+import { askSeat, closedProblem, inDining, isTableDish, lacksSeat, RoomLine, SeatLine, seatOf, whoText } from './orderDeskSeat';
+import { addonApart, DeliverLine, drinkSplitOf, drinkSplitText, isExtraDish, splitReceiptTarget, useBuffetOrder, type DrinkSplit } from './orderDeskBuffet';
 import { OrderBar } from './orderDeskBar';
+import { OrderLine } from './orderDeskLine';
 import { holdAllBody, markBody } from './tableDeskAddons';
 import { defaultOrderOutlet, orderBackOf, orderOutletOf, roomDishFilter, roomRoute, roomSpotOf, ROOM_SPOT_PARAMS } from './orderDeskRoom';
 
 /** 一次退菜：退哪一行、留几份（只退其中几份时）、责任岗位、原因 */
 type Voiding = { t: Target; line: DiningReceiptLine; p: PendingDish | null; keep: number; blame: VoidBlame; reason: string };
-/** 一行的单价（和服务端同样算）：时价按填的价；称重按每斤单价 × 斤数；其余按售价 + 做法加价 + 换菜差价 */
-const unitOf = (l: CartLine, d: MenuDish | null) => {
-  if (!d) return 0;
-  const base = d.priceMode === 'open' && l.customPrice ? l.customPrice : d.priceMode === 'weight' && l.weight ? weighedAmount(l.customPrice ?? d.price, l.weight) : d.price;
-  return base + methodsExtra(methodOptionsOf(d), l.methods ?? []) + comboChoice(d.combo ?? [], l.swaps).extra;
-};
 /** 下单页的 F 键（照 demo 的键位）；line 是改选中那道的。F4 打包去掉了（RS5） */
 const KEYS: { key: string; name: string; line?: boolean }[] = [
   { key: 'F2', name: '等叫', line: true },
@@ -197,6 +191,13 @@ export function OrderDeskPage() {
   const tableDish = cart.map((l) => dishOf(l.dishId)).find(isTableDish) ?? null;
   const seat = openSeat && (tableDish || openSeat.sessionId !== offSeat) ? openSeat : null;
   const wantSeat = tableDish && lacksSeat(target, seatRules) ? tableDish : null;
+  const lines = cart.map((l) => ({ ...l, dish: dishOf(l.dishId) }));
+  /** 点给自助桌：菜不收钱，临时项目记不了；餐厅的酒水另收费、记客人手牌（orderDeskBuffet.tsx） */
+  const buffet = target?.kind === 'table' && !!tableBillOf(board.data?.tables ?? [], target.sessionId)?.buffet;
+  const byTag = !!inDining(target, seatRules) && !seat;
+  const buf = useBuffetOrder({ kit, toast, target, buffet, lines, amountOf: (l) => unitOf(l, l.dish) * l.quantity, board: board.data, zones, byTag, find: (code) => find(code, true) });
+  /** 手牌的单送去哪张桌：平板开着的台，或写了的自助桌（只有酒水） */
+  const sendSeat = seat ?? buf.deliver;
   const tiers = useMenuTiers({
     dishes: listed,
     zones,
@@ -226,13 +227,12 @@ export function OrderDeskPage() {
   const hitIds = hits.map((d) => d.id);
   const hitPick = useRowPick(hitIds, { scope: searching ? word : null, gone: 'none' });
 
-  const lines = cart.map((l) => ({ ...l, dish: dishOf(l.dishId) }));
   const total = lines.reduce((sum, l) => sum + unitOf(l, l.dish) * l.quantity, 0);
-  /** 客人要付的（果吧免费供应的那几行是 0）：页面上写它；交给服务端核对的还是折前的 total */
-  const due = dueOf(lines, (l) => unitOf(l, l.dish), menu.data?.rules);
+  /** 客人要付的（果吧免费供应的那几行、自助桌上的菜是 0）：页面上写它；交给服务端核对的还是折前的 total */
+  const due = buf.due ?? dueOf(lines, (l) => unitOf(l, l.dish), menu.data?.rules);
   // 加料跟着主菜，不另算一份
   const count = cart.reduce((sum, l) => sum + (l.addonOf ? 0 : l.quantity), 0);
-  const who = whoText(target, seat);
+  const who = whoText(target, sendSeat);
   /** 房间点单这一单怎么交：水吧、果吧照房态点单（记进这间房的点单），餐饮照点单页挂手牌；混了几处、这间房没开的写原因 */
   const route = spot
     ? roomRoute(
@@ -241,8 +241,6 @@ export function OrderDeskPage() {
       )
     : null;
   const roomOrder = route?.kind === 'room' ? route : null;
-  /** 点给自助桌：菜不收钱，临时项目记不了 */
-  const buffet = target?.kind === 'table' && !!tableBillOf(board.data?.tables ?? [], target.sessionId)?.buffet;
 
   const submitted = useRef<Submission | null>(null);
   const op = useFrontdeskOp<OrderResult>({
@@ -452,7 +450,7 @@ export function OrderDeskPage() {
         ],
       });
     }
-    steps.push(...addonSteps(d, '加料', (id) => outletBlockedText(dishOf(id), can)));
+    steps.push(...addonSteps(d, '加料', (id) => outletBlockedText(dishOf(id), can) ?? (buffet ? addonApart(d, dishOf(id)) : null)));
     const chosen = steps.map((st) => (st.kind === 'swap' ? [(st.opts.find((o) => !o.off) ?? st.opts[0]!).value] : st.kind === 'group' && st.required ? [st.opts[0]!.value] : []));
     return { dish: d, qty, steps, at: 0, chosen };
   };
@@ -759,7 +757,7 @@ export function OrderDeskPage() {
             ? '先完成右下角这一步'
             : route?.kind === 'problem'
               ? route.text
-              : (lineProblem ?? closedProblem(target, lines) ?? (cart.some((l) => l.custom) ? customBlocked({ roomOutlet: roomOrder?.outlet ?? null, buffet }) : null));
+              : (lineProblem ?? buf.problem ?? closedProblem(target, lines) ?? (cart.some((l) => l.custom) ? customBlocked({ roomOutlet: roomOrder?.outlet ?? null, buffet }) : null));
   // 抢到锁就先删掉记着的菜篮（forgetKeptCart，Codex 审查 b2fdde2）：下单途中换了页签、点单页卸下了，回来也不会把下过的菜当成没下单放回
   const submit = async () =>
     void (
@@ -789,9 +787,12 @@ export function OrderDeskPage() {
       ...(l.customPrice ? { customPrice: l.customPrice } : {}),
       ...(l.weight ? { weight: l.weight } : {}),
     }));
-    const before = await orderNosBefore(t);
+    // 自助桌的单里有酒水：先问记到哪张手牌，没答上来不下单
+    const split = buf.needsTag ? await buf.askTag() : null;
+    if (buf.needsTag && !split) return;
+    const before = await orderNosBefore(splitReceiptTarget(t, split));
     const room = t.kind === 'guest' && toRoom && !!t.g.roomNo && !t.g.deliverRoom;
-    const sendTo = room ? { toRoom: true } : seat ? { tagTable: seat.sessionId } : {};
+    const sendTo = room ? { toRoom: true } : seat ? { tagTable: seat.sessionId } : buf.deliver ? { deliverTable: buf.deliver.id } : {};
     const detail = cartNames(cart, (id) => dishOf(id)?.name);
     const toSpot = t.kind === 'guest' && t.room && roomOrder ? { ...t.room, tag: t.g.tagCode, visitId: t.g.visitId } : null;
     const done = await op.submit((key) => {
@@ -810,9 +811,16 @@ export function OrderDeskPage() {
         : t.kind === 'table'
           ? {
               url: `/api/dining/tables/sessions/${t.sessionId}/orders`,
-              body: { clientKey: key, lines: orderLines, ...customLinesOf(sent), expectedTotal: total, ...(orderNote ? { orderNote } : {}) },
+              body: {
+                clientKey: key,
+                lines: orderLines,
+                ...customLinesOf(sent),
+                expectedTotal: total,
+                ...(split && { visitId: split.visitId, tagCode: split.tagCode, expectedPaid: split.paidTotal }),
+                ...(orderNote ? { orderNote } : {}),
+              },
               tagCodes: [`桌 ${t.name}`],
-              summary: `点单 ${count} 份（桌 ${t.name}）`,
+              summary: `点单 ${count} 份（桌 ${t.name}${split ? ` · 酒水记手牌 ${split.tagCode}` : ''}）`,
               detail,
               amount: due,
             }
@@ -820,25 +828,26 @@ export function OrderDeskPage() {
               url: '/api/dining/orders',
               body: { clientKey: key, visitId: t.g.visitId, lines: orderLines, ...customLinesOf(sent), expectedTotal: total, ...sendTo, ...orderExtras(t.g, orderNote) },
               tagCodes: [room ? `${t.g.tagCode} · 客房 ${t.g.roomNo}` : t.g.tagCode],
-              summary: `点单 ${count} 份（手牌 ${t.g.tagCode}${seat ? ` · 桌 ${seat.name}` : ''}）`,
+              summary: `点单 ${count} 份（手牌 ${t.g.tagCode}${sendSeat ? ` · 桌 ${sendSeat.name}` : ''}）`,
               detail,
               amount: due,
             };
     });
     if (!done || !submitted.current) return void qc.invalidateQueries({ queryKey: ['dining', 'menu'] });
-    await after(t, submitted.current, done);
+    await after(t, submitted.current, done, split);
     // 从房态页（康美养生 / 休闲娱乐轰趴房）跳进来的：下完自动回到那一页
     const backHref = t.kind === 'guest' && t.room ? `${t.room.back}?rk=${encodeURIComponent(t.room.key)}` : backTo;
     if (backHref) navigate(backHref);
   };
 
   /** 下单、按原内容重提和查回共用同一套核对。 */
-  const after = async (t: Target, submission: Submission, result: OrderResult) => {
+  const after = async (t: Target, submission: Submission, result: OrderResult, split: DrinkSplit | null) => {
+    const own = splitReceiptTarget(t, split);
     const { order, marks } = await afterPlaced({
       ...submission,
-      result,
-      receipt: () => receiptOf(t),
-      pending: () => pendingOf(t),
+      result: own === t ? result : true,
+      receipt: () => receiptOf(own),
+      pending: () => pendingOf(own),
       unit: '道',
       check: '请按 F8 核对点菜单',
     });
@@ -846,8 +855,8 @@ export function OrderDeskPage() {
     const n = (cart.length ? cart : submission.sent).filter((l) => !l.addonOf).length;
     toast({
       tone: order ? 'success' : 'info',
-      title: `已下单 ${n} 道，${t.kind === 'table' ? `记到桌 ${t.name}` : t.room && roomOrder ? `记到房 ${t.room.code}（手牌 ${t.g.tagCode}）` : `挂到手牌 ${t.g.tagCode}${seat ? ` · 桌 ${seat.name}` : ''}`}`,
-      body: [freeText(order), tail, marks].filter(Boolean).join('；') || undefined,
+      title: `已下单 ${n} 道，${t.kind === 'table' ? (split ? drinkSplitText(split, t.name) : `记到桌 ${t.name}`) : t.room && roomOrder ? `记到房 ${t.room.code}（手牌 ${t.g.tagCode}）` : `挂到手牌 ${t.g.tagCode}${sendSeat ? ` · 桌 ${sendSeat.name}` : ''}`}`,
+      body: [split ? '' : freeText(order), tail, marks].filter(Boolean).join('；') || undefined,
     });
     if (unseen) toast({ tone: 'error', title: `厨房没有收到纸单：${unseen}`, body: '请马上口头告诉厨房' });
     resetOrder();
@@ -855,7 +864,8 @@ export function OrderDeskPage() {
   const resolved = (result: OrderResult) => {
     if (!target || !op.pending) return;
     const submission = recoveredOrder(op.pending, submitted.current);
-    if (submission.sent.length) return void latch.run(() => after(target, submission, result));
+    const split = drinkSplitOf(op.pending.body, dishOf);
+    if (submission.sent.length) return void latch.run(() => after(target, submission, result, split));
     // 旧记录没有可核对的菜品，不把当前菜篮当成上一笔。
     toast({ tone: 'info', title: '上一笔点单已生效', body: [pendSummary, '请按 F8 核对点菜单'].filter(Boolean).join('，') });
     resetOrder();
@@ -938,6 +948,7 @@ export function OrderDeskPage() {
       if (key === 'F5') return void lineNote();
       if (key === 'F6') return void addCustom();
       if (key === 'F9') return void wholeNote();
+      if (key === 'F10') return void (frozen() || buf.askDeliver());
       return toast({ tone: 'info', title: '下单页的快捷键', body: KEYS.map((x) => `${x.key} ${x.name}`).join('　') });
     },
     // 就地问一句里焦点不在输入框时按数字选一项：先等一下，看是不是读卡器的头一个字（LONE_MS）
@@ -1016,9 +1027,11 @@ export function OrderDeskPage() {
     },
   });
 
+  /** 正在发这一单；下单前就地问着（酒水记到哪张手牌）的不算，这时滴卡要能答 */
+  const sending = op.busy || (latch.busy && !kit.ask);
   // 认刷卡（orderDeskCard.ts）：键盘式读卡器（光标在不在输入框里都认）与本机设备服务报的读卡
   useOrderCardSwipe(
-    { active: !!session.dining && can('dining.order') && !voidAuth, kit, target, text, setText, picking, setPicking, finding, sheetOpen: !!sheet, busy: op.busy || latch.busy },
+    { active: !!session.dining && can('dining.order') && !voidAuth, kit, target, text, setText, picking, setPicking, finding, sheetOpen: !!sheet, busy: sending },
     { can, toast, findTag: (code) => find(code, true), switchTo: (t) => switchTo(t, true), answer: (code) => ((viaCard.current = code), kit.done(code)) },
   );
 
@@ -1084,7 +1097,9 @@ export function OrderDeskPage() {
     problem ??
     (wantSeat
       ? `「${wantSeat.name}」是餐厅的菜：先选桌`
-      : `下单 ${cart.length} 道 · ${dueText(due)} · ${target!.kind === 'table' ? `记到桌 ${target!.name}` : roomOrder && spot ? `记到房 ${spot.code}（手牌 ${target!.g.tagCode}）` : seat ? who : `挂手牌 ${target!.g.tagCode}`}`);
+      : buf.text
+        ? `下单 ${cart.length} 道 · ${buf.text}`
+        : `下单 ${cart.length} 道 · ${dueText(due)} · ${target!.kind === 'table' ? `记到桌 ${target!.name}` : roomOrder && spot ? `记到房 ${spot.code}（手牌 ${target!.g.tagCode}）` : sendSeat ? who : `挂手牌 ${target!.g.tagCode}`}`);
 
   const returnHref = spot ? `${spot.back}?rk=${encodeURIComponent(spot.key)}` : backTo;
 
@@ -1235,7 +1250,15 @@ export function OrderDeskPage() {
                         </span>
                         {d.roomSet && <span className="mt-0.5 line-clamp-2 text-[12px] text-ink-2">{roomSetParts(d)}</span>}
                         <span className="num mt-auto self-end text-[14px] font-bold">
-                          {menu.data?.rules.fruitFree && d.outlet === 'fruit' ? '免费' : d.priceMode === 'open' ? '时价' : d.priceMode === 'weight' ? `${formatYuan(d.price)}/斤` : formatYuan(d.price)}
+                          {buffet && !isExtraDish(d)
+                            ? '自助 ¥0'
+                            : menu.data?.rules.fruitFree && d.outlet === 'fruit'
+                              ? '免费'
+                              : d.priceMode === 'open'
+                                ? '时价'
+                                : d.priceMode === 'weight'
+                                  ? `${formatYuan(d.price)}/斤`
+                                  : formatYuan(d.price)}
                         </span>
                       </button>
                     );
@@ -1284,7 +1307,7 @@ export function OrderDeskPage() {
                     ? target.room
                       ? `手牌 ${target.g.tagCode} · ${target.g.guest}`
                       : `${target.g.guest}${target.g.roomNo ? ` · 房 ${target.g.roomNo}` : ''}`
-                    : `桌台结账 · ${target.guests} 位${target.label ? ` · ${target.label}` : ''}`}
+                    : `${buffet ? '自助桌' : '桌台结账'} · ${target.guests} 位${target.label ? ` · ${target.label}` : ''}`}
                 </span>
               </h2>
               <DeskPresenceNote {...deskTarget} className="order-last basis-full" />
@@ -1329,52 +1352,20 @@ export function OrderDeskPage() {
                 lacks={lacksSeat(target, seatRules) && outlets.some((o) => o.key === 'restaurant')}
                 onToggle={() => frozen() || tableDish || setOffSeat(seat ? seat.sessionId : null)}
               />
+              {buf.canDeliver && <DeliverLine to={buf.deliver} onAsk={() => frozen() || kit.ask || picking || void buf.askDeliver()} />}
             </div>
           )}
-          <div className="min-h-0 flex-1 overflow-y-auto px-3 py-2" data-testid="order-lines">
+          <div className="min-h-20 flex-1 overflow-y-auto px-3 py-2" data-testid="order-lines">
             {target && !cart.length && <p className="px-1 py-4 text-[13px] text-ink-3">还没点菜：输入菜名首字母，回车加入</p>}
-            {lines.map((l, i) => (
-              <button
-                key={l.key}
-                type="button"
-                onClick={() => setCur(i)}
-                aria-pressed={i === cur}
-                className={cn('mb-1.5 block w-full rounded-[10px] border px-3 py-2 text-left', i === cur ? 'border-yuzu ring-1 ring-yuzu' : 'border-line')}
-                data-testid={`cart-${i}`}
-              >
-                <span className="flex items-baseline gap-2">
-                  <span className={cn('min-w-0 flex-1 truncate text-[14px] font-semibold', l.addonOf && 'pl-4 text-[13px] font-normal text-ink-2')}>
-                    {l.addonOf ? '＋ ' : ''}
-                    {l.dish?.name ?? '这道菜已经下架'}
-                  </span>
-                  <span className="num text-[13px] text-ink-2">{l.weight ? weightText(l.weight) : `× ${l.quantity}`}</span>
-                  {freeFruit(l.dish, menu.data?.rules) ? (
-                    <span className="w-[84px] text-[14px] font-bold">免费</span>
-                  ) : (
-                    <Money cents={unitOf(l, l.dish) * l.quantity} className="w-[84px] text-right text-[14px] font-bold" />
-                  )}
-                </span>
-                {(() => {
-                  const d = l.dish;
-                  const small = d ? composeLineNote({ methods: pickedMethods(methodOptionsOf(d), l.methods ?? []), swaps: comboChoice(d.combo ?? [], l.swaps).texts, note: l.note }) : l.note;
-                  const priced = l.custom ? `临时项目 · ${l.custom.stationName}` : d?.priceMode === 'open' ? '时价' : l.weight && d ? `每斤 ${formatYuan(l.customPrice ?? d.price)}` : '';
-                  return small || priced ? <span className="mt-0.5 block text-[12.5px] text-ink-3">{[priced, small].filter(Boolean).join(' · ')}</span> : null;
-                })()}
-                {(FLAGS.some((f) => l[f]) || !!l.holdParts?.length) && (
-                  <span className="mt-1 flex flex-wrap gap-1">
-                    {[...FLAGS.filter((f) => l[f]).map((f) => FLAG_LABELS[f]), holdPartsText(l.dish, l.holdParts)].filter(Boolean).map((t) => (
-                      <span key={t} className="rounded-full bg-yuzu-soft px-2 py-0.5 text-[12px] font-semibold text-yuzu-deep">
-                        {t}
-                      </span>
-                    ))}
-                  </span>
-                )}
-              </button>
-            ))}
+            {lines.map((l, i) => {
+              const free = buf.free?.has(l.key) ? '自助 ¥0' : freeFruit(l.dish, menu.data?.rules) && !buffet ? '免费' : '';
+              return <OrderLine key={l.key} l={l} at={i} on={i === cur} free={free} buffet={buffet} onPick={() => setCur(i)} />;
+            })}
             {orderNote && <p className="mt-1 rounded-md bg-paper-2 px-3 py-1.5 text-[12.5px] text-ink-2">整单备注：{orderNote}</p>}
           </div>
           {target && (
-            <div className="shrink-0 border-t border-line px-3 pt-2 pb-3">
+            /* 屏幕矮、提示又多的时候这一块自己滚，下面的「下单」一直看得见 */
+            <div className="min-h-0 overflow-y-auto border-t border-line px-3 pt-2 pb-3">
               <p className="text-[12px] text-ink-3">↑ ↓ 或点一下选中一道，再用下面的按钮或快捷键改</p>
               <div className="mt-1.5 flex flex-wrap gap-1.5" data-testid="order-line-keys">
                 {KEYS.filter((k) => k.line).map((k) => (
@@ -1428,12 +1419,12 @@ export function OrderDeskPage() {
             <Button
               variant="primary"
               size="lg"
-              className="h-auto min-h-14 w-full py-2 text-[16px] whitespace-normal"
+              className="h-auto min-h-14 w-full py-2 text-[16px] leading-tight whitespace-normal!"
               onClick={() => void submit()}
-              disabled={!!problem || op.busy || latch.busy}
+              disabled={!!problem || sending}
               data-testid="order-go"
             >
-              {op.busy || latch.busy ? '正在下单…' : mainText} {!problem && <Kbd>Enter</Kbd>}
+              {sending ? '正在下单…' : mainText} {!problem && <Kbd>Enter</Kbd>}
             </Button>
           </div>
         </section>
@@ -1456,10 +1447,10 @@ export function OrderDeskPage() {
         main={mainRef}
         cart={cartRef}
         dishes={cart.length}
-        total={total}
-        note={problem ?? who}
-        go={op.busy || latch.busy ? '正在下单…' : wantSeat && !problem ? '先选桌' : '下单'}
-        disabled={!!problem || op.busy || latch.busy}
+        total={due}
+        note={problem ?? (buf.text || who)}
+        go={sending ? '正在下单…' : wantSeat && !problem ? '先选桌' : '下单'}
+        disabled={!!problem || sending}
         onGo={() => void submit()}
       />
       {/* 底部：左输入框 + F 键，右「就地问一句」 */}
@@ -1491,7 +1482,16 @@ export function OrderDeskPage() {
         </div>
         <div className="w-full min-w-0 lg:w-[440px]" data-testid="order-ask">
           <AskPanel kit={kit} />
-          {picking && !kit.ask && <PickPanel picking={picking} onAt={(k) => setPicking({ ...picking, at: k })} onPick={pickOpt} onNext={() => void pickNext()} onCancel={dropPick} />}
+          {picking && !kit.ask && (
+            <PickPanel
+              picking={picking}
+              free={buffet && !isExtraDish(picking.dish)}
+              onAt={(k) => setPicking({ ...picking, at: k })}
+              onPick={pickOpt}
+              onNext={() => void pickNext()}
+              onCancel={dropPick}
+            />
+          )}
         </div>
       </footer>
     </div>

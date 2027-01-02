@@ -8,7 +8,7 @@ import { randomUUID } from 'node:crypto';
 import { expect, request, test, type APIRequestContext } from '@playwright/test';
 import type { FrontdeskRules } from '../src/shared/frontdesk';
 import type { EmenuMenu } from '../src/shared/emenu';
-import { enterViaDesk, mockDesk } from './emenu-tablet';
+import { enterViaDesk, expectDesk, mockDesk } from './emenu-tablet';
 import { expectFits } from './fits';
 import { loginAndCheckRedirect as login } from './portal';
 
@@ -227,6 +227,8 @@ test.describe('重复下单提醒（防并发 BK7）', () => {
       await expect(page.getByTestId('emenu-success')).toBeVisible();
       expect(posts.map((p) => p.seen)).toEqual(['0', '0', '501']);
       expect(new Set(posts.map((p) => p.key)).size).toBe(3);
+      // 下成了自动回选桌页，接着给下一桌点（店主 2027-01-02）
+      await expectDesk(page, 'tables');
     } finally {
       await ctx.close();
     }

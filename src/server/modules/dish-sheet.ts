@@ -28,6 +28,7 @@ import {
   DISH_SHEET_MEALS,
   DISH_SHEET_NAME,
   DISH_SHEET_NOTES_NAME,
+  DISH_SHEET_BUFFET_NOTE,
   DISH_SHEET_ROOMS,
   DISH_SHEET_STATIONS,
   DISH_SHEET_WATER,
@@ -214,7 +215,7 @@ export async function dishSheetXlsx(db: Db, opts: { outlet?: DiningOutlet } = {}
   const notesRows: WbSheet['rows'] = [
     { cells: [{ v: '菜品 SKU 表怎么填', style: 'title' }] },
     { cells: ['一道菜一行。SKU 编码别改：新菜空着，上传后发号；表里没有的菜上传后停售（只看表里出现的那几处：餐厅 / 水吧 / 果吧）'] },
-    { cells: ['出餐时间、出餐位置：勾了写「√」，至少各勾一个；四个时间都勾 = 全天。自助位置勾了的菜免费，没勾的不能点'] },
+    { cells: [`出餐时间、出餐位置：勾了写「√」，至少各勾一个；四个时间都勾 = 全天。${DISH_SHEET_BUFFET_NOTE}`] },
     { cells: [`「${DISH_SHEET_ROOMS}」= 房态中心的房间（康美房、休息房、客房）用房态点单点${s.roomsZone ? `；分区「${DISH_SHEET_ROOMS}」的桌也按这一列` : ''}`] },
     { cells: ['档口1 必填（主档口，出单、沽清、扣料算它）；档口2、档口3 同时出一张单，括号里写这边做什么，如「面点（饼）」'] },
     { cells: ['分类 = 点单页的分类（最多 8 个字，不带空格、冒号）；果吧不分类，空着。售价写元，最多两位小数；新菜空着先记成草稿，补了价才能上架'] },

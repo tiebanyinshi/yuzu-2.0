@@ -1,7 +1,9 @@
+// 起始页（氛围大图）：店主 2027-01-02 起（docs/EMENU_BUFFET_DRINKS.md）真的桌选好、填好手牌就直接进菜单，不经过这一屏。还剩两处用它：
+// 工作台的预览（点一下进菜单）；断网点餐（它当底，上面盖着「输入信息」）。
+
 import { useState } from 'react';
-import { matchTable, type EmenuGuest, type EmenuMenu, emenuFooterEn } from '@shared/emenu';
-import { ApiError } from '../../lib/api';
-import { bothText, errorEn, useLang, useM, type Lang, type Messages } from './i18n';
+import { emenuFooterEn, type EmenuMenu } from '@shared/emenu';
+import { useLang, useM } from './i18n';
 import { LogoStacked } from './logo';
 import { Backdrop, InfoModal, ModalButton, ModalNote } from './modals';
 import { Bleed, box } from './stage';
@@ -9,7 +11,7 @@ import { LangBlock, LogoBlock, LogoRowBlock, StartCoverBlock, StartFooterBlock, 
 import { colorValue, coverNodeFor, EMENU_SURFACE, resolveStartCover, type StudioDoc } from '@shared/studio';
 import { StudioNodes, type StudioRenderCtx } from '../../studio-render/StudioNodes';
 import { lastTable, type TableSession } from './store';
-import { buffetTablesOf, checkTableInput, reasonOf, resolveInfo, tableFields } from './tableInfo';
+import { buffetTablesOf, checkTableInput, tableFields } from './tableInfo';
 
 /** 起始页的底：氛围大图铺满；没传图时是设计稿的浅灰底 */
 export function StartBackdrop({ coverUrl }: { coverUrl: string | null }) {
@@ -30,7 +32,6 @@ export function StartPage({
   version,
   asking,
   pending,
-  offline,
   onStart,
   onCancel,
   onReady,
@@ -42,14 +43,13 @@ export function StartPage({
   doc: StudioDoc;
   /** 用的已发布的第几版（右下角很小的标记；默认版面不显示） */
   version: number | null;
+  /** 断网点餐：出「输入信息」 */
   asking: boolean;
   pending: boolean;
-  /** 断网了（餐厅第 3b 批）：只填桌号，自助餐区的桌照样能点 */
-  offline: boolean;
-  /** 点了欢迎页：服务员开好台交来的直接进菜单（MU43）；断网点餐出「输入信息」 */
+  /** 工作台预览点了欢迎页：进菜单 */
   onStart: () => void;
   onCancel: () => void;
-  onReady: (session: TableSession, guest: EmenuGuest) => void;
+  onReady: (session: TableSession) => void;
   onExit: () => void;
   onLang?: () => void;
 }) {
@@ -93,78 +93,29 @@ export function StartPage({
         <StudioNodes nodes={screen.nodes} ctx={ctx} layer="content" />
         <StudioVersionMark version={version} tone={tone} />
       </div>
-      {asking && <AskInfo buffetTables={buffetTablesOf(menu)} offline={offline} onCancel={onCancel} onReady={onReady} />}
+      {asking && <AskInfo buffetTables={buffetTablesOf(menu)} onCancel={onCancel} onReady={onReady} />}
       <StudioNodes nodes={screen.nodes} ctx={ctx} layer="top" />
     </>
   );
 }
 
 /**
- * 给客人看的出错提示（输入手牌、桌号那一步）：切到英文时按拒绝码换成英文；没有对应英文的英文写「门店系统拒绝了」、下面是门店系统给的中文
+ * 「输入信息」：只剩断网点餐用（选桌页上点「断网点餐」，ZB21）：选桌页取不到桌、核对不了手牌，只填自助桌的桌号与人数，
+ * 酒水点不了（店主 2027-01-02 MX15）。填完直接进菜单，单存在平板上、网通了补发；取消回选桌页。
+ * 填到一半网通了也照这样走完：先存再发，不用重填
  */
-const guestMessage = (error: unknown, m: Messages, lang: Lang) => (error instanceof ApiError ? (lang === 'en' ? (errorEn(error.code) ?? bothText(reasonOf(error), 'en')) : error.message) : m.network);
-
-/** 断网时开始点的这一桌：「已下单」等网通了再取 */
-const offlineGuest = (tableName: string): EmenuGuest => ({ visitId: 0, tagCode: '', checkedInAt: new Date().toISOString(), ordered: [], orderedTotal: 0, table: { name: tableName, sessionNo: null } });
-
-/**
- * 设计稿「起始页——输入手牌号、桌号、人数」。店主 2026-12-16（MU43）起服务员开台时填人数（收费区的桌连手牌），
- * 客人拿到的欢迎页点一下就进菜单；这一屏只剩断网点餐（选桌页上点「断网点餐」，只填桌号、人数点自助桌，ZB21）
- */
-function AskInfo({
-  buffetTables,
-  offline,
-  onCancel,
-  onReady,
-}: {
-  /** 现在生效的自助餐区里的桌（餐厅第 3 批）：这些桌手牌可以不填；空的是都要填 */
-  buffetTables: { name: string; area: string }[];
-  /** 断网了（餐厅第 3b 批，ZB21）：手牌那一格灰掉，只填桌号，只有自助餐区的桌能点 */
-  offline: boolean;
-  onCancel: () => void;
-  onReady: (session: TableSession, guest: EmenuGuest) => void;
-}) {
-  const lang = useLang();
+function AskInfo({ buffetTables, onCancel, onReady }: { buffetTables: { name: string; area: string }[]; onCancel: () => void; onReady: (session: TableSession) => void }) {
   const m = useM();
   const [values, setValues] = useState({ tag: '', table: lastTable(), guests: '' });
-  // 填的桌号是自助餐区的一张桌：提示手牌可以不填
-  const tagOptional = buffetTables.length > 0 && !!values.table && matchTable(buffetTables, values.table).length === 1;
-  const [active, setActive] = useState(offline ? 'table' : 'tag');
-  const [busy, setBusy] = useState(false);
-  const [note, setNote] = useState<{ error?: string; hint?: string; pick?: 'tag' | 'table'; candidates?: string[] } | null>(null);
-
-  const fields = tableFields(values, offline);
-  const go = async (v = values) => {
-    if (busy) return;
-    const result = checkTableInput(v, { tagOptional: buffetTables.length > 0, offlineTables: offline ? buffetTables : null });
-    if ('field' in result) {
-      setActive(result.field);
-      setNote({ error: m[result.reason] });
-      return;
-    }
-    if ('session' in result) {
-      onReady(result.session, offlineGuest(result.session.tableName));
-      return;
-    }
-    setBusy(true);
-    setNote(null);
-    try {
-      const r = await resolveInfo(v.tag, v.table, m);
-      if ('needTag' in r) {
-        setActive('tag');
-        setNote({ error: m.needTagHere });
-      } else if ('pick' in r) {
-        setActive(r.pick);
-        setNote({ hint: r.text, pick: r.pick, candidates: r.candidates });
-      } else {
-        onReady({ visitId: r.guest.visitId, tagCode: r.guest.tagCode, tableName: r.tableName, guests: result.guests }, r.guest);
-      }
-    } catch (error) {
-      setNote({ error: guestMessage(error, m, lang) });
-      if (error instanceof ApiError) setActive(error.code.startsWith('TABLE') ? 'table' : 'tag');
-    } finally {
-      setBusy(false);
-    }
+  const [active, setActive] = useState(values.table ? 'guests' : 'table');
+  const [error, setError] = useState<string | null>(null);
+  const fields = tableFields(values, true);
+  const go = () => {
+    const result = checkTableInput(values, { offlineTables: buffetTables });
+    if ('session' in result) return onReady(result.session);
+    if (!('field' in result)) return;
+    setActive(result.field);
+    setError(m[result.reason]);
   };
   return (
     <Backdrop blur>
@@ -176,34 +127,24 @@ function AskInfo({
         onActive={setActive}
         onChange={(key, value) => {
           setValues((v) => ({ ...v, [key]: value }));
-          setNote(null);
+          setError(null);
         }}
         onEnter={() => {
-          // 扫码枪、外接键盘的回车：还有没填的就跳到下一项，都填了就开始
-          const next = fields.find((f) => !f.value && f.key !== active);
+          // 外接键盘的回车：还有没填的就跳到下一项，都填了就开始
+          const next = fields.find((f) => !f.readOnly && !f.value && f.key !== active);
           if (next && fields.find((f) => f.key === active)?.value) setActive(next.key);
-          else void go();
+          else go();
         }}
-        disabled={busy}
         testId="emenu-ask"
         footer={
           <>
-            <ModalButton x={21.4} y={357.2} w={116.1} onClick={onCancel} disabled={busy} testId="emenu-ask-cancel">
+            <ModalButton x={21.4} y={357.2} w={116.1} onClick={onCancel} testId="emenu-ask-cancel">
               {m.cancel}
             </ModalButton>
-            <ModalButton x={19.3} y={423.8} w={388.3} primary onClick={() => void go()} disabled={busy} testId="emenu-ask-go">
+            <ModalButton x={19.3} y={423.8} w={388.3} primary onClick={go} testId="emenu-ask-go">
               {m.startOrdering}
             </ModalButton>
-            <ModalNote
-              error={note?.error}
-              hint={note ? note.hint : offline ? m.offlineHint : tagOptional ? m.tagOptionalHint : m.askHint}
-              candidates={note?.candidates}
-              onPick={(c) => {
-                const next = { ...values, [note!.pick!]: c };
-                setValues(next);
-                void go(next);
-              }}
-            />
+            <ModalNote error={error} hint={error ? null : m.offlineHint} />
           </>
         }
       />
