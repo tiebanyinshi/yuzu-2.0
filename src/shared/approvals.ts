@@ -175,8 +175,28 @@ export function inStep(step: ApprovalStep, who: ApproverSubject, kind: ApprovalD
   }
 }
 
+/** 审批单的当事人：点提交的、报销与自购的登记人、报销的经办人（花钱的人） */
+export interface ApprovalParties {
+  allowSelf: boolean;
+  submittedBy: number;
+  /** 报销、自购的登记人，别的单据为空 */
+  registrant: number | null;
+  /** 报销的经办人；这一级除了他再没有别人能审时服务端给空（照旧让他审，不卡住），别的单据为空 */
+  handler: number | null;
+}
+
+/**
+ * 这个人为什么不能审这张单：own 自己提交或登记的；handler 自己经办的报销（店主 2027-01-02，JD5）。不拦的为空。
+ * 服务端核对与页面给不给按钮共用这一处，不会出现「显示能审、点了被拒」。
+ */
+export function ownReason(p: ApprovalParties, staffId: number): 'own' | 'handler' | null {
+  if (p.allowSelf) return null;
+  if (staffId === p.submittedBy || staffId === p.registrant) return 'own';
+  return staffId === p.handler ? 'handler' : null;
+}
+
 /** 审批单在单据详情里的一句话（单据的读接口带上，不分看的人） */
-export interface ApprovalBrief {
+export interface ApprovalBrief extends ApprovalParties {
   requestId: number;
   /** 规则里的单据类型（报销超预算的是「超预算报销」，8.0.3） */
   docType: ApprovalDocType;
@@ -187,8 +207,6 @@ export interface ApprovalBrief {
   levels: number;
   steps: ApprovalStep[];
   stepLabels: string[];
-  allowSelf: boolean;
-  submittedBy: number;
   levelStartedAt: string;
   overdue: boolean;
   /** 会签时这一级已经同意的人 */

@@ -24,7 +24,8 @@ export async function alertIfNoApprover(tx: Tx, claimId: number, docNo: string) 
 
 /**
  * 没经过审批就通过了的报销（8.2.12，《业财法审批与 WCP 需求变更》7.4）：交财务确认后再定补审、标异常或批量注明（Q8）。
- * ERP 费用报销：已确认、但「登记即确认」（needs_approval = false）、确认人就是登记人、或确认早于登记；
+ * ERP 费用报销：已确认、但「登记即确认」（needs_approval = false）、确认人就是登记人、确认人就是经办人（2027-01-02 JD5 以前自己确认的，
+ * 与这一级除了他再没有别人能审、照旧让他确认的）、或确认早于登记；一张只列一行；
  * WCP 审批里的报销：已通过、一级审批都没有。只读，不改任何单据
  */
 async function autoApprovedRows(db: Db) {
@@ -32,9 +33,10 @@ async function autoApprovedRows(db: Db) {
     SELECT c.doc_no, d.name AS department, cs.display_name AS creator, c.amount_cents, to_char(c.created_at, 'YYYY-MM-DD HH24:MI') AS created_at, to_char(c.confirmed_at, 'YYYY-MM-DD HH24:MI') AS confirmed_at, fs.display_name AS confirmer,
            CASE WHEN NOT c.needs_approval THEN '未超过门槛，登记即确认（没有审批）'
                 WHEN c.confirmed_by = c.created_by THEN '登记人自己确认'
+                WHEN c.confirmed_by = c.handler_id THEN '经办人自己确认'
                 ELSE '确认时间早于登记时间' END AS issue
     FROM expense_claims c JOIN departments d ON d.id = c.department_id JOIN staff cs ON cs.id = c.created_by LEFT JOIN staff fs ON fs.id = c.confirmed_by
-    WHERE c.status = 'confirmed' AND (NOT c.needs_approval OR c.confirmed_by = c.created_by OR c.confirmed_at < c.created_at)
+    WHERE c.status = 'confirmed' AND (NOT c.needs_approval OR c.confirmed_by IN (c.created_by, c.handler_id) OR c.confirmed_at < c.created_at)
     ORDER BY c.created_at`;
   const wcp = await db<{ id: number; title: string; applicant: string; amount: unknown; createdAt: string; finishedAt: string | null }[]>`
     SELECT a.id, a.title, s.display_name AS applicant, a.form->'amount' AS amount, to_char(a.submitted_at, 'YYYY-MM-DD HH24:MI') AS created_at, to_char(a.finished_at, 'YYYY-MM-DD HH24:MI') AS finished_at

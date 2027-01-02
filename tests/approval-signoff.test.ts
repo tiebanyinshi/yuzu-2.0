@@ -1,12 +1,16 @@
 // 谁来确认：本该有第二个人看过才生效的单，只有经办的人自己就走完了（试营业前排查，2027-01-01）。
 //   · 需求单转的采购单「提交即确认」：只认照中标结果下的第一版。单价比中标价高、夹了询价单里没有的物料、确认以后又改版的，
 //     照原来的默认规则走（超过免确认门槛的等负责人确认），不拒绝；照中标价或更低下单的一步不多；
-//   · 自己登记的报销、自购，换同事点「提交」以后，登记人还是不能自己确认，也不能借代理确认；升级前已经换人提交、还在审的一样拦。
+//   · 自己登记的报销、自购，换同事点「提交」以后，登记人还是不能自己确认，也不能借代理确认；升级前已经换人提交、还在审的一样拦；
+//   · 下属登记、经办人写自己的报销（钱是自己花的），自己也不能确认、不能借代理确认（店主 2027-01-02，JD5）；这一级除了他再没有别人的
+//     照旧让他确认，不卡住，列进「没审批就通过的清单」。页面上给不给按钮与服务端是同一个结论。
 
 import { createHash, randomUUID } from 'node:crypto';
 import { afterAll, beforeAll, expect } from 'vitest';
 import { beyondAward, type PurchaseOrder } from '../src/shared/purchasing';
-import type { ApprovalCard } from '../src/shared/approvals';
+import { ownReason, type ApprovalBrief, type ApprovalCard } from '../src/shared/approvals';
+import { can } from '../src/shared/permissions';
+import { activeSubjects } from '../src/server/modules/approvals/engine';
 import { todayIn } from '../src/server/modules/inventory/common';
 import { createStaff } from '../src/server/modules/staff';
 import { seedInventoryDemo } from '../src/server/seed-inventory';
@@ -237,6 +241,153 @@ test('自己登记的报销：同事代为重新提交，登记人也不能自�
     expect(await statusOf(c.id)).toBe('submitted');
     // 只有登记人一位财务负责人的店也不会卡死：店主哪一级都能审
     expect(await done<unknown>(claimAct(ctx.owner, c.id, 'approve'))).toMatchObject({ status: 'confirmed' });
+  });
+});
+
+test('报销的经办人不能确认自己经办的这一张（JD5）', async ({ step }) => {
+  type Claim = { id: number; docNo: string; status: string; approval: ApprovalBrief };
+  /** by 登记、钱是 handler 花的 */
+  const claim = async (by: Who | string, handler: Who | { id: number }, amountCents = 150_000) =>
+    (
+      await done<{ claim: Claim }>(
+        postClaim(ctx, typeof by === 'string' ? by : by.cookie, {
+          expenseDate: today,
+          departmentId: rooms,
+          handlerId: handler.id,
+          lines: [{ name: '投影仪租金', category: 'office', unit: '天', boughtMilli: q(1), receivedMilli: q(1), amountCents }],
+        }),
+      )
+    ).claim;
+  const view = async (id: number) => done<Claim>(api(ctx.app, ctx.owner, 'GET', `/api/erp/expenses/${id}`));
+  const card = async (docNo: string) => (await done<ApprovalCard[]>(api(ctx.app, ctx.owner, 'GET', '/api/approvals?tab=all'))).find((c) => c.docNo === docNo)!;
+  const act = async (who: Who, docNo: string, action: 'approve' | 'return', body: Record<string, unknown> = {}) =>
+    api(ctx.app, who.cookie, 'POST', `/api/approvals/${(await card(docNo)).id}/${action}`, { level: 1, ...body });
+  const csvOf = async (docNo: string) => {
+    const csv = await ctx.app.inject({ method: 'GET', url: '/api/erp/expenses/auto-approved', headers: { cookie: ctx.owner } });
+    return csv.body.split('\n').filter((l) => l.includes(docNo));
+  };
+  /** 能确认报销的只留 keep 几位在岗，做完恢复 */
+  const only = async (keep: number[], run: () => Promise<void>) => {
+    const off = (await activeSubjects(ctx.sql)).filter((s) => can(s, 'expense.approve') && !keep.includes(s.id)).map((s) => s.id);
+    await ctx.sql`UPDATE staff SET active = false WHERE id IN ${ctx.sql(off)}`;
+    try {
+      await run();
+    } finally {
+      await ctx.sql`UPDATE staff SET active = true WHERE id IN ${ctx.sql(off)}`;
+    }
+  };
+
+  await step('下属登记、经办人写负责人：负责人在单据上、审批中心里都不能同意、不能退回，待我审不列；别的负责人照常确认', async () => {
+    const c = await claim(clerk, fin);
+    const no = await claimAct(fin, c.id, 'approve');
+    expect(errCode(no)).toBe('APPROVAL_SELF_FORBIDDEN');
+    expect(JSON.stringify(no.body)).toContain('你经办的');
+    expect(errCode(await claimAct(fin, c.id, 'return', { reason: '自己退回自己的' }))).toBe('APPROVAL_SELF_FORBIDDEN');
+    expect(errCode(await act(fin, c.docNo, 'approve'))).toBe('APPROVAL_SELF_FORBIDDEN');
+    expect(await mine(fin)).not.toContain(c.docNo);
+    const batch = await done<{ results: { ok: boolean }[] }>(api(ctx.app, fin.cookie, 'POST', '/api/approvals/batch-approve', { items: [{ id: (await card(c.docNo)).id, level: 1 }], comment: '' }));
+    expect(batch.results.map((r) => r.ok)).toEqual([false]);
+    // 单据上的按钮：经办人、登记人没有，别的负责人有；有人能审，不算「没人能审」
+    expect([fin, clerk, fin2].map((w) => ownReason(c.approval, w.id))).toEqual(['handler', 'own', null]);
+    expect((await card(c.docNo)).stuck).toBe(false);
+    expect(await mine(fin2)).toContain(c.docNo);
+    expect(await done<unknown>(claimAct(fin2, c.id, 'approve'))).toMatchObject({ status: 'confirmed', confirmedByName: '财务负责人二' });
+    expect(await csvOf(c.docNo)).toEqual([]);
+  });
+
+  await step('经办人把审批代理给别人、或自己代理别人：都不能借代理确认自己经办的；审别人经办的照常', async () => {
+    const delegate = (from: Who, to: Who) =>
+      done<{ id: number }>(
+        api(ctx.app, from.cookie, 'POST', '/api/approvals/delegations', { clientKey: randomUUID(), staffId: from.id, delegateId: to.id, startsOn: today, endsOn: today, reason: '出差' }),
+      );
+    await delegate(fin, lead);
+    const given = await delegate(fin2, fin);
+    const c = await claim(clerk, fin);
+    expect(errCode(await act(lead, c.docNo, 'approve'))).toBe('APPROVAL_NOT_ELIGIBLE');
+    expect(errCode(await act(fin, c.docNo, 'approve'))).toBe('APPROVAL_SELF_FORBIDDEN');
+    expect((await view(c.id)).status).toBe('submitted');
+    const theirs = await claim(clerk, clerk, 30_000);
+    expect(await mine(fin)).toContain(theirs.docNo);
+    await done(act(lead, theirs.docNo, 'approve'));
+    expect((await view(theirs.id)).status).toBe('confirmed');
+    await done(api(ctx.app, fin2.cookie, 'POST', `/api/approvals/delegations/${given.id}/revoke`, {}));
+  });
+
+  await step('退回、同事重新提交以后还是一样拦；店主照常能确认', async () => {
+    const c = await claim(clerk, fin);
+    await done(claimAct(fin2, c.id, 'return', { reason: '请补收据照片' }));
+    await done(claimAct(clerk, c.id, 'resubmit'));
+    expect(errCode(await claimAct(fin, c.id, 'approve'))).toBe('APPROVAL_SELF_FORBIDDEN');
+    expect((await done<Claim>(claimAct(ctx.owner, c.id, 'approve'))).status).toBe('confirmed');
+  });
+
+  await step('会签里有经办人：他那一份不用，其他人同意就过', async () => {
+    const rule = await done<{ id: number }>(
+      api(ctx.app, ctx.owner, 'POST', '/api/approvals/rules', {
+        clientKey: randomUUID(),
+        docType: 'expense_claim',
+        minCents: 700_000,
+        maxCents: 800_000,
+        steps: [{ staffIds: [fin.id, fin2.id], mode: 'all' }],
+      }),
+    );
+    const c = await claim(clerk, fin, 750_000);
+    expect(errCode(await claimAct(fin, c.id, 'approve'))).toBe('APPROVAL_SELF_FORBIDDEN');
+    expect((await done<Claim>(claimAct(fin2, c.id, 'approve'))).status).toBe('confirmed');
+    // 经办人是别人的，会签照旧两个人都要同意
+    const other2 = await claim(clerk, clerk, 750_000);
+    expect((await done<Claim>(claimAct(fin, other2.id, 'approve'))).status).toBe('submitted');
+    expect((await done<Claim>(claimAct(fin2, other2.id, 'approve'))).status).toBe('confirmed');
+    await done(api(ctx.app, ctx.owner, 'POST', `/api/approvals/rules/${rule.id}/active`, { version: 1, active: false }));
+  });
+
+  await step('这一级除了经办人再没有别人能审：照旧让他确认，不算「没人能审」，列进没审批就通过的清单；来了别人又不能自己审', async () => {
+    // 店主登记、财务负责人经办；别的负责人都不在岗：只剩经办人（店主是登记人，不能审自己登记的）
+    const c = await claim(ctx.owner, fin);
+    expect(errCode(await claimAct(fin, c.id, 'approve'))).toBe('APPROVAL_SELF_FORBIDDEN');
+    await only([ctx.ownerId, fin.id], async () => {
+      expect(ownReason((await view(c.id)).approval, fin.id)).toBeNull();
+      expect((await card(c.docNo)).stuck).toBe(false);
+      expect(await mine(fin)).toContain(c.docNo);
+      expect(errCode(await claimAct(ctx.owner, c.id, 'approve'))).toBe('APPROVAL_SELF_FORBIDDEN');
+      expect(await done<unknown>(claimAct(fin, c.id, 'approve'))).toMatchObject({ status: 'confirmed', confirmedByName: '财务负责人' });
+    });
+    const rows = await csvOf(c.docNo);
+    expect(rows).toHaveLength(1);
+    expect(rows[0]).toContain('经办人自己确认');
+    // 店主花的钱、单子只由店主审：只有一位店主时照旧他自己审；登记时不提醒「没有能审批的人」
+    const rule = await done<{ id: number }>(
+      api(ctx.app, ctx.owner, 'POST', '/api/approvals/rules', { clientKey: randomUUID(), docType: 'expense_claim', minCents: 900_000, maxCents: null, steps: [{ group: 'owner', mode: 'any' }] }),
+    );
+    await only([ctx.ownerId, fin.id, fin2.id], async () => {
+      const o = await claim(clerk, { id: ctx.ownerId }, 950_000);
+      const [told] = await ctx.sql<{ n: number }[]>`SELECT count(*)::int AS n FROM oa_notifications WHERE title LIKE ${`%${o.docNo}%`}`;
+      expect(told!.n).toBe(0);
+      expect((await done<Claim>(claimAct(ctx.owner, o.id, 'approve'))).status).toBe('confirmed');
+      expect((await csvOf(o.docNo))[0]).toContain('经办人自己确认');
+    });
+    await done(api(ctx.app, ctx.owner, 'POST', `/api/approvals/rules/${rule.id}/active`, { version: 1, active: false }));
+  });
+
+  /** 做出升级前留下的：确认人改成 who（已确认的单平时改不了） */
+  const confirmedBy = async (id: number, who: number) => {
+    await ctx.sql`ALTER TABLE expense_claims DISABLE TRIGGER USER`;
+    await ctx.sql`UPDATE expense_claims SET confirmed_by = ${who} WHERE id = ${id}`;
+    await ctx.sql`ALTER TABLE expense_claims ENABLE TRIGGER USER`;
+  };
+  await step('升级前经办人已经自己确认过的：列进清单；登记、经办、确认都是同一个人的只列一行', async () => {
+    const a = await claim(clerk, fin);
+    await done(claimAct(fin2, a.id, 'approve'));
+    await confirmedBy(a.id, fin.id);
+    const rows = await csvOf(a.docNo);
+    expect(rows).toHaveLength(1);
+    expect(rows[0]).toContain('经办人自己确认');
+    const b = await claim(fin, fin);
+    await done(claimAct(fin2, b.id, 'approve'));
+    await confirmedBy(b.id, fin.id);
+    const own = await csvOf(b.docNo);
+    expect(own).toHaveLength(1);
+    expect(own[0]).toContain('登记人自己确认');
   });
 });
 
