@@ -693,6 +693,77 @@ describe('点单密码', () => {
     // 都没有下成单
     expect(await dishLinesOf(visit.A8001!)).toHaveLength(0);
   });
+
+  it('员工名单 canOrderPin 按「餐饮点单 + 前台挂账」判定：康美部 / 后厨 / 平板为 false，补开权限或餐饮部为 true', async () => {
+    const kangmeiId = await createStaff(ctx.sql, {
+      username: '13900001111',
+      displayName: '康美测试员',
+      role: 'clerk',
+      position: 'kangmei.staff',
+      password: PASSWORD,
+      mustChangePassword: false,
+    });
+    const diningId = await createStaff(ctx.sql, {
+      username: '13900002222',
+      displayName: '餐饮测试员',
+      role: 'clerk',
+      position: 'dining.staff',
+      password: PASSWORD,
+      mustChangePassword: false,
+    });
+    const fetchStaff = async () => (await api(ctx.app, ctx.owner, 'GET', '/api/staff')).body as { id: number; canOrderPin: boolean }[];
+    const list1 = await fetchStaff();
+    expect(list1.find((s) => s.id === ctx.clerkId)!.canOrderPin).toBe(true);
+    expect(list1.find((s) => s.id === diningId)!.canOrderPin).toBe(true);
+    expect(list1.find((s) => s.id === kangmeiId)!.canOrderPin).toBe(false);
+    expect(list1.find((s) => s.id === cookId)!.canOrderPin).toBe(false);
+    expect(list1.find((s) => s.id === padId)!.canOrderPin).toBe(false);
+
+    // 个人微调给康美员工补开「前台挂账」→ canOrderPin 变为 true；收回后恢复 false
+    const addAdj = await api(ctx.app, ctx.owner, 'PUT', `/api/staff/${kangmeiId}`, {
+      displayName: '康美测试员',
+      position: 'kangmei.staff',
+      active: true,
+      permissionAdjust: { add: ['frontdesk.operate'], remove: [] },
+    });
+    expect(addAdj.status, JSON.stringify(addAdj.body)).toBe(200);
+    expect((await fetchStaff()).find((s) => s.id === kangmeiId)!.canOrderPin).toBe(true);
+    const clearAdj = await api(ctx.app, ctx.owner, 'PUT', `/api/staff/${kangmeiId}`, {
+      displayName: '康美测试员',
+      position: 'kangmei.staff',
+      active: true,
+      permissionAdjust: { add: [], remove: [] },
+    });
+    expect(clearAdj.status, JSON.stringify(clearAdj.body)).toBe(200);
+    expect((await fetchStaff()).find((s) => s.id === kangmeiId)!.canOrderPin).toBe(false);
+
+    // 个人微调去掉餐饮员工的「餐饮点单」→ canOrderPin 变为 false
+    const dropDining = await api(ctx.app, ctx.owner, 'PUT', `/api/staff/${diningId}`, {
+      displayName: '餐饮测试员',
+      position: 'dining.staff',
+      active: true,
+      permissionAdjust: { add: [], remove: ['dining.order'] },
+    });
+    expect(dropDining.status, JSON.stringify(dropDining.body)).toBe(200);
+    expect((await fetchStaff()).find((s) => s.id === diningId)!.canOrderPin).toBe(false);
+
+    // 岗位权限层面补开「前台挂账」同样立即生效，测完还原
+    const matrix = (await api(ctx.app, ctx.owner, 'GET', '/api/admin/permissions')).body as { positions: { effective: Record<string, string[]> } };
+    const origKangmei = matrix.positions.effective['kangmei.staff']!;
+    try {
+      const grantPos = await api(ctx.app, ctx.owner, 'PUT', '/api/admin/position-permissions', {
+        positions: { 'kangmei.staff': [...new Set([...origKangmei, 'frontdesk.operate'])] },
+      });
+      expect(grantPos.status, JSON.stringify(grantPos.body)).toBe(200);
+      expect((await fetchStaff()).find((s) => s.id === kangmeiId)!.canOrderPin).toBe(true);
+    } finally {
+      const restore = await api(ctx.app, ctx.owner, 'PUT', '/api/admin/position-permissions', {
+        positions: { 'kangmei.staff': origKangmei },
+      });
+      expect(restore.status, JSON.stringify(restore.body)).toBe(200);
+    }
+    expect((await fetchStaff()).find((s) => s.id === kangmeiId)!.canOrderPin).toBe(false);
+  });
 });
 
 describe('下单', () => {

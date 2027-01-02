@@ -54,6 +54,7 @@ export function PositionPermissions({ data, editable }: { data: RolePermissionMa
       setDraft(null);
       await qc.invalidateQueries({ queryKey: qk.session });
       void qc.invalidateQueries({ queryKey: ['admin', 'position-catalog'] });
+      void qc.invalidateQueries({ queryKey: qk.staff });
       toast({ tone: 'success', title: `「${def.title}」的权限已保存`, body: '立即生效：这个岗位的员工下一次操作就按新的权限判断。' });
     });
 

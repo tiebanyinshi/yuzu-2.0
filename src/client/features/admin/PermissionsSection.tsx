@@ -64,6 +64,7 @@ export function PermissionsSection() {
       qc.setQueryData(['admin', 'permissions'], next);
       await qc.invalidateQueries({ queryKey: qk.session });
       await qc.invalidateQueries({ queryKey: ['admin'] });
+      void qc.invalidateQueries({ queryKey: qk.staff });
       toast({ tone: 'success', title: '岗位权限已保存', body: '立即生效：员工下一次操作就按新的权限判断。' });
     });
   };
