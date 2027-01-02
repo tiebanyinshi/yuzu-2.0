@@ -108,6 +108,7 @@ public final class MainActivity extends Activity implements ClockMonitorService.
     private boolean webFallbackActive = false;
     private String currentWebUrl = "";
     private String pendingHotSyncLabel = "";
+    private boolean webHotSyncProbing = false;
     private AlertDialog activeAdminDialog;
     private AlertDialog activeActionFailureDialog;
 
@@ -471,12 +472,12 @@ public final class MainActivity extends Activity implements ClockMonitorService.
         }
         if (changed) {
             if (manual) {
-                performWebHotSync(safeLabel);
+                performWebHotSync(safeLabel, false);
             } else {
                 requestWebIdleCheckAndHotSync(safeLabel);
             }
         } else if (manual) {
-            performWebHotSync(safeLabel);
+            performWebHotSync(safeLabel, false);
         }
     }
 
@@ -2276,36 +2277,79 @@ public final class MainActivity extends Activity implements ClockMonitorService.
         }
     }
 
-    private void requestWebIdleCheckAndHotSync(final String label) {
-        if (isFinishing() || webView == null || !PanelConfig.MODE_CLOUD_WEB.equals(activeRenderMode)) return;
+    private void deferWebHotSync(final String label) {
         pendingHotSyncLabel = label;
+        mainHandler.removeCallbacks(deferredWebSyncTask);
+        mainHandler.postDelayed(deferredWebSyncTask, WEB_DEFERRED_SYNC_MS);
+    }
+
+    private void reloadCloudWebNow(final String label) {
+        if (isFinishing() || webView == null || !PanelConfig.MODE_CLOUD_WEB.equals(activeRenderMode)) return;
+        syncCookiesFromWebView();
+        syncCookiesToWebView();
+        try {
+            webView.clearCache(true);
+            String bustUrl = PanelLogic.appendCacheBustParam(
+                    config.getCloudWebUrl(),
+                    String.valueOf(System.currentTimeMillis())
+            );
+            currentWebUrl = bustUrl;
+            webView.loadUrl(bustUrl);
+            Toast.makeText(MainActivity.this, "云端已自动静默同步（" + label + "）", Toast.LENGTH_SHORT).show();
+        } catch (Throwable ignored) {
+        }
+    }
+
+    private void evaluateWebIdleThen(final String label, final Runnable onIdle) {
+        if (isFinishing() || webView == null || !PanelConfig.MODE_CLOUD_WEB.equals(activeRenderMode)) return;
+        if (activeAdminDialog != null && activeAdminDialog.isShowing()) {
+            deferWebHotSync(label);
+            return;
+        }
         try {
             webView.evaluateJavascript(
-                    "(function(){try{return (window.__tangqiPanelBusy&&window.__tangqiPanelBusy())?'BUSY':'IDLE';}catch(e){return 'IDLE';}})()",
+                    "(function(){try{return (window.__tangqiPanelBusy&&window.__tangqiPanelBusy())?'BUSY':'IDLE';}catch(e){return 'BUSY';}})()",
                     new ValueCallback<String>() {
                         @Override
                         public void onReceiveValue(String value) {
                             if (isFinishing() || webView == null || !PanelConfig.MODE_CLOUD_WEB.equals(activeRenderMode)) return;
-                            String clean = value == null ? "IDLE" : value.replace("\"", "").trim();
-                            if ("BUSY".equals(clean)) {
-                                mainHandler.removeCallbacks(deferredWebSyncTask);
-                                mainHandler.postDelayed(deferredWebSyncTask, WEB_DEFERRED_SYNC_MS);
+                            String clean = value == null ? "BUSY" : value.replace("\"", "").trim();
+                            boolean adminOpen = activeAdminDialog != null && activeAdminDialog.isShowing();
+                            if (adminOpen || !"IDLE".equals(clean)) {
+                                deferWebHotSync(label);
                             } else {
-                                performWebHotSync(label);
+                                onIdle.run();
                             }
                         }
                     }
             );
         } catch (Throwable ignored) {
-            performWebHotSync(label);
+            deferWebHotSync(label);
         }
     }
 
-    private void performWebHotSync(final String label) {
+    private void requestWebIdleCheckAndHotSync(final String label) {
+        if (isFinishing() || webView == null || !PanelConfig.MODE_CLOUD_WEB.equals(activeRenderMode)) return;
+        pendingHotSyncLabel = label;
+        evaluateWebIdleThen(label, new Runnable() {
+            @Override
+            public void run() {
+                performWebHotSync(label, true);
+            }
+        });
+    }
+
+    private void performWebHotSync(final String label, final boolean requireIdle) {
+        if (isFinishing() || webView == null || !PanelConfig.MODE_CLOUD_WEB.equals(activeRenderMode)) return;
+        if (webHotSyncProbing) {
+            if (requireIdle) pendingHotSyncLabel = label;
+            return;
+        }
         pendingHotSyncLabel = "";
         mainHandler.removeCallbacks(deferredWebSyncTask);
-        if (isFinishing() || webView == null || !PanelConfig.MODE_CLOUD_WEB.equals(activeRenderMode)) return;
-        // 先探活确认门店系统当前可达再清缓存重载，避免网络瞬时抖动把正在正常使用的热页刷白
+        webHotSyncProbing = true;
+        // 先探活确认门店系统当前可达再清缓存重载，避免网络瞬时抖动把正在正常使用的热页刷白；
+        // 自动热刷探活回来后再次核对页面是否仍空闲，避免探活期间开始 5 秒下钟/加钟倒计时被误刷丢掉。
         actionExecutor.execute(new Runnable() {
             @Override
             public void run() {
@@ -2313,25 +2357,25 @@ public final class MainActivity extends Activity implements ClockMonitorService.
                 mainHandler.post(new Runnable() {
                     @Override
                     public void run() {
+                        webHotSyncProbing = false;
                         if (isFinishing() || webView == null || !PanelConfig.MODE_CLOUD_WEB.equals(activeRenderMode)) return;
                         if (!pingRes.isOk()) {
-                            pendingHotSyncLabel = label;
-                            mainHandler.removeCallbacks(deferredWebSyncTask);
-                            mainHandler.postDelayed(deferredWebSyncTask, WEB_DEFERRED_SYNC_MS);
+                            if (requireIdle) {
+                                deferWebHotSync(label);
+                            } else {
+                                Toast.makeText(MainActivity.this, "门店系统暂不可达，已保留当前页面", Toast.LENGTH_SHORT).show();
+                            }
                             return;
                         }
-                        syncCookiesFromWebView();
-                        syncCookiesToWebView();
-                        try {
-                            webView.clearCache(true);
-                            String bustUrl = PanelLogic.appendCacheBustParam(
-                                    config.getCloudWebUrl(),
-                                    String.valueOf(System.currentTimeMillis())
-                            );
-                            currentWebUrl = bustUrl;
-                            webView.loadUrl(bustUrl);
-                            Toast.makeText(MainActivity.this, "云端已自动静默同步（" + label + "）", Toast.LENGTH_SHORT).show();
-                        } catch (Throwable ignored) {
+                        if (requireIdle) {
+                            evaluateWebIdleThen(label, new Runnable() {
+                                @Override
+                                public void run() {
+                                    reloadCloudWebNow(label);
+                                }
+                            });
+                        } else {
+                            reloadCloudWebNow(label);
                         }
                     }
                 });

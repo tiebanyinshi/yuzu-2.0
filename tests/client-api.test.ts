@@ -467,4 +467,67 @@ describe('网络降噪与动作失败纯弹窗通知（店主 2027-01-02）', ()
     await expect(mod.request('POST', '/api/dining/orders', {}, { keepalive: true })).rejects.toBeInstanceOf(mod.UncertainError);
     expect(failure.actionFailureSnapshot()).toBeNull();
   });
+
+  // 重点观察：Codex PR #1265 P1 —— 待确认记录重提遇到过载/系统忙/断网时绝不能误报「确定没有生效」；到期 2027-03-02
+  it('待确认记录原样重提遇过载或断网时必须保留「结果仍未确认」口径（含显式 pendingRetry 与同 clientKey 自动识别）', async () => {
+    vi.useFakeTimers();
+    const failure = await import('../src/client/lib/actionFailure');
+    const conn = await import('../src/client/lib/connection');
+    failure.clearActionFailure();
+    mod.resetUncertainKeysForTest();
+
+    let mode: 'ok' | 'drop' | 'busy' | 'offline' = 'busy';
+    vi.stubGlobal(
+      'fetch',
+      vi.fn(async (url: string) => {
+        if (url === '/api/ping') {
+          if (mode === 'offline') throw new TypeError('Failed to fetch');
+          return json(200, PING);
+        }
+        if (mode === 'drop' || mode === 'offline') throw new TypeError('Failed to fetch');
+        if (mode === 'busy') return json(503, { error: { code: 'OVERLOADED', message: '系统正忙，这次没有处理' } }, { 'retry-after': '15' });
+        return json(200, { ok: true });
+      }),
+    );
+
+    // 1. 跨刷新显式传 pendingRetry: true，重提被 OVERLOADED 拒绝：必须保持 uncertain，绝不说「确定没有生效」
+    await expect(mod.api.post('/api/gf/payments/1/pay', { clientKey: 'pay-key-0001' }, { pendingRetry: true })).rejects.toMatchObject({ code: 'OVERLOADED' });
+    expect(failure.actionFailureSnapshot()).toMatchObject({
+      kind: 'uncertain',
+      title: '操作结果仍未确认，请勿另起一笔',
+    });
+    expect(failure.actionFailureSnapshot()?.detail).not.toContain('确定没有生效');
+    expect(failure.actionFailureSnapshot()?.detail).toContain('不能排除之前那次已经生效');
+
+    // 2. 离线状态下显式 pendingRetry: true：同样必须保持 uncertain，绝不说「不会重复记账」
+    mode = 'offline';
+    await conn.probe();
+    await conn.probe();
+    await expect(mod.api.post('/api/recharges', { clientKey: 'rech-key-0002' }, { pendingRetry: true })).rejects.toBeInstanceOf(mod.OfflineError);
+    expect(failure.actionFailureSnapshot()).toMatchObject({
+      action: '充值',
+      kind: 'uncertain',
+      title: '充值结果仍未确认，请勿另起一笔',
+    });
+    expect(failure.actionFailureSnapshot()?.detail).not.toContain('不会重复记账');
+    expect(failure.actionFailureSnapshot()?.detail).toContain('之前提交的那一次仍可能已经生效');
+
+    // 3. 同一会话内同 clientKey 首次断链不确定，再次重提即使未显式传 pendingRetry 也自动按 uncertain 处理
+    mode = 'ok';
+    await conn.probe();
+    mode = 'drop';
+    await expect(mod.api.post('/api/recharges', { clientKey: 'auto-key-0003' })).rejects.toBeInstanceOf(mod.UncertainError);
+    mode = 'busy';
+    await expect(mod.api.post('/api/recharges', { clientKey: 'auto-key-0003' })).rejects.toMatchObject({ code: 'OVERLOADED' });
+    expect(failure.actionFailureSnapshot()).toMatchObject({
+      action: '充值',
+      kind: 'uncertain',
+      title: '充值结果仍未确认，请勿另起一笔',
+    });
+
+    // 重提成功后清除弹窗并解除该 clientKey 的不确定标记
+    mode = 'ok';
+    await expect(mod.api.post('/api/recharges', { clientKey: 'auto-key-0003' })).resolves.toEqual({ ok: true });
+    expect(failure.actionFailureSnapshot()).toBeNull();
+  });
 });

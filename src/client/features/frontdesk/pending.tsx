@@ -671,7 +671,9 @@ export function useFrontdeskOp<T>(opts: {
       try {
         if (transient) transients.set(op.key, transient);
         const extra = transients.get(op.key);
-        const result = await api.post<T>(req.url, extra ? extra(req.body) : req.body, askHeaders(op.type, seen));
+        const hdrs = askHeaders(op.type, seen);
+        const reqOpts = isRetry ? { ...hdrs, pendingRetry: true } : hdrs;
+        const result = await api.post<T>(req.url, extra ? extra(req.body) : req.body, reqOpts);
         removeFrontdeskPending(op);
         settleUnplaced(op, unplaced.current);
         setState({ phase: 'idle' });

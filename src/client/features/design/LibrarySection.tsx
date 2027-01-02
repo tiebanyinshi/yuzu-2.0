@@ -155,7 +155,7 @@ function useAssign() {
     setPending(p);
     setBusy(true);
     try {
-      await api.post(`/api/design/slots/${p.slot}/assign`, p.body);
+      await api.post(`/api/design/slots/${p.slot}/assign`, p.body, retry ? { pendingRetry: true } : undefined);
       clearPendingIf(p.body.opKey);
       setPending(readPending());
       toast({ tone: 'success', title: '已换好，各处下次刷新时用上' });

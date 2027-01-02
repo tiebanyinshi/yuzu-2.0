@@ -24,6 +24,11 @@ export interface ActionFailure {
 
 export type ActionFailureCause = { type: 'offline' } | { type: 'uncertain'; reason: 'timeout' | 'network' | 'server' } | { type: 'rejected'; code: string; message: string };
 
+export interface ActionFailureOptions {
+  /** 是否为「结果待确认」记录的再次原样重提；重提被断网或过载/系统忙拒绝不能排除首次已生效，必须保留不确定口径 */
+  pendingRetry?: boolean;
+}
+
 /** 后台保活、日志上报、草稿自动保存、登录退出、自动配对与后台查回作废，不触发前景操作失败弹窗 */
 const SILENT_WRITE_PATTERNS: readonly RegExp[] = [
   /^\/api\/frontdesk\/presence$/,
@@ -85,14 +90,26 @@ function emit() {
 }
 
 /** 根据请求错误构造面向门店员工的纯弹窗提示；非网络/服务可用性类错误返回 null */
-export function buildActionFailure(method: 'POST' | 'PUT', url: string, cause: ActionFailureCause): ActionFailure | null {
+export function buildActionFailure(method: 'POST' | 'PUT', url: string, cause: ActionFailureCause, options?: ActionFailureOptions): ActionFailure | null {
   if (isSilentWriteRequest(method, url)) return null;
   if (connectionSnapshot().state === 'upgrading') return null;
 
   const path = cleanPath(url);
   const action = actionLabelOf(url);
+  const pendingRetry = Boolean(options?.pendingRetry);
 
   if (cause.type === 'offline') {
+    if (pendingRetry) {
+      return {
+        id: ++seq,
+        action,
+        kind: 'uncertain',
+        title: `${action}结果仍未确认，请勿另起一笔`,
+        detail: '当前连不上服务器，这次重提没有发出去；但之前提交的那一次仍可能已经生效，请等网络恢复后核对或按原内容重提，不要另起一笔。',
+        path,
+        at: Date.now(),
+      };
+    }
     return {
       id: ++seq,
       action,
@@ -121,6 +138,17 @@ export function buildActionFailure(method: 'POST' | 'PUT', url: string, cause: A
   }
 
   if (NOT_SENT_FAILURE_CODES.has(cause.code)) {
+    if (pendingRetry) {
+      return {
+        id: ++seq,
+        action,
+        kind: 'uncertain',
+        title: `${action}结果仍未确认，请勿另起一笔`,
+        detail: `${cause.message}。这次重提未执行，但不能排除之前那次已经生效；请先核对原单或稍后按原内容重提，不要另起一笔。`,
+        path,
+        at: Date.now(),
+      };
+    }
     return {
       id: ++seq,
       action,
@@ -135,8 +163,8 @@ export function buildActionFailure(method: 'POST' | 'PUT', url: string, cause: A
   return null;
 }
 
-export function notifyActionFailure(method: 'POST' | 'PUT', url: string, cause: ActionFailureCause): void {
-  const next = buildActionFailure(method, url, cause);
+export function notifyActionFailure(method: 'POST' | 'PUT', url: string, cause: ActionFailureCause, options?: ActionFailureOptions): void {
+  const next = buildActionFailure(method, url, cause, options);
   if (!next) return;
   current = next;
   emit();

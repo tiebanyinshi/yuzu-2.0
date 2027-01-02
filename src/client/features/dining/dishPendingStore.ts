@@ -108,7 +108,17 @@ export class DishPendingStoreError extends Error {
   }
 }
 
-const call = <T>(op: DishPendingOp) => (op.method === 'put' ? api.put<T>(op.url, op.body) : api.post<T>(op.url, op.body, op.type === 'import' ? { timeoutMs: 60_000 } : undefined));
+const call = <T>(op: DishPendingOp, retry = false) => {
+  const opts =
+    op.method === 'put'
+      ? retry
+        ? { pendingRetry: true }
+        : undefined
+      : op.type === 'import' || retry
+        ? { ...(op.type === 'import' ? { timeoutMs: 60_000 } : {}), ...(retry ? { pendingRetry: true } : {}) }
+        : undefined;
+  return op.method === 'put' ? api.put<T>(op.url, op.body, opts) : api.post<T>(op.url, op.body, opts);
+};
 
 /**
  * 提交一笔菜品维护（第一次）：先存本机再发。成功、或被服务端明确拒绝（含「连不上、没发出去」）删掉记录、照常返回或抛出；
@@ -173,7 +183,7 @@ export async function abandonDishOp(op: DishPendingOp): Promise<DishOpOutcome> {
 /** 按原内容重新提交（同一个编号）。被明确拒绝时不能断定之前那次不会生效：先作废这个编号，再下结论 */
 export async function resendDishOp(op: DishPendingOp): Promise<DishOpOutcome> {
   try {
-    const result = await call<{ dish?: DishRow }>(op);
+    const result = await call<{ dish?: DishRow }>(op, true);
     settle(op.key);
     return { kind: 'applied', dish: result.dish ?? null };
   } catch (e) {

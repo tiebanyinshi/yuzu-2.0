@@ -98,7 +98,7 @@ export async function sendErpOp<T>(
   try {
     if (transient) transients.set(op.key, transient);
     const extra = transients.get(op.key);
-    const reqOpts = { timeoutMs: record.timeoutMs ?? 20_000 };
+    const reqOpts = { timeoutMs: record.timeoutMs ?? 20_000, ...(retry ? { pendingRetry: true } : {}) };
     const body = extra ? extra(record.body) : record.body;
     const result = record.method === 'PUT' ? await api.put<T>(record.url, body, reqOpts) : await api.post<T>(record.url, body, reqOpts);
     removeErpPending(record);

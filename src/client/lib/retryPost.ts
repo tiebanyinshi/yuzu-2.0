@@ -56,7 +56,7 @@ async function sendOnce<T>(slot: string, url: Destination, body: Record<string, 
     if (readLocal(slot) === key) writeLocal(slot, null);
   };
   try {
-    const result = await api.post<T>(url, { ...body, clientKey: key });
+    const result = await api.post<T>(url, { ...body, clientKey: key }, prior ? { pendingRetry: true } : undefined);
     clear();
     return result;
   } catch (e) {

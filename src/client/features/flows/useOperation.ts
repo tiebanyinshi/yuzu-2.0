@@ -159,7 +159,7 @@ export function useOperation(spec: OperationSpec) {
       setState({ status: 'submitting' });
       setInFlight(op.key, true);
       try {
-        const result = await api.post<OperationResult>(op.url, op.body);
+        const result = await api.post<OperationResult>(op.url, op.body, resend ? { pendingRetry: true } : undefined);
         succeed(op, result, result.replayed);
       } catch (raw) {
         // 第一次提交被「连不上服务器、没发出去」挡下（8.1.3）：等同被明确拒绝，这笔没处理、填的内容还在；
