@@ -1,5 +1,5 @@
 // 小程序工作台画布：自动排列改成自由摆放时把量到的位置写回去；同一列里拖着换先后。
-// 重点观察：自由摆放后文字不再是 0×0；换先后不改编号。
+// 重点观察：自由摆放后文字不再是 0×0；换先后不改编号。到期 2027-03-02；来源 PR #1272。
 import { expect } from 'vitest';
 import { test } from './steps';
 import { defaultStudioDoc } from '../src/shared/studio';
