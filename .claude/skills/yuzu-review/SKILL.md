@@ -38,7 +38,7 @@ npm run verify        # 用 Bash 的 run_in_background 跑；一次性演示库 
 
 ## 3. 开 PR
 
-- 先开**草稿** PR（只跑「草稿快检」）；标题以【主线】开头、打「主线」标签（别的线照 `docs/COLLAB.md`）；一个会话同时只开一个 PR。
+- 先开**草稿** PR（只跑「草稿快检」）；标题以【主线】开头、打「主线」标签（别的线照 `docs/COLLAB.md`）；一个会话最多同时 3 张，改同一处的叠着开（`docs/COLLAB.md` 第 2 节）。
 - 照 `.github/pull_request_template.md` 填：改了什么、测试（命令与结果、新用例拦什么、verify 那一行、「审查暂停，未审」、一行「用到的 skill：yuzu-…」——这次照哪几个 skill 做的，没用写「无」，周检据此数每个 skill 用没用）、风险、怎么回退。
 - 会让版本号递增的（改到 `src/`、构建、运维脚本、依赖的）：写发版记录 `docs/releases/pr-<PR 号>.md` 与变更记录碎片 `changelog.d/<PR 号>.md`（写法见 `docs/releases/README.md`、`changelog.d/README.md`）；只改文档、测试、CI、skill 的不写。正常补丁版本由列车递增。店主明确要求跨次版本发布时按 `docs/COLLAB.md` 操作，标签交由列车创建。
 - 做完改成待审（`Ready for review`），自动跑完整 CI。
