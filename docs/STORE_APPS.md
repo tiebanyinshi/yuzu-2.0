@@ -185,8 +185,8 @@ app-downloads/
 
 - 目录在时开 `/apps/`（静态文件：不列目录、隐藏文件不给、缺的回 404 不拿页面顶替；`.json` / `.yml` 清单 `no-store`，安装包 `no-cache`）。目录不在时不开 `/apps/`，外壳查不到更新、照旧能用。
 - **各实例各放各的**：外壳只从它连的那套实例查更新，演示服的外壳只从演示服更新、正式服的只从正式服更新。
-- 文件由本机角色打包后放进去，**不进 Git、不进镜像**（`.gitignore`、`.dockerignore` 已排除）。**先放安装包、最后换清单**：清单一换外壳就会来下载，安装包要先在。旧安装包留一两版再删。
-- CI 自动打包要改工作流、把签名密钥存进 CI，属店主决定（AP7），现在不做。
+- 文件由本机角色或云端签名工作流打包后放进去，**不进 Git、不进镜像**（`.gitignore`、`.dockerignore` 已排除）。**先放安装包、最后换清单**：清单一换外壳就会来下载，安装包要先在。旧安装包留一两版再删。
+- **包房钟控云端自动签名发布（AP7，店主 2027-01-01 拍板）**：`.github/workflows/room-panel-apk-release.yml` 通过 GitHub 加密 Secrets（`ROOM_PANEL_KEYSTORE_B64`、`ROOM_PANEL_KEY_PASS`）在合入 `main` 后自动构建、正式签名、强校验发布证书指纹并发布到 GitHub Release（`room-panel-v<版本>`）；配置可选 SSH 推送 Secrets 后可自动原子更新服务器 `/apps/room-panel/`，也可由服务器或任意本机运行 `android-room-panel/sync-from-release.sh` 零密钥校验拉取。
 
 ### 6.2 清单格式
 
