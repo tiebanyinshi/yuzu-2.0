@@ -13,7 +13,7 @@ import { itemDurationText, type PriceTier } from '@shared/catalog';
 import { normalizeTagCode, TAG_CODE_PATTERN } from '@shared/frontdesk';
 import { CARD_UID_PATTERN, normalizeCardUid } from '@shared/frontdesk-risk';
 import { stuckInRoom, type RoomCard, type RoomCenterBoard, type RoomGuestLookup } from '@shared/room-center';
-import type { RoomWaitView } from '@shared/room-waits';
+import { heldText, heldTooLong, type RoomWaitView } from '@shared/room-waits';
 import { TECH_TIER_LABELS } from '@shared/technicians';
 import type { ServiceItem } from '@shared/types';
 import { canJoinPriorityProtection, predictPriorityOrder, PRIORITY_PROTECT_MINUTES, VIP_CUT_IN_LIMIT, waitBucketKey, waitedMinutesAt } from '@shared/vip-priority-queue';
@@ -730,6 +730,14 @@ export function RoomWaitsPage() {
                           <p className="num text-[12.5px] text-ink-3">
                             {w.targetCategoryName ? `${w.targetCategoryName} · ` : ''}
                             {w.itemName} · 原登记 {formatTime(w.createdAt)}
+                            {w.heldAt && (
+                              <>
+                                {' · '}
+                                <span className={cn(heldTooLong(w, now) && 'font-bold text-ember-deep')} data-testid={`room-wait-held-for-${w.id}`}>
+                                  {heldText(w, now)}
+                                </span>
+                              </>
+                            )}
                           </p>
                           <HeldMark text={heldTexts.get(String(w.id))} testId={`room-wait-held-by-${w.id}`} />
                         </div>

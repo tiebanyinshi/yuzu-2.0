@@ -18,9 +18,12 @@ import { z } from 'zod';
 import { PRICE_TIERS, type PriceTier } from '@shared/catalog';
 import type { FrontdeskOpLookup } from '@shared/frontdesk';
 import type { ItemVenueScope } from '@shared/item-room-groups';
+import { isTopAccount } from '@shared/positions';
 import { hostsTechnicians, roomKindOf } from '@shared/room-center';
 import { itemCategoriesOf, itemCategoryIdsOf, itemPreferredIdsOf, itemPreferredOf } from '@shared/room-center-rules';
 import {
+  heldText,
+  HOLD_REMIND_MINUTES,
   isBathVenueItem,
   itemFitsRoom,
   itemNotFitText,
@@ -42,11 +45,12 @@ import { assertNotFenced, fenceKey, isFenced } from '../lib/fences';
 import { conflict, notFound, unprocessable } from '../lib/errors';
 import { auditOp } from '../lib/op-audit';
 import { currentStoreId } from '../lib/store-context';
-import { sumStores } from '../lib/store-sweep';
+import { countIsolated, sumStores } from '../lib/store-sweep';
 import { eachIsolated } from '../lib/throttle';
 import { withTx } from '../lib/tx';
 import { idParam, parse } from '../lib/validate';
-import { businessDate } from './frontdesk';
+import { businessDate, staffWhoCan } from './frontdesk';
+import { notify } from './oa/index';
 import { loadRoomFacts, lockRoomStates, statusOfFacts, type RoomFacts, type RoomRouteKit } from './room-center-core';
 import { loadRoomCenterRules } from './room-center-fees';
 import { loadUsageRules } from './usages';
@@ -584,6 +588,53 @@ export async function settleQuietly(deps: Pick<Deps, 'sql' | 'config'>, at = new
 
 /** 每分钟的任务：各店按排队先后留房 */
 export const sweepRoomWaits = (deps: Pick<Deps, 'sql' | 'config'>, at = new Date()) => sumStores(deps.sql, () => settleRoomWaits(deps, at));
+
+/** 提醒谁：安排得了的（「项目安排」，或者「钟房派钟」加「前台操作」，与点「安排进房」要的权限一样），不打扰店主与全部权限的岗位；只有他们能安排时才发给他们 */
+async function waitArrangers(tx: Tx): Promise<number[]> {
+  const operators = new Set((await staffWhoCan(tx, ['frontdesk.operate'])).map((s) => s.id));
+  const able = [...(await staffWhoCan(tx, ['room.arrange'])), ...(await staffWhoCan(tx, ['technician.dispatch'])).filter((s) => operators.has(s.id))];
+  const staff = able.filter((s) => !isTopAccount(s.role, s.position));
+  return (staff.length ? staff : able).map((s) => s.id);
+}
+
+const HELD_NOTICE = 'room_wait_held';
+
+/**
+ * 每分钟的任务（店主 2027-01-02，JD11）：留好的房满 30 分钟还没安排的，站内提醒负责安排的员工一次；不自动放，留房先后、别人进不去都照旧。
+ * 同一次留房只提醒一次：那条通知的时刻晚于留房的时刻就是提醒过了（看没看过都算），放回排队再留的时刻更晚，重新算。
+ * 一位一笔事务，只锁排队那一行（与安排、取消、放回串行）：锁住以后再核对还留着、客人还在店。返回提醒了几间
+ */
+export const remindHeldWaits = (deps: Pick<Deps, 'sql'>, now = new Date()): Promise<number> =>
+  sumStores(deps.sql, async () => {
+    const before = new Date(now.getTime() - HOLD_REMIND_MINUTES * 60_000);
+    const due = await deps.sql<{ id: number }[]>`
+      SELECT w.id FROM room_waits w JOIN visits v ON v.id = w.visit_id
+      WHERE w.store_id = ${currentStoreId()} AND w.status = 'held' AND w.held_at <= ${before} AND v.status = 'open' ORDER BY w.held_at, w.id`;
+    return countIsolated(
+      due,
+      (d) =>
+        withTx(deps.sql, async (tx) => {
+          const [w] = await tx<{ heldAt: string; room: string; tagCode: string; itemName: string }[]>`
+            SELECT w.held_at, coalesce(sp.bed_no, sp.code) AS room, h.code AS tag_code, i.name AS item_name
+            FROM room_waits w JOIN visits v ON v.id = w.visit_id JOIN hand_tags h ON h.id = v.tag_id JOIN service_items i ON i.id = w.item_id
+            JOIN spaces sp ON sp.id = w.held_space_id
+            WHERE w.id = ${d.id} AND w.status = 'held' AND w.held_at <= ${before} AND v.status = 'open' FOR UPDATE OF w`;
+          if (!w) return false;
+          const [told] = await tx`SELECT 1 FROM oa_notifications WHERE ref_type = ${HELD_NOTICE} AND ref_id = ${d.id} AND refreshed_at >= ${w.heldAt} LIMIT 1`;
+          if (told) return false;
+          const to = await waitArrangers(tx);
+          await notify(tx, to, {
+            kind: 'system',
+            title: `留好的房还没安排：${w.room} 手牌 ${w.tagCode}`,
+            body: `${w.room} 给手牌 ${w.tagCode}${heldText(w, now.getTime())}，还没安排客人进去（${w.itemName}）。客人要做就在「排队等房」点「安排进房」；不做了点「取消」，房间马上能给别人`,
+            link: '/crm/room-center/waits',
+            ref: { type: HELD_NOTICE, id: Number(d.id) },
+          });
+          return to.length > 0;
+        }),
+      (d) => `留房提醒 ${d.id}`,
+    );
+  });
 
 /** 看板上排队等房的客人（还排着的、留了房的），按排队先后；showGuests 为 false 时不给客人称呼 */
 export async function loadWaitViews(db: Db, showGuests: boolean): Promise<RoomWaitView[]> {

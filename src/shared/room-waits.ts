@@ -348,6 +348,14 @@ export interface RoomWaitView {
   priorityProtectedAt?: string | null;
 }
 
+/** 留好的房满多少分钟还没安排，提醒负责安排的员工一次、页面标出来（店主 2027-01-02，JD11：写死 30 分钟，不自动放） */
+export const HOLD_REMIND_MINUTES = 30;
+const heldMinutes = (w: Pick<RoomWaitView, 'heldAt'>, now: number) => (w.heldAt ? Math.max(0, Math.floor((now - Date.parse(w.heldAt)) / 60_000)) : null);
+/** 留好的房那一行写「已留 12 分钟」（now 是门店系统的钟）；没留着房的不写 */
+export const heldText = (w: Pick<RoomWaitView, 'heldAt'>, now: number): string => (w.heldAt ? `已留 ${heldMinutes(w, now)} 分钟` : '');
+/** 留满 30 分钟了 */
+export const heldTooLong = (w: Pick<RoomWaitView, 'heldAt'>, now: number): boolean => (heldMinutes(w, now) ?? 0) >= HOLD_REMIND_MINUTES;
+
 /** 排队等房那一行的写法：「H012 · 足疗 60 分钟 · 等了 12 分钟」 */
 export const waitText = (w: Pick<RoomWaitView, 'tagCode' | 'itemName' | 'createdAt'>, now: number) =>
   `${w.tagCode} · ${w.itemName} · 等了 ${Math.max(0, Math.floor((now - new Date(w.createdAt).getTime()) / 60_000))} 分钟`;
