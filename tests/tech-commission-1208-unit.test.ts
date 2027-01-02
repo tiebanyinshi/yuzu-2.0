@@ -2,7 +2,17 @@
 
 import { describe, expect, it } from 'vitest';
 import { test } from './steps';
-import { commissionMinutes, DEFAULT_COMMISSION_RULES, DEFAULT_CLOCKROOM_RULES, designatedToEndAt, lineCommission, splitMinutes, tangqiMinutePreset, unboardedItems } from '../src/shared/clockroom';
+import {
+  commissionMinutes,
+  DEFAULT_COMMISSION_RULES,
+  DEFAULT_CLOCKROOM_RULES,
+  designatedToEndAt,
+  isHalfClock,
+  lineCommission,
+  splitMinutes,
+  tangqiMinutePreset,
+  unboardedItems,
+} from '../src/shared/clockroom';
 import { gradeLabel, gradeName, isTechGrade, tierLabelsOf } from '../src/shared/technicians';
 import { lineMinutes, sessionMinutes, type CommissionLine } from '../src/server/modules/commission';
 
@@ -121,6 +131,30 @@ describe('按正式表填好', () => {
     expect(p.categories).toEqual({ 足疗采耳: 'spa', 头疗: 'spa', 助浴: 'bath' });
     expect(p.items).toEqual({ '2': 'care', '3': 'care', '4': 'bath' });
     expect(unboardedItems(p, items).map((i) => i.id)).toEqual([7]);
+  });
+});
+
+test('双钟项目加单钟算半钟（JD3）', async ({ step }) => {
+  await step('要加的分钟比项目时长短才是半钟：单钟项目整个再加、加双钟、没记的老明细都按整钟', () => {
+    expect(isHalfClock({ clockExtendMode: 'single', plannedMinutes: 45, duration: 90, quantity: 1 })).toBe(true);
+    expect(isHalfClock({ clockExtendMode: 'single', plannedMinutes: 90, duration: 90, quantity: 2 })).toBe(true);
+    for (const l of [
+      { clockExtendMode: 'single', plannedMinutes: 60, duration: 60, quantity: 1 },
+      { clockExtendMode: 'double', plannedMinutes: 90, duration: 90, quantity: 1 },
+      { clockExtendMode: null, plannedMinutes: null, duration: 90, quantity: 1 },
+      { clockExtendMode: 'single', plannedMinutes: 45, duration: null, quantity: 1 },
+    ])
+      expect(isHalfClock(l)).toBe(false);
+  });
+  await step('全店每钟固定、点钟奖励折半，按比例的不再折；以前保存的版本（1、2）照旧一整钟', () => {
+    const line = { itemId: 9, tier: 'professional' as const, quantity: 1, amount: 20_000, callType: 'designated' as const, halfClock: true };
+    const fixed = (calcVersion?: 1 | 2 | 3) => {
+      const c = lineCommission({ base: { kind: 'fixed', perClock: { professional: 5001 } }, designatedBonus: 1000, items: {}, calcVersion }, line);
+      return [c.base, c.bonus, c.formula];
+    };
+    expect(fixed(3)).toEqual([2501, 500, '0.5 钟 × ¥50.01 = ¥25.01 + 点钟 0.5 × ¥10.00（加单钟算半钟）']);
+    for (const v of [undefined, 1, 2] as const) expect(fixed(v)).toEqual([5001, 1000, '1 钟 × ¥50.01 = ¥50.01 + 点钟 1 × ¥10.00']);
+    expect(lineCommission({ base: { kind: 'percent', rateBp: 2000 }, designatedBonus: 0, items: {}, calcVersion: 3 }, line)).toMatchObject({ base: 4000, bonus: 0, formula: '¥200.00 × 20% = ¥40.00' });
   });
 });
 

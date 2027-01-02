@@ -16,6 +16,7 @@ import {
   EARLY_FINISH_THRESHOLD_MINUTES,
   earlyFinishCheckOf,
   EVENT_KIND_LABELS,
+  isHalfClock,
   isV3Commission,
   lineCommission,
   plannedEndIso,
@@ -989,6 +990,7 @@ export async function getMyCommission(db: Db, deps: Deps, actor: Actor, tech: Li
         roomGroupId?: number | null;
         duration: number | null;
         plannedMinutes: number | null;
+        clockExtendMode: string | null;
         startedAt: string | null;
         endedAt: string | null;
         pausedSeconds: number | null;
@@ -999,7 +1001,7 @@ export async function getMyCommission(db: Db, deps: Deps, actor: Actor, tech: Li
     >`
       SELECT l.id AS line_id, l.session_id, l.posted_at, v.business_date::text AS business_date, h.code AS tag_code,
              l.item_id, l.name, l.tier, l.quantity, l.amount, l.call_type, l.tech_star AS star,
-             ${itemSpecColumns(db)}, l.planned_minutes,
+             ${itemSpecColumns(db)}, l.planned_minutes, l.clock_extend_mode,
              s.started_at, s.ended_at, s.paused_seconds, s.minutes AS session_planned, da.adjusted_minutes, s.status AS session_status
       FROM bill_lines l
       JOIN visits v ON v.bill_id = l.bill_id AND v.status = 'open' AND v.store_id = ${currentStoreId()}
@@ -1058,6 +1060,7 @@ export async function getMyCommission(db: Db, deps: Deps, actor: Actor, tech: Li
       star: u.star,
       category: u.category,
       minutes: mins,
+      halfClock: isHalfClock(u),
     });
     const amt = c.base + c.bonus;
     const isPerMinCall = !!comm.current.rules.perMinute && u.callType === 'call';

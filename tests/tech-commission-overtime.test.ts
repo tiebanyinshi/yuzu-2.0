@@ -287,16 +287,50 @@ describe('超时钟单由负责人改小时长（JD2）', () => {
   });
 });
 
+describe('双钟项目加单钟：按钟固定的算半钟（JD3）', () => {
+  test('加单钟两次与加双钟一次一样多，扩钟奖励、没归板块的同样；上钟数不动', async ({ step }) => {
+    const twice: ['single' | 'double', number][] = [
+      ['single', 20_000],
+      ['single', 20_000],
+    ];
+    await step('按钟板块 ¥150 一钟：都是 ¥300，明细数量、上钟数照旧', async () => {
+      const a = await clockWith(item.clock, [['double', PRICE]]);
+      const b = await clockWith(item.clock, twice);
+      expect([a.money, b.money]).toEqual([30_000, 30_000]);
+      expect(b.paid.totalAmount).toBe(a.paid.totalAmount);
+      expect(b.lines.map((l) => l.quantity)).toEqual([1, 1, 1]);
+      expect([a.clocks, b.clocks]).toEqual([2, 3]);
+      expect(b.lines[1]!.formula).toBe('0.5 钟 × ¥150.00（按钟板块 · 专业）= ¥75.00（加单钟算半钟）');
+      expect(b.lines[0]!.formula).toBe('1 钟 × ¥150.00（按钟板块 · 专业）= ¥150.00');
+    });
+    await step('扩钟奖励 ¥30 一钟：都是 ¥360', async () => {
+      expect((await clockWith(item.clock, [['double', PRICE]], { callType: 'call' })).money).toBe(36_000);
+      expect((await clockWith(item.clock, twice, { callType: 'call' })).money).toBe(36_000);
+    });
+    await step('没归板块的每钟固定 ¥50.01：加一次单钟 ¥25.01（四舍五入到分）', async () => {
+      const s = await clockWith(item.loose, [['single', 20_000]]);
+      expect(s.lines.map((l) => l.base)).toEqual([5001, 2501]);
+    });
+    await step('单钟项目整个再加一次（也记加单钟）：付的是全价，照一整钟', async () => {
+      expect((await clockWith(item.clockSingle, [['single', PRICE]])).money).toBe(30_000);
+    });
+    await step('按分钟板块的加单钟照分钟算，不再折半；扩钟奖励那份算半钟', async () => {
+      expect((await clockWith(item.minuteDouble, [['single', 20_000]], { minutes: 135 })).money).toBe(135 * 190);
+      expect((await clockWith(item.minuteDouble, [['single', 20_000]], { minutes: 135, callType: 'call' })).money).toBe(135 * 190 + 3000 + 1500);
+    });
+  });
+});
+
 describe('历史版本', () => {
   test('新算法用了一阵以后，旧算法结的账照旧；反结账正负相抵，再结一次才按新算法', async () => {
     const before = await earned();
     await voidCheckout(old.halves.checkoutId);
     const back = await earned();
-    expect({ settled: back.settled - before.settled, pending: back.pending - before.pending }).toEqual({ settled: -45_000, pending: 45_000 });
+    expect({ settled: back.settled - before.settled, pending: back.pending - before.pending }).toEqual({ settled: -45_000, pending: 30_000 });
     // 改小过时长的那一张：冲回的也按改过的分钟，正负相抵
     await voidCheckout(old.overtime.checkoutId);
     expect((await earned()).settled - back.settled).toBe(-60 * 190);
     await pay(old.halves.visitId);
-    expect((await earned()).settled - back.settled).toBe(-60 * 190 + 45_000);
+    expect((await earned()).settled - back.settled).toBe(-60 * 190 + 30_000);
   });
 });

@@ -380,7 +380,7 @@ export function PerMinuteEditor({
     <div className="space-y-4" data-testid="per-minute-editor">
       <div className="flex flex-wrap items-center gap-2">
         <p className="min-w-[220px] flex-1 text-[12.5px] text-ink-3">
-          每个板块可自选「按分钟（实际分钟 × 单价，最多算到计划 + {COMMISSION_OVERRUN_MINUTES} 分钟）」或「按钟固定（钟数 × 单价）」，均按专业 /
+          每个板块可自选「按分钟（实际分钟 × 单价，最多算到计划 + {COMMISSION_OVERRUN_MINUTES} 分钟）」或「按钟固定（钟数 × 单价，双钟项目加单钟算半钟）」，均按专业 /
           资深两档取值；点钟不另加钱，如有扩钟再额外加上下方「扩钟提成」并到「扩钟提成」页签确认金额。
         </p>
         {!disabled && (

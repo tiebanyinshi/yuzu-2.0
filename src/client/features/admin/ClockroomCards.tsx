@@ -429,7 +429,7 @@ export function CommissionCard() {
   if (!q.data || !base) return <Skeleton className="h-56" />;
   const editable = can('settings.manage');
   const legacyPercent = q.data.current.rules.base.kind === 'percent' && !q.data.current.rules.perMinute;
-  // 以前保存的版本照旧算法（JD2）：要重新保存一次才换，内容不用改（comparable 带着 calcVersion，保存按钮是亮的）
+  // 以前保存的版本照旧算法（JD2、JD3）：要重新保存一次才换，内容不用改（comparable 带着 calcVersion，保存按钮是亮的）
   const oldCalc = !legacyPercent && !isV3Commission(q.data.current.rules);
   const problem = typeof built === 'string' ? built : null;
 
@@ -593,7 +593,8 @@ export function CommissionCard() {
       )}
       {oldCalc && (
         <Notice tone="warning" title="现在用的还是旧算法，重新保存一次才换" className="mt-3" data-testid="commission-old-calc">
-          按分钟的提成最多算到计划 + {COMMISSION_OVERRUN_MINUTES} 分钟：{editable ? '单价不用改，直接点下面的「保存为新版本」' : '请店主在这里重新保存一次规则'}，之后结账的钟才生效；已经结了的照旧。
+          超时的最多算到计划 + {COMMISSION_OVERRUN_MINUTES} 分钟、双钟项目加单钟算半钟：{editable ? '单价不用改，直接点下面的「保存为新版本」' : '请店主在这里重新保存一次规则'}
+          ，之后结账的钟才生效；已经结了的照旧。
         </Notice>
       )}
       <div className="mt-4 space-y-4">
@@ -657,7 +658,7 @@ export function CommissionCard() {
           <div className="space-y-2">
             <div className="flex flex-wrap items-center gap-2">
               <span className="text-[13px] font-semibold text-ink-2">全店在用项目试算</span>
-              <span className="text-[12px] text-ink-3">共 {allSampleRows.length} 条档位明细（按分钟按项目时长做满试算，按钟固定按 1 钟试算）</span>
+              <span className="text-[12px] text-ink-3">共 {allSampleRows.length} 条档位明细（按分钟按项目时长做满试算，按钟固定按 1 钟试算，双钟项目加单钟算半钟）</span>
               <div className="ml-auto flex flex-wrap items-center gap-2">
                 <Select
                   fullWidth={false}

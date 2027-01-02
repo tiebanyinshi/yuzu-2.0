@@ -11,6 +11,7 @@ import {
   boardUnitOf,
   commissionMinutes,
   DEFAULT_COMMISSION_RULES,
+  isHalfClock,
   isV3Commission,
   lineCommission,
   MAX_CLOCK_BOARD_RATE,
@@ -124,6 +125,8 @@ export interface CommissionLine extends CommissionClock {
   duration: number | null;
   /** 明细显式计划时长（迁移 686：双钟加单钟半时长等）；空时按 duration × quantity */
   plannedMinutes?: number | null;
+  /** 单双钟加钟选择（迁移 686）：single 且分钟比项目时长短的是半个钟（isHalfClock，JD3） */
+  clockExtendMode?: string | null;
   // 钟单的上下钟时刻（没上钟为空）、暂停过的秒数（迁移 990：已结束的几次；下钟、结账时正在暂停的那一次已经并进来）、
   // 计划分钟、负责人最后一次补录 / 改小的分钟（迁移 1074）都在 CommissionClock 里，怎么用见 commissionMinutes
 }
@@ -151,7 +154,7 @@ export async function settledTechnicianLines(db: Db, from: string, to: string): 
     SELECT k.sign, k.id AS checkout_id, k.checkout_no, k.created_at AS checkout_at, k.business_date::text AS business_date,
            h.code AS tag_code, l.technician_id, l.item_id, l.name, l.tier, l.quantity, l.amount, l.call_type,
            l.clock_extension AS extension, l.tech_star AS star, k.store_id::int AS store_id,
-           l.id AS line_id, l.session_id, ${itemSpecColumns(db)}, l.planned_minutes, s.started_at, s.ended_at, s.paused_seconds,
+           l.id AS line_id, l.session_id, ${itemSpecColumns(db)}, l.planned_minutes, l.clock_extend_mode, s.started_at, s.ended_at, s.paused_seconds,
            s.minutes AS session_planned, da.adjusted_minutes
     FROM k JOIN checkout_bills cb ON cb.checkout_id = k.id
     JOIN bill_lines l ON l.bill_id = cb.bill_id AND l.posted_at <= k.created_at AND (l.voided_at IS NULL OR l.voided_at > k.created_at)
@@ -251,6 +254,7 @@ export async function withCommission(db: Db, lines: CommissionLine[]) {
       star: l.star,
       category: l.category,
       minutes: billed[i],
+      halfClock: isHalfClock(l),
     });
     return { l, versionId, c, perMinute: !!rules.perMinute, minutes: minutes[i] ?? null };
   });
@@ -414,7 +418,7 @@ export function registerCommissionRoutes(app: FastifyInstance, deps: Deps) {
         }
         perMinute = { ...perMinute, boards: normalizedBoards, categoryIds: catIds, categories: cats };
       }
-      // 新保存的版本一律用最新的算法 calcVersion: 3（2 是按板块扩钟叠加 callBonus + 两档优先序，3 再加超时封顶，店主 2027-01-02 JD2），
+      // 新保存的版本一律用最新的算法 calcVersion: 3（2 是按板块扩钟叠加 callBonus + 两档优先序，3 再加超时封顶、加单钟算半钟，店主 2027-01-02 JD2、JD3），
       // 不看页面带来的是几；历史版本不改写，已经结了的照旧算
       const savedRules: CommissionRules = { ...rules, perMinute, calcVersion: 3 };
       // 生效时间用应用的时钟：结账时刻（checkouts.created_at）也是应用的时钟记的，按它取规则。原来用数据库的 now()，
