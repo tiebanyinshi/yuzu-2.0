@@ -3,5 +3,5 @@ import type { StudioSurface } from '@shared/studio';
 
 export const SHOWN_ON: Record<StudioSurface, { where: string; when: string }> = {
   emenu: { where: '平板', when: '各台平板在停在起始页、或空闲回到起始页时换成新样子（客人点菜中途不换）' },
-  mp: { where: '小程序', when: '客人下次打开小程序时换成新样子（小程序里的样子以小程序线照这份版面画的为准）' },
+  mp: { where: '小程序', when: '客人下次打开小程序时换成新样子' },
 };

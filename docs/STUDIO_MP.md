@@ -28,7 +28,7 @@
   "schema": 1,                       // 格式版本：现在是 1；以后改格式会加一，并在这里写升级说明
   "surface": "mp",
   "theme": {
-    "colors": { "bg": "#F5F1EA", "wood": "#937051", ... },   // 主题色，键见第 3.1 节
+    "colors": { "bg": "#EEE8DD", "wood": "#916E4F", ... },   // 主题色，键见第 3.1 节
     "fonts": { "zh": "system", "en": "helvetica" }           // 中文、英文字体，见第 3.2 节
   },
   "screens": {
@@ -76,15 +76,15 @@
 
 | 主题色    | app.wxss    | 默认    |     | 主题色                  | app.wxss                      | 默认              |
 | --------- | ----------- | ------- | --- | ----------------------- | ----------------------------- | ----------------- |
-| `bg`      | `--bg`      | #F5F1EA |     | `wood5`                 | `--wood-5`                    | #E4D0B3           |
-| `surface` | `--surface` | #FCFAF6 |     | `wood6`                 | `--wood-6`                    | #EBDECA           |
-| `ink`     | `--ink`     | #1C1A17 |     | `organic`               | `--organic`                   | #5D6B3B           |
-| `muted`   | `--muted`   | #776C60 |     | `relax`                 | `--relax`                     | #4E6B82           |
-| `line`    | `--line`    | #E0D7C9 |     | `energy`                | `--energy`                    | #B5532F           |
-| `wood`    | `--wood`    | #937051 |     | `danger`                | `--danger`                    | #A6452F           |
-| `wood2`   | `--wood-2`  | #AD8E69 |     | `cardA`                 | `--card-a`                    | #5B4432           |
-| `wood3`   | `--wood-3`  | #C4A67E |     | `cardB`                 | `--card-b`                    | #937051           |
-| `wood4`   | `--wood-4`  | #D2B993 |     | `cardInk` / `cardMuted` | `--card-ink` / `--card-muted` | #FBF6EE / #E2CFB2 |
+| `bg`      | `--bg`      | #EEE8DD |     | `wood5`                 | `--wood-5`                    | #E4D0B3           |
+| `surface` | `--surface` | #FEFCF9 |     | `wood6`                 | `--wood-6`                    | #EFE8DC           |
+| `ink`     | `--ink`     | #1A1511 |     | `organic`               | `--organic`                   | #5D6B3B           |
+| `muted`   | `--muted`   | #7B7064 |     | `relax`                 | `--relax`                     | #4E6B82           |
+| `line`    | `--line`    | #E2D7C7 |     | `energy`                | `--energy`                    | #B5532F           |
+| `wood`    | `--wood`    | #916E4F |     | `danger`                | `--danger`                    | #A6452F           |
+| `wood2`   | `--wood-2`  | #AD8E69 |     | `cardA`                 | `--card-a`                    | #20160F           |
+| `wood3`   | `--wood-3`  | #C4A67E |     | `cardB`                 | `--card-b`                    | #3E2D20           |
+| `wood4`   | `--wood-4`  | #D2B993 |     | `cardInk` / `cardMuted` | `--card-ink` / `--card-muted` | #FAF4E8 / #DFC8A6 |
 
 建议把 `theme.colors` 整份设到页面最外层的 `style` 上（`--wood: #8A6A4A; ...`），这样充值、支付这些不开放结构的页也跟着主题走。
 
@@ -165,8 +165,8 @@
 
 `open.page` 的 `arg`：
 
-- `home`、`prices`、`guide`、`me`：tabBar 的页；
-- `code`、`coupons`、`coupon-center`、`benefits`、`ledger`、`recharge`、`invite`、`food`、`booking`、`bookings`：对应 `pages/<名>/index`；
+- `home`、`trip`、`member-level`、`me`：tabBar 的页；
+- `code`、`coupons`、`coupon-center`、`benefits`、`ledger`、`recharge`、`invite`、`food`、`booking`、`bookings`、`support`：对应 `pages/<名>/index`；
 - `activity`：按版面画的活动页（小程序线新加一页，或在已有的页里显示 `activity` 这一屏）。
 
 认不出的 `action` 或 `arg`：点了不做事。
@@ -283,8 +283,8 @@ const img = await readStudioAssetFor(db, 'mp', assetId);   // { mime, data: Buff
 
 | 样例                 | 看什么                                                                                                                                                           |
 | -------------------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `01-home-default`    | 默认首页：整屏竖排；功能块（版头、门店信息）；能点的框（三块业务、入口），横排换行                                                                               |
-| `02-member-default`  | 默认会员页：会员卡功能块；八个入口，两行                                                                                                                         |
+| `01-home-default`    | 默认首页：整屏竖排；功能块（版头、门店信息）；能点的框（预约 / 行程 / 会籍、常用服务）                                                                               |
+| `02-member-default`  | 默认会员页：会员卡功能块；会籍 / 行程 / 会员码 / 客服，以及八个常用入口                                                                                         |
 | `03-activity-poster` | 海报图（铺满）、文字、两栏数据字段（横排 + 撑满）、实心与描边按钮                                                                                                |
 | `04-layout-sheet`    | 排列测试表：四种分布、四种对齐、换行、固定 + 撑满、内边距、自由摆放套在竖排里、旋转                                                                              |
 | `05-text-sheet`      | 文字与样式测试表：字号、粗细、字距、英文字体、行高、对齐、竖直对齐、斜体下划线、数据字段、颜色（主题 / 十六进制 / 带透明度）、透明度、投影、描边、圆角、三种按钮 |

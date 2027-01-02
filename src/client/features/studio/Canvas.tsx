@@ -3,7 +3,7 @@
 // 中线时出对齐线并吸过去）、拉角改大小（等比缩放的功能块只能等比，按住 Shift 也是等比）、双击文字到右边改字。
 //
 // 8.1.2：手机界面（小程序、员工食堂）按 375 宽画，屏往下长；自动排列（横排、竖排）里的节点位置由渲染出来的页面量
-// （按 x / y 算不准），不能拖着挪（按先后排：方向键、图层里的上下），改大小可以（改了的那一边变成「固定」）。
+// （按 x / y 算不准）。拖一块是换先后，改大小可以（改了的那一边变成「固定」）。
 
 import { useEffect, useLayoutEffect, useMemo, useRef, useState, type PointerEvent as ReactPointerEvent, type ReactNode } from 'react';
 import { colorValue, devicePx, isFlow, isInPageNode, showsOnPage, type EmenuDevice, type StudioBlockNode, type StudioDoc, type StudioNode, type StudioSurfaceDef } from '@shared/studio';
@@ -13,7 +13,7 @@ import { StudioNodes, StudioPhoneScreen } from '../../studio-render/StudioNodes'
 import { SAFE_BOX } from './snapping';
 import { InlineTextEditor } from './inlineText';
 import { releaseFocus } from './focus';
-import { absBox, findNode, frameBatcher, geometryRules, hitTest, resizeBox, round1, screenOf, snapBox, updateNodes, type Box, type Guide } from './model';
+import { absBox, findNode, frameBatcher, geometryRules, hitTest, reorderNode, resizeBox, round1, screenOf, snapBox, updateNodes, type Box, type Guide } from './model';
 import { autoSizeAfterResize, autoTextNodes, textFitPatch } from './textFit';
 
 type Handle = 'nw' | 'n' | 'ne' | 'e' | 'se' | 's' | 'sw' | 'w';
@@ -21,7 +21,7 @@ const HANDLES: Handle[] = ['nw', 'n', 'ne', 'e', 'se', 's', 'sw', 'w'];
 const CURSORS: Record<Handle, string> = { nw: 'nwse-resize', se: 'nwse-resize', ne: 'nesw-resize', sw: 'nesw-resize', n: 'ns-resize', s: 'ns-resize', e: 'ew-resize', w: 'ew-resize' };
 
 interface Drag {
-  kind: 'move' | 'resize';
+  kind: 'move' | 'resize' | 'reorder';
   handle?: Handle;
   ids: string[];
   /** 拖之前的那一份（拖完记成一步撤销） */
@@ -203,7 +203,14 @@ export function StudioCanvas({
     }
     const ids = selection.includes(id) ? selection : [id];
     if (!selection.includes(id)) onSelect([id]);
-    // 能挪的才拖（自动排列里的不能拖）
+    const hit = findNode(doc, screen, id);
+    // 自动排列里拖一块是换先后（同一列）
+    if (hit?.flow && !hit.node.locked && ids.length === 1) {
+      e.preventDefault();
+      begin(e, 'reorder', [id]);
+      return;
+    }
+    // 能挪的才拖
     const movable = ids.filter((x) => {
       const f = findNode(doc, screen, x);
       return f && geometryRules(f.node, surface, f.flow).move;
@@ -226,6 +233,26 @@ export function StudioCanvas({
     if (!d.moved && Math.abs(dx) * scale < 2 && Math.abs(dy) * scale < 2) return;
     d.moved = true;
     const patches: Record<string, Partial<StudioNode>> = {};
+    if (d.kind === 'reorder') {
+      const id = d.ids[0]!;
+      const f = findNode(d.before, screen, id);
+      if (!f) return;
+      const row = f.flow?.mode === 'row';
+      let to = f.list.length - 1;
+      for (let i = 0; i < f.list.length; i++) {
+        const sib = f.list[i]!;
+        if (sib.id === id || sib.hidden) continue;
+        const b = boxOf(sib.id, d.before);
+        if (!b) continue;
+        const mid = row ? b.x + b.w / 2 : b.y + b.h / 2;
+        if ((row ? p.x : p.y) < mid) {
+          to = i > f.index ? i - 1 : i;
+          break;
+        }
+      }
+      if (to !== f.index) live.push(reorderNode(d.before, screen, id, to));
+      return;
+    }
     if (d.kind === 'move') {
       // 贴齐：按这几块合起来的外框，跟别的块与画布比
       const abs = d.ids.map((id) => boxOf(id, d.before)).filter((b): b is Box => !!b);

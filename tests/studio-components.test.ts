@@ -143,7 +143,7 @@ test('组件：编辑器里的操作', async ({ step }) => {
     expect(row).not.toBeNull();
     const id = (row as unknown as StudioNode).id;
     const r = makeComponentFrom(d, 'home', id, MP_SURFACE, { x: 24, y: 300, w: 107.7, h: 96 })!;
-    expect(r.doc.components![r.cid]!.node).toMatchObject({ w: 107.7, h: 96 });
+    expect(r.doc.components![r.cid]!.node).toMatchObject({ w: 107.7, h: 88 });
     // 原来那一处照旧撑满
     expect(findNode(r.doc, 'home', id)!.node).toMatchObject({ type: 'instance', sizing: { w: 'fill' } });
   });

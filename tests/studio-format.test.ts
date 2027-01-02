@@ -209,11 +209,12 @@ test('8.1.2：小程序的版面（自动排列、按钮、数据字段、点了
     expect(validateStudioDoc(doc)).toEqual([]);
     expect(checkStudioDoc(doc, { assets: new Map() }).filter((i) => i.level === 'error')).toEqual([]);
     expect(Object.keys(doc.screens)).toEqual(['home', 'activity', 'member']);
-    // 首页：整屏竖排，版头、门店信息（必需）、三块业务、服务入口
+    // 首页：整屏竖排，版头、预约 / 行程 / 会籍、常用服务、门店信息（必需）
     expect(doc.screens.home!.layout?.mode).toBe('column');
-    expect(doc.screens.home!.nodes.map((n) => n.id)).toEqual(['home-banner', 'home-store', 'home-pillars', 'home-services']);
+    expect(doc.screens.home!.nodes.map((n) => n.id)).toEqual(['home-banner', 'home-jumps', 'home-services', 'home-store']);
     const vars = themeVars(doc);
-    expect(vars['--mp-wood']).toBe('#937051');
+    expect(vars['--mp-wood']).toBe('#916E4F');
+    expect(vars['--mp-bg']).toBe('#EEE8DD');
     expect(vars['--mp-zh']).toContain('PingFang SC');
     // 旧版面（8.1.1 的平板菜单）一个新字段都没有：存进去、读出来一字不改
     expect(JSON.stringify(defaultStudioDoc('emenu'))).not.toMatch(/"(layout|sizing|action)"/);
