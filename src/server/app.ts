@@ -12,7 +12,7 @@ import type { Sql } from './db';
 import { registerGrantRoutes } from './auth/grants';
 import { registerAuthRoutes } from './auth/routes';
 import { configureScryptBulkhead } from './auth/password';
-import { isValidSessionTokenFormat, loginMark, SESSION_COOKIE, resolveSession } from './auth/session';
+import { isValidSessionTokenFormat, loginMark, SESSION_COOKIE, resolveSessionOutcome } from './auth/session';
 import { AppError } from './lib/errors';
 import { parse } from './lib/validate';
 import { initBlobStore } from './lib/blob-store';
@@ -422,14 +422,15 @@ export async function buildApp(sql: Sql, config: AppConfig): Promise<FastifyInst
           }
           protection.noteInvalidCookieSkipped();
         } else {
-          const actor = await resolveSession(sql, token, config.sessionTtlHours);
+          const { actor, rowFound } = await resolveSessionOutcome(sql, token, config.sessionTtlHours);
           const mark = loginMark(token);
           if (actor) {
             req.actor = actor;
             req.hasSession = true;
             req.login = mark;
             protection.noteSessionLookup(req.ip, mark, true);
-          } else {
+          } else if (!rowFound) {
+            // 仅真正查无此行或已过期的令牌才记入负缓存与 IP 冷却；员工或门店临时停用时保留实时查库，恢复后立即生效
             protection.noteSessionLookup(req.ip, mark, false);
           }
         }
