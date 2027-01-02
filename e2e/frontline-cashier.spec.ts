@@ -579,6 +579,47 @@ test.describe('前端线 · 收银台（新版）', () => {
     await expect(page.getByRole('dialog').filter({ hasText: '结账记录' }).getByTestId('checkout-records-date')).toBeVisible();
   });
 
+  test('历史账单：选好一张以后别的收银台又结了一单，回车打开的还是选中的那一张（只读）', async ({ page }) => {
+    await login(page, 'linlan');
+    const at = Date.now() + 3_600_000; // 排在今天真的结账单前面
+    const fake = (n: number) => ({
+      id: 990800 + n,
+      checkoutNo: `E2EJZ${n}`,
+      status: 'completed',
+      totalAmount: 1000 * n,
+      tagCodes: [`A99${n}`],
+      tableNames: [],
+      methods: ['cash'],
+      operatorName: 'E2E',
+      createdAt: new Date(at + n * 60_000).toISOString(),
+      businessDate: '2027-01-01',
+      backfillSlipNo: null,
+      refundedAmount: 0,
+    });
+    let list = [fake(2), fake(1)];
+    await page.route(
+      (u) => u.pathname === '/api/frontdesk/checkouts',
+      async (route) => {
+        const res = await route.fetch();
+        await route.fulfill({ response: res, json: [...list, ...((await res.json()) as unknown[])] });
+      },
+    );
+    const opened: string[] = [];
+    await page.route(/\/api\/frontdesk\/checkouts\/9908\d\d$/, (route) => {
+      opened.push(new URL(route.request().url()).pathname.split('/').pop()!);
+      return route.fulfill({ status: 404, json: { error: { code: 'NOT_FOUND', message: '假的结账单' } } });
+    });
+    await openDesk(page);
+    await page.getByTestId('mid-tab-hist').click();
+    await expect(page.getByText('E2EJZ1').first()).toBeVisible();
+    await page.getByTestId('mid-tab-hist').evaluate((el) => (el as HTMLElement).blur());
+    await page.keyboard.press('ArrowDown');
+    list = [fake(3), ...list];
+    await expect(page.getByText('E2EJZ3').first()).toBeVisible({ timeout: 70_000 });
+    await page.keyboard.press('Enter');
+    await expect.poll(() => opened[0]).toBe('990801');
+  });
+
   test('8.3.21 补：找客人（「/」敲 zkr）按手机尾号、会员姓名找到在店客人，点一下打开这张手牌（只读）', async ({ page }) => {
     await login(page, 'linlan');
     const tags = (await getJson<{ tags: { code: string; visit: { id: number; memberName: string | null; memberPhoneTail: string | null } | null }[] }>(page, '/api/frontdesk/board')).tags;

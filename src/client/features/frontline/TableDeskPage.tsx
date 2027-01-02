@@ -55,6 +55,7 @@ import { useShiftReady } from '../shift/ShiftGate';
 import { useDeskCardSwipe, type CardMessage } from './deskCard';
 import { useDigitPick } from './deskDigitPick';
 import { useDeskKeys } from './deskKeys';
+import { useRowPick } from './deskRowPick';
 import { DeskInput, pressKey, typeIntoInput, useAsk } from './deskKit';
 import { useRedraw, useWaitingWatch } from './deskPendingFlow';
 import { PendingBox, PendingReopen, RulesBox } from './deskSideParts';
@@ -235,12 +236,15 @@ export function TableDeskPage() {
     // eslint-disable-next-line react-hooks/exhaustive-deps
     [detail, dishes, subKey],
   );
-  const [lineCur, setLineCur] = useState(0);
-  const cur = lines[Math.min(lineCur, Math.max(0, lines.length - 1))];
+  // 选中的是那一道菜，不是第几行：并台的主台又加了菜、别处拆了台，F3 / F4 / 退菜不落到另一道上（内测复盘，2027-01-01）
+  const linePick = useRowPick(
+    lines.map((x) => x.line.id),
+    { scope: detail?.id ?? null, gone: 'none', wrap: true },
+  );
+  const cur = lines[linePick.row];
   /** 右栏看哪张单的点菜单小票（8.3.25）；换了桌、换了单就收起 */
   const [receiptFor, setReceiptFor] = useState<number | null>(null);
   useEffect(() => {
-    setLineCur(0);
     setReceiptFor(null);
   }, [selId, bill?.sessionId]);
 
@@ -691,7 +695,7 @@ export function TableDeskPage() {
   };
   const needLine = () => {
     if (!needSession(sel)) return null;
-    if (!cur) return (no('这桌还没点菜', '按回车加菜'), null);
+    if (!cur) return (lines.length ? no('刚才选中的那道菜不在这桌了', '按 ↑ ↓ 选好是哪一道，再按一次') : no('这桌还没点菜', '按回车加菜'), null);
     return cur;
   };
   const rush = async () => {
@@ -1025,7 +1029,7 @@ export function TableDeskPage() {
         setZone(keys[j] ?? null);
       } else if ((e.key === 'ArrowUp' || e.key === 'ArrowDown') && !text) {
         e.preventDefault();
-        if (lines.length) setLineCur((c) => (Math.min(c, lines.length - 1) + (e.key === 'ArrowDown' ? 1 : lines.length - 1)) % lines.length);
+        linePick.move(e.key === 'ArrowDown' ? 1 : -1);
       } else if ((e.key === 'ArrowLeft' || e.key === 'ArrowRight') && !text) {
         e.preventDefault();
         if (!visible.length) return;
@@ -1238,10 +1242,10 @@ export function TableDeskPage() {
               info={detailView.info}
               buffet={detailView.isBuffet}
               lines={s ? (detail ? detailView.lines : null) : null}
-              cur={Math.min(lineCur, Math.max(0, lines.length - 1))}
+              cur={linePick.row}
               curLineActions={detailView.curLineActions}
               onLine={(i) => {
-                setLineCur(i);
+                linePick.pick(i);
                 autoFocusField(inputRef.current);
               }}
               primaryActs={detailView.primaryActs}

@@ -241,6 +241,8 @@ test.describe('价目表录入 第三批：编辑与校验', () => {
     await expect(page.getByTestId('price-item-plan-stop')).toContainText(`「${stray}」`);
     await page.getByTestId('price-catalog-activate-reason').fill('演练用的合成表');
     await page.getByTestId('price-catalog-activate-confirm').click();
+    // 等「生效中」才算切换完：草稿的说明里也有「切换生效」四个字，按钮在请求发出时就收起来了（#1253 的 CI 抢在切换前读了结果）
+    await expect(root.getByText('生效中', { exact: true })).toBeVisible();
     await expect(root.getByTestId('price-catalog-meta')).toContainText('切换生效');
     await expect(root.getByTestId('price-catalog-activate')).toHaveCount(0);
     // 3c：生效的这一版里也没有零点菜品；按摩照旧能改
