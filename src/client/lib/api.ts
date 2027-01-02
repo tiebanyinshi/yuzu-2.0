@@ -1,5 +1,6 @@
 import type { ApiErrorBody } from '@shared/types';
 import { NOT_APPLIED_CODES } from '@shared/resilience';
+import { clearActionFailure, isSilentWriteRequest, NOT_SENT_FAILURE_CODES, notifyActionFailure, type ActionFailureCause } from './actionFailure';
 import { noteProblem } from './clientLog';
 import { connectionSnapshot, ensureReachable, noteNetworkFailure, noteResponse, requestSeq } from './connection';
 import { noteServerTime } from './serverClock';
@@ -81,7 +82,7 @@ export function onAuthError(fn: Listener): () => void {
   };
 }
 
-type RequestOptions = { timeoutMs?: number; keepalive?: boolean; cache?: RequestCache; headers?: Record<string, string> };
+type RequestOptions = { timeoutMs?: number; keepalive?: boolean; cache?: RequestCache; headers?: Record<string, string>; silent?: boolean };
 
 /** 空闲自动刷新要等整笔写入结束，包括发出前的联网检查和明确拒绝后的重试等待。 */
 let writesInFlight = 0;
@@ -121,10 +122,25 @@ export async function request<T>(
       ...(options.keepalive ? { keepalive: true } : {}),
       ...(options.cache ? { cache: options.cache } : {}),
     };
-    return await requestWithRetries<T>(url, init, options.timeoutMs);
+    const result = await requestWithRetries<T>(url, init, options.timeoutMs);
+    if (write && !options.keepalive && !options.silent && !isSilentWriteRequest(method, url)) clearActionFailure();
+    return result;
+  } catch (error) {
+    if (write && !options.keepalive && !options.silent) {
+      const cause = actionFailureCauseOf(error);
+      if (cause) notifyActionFailure(method, url, cause);
+    }
+    throw error;
   } finally {
     if (write) writesInFlight -= 1;
   }
+}
+
+function actionFailureCauseOf(error: unknown): ActionFailureCause | null {
+  if (error instanceof OfflineError) return { type: 'offline' };
+  if (error instanceof UncertainError) return { type: 'uncertain', reason: error.reason === 'offline' ? 'network' : error.reason };
+  if (error instanceof ApiError && NOT_SENT_FAILURE_CODES.has(error.code)) return { type: 'rejected', code: error.code, message: error.message };
+  return null;
 }
 
 async function requestWithRetries<T>(url: string, init: RequestInit, timeoutMs?: number): Promise<T> {
@@ -229,8 +245,8 @@ async function sendOnce<T>(url: string, init: RequestInit, timeoutMs = 15_000): 
 export const api = {
   /** timeoutMs：长轮询（康美养生页的呼叫弹窗，服务端最多等 20 秒）要比默认的 15 秒长 */
   get: <T>(url: string, options?: { timeoutMs?: number; cache?: RequestCache }) => request<T>('GET', url, undefined, options),
-  post: <T>(url: string, body?: unknown, options?: { timeoutMs?: number; headers?: Record<string, string> }) => request<T>('POST', url, body ?? {}, options),
-  put: <T>(url: string, body: unknown, options?: { timeoutMs?: number; keepalive?: boolean }) => request<T>('PUT', url, body, options),
+  post: <T>(url: string, body?: unknown, options?: { timeoutMs?: number; headers?: Record<string, string>; silent?: boolean }) => request<T>('POST', url, body ?? {}, options),
+  put: <T>(url: string, body: unknown, options?: { timeoutMs?: number; keepalive?: boolean; silent?: boolean }) => request<T>('PUT', url, body, options),
 };
 
 export function errorMessage(error: unknown): string {

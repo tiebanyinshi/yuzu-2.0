@@ -792,6 +792,10 @@ button:disabled {
   font-weight: 700;
 }
 
+.modal-title-err {
+  color: #D96B5B;
+}
+
 .modal-body {
   margin-top: 12px;
   color: #DFD3C3;

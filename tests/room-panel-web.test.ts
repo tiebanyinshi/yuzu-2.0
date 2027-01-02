@@ -341,4 +341,156 @@ describe('包房钟控轻量化云端热页（src/client/public/room-panel）', 
     );
     expect(page.pill()).toBe('');
   });
+
+  // 重点观察：店主 2027-01-02 网络降噪与动作失败纯弹窗；到期 2027-03-02
+  it('已绑房运行中 60 秒内断网静默不亮红牌、满 60 秒才提示；呼叫或下钟失败弹出不可误点遮罩关闭的纯弹窗', () => {
+    type Reply = { status: number; body?: unknown };
+    interface El {
+      tag: string;
+      textContent: string;
+      className: string;
+      children: El[];
+      readonly firstChild: El | null;
+      handlers: Map<string, Array<(ev?: unknown) => void>>;
+      addEventListener(type: string, fn: (ev?: unknown) => void): void;
+      click(): void;
+      [k: string]: unknown;
+    }
+    const makeEl = (tag = 'div'): El => {
+      const el: El = {
+        tag,
+        textContent: '',
+        className: '',
+        value: '',
+        disabled: false,
+        children: [],
+        handlers: new Map(),
+        get firstChild() {
+          return this.children[0] ?? null;
+        },
+        appendChild(child: El) {
+          this.children.push(child);
+          return child;
+        },
+        removeChild(child: El) {
+          this.children = this.children.filter((x) => x !== child);
+        },
+        addEventListener(type: string, fn: (ev?: unknown) => void) {
+          const arr = this.handlers.get(type) ?? [];
+          arr.push(fn);
+          this.handlers.set(type, arr);
+        },
+        click() {
+          for (const fn of this.handlers.get('click') ?? []) fn({ target: this });
+        },
+      };
+      return el;
+    };
+    const textOf = (n: El): string => [n.textContent, ...n.children.map(textOf)].filter(Boolean).join(' ');
+    const findButtons = (n: El, out: El[] = []): El[] => {
+      if (n.tag === 'button') out.push(n);
+      for (const c of n.children) findButtons(c, out);
+      return out;
+    };
+
+    let nowMs = 10_000;
+    const boundReply: Reply = {
+      status: 200,
+      body: {
+        serverTime: '2027-01-02T06:00:00.000Z',
+        terminal: { id: 1, roomId: 10 },
+        room: { id: 10, code: 'V08', label: 'V08 贵宾房', floorCode: '3F' },
+        sessions: [],
+        calls: [],
+      },
+    };
+    let responder: (method: string, path: string) => Reply = (_m, path) => (path === '/api/ping' ? { status: 200, body: { ok: true, version: '8.5.320', timezone: 'Asia/Shanghai' } } : boundReply);
+
+    const byId = new Map<string, El>();
+    const get = (id: string) => byId.get(id) ?? byId.set(id, makeEl()).get(id)!;
+    let tickFn: (() => void) | null = null;
+
+    class FakeXHR {
+      readyState = 0;
+      status = 0;
+      responseText = '';
+      method = 'GET';
+      path = '';
+      onreadystatechange: () => void = () => {};
+      open(method: string, path: string) {
+        this.method = method;
+        this.path = path;
+      }
+      setRequestHeader() {}
+      send() {
+        const r = responder(this.method, this.path);
+        this.readyState = 4;
+        this.status = r.status;
+        this.responseText = r.body === undefined ? '' : JSON.stringify(r.body);
+        this.onreadystatechange();
+      }
+    }
+    const storage = new Map<string, string>();
+    const win = {
+      location: { origin: 'https://store.example', protocol: 'https:', host: 'store.example' },
+      performance: { now: () => nowMs },
+      localStorage: {
+        getItem: (k: string) => (storage.has(k) ? storage.get(k)! : null),
+        setItem: (k: string, v: string) => storage.set(k, String(v)),
+        removeItem: (k: string) => storage.delete(k),
+      },
+      setTimeout: () => 1,
+      clearTimeout() {},
+      setInterval(fn: () => void) {
+        tickFn = fn;
+        return 1;
+      },
+      clearInterval() {},
+    };
+    const document = { activeElement: null, hidden: false, getElementById: get, createElement: makeEl };
+    vm.runInContext(readFileSync(jsPath, 'utf8'), vm.createContext({ window: win, document, XMLHttpRequest: FakeXHR, encodeURIComponent, Date, Math, JSON, String, parseInt, isNaN, Uint8Array }));
+
+    const pill = () => (get('offline-pill').className.includes('hidden') ? '' : get('offline-pill').textContent);
+    expect(pill()).toBe('');
+
+    // 已绑房期间连续断网 55 秒：不亮红牌
+    responder = () => ({ status: 0 });
+    nowMs += 5_000;
+    tickFn!();
+    expect(pill()).toBe('');
+    nowMs += 50_000;
+    tickFn!();
+    expect(pill()).toBe('');
+
+    // 持续断网满 60 秒：亮起顶栏离线状态
+    nowMs += 10_000;
+    tickFn!();
+    expect(pill()).toBe('连接中断');
+
+    // 恢复连通后立刻收起
+    responder = (_m, path) => (path === '/api/ping' ? { status: 200, body: { ok: true, version: '8.5.320', timezone: 'Asia/Shanghai' } } : boundReply);
+    nowMs += 5_000;
+    tickFn!();
+    expect(pill()).toBe('');
+
+    // 点击「一键呼叫服务」遇断网：必须弹出纯弹窗（modal-backdrop 可见），点遮罩不关闭，点「我知道了」关闭
+    responder = (method) => (method === 'POST' ? { status: 0 } : boundReply);
+    const callBtn = findButtons(get('body-container')).find((b) => b.textContent.includes('一键呼叫服务'));
+    expect(callBtn).toBeDefined();
+    callBtn!.click();
+
+    expect(get('modal-backdrop').className).toBe('modal-backdrop');
+    expect(get('modal-title').textContent).toBe('呼叫结果未确认');
+    expect(textOf(get('modal-body'))).toContain('未收到门店系统回包');
+
+    // 点遮罩层不能关闭动作失败弹窗
+    get('modal-backdrop').click();
+    expect(get('modal-backdrop').className).toBe('modal-backdrop');
+
+    // 点「我知道了」关闭弹窗
+    const okBtn = findButtons(get('modal-actions')).find((b) => b.textContent === '我知道了');
+    expect(okBtn).toBeDefined();
+    okBtn!.click();
+    expect(get('modal-backdrop').className).toContain('hidden');
+  });
 });

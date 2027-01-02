@@ -109,6 +109,7 @@ public final class MainActivity extends Activity implements ClockMonitorService.
     private String currentWebUrl = "";
     private String pendingHotSyncLabel = "";
     private AlertDialog activeAdminDialog;
+    private AlertDialog activeActionFailureDialog;
 
     // 根视图
     private FrameLayout rootFrame;
@@ -477,6 +478,19 @@ public final class MainActivity extends Activity implements ClockMonitorService.
         } else if (manual) {
             performWebHotSync(safeLabel);
         }
+    }
+
+    @Override
+    public void onCloudHeartbeatOk(final String label) {
+        if (isFinishing() || !webFallbackActive) return;
+        if (!PanelConfig.MODE_CLOUD_WEB.equals(config.getEffectiveMode())) return;
+        boolean dialogOpen = (activeAdminDialog != null && activeAdminDialog.isShowing())
+                || (activeActionFailureDialog != null && activeActionFailureDialog.isShowing());
+        if (!undoKind.isEmpty() || actionBusy || dialogOpen || firstPendingOp(config.getServerOrigin()) != null) {
+            return;
+        }
+        webFallbackActive = false;
+        applyEffectiveRenderMode(false);
     }
 
     @Override
@@ -1752,13 +1766,47 @@ public final class MainActivity extends Activity implements ClockMonitorService.
                                 startError = "";
                             }
                         } else {
-                            startError = res.displayError("未找到该工牌或工号对应的技师");
+                            String errMsg = res.displayError("未找到该工牌或工号对应的技师");
+                            startError = errMsg;
+                            if (res.isUncertain()) {
+                                showActionFailureDialog("认技师未成功", errMsg + "。请稍后重新刷工牌或点「认技师」。", null, null);
+                            }
                         }
                         forceRenderNativeBody();
                     }
                 });
             }
         });
+    }
+
+    private void showActionFailureDialog(final String title, final String message, final String retryLabel, final Runnable retryAction) {
+        if (isFinishing()) return;
+        if (activeActionFailureDialog != null && activeActionFailureDialog.isShowing()) {
+            try {
+                activeActionFailureDialog.dismiss();
+            } catch (Throwable ignored) {
+            }
+        }
+        AlertDialog.Builder b = new AlertDialog.Builder(this)
+                .setTitle(title)
+                .setMessage(message)
+                .setCancelable(false)
+                .setNegativeButton("我知道了", new DialogInterface.OnClickListener() {
+                    @Override
+                    public void onClick(DialogInterface d, int w) {
+                        activeActionFailureDialog = null;
+                    }
+                });
+        if (retryLabel != null && !retryLabel.isEmpty() && retryAction != null) {
+            b.setPositiveButton(retryLabel, new DialogInterface.OnClickListener() {
+                @Override
+                public void onClick(DialogInterface d, int w) {
+                    activeActionFailureDialog = null;
+                    retryAction.run();
+                }
+            });
+        }
+        activeActionFailureDialog = b.show();
     }
 
     private void executeStart(final TerminalModels.SessionInfo s, final TerminalModels.TechLookup tech, final String tagCode) {
@@ -1792,9 +1840,23 @@ public final class MainActivity extends Activity implements ClockMonitorService.
                             }
                             showNotice(tech.techNo + " 号已上钟：" + s.itemName + " " + s.minutes + " 分钟", C_OK_BG, C_OK);
                         } else {
-                            startError = res.isUncertain()
-                                    ? "上钟未收到回包，请点右上角「刷新」确认是否已开始计时"
+                            boolean uncertain = res.isUncertain();
+                            String errMsg = uncertain
+                                    ? "上钟未收到门店系统回包，可能已经开始计时。请先点「立即刷新核对」确认，再决定是否重新上钟。"
                                     : res.displayError("上钟核对失败");
+                            startError = errMsg;
+                            showActionFailureDialog(
+                                    uncertain ? "上钟结果未确认" : "上钟未成功",
+                                    errMsg,
+                                    uncertain ? "立即刷新核对" : null,
+                                    uncertain ? new Runnable() {
+                                        @Override
+                                        public void run() {
+                                            ClockMonitorService svc = ClockMonitorService.getInstance();
+                                            if (svc != null) svc.triggerImmediateSync();
+                                        }
+                                    } : null
+                            );
                         }
                         forceRenderNativeBody();
                     }
@@ -1807,7 +1869,18 @@ public final class MainActivity extends Activity implements ClockMonitorService.
         String sum = s.techNo + "号 " + opt.label() + " +" + opt.minutes + "分 " + PanelLogic.formatYuan(opt.unitPrice);
         final PendingOpStore.PendingOp op = pendingStore.prepareExtend(config.getServerOrigin(), s.id, opt.unitPrice, opt.mode, sum);
         if (op == null) {
-            showNotice("上一笔加钟结果待确认，请先点上方「原样重新提交核对」", C_WARN_BG, C_WARN);
+            final PendingOpStore.PendingOp existing = pendingStore.load(PendingOpStore.KIND_EXTEND, config.getServerOrigin());
+            showActionFailureDialog(
+                    "上一笔加钟结果待确认",
+                    "上一笔加钟尚未确认是否生效，请先原样重新提交核对（同一编号不会重复记账）。",
+                    existing != null ? "原样重新提交核对" : null,
+                    existing != null ? new Runnable() {
+                        @Override
+                        public void run() {
+                            retryPendingOp(existing);
+                        }
+                    } : null
+            );
             forceRenderNativeBody();
             return;
         }
@@ -1842,9 +1915,22 @@ public final class MainActivity extends Activity implements ClockMonitorService.
                             }
                             showNotice(s.techNo + " 号已下钟，钟房与业绩已同步", C_OK_BG, C_OK);
                         } else {
-                            showNotice(res.isUncertain()
-                                    ? "下钟未收到回包，请点「刷新」核对；未下可再次点击下钟"
-                                    : res.displayError("下钟失败"), C_WARN_BG, C_WARN);
+                            boolean uncertain = res.isUncertain();
+                            String msg = uncertain
+                                    ? "下钟未收到门店系统回包，可能已经下钟。请先点「立即刷新核对」；若仍在计时可再次点击下钟。"
+                                    : res.displayError("下钟失败");
+                            showActionFailureDialog(
+                                    uncertain ? "下钟结果未确认" : "下钟未成功",
+                                    msg,
+                                    uncertain ? "立即刷新核对" : null,
+                                    uncertain ? new Runnable() {
+                                        @Override
+                                        public void run() {
+                                            ClockMonitorService svc = ClockMonitorService.getInstance();
+                                            if (svc != null) svc.triggerImmediateSync();
+                                        }
+                                    } : null
+                            );
                         }
                         forceRenderNativeBody();
                     }
@@ -1856,7 +1942,7 @@ public final class MainActivity extends Activity implements ClockMonitorService.
     private void executeQuickCall() {
         final PendingOpStore.PendingOp op = pendingStore.prepareOrReuseCall(config.getServerOrigin(), "");
         if (op == null) {
-            showNotice("本机无法保存呼叫编号，未发起呼叫", C_ERR_BG, C_ERR);
+            showActionFailureDialog("呼叫未发出", "本机无法保存呼叫编号，这一次没有发起呼叫，请稍后重试。", null, null);
             return;
         }
         submitPendingOp(op);
@@ -1878,7 +1964,7 @@ public final class MainActivity extends Activity implements ClockMonitorService.
                             if (svc != null) svc.acceptFreshView(TerminalModels.TerminalView.fromJson(res.json));
                             showNotice("已取消呼叫", C_OK_BG, C_OK);
                         } else {
-                            showNotice(res.displayError("取消呼叫失败"), C_ERR_BG, C_ERR);
+                            showActionFailureDialog("取消呼叫未成功", res.displayError("取消呼叫失败，请稍后重试。"), null, null);
                         }
                         forceRenderNativeBody();
                     }
@@ -1927,10 +2013,25 @@ public final class MainActivity extends Activity implements ClockMonitorService.
                                 ClockMonitorService svc = ClockMonitorService.getInstance();
                                 if (svc != null) svc.triggerImmediateSync();
                             }
-                            showNotice(res.displayError("操作被门店系统拒绝"), C_ERR_BG, C_ERR);
+                            showActionFailureDialog(
+                                    PendingOpStore.KIND_EXTEND.equals(op.kind) ? "加钟未成功" : "呼叫服务未成功",
+                                    res.displayError("操作被门店系统拒绝"),
+                                    null,
+                                    null
+                            );
                         } else {
-                            // 结果待确认：严格保留本地原编号与原请求
-                            showNotice("「" + op.summary + "」未收到回包，已保留在上方「结果待确认」，请原样重试", C_WARN_BG, C_WARN);
+                            // 结果待确认：严格保留本地原编号与原请求，并弹纯弹窗提示
+                            showActionFailureDialog(
+                                    PendingOpStore.KIND_EXTEND.equals(op.kind) ? "加钟结果未确认" : "呼叫结果未确认",
+                                    "「" + op.summary + "」未收到门店系统回包，可能已经生效。已保留在上方「结果待确认」，请点「原样重新提交核对」（同一编号不会重复记账）。",
+                                    "原样重新提交核对",
+                                    new Runnable() {
+                                        @Override
+                                        public void run() {
+                                            submitPendingOpWithCallback(op, onSuccessExtra);
+                                        }
+                                    }
+                            );
                         }
                         forceRenderNativeBody();
                     }
@@ -2118,19 +2219,38 @@ public final class MainActivity extends Activity implements ClockMonitorService.
         pendingHotSyncLabel = "";
         mainHandler.removeCallbacks(deferredWebSyncTask);
         if (isFinishing() || webView == null || !PanelConfig.MODE_CLOUD_WEB.equals(activeRenderMode)) return;
-        syncCookiesFromWebView();
-        syncCookiesToWebView();
-        try {
-            webView.clearCache(true);
-            String bustUrl = PanelLogic.appendCacheBustParam(
-                    config.getCloudWebUrl(),
-                    String.valueOf(System.currentTimeMillis())
-            );
-            currentWebUrl = bustUrl;
-            webView.loadUrl(bustUrl);
-            Toast.makeText(MainActivity.this, "云端已自动静默同步（" + label + "）", Toast.LENGTH_SHORT).show();
-        } catch (Throwable ignored) {
-        }
+        // 先探活确认门店系统当前可达再清缓存重载，避免网络瞬时抖动把正在正常使用的热页刷白
+        actionExecutor.execute(new Runnable() {
+            @Override
+            public void run() {
+                final RoomApiClient.ApiResponse pingRes = apiClient().ping();
+                mainHandler.post(new Runnable() {
+                    @Override
+                    public void run() {
+                        if (isFinishing() || webView == null || !PanelConfig.MODE_CLOUD_WEB.equals(activeRenderMode)) return;
+                        if (!pingRes.isOk()) {
+                            pendingHotSyncLabel = label;
+                            mainHandler.removeCallbacks(deferredWebSyncTask);
+                            mainHandler.postDelayed(deferredWebSyncTask, WEB_DEFERRED_SYNC_MS);
+                            return;
+                        }
+                        syncCookiesFromWebView();
+                        syncCookiesToWebView();
+                        try {
+                            webView.clearCache(true);
+                            String bustUrl = PanelLogic.appendCacheBustParam(
+                                    config.getCloudWebUrl(),
+                                    String.valueOf(System.currentTimeMillis())
+                            );
+                            currentWebUrl = bustUrl;
+                            webView.loadUrl(bustUrl);
+                            Toast.makeText(MainActivity.this, "云端已自动静默同步（" + label + "）", Toast.LENGTH_SHORT).show();
+                        } catch (Throwable ignored) {
+                        }
+                    }
+                });
+            }
+        });
     }
 
     private void pushConfigToWebView() {

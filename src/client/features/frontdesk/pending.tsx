@@ -495,7 +495,7 @@ async function reconcileOnce(op: FrontdeskPendingOp, resend: boolean, active?: (
   if (!retry) return { kind: 'pending' };
   setInFlight(op.key, true);
   try {
-    const result = await api.post<unknown>(retry.url, retry.body);
+    const result = await api.post<unknown>(retry.url, retry.body, { silent: true });
     removeFrontdeskPending(op);
     return { kind: 'resent', result };
   } catch (error) {
