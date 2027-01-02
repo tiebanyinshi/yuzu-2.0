@@ -154,6 +154,7 @@
 - 横滑区能用原生滚动就用 `overflow-x-auto snap-x`，不手写手势；手写横滑手势的元素加 `touch-pan-y`（竖向仍交给页面），`touch-none` 只给真的接管所有方向的元素（EMIL mobile-native；如商米 V3 的桌台分区卡片）。
 - `select-none` 只给控件（按钮、页签、拖拽手柄），不给整页：收银员要复制单号和错误信息（EMIL mobile-native）。
 - 不禁止缩放（不写 `user-scalable=no`、`maximum-scale=1`）；扫码在客人手机上打开的页面输入框不小于 16px，免得聚焦时页面放大（EMIL mobile-native、HM craft）。
+  - 例外（店主 2027-01-02）：对客按摩双 APK（`/guest-massage/*`）为固定壁挂/床头触摸终端，通过 `src/client/features/guest-massage/useDisablePinchZoom.ts` 仅在挂载期间锁定缩放，离开路由自动还原，不影响员工端与手机端页面。
 - 贴底的按钮、抽屉用 `env(safe-area-inset-bottom, 0px)` 让开手机底部的横条（EMIL mobile-native、HM responsive）。
 - 拖拽排序另给按钮或键盘的办法；拖拽时抓住指针（pointer capture）、越界越拖越沉、快甩算数（UUPM dragging-alternative、EMIL emil-design-eng）。
 - 以真机为准：悬停粘住、点按延迟、软键盘、安全区，浏览器模拟看不出（EMIL；一致 DEVICES）。
