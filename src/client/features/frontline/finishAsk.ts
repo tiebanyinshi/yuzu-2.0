@@ -6,10 +6,9 @@
  * 还没到计划下钟时刻的，写清做了几分钟、还剩几分钟，确认了才下；到钟、超时的是正常下钟，照旧一下就下，不多问。
  * 后台「钟房规则」里按门店关掉这一问（JB6 的后半句）与短时长写原因（JB7）还没开发，这里不管。
  */
+import { DOUBLE_PRESS_MS } from './deskHeldKeys';
 import type { AskOpt, useAsk } from './deskKit';
 
-/** 问句刚出来就跟着的第二下是连按，不是看过以后答的（JB8） */
-const DOUBLE_PRESS_MS = 300;
 type Clock = { techNo: string; techName: string; itemName: string; startedAt: string | null; plannedEnd: string | null };
 
 /** 要问的那一句；到钟、超时的不用问（null）。where 写哪间房、哪张手牌 */
