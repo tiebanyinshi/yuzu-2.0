@@ -57,7 +57,7 @@ import { loadPricedItems } from './pricing';
 import { loadUsageRules, openUsageTx } from './usages';
 import { ClaimKey, lockClaim, mpContext, saveClaim } from './mp-entries';
 import { randomUUID } from 'node:crypto';
-import { lockTechnicianBookings } from './booking-guard';
+import { arrivedBookingState, heldTechnicianBookings, lockTechnicianBookings, technicianHoldMs } from './booking-guard';
 import { settingRow } from '../lib/store-settings';
 import { currentStoreId, forEachStore } from '../lib/store-context';
 import { eachIsolated } from '../lib/throttle';
@@ -242,13 +242,13 @@ function daySlots(date: string, rules: BookingRules, duration: number, timezone:
 
 type Busy = { start: number; end: number };
 
-/** 这几位技师在 [from, to) 里占着的时段：还占着时段的预约（指定了技师的）、没结束的钟单（按计划的时长） */
+/** 这几位技师在 [from, to) 里占着的时段：还占着时段的预约（指定了技师的，已到店还没做的也算，booking-guard.ts）、没结束的钟单（按计划的时长） */
 async function technicianBusy(db: Db, ids: number[], from: number, to: number, excludeBookingId?: number): Promise<Map<number, Busy[]>> {
   const out = new Map<number, Busy[]>(ids.map((id) => [id, []]));
   if (ids.length === 0) return out;
   const bookings = await db<{ technicianId: number; startsAt: string; endsAt: string }[]>`
-    SELECT technician_id, starts_at, ends_at FROM bookings
-    WHERE technician_id IN ${db(ids)} AND status IN ${db(ACTIVE_BOOKING_STATUSES)} AND starts_at < ${new Date(to)} AND ends_at > ${new Date(from)}
+    SELECT b.technician_id, b.starts_at, b.ends_at FROM ${heldTechnicianBookings(db, await technicianHoldMs(db))} b
+    WHERE b.technician_id IN ${db(ids)} AND b.starts_at < ${new Date(to)} AND ends_at > ${new Date(from)}
       AND id <> ${excludeBookingId ?? 0}`;
   for (const b of bookings) out.get(Number(b.technicianId))?.push({ start: Date.parse(b.startsAt), end: Date.parse(b.endsAt) });
   // 钟单的 minutes 已经是全部钟数的分钟数（加钟时一起加），不再乘钟数
@@ -264,12 +264,12 @@ async function technicianBusy(db: Db, ids: number[], from: number, to: number, e
   return out;
 }
 
-/** 「不指定」的预约在 [from, to) 里的时段 */
+/** 「不指定」的预约在 [from, to) 里的时段（已到店还没做的照样算一位） */
 async function unassignedBusy(db: Db, from: number, to: number, excludeBookingId?: number): Promise<Busy[]> {
   const rows = await db<{ startsAt: string; endsAt: string }[]>`
-    SELECT starts_at, ends_at FROM bookings
-    WHERE kind = 'technician' AND technician_id IS NULL AND status IN ${db(ACTIVE_BOOKING_STATUSES)}
-      AND starts_at < ${new Date(to)} AND ends_at > ${new Date(from)} AND id <> ${excludeBookingId ?? 0} AND store_id = ${currentStoreId()}`;
+    SELECT b.starts_at, b.ends_at FROM ${heldTechnicianBookings(db, await technicianHoldMs(db))} b
+    WHERE b.technician_id IS NULL
+      AND b.starts_at < ${new Date(to)} AND b.ends_at > ${new Date(from)} AND b.id <> ${excludeBookingId ?? 0} AND b.store_id = ${currentStoreId()}`;
   return rows.map((r) => ({ start: Date.parse(r.startsAt), end: Date.parse(r.endsAt) }));
 }
 
@@ -877,9 +877,15 @@ async function changeBookingTx(tx: Tx, deps: Deps, id: number, p: ChangePayload,
     return;
   }
   if (p.action === 'cancel') {
-    stillOpen(b);
-    await tx`UPDATE bookings SET status = 'cancelled', cancelled_by = ${ctx.actor.id}, cancelled_at = ${at}, cancel_reason = ${p.reason}, version = version + 1 WHERE id = ${id}`;
-    await audit('booking_cancel', { reason: p.reason });
+    // 点了到店、还占着技师的也能取消（JD7）：到店以后技师照样留着，客人在店里说不做了，不给取消就要锁到约定结束。派过钟的不能取消
+    const arrived = b.status === 'arrived' && b.kind === 'technician' ? await arrivedBookingState(tx, id, at) : null;
+    if (arrived === 'served') throw conflict('BOOKING_DISPATCHED', `预约 ${b.bookingNo} 已经派过钟了，不能取消；这一钟不做了的，请在房态中心点开这位客人「退项目」`);
+    if (arrived !== 'held') stillOpen(b);
+    await tx`
+      UPDATE bookings SET status = 'cancelled', cancelled_by = ${ctx.actor.id}, cancelled_at = ${at}, cancel_reason = ${p.reason}, arrived_at = NULL, arrived_by = NULL,
+             version = version + 1
+      WHERE id = ${id}`;
+    await audit('booking_cancel', { reason: p.reason, ...(arrived ? { arrived: true } : {}) });
     return;
   }
   if (p.action === 'no_show') {

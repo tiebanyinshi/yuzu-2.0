@@ -273,6 +273,7 @@ export function TechBookingActionDialog({ row: b, action, toRooms, onClose }: { 
             <Field label="取消原因" htmlFor="tb-cancel-reason">
               <ReasonChips reasons={cancelReasons} value={reason} onPick={setReason} />
               <Input id="tb-cancel-reason" value={reason} maxLength={200} onChange={(e) => setReason(e.target.value)} placeholder="例如 客人改天" data-testid="tb-cancel-reason" />
+              {b.status === 'arrived' && <p className="text-[12.5px] text-ink-3">客人已经到店：取消以后，给他留着的技师就放开，别的客人能约能派</p>}
             </Field>
           )}
           {op.state.phase === 'error' && <Notice tone="error">{op.state.message}</Notice>}
