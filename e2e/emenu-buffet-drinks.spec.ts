@@ -554,7 +554,7 @@ test.describe('平板免密选区点单 · 自助桌酒水另收费（接真的�
       const drawer = page.getByTestId('emenu-drawer');
       await expect(drawer.getByTestId('emenu-split-free')).toHaveText('自助菜品 1 份（结算 ¥0）');
       await expect(drawer.getByTestId('emenu-split-paid')).toHaveText(`另收费酒水 2 份，合计 ¥36.00，记入手牌 ${g.tag}`);
-      await checkScreen(page, 'p05-cart', { keys: ['emenu-submit', 'emenu-tab-ordered'], dialog: drawer });
+      await checkScreen(page, 'p05-cart', { keys: ['emenu-submit', 'emenu-tab-ordered', `emenu-plus-${item.beer}`, `emenu-minus-${item.beer}`], dialog: drawer });
       await page.getByTestId('emenu-submit').click();
       const confirm = page.getByTestId('emenu-confirm');
       await expect(confirm.getByTestId('emenu-split-paid')).toContainText('¥36.00');

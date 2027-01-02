@@ -607,6 +607,8 @@ export function Pill({
   );
 }
 
+/** 未下单一行的高（设计稿的像素） */
+const ROW_H = 45.4;
 /** 「另收费」小标在未下单一行里占的宽：菜名往右让 */
 const badgeW = (r: Pick<CartRow, 'paid'>, en: boolean) => (!r.paid ? 0 : en ? 72 : 40);
 
@@ -697,8 +699,13 @@ export function OrderDrawer({
       style={{ ...box(x, 20.9 - dot / 2, dot, dot), padding: 0, border: 0, background: 'none' }}
       data-testid={testId}
     >
-      {/* 加号右边就是抽屉的边，点按区域多往左放 */}
-      <span style={{ position: 'absolute', inset: testId.startsWith('emenu-plus') ? '-12px -12px -12px -20px' : -12 }} />
+      {/* 点按区域上下占满这一行（iPad 竖屏整页缩到 0.81 倍，少一点就不到 44）；加号右边就是抽屉的边，多往左放，减号往右放 */}
+      <span
+        style={{
+          position: 'absolute',
+          inset: `${(dot - ROW_H) / 2}px ${testId.startsWith('emenu-plus') ? '-12px' : '-14px'} ${(dot - ROW_H) / 2}px ${testId.startsWith('emenu-plus') ? '-20px' : '-12px'}`,
+        }}
+      />
       {icon}
     </button>
   );
@@ -738,7 +745,7 @@ export function OrderDrawer({
                 const noted = !!r.note?.trim();
                 const red = r.problem ?? r.refused;
                 return (
-                  <div key={r.key} className="em-rise" style={{ position: 'relative', height: 45.4, opacity: r.problem ? 0.55 : 1 }} data-testid={`emenu-cart-${r.key}`}>
+                  <div key={r.key} className="em-rise" style={{ position: 'relative', height: ROW_H, opacity: r.problem ? 0.55 : 1 }} data-testid={`emenu-cart-${r.key}`}>
                     {r.paid && <PaidBadge style={{ position: 'absolute', left: 0.5, top: 15 }} />}
                     <div
                       className={`em-clip${r.names.mainEn ? ' em-en' : ''}`}

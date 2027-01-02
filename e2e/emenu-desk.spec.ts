@@ -4,7 +4,7 @@
 //   到「下单」才写库；返回、下完单都自动回到同一个区域的选桌页，没下单的菜按「桌 + 手牌」留在这台平板上。
 // 离开平板点餐总要密码的用例在 e2e/exit.spec.ts；接真门店系统的整条流程在 e2e/emenu-buffet-drinks.spec.ts；
 // 判断本身（先看哪一屏、点一张桌做什么、拒绝写在哪一格）逐条在 tests/emenu-desk-model.test.ts。
-// 只在「门店电脑」这一组跑，另开 11 寸 iPad 大小的窗口（横屏 1194 × 834，尺寸那一条另跑竖屏 834 × 1194）；
+// 只在「门店电脑」这一组跑，另开 11 寸 iPad 大小的窗口（横屏 1194 × 834，尺寸那一条另跑竖屏 834 × 1194、小米平板 1355 × 903）；
 // 区域、桌、核对手牌、下单都是拦在浏览器里的合成数据（不进库）。只要 seed-demo 的店主 linlan（密码 yuzu2026）。可重复执行。
 import { expect, test, type Browser, type BrowserContext, type Locator, type Page } from '@playwright/test';
 import type { EmenuDishView, EmenuLayout, EmenuMenu, EmenuOrderBody } from '../src/shared/emenu';
@@ -14,6 +14,8 @@ import { loginThroughPortal } from './portal';
 
 const LANDSCAPE = { width: 1194, height: 834 };
 const PORTRAIT = { width: 834, height: 1194 };
+/** 小米平板 6S Pro 12.4（docs/DEVICES.md） */
+const XIAOMI = { width: 1355, height: 903 };
 const WRONG_PIN = '111111';
 /** 一张完整的手牌号（列表、别人的桌上只许露末两位「··61」） */
 const FULL_TAG = /[A-Z]\d{4}/;
@@ -1125,6 +1127,7 @@ async function expectFits(page: Page, where: string) {
 for (const [label, viewport] of [
   ['横屏 1194 × 834', LANDSCAPE],
   ['竖屏 834 × 1194', PORTRAIT],
+  ['小米平板 1355 × 903', XIAOMI],
 ] as const) {
   test(`${label}：选区域、选菜单、选桌、每个弹窗的键都不矮于 44，没有横着的滚动条`, async ({ browser, baseURL }) => {
     const desk = newDesk({ zones: { meal: LUNCH, zones: [HALL, { ...HALL, id: 3, name: '露台', menus: [] }, BUFFET] } });

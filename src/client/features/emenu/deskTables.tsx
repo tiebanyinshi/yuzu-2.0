@@ -1,7 +1,7 @@
 // 选桌页：一个区域的桌（店主 2027-01-02，docs/EMENU_BUFFET_DRINKS.md 2.1–2.3 节）。按桌号首字母分区、直接输桌号；
 // 空桌填手牌和人数进菜单，用餐中的问做哪一样，待清台的直接问清台，收银开的台点不了。一分钟没人碰清掉填了一半的，不锁屏。
 
-import { useMemo, useState } from 'react';
+import { Fragment, useMemo, useState } from 'react';
 import { useQuery } from '@tanstack/react-query';
 import { tableGroups, type TabletOrdered, type TabletResume, type TabletTable, type TabletTables, type TabletZone } from '@shared/emenu-menus';
 import { LoadFailed } from '../../components/LoadFailed';
@@ -237,7 +237,19 @@ function TableCard({ table: t, off, clearing, onTap }: { table: TabletTable; off
     >
       <span className="num text-[20px] font-bold">{t.name}</span>
       <span className="text-[14px]">{STATE_LABEL[t.state]}</span>
-      {t.state === 'dining' && <span className="num text-[13px] text-ink-2">{diningText(t, serverNowMs())}</span>}
+      {t.state === 'dining' && (
+        <span className="num text-[13px] text-ink-2">
+          {/* 放不下换行时断在「·」那里，「2 单」不拆开；几张手牌连着写的可以断 */}
+          {diningText(t, serverNowMs())
+            .split(' · ')
+            .map((part, i) => (
+              <Fragment key={i}>
+                {i > 0 && ' · '}
+                <span className={part.includes('、') ? undefined : 'whitespace-nowrap'}>{part}</span>
+              </Fragment>
+            ))}
+        </span>
+      )}
       {hint && <span className="text-[13px]">{hint}</span>}
       {parked > 0 && <span className="mt-auto rounded-sm bg-yuzu-soft px-1.5 py-0.5 text-[13px] font-semibold text-ink">未下单 {parked} 道</span>}
     </button>
