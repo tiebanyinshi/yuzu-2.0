@@ -19,6 +19,7 @@ export function LeaderReturn({ booking: b, op, onDone }: { booking: GroupBooking
   const left = b.visits.find((v) => v.master && v.leftEarly);
   if (!left || b.status === 'cancelled') return null;
   const issue = async () => {
+    if (op.locked) return; // 连按两下回车只发一笔（内测复盘，2027-01-01）
     const code = normalizeTagCode(input);
     if (!TAG_CODE_PATTERN.test(code)) return toast({ tone: 'error', title: '牌号格式不对', body: '例如 A023、1088' });
     const zone = board.data?.tags.find((t) => t.code === code)?.zone;

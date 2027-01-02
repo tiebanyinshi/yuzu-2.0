@@ -381,6 +381,56 @@ test.describe('前端线 · 餐厅入口（新版）', () => {
       await tearDown(page, visits, periods);
     }
   });
+
+  // 内测复盘，2027-01-01：逐位登记用的是按 Enter 那一刻的名单，登到一半按 Esc 只改了页面：说「去掉手牌 X」，X 照样登上、照价的餐费挂到他手牌上
+  test('正在逐位登记这一组时按 Esc：不去掉最后一位、写正在登记；三位都登上', async ({ page }, testInfo) => {
+    test.skip(testInfo.project.name !== '门店电脑', '会登记、作废，只在门店电脑尺寸跑一次');
+    await login(page, 'linlan');
+    let periods: MealPeriod[] | null = null;
+    let visits: number[] = [];
+    let release = () => {};
+    try {
+      periods = await ensureServing(page);
+      const g = await checkin(page, ['E2E前端线餐厅Esc1', 'E2E前端线餐厅Esc2', 'E2E前端线餐厅Esc3']);
+      visits = g.visits;
+      await page.goto(NEW_URL);
+      await expect(page.getByTestId('mealgate-period')).not.toContainText('正在取');
+      const group = page.getByTestId('mealgate-group');
+      for (const code of g.codes) {
+        await typeEnter(page, code);
+        await expect(group).toContainText(code);
+      }
+      const held = new Promise<void>((r) => (release = r));
+      const posts: string[] = [];
+      await page.route('**/api/dining/meal-entries', async (route) => {
+        if (route.request().method() !== 'POST') return route.continue();
+        posts.push((route.request().postDataJSON() as { tagCode: string }).tagCode);
+        await held;
+        await route.continue();
+      });
+      await page.keyboard.press('Enter');
+      await expect.poll(() => posts.length).toBe(1);
+      await page.keyboard.press('Escape');
+      await expect(page.getByText(/正在登记这一组，登完再改|去掉手牌/).first()).toBeVisible();
+      await expect(group).toContainText(g.codes[2]!);
+      await expect(page.getByText(`去掉手牌 ${g.codes[2]}`)).toHaveCount(0);
+      release();
+      await expect(page.getByTestId('mealgate-recent')).toContainText('3 位登记了');
+      await expect(group).toContainText('0 位');
+      expect(posts).toEqual(g.codes);
+    } finally {
+      release();
+      // 中途失败的也等它把剩下的登完再收拾，不然一边登记一边撤销
+      await page
+        .getByTestId('mealgate-recent')
+        .getByText(/登记了|登上/)
+        .first()
+        .waitFor({ timeout: 15_000 })
+        .catch(() => undefined);
+      await page.unrouteAll({ behavior: 'ignoreErrors' });
+      await tearDown(page, visits, periods);
+    }
+  });
 });
 
 test.describe('前端线 · 餐厅入口（新版）· 刷卡', () => {

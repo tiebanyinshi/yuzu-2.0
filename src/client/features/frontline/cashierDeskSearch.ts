@@ -2,12 +2,13 @@
 // 敲字（就地问一句、收款、「/」命令、项目、牌号各走各的）与输入框里的按键；全页按键在页面的 effect 里。
 // 每次渲染拿此刻的状态现做一份（同 cashierDeskCommands）。
 import type { ChangeEvent, Dispatch, KeyboardEvent as ReactKeyboardEvent, RefObject, SetStateAction } from 'react';
-import { normalizeTagCode, uniqueTagMatch, type BoardTag, type VisitDetail } from '@shared/frontdesk';
+import { normalizeTagCode, type BoardTag, type VisitDetail } from '@shared/frontdesk';
 import type { CheckoutDetail } from '@shared/checkout';
 import type { ServiceItem } from '@shared/types';
 import { composing } from '../../lib/keymap';
 import type { useToast } from '../../components/Toast';
 import type { useAskPick } from './cashierDeskCard';
+import type { TagPick } from './cashierDeskPick';
 import type { useCmdSearch } from './cashierDeskQuickbar';
 import type { Ask, MidTab, PayStep, payMethodsOf } from './cashierDeskModel';
 import { freshTag, goTable, tagOrTable, type DeskBoard } from './cashierDeskTables';
@@ -53,10 +54,8 @@ type CmdItem = {
 type TagNav = {
   q: string;
   setQ: Set<string>;
-  setCursor: Set<number>;
-  matches: readonly BoardTag[];
-  primary: BoardTag | undefined;
-  inStore: BoardTag[];
+  /** 敲的牌号对上哪几张、选中哪张 */
+  tagPick: TagPick;
   /** 手牌板：没取回来时是空的，不能据此说「没有牌号」（#537 P2）；没对上时当场再取一次（freshTag） */
   board: DeskBoard;
   histRows: readonly { tagCodes: readonly string[] }[];
@@ -76,7 +75,8 @@ type TagNav = {
 export function deskSearchHandlers(a: AskPay, b: CmdItem, c: TagNav) {
   const { ask, askPick, askDone, askEnter, setAskText, setAskCur, paying, payStep, payMs, payIdx, setPayM, setPayText, payGo, payEsc } = a;
   const { cmd, setCmd, cmdMatches, setCmdCur, cmdPick, runCmd, itemQ, setItemQ, setItemCur, itemPick, itemMatches, addItem } = b;
-  const { q, setQ, setCursor, matches, primary, inStore, board, histRows, v, open, result, addScanned, openTag, setLookup, setRiskOnly, goTab, toast, inputRef, navigate } = c;
+  const { q, setQ, tagPick, board, histRows, v, open, result, addScanned, openTag, setLookup, setRiskOnly, goTab, toast, inputRef, navigate } = c;
+  const { matches, primary, opening } = tagPick;
   const tags = board.data?.tags ?? [];
   /** 敲字：就地问一句、收款、「/」命令、项目、牌号，各走各的 */
   const onSearchChange = (e: ChangeEvent<HTMLInputElement>) => {
@@ -111,7 +111,6 @@ export function deskSearchHandlers(a: AskPay, b: CmdItem, c: TagNav) {
     }
     setItemQ('');
     setQ(normalizeTagCode(e.target.value));
-    setCursor(0);
     // 结账中删字、敲数字都不退出这一组（需求方 2026-12-01）：敲的牌号回车加进这次结账；退出只有 Esc 按两次
   };
   /** 对上了手牌：↓ 选过的直接用；只是末位对得上、敲的又是一张有客人的桌，按桌号走（cashierDeskTables.ts） */
@@ -180,9 +179,9 @@ export function deskSearchHandlers(a: AskPay, b: CmdItem, c: TagNav) {
       e.stopPropagation();
       // 收银台刚打开、手牌板还没取回来：先别下结论（原来报「没有牌号」，取回来又要再按一次回车，#537 P2）；敲的字留着
       if (!board.data) return void toast({ tone: 'info', title: '手牌还在取', body: `取回来以后再按一次回车打开「${q}」` });
+      if (!primary && matches.length) return void toast({ tone: 'info', title: '刚才选中的那张已经不在店了', body: '按 ↑ ↓ 选好再按一次' });
       if (v && open && !result) {
-        const t = primary ?? uniqueTagMatch(inStore, q);
-        if (t) byTag(t, addScanned);
+        if (primary) byTag(primary, addScanned);
         else if (tags.some((x) => x.code === q))
           void freshTag(board, q).then((f) => (f ? addScanned(f) : toast({ tone: 'error', title: `在店的手牌里没有「${q}」`, body: '这一组照旧在结账；放下这组按两次 Esc' })));
         else void goTable(q, { navigate, toast, none: { title: `在店的手牌里没有「${q}」`, body: '这一组照旧在结账；放下这组按两次 Esc' } });
@@ -196,7 +195,8 @@ export function deskSearchHandlers(a: AskPay, b: CmdItem, c: TagNav) {
         setQ('');
         goTab('lines');
         inputRef.current?.blur();
-        void freshTag(board, code).then((f) => (f ? openTag(f) : setLookup(code)));
+        const mine = opening.take();
+        void freshTag(board, code).then((f) => mine() && (f ? openTag(f) : setLookup(code)));
       } else void goTable(q, { navigate, toast, none: { title: `没有牌号「${q}」`, body: '在店的、空着的、今天结过账的手牌里都没有' } });
     } else if ((e.key === 'ArrowDown' || e.key === 'ArrowUp') && !q && v && open) {
       // 结账中输入框空着：↑↓ 选明细（含门票），和焦点不在输入框时一样
@@ -205,10 +205,10 @@ export function deskSearchHandlers(a: AskPay, b: CmdItem, c: TagNav) {
       window.dispatchEvent(new KeyboardEvent('keydown', { key: e.key }));
     } else if (e.key === 'ArrowDown' && matches.length) {
       e.preventDefault();
-      setCursor((c) => Math.min(matches.length - 1, c + 1));
+      tagPick.move(1);
     } else if (e.key === 'ArrowUp' && matches.length) {
       e.preventDefault();
-      setCursor((c) => Math.max(0, c - 1));
+      tagPick.move(-1);
     } else if (e.key === 'Escape') {
       setQ('');
       inputRef.current?.blur();

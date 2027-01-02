@@ -620,6 +620,160 @@ test.describe('前端线 · 收银台（新版）', () => {
     await expect.poll(() => opened[0]).toBe('990801');
   });
 
+  test('结账记录：↓ 选好一张以后别的收银台又结了一单，回车打开的还是选中的那一张（只读）', async ({ page }) => {
+    await login(page, 'linlan');
+    const fake = (n: number) => ({
+      id: 990900 + n,
+      checkoutNo: `E2EJL${n}`,
+      status: 'completed',
+      totalAmount: 1000 * n,
+      tagCodes: [`A98${n}`],
+      tableNames: [],
+      methods: ['cash'],
+      operatorName: 'E2E',
+      createdAt: new Date(Date.now() + n * 60_000).toISOString(),
+      businessDate: '2027-01-01',
+      backfillSlipNo: null,
+      refundedAmount: 0,
+    });
+    let list = [fake(3), fake(2), fake(1)];
+    await page.route(
+      (u) => u.pathname === '/api/frontdesk/checkouts',
+      async (route) => {
+        const res = await route.fetch();
+        await route.fulfill({ response: res, json: [...list, ...((await res.json()) as unknown[])] });
+      },
+    );
+    const opened: string[] = [];
+    await page.route(/\/api\/frontdesk\/checkouts\/9909\d\d$/, (route) => {
+      opened.push(new URL(route.request().url()).pathname.split('/').pop()!);
+      return route.fulfill({ status: 404, json: { error: { code: 'NOT_FOUND', message: '假的结账单' } } });
+    });
+    await openDesk(page);
+    await page.keyboard.press('/');
+    await page.keyboard.type('jzjl', { delay: HAND_DELAY });
+    await expect(page.getByTestId('cmd-matches')).toContainText('结账记录');
+    await page.keyboard.press('Enter');
+    const records = page.getByRole('dialog').filter({ hasText: '结账记录' });
+    await expect(records.getByTestId('checkout-records')).toContainText('E2EJL1');
+    const find = records.getByTestId('checkout-records-find');
+    await find.focus();
+    await find.press('ArrowDown');
+    await find.press('ArrowDown');
+    list = [fake(4), ...list];
+    await expect(records.getByTestId('checkout-records')).toContainText('E2EJL4', { timeout: 40_000 });
+    await find.press('Enter');
+    await expect.poll(() => opened[0]).toBe('990901');
+  });
+
+  test('敲牌号末几位、↓ 选好一张以后在店手牌变了：回车打开的还是选中的那一张；选中的那张离场了就提示重新选，不开旁边那张（只读）', async ({ page }) => {
+    await login(page, 'linlan');
+    // 看板里加几张假的在店手牌，末三位一样；打开哪一张看它取哪一次来访
+    const ids: Record<string, number> = { A7653: 990701, B7653: 990702, C7653: 990703, D7653: 990704 };
+    let shown = ['B7653', 'C7653', 'D7653'];
+    await page.route(
+      (u) => u.pathname === '/api/frontdesk/board',
+      async (route) => {
+        const res = await route.fetch();
+        const body = (await res.json()) as { tags: (BoardTag & { id: number })[] };
+        const one = body.tags.find((t) => t.visit && !t.visit.groupNo) ?? body.tags.find((t) => t.visit)!;
+        const more = shown.map((code) => ({ ...one, id: ids[code]!, code, visit: { ...one.visit!, id: ids[code]!, groupNo: null } }));
+        await route.fulfill({ response: res, json: { ...body, tags: [...body.tags.filter((t) => !t.code.endsWith('653')), ...more] } });
+      },
+    );
+    const opened: number[] = [];
+    await page.route(/\/api\/frontdesk\/visits\/9907\d\d$/, (route) => {
+      opened.push(Number(new URL(route.request().url()).pathname.split('/').pop()));
+      return route.fulfill({ status: 404, json: { error: { code: 'NOT_FOUND', message: '假的来访' } } });
+    });
+    await openDesk(page);
+    const pick = async () => {
+      await page.keyboard.type('653', { delay: HAND_DELAY });
+      await expect(page.getByTestId('queue-D7653')).toBeVisible();
+      await page.keyboard.press('ArrowDown');
+      await expect(page.getByTestId('queue-C7653')).toHaveAttribute('data-cursor', 'true');
+    };
+    await pick();
+    shown = ['A7653', ...shown];
+    await expect(page.getByTestId('queue-A7653')).toBeVisible({ timeout: 30_000 });
+    await page.keyboard.press('Enter');
+    await expect.poll(() => opened[0]).toBe(ids.C7653);
+
+    opened.length = 0;
+    shown = ['B7653', 'C7653', 'D7653'];
+    await openDesk(page);
+    await pick();
+    shown = ['B7653', 'D7653'];
+    await expect(page.getByTestId('queue-C7653')).toHaveCount(0, { timeout: 30_000 });
+    await page.keyboard.press('Enter');
+    await page.waitForTimeout(800);
+    expect(opened).toEqual([]);
+    await expect(page.getByText('刚才选中的那张已经不在店了').first()).toBeVisible();
+    // ↓ 选好再按就打开
+    await page.keyboard.press('ArrowDown');
+    await expect(page.getByTestId('queue-D7653')).toHaveAttribute('data-cursor', 'true');
+    await page.keyboard.press('Enter');
+    await expect.poll(() => opened[0]).toBe(ids.D7653);
+  });
+
+  test('先敲的手牌还在当场重取看板、接着打开了另一张：取回来不切回先敲的；滴牌也一样（只读）', async ({ page }) => {
+    await login(page, 'linlan');
+    const [first, second] = (await boardTags(page)).filter((t) => t.visit && !t.visit.groupNo).map((t) => t.code);
+    expect(second, '要两张没有同行的在店手牌').toBeTruthy();
+    // 别处刚发的那张：看板还没跟上时是空着的；按了回车、当场重取的那一次压住
+    let fresh = false;
+    let reads = 0;
+    let gate: Promise<void> | null = null;
+    let release = () => {};
+    await page.route(
+      (u) => u.pathname === '/api/frontdesk/board',
+      async (route) => {
+        reads += 1;
+        if (gate) await gate;
+        const res = await route.fetch();
+        const body = (await res.json()) as { tags: BoardTag[] };
+        await route.fulfill({ response: res, json: fresh ? body : { ...body, tags: body.tags.map((t) => (t.code === first ? { ...t, visit: null } : t)) } }).catch(() => undefined);
+      },
+    );
+    await page.route(
+      (u) => u.pathname === '/api/frontdesk/tags/by-card',
+      async (route) => {
+        const t = (await boardTags(page)).find((x) => x.code === first)!;
+        await route.fulfill({ json: { found: true, cardUid: 'E2ELATE01', tag: { ...t, visit: undefined }, state: 'free', visit: null } });
+      },
+    );
+    const late = async (by: () => Promise<void>) => {
+      fresh = false;
+      gate = null;
+      await openDesk(page);
+      await expect(page.getByTestId(`queue-${second}`)).toBeVisible();
+      await expect(page.getByTestId(`queue-${first}`)).toHaveCount(0);
+      const held = new Promise<void>((r) => (release = r));
+      gate = held;
+      const before = reads;
+      await by();
+      await expect.poll(() => reads).toBeGreaterThan(before);
+      await openTag(page, second!);
+      fresh = true;
+      gate = null;
+      release();
+      await expect(page.getByTestId(`queue-${first}`).or(page.getByTestId('bill-tag'))).toBeVisible();
+      await page.waitForTimeout(1_500);
+      await expect(page.getByTestId('bill-tag')).toHaveText(second!);
+    };
+    try {
+      await late(async () => {
+        await page.keyboard.type(first!, { delay: HAND_DELAY });
+        await expect(page.getByTestId('cashier-search')).toHaveValue(first!);
+        await page.keyboard.press('Enter');
+      });
+      await late(() => swipeCard(page, 'E2ELATE01', 8));
+    } finally {
+      release();
+      await page.unrouteAll({ behavior: 'ignoreErrors' });
+    }
+  });
+
   test('8.3.21 补：找客人（「/」敲 zkr）按手机尾号、会员姓名找到在店客人，点一下打开这张手牌（只读）', async ({ page }) => {
     await login(page, 'linlan');
     const tags = (await getJson<{ tags: { code: string; visit: { id: number; memberName: string | null; memberPhoneTail: string | null } | null }[] }>(page, '/api/frontdesk/board')).tags;

@@ -614,3 +614,109 @@ test('团员结账刷会员卡：输消费密码、当场扣；主手牌一起�
   expect(await balance()).toBe(500_000 - due);
   await retire();
 });
+
+/** 建一位充过值、没设消费密码的会员：收会员储值时不用输密码 */
+async function walletMember(page: Page, name: string) {
+  const made = await page.request.post('/api/members', { data: { name, phone: `195${String(Date.now()).slice(-8)}` } });
+  expect(made.status(), await made.text()).toBe(201);
+  const memberId = ((await made.json()) as { id: number }).id;
+  const top = await page.request.post('/api/recharges', {
+    data: { idempotencyKey: randomUUID(), memberId, planId: null, paidAmount: 500_000, bonusAmount: 0, bonusMode: 'auto', paymentMethod: 'cash', paymentConfirmed: true },
+  });
+  expect(top.status(), await top.text()).toBe(200);
+  return memberId;
+}
+
+/** 收尾：这几张照核对收现金一起结掉，不留在店的牌给别的用例；团员离场时刷卡付的那笔照页面自动带上 */
+async function settleByCash(page: Page, ids: number[]) {
+  const p = (await (await page.request.get(`/api/frontdesk/checkout-preview?ids=${ids.join(',')}`)).json()) as CheckoutPreview;
+  const carried = (p.deposits ?? [])
+    .filter((d) => d.method === 'wallet' && d.carried)
+    .map((d) => ({ method: 'wallet' as const, memberId: d.memberId, amount: d.amount, expectedSplit: d.split, depositNo: d.depositNo }));
+  const due = p.totalAmount - (p.lineDiscountAmount ?? 0) - carried.reduce((n, x) => n + x.amount, 0);
+  const fee = p.serviceFee ? checkoutServiceFee(p.serviceFee, [...carried, { method: 'cash', amount: due }]).amount : 0;
+  const r = await page.request.post('/api/frontdesk/checkouts', {
+    data: {
+      clientKey: randomUUID(),
+      visitIds: ids,
+      expectedTotal: p.totalAmount + fee,
+      expectedLineDiscount: p.lineDiscountAmount,
+      payments: [...carried, { method: 'cash', amount: due + fee }],
+    },
+  });
+  expect(r.status(), await r.text()).toBe(200);
+}
+
+// 内测复盘，2027-01-01：不用输密码的会员储值，结清前要先查一次密码、凭证，这一下连按两下回车就发两笔；
+// 钱不会收两遍（服务端拒第二笔），但办成以后又弹「没离场成」，像是没办
+test.describe('会员储值收齐、连按两下回车', () => {
+  /** 打开这张、会员储值收齐，核对清单停够了连按两下回车；返回发出去的那几笔 */
+  async function payTwice(page: Page, code: string, leave = false) {
+    const posts: string[] = [];
+    page.on('request', (r) => {
+      const path = new URL(r.url()).pathname;
+      if (r.method() === 'POST' && /\/team-leave$|\/frontdesk\/checkouts$/.test(path)) posts.push(path.split('/').pop()!);
+    });
+    await page.route('**/api/frontdesk/members/*/pay-pin', async (route) => {
+      await new Promise((r) => setTimeout(r, 500));
+      await route.continue();
+    });
+    await page.goto('/crm/cashier');
+    await expect(page.getByTestId('cashier-desk')).toBeVisible();
+    await page.keyboard.type(code, { delay: 90 });
+    await page.keyboard.press('Enter');
+    await expect(page.getByTestId('bill-tag')).toHaveText(code);
+    if (leave) await expect(page.getByTestId('checkout-leave-split')).toBeVisible(); // 分账取回来才能收
+    await page.keyboard.press('F12');
+    await expect(page.getByTestId('pay-dock')).toBeVisible();
+    await page.locator('[data-testid="pay-methods"] [data-pay="wallet"]').click();
+    await page.getByTestId('cashier-search').focus();
+    await page.keyboard.press('Enter');
+    await expect(page.getByTestId('settle-summary')).toHaveAttribute('data-ripe', 'true');
+    await keysReady(page);
+    await page.keyboard.press('Enter');
+    await page.waitForTimeout(120);
+    await page.keyboard.press('Enter');
+    return posts;
+  }
+
+  test('团员离场：只发一笔，不弹「没离场成」', async ({ page }, info) => {
+    test.skip(info.project.name !== '门店电脑', '会收钱、改数据：只在门店电脑尺寸跑一次');
+    await login(page, 'linlan');
+    await ensureShift(page);
+    const { masterTag, aTag, idOf, retire } = await pairTeam(page, '连按', await walletMember(page, '连按团员'));
+    try {
+      const posts = await payTwice(page, aTag, true);
+      await expect(page.getByTestId('pay-done')).toHaveAttribute('data-route', 'leave');
+      await page.waitForTimeout(1_500);
+      expect(posts).toEqual(['team-leave']);
+      await expect(page.getByText('没离场成')).toHaveCount(0);
+    } finally {
+      await page.unrouteAll({ behavior: 'ignoreErrors' });
+      await settleByCash(page, [idOf(masterTag), idOf(aTag)]);
+      await retire();
+    }
+  });
+
+  test('普通结账：只发一笔，结清以后没有报错', async ({ page }, info) => {
+    test.skip(info.project.name !== '门店电脑', '会收钱、改数据：只在门店电脑尺寸跑一次');
+    await login(page, 'linlan');
+    await ensureShift(page);
+    const memberId = await walletMember(page, '连按散客');
+    const [code] = (await freeTags(page)) as [string, string, string];
+    const checkin = await page.request.post('/api/frontdesk/checkins', { data: { clientKey: randomUUID(), guests: [{ tagCode: code, zone: 'male', memberId }] } });
+    expect(checkin.status(), await checkin.text()).toBe(201);
+    const id = ((await checkin.json()) as { visits: { id: number }[] }).visits[0]!.id;
+    const open = async () => ((await (await page.request.get(`/api/frontdesk/visits/${id}`)).json()) as { status: string }).status === 'open';
+    try {
+      const posts = await payTwice(page, code);
+      await expect(page.getByTestId('checkout-done')).toContainText('已结清', { timeout: 30_000 });
+      await page.waitForTimeout(1_500);
+      expect(posts).toEqual(['checkouts']);
+      await expect(page.getByText('结账没完成').or(page.getByText('没有再结'))).toHaveCount(0);
+    } finally {
+      await page.unrouteAll({ behavior: 'ignoreErrors' });
+      if (await open()) await settleByCash(page, [id]);
+    }
+  });
+});
