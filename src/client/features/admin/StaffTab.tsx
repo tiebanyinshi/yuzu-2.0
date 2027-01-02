@@ -302,7 +302,8 @@ export function StaffTab() {
                     </span>
                   )}
                   <div className="flex gap-1.5">
-                    {manageAll && s.active && s.role !== 'tablet' && s.role !== 'room_terminal' && (
+                    {/* 只对同时具备「餐饮点单」与「前台挂账」权限的在职员工显示入口；已生成过旧密码的保留入口以便收回 */}
+                    {manageAll && s.active && s.role !== 'tablet' && s.role !== 'room_terminal' && (s.canOrderPin || !!s.orderPinSetAt) && (
                       <Button size="sm" variant="ghost" icon={<UtensilsCrossed className="size-3.5" />} onClick={() => setPinTarget(s)} data-testid={`staff-pin-${s.username}`}>
                         点单密码
                       </Button>
@@ -357,23 +358,29 @@ export function StaffTab() {
               取消
             </Button>
             {pinTarget?.orderPinSetAt && (
-              <Button variant="secondary" loading={pinBusy} onClick={() => pinTarget && clearPin(pinTarget)} data-testid="staff-pin-clear">
+              <Button variant={pinTarget.canOrderPin ? 'secondary' : 'primary'} loading={pinBusy} onClick={() => pinTarget && clearPin(pinTarget)} data-testid="staff-pin-clear">
                 收回
               </Button>
             )}
-            <Button variant="primary" loading={pinBusy} onClick={() => pinTarget && makePin(pinTarget)} data-testid="staff-pin-make">
-              {pinTarget?.orderPinSetAt ? '重新生成' : '生成点单密码'}
-            </Button>
+            {pinTarget?.canOrderPin && (
+              <Button variant="primary" loading={pinBusy} onClick={() => pinTarget && makePin(pinTarget)} data-testid="staff-pin-make">
+                {pinTarget.orderPinSetAt ? '重新生成' : '生成点单密码'}
+              </Button>
+            )}
           </>
         }
       >
         <div className="space-y-2 text-[14px] text-ink-2">
           <p>点单密码是 6 位数字：客人在餐桌的平板上选好菜，服务员输自己的点单密码确认下单，这一单记在这位服务员名下。</p>
-          <p>
-            {pinTarget?.orderPinSetAt
-              ? `现在的密码是 ${relativeTime(pinTarget.orderPinSetAt)}生成的。重新生成后旧密码马上失效；收回后这位员工不能在平板上确认下单。`
-              : '密码由系统生成、只显示一次，请当面告诉本人；本人登录后也能在「修改密码」页自己重新生成。'}
-          </p>
+          {pinTarget && !pinTarget.canOrderPin ? (
+            <p className="text-clay">这位员工当前的岗位与权限不同时具备「餐饮点单」和「前台挂账」，现有密码在平板上无法使用，可直接收回。</p>
+          ) : (
+            <p>
+              {pinTarget?.orderPinSetAt
+                ? `现在的密码是 ${relativeTime(pinTarget.orderPinSetAt)}生成的。重新生成后旧密码马上失效；收回后这位员工不能在平板上确认下单。`
+                : '密码由系统生成、只显示一次，请当面告诉本人；本人登录后也能在「修改密码」页自己重新生成。'}
+            </p>
+          )}
           <p className="text-[12.5px] text-ink-3">岗位要有「餐饮点单」和「前台挂账」两项权限，点单密码才用得上（见「岗位权限」）。</p>
         </div>
       </Dialog>

@@ -57,4 +57,40 @@ test.describe('8.1.18 组织架构与岗位', () => {
     await expect(page.getByTestId('pos-perm-finance.lead-staff.dept')).not.toBeChecked();
     await expect(page.getByTestId('pos-perm-finance.lead-settings.manage')).toBeDisabled();
   });
+
+  test('员工账号：康美部等不具备平板点单权限的员工不显示点单密码按钮；历史遗留密码仅允许收回', async ({ page }, info) => {
+    test.skip(info.project.name !== '门店电脑', '后台页面的流程，只跑一次');
+    const phone = `139${String(Date.now()).slice(-8)}`;
+    await login(page, 'linlan');
+    const created = await page.request.post('/api/staff', {
+      data: { phone, displayName: '康美无点单密码', position: 'kangmei.staff' },
+    });
+    expect(created.status()).toBe(201);
+    const { id } = (await created.json()) as { id: number };
+    try {
+      await page.goto('/admin/staff');
+      await expect(page.getByTestId(`staff-row-${phone}`)).toBeVisible();
+      // 前台小周具备「餐饮点单 + 前台挂账」：显示点单密码按钮；康美部员工不显示
+      await expect(page.getByTestId('staff-pin-xiaozhou')).toBeVisible();
+      await expect(page.getByTestId(`staff-pin-${phone}`)).toHaveCount(0);
+
+      // 模拟历史已生成点单密码（如调岗或收回前台挂账前生成）：保留入口用于收回，弹窗不再提供生成 / 重新生成
+      const makePin = await page.request.post(`/api/staff/${id}/order-pin`);
+      expect(makePin.status()).toBe(200);
+      await page.reload();
+      await expect(page.getByTestId(`staff-pin-badge-${phone}`)).toBeVisible();
+      await expect(page.getByTestId(`staff-pin-${phone}`)).toBeVisible();
+      await page.getByTestId(`staff-pin-${phone}`).click();
+      await expect(page.getByTestId('staff-pin-make')).toHaveCount(0);
+      await expect(page.getByTestId('staff-pin-clear')).toBeVisible();
+      await expect(page.getByRole('dialog', { name: '点单密码' })).toContainText('现有密码在平板上无法使用');
+      await page.getByTestId('staff-pin-clear').click();
+      await expect(page.getByTestId(`staff-pin-badge-${phone}`)).toHaveCount(0);
+      await expect(page.getByTestId(`staff-pin-${phone}`)).toHaveCount(0);
+    } finally {
+      await page.request.put(`/api/staff/${id}`, {
+        data: { displayName: '康美无点单密码', position: 'kangmei.staff', active: false },
+      });
+    }
+  });
 });

@@ -1,13 +1,13 @@
 import type { FastifyInstance } from 'fastify';
 import { z } from 'zod';
-import { ALL_PERMISSIONS, DUTIES, LOCKED_PERMISSIONS, ROLES, can, dutyConflict, type Duty, type Permission, type Role } from '@shared/permissions';
+import { ALL_PERMISSIONS, DUTIES, LOCKED_PERMISSIONS, ROLES, can, dutyConflict, permissionsOf, type Duty, type Permission, type Role } from '@shared/permissions';
 import { isPositionKey, isTopAccount, positionOf, type PositionKey } from '@shared/positions';
 import { EMP_NO_PATTERN, PHONE_PATTERN, type OrgDepartmentBrief } from '@shared/oa';
 import { maskPhone } from '@shared/labels';
 import type { StaffRecord } from '@shared/types';
 import { isForeignKeyViolation, isUniqueViolation, type Db, type Tx } from '../db';
 import { guardAny } from '../auth/guard';
-import { positionFrom, sanitizeAdjust } from '../auth/role-permissions';
+import { loadRoleOverrides, positionFrom, sanitizeAdjust } from '../auth/role-permissions';
 import { checkPasswordStrength, generateTempPassword, hashPassword } from '../auth/password';
 import { destroyStaffSessions } from '../auth/session';
 import { writeAudit } from '../lib/audit';
@@ -95,7 +95,7 @@ export interface StaffListFilter {
 
 export async function listStaff(db: Db, filter: StaffListFilter = {}): Promise<StaffRecord[]> {
   const q = filter.q?.trim() ?? '';
-  const rows = await db<(StaffRecord & { permissionAdjust: unknown })[]>`
+  const rows = await db<(Omit<StaffRecord, 'canOrderPin'> & { permissionAdjust: unknown })[]>`
     SELECT s.id, s.username, s.display_name, s.role, s.duties, s.department_id, d.name AS department_name, s.active, s.must_change_password,
            s.position, s.permission_adjust, s.needs_position, s.position_chosen_at,
            s.last_login_at, s.created_at,
@@ -111,12 +111,19 @@ export async function listStaff(db: Db, filter: StaffListFilter = {}): Promise<S
       ${q ? db`AND (s.display_name ILIKE ${likeContains(q)} OR s.username ILIKE ${likeContains(q)} OR coalesce(pf.phone, '') ILIKE ${likeContains(q)} OR coalesce(pf.emp_no, '') ILIKE ${likeContains(q)})` : db``}
       ${filter.deptKeys ? db`AND EXISTS (SELECT 1 FROM position_catalog pc WHERE pc.key = s.position AND pc.department = ANY(${filter.deptKeys}::text[]))` : db``}
     ORDER BY s.active DESC, (s.role = 'owner') DESC, s.id`;
-  return rows.map((r) => ({
-    ...r,
-    position: positionFrom(r.position),
-    permissionAdjust: sanitizeAdjust(r.permissionAdjust) ?? { add: [], remove: [] },
-    profileVersion: Number(r.profileVersion),
-  }));
+  const overrides = await loadRoleOverrides(db);
+  return rows.map((r) => {
+    const position = positionFrom(r.position);
+    const adjust = sanitizeAdjust(r.permissionAdjust);
+    const perms = permissionsOf({ role: r.role, duties: r.duties ?? [], position, adjust }, overrides);
+    return {
+      ...r,
+      position,
+      permissionAdjust: adjust ?? { add: [], remove: [] },
+      profileVersion: Number(r.profileVersion),
+      canOrderPin: r.role !== 'tablet' && r.role !== 'room_terminal' && perms.includes('dining.order') && perms.includes('frontdesk.operate'),
+    };
+  });
 }
 
 /**

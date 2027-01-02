@@ -639,6 +639,8 @@ export interface StaffRecord {
   createdAt: string;
   /** 点单密码哪天生成的（8.0.10，平板点餐确认下单用）；没有为 null。不含密码本身 */
   orderPinSetAt: string | null;
+  /** 当前岗位与个人权限是否同时具备「餐饮点单」和「前台挂账」（平板点单密码用得上）；专用设备账号固定 false */
+  canOrderPin: boolean;
   /** 当场授权的授权密码哪天生成的（8.3.29，I17）；没有为 null。不含密码本身 */
   authPinSetAt: string | null;
   /** 绑了当场授权的权限卡（8.3.29，I17）；不给芯片号 */

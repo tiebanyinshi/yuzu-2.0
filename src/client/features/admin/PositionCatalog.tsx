@@ -80,6 +80,7 @@ export function PositionCatalog({ editable }: { editable: boolean }) {
       setDraft(null);
       await qc.invalidateQueries({ queryKey: ['admin', 'permissions'] });
       await qc.invalidateQueries({ queryKey: qk.session });
+      void qc.invalidateQueries({ queryKey: qk.staff });
       toast({ tone: 'success', title: `「${current.title}」的建议权限已保存`, body: '这个岗位的员工下一次操作就按新的算（「设立岗位」里的增减照旧叠在上面）。' });
     });
   };
