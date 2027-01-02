@@ -7,6 +7,11 @@ import { knownPermissions, overridesOf, positionFrom, sanitizeAdjust } from './r
 
 export const SESSION_COOKIE = 'yuzu_sid';
 
+/** 正常会话令牌由 randomBytes(32).toString('base64url') 生成，严格 43 位 base64url（无填充） */
+const SESSION_TOKEN_RE = /^[A-Za-z0-9_-]{43}$/;
+/** 在查库前 O(1) 过滤畸形/超长 Cookie（先比长度，超长串连正则都不跑） */
+export const isValidSessionTokenFormat = (token: string): boolean => token.length === 43 && SESSION_TOKEN_RE.test(token);
+
 const hashToken = (token: string) => createHash('sha256').update(token).digest('hex');
 /** 会话令牌的摘要（换门店时按它找会话） */
 export const hashSessionToken = hashToken;
@@ -88,24 +93,30 @@ async function pinStore(db: Db, tokenHash: string, seen: number | null, storeId:
   return row?.storeId ?? storeId;
 }
 
-/** 校验会话；有效时顺延过期时间（滑动过期，最多每分钟写一次）；门店没定或进不去了的就在这里定住。 */
-export async function resolveSession(db: Db, token: string, ttlHours: number): Promise<Actor | null> {
+/** 校验会话并返回库里是否存在未过期会话行（用于区分「真无效/已登出/已过期令牌」与「门店或员工临时停用，恢复后应立即生效」） */
+export async function resolveSessionOutcome(db: Db, token: string, ttlHours: number): Promise<{ actor: Actor | null; rowFound: boolean }> {
   const rows = await db<(ActorRow & { tokenHash: string; stale: boolean; sessionStoreId: number | null })[]>`
     SELECT s.token_hash, s.last_seen_at < now() - interval '1 minute' AS stale, s.store_id AS session_store_id, ${actorColumns(db)}
     FROM sessions s JOIN staff st ON st.id = s.staff_id
     WHERE s.token_hash = ${hashToken(token)} AND s.expires_at > now()`;
   const row = rows[0];
-  if (!row || !row.active) return null;
+  if (!row) return { actor: null, rowFound: false };
+  if (!row.active) return { actor: null, rowFound: true };
   const storeIds = (row.storeIds ?? []).map(Number);
   // 挂的门店都停用了：不再落到本店（8.1.52），当作没登录；会话记的门店也不动，门店恢复后照常
-  if (!storeIds.length) return null;
+  if (!storeIds.length) return { actor: null, rowFound: true };
   if (row.stale) {
     await db`
       UPDATE sessions SET last_seen_at = now(), expires_at = now() + make_interval(hours => ${ttlHours})
       WHERE token_hash = ${row.tokenHash}`;
   }
   const pinned = row.sessionStoreId != null && storeIds.includes(row.sessionStoreId);
-  return actorOf(row, pinned ? row.sessionStoreId : await pinStore(db, row.tokenHash, row.sessionStoreId, storeIds[0]!));
+  return { actor: actorOf(row, pinned ? row.sessionStoreId : await pinStore(db, row.tokenHash, row.sessionStoreId, storeIds[0]!)), rowFound: true };
+}
+
+/** 校验会话；有效时顺延过期时间（滑动过期，最多每分钟写一次）；门店没定或进不去了的就在这里定住。 */
+export async function resolveSession(db: Db, token: string, ttlHours: number): Promise<Actor | null> {
+  return (await resolveSessionOutcome(db, token, ttlHours)).actor;
 }
 
 /**

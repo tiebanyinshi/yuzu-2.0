@@ -7,6 +7,7 @@
 //   · 服务密钥头的比对（小程序网关、采购商城）：先各自取摘要再比，长度不同也不提前返回。
 
 import { createHash, randomUUID, timingSafeEqual } from 'node:crypto';
+import { createServer } from 'node:http';
 import { promisify } from 'node:util';
 import { constants, gzip } from 'node:zlib';
 import type { FastifyInstance, FastifyReply, FastifyRequest, FastifyServerOptions } from 'fastify';
@@ -23,13 +24,41 @@ export function requestIdOf(raw: unknown): string {
   return typeof raw === 'string' && REQUEST_ID_RE.test(raw) ? raw : randomUUID();
 }
 
-/** 建 Fastify 实例的公共选项：日志级别与脱敏、请求编号 */
-export function baseServerOptions(logLevel: string): Pick<FastifyServerOptions, 'logger' | 'genReqId' | 'requestIdHeader'> {
+/** Slowloris 防护超时：只限制建连后收完请求头 / 请求体的时间，绝不中断已收完请求的长轮询（最长 25s）、SSE 或慢报表响应 */
+export const HTTP_HEADERS_TIMEOUT_MS = 15_000;
+export const HTTP_REQUEST_TIMEOUT_MS = 60_000;
+export const HTTP_KEEP_ALIVE_TIMEOUT_MS = 72_000;
+export const HTTP_CONNECTIONS_CHECK_INTERVAL_MS = 5_000;
+
+/** 建 Fastify 实例的公共选项：日志级别与脱敏、请求编号、Slowloris 超时收紧 */
+export function baseServerOptions(
+  logLevel: string,
+): Pick<FastifyServerOptions, 'logger' | 'genReqId' | 'requestIdHeader' | 'connectionTimeout' | 'keepAliveTimeout' | 'requestTimeout' | 'serverFactory'> {
   return {
     logger: { level: logLevel, redact: { paths: REDACT_PATHS, censor: '[已隐藏]' } },
     // 不让 Fastify 直接照搬请求头（不校验格式）；自己认、认不了就生成
     requestIdHeader: false,
     genReqId: (req) => requestIdOf(req.headers[REQUEST_ID_HEADER]),
+    // Fastify 的 connectionTimeout 映射为 server.setTimeout（socket 空闲超时），设为 10s 会掐断 20–25s 的长轮询；
+    // 改用 Node 原生 headersTimeout（同时拦空连接与慢发请求头）与 requestTimeout（拦慢发请求体），并缩短检查周期让超时准时生效
+    connectionTimeout: 0,
+    keepAliveTimeout: HTTP_KEEP_ALIVE_TIMEOUT_MS,
+    requestTimeout: HTTP_REQUEST_TIMEOUT_MS,
+    serverFactory: (handler) => {
+      const server = createServer(
+        {
+          headersTimeout: HTTP_HEADERS_TIMEOUT_MS,
+          requestTimeout: HTTP_REQUEST_TIMEOUT_MS,
+          keepAliveTimeout: HTTP_KEEP_ALIVE_TIMEOUT_MS,
+          connectionsCheckingInterval: HTTP_CONNECTIONS_CHECK_INTERVAL_MS,
+        },
+        handler,
+      );
+      server.headersTimeout = HTTP_HEADERS_TIMEOUT_MS;
+      server.requestTimeout = HTTP_REQUEST_TIMEOUT_MS;
+      server.keepAliveTimeout = HTTP_KEEP_ALIVE_TIMEOUT_MS;
+      return server;
+    },
   };
 }
 
@@ -78,6 +107,9 @@ export interface ErrorTexts {
 export function installErrorHandler(app: FastifyInstance, t: ErrorTexts): void {
   app.setErrorHandler((error, req: FastifyRequest, reply: FastifyReply) => {
     if (error instanceof AppError) {
+      if ((error.status === 503 && error.code === 'OVERLOADED') || (error.status === 429 && error.code === 'RATE_LIMITED')) {
+        if (!reply.hasHeader('retry-after')) reply.header('retry-after', '2');
+      }
       reply.status(error.status).send({ error: { code: error.code, message: error.message, ...(t.details ? { details: error.details } : {}) } });
       return;
     }

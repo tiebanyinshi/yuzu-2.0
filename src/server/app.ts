@@ -11,7 +11,8 @@ import type { AppConfig } from './config';
 import type { Sql } from './db';
 import { registerGrantRoutes } from './auth/grants';
 import { registerAuthRoutes } from './auth/routes';
-import { loginMark, SESSION_COOKIE, resolveSession } from './auth/session';
+import { configureScryptBulkhead } from './auth/password';
+import { isValidSessionTokenFormat, loginMark, SESSION_COOKIE, resolveSessionOutcome } from './auth/session';
 import { AppError } from './lib/errors';
 import { parse } from './lib/validate';
 import { initBlobStore } from './lib/blob-store';
@@ -360,6 +361,7 @@ export async function buildApp(sql: Sql, config: AppConfig): Promise<FastifyInst
   // 频率限制在读完会话之后（登录了的按会话算）。拒绝都发生在处理之前，页面据此原样自动重发
   // 防护在进入业务前直接回复，不经过 onError。和后面的错误共用一个按请求查的错误码。
   const probeCode = new WeakMap<FastifyRequest, string>();
+  configureScryptBulkhead(config.protection.scryptMaxConcurrent);
   const protection = createProtection(config.protection, probeCode);
   app.addHook('onRequest', protection.gate);
   app.addHook('onResponse', protection.done);
@@ -402,13 +404,36 @@ export async function buildApp(sql: Sql, config: AppConfig): Promise<FastifyInst
         throw new AppError(403, 'BAD_ORIGIN', '请求来源不正确');
       }
     }
+    req.allowSessionCookie = protection.allowSessionCookie;
     const token = req.cookies[SESSION_COOKIE];
+    const matchedRoute = req.routeOptions.url ?? '';
     if (token) {
-      const actor = await resolveSession(sql, token, config.sessionTtlHours);
-      if (actor) {
-        req.actor = actor;
-        req.hasSession = true;
-        req.login = loginMark(token);
+      if (!isValidSessionTokenFormat(token)) {
+        protection.noteInvalidCookieSkipped();
+      } else {
+        const verdict = protection.checkSessionCookie(req.ip, token);
+        if (verdict === 'invalid') {
+          protection.noteInvalidCookieSkipped();
+        } else if (verdict === 'cooldown') {
+          // 绝大多数冷却期请求已在 protection.gate 提前拦截（不占并发名额）；此处兜底并发瞬态，绝不回 401 误踢有效会话
+          if (matchedRoute !== '/api/auth/login' && matchedRoute !== '/api/auth/logout') {
+            protection.noteInvalidCookieSkipped();
+            throw new AppError(429, 'RATE_LIMITED', '请求太频繁，这次没有处理，请稍等几秒');
+          }
+          protection.noteInvalidCookieSkipped();
+        } else {
+          const { actor, rowFound } = await resolveSessionOutcome(sql, token, config.sessionTtlHours);
+          const mark = loginMark(token);
+          if (actor) {
+            req.actor = actor;
+            req.hasSession = true;
+            req.login = mark;
+            protection.noteSessionLookup(req.ip, mark, true);
+          } else if (!rowFound) {
+            // 仅真正查无此行或已过期的令牌才记入负缓存与 IP 冷却；员工或门店临时停用时保留实时查库，恢复后立即生效
+            protection.noteSessionLookup(req.ip, mark, false);
+          }
+        }
       }
     }
     // 对客按摩双 APK（店主 2026-12-23）与包房钟控面板 APK（店主 2026-12-28）：凭各自隔离的设备钥匙认，不用登录；频率限制按设备算

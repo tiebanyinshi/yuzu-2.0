@@ -181,6 +181,7 @@ export function registerAuthRoutes(app: FastifyInstance, deps: Deps) {
     if (!actor) throw unauthorized();
     await sql`UPDATE staff SET last_login_at = now() WHERE id = ${staff.id}`;
     await writeAudit(sql, { staffId: staff.id, action: 'login', ip: req.ip });
+    req.allowSessionCookie?.(token);
     setCookie(reply, token);
     return buildSessionInfo(deps, actor);
   });
