@@ -1,0 +1,9 @@
+{
+  "name": "@yuzu/ci-decompress",
+  "private": true,
+  "main": "index.cjs",
+  "version": "1.0.0",
+  "dependencies": {
+    "@xhmikosr/decompress": "11.1.4"
+  }
+}

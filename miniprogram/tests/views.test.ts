@@ -93,6 +93,7 @@ const benefit = (over: Partial<MpBenefitItem>): MpBenefitItem => ({
 describe('本月可享', () => {
   it('次数与张数：设了次数的写这一期已用几次；不限次的写本月用了几次；券写能用几张；说明不写', () => {
     expect(benefitMeta(benefit({}))).toBe('每月 2 次 · 本月已用 1 次');
+    expect(benefitMeta(benefit({ parking: { hours: 4, usedToday: false } }))).toBe('最多免 4 小时 · 本营业日未登记');
     expect(benefitMeta(benefit({ period: 'day', allowance: '每天 1 次', used: 0, limit: 1 }))).toBe('每天 1 次 · 今天已用 0 次');
     expect(benefitMeta(benefit({ period: 'year', allowance: '每年 4 次', used: 3, limit: 4 }))).toBe('每年 4 次 · 今年已用 3 次');
     expect(benefitMeta(benefit({ period: 'none', allowance: '不限次', used: 0, limit: null }))).toBe('不限次');

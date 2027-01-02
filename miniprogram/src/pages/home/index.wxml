@@ -225,7 +225,10 @@
                 </view>
               </view>
 
-              <view class="wait-inline">
+              <view wx:if="{{liveSummary}}" class="wait-inline live-summary">
+                <text>{{liveSummary}}</text>
+              </view>
+              <view wx:else class="wait-inline">
                 <text class="wi-ok">● 官方直营公示价</text>
                 <text class="wi-sep">·</text>
                 <text>预约免订金</text>

@@ -299,7 +299,7 @@
             </view>
             <view wx:else class="tp-item" hover-class="tap" data-key="parking" bindtap="onPhase2Tap">
               <view class="tp-ic"><image class="tp-img" src="/assets/icons/car-wood.png" mode="aspectFit" /></view>
-              <text class="tp-lb">免费停车</text>
+              <text class="tp-lb">停车优惠</text>
             </view>
             <view class="tp-item" hover-class="tap" bindtap="onPrices">
               <view class="tp-ic"><image class="tp-img" src="/assets/icons/price-wood.png" mode="aspectFit" /></view>
@@ -444,10 +444,11 @@
   <view wx:if="{{phase2Open}}" class="p2-mask" catchtouchmove="onHold" bindtap="onClosePhase2">
     <view class="p2-sheet" catchtap="onHold">
       <view class="p2-hd">
-        <text class="p2-tag">二期筹备中</text>
+        <text class="p2-tag">前台办理</text>
         <text class="p2-close" hover-class="tap" bindtap="onClosePhase2">关闭</text>
       </view>
       <text class="p2-title">{{phase2Title}}</text>
+      <text wx:if="{{parkingInfo}}" class="p2-desc">{{parkingInfo}}</text>
       <text class="p2-desc">{{phase2Desc}}</text>
       <view class="p2-acts">
         <button class="btn primary block" hover-class="btn-hover" bindtap="onSupport">联系在线客服 / 管家</button>

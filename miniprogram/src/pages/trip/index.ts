@@ -10,6 +10,7 @@ import type { BillLineView } from '../../utils/food';
 import { shopTime, yuan } from '../../utils/format';
 import { loadReminders, remindButton, remindTap } from '../../utils/reminders';
 import { currentThemeStyle, refreshStudio } from '../../utils/studio';
+import { parkingHelp, parkingStatus } from '../../utils/parking';
 import { uuid } from '../../utils/uuid';
 
 type PageState = 'loading' | 'ready' | 'pending' | 'unreadable' | 'offline' | 'error';
@@ -26,13 +27,10 @@ const PHASE2_FEATURES: Record<string, Phase2Notice> = {
     title: '多人同行手牌切换',
     desc: '多人关联手牌切换暂未线上开放，请联系前厅或会员管家为您核对同行手牌账单。',
   },
-  parking: {
-    title: '免费停车录车牌',
-    desc: '免费停车线上录车牌暂未线上开放，请离店前联系前厅或会员管家办理停车减免。',
-  },
+  parking: parkingHelp,
   fastout: {
-    title: '0 秒预退房',
-    desc: '线上预退房暂未线上开放，请前往前厅出示会员码办理快速结账与开票。',
+    title: '离店结账',
+    desc: '预退房暂未线上开放，请到前台结账、开票。使用储值付款前请核对金额。',
   },
   extend: {
     title: '在店一键加钟',
@@ -70,6 +68,7 @@ Page({
     billLines: [] as BillLineView[],
     billTotal: '',
     billExpanded: false,
+    sessions: [] as { key: number; label: string }[],
     /** 我的预约（直连 /v1/bookings） */
     filter: 'pending' as BookingFilter,
     allBookings: [] as BookingRow[],
@@ -82,7 +81,9 @@ Page({
     phase2Open: false,
     phase2Title: '',
     phase2Desc: '',
+    parkingInfo: '',
   },
+  helpSeq: 0,
   bindVersion: -1,
   reminders: null as MpReminderOptions | null,
   hasPickedFilter: false,
@@ -107,6 +108,7 @@ Page({
   },
 
   onUnload() {
+    this.helpSeq++;
     if (this.stopWatch) this.stopWatch();
     this.stopWatch = null;
     this.shown = false;
@@ -135,6 +137,7 @@ Page({
   },
 
   clearMemberState(nextState?: PageState, message = '') {
+    this.helpSeq++;
     this.bindVersion = -1;
     this.reminders = null;
     const patch: Record<string, unknown> = {
@@ -149,6 +152,9 @@ Page({
       billLines: [] as BillLineView[],
       billTotal: '',
       billExpanded: false,
+      sessions: [],
+      phase2Open: false,
+      parkingInfo: '',
       allBookings: [] as BookingRow[],
       filteredBookings: [] as BookingRow[],
       pendingCount: 0,
@@ -185,8 +191,8 @@ Page({
       ]);
 
       if (seq !== this.loadSeq || !this.shown) return;
-      if (bookingRes.bindVersion < latestBindVersion()) {
-        this.clearMemberState('loading');
+      if (bookingRes.bindVersion < latestBindVersion() || (billRes.bindVersion !== undefined && billRes.bindVersion !== bookingRes.bindVersion) || (billRes.open && !bookingRes.bound)) {
+        this.clearMemberState(retry ? 'error' : 'loading', '会员绑定有变化，请刷新行程');
         if (!retry) this.load(true);
         return;
       }
@@ -227,6 +233,10 @@ Page({
         checkedInText: billRes.checkedInAt ? shopTime(billRes.checkedInAt) : '',
         billLines: lines,
         billTotal: billRes.open ? yuan(billRes.total) : '',
+        sessions: billRes.open ? (billRes.sessions || []).map((s, key) => {
+          const state = s.status === 'waiting' ? '等待服务' : s.status === 'paused' ? '已暂停' : s.endTime ? '预计 ' + s.endTime + ' 结束' : '服务中';
+          return { key, label: s.itemName + ' · ' + state };
+        }) : [],
         filter,
         allBookings,
         filteredBookings: filterBookings(allBookings, filter),
@@ -325,8 +335,17 @@ Page({
     wx.navigateTo({ url: '/pages/food/index' });
   },
 
+  onCheckoutInfo() {
+    if (this.data.billOpen) this.onBill();
+    else this.openHelp('fastout');
+  },
+
   onBill() {
     wx.navigateTo({ url: '/pages/bill/index' });
+  },
+
+  onCoupons() {
+    wx.navigateTo({ url: '/pages/coupons/index' });
   },
 
   onCode() {
@@ -338,7 +357,7 @@ Page({
   },
 
   onSupport() {
-    this.setData({ phase2Open: false });
+    this.onClosePhase2();
     wx.navigateTo({ url: '/pages/support/index' });
   },
 
@@ -352,18 +371,24 @@ Page({
   },
 
   onPhase2Tap(e: WechatMiniprogram.TouchEvent) {
-    const key = String((e.currentTarget.dataset as { key?: string }).key || '');
+    return this.openHelp(String(e.currentTarget.dataset.key || ''));
+  },
+
+  async openHelp(key: string) {
     const info = PHASE2_FEATURES[key];
     if (!info) return;
-    this.setData({
-      phase2Open: true,
-      phase2Title: info.title,
-      phase2Desc: info.desc,
-    });
+    const seq = ++this.helpSeq;
+    const lookup = key === 'parking' && this.data.bound;
+    this.setData({ phase2Open: true, phase2Title: info.title, phase2Desc: info.desc, parkingInfo: lookup ? '正在查询停车权益…' : '' });
+    if (lookup) {
+      const parkingInfo = await parkingStatus(this.bindVersion);
+      if (seq === this.helpSeq) this.setData({ parkingInfo });
+    }
   },
 
   onClosePhase2() {
-    this.setData({ phase2Open: false });
+    this.helpSeq++;
+    this.setData({ phase2Open: false, parkingInfo: '' });
   },
 
   onHold() {

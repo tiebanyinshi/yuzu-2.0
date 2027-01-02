@@ -5,13 +5,14 @@
 import type { FastifyInstance } from 'fastify';
 import type { Deps } from '../../lib/context';
 import { idParam, parse } from '../../lib/validate';
-import { abandonBookingOp, bookingHome, bookingSlotsMp, cancelBookingMp, createBookingMp } from './bookings';
+import { abandonBookingOp, bookingHome, bookingLive, bookingSlotsMp, cancelBookingMp, createBookingMp } from './bookings';
 import { openidOf } from './member';
 import { requireMpEnabled } from './rules';
 
 export function registerMpBookingRoutes(app: FastifyInstance, deps: Deps) {
   const enabled = { preHandler: requireMpEnabled(deps.sql) };
   app.get('/api/mp/bookings', enabled, async (req) => bookingHome(deps, openidOf(req)));
+  app.get('/api/mp/bookings/live', enabled, async (req) => bookingLive(deps, openidOf(req)));
   app.get('/api/mp/bookings/slots', enabled, async (req) => bookingSlotsMp(deps, req.query));
   app.post('/api/mp/bookings', enabled, async (req, reply) => {
     const r = await createBookingMp(deps, openidOf(req), req.body);

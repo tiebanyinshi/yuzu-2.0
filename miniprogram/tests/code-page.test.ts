@@ -1,5 +1,6 @@
 // 会员码页的屏幕亮度（Codex 审查 PR #42）：打开时调亮、离开时恢复；读亮度的回调在离开之后才回来时不再调亮。
 // 用页面真实的代码（Page 的选项），wx 换成假的。
+import { readFileSync } from 'node:fs';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 
 type Opts = Record<string, unknown> & { data: Record<string, unknown> };
@@ -36,6 +37,15 @@ async function loadPage() {
 
 afterEach(() => {
   vi.unstubAllGlobals();
+});
+
+it('亮会员码时提示储值付款和防转发，领礼码不提示付款', () => {
+  const template = readFileSync(new URL('../src/pages/code/index.wxml', import.meta.url), 'utf8');
+  const member = template.slice(template.indexOf('id="qr"'), template.indexOf('wx:if="{{giftState'));
+  expect(member).toContain('储值付款');
+  expect(member).toContain('核对金额');
+  expect(member).toMatch(/请勿.*转发/);
+  expect(template.slice(template.indexOf('wx:if="{{giftState'))).not.toContain('储值付款');
 });
 
 describe('会员码页的亮度', () => {

@@ -15,6 +15,7 @@ import { currentStudio, currentThemeStyle, refreshStudio, studioAssetUrl, watchS
 import { prepareScreenRender, runMpStudioAction } from '../../utils/studio-style';
 import type { RenderScreen } from '../../utils/studio-style';
 import { fetchSupportUnread } from '../../utils/support';
+import { parkingHelp, parkingStatus } from '../../utils/parking';
 import { uuid } from '../../utils/uuid';
 import { readStored } from '../../utils/pending-store';
 
@@ -28,10 +29,7 @@ const PHASE2_ME: Record<string, { title: string; desc: string }> = {
     title: 'ToB 企业尊享双身份',
     desc: '企业尊享双身份切换、企业团购报价单与对公专票申请暂未线上开放，请联系前厅或会员管家协助对接。',
   },
-  parking: {
-    title: '免费停车录车牌',
-    desc: '免费停车线上录车牌暂未线上开放，请离店前联系前厅或会员管家办理停车减免。',
-  },
+  parking: parkingHelp,
 };
 
 type State = 'loading' | 'unbound' | 'notmember' | 'pending' | 'unreadable' | 'bound' | 'offline' | 'error';
@@ -67,7 +65,9 @@ Page({
     phase2Open: false,
     phase2Title: '',
     phase2Desc: '',
+    parkingInfo: '',
   },
+  helpSeq: 0,
   reminders: null as MpReminderOptions | null,
   homeStore: null as MpStore | null,
   stopStudio: null as (() => void) | null,
@@ -89,8 +89,13 @@ Page({
   },
 
   onUnload() {
+    this.helpSeq++;
     if (this.stopStudio) this.stopStudio();
     this.stopStudio = null;
+  },
+
+  onHide() {
+    this.onClosePhase2();
   },
 
   onShow() {
@@ -386,17 +391,24 @@ Page({
     wx.navigateTo({ url: '/pages/butler/index' });
   },
   onSupport() {
-    this.setData({ phase2Open: false });
+    this.onClosePhase2();
     wx.navigateTo({ url: '/pages/support/index' });
   },
-  onPhase2Tap(e: WechatMiniprogram.TouchEvent) {
+  async onPhase2Tap(e: WechatMiniprogram.TouchEvent) {
     const key = String((e.currentTarget.dataset as { key?: string }).key || '');
     const info = PHASE2_ME[key];
     if (!info) return;
-    this.setData({ phase2Open: true, phase2Title: info.title, phase2Desc: info.desc });
+    const seq = ++this.helpSeq;
+    const lookup = key === 'parking' && this.data.state === 'bound';
+    this.setData({ phase2Open: true, phase2Title: info.title, phase2Desc: info.desc, parkingInfo: lookup ? '正在查询停车权益…' : '' });
+    if (lookup) {
+      const parkingInfo = await parkingStatus(this.data.bindVersion);
+      if (seq === this.helpSeq) this.setData({ parkingInfo });
+    }
   },
   onClosePhase2() {
-    this.setData({ phase2Open: false });
+    this.helpSeq++;
+    this.setData({ phase2Open: false, parkingInfo: '' });
   },
   onCallStore() {
     const phone = this.data.storePhone;

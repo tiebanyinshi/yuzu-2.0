@@ -16,6 +16,7 @@ import { bookingChecks } from '../src/server/modules/bookings';
 import { buildMpApp } from '../src/server/modules/mp/app';
 import { leaseReminders, planReminders } from '../src/server/modules/mp/reminders';
 import { consistencyChecks } from '../src/server/ops/consistency';
+import { checkinTag } from './desk-kit';
 import { api, setup, type TestContext } from './helpers';
 
 const KEY = 'test-gateway-key-0123456789abcdef-0123';
@@ -138,6 +139,7 @@ describe('小程序预约', () => {
     const r = await book(a.openid, { kind: 'technician', itemId, startsAt: new Date(Date.now() + 86_400_000).toISOString() });
     expect([r.statusCode, r.json().error.code]).toEqual([403, 'MP_BOOKING_DISABLED']);
     expect((await slots(a.openid, { kind: 'technician', date: tomorrow, itemId })).statusCode).toBe(403);
+    expect((await call('GET', '/api/mp/bookings/live', a.openid)).json().error.code).toBe('MP_BOOKING_DISABLED');
     expect((await call('GET', '/api/mp/me', a.openid)).json().member.bookingOpen).toBe(false);
     expect((await api(ctx.app, ctx.clerk, 'GET', '/api/admin/mp/bookings')).status).toBe(403);
     expect((await api(ctx.app, ctx.clerk, 'PUT', '/api/admin/mp/bookings/rules', { enabled: true, itemIds: [], spaceIds: [] })).status).toBe(403);
@@ -189,6 +191,45 @@ describe('小程序预约', () => {
     expect((await slots(a.openid, { kind: 'technician', date: tomorrow, itemId: otherItemId })).json().error.code).toBe('BOOKING_NOT_OPEN');
     expect((await slots(a.openid, { kind: 'technician', date: '2099-01-01', itemId })).json().error.code).toBe('BOOKING_RANGE');
     expect((await slots(a.openid, { kind: 'space', date: tomorrow, spaceId, durationMinutes: 90 })).json().error.code).toBe('BOOKING_DURATION');
+  });
+
+  it('对客技师从空闲到忙碌，当前服务只在本人行程显示，不改变明日余量', async () => {
+    const a = await member('演示·在店服务');
+    const other = await member('演示·其他会员');
+    const live = () => call('GET', '/api/mp/bookings/live', a.openid);
+    const bill = async (openid: string) => (await call('GET', '/api/mp/food/bill', openid)).json();
+    expect((await call('GET', '/api/mp/bookings/live', 'unbound-booking-live')).json().error.code).toBe('MP_NOT_BOUND');
+    const id = tech.B1!;
+    expect((await api(ctx.app, ctx.owner, 'PUT', '/api/admin/technicians/rules', { enabled: true, requireTechnician: false })).status).toBe(200);
+    for (const t of [id, tech.B2!]) {
+      expect((await api(ctx.app, ctx.clerk, 'POST', `/api/clockroom/technicians/${t}/state`, { action: 'sign_in' })).status).toBe(200);
+    }
+    const profile = { name: '甲', gender: 'female', grade: 'professional', allItems: true, skillTags: ['肩颈', '足底'], customerVisible: true };
+    expect((await api(ctx.app, ctx.owner, 'PUT', `/api/admin/technicians/${id}`, profile)).status).toBe(200);
+    expect((await live()).json().technicians).toEqual([]);
+    const data = 'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mP8z8BQDwAEhQGAhKmMIQAAAABJRU5ErkJggg==';
+    expect((await api(ctx.app, ctx.owner, 'PUT', `/api/admin/technicians/${id}/photo`, { mime: 'image/png', data, version: 0 })).status).toBe(200);
+    expect((await live()).json()).toEqual({ refreshSeconds: 30, technicians: [{ id, status: 'idle', freeInMinutes: null, skillTags: profile.skillTags }] });
+    expect((await api(ctx.app, ctx.owner, 'POST', '/api/frontdesk/tags/batch', { prefix: 'L', from: 1, to: 2, width: 3, zone: 'female' })).status).toBe(200);
+    const v = await checkinTag(ctx, 'L001', { zone: 'female', memberId: a.id });
+    await checkinTag(ctx, 'L002', { zone: 'female', memberId: other.id });
+    const d = await api(ctx.app, ctx.clerk, 'POST', '/api/clockroom/dispatch', {
+      clientKey: randomUUID(), visitId: v.id, technicianId: id, itemId, quantity: 1, expectedTotal: 16800, startNow: true, callType: 'designated',
+    });
+    expect(d.status, JSON.stringify(d.body)).toBe(200);
+    const busy = (await live()).json().technicians;
+    expect(busy).toEqual([{ id, status: 'busy', freeInMinutes: expect.any(Number), skillTags: profile.skillTags }]);
+    expect(busy[0].freeInMinutes).toBeGreaterThan(0);
+    expect(busy[0].freeInMinutes).toBeLessThanOrEqual(60);
+    const mine = await bill(a.openid);
+    expect(mine.bindVersion).toBe(await versionOf(a.openid));
+    expect(mine.sessions).toEqual([{ itemName: '合成足疗', status: 'serving', endTime: expect.stringMatching(/^\d\d:\d\d$/) }]);
+    expect((await bill(other.openid)).sessions).toEqual([]);
+    expect((await techSlots(a.openid))[0]!.free).toBe(2);
+    expect((await api(ctx.app, ctx.owner, 'PUT', `/api/admin/technicians/${id}`, { ...profile, customerVisible: false })).status).toBe(200);
+    expect((await live()).json().technicians).toEqual([]);
+    expect((await api(ctx.app, ctx.clerk, 'POST', `/api/clockroom/sessions/${d.body.sessions[0].id}/finish`)).status).toBe(200);
+    expect((await bill(a.openid)).sessions).toEqual([]);
   });
 
   it('预约：「待确认」、技师只写号；同一个编号重提返回第一次；每人同时最多 2 个；取消以后又能约；后台看得到', async () => {

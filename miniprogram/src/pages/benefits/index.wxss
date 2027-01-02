@@ -26,7 +26,8 @@
   font-weight: 600;
 }
 .bf-meta {
-  flex: none;
+  max-width: 60%;
+  text-align: right;
   margin-left: 20rpx;
   font-size: 24rpx;
   color: var(--wood);

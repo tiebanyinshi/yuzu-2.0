@@ -107,10 +107,16 @@
 
         <!-- 技师（选了时段以后） -->
         <view wx:if="{{kind === 'technician' && slot}}" class="sec">
-          <text class="eyebrow">Therapist</text>
-          <view class="chips-row">
+          <view class="tech-heading">
+            <text>本时段可约技师</text>
             <view class="chip {{technicianId === 0 ? 'on' : ''}}" data-id="{{0}}" bindtap="onTech">不指定</view>
-            <view wx:for="{{techs}}" wx:key="id" class="chip num {{technicianId === item.id ? 'on' : ''}}" data-id="{{item.id}}" bindtap="onTech">{{item.label}}</view>
+          </view>
+          <view class="opts">
+            <view wx:for="{{techs}}" wx:key="id" class="opt tech-choice {{technicianId === item.id ? 'on' : ''}}" data-id="{{item.id}}" hover-class="tap" bindtap="onTech">
+              <text class="opt-t num">{{item.label}}</text>
+              <text wx:if="{{item.now}}" class="tech-now">{{item.now}}</text>
+              <text wx:if="{{item.skills}}" class="tech-skills">擅长 {{item.skills}}</text>
+            </view>
           </view>
         </view>
 
