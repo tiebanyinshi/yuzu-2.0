@@ -365,10 +365,19 @@ export interface RefundOptions {
   blocked: { code: string; message: string } | null;
   refunds: RefundSummary[];
   /**
-   * 这张单有按摩礼遇免掉的门票（只用来提醒，不改能退多少，见 @shared/refund-hints）：免了多少、几张、每张多少（几张不一样的为 null），
-   * 每满多少免一张，算进去的按摩扣掉已退的还剩多少、是哪几项。没有的为空
+   * 这张单按摩礼遇免掉的门票与换来它的按摩，照结账时记下的（退掉按摩后扣回门票用，JD8，算法见 @shared/refund-gift）。没有免过的为空
    */
-  massageGift?: { amount: number; count: number; each: number | null; every: number; massage: number; items: { category: string; name: string }[] } | null;
+  massageGift?: {
+    /** 免掉的每张票多少钱，便宜的在前 */
+    cuts: number[];
+    /** 按摩够一张以上的几张手牌：每满多少得一张、结账时算进去的按摩多少 */
+    cards: { every: number; massage: number }[];
+    /**
+     * 算进去的按摩是结账单的哪几项：units 份共算 value；spare 是同名、没换免票又能退现金的份数（先当退的是它们）；
+     * card 是只在第几张手牌上，几张手牌都有的为 null
+     */
+    items: { category: string; name: string; units: number; value: number; spare: number; card: number | null }[];
+  } | null;
   /** 退现金可以选的钱箱（与反结账同一套）；接口返回时附上 */
   drawers?: RefundShiftOptions;
 }

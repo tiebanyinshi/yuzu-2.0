@@ -1,6 +1,7 @@
 // 退款单（v0.7.20，飞书 RQ-006；docs/CASHIER.md 第 3 节）：在「结账记录」里对已结的单按项部分退款，以及这张单的退款单列表（作废、打印）。
 //   · 按项目选（同名项目合并成一行）：份数默认全退，金额默认按份数比例退实收，可以改小；份数可以填 0（只退钱）；
-//     团购券、次卡抵掉的客人没付钱，不能退现金：列出来写明去路，不能勾；退掉换来免票的按摩时提醒一句，不拦（@shared/refund-hints）；
+//     团购券、次卡抵掉的客人没付钱，不能退现金：列出来写明去路，不能勾（@shared/refund-hints）；
+//   · 退掉换来免票的按摩、剩下的不够门槛时，默认金额已经把免掉的门票扣回来；要连门票一起送，把金额改回去并写原因（JD8，@shared/refund-gift）；
 //   · 按原收款方式退：只列原单收过的现金类方式与还能退多少；扫码、银行卡登记商户后台的退款单号，「其他」写明怎么退的；
 //   · 退现金选钱箱（与反结账同一套）；不退现金时记到自己的班次（要先开班）；
 //   · 带操作编号，断网走「结果待确认」（查回、原样重提、确认作废）。
@@ -13,7 +14,8 @@ import { defaultRefundAmount, refundNeedsRef, type RefundDetail, type RefundMeth
 import type { CashierRequestView } from '@shared/cashier-v8230';
 import { PAYMENT_METHOD_LABELS } from '@shared/labels';
 import { centsToInput, formatYuan, parseYuan } from '@shared/money';
-import { correctByVoid, refundCoverText, refundGiftNotice } from '@shared/refund-hints';
+import { refundDefaults, refundGiftNotice, refundGiftOf } from '@shared/refund-gift';
+import { correctByVoid, refundCoverText } from '@shared/refund-hints';
 import { api, errorMessage } from '../../lib/api';
 import { useCan, useReasons, useSession } from '../../lib/session';
 import { ReasonChips } from '../../components/ReasonChips';
@@ -62,12 +64,14 @@ export function RefundPanel({
     staffName: session.staff.displayName,
     pick: (found) => (found.type === 'checkout_refund' ? found.refund : found.type === 'cashier_request' ? found.request : null),
   });
-  const [picked, setPicked] = useState<Record<string, { quantity: string; amount: string }>>({});
+  /** 勾上的项目；amount 为 null 是没改过，跟着份数与要扣回的门票自动算 */
+  const [picked, setPicked] = useState<Record<string, { quantity: string; amount: string | null }>>({});
   const [pays, setPays] = useState<Partial<Record<RefundMethod, { amount: string; ref: string }>>>({});
   const [paysTouched, setPaysTouched] = useState(false);
   /** 原路退回（8.0.21 扫码收款）：这张结账单这种方式有扫码收的，默认勾上；勾上的不用登记退款单号，由系统去支付方退 */
   const [noVia, setNoVia] = useState<Partial<Record<RefundMethod, boolean>>>({});
   const [reason, setReason] = useState('');
+  const [giftReason, setGiftReason] = useState('');
   const refundReasons = useReasons('refundReasons');
   const [drawer, setDrawer] = useState<number | null>(null);
   const o = options.data;
@@ -75,7 +79,27 @@ export function RefundPanel({
   const items = useMemo(() => (o?.items ?? []).filter((i) => i.remainingAmount > 0), [o]);
   // 没有现金可退、由团购券或次卡抵掉的：不能勾，但要看得到为什么（不然像是漏了这一项）
   const coveredOnly = (o?.items ?? []).filter((i) => i.remainingAmount <= 0 && (i.coveredAmount ?? 0) > 0);
-  const total = items.reduce((s, i) => s + (picked[keyOf(i)] ? (parseYuan(picked[keyOf(i)]!.amount) ?? 0) : 0), 0);
+  const quantityOf = (i: RefundOptions['items'][number], text: string) => {
+    const n = Number(text);
+    return Number.isInteger(n) && n >= 0 && n <= i.remainingQuantity ? n : null;
+  };
+  const chosen = items.filter((i) => picked[keyOf(i)]);
+  const rows = chosen.map((i) => ({ category: i.category, name: i.name, quantity: quantityOf(i, picked[keyOf(i)]!.quantity) ?? 0 }));
+  const defaults = o
+    ? refundDefaults(
+        o,
+        rows.map((row, n) => {
+          const text = picked[keyOf(chosen[n]!)]!.amount;
+          return { ...row, amount: text === null ? null : (parseYuan(text) ?? 0) };
+        }),
+      )
+    : [];
+  /** 每一项格子里显示的金额：改过的照填的，没改过的是算出来的默认值 */
+  const amounts = new Map(chosen.map((i, n) => [keyOf(i), picked[keyOf(i)]!.amount ?? centsToInput(defaults[n]!)]));
+  // 改了其中一项的金额，别的项就停在眼前看到的数上，不会跟着变
+  const typeAmount = (k: string, text: string) =>
+    setPicked((cur) => Object.fromEntries(Object.entries(cur).map(([key, p]) => [key, { ...p, amount: key === k ? text : (p.amount ?? amounts.get(key) ?? null) }])));
+  const total = defaults.reduce((s, n) => s + n, 0);
   const methods = useMemo(() => (o?.methods ?? []).filter((m) => m.remaining > 0).sort((a, b) => METHOD_ORDER.indexOf(a.method) - METHOD_ORDER.indexOf(b.method)), [o]);
   // 退款方式没动过时按顺序自动分配：现金在前，每种不超过还能退的
   useEffect(() => {
@@ -95,15 +119,9 @@ export function RefundPanel({
     if (d) setDrawer((cur) => (cur !== null && d.shifts.some((x) => x.id === cur) ? cur : d.suggested));
   }, [o?.drawers]);
 
-  const giftNotice = o
-    ? refundGiftNotice(
-        o,
-        items.flatMap((i) => {
-          const p = picked[keyOf(i)];
-          return p ? [{ category: i.category, name: i.name, quantity: Number(p.quantity), amount: parseYuan(p.amount) ?? 0 }] : [];
-        }),
-      )
-    : null;
+  const giftRows = rows.map((row, n) => ({ ...row, amount: defaults[n]! }));
+  const giftNotice = o ? refundGiftNotice(o, giftRows) : null;
+  const askGift = !!o && (refundGiftOf(o, giftRows)?.kept ?? 0) > 0;
 
   const payCents = (m: RefundMethod) => parseYuan(pays[m]?.amount ?? '') ?? 0;
   const terminalOf = (m: RefundMethod) => o?.terminal?.find((t) => t.method === m) ?? null;
@@ -115,7 +133,7 @@ export function RefundPanel({
     const p = picked[keyOf(i)];
     if (!p) continue;
     const q = Number(p.quantity);
-    const a = parseYuan(p.amount);
+    const a = parseYuan(amounts.get(keyOf(i))!);
     if (!Number.isInteger(q) || q < 0 || q > i.remainingQuantity) problems.push(`「${i.name}」最多还能退 ${i.remainingQuantity} 份`);
     if (a === null || a <= 0) problems.push(`请填写「${i.name}」退的金额`);
     else if (a > i.remainingAmount) problems.push(`「${i.name}」最多还能退 ${formatYuan(i.remainingAmount)}`);
@@ -135,6 +153,7 @@ export function RefundPanel({
       problems.push(m.method === 'other' ? '「其他」退款请写明是怎么退的' : `${PAYMENT_METHOD_LABELS[m.method]}退款请登记商户后台的退款单号`);
     }
   }
+  if (askGift && giftReason.trim().length < 2) problems.push('要连门票一起送，请写上原因（至少 2 个字）；不送就照上面写的把按摩的金额改小');
   if (total > 0 && paysTotal !== total) problems.push(`退款方式合计 ${formatYuan(paysTotal)}，要等于退的项目合计 ${formatYuan(total)}`);
   // 申请模式（8.2.30，Codex 审查 e383bf9）：撤销时限是「谁能开」的限制，按批准人的权限在批准时核对（超过时限只有店主能批）；
   // 已反结账、没有能退的方式、退完了这些单子本身的原因照旧拦
@@ -164,7 +183,7 @@ export function RefundPanel({
   const submit = async () => {
     if (!ready || !o) return;
     const body = {
-      items: items.filter((i) => picked[keyOf(i)]).map((i) => ({ category: i.category, name: i.name, quantity: Number(picked[keyOf(i)]!.quantity), amount: parseYuan(picked[keyOf(i)]!.amount)! })),
+      items: giftRows,
       payments: methods
         .filter((m) => payCents(m.method) > 0)
         .map((m) =>
@@ -175,6 +194,7 @@ export function RefundPanel({
               : { method: m.method, amount: payCents(m.method), ref: pays[m.method]?.ref.trim() ?? '' },
         ),
       reason: reason.trim(),
+      ...(askGift ? { giftReason: giftReason.trim() } : {}),
       ...(!asRequest && cash > 0 && drawer !== null ? { refundShiftId: drawer } : {}),
     };
     const r = await op.submit((key) =>
@@ -213,7 +233,7 @@ export function RefundPanel({
     <div className="space-y-3 rounded-lg border border-ember/30 bg-ember-soft/30 p-3" data-testid="refund-panel">
       <p className="text-[13px] text-ink-2">
         按项目退：选要退的项目与份数，金额默认退这几份的实收（应收减分摊的优惠、券抵扣），可以改小；份数填 0
-        表示只退钱。按原收款方式退，储值、团购券、次卡、优惠与券抵扣不能部分退，要整单撤回请用反结账。
+        表示只退钱。按摩换过免票、退掉以后不够门槛的，默认已经把门票扣回来。按原收款方式退，储值、团购券、次卡、优惠与券抵扣不能部分退，要整单撤回请用反结账。
       </p>
       {options.isPending ? (
         <Skeleton className="h-32" />
@@ -238,7 +258,7 @@ export function RefundPanel({
                       onChange={(e) =>
                         setPicked((cur) => {
                           const next = { ...cur };
-                          if (e.target.checked) next[k] = { quantity: String(i.remainingQuantity), amount: centsToInput(i.remainingAmount) };
+                          if (e.target.checked) next[k] = { quantity: String(i.remainingQuantity), amount: null };
                           else delete next[k];
                           return next;
                         })
@@ -266,27 +286,16 @@ export function RefundPanel({
                         disabled={op.locked}
                         onChange={(e) => {
                           const q = e.target.value;
-                          const n = Number(q);
-                          setPicked((cur) => ({
-                            ...cur,
-                            [k]: {
-                              quantity: q,
-                              amount: Number.isInteger(n) && n >= 0 && n <= i.remainingQuantity ? centsToInput(defaultRefundAmount(i, n === 0 ? i.remainingQuantity : n)) : cur[k]!.amount,
-                            },
-                          }));
+                          const shown = amounts.get(k) ?? null;
+                          // 份数填对了金额重新算；填得不对先留着原来的金额
+                          setPicked((cur) => ({ ...cur, [k]: { quantity: q, amount: quantityOf(i, q) === null ? shown : null } }));
                         }}
                         className="h-9 w-[72px] text-[13px]"
                         aria-label={`${i.name}退的份数`}
                       />
                       <span className="text-[12px] text-ink-3">份</span>
                       <div className="w-[120px]">
-                        <MoneyInput
-                          value={p.amount}
-                          disabled={op.locked}
-                          onChange={(e) => setPicked((cur) => ({ ...cur, [k]: { ...cur[k]!, amount: e.target.value } }))}
-                          className="h-9 text-[13px]"
-                          aria-label={`${i.name}退的金额`}
-                        />
+                        <MoneyInput value={amounts.get(k)!} disabled={op.locked} onChange={(e) => typeAmount(k, e.target.value)} className="h-9 text-[13px]" aria-label={`${i.name}退的金额`} />
                       </div>
                     </span>
                   )}
@@ -310,6 +319,17 @@ export function RefundPanel({
             </p>
           )}
           {giftNotice && <Notice tone="warning" title={giftNotice} data-testid="refund-gift-notice" />}
+          {askGift && (
+            <Input
+              value={giftReason}
+              onChange={(e) => setGiftReason(e.target.value)}
+              placeholder="连门票一起送的原因（至少 2 个字），例如：投诉安抚，店总同意"
+              maxLength={60}
+              disabled={op.locked}
+              aria-label="连门票一起送的原因"
+              data-testid="refund-gift-reason"
+            />
+          )}
           <div className="space-y-2 rounded-md border border-line bg-card p-3" data-testid="refund-methods">
             <p className="flex items-baseline justify-between text-[13px] font-bold text-ink-2">
               <span>退款方式（按原收款方式）</span>

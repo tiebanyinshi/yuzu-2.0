@@ -3,6 +3,7 @@
 //   · 按结账单的项目退（部门营业额快照的一项：同名项目合并成一行）：每项累计不超过数量与实收（应收 − 分摊的优惠、券抵扣）；
 //     写明抵这一项的团购券、次卡抵掉的客人没付钱，也不能退成现金（refund-covered.ts），要更正走反结账；
 //     数量可以是 0（只退钱、不退份数）；退款合计 = 项目合计 = 退款方式合计；
+//   · 退掉换来免票的按摩、剩下的不够门槛了，要从退款里扣回免掉的门票；没扣回的要写「连门票一起送」的原因（店主 2027-01-02，JD8，@shared/refund-gift）；
 //   · 按原收款方式退：只退原单收过的现金、微信、支付宝、银行卡、其他，每种累计不超过原单这种方式收的钱；
 //     会员储值、团购券、优惠 / 免单、券抵扣不能部分退（用反结账）；扫码、银行卡登记退款单号，「其他」写明怎么退的；
 //   · 现金从选定的钱箱退（与反结账的跨钱箱退款同一套，lockRefundShift），其余记到经办人自己的班次（lockPaymentShift）；
@@ -16,6 +17,7 @@ import { z } from 'zod';
 import { defaultRefundAmount, isCashLike, refundNeedsRef, type CheckoutMethod, type RefundDetail, type RefundMethod, type RefundOptions, type RefundSummary } from '@shared/checkout';
 import { describeHours, PAYMENT_METHOD_LABELS } from '@shared/labels';
 import { formatYuan } from '@shared/money';
+import { refundGiftNotice, refundGiftOf, type RefundPick } from '@shared/refund-gift';
 import { correctByVoid, refundCoverText } from '@shared/refund-hints';
 import type { Db, Tx } from '../../db';
 import { writeAudit } from '../../lib/audit';
@@ -26,7 +28,7 @@ import { loadSettings } from '../settings';
 import { lockPaymentShift, lockRefundShift, openShiftOf, shiftDrawerLabel } from '../shifts';
 import { businessDate, hashRequest, nextDocNo, runIdempotent, saveKey, setTxTimeouts } from './common';
 import { assertNoPendingRequest } from './cashier-request-guard';
-import { coveredByItem, refundGiftOf } from './refund-covered';
+import { coveredByItem, refundGiftSource } from './refund-covered';
 import { RefundInput } from './refund-input';
 import { processRefunds, queueCheckoutRefund } from '../pay-terminal';
 import { currentStoreId } from '../../lib/store-context';
@@ -102,11 +104,34 @@ const exceedsAmount = (b: ItemBalance, left: { remainingAmount: number }, all: r
   );
 };
 
+interface GiftDecision {
+  /** 接在退款原因后面的那一句（退款单、凭条、通知里看得到）；不用说的为空 */
+  note: string;
+  /** 记进操作记录的细目 */
+  audit: { giftBack?: number; giftKept?: number; giftReason?: string };
+}
+
 /**
- * 收银员提交退款申请时先核对：团购券、次卡抵掉的不能申请退现金，当场说清楚走反结账，不等批准的人点了才被拒。
- * 只看有抵掉的项目；别的上限照旧在批准时按那时的数据核对（单子在等批的时候会变）。只读
+ * 退掉换来免票的按摩（JD8）：免掉的门票从退款里扣回了没有。没扣回、又没写「连门票一起送」的原因就拒绝，说清楚两条路。
+ * approving：批准的是收银员的退款申请，金额只有申请人能改
  */
-export async function assertNotCovered(db: Db, checkoutId: number, items: readonly { category: string; name: string; amount: number }[]) {
+async function giftDecision(db: Db, checkoutId: number, balances: readonly ItemBalance[], picked: readonly RefundPick[], giftReason: string | undefined, approving: boolean): Promise<GiftDecision> {
+  const o = { items: balances.map((b) => ({ ...b, ...remainingOf(b) })), massageGift: await refundGiftSource(db, checkoutId, balances) };
+  const g = refundGiftOf(o, picked);
+  if (!g) return { note: '', audit: {} };
+  if (g.kept === 0) return { note: `（已扣回门票 ${formatYuan(g.back)}）`, audit: { giftBack: g.back } };
+  if (!giftReason) {
+    const text = refundGiftNotice(o, picked, { approving })!;
+    throw unprocessable('REFUND_GIFT_REASON', `${text}${approving ? '' : '（页面上没有填这个原因的地方，先刷新页面）'}`, { kept: g.kept, maxAmount: g.max });
+  }
+  return { note: `（连门票 ${formatYuan(g.kept)} 一起送：${giftReason}）`, audit: { ...(g.back > 0 ? { giftBack: g.back } : {}), giftKept: g.kept, giftReason } };
+}
+
+/**
+ * 收银员提交退款申请时先核对：团购券、次卡抵掉的不能申请退现金，当场说清楚走反结账；没扣回免掉的门票、又没写原因的也先拒（JD8），
+ * 不等批准的人点了才被拒。别的上限照旧在批准时按那时的数据核对（单子在等批的时候会变）。只读；返回门票是扣回了还是一起送的那一句
+ */
+export async function checkRefundRequest(db: Db, checkoutId: number, items: readonly RefundPick[], giftReason: string | undefined): Promise<GiftDecision> {
   const balances = await itemBalances(db, checkoutId);
   for (const i of items) {
     const b = balances.find((x) => x.category === i.category && x.name === i.name);
@@ -114,6 +139,7 @@ export async function assertNotCovered(db: Db, checkoutId: number, items: readon
     const left = remainingOf(b);
     if (i.amount > left.remainingAmount) throw exceedsAmount(b, left, balances);
   }
+  return giftDecision(db, checkoutId, balances, items, giftReason, false);
 }
 
 /** 超过撤销时限（默认 48 小时）只有店主能开、能作废 */
@@ -170,7 +196,7 @@ export async function refundOptions(db: Db, checkoutId: number, actor: Actor, at
     nonRefundable,
     blocked,
     refunds: await listRefundsOf(db, c.id),
-    massageGift: await refundGiftOf(db, c.id, items),
+    massageGift: await refundGiftSource(db, c.id, items),
   };
 }
 
@@ -267,11 +293,15 @@ export async function createRefund(deps: Deps, checkoutId: number, raw: RefundIn
       }
     }
 
+    // 换来免票的按摩退掉了：门票扣回了没有（结账单已锁，累计退了多少不会再变）；那一句接在退款原因后面，原因太长时让着它
+    const gift = await giftDecision(tx, c.id, balances, input.items, input.giftReason, hooks.requestId !== undefined);
+    const reason = `${input.reason.slice(0, 200 - gift.note.length)}${gift.note}`;
+
     const date = await businessDate(tx, deps, at);
     const refundNo = await nextDocNo(tx, 'refund', 'TK', date);
     const [r] = await tx<{ id: number }[]>`
       INSERT INTO refunds (refund_no, checkout_id, client_key, amount, reason, business_date, operator_id, created_at, shift_id)
-      VALUES (${refundNo}, ${c.id}, ${key}, ${itemsTotal}, ${input.reason}, ${date}, ${ctx.actor.id}, ${at}, ${shiftId})
+      VALUES (${refundNo}, ${c.id}, ${key}, ${itemsTotal}, ${reason}, ${date}, ${ctx.actor.id}, ${at}, ${shiftId})
       RETURNING id`;
     for (const i of input.items) {
       await tx`
@@ -306,6 +336,7 @@ export async function createRefund(deps: Deps, checkoutId: number, raw: RefundIn
         checkoutNo: c.checkoutNo,
         amount: itemsTotal,
         reason: input.reason,
+        ...gift.audit,
         items: input.items,
         payments: input.payments.map((p) => ({ method: p.method, amount: p.amount, ref: p.ref })),
         ...(drawer && !drawer.mine ? { refundShift: drawer.shiftNo, refundDrawer: drawer.label } : {}),

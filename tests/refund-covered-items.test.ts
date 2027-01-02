@@ -1,5 +1,5 @@
 // 退款单：团购券、次卡抵掉的项目客人没付现金，不能再按原价退成现金（收银申请走同一套上限）；付了现金的项目、份数照退。
-// 同一份准备里还守着按摩礼遇的提醒：退掉换来免票的按摩时，退款核对要带上礼遇免了多少门票，但退款金额的规则不因此改变。
+// 同一份准备里还守着退款核对带上的按摩礼遇细目（免了哪几张票、算进去的是哪几项）；照它扣回门票见 refund-massage-gift.test.ts。
 import { randomUUID } from 'node:crypto';
 import { afterAll, beforeAll, expect } from 'vitest';
 import { test } from './steps';
@@ -46,8 +46,8 @@ const refundBody = (i: { category: string; name: string }, quantity: number, amo
   payments: [{ method: 'cash', amount }],
   reason: '项目没做，退给客人',
 });
-const refund = (checkoutId: number, i: { category: string; name: string }, quantity: number, amount: number) =>
-  api(ctx.app, duty, 'POST', `/api/frontdesk/checkouts/${checkoutId}/refunds`, { clientKey: randomUUID(), ...refundBody(i, quantity, amount) });
+const refund = (checkoutId: number, i: { category: string; name: string }, quantity: number, amount: number, extra: object = {}) =>
+  api(ctx.app, duty, 'POST', `/api/frontdesk/checkouts/${checkoutId}/refunds`, { clientKey: randomUUID(), ...refundBody(i, quantity, amount), ...extra });
 /** 该拒的退款：说清楚是谁抵的、下一步走反结账 */
 const refused = async (checkoutId: number, i: { category: string; name: string }, quantity: number, amount: number, by: string) => {
   const r = await refund(checkoutId, i, quantity, amount);
@@ -272,7 +272,7 @@ test('退款申请与直接开退款单同一个上限', async ({ step }) => {
   });
 });
 
-test('按摩礼遇免过门票的单：退款核对带上提醒，退款金额的规则不变', async ({ step }) => {
+test('按摩礼遇免过门票的单：退款核对带上免了哪几张票、换来它的按摩', async ({ step }) => {
   const settle = async (ids: number[]) => {
     const p = await checkoutPreview<CheckoutPreview>(ctx, ids);
     const due = p.totalAmount - (p.lineDiscountAmount ?? 0);
@@ -280,22 +280,25 @@ test('按摩礼遇免过门票的单：退款核对带上提醒，退款金额�
     expect(c.status, JSON.stringify(c.body)).toBe(200);
     return { id: c.body.id as number, off: p.lineDiscountAmount ?? 0 };
   };
-  await step('散客按摩 ¥1,800 免了一张门票：带上免了多少、每满多少、算进去的是哪几项；整项照旧能全额退，只提醒不拦', async () => {
+  await step('散客按摩 ¥1,800 免了一张门票：带上免了多少、每满多少、算进去的是哪几项；还能退多少不变，全额退要写连门票一起送的原因', async () => {
     const v = await enter(['精油推背'], { ticketTypeId: ticket['不含餐'] });
     const c = await settle([v.id]);
     expect(c.off).toBe(49900);
     const o = await options(c.id);
-    expect.soft(o.massageGift).toEqual({ amount: 49900, count: 1, each: 49900, every: 180_000, massage: 180_000, items: [{ category: 'SPA', name: '精油推背' }] });
+    const gift = { cuts: [49900], cards: [{ every: 180_000, massage: 180_000 }], items: [{ category: 'SPA', name: '精油推背', units: 1, value: 180_000, spare: 0, card: 0 }] };
+    expect.soft(o.massageGift).toEqual(gift);
     const spa = o.items.find((i) => i.name === '精油推背')!;
     expect(spa.remainingAmount).toBe(180_000);
-    expect((await refund(c.id, spa, 1, 180_000)).status).toBe(201);
-    expect.soft((await options(c.id)).massageGift).toMatchObject({ amount: 49900, massage: 0 });
+    expect((await refund(c.id, spa, 1, 180_000)).body.error?.code).toBe('REFUND_GIFT_REASON');
+    expect((await refund(c.id, spa, 1, 180_000, { giftReason: '投诉安抚' })).status).toBe(201);
+    // 细目照结账时的，不随退款变
+    expect.soft((await options(c.id)).massageGift).toEqual(gift);
   });
   await step('同行两张都由一个人的按摩换来：记成两张', async () => {
     const a = await enter(['精油推背', '精油推背'], { ticketTypeId: ticket['不含餐'] });
     const b = await enter([], { ticketTypeId: ticket['不含餐'] });
     const c = await settle([a.id, b.id]);
-    expect.soft((await options(c.id)).massageGift).toMatchObject({ amount: 99800, count: 2, each: 49900, every: 180_000, massage: 360_000 });
+    expect.soft((await options(c.id)).massageGift).toMatchObject({ cuts: [49900, 49900], cards: [{ every: 180_000, massage: 360_000 }], items: [{ units: 2, value: 360_000 }] });
   });
   await step('按摩没到门槛、没免过门票的单：没有这条提醒', async () => {
     const v = await enter(['肩颈按摩'], { ticketTypeId: ticket['不含餐'] });

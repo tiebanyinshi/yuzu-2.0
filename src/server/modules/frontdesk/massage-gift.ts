@@ -30,6 +30,8 @@ export interface MassageGiftResult {
   plan: MassageGiftPlan;
   /** 每张手牌算进按摩金额的明细（AY7：得了礼遇的牌，这几行不能再用次卡、券抵） */
   lines: Map<number, number[]>;
+  /** 这几行各算了多少按摩 */
+  lineAmounts: Map<number, number>;
   /** 收银员点了「不用按摩礼遇」 */
   off: boolean;
 }
@@ -74,13 +76,14 @@ function withinRoom<T extends { index: number; base: number; segments: 1 | 2 }>(
  * 只读：来访、账单在结账事务里已锁，核对时在只读事务里
  */
 export async function massageGiftOf(db: Db, rules: MassageGiftRules, visits: readonly MassageGiftVisitInput[], o: { holdLineIds: ReadonlySet<number>; off: boolean }): Promise<MassageGiftResult> {
-  const empty = { plan: { visits: [], total: 0, earned: 0, used: 0 }, lines: new Map<number, number[]>(), off: o.off };
+  const empty = { plan: { visits: [], total: 0, earned: 0, used: 0 }, lines: new Map<number, number[]>(), lineAmounts: new Map<number, number>(), off: o.off };
   if (!rules.enabled || o.off || visits.length === 0) return empty;
   const rows = await massageLinesOf(
     db,
     visits.map((v) => v.billId),
   );
   const lines = new Map<number, number[]>();
+  const lineAmounts = new Map<number, number>();
   const massage = new Map<number, number>();
   for (const v of visits) {
     let sum = 0;
@@ -91,6 +94,7 @@ export async function massageGiftOf(db: Db, rules: MassageGiftRules, visits: rea
       // 团队套餐、团购券抵掉的那一行算 0；单项打折、赠送过的按折后算
       if (o.holdLineIds.has(id) || (v.dealCovered?.get(id) ?? 0) > 0) continue;
       sum += r.finalAmount ?? r.amount;
+      lineAmounts.set(id, r.finalAmount ?? r.amount);
       ids.push(id);
     }
     massage.set(v.visitId, sum);
@@ -116,7 +120,32 @@ export async function massageGiftOf(db: Db, rules: MassageGiftRules, visits: rea
             ),
     })),
   );
-  return { plan, lines, off: false };
+  return { plan, lines, lineAmounts, off: false };
+}
+
+/** 一张手牌的按摩礼遇，结账时记在结账单上（checkout_bills.ticket_detail 的 gift）：结账后退掉按摩，照当时的门槛、金额扣回门票（JD8） */
+export interface MassageGiftRecord {
+  /** 每满多少得一张 */
+  every: number;
+  /** 算进去的按摩合计与每一行各多少 */
+  massage: number;
+  lines: [lineId: number, amount: number][];
+  /** 这张牌的按摩免掉的票各多少钱（减在本人或同行的票上都算） */
+  cuts: number[];
+}
+
+/** 这次真的免了票时，按摩够一张的手牌各记一份（够了却没票可减的也记：别人的按摩退掉以后还能顶上） */
+export function massageGiftRecordOf(g: MassageGiftResult, visitId: number): { gift?: MassageGiftRecord } {
+  const v = g.plan.visits.find((x) => x.visitId === visitId);
+  if (!v || v.earned === 0 || g.plan.used === 0) return {};
+  return {
+    gift: {
+      every: v.every,
+      massage: v.massage,
+      lines: (g.lines.get(visitId) ?? []).map((id) => [id, g.lineAmounts.get(id) ?? 0]),
+      cuts: g.plan.visits.flatMap((x) => x.cuts.filter((c) => c.fromVisitId === visitId).map((c) => c.amount)),
+    },
+  };
 }
 
 /** 这张牌的门票减了多少（没减为 0） */
