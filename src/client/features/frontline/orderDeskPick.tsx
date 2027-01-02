@@ -54,7 +54,7 @@ export function PickPanel({
           <div key={`${st.kind}-${st.name}`} className={cn('flex flex-wrap items-center gap-1.5 rounded-[10px] px-2 py-1.5', k === picking.at ? 'bg-pine-tint' : '')} data-testid={`pick-step-${k}`}>
             <button type="button" onClick={() => onAt(k)} className="w-[92px] shrink-0 text-left text-[12.5px] font-semibold text-ink-2">
               {st.name}
-              {st.required ? '' : '（可不选）'}
+              {st.kind === 'group' && st.required && st.opts.length === 1 ? '（固定）' : st.required ? '' : '（可不选）'}
             </button>
             {st.opts.map((o, i) => {
               const times = picking.chosen[k]!.filter((v) => v === o.value).length;

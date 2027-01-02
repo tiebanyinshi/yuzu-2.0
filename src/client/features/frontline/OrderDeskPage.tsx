@@ -36,7 +36,7 @@ import { roomSetGuestsHint } from '@shared/room-sets';
 import { canOrderSlot, MAX_ORDER_NOTE, orderDrinksOnly, orderOutletLabel, outletBlockedText, VOID_BLAME_LABELS, VOID_BLAMES, type VoidBlame } from '@shared/dining-v8115';
 import { weighedAmount, weightText } from '@shared/dish-price-mode';
 import { MAX_CUSTOM_DISHES } from '@shared/dining-custom';
-import { comboChoice, composeLineNote, methodChoiceProblem, methodsExtra, pickedMethods, type DishSwapChoice } from '@shared/dishes';
+import { comboChoice, composeLineNote, fixedMethodBadges, methodChoiceProblem, methodsExtra, pickedMethods, type DishSwapChoice } from '@shared/dishes';
 import { windowsText } from '@shared/dining-v8139';
 import { voidBlockedText } from '@shared/frontdesk-v8117';
 import { isEntBarStaff } from '@shared/store-sections';
@@ -60,7 +60,7 @@ import { DeskPresenceNote } from '../frontdesk/DeskPresence';
 import { deskTargetOf, useDeskAction } from '../../lib/deskPresence';
 import { GuestNoteStrip } from '../frontdesk/guest';
 import { PendingPanel, useFrontdeskOp, useFrontdeskPending } from '../frontdesk/pending';
-import { methodOptionsOf, needsOptions, swappableOf } from '../dining/DishOptionsDialog';
+import { autoMethodsOf, firstSelectableStep, methodOptionsOf, needsOptions, swappableOf } from '../dining/DishOptionsDialog';
 import { DishBlockedNotice, OffSaleHint } from '../dining/DishBlockedNotice';
 import { NoPaperCart, noPaperDishes } from '../dining/NoPaperNotice';
 import { orderExtras, useOrderOutlets } from '../dining/OrderExtras';
@@ -376,13 +376,14 @@ export function OrderDeskPage() {
     const t = await askTarget(d.name);
     if (!t) return;
     // 按 Esc 先下单里的饮品：搜菜的字也清掉，回车就是下单（原来字还在，回车又问坐哪桌）
-    const line = needsOptions(d) || d.priceMode ? null : { key: uuid(), dishId: d.id, quantity: Math.min(n, d.remaining ?? n), note: '' };
+    const auto = needsOptions(d) ? [] : autoMethodsOf(d);
+    const line = needsOptions(d) || d.priceMode ? null : { key: uuid(), dishId: d.id, quantity: Math.min(n, d.remaining ?? n), note: '', ...(auto.length ? { methods: auto } : {}) };
     if (isTableDish(d) && lacksSeat(t, seatRules) && !(await seatFirst(d.name, t, line))) return void (cartNow.current.length && setText(''));
     // 搜菜的字用完就清掉：做法面板、称重时价的问答开着的时候输入框是空的，按 Esc 不加也不会留下刚才搜的字
     setText('');
     if (needsOptions(d)) return setPicking(startPick(d, n));
     const price = d.priceMode ? await askPrice(d, kit, toast) : {};
-    if (price) push(d, { quantity: d.priceMode === 'weight' ? 1 : n, ...price }, []);
+    if (price) push(d, { quantity: d.priceMode === 'weight' ? 1 : n, ...price, ...(auto.length ? { methods: auto } : {}) }, []);
   };
   /** 放进菜篮：限量的不超过还剩的份数；和单里一模一样的一行（没做法、没备注、不是称重时价）合成一行；加料跟在主菜下面 */
   const push = (d: MenuDish, main: Omit<CartLine, 'key' | 'dishId' | 'note'>, addons: { dishId: number; quantity: number }[]) => {
@@ -454,7 +455,7 @@ export function OrderDeskPage() {
     }
     steps.push(...addonSteps(d, '加料', (id) => outletBlockedText(dishOf(id), can)));
     const chosen = steps.map((st) => (st.kind === 'swap' ? [(st.opts.find((o) => !o.off) ?? st.opts[0]!).value] : st.kind === 'group' && st.required ? [st.opts[0]!.value] : []));
-    return { dish: d, qty, steps, at: 0, chosen };
+    return { dish: d, qty, steps, at: firstSelectableStep(steps), chosen };
   };
   /** 面板里选一个：单选的组换成这一个（可不选的再按一次是不选）；做法多选是选上 / 去掉；加料按一次加一份。数字键选现在这一组的，手指点哪一组就是哪一组的 */
   const pickOpt = (i: number, at = picking?.at ?? 0) => {
@@ -1193,6 +1194,7 @@ export function OrderDeskPage() {
                   {shown.map((d, i) => {
                     const why = unsellable(d);
                     const on = searching && i === hitPick.row;
+                    const specTags = [d.spec, ...fixedMethodBadges(methodOptionsOf(d), d.methodGroups ?? [])].filter(Boolean);
                     const small =
                       why ??
                       roomSetSmall(d) ??
@@ -1205,10 +1207,8 @@ export function OrderDeskPage() {
                             : d.combo?.length
                               ? `含 ${d.combo.map((c) => c.name).join('、')}`
                               : needsOptions(d)
-                                ? [...(d.methodGroups ?? []).map((g) => g.name), d.addons?.length ? '加料' : ''].filter(Boolean).join(' · ') || '可选做法'
-                                : searching
-                                  ? orderOutletLabel(d.outlet, can)
-                                  : d.group);
+                                ? [...specTags, ...(d.methodGroups ?? []).map((g) => g.name), d.addons?.length ? '加料' : ''].filter(Boolean).join(' · ') || '可选做法'
+                                : [...specTags, searching ? orderOutletLabel(d.outlet, can) : d.group].filter(Boolean).join(' · '));
                     return (
                       <button
                         key={d.id}

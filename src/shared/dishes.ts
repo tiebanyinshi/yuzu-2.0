@@ -30,6 +30,8 @@ export const MAX_COMBO_ITEM_QUANTITY = 99;
 export const MAX_PRICE_REASON = 100;
 export const MAX_DISH_NAME = 32;
 export const MAX_DISH_CATEGORY = 16;
+/** 饮品/菜品基础规格与容量（如 550ml、330ml/瓶；店主 2027-01-02，迁移 1207） */
+export const MAX_DISH_SPEC = 24;
 
 // ───────────────────────── 权限 ─────────────────────────
 
@@ -147,6 +149,50 @@ export const pickedMethods = (options: readonly DishMethodOption[], chosen: read
 /** 选了的做法按份加多少钱 */
 export const methodsExtra = (options: readonly DishMethodOption[], chosen: readonly string[]): number => pickedMethods(options, chosen).reduce((s, m) => s + m.price, 0);
 
+/**
+ * 只有一个选项的必选做法组（如奶茶温度仅设「热」或「冰沙」）：点单时无需多点一步，自动带上这一项。
+ */
+export function singleRequiredMethods(options: readonly DishMethodOption[], groups: readonly DishMethodGroup[]): DishMethodOption[] {
+  const picked: DishMethodOption[] = [];
+  for (const g of groups) {
+    if (!g.required) continue;
+    const list = options.filter((o) => o.group === g.name);
+    if (list.length === 1) picked.push(list[0]!);
+  }
+  return picked;
+}
+
+/**
+ * 做法本身是否需要弹出选择面板：有「多选项必选组（≥2 项）」、「可选组（非必选且 ≥1 项）」或「不分组的做法/标签」才需要选；
+ * 若全都是单选项必选组（例如奶茶只有「温度=热」、不设糖度与其他标签），则直接带上固定选项入篮，不再多弹一次窗。
+ */
+export function hasSelectableMethods(options: readonly DishMethodOption[], groups: readonly DishMethodGroup[]): boolean {
+  for (const g of groups) {
+    const list = options.filter((o) => o.group === g.name);
+    if (list.length === 0) continue;
+    if (!g.required || list.length > 1) return true;
+  }
+  return options.some((o) => !o.group || !groups.some((g) => g.name === o.group));
+}
+
+/**
+ * 单选项必选组的简洁展示提示（菜品表、吧台与点单页菜单卡用）：
+ * 温度只有「热/冷/冰/常温」写「仅热 / 仅冷 / 仅冰 / 仅常温」，其余（如「冰沙」「无糖」）原样展示；加价项不简写。
+ */
+export function fixedMethodBadges(options: readonly DishMethodOption[], groups: readonly DishMethodGroup[]): string[] {
+  const out: string[] = [];
+  for (const g of groups) {
+    if (!g.required) continue;
+    const list = options.filter((o) => o.group === g.name);
+    if (list.length !== 1) continue;
+    const only = list[0]!;
+    if (only.price > 0) continue;
+    if (g.name === '温度' && ['热', '冷', '冰', '常温'].includes(only.name)) out.push(`仅${only.name}`);
+    else out.push(only.name);
+  }
+  return out;
+}
+
 export type MethodChoiceProblem = { code: 'DISH_METHOD_INVALID' | 'DISH_METHOD_GROUP' | 'DISH_METHOD_REQUIRED'; message: string; group?: string };
 
 /**
@@ -223,6 +269,8 @@ export interface DishRow {
   /** 英文名与单位（价目表零点菜品落库时写，迁移 922）：没有为空 */
   nameEn?: string;
   unit?: string;
+  /** 基础规格/容量（如 550ml、330ml/瓶；店主 2027-01-02，迁移 1207）：没有为空 */
+  spec?: string;
   /** 价目分类（管部门营业额、券的适用范围、会员折扣） */
   category: string;
   /** 出品口与小类（点单分类）；slotAssigned 为 false 是后台没设、按默认归的 */
@@ -515,6 +563,8 @@ export interface DishBody {
   roomSet?: RoomSet | null;
   /** 中文单位（店主 2026-12-14 MU33）：不带的不改 */
   unit?: string;
+  /** 基础规格/容量（如 550ml；店主 2027-01-02，迁移 1207）：不带的不改 */
+  spec?: string;
 }
 
 export interface DishSaveResult {

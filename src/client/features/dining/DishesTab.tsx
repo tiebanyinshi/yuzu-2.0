@@ -45,6 +45,7 @@ import {
   dishDraftHowTo,
   dishDraftText,
   filterDishes,
+  fixedMethodBadges,
   inDishPlace,
   pricesText,
   remainingText,
@@ -736,6 +737,7 @@ function DishLine({
 }) {
   const why = editable ? undefined : `没有${DINING_OUTLET_LABELS[d.outlet]}的菜品维护权限`;
   const missing = d.combo.filter((c) => !c.available).map((c) => c.name);
+  const fixedBadges = fixedMethodBadges(d.methodOptions, d.methodGroups);
   const slot = `${DINING_OUTLET_LABELS[d.outlet]}${d.group ? ` · ${d.group}` : ''}`;
   return (
     <li className={cn('grid py-3 xl:py-2.5', ROW_COLS)} data-testid={`dish-row-${d.name}`} data-active={d.active} data-editable={editable}>
@@ -756,6 +758,12 @@ function DishLine({
       </span>
       <p className="flex min-w-0 flex-wrap items-center gap-x-1.5 gap-y-1 xl:order-2">
         <span className={cn('text-[15px] leading-snug font-bold [overflow-wrap:anywhere]', !d.active && 'text-ink-3')}>{d.name}</span>
+        {d.spec && <Badge tone="neutral">{d.spec}</Badge>}
+        {fixedBadges.map((b) => (
+          <Badge key={b} tone="pine">
+            {b}
+          </Badge>
+        ))}
         {d.combo.length > 0 && <Badge tone="lake">套餐</Badge>}
         {missing.length > 0 && (
           <span title={`套餐里的${missing.join('、')}已下架`} data-testid={`dish-combo-missing-${d.name}`}>

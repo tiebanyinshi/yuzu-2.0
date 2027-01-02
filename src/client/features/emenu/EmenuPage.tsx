@@ -10,6 +10,7 @@
 import { memo, useCallback, useEffect, useMemo, useRef, useState, type ReactNode } from 'react';
 import { flushSync } from 'react-dom';
 import { keepPreviousData, useQuery, useQueryClient } from '@tanstack/react-query';
+import { hasSelectableMethods, singleRequiredMethods } from '@shared/dishes';
 import {
   dishBlock,
   EMENU_MAX_LINES,
@@ -376,8 +377,25 @@ export function EmenuPage() {
       if (block) return say(m.dishBlocked(name, blockLabel(block, shown, dish).main));
       if (spec.state === 'unavailable') return say(m.dishBlocked(name, blockLabel('unavailable', shown).main));
       if (spec.state !== 'ok') return say(m.specBlocked(name, spec.state === 'sold_out'));
-      // 有做法、加料的（8.1.17 BW9）：先在右边的抽屉里选，选好了再加
-      if (spec.options) return setOverlay({ kind: 'options', dishId: dish.id, itemId: spec.itemId, open });
+      // 有需要挑选的做法、加料或可换套餐（8.1.17 BW9）：先在右边的抽屉里选，选好了再加；
+      // 若全都是单选项必选组（例如奶茶温度只设了「热」且无糖度/其他标签），直接自动带上入篮，不再多弹一次
+      if (spec.options) {
+        const mustOpen = hasSelectableMethods(spec.options.methods, spec.options.groups) || spec.options.addons.length > 0 || (spec.options.swaps?.length ?? 0) > 0;
+        if (mustOpen) return setOverlay({ kind: 'options', dishId: dish.id, itemId: spec.itemId, open });
+        const picked: PickedOptions = { methods: singleRequiredMethods(spec.options.methods, spec.options.groups).map((o) => o.name), addons: [], swaps: [] };
+        const keys = optionLineKeys(spec.itemId, picked);
+        const mainKey = keys[0]!;
+        const fresh = keys.filter((k) => !cart.some((l) => cartKey(l) === k)).length;
+        if (cart.length + fresh > EMENU_MAX_LINES) return say(m.maxLines);
+        const curOpt = cart.find((l) => cartKey(l) === mainKey);
+        if ((curOpt?.quantity ?? 0) + 1 > 99) return say(m.maxPerDish);
+        if (spec.remaining !== null && cart.filter((l) => l.itemId === spec.itemId).reduce((n, l) => n + l.quantity, 0) + 1 > spec.remaining) return say(m.onlyLeft(name, spec.remaining));
+        setCart((c) => withOptionLines(c, dish.id, spec.itemId, picked));
+        setBump((n) => n + 1);
+        if (from) flyToOrder(from);
+        say(m.added(name, specLabel(spec, shown)));
+        return;
+      }
       const cur = cart.find((l) => cartKey(l) === String(spec.itemId));
       const want = (cur?.quantity ?? 0) + 1;
       if (want > 99) return say(m.maxPerDish);

@@ -56,6 +56,7 @@ interface ItemRow {
   stationId: number | null;
   diningOutlet: string | null;
   diningGroup: string;
+  dishSpec: string;
   dishDeletedAt: string | null;
   catalogKey: string | null;
   catalogManaged: boolean;
@@ -81,7 +82,13 @@ function itemSource(r: ItemRow, priceCode: string | null, clockRules: Pick<Clock
     kind: 'service_item',
     key: String(r.id),
     name: r.name,
-    spec: join([r.category, r.durationMinutes ? `${r.durationMinutes} 分钟` : '', r.catalogCode ? `原编号 ${r.catalogCode}` : '', r.priceMode === 'weight' ? PRICE_MODE_LABELS.weight : '']),
+    spec: join([
+      r.category,
+      r.dishSpec,
+      r.durationMinutes ? `${r.durationMinutes} 分钟` : '',
+      r.catalogCode ? `原编号 ${r.catalogCode}` : '',
+      r.priceMode === 'weight' ? PRICE_MODE_LABELS.weight : '',
+    ]),
     priceText: text,
     prices: r.priceMode === 'open' ? [] : prices,
     // 单双钟与加钟同一个判断（itemClockCategory）：没填时长的按「一钟多少分钟」
@@ -151,7 +158,7 @@ async function readSources(db: Db): Promise<SourceProduct[]> {
   // 钟房规则（单双钟分界、一钟多少分钟）：与加钟入账读的是同一行设置（clockroom.ts loadClockroomRules）
   const clockRules: ClockroomRules = { ...DEFAULT_CLOCKROOM_RULES, ...(await settingRow<Partial<ClockroomRules>>(db, 'clockroom_rules'))?.value };
   const items = await db<ItemRow[]>`
-    SELECT i.id, i.name, i.category, i.price, i.active, i.duration_minutes, i.clock_kind, i.technician_required, i.station_id, i.dining_outlet, i.dining_group,
+    SELECT i.id, i.name, i.category, i.price, i.active, i.duration_minutes, i.clock_kind, i.technician_required, i.station_id, i.dining_outlet, i.dining_group, i.dish_spec,
       i.dish_deleted_at, i.catalog_key, i.catalog_managed, i.catalog_category_code, g.product_category_code AS room_group_product_category_code, i.catalog_code, i.price_mode,
       COALESCE((SELECT json_agg(json_build_object('tier', p.tier, 'price', p.price)) FROM service_item_prices p WHERE p.item_id = i.id), '[]'::json) AS tiers
     FROM service_items i
