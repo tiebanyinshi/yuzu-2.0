@@ -50,6 +50,13 @@ export async function heldCardDeposit(db: Db, memberId: number): Promise<number>
   return row!.held;
 }
 
+/** 押着的这笔押金当初怎么收的：最近一次收的（一位会员同时只押一份，退掉再收的照新的）。写的地方先锁住会员一行再读 */
+export async function cardDepositOrigin(db: Db, memberId: number): Promise<PaymentMethod | null> {
+  const [row] = await db<{ method: PaymentMethod }[]>`
+    SELECT method FROM member_card_deposits WHERE member_id = ${memberId} AND kind = 'receive' ORDER BY id DESC LIMIT 1`;
+  return row?.method ?? null;
+}
+
 /**
  * 这一次发卡该收多少押金（调用方已经锁住会员一行）：名下没有押金、又不是换下在用的卡，按后台设的金额；否则 0。
  * 页面交上来的与此不一致就整笔拒绝，不悄悄多收、少收。

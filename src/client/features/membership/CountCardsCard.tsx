@@ -1,7 +1,7 @@
 // 会员详情「次卡」（v0.7.28 ④，docs/SCHEDULE_FINISH.md 第 5 节，N5 待确认）：
 //   · 这位会员的次卡：能抵什么、剩几次、到哪天、状态；
 //   · 售次卡（前台岗位）：选卡种、收款方式（现金类，记到当班），是收款不是营业额；结账时在结账对话框里「用次卡」；
-//   · 退卡（值班经理以上）：退剩下的次数，默认按售价折算，可以改少；
+//   · 退卡（值班经理以上）：退剩下的次数，默认按售价折算，可以改少；默认照买卡时的方式退，换成别的方式要写原因（JD12）；
 //   · 售卡、退卡动的是钱：超时、断网、回复 500 时结果待确认，在卡片上方查回、按原内容重新提交或作废。
 
 import { useState } from 'react';
@@ -10,6 +10,7 @@ import { Ticket } from 'lucide-react';
 import { COUNT_CARD_SOURCE_LABELS, COUNT_CARD_STATUS_LABELS, countCardTermsText, defaultCountCardRefund, type CountCard, type CountCardType } from '@shared/count-cards';
 import { PAYMENT_METHOD_LABELS, PAYMENT_METHODS, type PaymentMethod } from '@shared/labels';
 import { centsToInput, formatYuan, parseYuan } from '@shared/money';
+import { METHOD_REASON_MAX, refundMethodChanged, refundMethodProblem } from '@shared/refund-method';
 import type { MemberDetail } from '@shared/types';
 import { api, errorMessage, UncertainError } from '../../lib/api';
 import { sendErpOp, type ErpPendingOp } from '../../lib/erpPending';
@@ -202,7 +203,10 @@ function RefundDialog({ card, onClose, onDone }: { card: CountCard; onClose: () 
   const toast = useToast();
   const max = defaultCountCardRefund(card);
   const [amount, setAmount] = useState(centsToInput(max));
-  const [method, setMethod] = useState<PaymentMethod>('cash');
+  // 默认照买卡时的方式退，换成别的要写原因（JD12，@shared/refund-method）；旧次卡期初导入的查不到，任选
+  const origin = card.paymentMethod;
+  const [method, setMethod] = useState<PaymentMethod>(origin ?? 'cash');
+  const [methodReason, setMethodReason] = useState('');
   const [ref, setRef] = useState('');
   const [reason, setReason] = useState('');
   const [key, setKey] = useState(uuid);
@@ -213,8 +217,10 @@ function RefundDialog({ card, onClose, onDone }: { card: CountCard; onClose: () 
     setError(null);
   });
   const cents = parseYuan(amount);
+  const choice = { origin, method, amount: cents ?? 0 };
+  const methodProblem = refundMethodProblem({ ...choice, reason: methodReason });
   const amountOk = cents !== null && cents >= 0 && cents <= max;
-  const ok = amountOk && reason.trim().length >= 2 && (cents === 0 || method === 'cash' || ref.trim().length >= 2);
+  const ok = amountOk && reason.trim().length >= 2 && (cents === 0 || method === 'cash' || ref.trim().length >= 2) && !methodProblem;
   const submit = async () => {
     if (cents === null) return;
     setBusy(true);
@@ -224,7 +230,15 @@ function RefundDialog({ card, onClose, onDone }: { card: CountCard; onClose: () 
         key,
         type: 'count_card_refund',
         url: `/api/count-cards/${card.id}/refund`,
-        body: { clientKey: key, expectedVersion: card.version, amount: cents, method, ref: ref.trim(), reason: reason.trim() },
+        body: {
+          clientKey: key,
+          expectedVersion: card.version,
+          amount: cents,
+          method,
+          ref: ref.trim(),
+          reason: reason.trim(),
+          ...(refundMethodChanged(choice) ? { methodReason: methodReason.trim() } : {}),
+        },
         summary: `${card.memberName} 退「${card.name}」剩 ${card.remaining} 次，退 ${formatYuan(cents)}（${PAYMENT_METHOD_LABELS[method]}）`,
         staffName: session.staff.displayName,
       });
@@ -249,7 +263,7 @@ function RefundDialog({ card, onClose, onDone }: { card: CountCard; onClose: () 
       open
       onClose={onClose}
       title={`退卡：${card.name}`}
-      description={`剩 ${card.remaining} / ${card.totalUses} 次；最多退 ${formatYuan(max)}（售价 × 剩下次数 ÷ 总次数），可以改少。现金从你当班的钱箱退，扫码、银行卡在商户后台原路退回后填退款单号。`}
+      description={`剩 ${card.remaining} / ${card.totalUses} 次；最多退 ${formatYuan(max)}（售价 × 剩下次数 ÷ 总次数），可以改少。${origin ? `买的时候是${PAYMENT_METHOD_LABELS[origin]}付的，默认照${PAYMENT_METHOD_LABELS[origin]}退，换成别的方式要写原因。` : ''}现金从你当班的钱箱退，扫码、银行卡在商户后台原路退回后填退款单号。`}
       footer={
         <div className="flex justify-end gap-2">
           <Button variant="ghost" onClick={onClose} disabled={busy}>
@@ -268,6 +282,18 @@ function RefundDialog({ card, onClose, onDone }: { card: CountCard; onClose: () 
         <Field label="退款方式">
           <MethodPicker value={method} onChange={setMethod} />
         </Field>
+        {refundMethodChanged(choice) && (
+          <Field label="换方式的原因（必填）" htmlFor="count-card-refund-method-reason" error={methodProblem}>
+            <Input
+              id="count-card-refund-method-reason"
+              value={methodReason}
+              maxLength={METHOD_REASON_MAX}
+              onChange={(e) => setMethodReason(e.target.value)}
+              placeholder="例如 客人的卡注销了"
+              data-testid="count-card-refund-method-reason"
+            />
+          </Field>
+        )}
         {method !== 'cash' && (
           <Field label={method === 'other' ? '怎么退的（必填）' : '退款单号（必填）'} htmlFor="count-card-refund-ref">
             <Input id="count-card-refund-ref" value={ref} maxLength={64} onChange={(e) => setRef(e.target.value)} />

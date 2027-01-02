@@ -11,7 +11,7 @@
 //
 // 锁：收款先取操作编号的咨询锁（`pay_terminal`，与「确认作废」串行）→ 经办人的班次（共享锁，与结账、充值一样）→ 写交易（新行）；
 // 查询、撤单、原路退回只锁交易一行（`FOR UPDATE`），对外调用都在事务外；入账在结账 / 充值原来的锁之后锁交易行（几笔按 id 升序）；
-// 反结账在结账单之后锁它用过的交易（id 升序）；退款单在结账单之后锁原路退回的交易（id 升序）。
+// 反结账在结账单之后锁它用过的交易（id 升序），再锁在这张单上抵掉的外出 / 离场预付用的那几笔扫码（id 升序）；退款单在结账单之后锁原路退回的交易（id 升序）。
 
 import type { FastifyInstance } from 'fastify';
 import { z } from 'zod';
@@ -624,6 +624,28 @@ export async function releasePayTxs(tx: Tx, kind: PayPurpose, targetId: number, 
   return rows.length;
 }
 
+/**
+ * 反结账：外出、团员离场时扫码收、在这张结账单上抵掉的预付，那笔扫码也回到「没入账」（CW23）——交易记的是被那次外出 / 离场用掉，
+ * 上面按结账单找不到它。只解开整笔钱都抵在这张单上、也没退过的；预付那几行不动（各种预付反结账以后都不回到押着）。
+ * 一笔扫码由几张手牌分着用、还有别的手牌的份的不解开：没入账的是整笔退，会把别人那份也退掉，或者退两次。
+ * 同一张手牌上一次抵掉、那张单已经反结账的不算还在用：那时解开过，才能又拿来付这一次
+ */
+export async function releasePrepayTxs(tx: Tx, checkoutId: number, staffId: number, note: string): Promise<void> {
+  const rows = await tx<{ id: number; kind: PayConsumeKind; targetId: number }[]>`
+    SELECT t.id, t.consumed_kind AS kind, t.consumed_id AS target_id FROM pay_transactions t
+    WHERE t.id IN (SELECT pay_tx_id FROM tag_deposits WHERE checkout_id = ${checkoutId} AND pay_tx_id IS NOT NULL)
+      AND t.consumed_kind IN ('away_lock', 'team_leave') AND t.refund_cents = 0
+      AND NOT EXISTS (
+        SELECT 1 FROM tag_deposits o LEFT JOIN checkouts oc ON oc.id = o.checkout_id
+        WHERE o.pay_tx_id = t.id AND o.checkout_id IS DISTINCT FROM ${checkoutId}
+          AND (oc.status IS DISTINCT FROM 'voided' OR o.visit_id NOT IN (SELECT visit_id FROM tag_deposits WHERE checkout_id = ${checkoutId} AND pay_tx_id = t.id)))
+    ORDER BY t.id FOR UPDATE OF t`;
+  for (const r of rows) {
+    await tx`UPDATE pay_transactions SET consumed_kind = NULL, consumed_id = NULL, updated_at = now() WHERE id = ${r.id}`;
+    await tx`INSERT INTO pay_tx_events (tx_id, action, kind, target_id, note, staff_id) VALUES (${r.id}, 'release', ${r.kind}, ${r.targetId}, ${note.slice(0, 200)}, ${staffId})`;
+  }
+}
+
 // ───────────────────────── 原路退回 ─────────────────────────
 
 const refundNo = (id: string | number) => `YZR${dateStamp(new Date())}${String(id).padStart(8, '0')}${noTail()}`;
@@ -691,10 +713,11 @@ export async function refundLinkedDeposit(tx: Tx, a: { txId: number; amountCents
 export async function queueCheckoutRefund(tx: Tx, a: { checkoutId: number; provider: string; amountCents: number; reason: string; refundId: number; staffId: number }): Promise<number[]> {
   // CX12：替留下的手牌先付的那部分（押着的、或已在那张手牌结账时抵掉的）不是这张结账单的钱，不能从这里退；
   // 单独退掉的预付已经算进 refund_cents，不再扣（多出的原路退回也算进了 refund_cents，这里照旧扣着：少退不多退）
+  // 只扣这张结账单替别人付的：反结账解开、又挂到这张单上的扫码，名下还留着原来那张外出 / 离场的预付（抵在作废的单上），那不是别人的钱
   const txs = await tx<{ id: number; amountCents: number; refundCents: number; stayCents: number }[]>`
     SELECT t.id, t.amount_cents, t.refund_cents,
            (SELECT COALESCE(sum(d.amount), 0) FROM tag_deposits d
-            WHERE d.pay_tx_id = t.id AND (d.status = 'held' OR d.refund_kind = 'checkout'))::bigint AS stay_cents
+            WHERE d.pay_tx_id = t.id AND d.paid_in_checkout_id = ${a.checkoutId} AND (d.status = 'held' OR d.refund_kind = 'checkout'))::bigint AS stay_cents
     FROM pay_transactions t
     WHERE t.consumed_kind = 'checkout' AND t.consumed_id = ${a.checkoutId} AND t.provider = ${a.provider} ORDER BY t.id FOR UPDATE OF t`;
   let left = a.amountCents;

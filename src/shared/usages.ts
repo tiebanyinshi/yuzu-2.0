@@ -419,6 +419,32 @@ export function usageEstimate(minutes: number, v: PricingEstimate): number {
   return usageFee(minutes, v, v.hourPrice).amount + v.openFee;
 }
 
+/** 规则页改了计费、此刻还开着会跟着变的一间（店主 2027-01-02，JD13）；charged 为否是计费去掉了，不再收房费 */
+export interface UsageRepriced {
+  usageId: number;
+  spaceCode: string;
+  businessType: string;
+  /** 已开多久（分钟） */
+  minutes: number;
+  charged: boolean;
+}
+
+/** 保存「派对房等：开单即占用」的回包：保存以后的规则；repriced 是还开着、会跟着变的那几间，没有的不带 */
+export interface UsageRulesSaved extends UsageRules {
+  repriced?: UsageRepriced[];
+}
+
+/** 改价提醒（JD13）：「这几间还开着，会按新价收：派对房 X301（已开 1 小时 55 分）」；max 是最多写几间（提示条里用），多的写「等 N 间」 */
+export function repricedNotes(list: readonly UsageRepriced[], max = Infinity): string[] {
+  const line = (what: string, rooms: readonly UsageRepriced[]) => {
+    const names = rooms.slice(0, max).map((r) => `${r.businessType} ${r.spaceCode}（已开 ${durationText(r.minutes)}）`);
+    return `这几间还开着，${what}：${names.join('、')}${rooms.length > max ? `等 ${rooms.length} 间` : ''}`;
+  };
+  const charged = list.filter((r) => r.charged);
+  const free = list.filter((r) => !r.charged);
+  return [...(charged.length ? [line('会按新价收', charged)] : []), ...(free.length ? [line('去掉计费以后不再收房费', free)] : [])];
+}
+
 /** 计费说明：「每小时 ¥X，起步 60 分钟，之后每 30 分钟计一次」 */
 export function pricingText(v: PricingEstimate, yuan: (cents: number) => string): string {
   const open = v.openFee > 0 ? `，开台费 ${yuan(v.openFee)}` : '';

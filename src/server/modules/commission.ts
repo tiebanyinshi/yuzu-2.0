@@ -9,7 +9,10 @@ import { z } from 'zod';
 import { PRICE_TIERS, type PriceTier } from '@shared/catalog';
 import {
   boardUnitOf,
+  commissionMinutes,
   DEFAULT_COMMISSION_RULES,
+  isHalfClock,
+  isV3Commission,
   lineCommission,
   MAX_CLOCK_BOARD_RATE,
   MAX_MINUTE_BOARDS,
@@ -17,6 +20,7 @@ import {
   MAX_RATE_BP,
   sessionMinutes,
   splitMinutes,
+  type CommissionClock,
   type CommissionRules,
   type CommissionSettings,
   type CommissionVersion,
@@ -89,7 +93,7 @@ export async function commissionSettings(db: Db): Promise<CommissionSettings> {
   };
 }
 
-export interface CommissionLine {
+export interface CommissionLine extends CommissionClock {
   sign: 1 | -1;
   checkoutId: number;
   checkoutNo: string;
@@ -121,13 +125,10 @@ export interface CommissionLine {
   duration: number | null;
   /** 明细显式计划时长（迁移 686：双钟加单钟半时长等）；空时按 duration × quantity */
   plannedMinutes?: number | null;
-  /** 钟单的上下钟时刻（没上钟为空） */
-  startedAt: string | null;
-  endedAt: string | null;
-  /** 包房终端暂停计时（迁移 990）：钟单暂停过的秒数（已结束的几次；下钟、结账时正在暂停的那一次已经并进来）。不按分钟的不用 */
-  pausedSeconds?: number | null;
-  /** 后台审批补录时长（迁移 1074，方案 B）：仅当原始实际分钟为 0 时按最新补录分钟计提 */
-  adjustedMinutes?: number | null;
+  /** 单双钟加钟选择（迁移 686）：single 且分钟比项目时长短的是半个钟（isHalfClock，JD3） */
+  clockExtendMode?: string | null;
+  // 钟单的上下钟时刻（没上钟为空）、暂停过的秒数（迁移 990：已结束的几次；下钟、结账时正在暂停的那一次已经并进来）、
+  // 计划分钟、负责人最后一次补录 / 改小的分钟（迁移 1074）都在 CommissionClock 里，怎么用见 commissionMinutes
 }
 
 /**
@@ -153,8 +154,8 @@ export async function settledTechnicianLines(db: Db, from: string, to: string): 
     SELECT k.sign, k.id AS checkout_id, k.checkout_no, k.created_at AS checkout_at, k.business_date::text AS business_date,
            h.code AS tag_code, l.technician_id, l.item_id, l.name, l.tier, l.quantity, l.amount, l.call_type,
            l.clock_extension AS extension, l.tech_star AS star, k.store_id::int AS store_id,
-           l.id AS line_id, l.session_id, ${itemSpecColumns(db)}, l.planned_minutes, s.started_at, s.ended_at, s.paused_seconds,
-           da.adjusted_minutes
+           l.id AS line_id, l.session_id, ${itemSpecColumns(db)}, l.planned_minutes, l.clock_extend_mode, s.started_at, s.ended_at, s.paused_seconds,
+           s.minutes AS session_planned, da.adjusted_minutes
     FROM k JOIN checkout_bills cb ON cb.checkout_id = k.id
     JOIN bill_lines l ON l.bill_id = cb.bill_id AND l.posted_at <= k.created_at AND (l.voided_at IS NULL OR l.voided_at > k.created_at)
     JOIN visits v ON v.id = cb.visit_id JOIN hand_tags h ON h.id = v.tag_id
@@ -176,9 +177,10 @@ const plannedOf = (l: CommissionLine) => l.plannedMinutes ?? (l.duration ? l.dur
 
 /**
  * 每条明细的实际分钟（12.08，docs/TECH_COMMISSION_1208.md 第 4.2 节）：同一次结账（或冲回）、同一张钟单的几条明细按计划分钟分钟单的实际分钟（TK6）；
- * 没有钟单的按计划分钟（TK7）；冲回与结账用同一份分钟数（同一张钟单、同样的几条明细）
+ * 没有钟单的按计划分钟（TK7）；冲回与结账用同一份分钟数（同一张钟单、同样的几条明细）。
+ * cap：这一条用的规则要不要超时封顶（JD2）；不给就是不封顶的分钟
  */
-export function lineMinutes(lines: readonly CommissionLine[]): (number | null)[] {
+export function lineMinutes(lines: readonly CommissionLine[], cap: (l: CommissionLine) => boolean = () => false): (number | null)[] {
   const out: (number | null)[] = lines.map((l) => (l.sessionId === null ? plannedOf(l) : null));
   const groups = new Map<string, number[]>();
   lines.forEach((l, i) => {
@@ -189,10 +191,8 @@ export function lineMinutes(lines: readonly CommissionLine[]): (number | null)[]
   });
   for (const idx of groups.values()) {
     const first = lines[idx[0]!]!;
-    const rawActual = sessionMinutes(first.startedAt, first.endedAt, first.checkoutAt, first.pausedSeconds ?? 0);
-    const actual = rawActual === 0 && first.adjustedMinutes != null ? Number(first.adjustedMinutes) : rawActual;
     const split = splitMinutes(
-      actual,
+      commissionMinutes(first, first.checkoutAt, cap(first)).minutes,
       idx.map((i) => plannedOf(lines[i]!) ?? 0),
     );
     idx.forEach((i, k) => (out[i] = split[k]!));
@@ -238,9 +238,12 @@ export async function withCommission(db: Db, lines: CommissionLine[]) {
   const all = await versions(db);
   const byStore = new Map<number, VersionRow[]>();
   const listOf = (store: number) => byStore.get(store) ?? byStore.set(store, storeVersions(all, store)).get(store)!;
+  const ruleOf = (l: CommissionLine) => rulesAt(listOf(Number(l.storeId)), new Date(l.checkoutAt));
+  const capped = (l: CommissionLine) => isV3Commission(ruleOf(l).rules);
   const minutes = lineMinutes(lines);
+  const billed = lineMinutes(lines, capped);
   const computed = lines.map((l, i) => {
-    const { rules, versionId } = rulesAt(listOf(Number(l.storeId)), new Date(l.checkoutAt));
+    const { rules, versionId } = ruleOf(l);
     const c = lineCommission(rules, {
       itemId: l.itemId,
       roomGroupId: l.roomGroupId ?? null,
@@ -250,7 +253,8 @@ export async function withCommission(db: Db, lines: CommissionLine[]) {
       callType: l.callType,
       star: l.star,
       category: l.category,
-      minutes: minutes[i],
+      minutes: billed[i],
+      halfClock: isHalfClock(l),
     });
     return { l, versionId, c, perMinute: !!rules.perMinute, minutes: minutes[i] ?? null };
   });
@@ -263,8 +267,8 @@ export async function withCommission(db: Db, lines: CommissionLine[]) {
     let base = c.base;
     let bonus = c.bonus;
     let formula = c.formula;
-    const usedAdjusted = perMinute && c.minutes !== null && l.sessionId !== null && l.adjustedMinutes != null && sessionMinutes(l.startedAt, l.endedAt, l.checkoutAt, l.pausedSeconds ?? 0) === 0;
-    if (usedAdjusted) formula = `${formula}（补录时长 ${Number(l.adjustedMinutes)} 分钟）`;
+    // 分钟不是照实际算的（补录、改小、超时封顶），在计算式后面写明；不按分钟算的（按钟固定、没归板块）不写
+    if (perMinute && c.minutes !== null && l.sessionId !== null) formula += commissionMinutes(l, l.checkoutAt, capped(l)).why;
     let call: CallCommission | null = null;
     if (perMinute && l.callType === 'call') {
       const suggested = c.base + c.bonus;
@@ -341,7 +345,7 @@ export const CommissionInput = z.object({
     stars: z.record(z.string().regex(/^([1-9]|10)$/, '星级应为 1–10'), baseInput).default({}),
     // 12.08：按分钟（实际分钟 × 板块单价）；不填照原来的规则
     perMinute: perMinuteInput.nullable().default(null),
-    calcVersion: z.union([z.literal(1), z.literal(2)]).optional(),
+    calcVersion: z.union([z.literal(1), z.literal(2), z.literal(3)]).optional(),
   }),
   note: z.string().trim().max(100, '说明最多 100 字').default(''),
 });
@@ -414,8 +418,9 @@ export function registerCommissionRoutes(app: FastifyInstance, deps: Deps) {
         }
         perMinute = { ...perMinute, boards: normalizedBoards, categoryIds: catIds, categories: cats };
       }
-      // 新保存的版本显式打上 calcVersion: 2（按板块扩钟叠加 callBonus + 两档优先序），历史版本不改写
-      const savedRules: CommissionRules = { ...rules, perMinute, calcVersion: 2 };
+      // 新保存的版本一律用最新的算法 calcVersion: 3（2 是按板块扩钟叠加 callBonus + 两档优先序，3 再加超时封顶、加单钟算半钟，店主 2027-01-02 JD2、JD3），
+      // 不看页面带来的是几；历史版本不改写，已经结了的照旧算
+      const savedRules: CommissionRules = { ...rules, perMinute, calcVersion: 3 };
       // 生效时间用应用的时钟：结账时刻（checkouts.created_at）也是应用的时钟记的，按它取规则。原来用数据库的 now()，
       // 数据库的时钟比应用慢时（例如跑在时钟漂移的虚拟机里），刚结的钟会被算成改规则之后结的（Codex 在 main v0.7.20 复测首轮）
       const effectiveAt = new Date();

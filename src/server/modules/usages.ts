@@ -47,7 +47,10 @@ import {
   type UsageBoardSpace,
   type UsageDetail,
   type UsagePricing,
+  type UsageRepriced,
   type UsageRules,
+  type UsageRulesSaved,
+  usageMinutes,
 } from '@shared/usages';
 import { netcafeIndicator, type NetcafeReport } from '@shared/netcafe-monitor';
 import { onNetcafeOpen } from './netcafe-power';
@@ -77,7 +80,7 @@ import { leisureExclusiveTypesOf, loadPlayPass, zeroForPlayPass } from './play-p
 import { leaveUsages, locateUsage } from './locations';
 import { ctxOf } from '../lib/context';
 import { clockIn } from '../lib/dates';
-import { saveRuleSetting } from '../lib/rule-settings';
+import { sameJson, saveRuleSetting } from '../lib/rule-settings';
 import { settingRow } from '../lib/store-settings';
 import { currentStoreId } from '../lib/store-context';
 import { sharedRead } from '../lib/shared-read';
@@ -153,7 +156,48 @@ const RulesInput = z.object({
   leisureTypes: z.array(z.string().trim().min(1).max(MAX_BUSINESS_TYPE)).max(20).optional(),
 });
 
-async function saveUsageRules(deps: Deps, raw: unknown, ctx: OpContext) {
+/** 提交的与当前的合成保存以后的规则：没带的保留原来的；不再是开单即占用的业态，计费一起去掉。保存与保存前查看用同一份 */
+function mergeUsageRules(cur: UsageRules, next: z.output<typeof RulesInput>): UsageRules {
+  const leisure = [...new Set(next.leisureTypes ?? cur.leisureTypes ?? [])].filter((t) => next.businessTypes.includes(t));
+  return {
+    businessTypes: next.businessTypes,
+    pricing: Object.fromEntries(Object.entries(next.pricing ?? cur.pricing).filter(([t]) => next.businessTypes.includes(t))),
+    ...(leisure.length ? { leisureTypes: leisure } : {}),
+  };
+}
+
+/**
+ * 店主 2027-01-02（JD13）：没进价格表的计时房结束时才照此刻的计费算，开着时改了价，整段照新价收（算法不改、也不拦）。
+ * 这里列出计费从 before 改成 after 以后，还开着、会跟着变的那几间，只看本店：开单时记了价格表快照的、照价目表「轰趴房」那几档收的不在内。
+ * 比的是真正算钱的几样（每小时价、起步、计费单位、加钟、套餐、开台费），换一个同价的收银项目不算改价。只读，不加锁
+ */
+async function repricedUsages(db: Db, before: UsageRules, after: UsageRules): Promise<UsageRepriced[]> {
+  const was = await usagePricingViews(db, before);
+  const now = await usagePricingViews(db, after);
+  // 设了计费、收银项目却停用了的取不到价：结束时会拒绝，单算一种
+  const terms = (rules: UsageRules, views: Map<string, UsagePricingView>, type: string) => {
+    const v = views.get(type);
+    return v ? { ...v, itemName: '' } : pricingOf(rules, type) && 'stopped';
+  };
+  const changed = [...new Set([...Object.keys(before.pricing), ...Object.keys(after.pricing)])].filter((t) => {
+    const next = terms(after, now, t);
+    return next !== 'stopped' && !sameJson(terms(before, was, t), next);
+  });
+  if (!changed.length) return [];
+  const at = Date.now();
+  return (await readUsages(db, { openOnly: true }))
+    .filter((u) => changed.includes(u.businessType) && !u.price && !u.catalog)
+    .map((u) => ({ usageId: u.id, spaceCode: u.spaceCode, businessType: u.businessType, minutes: usageMinutes(u, at), charged: now.has(u.businessType) }));
+}
+
+/** 保存前先看：这样改，此刻还开着的哪几间会跟着变（只读，什么都不存） */
+async function previewRepricedUsages(db: Db, raw: unknown): Promise<UsageRepriced[]> {
+  const next = parse(RulesInput, raw);
+  const cur = await loadUsageRules(db);
+  return repricedUsages(db, cur, mergeUsageRules(cur, next));
+}
+
+async function saveUsageRules(deps: Deps, raw: unknown, ctx: OpContext): Promise<UsageRulesSaved> {
   const next = parse(RulesInput, raw);
   if (next.pricing) {
     for (const [type, p] of Object.entries(next.pricing)) {
@@ -168,16 +212,17 @@ async function saveUsageRules(deps: Deps, raw: unknown, ctx: OpContext) {
       }
     }
   }
-  await saveRuleSetting(
+  let before!: UsageRules;
+  const saved = await saveRuleSetting(
     deps.sql,
     'usage_rules',
     loadUsageRules,
     async (cur, tx) => {
-      const pricing = next.pricing ?? cur.pricing;
-      // 不再是开单即占用的业态，计费一起去掉
-      const leisure = [...new Set(next.leisureTypes ?? cur.leisureTypes ?? [])].filter((t) => next.businessTypes.includes(t));
+      before = cur;
+      const after = mergeUsageRules(cur, next);
+      const leisure = after.leisureTypes ?? [];
       for (const type of leisure) {
-        const p = pricing[type];
+        const p = after.pricing[type];
         if (p && p.feeItemId === p.openFeeItemId) throw badRequest(`「${type}」计时项目不能再收开台费，请选「不收开台费」或独立的开台项目`);
       }
       // 一种业态只能是房间或台位（店主 2026-12-10）：新设成台位的与房态房型树「台位」同一条核对
@@ -197,15 +242,13 @@ async function saveUsageRules(deps: Deps, raw: unknown, ctx: OpContext) {
           throw conflict('USAGE_TYPE_IS_WORMHOLE', `「${both.join('」「')}」在虫洞房型「${hit.name}」里，是虫洞位；要按开房计时开，先在「房间 → 房型与房价」把它从这个房型里去掉`);
         }
       }
-      return {
-        businessTypes: next.businessTypes,
-        pricing: Object.fromEntries(Object.entries(pricing).filter(([t]) => next.businessTypes.includes(t))),
-        ...(leisure.length ? { leisureTypes: leisure } : {}),
-      };
+      return after;
     },
     ctx,
   );
-  return loadUsageRules(deps.sql);
+  // 存好以后再看哪几间还开着，不占着规则设置的锁
+  const repriced = await repricedUsages(deps.sql, before, saved);
+  return { ...(await loadUsageRules(deps.sql)), ...(repriced.length ? { repriced } : {}) };
 }
 
 /** 业态的计费（没设为空） */
@@ -1389,6 +1432,8 @@ export function registerUsageRoutes(app: FastifyInstance, deps: Deps) {
     const rules = await loadUsageRules(sql);
     return usageRulePrices(sql, rules.businessTypes, rules.leisureTypes ?? []);
   });
+  // JD13：保存前先看，这样改会影响此刻还开着的哪几间（只读）
+  app.post('/api/admin/usage-rules/open', { preHandler: guard('settings.manage') }, async (req) => previewRepricedUsages(sql, req.body));
   app.put('/api/admin/usage-rules', { preHandler: guard('settings.manage') }, async (req) => {
     if (!req.body || typeof req.body !== 'object') throw badRequest('请选择业态');
     return saveUsageRules(deps, req.body, ctxOf(req));
