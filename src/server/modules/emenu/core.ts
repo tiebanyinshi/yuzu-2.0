@@ -740,7 +740,6 @@ export async function placeEmenuOrder(deps: Deps, raw: unknown, from: OpContext)
   const input = parse(OrderInput, raw);
   const rules = await loadEmenuRules(deps.sql);
   if (!rules.enabled || !(await loadDiningRules(deps.sql)).enabled) throw disabledError();
-  const itemIds = input.lines.map((l) => l.itemId);
   // 同一道菜、同一个规格、同样的做法、同样的单品备注、配在同一道菜上的合成一行（备注或做法不同的另起一行）
   const lineKeys = input.lines.map(
     (l) =>

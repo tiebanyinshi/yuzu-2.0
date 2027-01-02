@@ -98,7 +98,7 @@ export const sessionOfResume = (table: Pick<TabletTable, 'id'>, info: TabletResu
 // ───────────────────────── 拒绝了写在哪 ─────────────────────────
 
 /** 桌变了、手牌已经下过单换不了、上一次没回话的刚确认：这个弹窗接着填也没用，关掉、刷新、写在选桌页上 */
-const CLOSES = new Set(['TAG_LOCKED', 'SETTLED']);
+const CLOSES = new Set(['TAG_LOCKED', 'settled']);
 const ABOUT_TAG = new Set(['VISIT_CLOSED', 'BILL_LOCKED']);
 
 /** 门店系统的拒绝写在哪：密码那一格、手牌那一格、选桌页上（关掉弹窗），别的写在弹窗里 */

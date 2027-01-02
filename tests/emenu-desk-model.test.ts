@@ -117,8 +117,8 @@ describe('一张桌', () => {
 it('拒绝写在哪：密码格、手牌格、选桌页上、弹窗里', () => {
   expect(['PIN_INVALID', 'PIN_LOCKED', 'PIN_NO_PERMISSION'].map(errorPlace)).toEqual(['pin', 'pin', 'pin']);
   expect(['TAG_NOT_IN_STORE', 'TAG_AWAY_LOCKED', 'TAG_SEATED', 'TAG_AMBIGUOUS', 'TAG_CHANGED', 'VISIT_CLOSED', 'BILL_LOCKED'].map(errorPlace)).toEqual(Array(7).fill('tag'));
-  expect(['TABLE_TAG_CHANGED', 'TABLE_CASHIER_OPENED', 'TABLE_DIRTY', 'TABLE_IS_ROOM', 'TAG_LOCKED', 'SETTLED'].map(errorPlace)).toEqual(Array(6).fill('table'));
-  expect(['UNKNOWN', 'WAITING', 'UNSAVED', 'NOTHING_CHANGED'].map(errorPlace)).toEqual(Array(4).fill('form'));
+  expect(['TABLE_TAG_CHANGED', 'TABLE_CASHIER_OPENED', 'TABLE_DIRTY', 'TABLE_IS_ROOM', 'TAG_LOCKED', 'settled'].map(errorPlace)).toEqual(Array(6).fill('table'));
+  expect(['unknown', 'waiting', 'unsaved', 'NOTHING_CHANGED'].map(errorPlace)).toEqual(Array(4).fill('form'));
 });
 
 it('数字键盘：接着按、退格、清空、到头不再加；人数第一个数字盖掉原来的', () => {
@@ -156,7 +156,7 @@ describe('清台、改人数的结果待确认', () => {
 
   it('没回话：留着，同样的再按一次用同一个编号；这时密码错也不能当没清', async () => {
     post.mockRejectedValueOnce(new UncertainError('timeout'));
-    expect(await runDeskOp('clear', 9, { sessionId: 5 }, '246810')).toMatchObject({ ok: false, code: 'UNKNOWN' });
+    expect(await runDeskOp('clear', 9, { sessionId: 5 }, '246810')).toMatchObject({ ok: false, code: 'unknown' });
     const key = loadAnyDeskOp('clear')!.key;
     post.mockRejectedValueOnce(new ApiError(403, 'PIN_INVALID', '点单密码不正确'));
     expect(await runDeskOp('clear', 9, { sessionId: 5 }, '000000')).toMatchObject({ ok: false, code: 'PIN_INVALID' });
@@ -171,9 +171,9 @@ describe('清台、改人数的结果待确认', () => {
     await runDeskOp('edit', 9, { sessionId: 5, guests: 3 }, '246810');
     const key = loadAnyDeskOp('edit')!.key;
     post.mockRejectedValueOnce(new UncertainError('network'));
-    expect(await runDeskOp('edit', 10, { sessionId: 6, guests: 4 }, '246810')).toMatchObject({ code: 'WAITING' });
+    expect(await runDeskOp('edit', 10, { sessionId: 6, guests: 4 }, '246810')).toMatchObject({ code: 'waiting' });
     post.mockResolvedValueOnce({ tableName: 'A1' });
-    expect(await runDeskOp('edit', 10, { sessionId: 6, guests: 4 }, '246810')).toMatchObject({ code: 'SETTLED' });
+    expect(await runDeskOp('edit', 10, { sessionId: 6, guests: 4 }, '246810')).toMatchObject({ code: 'settled' });
     expect(bodies().every((b) => b.url === '/api/emenu/tables/9/edit' && b.clientKey === key && b.guests === 3)).toBe(true);
     expect(loadAnyDeskOp('edit')).toBeNull();
   });
@@ -199,7 +199,7 @@ describe('清台、改人数的结果待确认', () => {
 
   it('平板存不下记录：不发', async () => {
     vi.stubGlobal('localStorage', { getItem: () => null, setItem: () => undefined, removeItem: () => undefined });
-    expect(await runDeskOp('clear', 9, { sessionId: 5 }, '246810')).toMatchObject({ code: 'UNSAVED' });
+    expect(await runDeskOp('clear', 9, { sessionId: 5 }, '246810')).toMatchObject({ code: 'unsaved' });
     expect(post).not.toHaveBeenCalled();
   });
 });

@@ -12,7 +12,7 @@ export { assertTableNotClosedBy, assertVisitNotClosedBy, recentBillChanges } fro
 export { sweepRiskAlerts } from './guest';
 export { derivedKey } from './guest-tx';
 export { loadGuestRules } from './guest-read';
-export { assertVisitWritable, awayLockBriefOf, sweepAwayLocks } from './away-lock';
+export { assertNotAwayLocked, assertVisitWritable, awayLockBriefOf, sweepAwayLocks } from './away-lock';
 export { holdersOf, registerCashierRequestRoutes, sweepCashierRequests } from './cashier-requests';
 export { FREE_FRUIT_REASON, freeLineDue, insertAutoDiscount } from './line-discounts';
 // 2026-12-27 收银台优惠权限重构（WCP 四层级 + 每单总额统一池）：授权校验与桌台结账共用统一池核算
@@ -29,6 +29,7 @@ export { withMasterCardSyncLock } from './master-tags-lock';
 
 /** 前台挂账（bills.ts）按需加载：钟房的派钟、加钟、换项目要用，静态引用会与钟房绕成环 */
 export const loadBills = () => import('./bills');
+export type { DeliverTable, PostOptions } from './bills';
 
 /** 前台的查回、确认作废（visits.ts）按需加载：8.2.8 餐厅入口登记进餐的「结果待确认」按餐厅的权限查回 */
 export const loadVisitOps = () => import('./visits');

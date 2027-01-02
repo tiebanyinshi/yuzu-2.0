@@ -846,11 +846,13 @@ describe('下单', () => {
     expect((await order(lines, 16400, { key, table: 'a01', guests: 3, avoid: ['少辣', '不加香菜'], serve: '慢起', customNote: ' 老人牙口不好 ', pin: wrongPin(clerkPin) })).body.error.code).toBe(
       'PIN_INVALID',
     );
-    // 已下单里看得到；别的渠道点的也在
+    // 已下单里看得到（输点单密码）；别的渠道点的也在
     await api(ctx.app, ctx.clerk, 'POST', '/api/dining/orders', { clientKey: randomUUID(), visitId: visit.A8001, lines: [{ itemId: item['龙虾班尼迪蛋'], quantity: 1 }], expectedTotal: 4200 });
-    const g = (await api(ctx.app, pad, 'GET', '/api/emenu/guest?tag=A8001')).body;
-    expect(g.ordered.map((l: { name: string }) => l.name)).toEqual(['砂锅焗溪鳗（大份）', '华夫牛角', '龙虾班尼迪蛋']);
-    expect(g.orderedTotal).toBe(20600);
+    const g = (await api(ctx.app, pad, 'POST', '/api/emenu/ordered', { pin: clerkPin, visitId: visit.A8001, tagCode: 'A8001', tableName: 'A01' })).body;
+    expect(g.tag.lines.map((l: { name: string }) => l.name)).toEqual(['砂锅焗溪鳗（大份）', '华夫牛角', '龙虾班尼迪蛋']);
+    expect(g.tag).toMatchObject({ total: 20600, due: 20600 });
+    // 不输密码只知道是哪张牌
+    expect((await api(ctx.app, pad, 'GET', '/api/emenu/guest?tag=A8001')).body).toMatchObject({ tagCode: 'A8001', ordered: [], orderedTotal: 0 });
   });
 
   it('各种拒绝：价格变了、沽清、不在电子菜单、不在时段、桌号、手牌换了人、备注选项、格式', async () => {
@@ -1014,10 +1016,9 @@ describe('结果待确认', () => {
   });
 });
 
-describe('不要点单密码（8.0.15，默认）', () => {
-  it('默认不要密码、字是放大的一档；设置能开能关，规则中心看得到', async () => {
-    expect(DEFAULT_EMENU_RULES).toMatchObject({ requirePin: false, textSize: 'large' });
-    // 前面的用例为了测密码把它打开了
+describe('关掉点单密码（8.0.15；店主 2027-01-02 MX4 起默认要）', () => {
+  it('默认要密码、字是放大的一档；设置能开能关，规则中心看得到', async () => {
+    expect(DEFAULT_EMENU_RULES).toMatchObject({ requirePin: true, textSize: 'large' });
     expect((await admin()).rules).toMatchObject({ requirePin: true, textSize: 'large' });
     expect((await api(ctx.app, pad, 'GET', '/api/emenu/menu')).body.rules).toMatchObject({ requirePin: true, textSize: 'large' });
     expect((await rules({ textSize: 'huge' })).status).toBe(400);
@@ -1027,7 +1028,7 @@ describe('不要点单密码（8.0.15，默认）', () => {
     expect((await api(ctx.app, pad, 'GET', '/api/emenu/menu')).body.rules).toMatchObject({ requirePin: false, textSize: 'design' });
     type Entry = { key: string; isDefault: boolean; value: string };
     const catalog = (await api(ctx.app, ctx.owner, 'GET', '/api/admin/rules')).body as Entry[];
-    expect(catalog.find((r) => r.key === 'emenu_rules.requirePin')).toMatchObject({ isDefault: true, value: '不要（核对手牌与桌号后直接下单，经办人记平板的账号）' });
+    expect(catalog.find((r) => r.key === 'emenu_rules.requirePin')).toMatchObject({ isDefault: false, value: '不要（核对手牌与桌号后直接下单，经办人记平板的账号）' });
     expect(catalog.find((r) => r.key === 'emenu_rules.textSize')).toMatchObject({ isDefault: false, value: '设计稿原样' });
     expect((await rules({ textSize: 'large' })).status).toBe(200);
   });
@@ -1110,8 +1111,8 @@ describe('并发与自检', () => {
     const [line] = await ctx.sql<{ id: number }[]>`
       SELECT l.id FROM bill_lines l JOIN visits v ON v.bill_id = l.bill_id WHERE v.id = ${visit.A8006!} AND l.name = '华夫牛角' AND l.status = 'active' LIMIT 1`;
     expect((await api(ctx.app, ctx.clerk, 'POST', `/api/frontdesk/lines/${line!.id}/void`, { reason: '客人不要了' })).status).toBe(200);
-    const g = (await api(ctx.app, pad, 'GET', '/api/emenu/guest?tag=A8006')).body;
-    expect(g.ordered.map((l: { name: string }) => l.name)).not.toContain('华夫牛角');
+    const g = (await api(ctx.app, pad, 'POST', '/api/emenu/ordered', { pin: clerkPin, visitId: visit.A8006, tagCode: 'A8006', tableName: 'A01' })).body;
+    expect(g.tag.lines.map((l: { name: string }) => l.name)).not.toContain('华夫牛角');
     const checks = (await api(ctx.app, ctx.owner, 'GET', '/api/frontdesk/checks')).body as { key: string; ok: boolean; label: string; detail: string }[];
     expect(checks.filter((c) => !c.ok)).toEqual([]);
     const mine = checks.find((c) => c.key === 'emenu_orders')!;

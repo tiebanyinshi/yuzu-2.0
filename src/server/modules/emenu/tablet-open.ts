@@ -221,14 +221,15 @@ export async function tabletEditTable(
     if (input.guests !== undefined && input.guests !== s.guests) patch.guests = input.guests;
     if (input.visitId !== undefined && input.visitId !== Number(s.visitId)) {
       // 下第一单之前才能换：这次开台以后这张手牌在平板上下过单的，菜已经记在它上面。
-      // 先锁原来那张手牌的来访（平板带手牌下单也锁它）：正在下的第一单等它提交了再数，数得到（#643 审查 P1）
-      await tx`SELECT id FROM visits WHERE id = ${s.visitId} FOR UPDATE`;
+      // 先锁原来那张手牌的来访（平板带手牌下单也锁它）：正在下的第一单等它提交了再数，数得到（#643 审查 P1）。
+      // 新旧两张按编号从小到大一次锁：两张桌互换手牌、团队一起结账时不会反着等（docs/LOCKING.md）
+      await tx`SELECT id FROM visits WHERE id IN ${tx([Number(s.visitId), input.visitId])} ORDER BY id FOR UPDATE`;
       const [cnt] = await tx<{ n: number }[]>`
         SELECT count(*)::int AS n FROM emenu_orders WHERE visit_id = ${s.visitId} AND table_session_id IS NULL AND created_at >= ${s.openedAt}`;
       const n = cnt?.n ?? 0;
       if (n > 0) throw conflict('TAG_LOCKED', `桌「${t.name}」已经下过 ${n} 单，菜记在原来那张手牌上，不能换手牌：请清台后用新手牌重新开台`);
       const [v] = await tx<{ status: string; code: string }[]>`
-        SELECT v.status, h.code FROM visits v JOIN hand_tags h ON h.id = v.tag_id WHERE v.id = ${input.visitId} AND v.store_id = ${currentStoreId()} FOR SHARE OF v`;
+        SELECT v.status, h.code FROM visits v JOIN hand_tags h ON h.id = v.tag_id WHERE v.id = ${input.visitId} AND v.store_id = ${currentStoreId()}`;
       if (!v || v.status !== 'open') throw notFound(`手牌 ${normalizeTagCode(input.tagCode!)} 现在没有在店客人，请核对牌号`);
       if (v.code !== normalizeTagCode(input.tagCode!)) throw conflict('TAG_CHANGED', '这位客人刚换了手牌，请重新输入手牌');
       patch.visitId = input.visitId;

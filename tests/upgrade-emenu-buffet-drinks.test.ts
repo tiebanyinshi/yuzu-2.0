@@ -12,7 +12,11 @@ import { migrate } from '../src/server/migrate';
 import { migrationsFrom, PASSWORD, schemaBefore, upgradeSql } from './helpers';
 
 const sql = upgradeSql();
-const rollback = async (name: string) => sql.unsafe(await readFile(new URL(`../docs/rollback/${name}.down.sql`, import.meta.url), 'utf8'));
+/** 回滚脚本自己带 BEGIN、COMMIT：放进一个事务里跑，中止时整份退掉、连接还能用 */
+const rollback = async (name: string) => {
+  const text = await readFile(new URL(`../docs/rollback/${name}.down.sql`, import.meta.url), 'utf8');
+  await sql.begin((tx) => tx.unsafe(text.replace(/^(BEGIN|COMMIT);$/gm, '')));
+};
 const rulesOf = async () => ({
   company: (await sql<{ value: Record<string, unknown> }[]>`SELECT value FROM settings WHERE key = 'emenu_rules'`)[0]?.value,
   stores: Object.fromEntries(
@@ -26,7 +30,7 @@ describe('迁移 1205、1206', () => {
     const [owner] = await sql<{ id: number }[]>`
       INSERT INTO staff (username, display_name, role, password_hash) VALUES ('owner', '店主', 'owner', ${await hashPassword(PASSWORD)}) RETURNING id`;
     const staff = owner!.id;
-    for (const id of [2, 3]) await sql`INSERT INTO stores (id, code, name) VALUES (${id}, ${`S${id}`}, ${`分店 ${id}`}) ON CONFLICT DO NOTHING`;
+    for (const id of [2, 3]) await sql`INSERT INTO stores (id, code, name, entity_id) SELECT ${id}, ${`S${id}`}, ${`分店 ${id}`}, entity_id FROM stores WHERE id = 1`;
     await sql`INSERT INTO settings (key, value) VALUES ('emenu_rules', ${sql.json({ requirePin: false, idleMinutes: 15, avoidOptions: ['少辣'] })}), ('dining_rules', ${sql.json({ requirePin: false })})`;
     await sql`INSERT INTO store_settings (store_id, key, value) VALUES (2, 'emenu_rules', ${sql.json({ requirePin: false })}), (3, 'emenu_rules', ${sql.json({ requirePin: true })})`;
 
@@ -35,8 +39,8 @@ describe('迁移 1205、1206', () => {
     const bill = async (kind: 'visit' | 'table', no: string) =>
       (await sql<{ id: number }[]>`INSERT INTO bills (bill_no, kind, business_date) VALUES (${no}, ${kind}, '2027-01-01') RETURNING id`)[0]!.id;
     const [visit] = await sql<{ id: number }[]>`
-      INSERT INTO visits (visit_no, tag_id, zone, bill_id, status, checked_in_at, checked_in_by, business_date)
-      VALUES ('V-UP-1', ${tag!.id}, 'male', ${await bill('visit', 'ZD-UP-1')}, 'open', now(), ${staff}, '2027-01-01') RETURNING id`;
+      INSERT INTO visits (visit_no, tag_id, zone, bill_id, status, checked_in_at, checked_in_by, business_date, checkin_key)
+      VALUES ('V-UP-1', ${tag!.id}, 'male', ${await bill('visit', 'ZD-UP-1')}, 'open', now(), ${staff}, '2027-01-01', ${randomUUID()}) RETURNING id`;
     const session = async (name: string, kind: string, visitId: number | null) => {
       const [t] = await sql<{ id: number }[]>`INSERT INTO dining_tables (name, area) VALUES (${name}, '大厅') RETURNING id`;
       const [s] = await sql<{ id: number }[]>`

@@ -19,9 +19,7 @@ import { lockDishLimits } from './dining';
 import { planDishLines } from './dish-lines';
 import { assertDishLocations } from './dish-locations';
 import { extraChargeItems } from './extra-charge';
-import { assertNotAwayLocked } from './frontdesk/away-lock';
-import { postChargesTx } from './frontdesk/bills';
-import { assertOpen, businessDate, lockVisits } from './frontdesk/common';
+import { assertNotAwayLocked, assertOpen, businessDate, loadBills, lockVisits } from './frontdesk';
 import { postSessionLinesTx, type LockedSession, type TableOrderLine } from './tables';
 
 /** 酒水记给谁：锁住的来访与他现在的手牌 */
@@ -151,6 +149,7 @@ async function postDrinks(tx: Tx, deps: Deps, a: BuffetSplitInput, lines: TableO
     { area: table?.area ?? '', buffet: true },
     lines.map((l) => l.itemId),
   );
+  const { postChargesTx } = await loadBills();
   return postChargesTx(
     tx,
     deps,

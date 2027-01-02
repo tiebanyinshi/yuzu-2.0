@@ -11,8 +11,8 @@ type Kind = 'edit' | 'clear';
 const NAME: Record<Kind, string> = { edit: '修改', clear: '清台' };
 
 /**
- * code：门店系统的拒绝码；另有三种平板自己的——UNKNOWN 没回话（留着，再按一次原样重提）、
- * WAITING / SETTLED 上一次没回话的那一份还没确认 / 刚确认掉（这一次没发，看一眼再做）
+ * code：门店系统的拒绝码；小写的是平板自己的——unknown 没回话（留着，再按一次原样重提）、
+ * waiting / settled 上一次没回话的那一份还没确认 / 刚确认掉（这一次没发，看一眼再做）、unsaved 平板存不下、没有发
  */
 export type DeskOpResult = { ok: true } | { ok: false; code: string; text: string };
 
@@ -29,7 +29,7 @@ async function send(kind: Kind, op: DeskOp, pin: string, again: boolean): Promis
   } catch (raw) {
     // 头一次就没发出去的等同没做过；以前发过的不行，那一次成没成还不知道
     const e = again ? raw : notSentAsRejection(raw);
-    if (!isRejected(e)) return { ok: false, code: 'UNKNOWN', text: `没收到门店系统的回话，不知道这次${NAME[kind]}成没成。请再输密码按一次，同一笔不会做两遍。` };
+    if (!isRejected(e)) return { ok: false, code: 'unknown', text: `没收到门店系统的回话，不知道这次${NAME[kind]}成没成。请再输密码按一次，同一笔不会做两遍。` };
     // 以前发过的那一份，这次只是密码不对：还是没确认，留着
     if (!(again && e.code.startsWith('PIN_'))) dropDeskOp(kind);
     return { ok: false, code: e.code, text: errorMessage(e) };
@@ -42,13 +42,13 @@ export async function runDeskOp(kind: Kind, tableId: number, body: Record<string
   if (left && sameBody(left, tableId, body)) return send(kind, left, pin, true);
   if (left) {
     const r = await send(kind, left, pin, true);
-    if (r.ok) return { ok: false, code: 'SETTLED', text: `上一次没回话的${NAME[kind]}已经确认生效了，这一次还没做。请看一眼桌台再操作。` };
-    if (r.code === 'UNKNOWN') return { ok: false, code: 'WAITING', text: `上一次的${NAME[kind]}还没确认结果，门店系统也没回话。请等网络恢复以后再按一次。` };
+    if (r.ok) return { ok: false, code: 'settled', text: `上一次没回话的${NAME[kind]}已经确认生效了，这一次还没做。请看一眼桌台再操作。` };
+    if (r.code === 'unknown') return { ok: false, code: 'waiting', text: `上一次的${NAME[kind]}还没确认结果，门店系统也没回话。请等网络恢复以后再按一次。` };
     if (r.code.startsWith('PIN_')) return r;
     // 明确没做成：那一份已经删了，接着做这一次的
   }
   const op: DeskOp = { key: uuid(), tableId, body, at: Date.now() };
-  if (!saveDeskOp(kind, op)) return { ok: false, code: 'UNSAVED', text: '平板存不下这次操作的记录，没有发出去。请清理平板的存储空间再试。' };
+  if (!saveDeskOp(kind, op)) return { ok: false, code: 'unsaved', text: '平板存不下这次操作的记录，没有发出去。请清理平板的存储空间再试。' };
   return send(kind, op, pin, false);
 }
 

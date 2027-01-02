@@ -531,7 +531,7 @@ describe('重提、作废、拒绝', () => {
     // 只点自助菜品也一样：人不在店里
     await refused(() => send(bodyOf(seats.get(away)!, [[PORK, 1]])), 'TAG_AWAY_LOCKED');
     expect(code(await verify(away.tag, 'Z8'))).toBe('TAG_AWAY_LOCKED');
-    const swap = await post(`/api/frontdesk/visits/${swapped.id}/swap`, { clientKey: randomUUID(), newTagCode: seqTag('D', ++tagNo), reason: '手牌坏了' }, ctx.clerk);
+    const swap = await post(`/api/frontdesk/visits/${swapped.id}/swap`, { clientKey: randomUUID(), toTagCode: seqTag('D', ++tagNo), reason: '手牌坏了' }, ctx.clerk);
     expect(swap.status, JSON.stringify(swap.body)).toBe(200);
     await refused(() => send(bodyOf(seats.get(swapped)!, mixed)), 'TAG_CHANGED');
     await payInCash(ctx, [left.id]);

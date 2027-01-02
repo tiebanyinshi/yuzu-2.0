@@ -87,7 +87,8 @@ export function registerEmenuRoutes(app: FastifyInstance, deps: Deps) {
   app.get('/api/emenu/guest/verify', { preHandler: tablet }, async (req) => readSnapshot(sql, (tx) => verifySeat(tx, req.query ?? {})));
   // 看已下单：总是要服务员的点单密码（MX5），不看「点单密码」开关
   app.post('/api/emenu/ordered', { preHandler: tablet }, async (req) => {
-    await resolveWaiter(deps, (req.body as { pin?: unknown } | null)?.pin, req.actor, req.ip);
+    const { pin } = parse(z.object({ pin: z.string('请输入点单密码').optional() }).passthrough(), req.body ?? {});
+    await resolveWaiter(deps, pin, req.actor, req.ip);
     return readSnapshot(sql, (tx) => tabletOrdered(tx, req.body));
   });
   // 平板手牌开台（第 E3 批第三步，MU18）：2027-01-02 起新页面在下单那一刻才开台（core.ts），这条留给升级时还开着的旧页面

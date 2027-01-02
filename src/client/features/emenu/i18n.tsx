@@ -197,8 +197,6 @@ const ZH = {
   leaveKeyBack: '返回',
   leaveKeyPreview: '退出预览',
   leaveStay: '留在这里',
-  leaveEndNote: (code: string, n: number, table = false) =>
-    n > 0 ? `${table ? '桌' : '手牌'} ${code}：没下单的 ${n} 份会清掉，已经下单的不受影响` : `${table ? '桌' : '手牌'} ${code}：已经下单的不受影响`,
   leaveHome: '返回工作台',
   signOutFull: '退出登录',
   leaveHolding: '继续按住…',
@@ -206,7 +204,6 @@ const ZH = {
   leaveHoldHint: '员工的键要按住约 1.5 秒才生效（免得误触）',
   leaveStaffNote: '返回工作台：回到门店系统；退出登录：换一个账号。都要按住',
   leaveStaffNoteDevice: '退出这台平板登录的账号，回到登录页；要重新登录才能点餐。要按住',
-  leaveWarnCart: (n: number) => `还有 ${n} 份没下单，离开后清掉`,
   leaveWarnPending: '有一单结果待确认：记在这台平板上，回来以后先处理它',
   leaveWho: (name: string) => `现在登录的是：${name}`,
   leaveGoing: '正在离开…',
@@ -394,10 +391,6 @@ const EN: typeof ZH = {
   leaveKeyBack: 'Back',
   leaveKeyPreview: 'Leave preview',
   leaveStay: 'Stay here',
-  leaveEndNote: (code, n, table = false) =>
-    n > 0
-      ? `${table ? 'Table' : 'Tag'} ${code}: ${n} item${n === 1 ? '' : 's'} in the cart will be cleared; placed orders are not affected`
-      : `${table ? 'Table' : 'Tag'} ${code}: placed orders are not affected`,
   leaveHome: 'Back to workspace',
   signOutFull: 'Sign out',
   leaveHolding: 'Keep holding…',
@@ -405,7 +398,6 @@ const EN: typeof ZH = {
   leaveHoldHint: 'Press and hold for about 1.5 seconds (to avoid accidental taps)',
   leaveStaffNote: 'Back to workspace: return to the store system. Sign out: switch account. Press and hold',
   leaveStaffNoteDevice: 'Signs this tablet out and returns to the sign-in page; ordering needs a new sign-in. Press and hold',
-  leaveWarnCart: (n) => `${n} item${n === 1 ? '' : 's'} not ordered yet — cleared when you leave`,
   leaveWarnPending: 'One order is not confirmed yet: it stays on this tablet — handle it first when you are back',
   leaveWho: (name) => `Signed in as: ${name}`,
   leaveGoing: 'Leaving…',

@@ -99,7 +99,7 @@ export function saveState(state: Omit<SavedState, 'touchedAt'> | null) {
 export const lastTable = () => read<string>(TABLE_KEY) ?? '';
 
 /**
- * 平板开台、选桌页清台的「结果待确认」（第 E3 批第三步，#634 审查 P1）：发之前先把操作编号与原请求存在平板上、读回核对，
+ * 选桌页清台、改人数换手牌的「结果待确认」（第 E3 批第三步，#634 审查 P1；开台 2027-01-02 起随下单一起，不单独发）：发之前先把操作编号与原请求存在平板上、读回核对，
  * 存不了就不发；没回话再试用存着的这一份原样重提（不按改过的表单重拼）。10 分钟以上的不再拿来重提（桌上可能已经换了一拨客人）
  */
 export interface DeskOp {
@@ -108,17 +108,11 @@ export interface DeskOp {
   body: Record<string, unknown>;
   at: number;
 }
-const OPEN_OP_KEY = 'yuzu.emenu.open.v1';
 const CLEAR_OP_KEY = 'yuzu.emenu.clear.v1';
 const EDIT_OP_KEY = 'yuzu.emenu.edit.v1';
-export type DeskOpKind = 'open' | 'clear' | 'edit';
+type DeskOpKind = 'clear' | 'edit';
 const DESK_OP_MS = 10 * 60_000;
-const opKeyOf = (kind: DeskOpKind) => (kind === 'open' ? OPEN_OP_KEY : kind === 'clear' ? CLEAR_OP_KEY : EDIT_OP_KEY);
-export function loadDeskOp(kind: DeskOpKind, tableId: number): DeskOp | null {
-  const op = read<DeskOp>(opKeyOf(kind));
-  if (!op || op.tableId !== tableId || typeof op.key !== 'string' || Date.now() - (op.at ?? 0) > DESK_OP_MS) return null;
-  return op;
-}
+const opKeyOf = (kind: DeskOpKind) => (kind === 'clear' ? CLEAR_OP_KEY : EDIT_OP_KEY);
 /** 存好并读回核对；存不了返回 false（调用方就不发） */
 export function saveDeskOp(kind: DeskOpKind, op: DeskOp): boolean {
   write(opKeyOf(kind), op);

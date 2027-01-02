@@ -303,9 +303,9 @@ export function useOrderFlow({
     send,
     checkPending,
     abandonPending,
-    /** 选桌页上点开结果待确认：还没查过的先自动查一次 */
+    /** 选桌页上点开结果待确认：还没查过的先自动查一次。补发被拒绝转进来的不查：「没有查到」会盖掉为什么没成，服务员要先看到原因 */
     checkOnce: () => {
-      if (pending && !sending.current && autoChecked.current !== pending.key) void checkPending();
+      if (pending && !pending.refused && !sending.current && autoChecked.current !== pending.key) void checkPending();
     },
   };
 }

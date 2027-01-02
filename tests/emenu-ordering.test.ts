@@ -123,6 +123,10 @@ it('没下成时人留在哪（docs/EMENU_BUFFET_DRINKS.md 第 2.4 节）：能�
       'TABLE_NOT_IN_MENU',
       'MENU_ENDED',
       'MENU_STOPPED',
+      'EMENU_DISABLED',
+      'ZONE_INACTIVE',
+      'TABLES_DISABLED',
+      'DINING_DISABLED',
     ],
     // 系统忙、没发出去、不认识的：留在确认框，原样再点
     stay: ['BUSY', 'OFFLINE', 'RATE_LIMITED', 'BAD_REQUEST', 'REPEAT_ORDER', 'SOMETHING_NEW'],

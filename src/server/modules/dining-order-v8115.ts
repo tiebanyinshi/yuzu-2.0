@@ -23,7 +23,7 @@ import { AppError, badRequest, conflict, notFound, unprocessable } from '../lib/
 import { settingRow } from '../lib/store-settings';
 import { currentStoreId } from '../lib/store-context';
 import { parse } from '../lib/validate';
-import type { DeliverTable, PostOptions } from './frontdesk/bills';
+import type { DeliverTable, PostOptions } from './frontdesk';
 import { currentGuestOfSpace, roomSwitchesByCode, roomSwitchesOf } from './room-state';
 
 /** 整单备注（选填）：空的当没带，请求摘要与升级前一样 */

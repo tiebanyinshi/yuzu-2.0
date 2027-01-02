@@ -550,8 +550,8 @@ export function DrawerButton({ onClick, disabled, children, testId, shift = 0 }:
       }}
       data-testid={testId}
     >
-      {/* 点按区域放到 44：上面挨着「整单备注」，多往下放 */}
-      <span style={{ position: 'absolute', inset: '-3px 0 -12px' }} />
+      {/* 点按区域放到 44：上面挨着「整单备注」，多往下放。iPad 竖屏整页缩到 0.81 倍，照缩了以后还有 44 来留 */}
+      <span style={{ position: 'absolute', inset: '-3px 0 -24px' }} />
       {/* 字的文字框在按钮上沿往下 8.1（设计稿；浏览器自己居中的话是 6.15） */}
       <span style={{ position: 'absolute', left: shift * 2, right: 0, top: 8.1, textAlign: 'center', whiteSpace: 'nowrap' }}>{children}</span>
     </button>
@@ -850,7 +850,7 @@ export function OrderDrawer({
           {rows.length > 0 && (
             <div
               className={en ? 'em-en' : undefined}
-              style={{ ...box(DX, 734 - drop, 343.3), textAlign: 'center', fontSize: en ? 10 : 11, lineHeight: '14px', color: problem ? 'var(--em-error)' : MUTE }}
+              style={{ ...box(DX, 734 - drop, 343.3), pointerEvents: 'none', textAlign: 'center', fontSize: en ? 10 : 11, lineHeight: '14px', color: problem ? 'var(--em-error)' : MUTE }}
               data-testid="emenu-cart-note"
             >
               {problem ??

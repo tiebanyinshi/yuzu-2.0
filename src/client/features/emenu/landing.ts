@@ -23,7 +23,7 @@ const LANDINGS: Record<Exclude<Landing, 'stay'>, ReadonlySet<string>> = {
     'REMARK_OPTION_INVALID',
     'REMARK_OPTIONS_TOO_LONG',
   ]),
-  desk: new Set(['TAG_SEATED', 'MENU_ENDED', 'MENU_STOPPED', 'EMENU_DISABLED']),
+  desk: new Set(['TAG_SEATED', 'MENU_ENDED', 'MENU_STOPPED', 'EMENU_DISABLED', 'ZONE_INACTIVE', 'TABLES_DISABLED', 'DINING_DISABLED']),
 };
 
 export function landingOf(code: string): Landing {

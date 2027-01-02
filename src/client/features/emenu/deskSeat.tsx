@@ -62,6 +62,8 @@ export function SeatDialog({
       if (!alive.current) return;
       if (!(e instanceof ApiError)) return setError({ at: 'tag', text: '没连上门店系统。还没开台、没记账，再按一次「进菜单」就行。' });
       const text = reasonOf(e).zh;
+      // 点的就是用餐中的桌、填的却不是它的手牌：多半是填错了，留在这里重填，不把框关掉
+      if (e.code === 'TABLE_TAG_CHANGED' && table.tags.length > 0) return fail('tag', `这张桌是手牌 ${table.tags.join('、')} 在用，不是 ${tag}。请填这张桌自己的手牌。`);
       if (errorPlace(e.code) === 'table') return onTableGone(text);
       fail('tag', text);
     } finally {

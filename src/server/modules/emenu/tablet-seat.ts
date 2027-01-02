@@ -11,7 +11,7 @@ import { conflict, notFound, unprocessable } from '../../lib/errors';
 import { currentStoreId } from '../../lib/store-context';
 import { parse } from '../../lib/validate';
 import { sessionKindFor } from '../buffet-tables';
-import { assertNotAwayLocked } from '../frontdesk/away-lock';
+import { assertNotAwayLocked } from '../frontdesk';
 import { assertTablesEnabled } from '../tables';
 import { assertTableUsable } from '../tables-v8115';
 import { openTagTableOf } from '../tag-tables';

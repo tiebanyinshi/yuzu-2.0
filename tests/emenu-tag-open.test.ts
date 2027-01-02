@@ -72,7 +72,8 @@ beforeAll(async () => {
   pad = await login(ctx.app, 'padopen');
   expect((await api(ctx.app, ctx.owner, 'PUT', '/api/admin/dining/rules', { enabled: true, tablesEnabled: true, clearAfterCheckout: false })).status).toBe(200);
   const adm = (await api<EmenuAdmin>(ctx.app, ctx.owner, 'GET', '/api/admin/emenu')).body;
-  expect((await api(ctx.app, ctx.owner, 'PUT', '/api/admin/emenu/rules', { rev: adm.rulesRev, enabled: true })).status).toBe(200);
+  // 点单密码 2027-01-02 起默认要（MX4）：这一份不测它，关掉
+  expect((await api(ctx.app, ctx.owner, 'PUT', '/api/admin/emenu/rules', { rev: adm.rulesRev, enabled: true, requirePin: false })).status).toBe(200);
   const st = await api(ctx.app, ctx.owner, 'POST', '/api/admin/dining/stations', { name: '中厨' });
   const stationId = st.body.stations.find((s: { name: string }) => s.name === '中厨').id;
   const c = await api(ctx.app, ctx.owner, 'POST', '/api/items', { name: '小炒肉', category: '热菜', price: 5800 });
