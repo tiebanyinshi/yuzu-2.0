@@ -205,10 +205,9 @@ function RulesCard({ view }: { view: TechnicianRankingAdmin }) {
           <div className="grid grid-cols-1 gap-2 sm:grid-cols-2">
             {(
               [
-                ['star', '星级'],
                 ['status', '空闲 / 服务中'],
                 ['popularity', '人气值（人气榜写「人气 n」）'],
-                ['overallClocks', '综合榜写钟数（默认只写名次和星级）'],
+                ['overallClocks', '综合榜写钟数（默认只写名次）'],
               ] as const
             ).map(([k, label]) => (
               <ConfirmCheck key={k} checked={draft.display[k]} onChange={(c) => editable && setDisplay({ [k]: c })}>

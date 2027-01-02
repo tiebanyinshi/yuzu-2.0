@@ -34,7 +34,7 @@ export interface RankingWeights {
   extension: number;
 }
 
-/** 对客屏上显示哪些（JF13 的默认：星级、空闲 / 服务中、人气值都显示，综合榜不写钟数） */
+/** 对客屏上显示哪些（2027-01-02 店主取消技师星级，star 固定为 false） */
 export interface RankingDisplay {
   star: boolean;
   status: boolean;
@@ -67,14 +67,14 @@ export const DEFAULT_TECHNICIAN_RANKING_RULES: TechnicianRankingRules = {
   overallIncludesExtension: true,
   minClocks: 1,
   boardSize: 10,
-  display: { star: true, status: true, popularity: true, overallClocks: false },
+  display: { star: false, status: true, popularity: true, overallClocks: false },
 };
 
-/** 存的设置可能是旧的或缺项：缺的按默认补（嵌套的两项各自补） */
+/** 存的设置可能是旧的或缺项：缺的按默认补（嵌套的两项各自补；2027-01-02 取消星级后 display.star 固定为 false） */
 export function withRankingDefaults(raw: Partial<TechnicianRankingRules> | null | undefined): TechnicianRankingRules {
   const d = DEFAULT_TECHNICIAN_RANKING_RULES;
   const v = raw ?? {};
-  return { ...d, ...v, weights: { ...d.weights, ...v.weights }, display: { ...d.display, ...v.display }, pinnedNewcomers: [...(v.pinnedNewcomers ?? d.pinnedNewcomers)] };
+  return { ...d, ...v, weights: { ...d.weights, ...v.weights }, display: { ...d.display, ...v.display, star: false }, pinnedNewcomers: [...(v.pinnedNewcomers ?? d.pinnedNewcomers)] };
 }
 
 // ───────────────────────── 对客屏读的数据（给座位屏，第 6 批） ─────────────────────────
@@ -125,8 +125,8 @@ export interface CustomerRankEntry {
   podium: 1 | 2 | 3 | null;
   pinned: boolean;
   /**
-   * 屏上右边写的那一项（JF13）：新人榜 = 入职天数；人气榜 = 人气值（后台关了为 null）；
-   * 综合榜 = 星级（后台开了「写钟数」时是出单量；都没有为 null）
+   * 屏上右边写的那一项：新人榜 = 入职天数；人气榜 = 人气值（后台关了为 null）；
+   * 综合榜 = 出单量（仅后台开了「综合榜写钟数」时给出，否则为 null）
    */
   value: number | null;
 }
@@ -275,7 +275,7 @@ export function rankBoards(
   );
   const overall = numbered(
     [...ranked].sort((a, b) => clk(b) - clk(a) || pop(b) - pop(a) || byOrder(a, b)),
-    (c) => (rules.display.overallClocks ? clk(c) : rules.display.star ? c.star : null),
+    (c) => (rules.display.overallClocks ? clk(c) : null),
   );
 
   const newcomer = (c: RankingCandidate) => isNewcomer(c.hiredDays, rules.newcomerDays);
