@@ -3,9 +3,10 @@
 //   · 技师号 1–6 位字母数字（本店唯一）；姓名 1–16 字；性别 男 / 女（必填，没写的报出来）；
 //   · 等级 专业 / 资深（12.08 起只留两档；写「优选」按资深收，旧叫法），没写的按「专业」；写「标准」报错；
 //   · 组别 ≤16 字，没有的组导入时建；入职日期认「2023-02-08」「2023/2/8」与 Excel 的日期。
-// 8.2.2（《技师排班系统需求沟通会》五.2，docs/V8222_TECHNICIANS.md 第 8 节）：后台网页也能导（technician-import-web.ts），多认四列——
-//   电话（手机、手机号、联系电话）11 位手机号；身高（厘米，写 1.65 的按米）；体重（公斤，写「斤」的折半）；星级（1–10，写「3 星」「三星」「★★★」都认）。
+// 8.2.2（《技师排班系统需求沟通会》五.2，docs/V8222_TECHNICIANS.md 第 8 节）：后台网页也能导（technician-import-web.ts），多认电话、身高、体重等列——
+//   电话（手机、手机号、联系电话）11 位手机号；身高（厘米，写 1.65 的按米）；体重（公斤，写「斤」的折半）。
 //   这几列格子空着是「不改」（已有的技师不动这一项，新建的为空）。网页导入时性别可以不写（genderOptional：新建的再要），已有的技师不改性别。
+// 2027-01-02（店主确认取消技师星级）：模板不再含「星级」列；旧表格残留「星级」列时自动忽略、不校验、不写入。
 
 import type { TechGrade } from './technicians';
 
@@ -49,14 +50,11 @@ const COLUMNS: Record<string, string[]> = {
   phone: ['电话', '手机', '手机号', '联系电话', '联系方式', 'phone', 'mobile'],
   height: ['身高', 'height'],
   weight: ['体重', 'weight'],
-  star: ['星级', '技师星级', 'star'],
   skillCategories: ['可做项目分类', '项目分类', '可做分类', 'skill_categories'],
 };
 
-/** 模板下载与页面上的「认得的表头」用 */
-export const TECHNICIAN_IMPORT_HEADERS = ['工号', '姓名', '花名', '性别', '电话', '组别', '身高（厘米）', '体重（公斤）', '星级', '技师等级', '入职日期', '可做项目分类'] as const;
-
-const CN_NUM: Record<string, number> = { 一: 1, 二: 2, 两: 2, 三: 3, 四: 4, 五: 5, 六: 6, 七: 7, 八: 8, 九: 9, 十: 10 };
+/** 模板下载与页面上的「认得的表头」用（2027-01-02 店主取消技师星级，共 11 列） */
+export const TECHNICIAN_IMPORT_HEADERS = ['工号', '姓名', '花名', '性别', '电话', '组别', '身高（厘米）', '体重（公斤）', '技师等级', '入职日期', '可做项目分类'] as const;
 
 /** 手机：去掉空格、横线，11 位 1 开头；空为 null；认不出来为 undefined */
 export function parsePhone(raw: string): string | null | undefined {
@@ -85,19 +83,6 @@ export function parseWeight(raw: string): number | null | undefined {
   if (!m) return undefined;
   const kg = Math.round(m[2] === '斤' ? Number(m[1]) / 2 : Number(m[1]));
   return kg >= 30 && kg <= 200 ? kg : undefined;
-}
-
-/** 星级：3、3星、三星、★★★ → 1–10；空为 null；认不出来为 undefined */
-export function parseStar(raw: string): number | null | undefined {
-  const s = raw.trim().replace(/\s+/g, '');
-  if (!s) return null;
-  let n: number | undefined;
-  if (/^[★☆]+$/.test(s)) n = [...s].filter((c) => c === '★').length;
-  else {
-    const m = /^(\d+(?:\.0+)?|[一二两三四五六七八九十])(星|星级)?$/.exec(s);
-    if (m) n = /^\d/.test(m[1]!) ? Math.floor(Number(m[1])) : CN_NUM[m[1]!];
-  }
-  return n !== undefined && n >= 1 && n <= 10 ? n : undefined;
 }
 const GENDERS: Record<string, 'male' | 'female'> = { 男: 'male', 女: 'female', male: 'male', female: 'female', 男宾: 'male', 女宾: 'female' };
 // 技师项目与提成 12.08（TK1）：等级只收专业、资深；「优选」是资深的旧叫法照收，「标准」不再收
@@ -193,8 +178,6 @@ function parseTable(table: string[][], opts: { gradeMap?: Record<string, TechGra
     if (heightCm === undefined) problems.push(`身高「${at(r, 'height')}」应为 100–230 厘米`);
     const weightKg = parseWeight(at(r, 'weight'));
     if (weightKg === undefined) problems.push(`体重「${at(r, 'weight')}」应为 30–200 公斤（写「斤」的按一半算）`);
-    const star = parseStar(at(r, 'star'));
-    if (star === undefined) problems.push(`星级「${at(r, 'star')}」应为 1–10（如 3、3星、三星）`);
     const rawCats = at(r, 'skillCategories');
     const skillCategories = rawCats
       ? [
@@ -223,7 +206,7 @@ function parseTable(table: string[][], opts: { gradeMap?: Record<string, TechGra
       phone: phone ?? null,
       heightCm: heightCm ?? null,
       weightKg: weightKg ?? null,
-      star: star ?? null,
+      star: null,
       ...(skillCategories.length > 0 ? { skillCategories } : {}),
     });
   }

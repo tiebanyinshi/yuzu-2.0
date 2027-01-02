@@ -8,7 +8,7 @@ import { createStaff } from '../src/server/modules/staff';
 import { batchRowKey, bookingChecks } from '../src/server/modules/bookings';
 import { sweepLeaveReturns } from '../src/server/modules/technician-leave-return';
 import { lineCommission, DEFAULT_COMMISSION_RULES, techFilterOf, TECH_FILTER_LABELS } from '../src/shared/clockroom';
-import { parseHeight, parseStar, parseWeight, parsePhone } from '../src/shared/technician-import';
+import { parseHeight, parseWeight, parsePhone } from '../src/shared/technician-import';
 import { monthSegments } from '../src/shared/technician-stats';
 import { api, login, PASSWORD, setup, type TestContext } from './helpers';
 import { checkinTag, seqTag, payInCash, addItem, addTechnician } from './desk-kit';
@@ -365,19 +365,13 @@ describe('统计与每月任务', () => {
 });
 
 describe('网页导入技师', () => {
-  it('认表头与别名、先预览、有问题一行都不写；原样再导结果一样；手机打码', async () => {
-    expect([parsePhone('138-0013-8000'), parseHeight('1.65'), parseHeight('165cm'), parseWeight('100斤'), parseStar('三星'), parseStar('★★★★'), parseStar('11')]).toEqual([
-      '13800138000',
-      165,
-      165,
-      50,
-      3,
-      4,
-      undefined,
-    ]);
+  it('认表头与别名、先预览、有问题一行都不写；原样再导结果一样；手机打码；取消星级后模板不含星级且旧表星级列忽略', async () => {
+    expect([parsePhone('138-0013-8000'), parseHeight('1.65'), parseHeight('165cm'), parseWeight('100斤')]).toEqual(['13800138000', 165, 165, 50]);
     const tpl = await ctx.app.inject({ method: 'GET', url: '/api/admin/technicians/import-template.csv', headers: { cookie: ctx.owner } });
     expect(tpl.statusCode).toBe(200);
-    expect(tpl.body).toContain('工号,姓名,花名,性别,电话,组别');
+    expect(tpl.body).toContain('工号,姓名,花名,性别,电话,组别,身高（厘米）,体重（公斤）,技师等级,入职日期,可做项目分类');
+    expect(tpl.body).not.toContain('星级');
+    // 旧表仍带「星级」列时静默忽略、不报错、不写入星级
     const csv = ['填写须知', '工号,姓名,花名,电话,组别,身高,体重,星级', '31,周一,小周,13800138031,A组,163,48,3星', '02,技师02,,13800138002,,,,'].join('\n');
     const bad = await api(ctx.app, ctx.owner, 'POST', '/api/admin/technicians/import/preview', { fileName: 'a.csv', csv });
     expect(bad.status).toBe(200);
@@ -393,7 +387,7 @@ describe('网页导入技师', () => {
     expect(applied.status, JSON.stringify(applied.body)).toBe(200);
     expect(applied.body.applied).toBe(true);
     const [t31] = await ctx.sql`SELECT gender, phone, height_cm, weight_kg, star, nickname FROM technicians WHERE tech_no = '31'`;
-    expect(t31).toEqual({ gender: 'female', phone: '13800138031', heightCm: 163, weightKg: 48, star: 3, nickname: '小周' });
+    expect(t31).toEqual({ gender: 'female', phone: '13800138031', heightCm: 163, weightKg: 48, star: null, nickname: '小周' });
     // 原样再导：全都不变
     const again = await api(ctx.app, ctx.owner, 'POST', '/api/admin/technicians/import/preview', { fileName: 'a.csv', csv, defaultGender: 'female' });
     expect(again.body).toMatchObject({ create: 0, update: 0, same: 2, errors: [] });
@@ -404,7 +398,7 @@ describe('网页导入技师', () => {
     // 名册里手机号打码
     const admin = (await api(ctx.app, ctx.owner, 'GET', '/api/admin/technicians')).body;
     const row = admin.technicians.find((t: { techNo: string }) => t.techNo === '31');
-    expect(row).toMatchObject({ phoneMasked: '138 **** 8031', hasPhone: true, heightCm: 163, star: 3 });
+    expect(row).toMatchObject({ phoneMasked: '138 **** 8031', hasPhone: true, heightCm: 163, star: null });
     expect(JSON.stringify(admin)).not.toContain('13800138031');
     // 店员不能导
     expect((await api(ctx.app, ctx.clerk, 'POST', '/api/admin/technicians/import/preview', { fileName: 'a.csv', csv })).status).toBe(403);
