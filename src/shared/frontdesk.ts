@@ -749,6 +749,9 @@ export interface VisitDetail {
   serverTime: string;
 }
 
+/** 改票种的返回：来访详情，另带照价收过、现在的票却含的那几餐（不自动退，页面提示一句）；没有的不带 */
+export type VisitTicketChanged = VisitDetail & { paidMeals?: import('./dining-meals').PaidMealsCovered };
+
 /** 代付离场（店主 2026-12-16，docs/CASHIER_REVAMP.md 第 20 节）：勾的一张的核对 */
 export interface PayByLeaveItem {
   visitId: number;

@@ -1,6 +1,7 @@
 // 8.2.8 餐厅入口、含餐与裸票时段价（docs/V8228_DINING_MEALS.md）：前后端共用。
 
 import type { AwayLockBrief } from './away-lock';
+import { formatYuan } from './money';
 
 export const MEAL_PERIOD_KEYS = ['breakfast', 'lunch', 'dinner', 'supper'] as const;
 export type MealPeriodKey = (typeof MEAL_PERIOD_KEYS)[number];
@@ -129,6 +130,15 @@ export function mealCharge(period: MealPeriod, ticket: TicketMealRule | null, q:
   if (own !== undefined && own > 0) return { kind: 'paid', price: own };
   return { kind: 'paid', price: period.price };
 }
+
+/** 改票种以后提醒的：在入口照价收过、现在的票却含的那几餐——几餐、实收多少（分） */
+export interface PaidMealsCovered {
+  count: number;
+  amountCents: number;
+}
+
+/** 收银台改完票种提示里的一句：照价收过的餐费改票不退，要退自己去退那一行 */
+export const paidMealsText = (m: PaidMealsCovered) => `这位照价收过 ${m.count} 餐（共 ${formatYuan(m.amountCents)}），改成含餐的票以后不会自动退；要退，在账单上选中那一行餐费退项（按 Del）`;
 
 /** 餐段的时间写成「06:00–10:30」 */
 export function mealPeriodRange(p: { start: number; end: number }): string {

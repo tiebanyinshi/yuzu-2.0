@@ -35,6 +35,7 @@ import { benefitTotal, checkoutServiceFee } from '@shared/frontdesk-billing';
 import { massageGiftNote } from '@shared/cashier-gifts';
 import { effectiveDiscountRateText, highestWcpTier, normalizeStoredDiscountTier, tierCapLabel, WCP_DISCOUNT_TIER_SHORT_LABELS, withinTierCap } from '@shared/line-discount';
 import { formatYuan } from '@shared/money';
+import { overnightStaleText } from '@shared/room-overnight';
 import { PREPAY_REASON } from '@shared/tag-deposit';
 import { consumeDiscountGrant } from '../../auth/grants';
 import type { Tx } from '../../db';
@@ -49,6 +50,7 @@ import { assertDealSettlable, dealAmountsOf, dealPlanOf, lockTeamBookings, passA
 import { locateGone, locateSessionEnd } from '../locations';
 import { settleMemberDiscount } from '../member-discounts';
 import { cashierRoomFees, chargeCashierRoomFeesTx, loadStoredRoomCenterRules, lockRoomFeeRoomsTx } from '../room-center-fees';
+import { staleOvernightWaives } from '../room-overnight';
 import { closeStaysAtCheckoutTx, lockStaysForCheckoutTx, planStayCheckoutsTx } from '../rooms';
 import { lockPaymentShift, openShiftOf } from '../shifts';
 import { recordSaleUsage } from '../stock-usage';
@@ -505,6 +507,9 @@ export async function checkout(deps: Deps, raw: CheckoutInputData, ctx: OpContex
     const lineDiscount = await lineDiscountsOf(tx, billIds);
     // 2026-12-27：在挂门票行与 applyTicketDiscount 之前先分离手工单项折扣与自动折扣/过夜免房费，并记录手工门票折扣金额与授权人
     const manualLineDisc = await manualLineDiscountsOf(tx, billIds);
+    // 免过的房费（已达过夜标准）再核一遍：免了以后把按摩作废、打折、转走的，先恢复原价才能结；没免过的不多查
+    const staleWaives = manualLineDisc.autoOrWaiverTotal > 0 ? await staleOvernightWaives(tx, billIds) : [];
+    if (staleWaives.length) throw conflict('OVERNIGHT_WAIVE_STALE', overnightStaleText(staleWaives), { tagCodes: staleWaives.map((w) => w.tagCode) });
     const manualTicketDiscountCents = [...ticketDiscounts.values()].reduce((n, d) => n + d.discount, 0);
     const ticketAuthStaffIds = [...ticketDiscounts.values()].map((d) => d.row.approvedBy ?? d.row.operatorId);
     // 8.3.32 门票打折：按结账这一刻的门票算（上面已算），与单项打折合在一起（门票挂上账单以后记成那一行的单项折扣）
