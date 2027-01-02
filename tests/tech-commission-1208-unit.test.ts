@@ -2,7 +2,7 @@
 
 import { describe, expect, it } from 'vitest';
 import { test } from './steps';
-import { DEFAULT_COMMISSION_RULES, DEFAULT_CLOCKROOM_RULES, designatedToEndAt, lineCommission, splitMinutes, tangqiMinutePreset, unboardedItems } from '../src/shared/clockroom';
+import { commissionMinutes, DEFAULT_COMMISSION_RULES, DEFAULT_CLOCKROOM_RULES, designatedToEndAt, lineCommission, splitMinutes, tangqiMinutePreset, unboardedItems } from '../src/shared/clockroom';
 import { gradeLabel, gradeName, isTechGrade, tierLabelsOf } from '../src/shared/technicians';
 import { lineMinutes, sessionMinutes, type CommissionLine } from '../src/server/modules/commission';
 
@@ -28,6 +28,25 @@ test('分钟分配（TK6）', async ({ step }) => {
     expect(sessionMinutes('2026-12-08T10:00:00Z', '2026-12-08T11:10:30Z', '2026-12-08T12:00:00Z')).toBe(71);
     expect(sessionMinutes(null, null, '2026-12-08T12:00:00Z')).toBe(0);
     expect(sessionMinutes('2026-12-08T11:00:00Z', null, '2026-12-08T11:45:00Z')).toBe(45);
+  });
+  await step('算提成用几分钟（JD2）：封顶、改小、补录各算各的；取不到计划分钟的不封顶', () => {
+    const at = (actual: number, extra: { sessionPlanned?: number | null; adjustedMinutes?: number | null } = {}) => ({
+      startedAt: '2026-12-08T00:00:00Z',
+      endedAt: new Date(Date.parse('2026-12-08T00:00:00Z') + actual * 60_000).toISOString(),
+      sessionPlanned: 60,
+      ...extra,
+    });
+    const used = (c: ReturnType<typeof at>, cap: boolean) => commissionMinutes(c, '2026-12-09T00:00:00Z', cap).minutes;
+    expect([45, 60, 70, 71, 600].map((m) => used(at(m), true))).toEqual([45, 60, 70, 70, 70]);
+    expect([45, 60, 70, 71, 600].map((m) => used(at(m), false))).toEqual([45, 60, 70, 71, 600]);
+    expect([null, undefined, 0].map((p) => used(at(600, { sessionPlanned: p }), true))).toEqual([600, 600, 600]);
+    // 改小：新旧规则都按改过的；改成比封顶还多的仍封顶；比实际还多的不认
+    expect([true, false].map((cap) => used(at(600, { adjustedMinutes: 65 }), cap))).toEqual([65, 65]);
+    expect([true, false].map((cap) => used(at(600, { adjustedMinutes: 100 }), cap))).toEqual([70, 100]);
+    expect(used(at(50, { adjustedMinutes: 90 }), true)).toBe(50);
+    // 漏起钟补录的是负责人核过的数，不封顶；没补录的 0
+    expect(used(at(0, { adjustedMinutes: 90 }), true)).toBe(90);
+    expect(used(at(0), true)).toBe(0);
   });
   await step('同一次结账、同一张钟单的几条按计划分钟分；没有钟单的按计划分钟；冲回与结账一样', () => {
     const base: CommissionLine = {

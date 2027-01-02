@@ -743,13 +743,16 @@ export interface CommissionRules {
   /**
    * 提成计算语义版本（2026-12-15）：
    * - 未写 / 1（历史版本）：保持旧语义（按分钟模式扩钟不加 callBonus、fixedPerClockOf 沿用旧兜底序），保证历史报表与反结账分文不差；
-   * - 2（本次起新保存的版本）：按分钟模式扩钟叠加 callBonus、固定金额两档优先专业/资深。
+   * - 2（2026-12-15 起保存的版本）：按分钟模式扩钟叠加 callBonus、固定金额两档优先专业/资深；
+   * - 3（2027-01-02 起保存的版本，店主 JD2）：在 2 的基础上，按分钟板块算提成的分钟最多算到「计划 + 10 分钟」（commissionMinutes）。
    */
-  calcVersion?: 1 | 2;
+  calcVersion?: 1 | 2 | 3;
 }
 
 /** 当前规则版本是否采用 2026-12-15 新版提成语义 */
 export const isV2Commission = (rules: CommissionRules): boolean => (rules.calcVersion ?? 1) >= 2;
+/** 当前规则版本是否采用 2027-01-02 的提成语义（超时封顶）；以前保存的版本照旧算，重新保存一次才换 */
+export const isV3Commission = (rules: CommissionRules): boolean => (rules.calcVersion ?? 1) >= 3;
 
 export const DEFAULT_COMMISSION_RULES: CommissionRules = {
   base: { kind: 'percent', rateBp: 4000 },
@@ -873,6 +876,35 @@ export function sessionMinutes(startedAt: string | null, endedAt: string | null,
   if (!startedAt) return 0;
   const end = new Date(endedAt ?? fallbackAt).getTime();
   return Math.max(0, Math.round((end - new Date(startedAt).getTime() - Math.max(0, Number(pausedSeconds ?? 0)) * 1000) / 60_000));
+}
+
+/** 按分钟的提成，超出计划最多再算几分钟（店主 2027-01-02，JD2） */
+export const COMMISSION_OVERRUN_MINUTES = 10;
+
+/** 算提成用的一张钟单：起止、暂停，计划分钟（挂单时的，含加钟；取不到的不封顶），负责人最后一次补录 / 改小的分钟 */
+export interface CommissionClock {
+  startedAt: string | null;
+  endedAt: string | null;
+  pausedSeconds?: number | null;
+  sessionPlanned?: number | null;
+  adjustedMinutes?: number | null;
+}
+
+/**
+ * 一张钟单算提成用多少分钟：已结账、未结账预估、技师手机端都走这一个函数。why 是计算式后面补的一句（照实际分钟算的没有）。
+ *   · 漏起钟（原始 0 分钟）：负责人补录了几分钟就算几分钟，不封顶（TECH03，负责人核过的数）；
+ *   · 有真实计时的：负责人改小过的按改小的，只会比实际少，不会多（店主 2027-01-02，JD2）；
+ *   · cap（这一版规则要封顶）：最多算到计划 + 10 分钟——到点忘了、拖着不点下钟的，提成不跟着涨（JD2）
+ */
+export function commissionMinutes(s: CommissionClock, fallbackAt: string, cap: boolean): { minutes: number; why: string } {
+  const actual = sessionMinutes(s.startedAt, s.endedAt, fallbackAt, s.pausedSeconds ?? 0);
+  const adjusted = s.adjustedMinutes === null || s.adjustedMinutes === undefined ? null : Number(s.adjustedMinutes);
+  if (actual === 0) return adjusted === null ? { minutes: 0, why: '' } : { minutes: adjusted, why: `（补录时长 ${adjusted} 分钟）` };
+  const planned = Number(s.sessionPlanned ?? 0);
+  const most = cap && planned > 0 ? planned + COMMISSION_OVERRUN_MINUTES : null;
+  const used = adjusted !== null && adjusted < actual ? adjusted : actual;
+  if (most !== null && used > most) return { minutes: most, why: `（这张钟单实际 ${actual} 分钟，最多算到计划 ${planned} + ${COMMISSION_OVERRUN_MINUTES} 分钟）` };
+  return { minutes: used, why: used < actual ? `（这张钟单实际 ${actual} 分钟，已改为 ${used} 分钟）` : '' };
 }
 
 /**

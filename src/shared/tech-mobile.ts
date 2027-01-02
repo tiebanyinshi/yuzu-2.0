@@ -2,7 +2,7 @@
 // 门店技师挂在保健部（wellness），权限跟随部门与岗位；手机端只展示本人数据，提成明细只读（异议走申诉）。
 
 import type { CallType } from './technicians';
-import { sessionMinutes, splitMinutes, type CommissionRules } from './clockroom';
+import { commissionMinutes, splitMinutes, type CommissionClock, type CommissionRules } from './clockroom';
 import type { TechBookingStage, TechBookingType, TechConfirmStatus } from './tech-bookings';
 
 export const TECH_MOBILE_DEVICE_HEADER = 'x-device-key';
@@ -428,16 +428,11 @@ export function maskDeviceKey(key: string): string {
   return `${s.slice(0, 4)}…${s.slice(-4)}`;
 }
 
-export interface UnsettledCommissionRow {
+export interface UnsettledCommissionRow extends CommissionClock {
   sessionId: number | null;
   quantity: number;
   duration: number | null;
   plannedMinutes: number | null;
-  startedAt: string | null;
-  endedAt: string | null;
-  pausedSeconds: number | null;
-  /** 后台审批补录时长（分钟；漏起钟钟单原始实际分钟为 0 时生效） */
-  adjustedMinutes?: number | null;
 }
 
 const plannedMinutesOf = (row: UnsettledCommissionRow): number | null => {
@@ -448,9 +443,9 @@ const plannedMinutesOf = (row: UnsettledCommissionRow): number | null => {
 /**
  * 为未结账技师明细分配分钟数（与结账后 commission.lineMinutes 同源）：
  * 同一张已上钟钟单含原钟 + 加钟多行时，先算整单实际耗时再按各行计划分钟分摊，避免每行重复计入整单耗时导致提成翻倍。
- * 若漏起钟钟单已有后台补录时长且原始实际分钟为 0，则按补录时长分摊。
+ * 整单算几分钟走 commissionMinutes（补录、改小、cap 时超时封顶），与结账后同一个函数。
  */
-export function distributeUnsettledMinutes(rows: readonly UnsettledCommissionRow[], nowIso: string): (number | null)[] {
+export function distributeUnsettledMinutes(rows: readonly UnsettledCommissionRow[], nowIso: string, cap = false): (number | null)[] {
   const out: (number | null)[] = rows.map((r) => plannedMinutesOf(r));
   const groups = new Map<number, number[]>();
   rows.forEach((r, i) => {
@@ -459,11 +454,8 @@ export function distributeUnsettledMinutes(rows: readonly UnsettledCommissionRow
     g.push(i);
   });
   for (const idx of groups.values()) {
-    const first = rows[idx[0]!]!;
-    const rawActual = sessionMinutes(first.startedAt, first.endedAt, nowIso, first.pausedSeconds ?? 0);
-    const actual = rawActual === 0 && first.adjustedMinutes != null ? first.adjustedMinutes : rawActual;
     const split = splitMinutes(
-      actual,
+      commissionMinutes(rows[idx[0]!]!, nowIso, cap).minutes,
       idx.map((i) => plannedMinutesOf(rows[i]!) ?? 0),
     );
     idx.forEach((i, k) => {

@@ -8,6 +8,7 @@ import {
   AFTER_DESIGNATED_LABELS,
   AFTER_ROTATION_LABELS,
   boardUnitOf,
+  COMMISSION_OVERRUN_MINUTES,
   DEFAULT_CLOCKROOM_RULES,
   MAX_PREP_MINUTES,
   PREP_OVERDUE,
@@ -18,6 +19,7 @@ import {
   describeCommissionBase,
   describePerMinute,
   isV2Commission,
+  isV3Commission,
   lineCommission,
   minuteBoardOf,
   tangqiMinutePreset,
@@ -414,7 +416,7 @@ export function CommissionCard() {
     if (callCents === null) return '扩钟提成金额不正确';
     const pm = perMinute ? fromMinuteDraft(perMinute, itemRoomGroups, activeTechItems) : null;
     if (typeof pm === 'string') return `按板块：${pm}`;
-    return { base: b, designatedBonus: bonusCents, items: map, callBonus: callCents, stars: {}, perMinute: pm, calcVersion: 2 } satisfies CommissionRules;
+    return { base: b, designatedBonus: bonusCents, items: map, callBonus: callCents, stars: {}, perMinute: pm, calcVersion: 3 } satisfies CommissionRules;
   }, [base, bonus, items, allTechItems, callBonus, perMinute, itemRoomGroups, activeTechItems]);
 
   const rules = built && typeof built !== 'string' ? built : null;
@@ -427,6 +429,8 @@ export function CommissionCard() {
   if (!q.data || !base) return <Skeleton className="h-56" />;
   const editable = can('settings.manage');
   const legacyPercent = q.data.current.rules.base.kind === 'percent' && !q.data.current.rules.perMinute;
+  // 以前保存的版本照旧算法（JD2）：要重新保存一次才换，内容不用改（comparable 带着 calcVersion，保存按钮是亮的）
+  const oldCalc = !legacyPercent && !isV3Commission(q.data.current.rules);
   const problem = typeof built === 'string' ? built : null;
 
   const comparable = (r: CommissionRules) =>
@@ -585,6 +589,11 @@ export function CommissionCard() {
       {legacyPercent && (
         <Notice tone="info" title="当前生效版本为历史按售价比例规则" className="mt-3">
           已取消「按售价比例」与「按星级」设置；请切换到「按板块」按正式表填好或填写专业 / 资深两档固定金额后保存为新版本。
+        </Notice>
+      )}
+      {oldCalc && (
+        <Notice tone="warning" title="现在用的还是旧算法，重新保存一次才换" className="mt-3" data-testid="commission-old-calc">
+          按分钟的提成最多算到计划 + {COMMISSION_OVERRUN_MINUTES} 分钟：{editable ? '单价不用改，直接点下面的「保存为新版本」' : '请店主在这里重新保存一次规则'}，之后结账的钟才生效；已经结了的照旧。
         </Notice>
       )}
       <div className="mt-4 space-y-4">

@@ -10,11 +10,13 @@ import { z } from 'zod';
 import { ISO_DATE } from '@shared/business-date';
 import { CALL_TYPE_LABELS, queueRankText, type CallType } from '@shared/technicians';
 import {
+  commissionMinutes,
   EARLY_FINISH_REASON_MAX,
   EARLY_FINISH_REASON_MIN,
   EARLY_FINISH_THRESHOLD_MINUTES,
   earlyFinishCheckOf,
   EVENT_KIND_LABELS,
+  isV3Commission,
   lineCommission,
   plannedEndIso,
   type ClockEventKind,
@@ -990,6 +992,7 @@ export async function getMyCommission(db: Db, deps: Deps, actor: Actor, tech: Li
         startedAt: string | null;
         endedAt: string | null;
         pausedSeconds: number | null;
+        sessionPlanned: number | null;
         adjustedMinutes: number | null;
         sessionStatus: string | null;
       }[]
@@ -997,7 +1000,7 @@ export async function getMyCommission(db: Db, deps: Deps, actor: Actor, tech: Li
       SELECT l.id AS line_id, l.session_id, l.posted_at, v.business_date::text AS business_date, h.code AS tag_code,
              l.item_id, l.name, l.tier, l.quantity, l.amount, l.call_type, l.tech_star AS star,
              ${itemSpecColumns(db)}, l.planned_minutes,
-             s.started_at, s.ended_at, s.paused_seconds, da.adjusted_minutes, s.status AS session_status
+             s.started_at, s.ended_at, s.paused_seconds, s.minutes AS session_planned, da.adjusted_minutes, s.status AS session_status
       FROM bill_lines l
       JOIN visits v ON v.bill_id = l.bill_id AND v.status = 'open' AND v.store_id = ${currentStoreId()}
       JOIN hand_tags h ON h.id = v.tag_id
@@ -1039,7 +1042,10 @@ export async function getMyCommission(db: Db, deps: Deps, actor: Actor, tech: Li
 
   let pendingCents = 0;
   const nowIso = new Date().toISOString();
-  const unsettledMinutes = distributeUnsettledMinutes(unsettledRows, nowIso);
+  const capped = isV3Commission(comm.current.rules);
+  const unsettledMinutes = distributeUnsettledMinutes(unsettledRows, nowIso, capped);
+  // 不按分钟算的照原始实际分钟给看，与结账后同一个样子
+  const actualMinutes = distributeUnsettledMinutes(unsettledRows, nowIso);
   unsettledRows.forEach((u, idx) => {
     const mins = unsettledMinutes[idx] ?? null;
     const c = lineCommission(comm.current.rules, {
@@ -1055,6 +1061,8 @@ export async function getMyCommission(db: Db, deps: Deps, actor: Actor, tech: Li
     });
     const amt = c.base + c.bonus;
     const isPerMinCall = !!comm.current.rules.perMinute && u.callType === 'call';
+    // 分钟不是照实际算的（补录、改小、超时封顶）写明为什么，与结账后的计算式同一句
+    const why = c.minutes !== null && u.sessionId !== null ? commissionMinutes(u, nowIso, capped).why : '';
     pendingCents += amt;
     lines.push({
       lineId: Number(u.lineId),
@@ -1065,12 +1073,12 @@ export async function getMyCommission(db: Db, deps: Deps, actor: Actor, tech: Li
       itemName: u.name,
       callType: u.callType,
       quantity: u.quantity,
-      minutes: c.board !== null ? c.minutes : mins,
+      minutes: c.board !== null ? c.minutes : (actualMinutes[idx] ?? null),
       amountCents: u.amount,
       baseCents: c.base,
       callBonusCents: c.bonus,
       commissionCents: amt,
-      formula: `${c.formula}${isPerMinCall ? '（预计 · 结账后需扩钟页确认）' : '（预计）'}`,
+      formula: `${c.formula}${why}${isPerMinCall ? '（预计 · 结账后需扩钟页确认）' : '（预计）'}`,
       settled: false,
       callPending: isPerMinCall,
       callStatus: isPerMinCall ? 'pending' : null,
