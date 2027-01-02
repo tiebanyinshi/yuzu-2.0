@@ -463,6 +463,7 @@ const ANOMALY_META: Record<SettlementAnomaly['kind'], { label: string; tone: 'cl
   // 房间第 3 批 3d-1：撤销计费、房费换付费人
   room_fee_revoke: { label: ANOMALY_LABELS.room_fee_revoke, tone: 'lake', icon: CircleSlash, iconClass: 'bg-lake-soft text-lake' },
   room_fee_payer: { label: ANOMALY_LABELS.room_fee_payer, tone: 'clay', icon: Undo2, iconClass: 'bg-clay-soft text-clay' },
+  manual_consume_split: { label: ANOMALY_LABELS.manual_consume_split, tone: 'clay', icon: WalletMinimal, iconClass: 'bg-clay-soft text-clay' },
 };
 
 function AnomalyItem({ a }: { a: SettlementAnomaly }) {

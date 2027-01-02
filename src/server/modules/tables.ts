@@ -63,7 +63,7 @@ import { assertOrderOutlets, assertStationOutlets, OrderNoteField, VoidBlameFiel
 import { assertCanCustomAmount, customAudit, CustomDishesField, customFlagsOf, loadCustomStations, type CustomDishInput } from './custom-dishes';
 import { DishLineFields, KitchenFlagFields, kitchenFlagsOf, kitchenPartsOf, limitLinesOf, planDishLines } from './dish-lines';
 import { applyPriceMode, PriceModeFields } from './dish-price-mode';
-import { applyTableCharges, tableChargesOf } from './table-charges';
+import { applyTableCharges, assertShortfallKept, orderedShortfall, tableChargesOf } from './table-charges';
 import { MAX_SERVICE_FEE_BP } from '@shared/table-charges';
 import { lockAddonLines, pendingAddonsColumn, voidAddonLines, WithAddonsField } from './dish-addon-void';
 import { pendingPartsColumn, servedWithHeldParts } from './part-hold';
@@ -442,13 +442,19 @@ export async function updateTableSession(deps: Deps, id: number, raw: unknown, c
     assertSessionOpen(s);
     assertNotParked(s);
     await assertMember(tx, input.memberId);
+    const before = input.guests === s.guests ? null : await orderedShortfall(tx, s, deps.config.timezone);
     await tx`
       UPDATE table_sessions SET guests = ${input.guests}, guest_label = ${input.guestLabel}, member_id = ${input.memberId ?? null} WHERE id = ${id}`;
+    // JD1：点了菜再把人数改小，低消会变中消的，要能返台的人来改
+    const waived = assertShortfallKept(ctx.actor, before, before && (await orderedShortfall(tx, s, deps.config.timezone)), {
+      change: `${s.guests} 位改成 ${input.guests} 位`,
+      next: '来改（选这一桌按 F5）。这次的称呼、会员也没有存，只登记这两样的，人数不动再存一次',
+    });
     await auditOp(tx, ctx, {
       action: 'table_update',
       targetType: 'table_session',
       targetId: id,
-      detail: { sessionNo: s.sessionNo, guests: input.guests, guestLabel: input.guestLabel, memberId: input.memberId ?? null },
+      detail: { sessionNo: s.sessionNo, guests: { from: s.guests, to: input.guests }, guestLabel: input.guestLabel, memberId: input.memberId ?? null, ...waived },
       businessDate: await businessDate(tx, deps, ctx.at ?? new Date()),
     });
   });
@@ -484,7 +490,10 @@ export async function moveTable(deps: Deps, id: number, raw: unknown, ctx: OpCon
     await assertSameKindTable(tx, s.kind, to);
     const [busy] = await tx<{ sessionNo: string }[]>`SELECT session_no FROM table_sessions WHERE table_id = ${to.id} AND status = 'open' AND parked_at IS NULL`;
     if (busy) throw conflict('TABLE_TAKEN', `桌台「${to.name}」正在用餐（${busy.sessionNo}），请换一张空桌`);
+    const before = await orderedShortfall(tx, s, deps.config.timezone);
     await tx`UPDATE table_sessions SET table_id = ${to.id} WHERE id = ${id}`;
+    // JD1：点了菜再从包房换到大厅、低一档的包房，低消会少补的，要能返台的人来换
+    const waived = assertShortfallKept(ctx.actor, before, before && (await orderedShortfall(tx, s, deps.config.timezone)), { change: `换到「${to.name}」`, next: '来换（选这一桌按 F6 转台）' });
     await tx`
       INSERT INTO table_session_moves (session_id, from_table_id, to_table_id, reason, operator_id)
       VALUES (${id}, ${peek.tableId}, ${to.id}, ${input.reason}, ${ctx.actor.id})`;
@@ -493,7 +502,7 @@ export async function moveTable(deps: Deps, id: number, raw: unknown, ctx: OpCon
       action: 'table_move',
       targetType: 'table_session',
       targetId: id,
-      detail: { sessionNo: s.sessionNo, from: from.name, to: to.name, reason: input.reason },
+      detail: { sessionNo: s.sessionNo, from: from.name, to: to.name, reason: input.reason, ...waived },
       businessDate: await businessDate(tx, deps, ctx.at ?? new Date()),
     });
   });
@@ -777,7 +786,8 @@ const VoidInput = z.object({
   /** 退主菜时连同它的加料一起退（8.1.17 BW8） */
   withAddons: WithAddonsField,
   /**
-   * 赠送（8.1.39，R14）：客户经理送的菜——菜照出（出品单不撤）、这一行不收钱（与退菜一样作废这一行，审批规则相同），
+   * 赠送（8.1.39，R14）：客户经理送的菜——菜照出（出品单不撤）、这一行不收钱（与退菜一样作废这一行），
+   * 店员一律要值班经理及以上当场授权，不分金额、不看是不是自己点的（店主 2027-01-02 JD4），
    * 服务费按没赠送的菜算，自然不算它；台账记「赠送」。不带时与升级前一样
    */
   gift: z.literal(true).optional(),
@@ -817,8 +827,8 @@ export async function voidTableLine(deps: Deps, lineId: number, raw: unknown, ct
     const addons = input.withAddons ? await lockAddonLines(tx, line!.id) : [];
     // 8.0.8（B02）：小额直接退、经理、当场授权、本人 15 分钟内（未带授权编号时，已自动免单的水果按实收 0 核对小额门槛；带了授权编号按授权记的原价核销）
     const voidCheckAmount = input.grantId ? line!.amount : Number(line!.netAmount);
-    const approval = await authorizeLineVoid(tx, { line: { ...line!, amount: voidCheckAmount }, actor: ctx.actor, at, grantId: input.grantId, what: '这项明细' });
     if (input.gift && line!.source !== 'dining') throw conflict('GIFT_NOT_DISH', `「${line!.name}」不是点的菜，不能赠送`);
+    const approval = await authorizeLineVoid(tx, { line: { ...line!, amount: voidCheckAmount }, actor: ctx.actor, at, grantId: input.grantId, what: '这项明细', gift: input.gift });
     const reason = input.gift ? `赠送：${input.reason}` : input.reason;
     await tx`
       UPDATE bill_lines SET status = 'voided', void_reason = ${reason}, voided_by = ${ctx.actor.id}, voided_at = ${at} WHERE id = ${line!.id}`;

@@ -3,7 +3,7 @@
 import { useState } from 'react';
 import { Link } from 'react-router';
 import { ArrowRight, RotateCcw } from 'lucide-react';
-import { APPROVAL_STATUS_LABELS, inStep, type ApprovalBrief, type ApprovalDocKind } from '@shared/approvals';
+import { APPROVAL_STATUS_LABELS, inStep, ownReason, type ApprovalBrief, type ApprovalDocKind } from '@shared/approvals';
 import { errorMessage, UncertainError } from '../../lib/api';
 import { useCan, useSession } from '../../lib/session';
 import { cn } from '../../lib/utils';
@@ -33,14 +33,17 @@ export function useApprovalGate(approval: ApprovalBrief | null | undefined, kind
   if (!approval || approval.status !== 'pending') return { fence: {}, canActHere: true, waiting: null as string | null, uncertain: null as SentApproval | null };
   const step = approval.steps[approval.currentLevel - 1]!;
   const me = { id: session.staff.id, role: session.staff.role, duties: session.staff.duties, permissions: session.permissions };
-  const selfBlocked = !approval.allowSelf && approval.submittedBy === me.id;
+  // 自己提交、登记的，报销自己经办的，都不能审：与服务端同一处判断
+  const selfBlocked = ownReason(approval, me.id);
   const done = approval.approvedIds.includes(me.id) && me.role !== 'owner';
   const canActHere = !selfBlocked && !done && inStep(step, me, kind);
   const levels = approval.levels > 1 ? `第 ${approval.currentLevel}/${approval.levels} 级 · ` : '';
   return {
     fence: { requestId: approval.requestId, level: approval.currentLevel },
     canActHere,
-    waiting: canActHere ? null : `${levels}等「${approval.stepLabels[approval.currentLevel - 1]}」审批${selfBlocked ? '（提交人不能审自己的单）' : ''}`,
+    waiting: canActHere
+      ? null
+      : `${levels}等「${approval.stepLabels[approval.currentLevel - 1]}」审批${selfBlocked === 'handler' ? '（这张是你经办的，不能自己审）' : selfBlocked ? '（提交人不能审自己的单）' : ''}`,
     uncertain: uncertain.get(approval.requestId),
   };
 }

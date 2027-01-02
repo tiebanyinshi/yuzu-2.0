@@ -887,7 +887,7 @@ export const PERMISSION_LABELS: Record<Permission, string> = {
   'frontdesk.blacklist': '维护黑名单（加入、解除、看清单）',
   'group.manage': '团队预订：管家套餐与团队预订的新建、修改、导入、取消（发卡台按预订发牌用「接待发牌」）',
   'auth.checkinRisk': '当场授权未结离店的会员发牌、超时加收；客人待处理点「已处理」、取消超时提醒；找回、解锁手牌',
-  'dining.returnTable': '包房返台补低消（已结账的返台还要「反结账」）',
+  'dining.returnTable': '包房返台补低消（已结账的返台还要「反结账」）；点了菜以后换台、改人数会让低消少补的也要它',
   'auth.companyCharge': '当场授权结账时「公司承担」（客人身体不适、招待等）',
   'dining.orderRestaurant': '点单：在餐厅下单',
   'dining.orderWater': '点单：在水吧下单',

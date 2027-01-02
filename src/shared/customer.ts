@@ -366,6 +366,8 @@ export interface CustomerOverview extends CustomerMeta {
     rechargeCents: number;
     refundCents: number;
   }>;
+  /** 交班盲点：看的人还没提交实点，payments 不给（与看板一样，按付款方式的合计推得出应有现金） */
+  blind?: boolean;
   managers: CustomerTargetRow[];
   /** Confirmed recharge-principal basis; never a payroll or commission calculation. */
   performanceBasis: 'verified-native-recharge-principal';

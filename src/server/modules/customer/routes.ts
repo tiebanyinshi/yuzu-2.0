@@ -1,11 +1,13 @@
 import type { FastifyInstance } from 'fastify';
 import { z } from 'zod';
 import { can } from '@shared/permissions';
+import type { CustomerOverview } from '@shared/customer';
 import { maskPhone } from '@shared/labels';
 import { guard } from '../../auth/guard';
 import { readSnapshot, type Db, type Sql, type Tx } from '../../db';
 import type { Actor, Deps } from '../../lib/context';
 import { idParam, parse } from '../../lib/validate';
+import { blindRestricted } from '../shifts';
 import {
   customerOverview,
   customerRecharges,
@@ -75,7 +77,11 @@ export function registerCustomerRoutes(app: FastifyInstance, { sql, config }: De
     reply.header('Cache-Control', 'private, no-store');
     return readNoJit(sql, async (tx) => ({ revision: await customerRevision(tx, config.timezone) }));
   });
-  list('overview', customerOverview);
+  // 交班盲点（CX72）：还没提交实点的当班的人，不给今天按付款方式的充值、结账合计，与看板同一条——充值收的现金也在钱箱里
+  list('overview', async (db, actor, timezone, query, at): Promise<CustomerOverview> => {
+    const data = await customerOverview(db, actor, timezone, query, at);
+    return (await blindRestricted(db, actor)) ? { ...data, payments: [], blind: true } : data;
+  });
   list('recharges', customerRecharges);
   list('settlements', customerSettlements);
   list('visits', customerVisits);

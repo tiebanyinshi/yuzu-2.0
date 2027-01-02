@@ -21,7 +21,7 @@ import { LEGAL_ITEM_KEYS, type ContractDetail } from '../src/shared/contracts';
 import { shiftDate } from '../src/shared/labels';
 import type { ContractPaymentPlan, PaymentRequestDetail } from '../src/shared/payments';
 import { api, login, PASSWORD, setup, type TestContext, confirmSmallClaim, milli as q, ok as expectOk } from './helpers';
-import { postAdvance, postClaim } from './erp-kit';
+import { postAdvance, postClaim, quoteImage } from './erp-kit';
 
 let ctx: TestContext;
 let today: string;
@@ -110,8 +110,11 @@ describe('ERP 全流程试跑（8.0.7）', () => {
       )
     ).event;
     const evLine = ev.lines[0]!.id;
-    const quote = (supplierId: number, priceCents: number) =>
-      ok(api(ctx.app, buyer, 'POST', `/api/purchase-sourcing/${ev.id}/quotes`, { clientKey: randomUUID(), payTerms: '到货付款', supplierId, prices: [{ lineId: evLine, priceCents }] }), 200);
+    // 采购登记的报价附截图，才算定标的家数（店主 2027-01-02，JD6）
+    const quote = async (supplierId: number, priceCents: number) => {
+      const body = { clientKey: randomUUID(), payTerms: '到货付款', supplierId, prices: [{ lineId: evLine, priceCents }], imageIds: [await quoteImage(ctx, buyer)] };
+      return ok(api(ctx.app, buyer, 'POST', `/api/purchase-sourcing/${ev.id}/quotes`, body), 200);
+    };
     await quote(sup.id, 12_000);
     await quote(rival.id, 13_500);
     const quotes = (await api(ctx.app, buyer, 'GET', `/api/purchase-sourcing/${ev.id}`)).body.quotes as { id: number; supplier: { id: number } }[];

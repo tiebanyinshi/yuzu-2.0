@@ -77,6 +77,8 @@ const src = (over: Partial<FlowSourcingFact> = {}): FlowSourcingFact => ({
   createdAt: hoursAgo(50),
   createdByName: '周一',
   activeQuotes: 1,
+  // 没另写的都算有凭据（供应商在链接里报的、附了截图的，JD6）
+  provedQuotes: over.activeQuotes ?? 1,
   lastQuoteAt: hoursAgo(40),
   lowestLandedCents: 899_900,
   singleSource: false,
@@ -150,6 +152,10 @@ describe('采购流程图 · 推算函数', () => {
       const full = buildPurchaseFlow(facts({ ...base, sourcing: src({ activeQuotes: 2, lastQuoteAt: hoursAgo(5) }) }));
       expect(states(full)).toBe('dcppppp');
       expect(node(full, 'award')).toMatchObject({ text: '报价已齐，待定标', waited: '5 小时' });
+      // 够家数、有凭据的不够：采购定不了标，写清两条路（JD6）
+      const bare = buildPurchaseFlow(facts({ ...base, sourcing: src({ activeQuotes: 2, provedQuotes: 1, lastQuoteAt: hoursAgo(5) }) }));
+      expect(states(bare)).toBe('dcppppp');
+      expect(node(bare, 'award').text).toBe('报价已齐，待补附报价截图或请负责人定标');
       const awarded = src({ status: 'awarded', activeQuotes: 2, awardedAt: hoursAgo(4), awardedByName: '店主', awardedSupplierName: '苹果授权店' });
       const noPo = buildPurchaseFlow(facts({ ...base, sourcing: awarded }));
       expect(states(noPo)).toBe('ddcpppp');

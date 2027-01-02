@@ -154,6 +154,8 @@ const CompanyScopeInput = z
 const LineVoidScopeInput = z.object({
   lineId: z.number().int().positive('请说明授权退哪一道菜'),
   reason: z.string('请填写退菜原因').trim().min(2, '请填写退菜原因（至少 2 个字）').max(200, '原因最多 200 字'),
+  /** 桌台送菜（JD4）：不带是退菜 */
+  gift: z.literal(true).optional(),
 });
 
 const LineDiscountScopeInput = z.object({
@@ -425,13 +427,14 @@ export function registerGrantRoutes(app: FastifyInstance, deps: Deps) {
         throw conflict('GRANT_NOT_DINING', `「${line.name}」不是餐饮的菜，当场授权只用于退菜；请按原来的更正流程：本人 15 分钟内，或经理用自己的账号作废`);
       }
       await assertLineVoidPermission(sql, req.actor, { id: v.lineId, source: line.source, name: line.name });
-      if (can(req.actor, 'frontdesk.correct')) throw conflict('GRANT_NOT_NEEDED', '你的岗位可以直接退，不需要授权');
+      if (can(req.actor, 'frontdesk.correct')) throw conflict('GRANT_NOT_NEEDED', `你的岗位可以直接${v.gift ? '送' : '退'}，不需要授权`);
       if (line.status !== 'active') throw conflict('ALREADY_VOIDED', `「${line.name}」已经退了`);
       const dining = await loadDiningRules(sql);
-      if (line.source === 'dining' && dining.voidFreeCents > 0 && Number(line.amount) <= dining.voidFreeCents) {
+      // 送菜（JD4）不分金额都要授权：小额的也签发，不然店员直接送被拒、来申请又说不用，两头走不通
+      if (!v.gift && line.source === 'dining' && dining.voidFreeCents > 0 && Number(line.amount) <= dining.voidFreeCents) {
         throw conflict('GRANT_NOT_NEEDED', `「${line.name}」${formatYuan(Number(line.amount))} 没有超过小额退菜上限 ${formatYuan(dining.voidFreeCents)}，可以直接退`);
       }
-      scope = { lineId: v.lineId, amount: Number(line.amount), name: line.name, reason: v.reason };
+      scope = { lineId: v.lineId, amount: Number(line.amount), name: line.name, reason: v.reason, ...(v.gift ? { gift: true } : {}) };
     } else if (input.purpose === 'checkin_risk') {
       // 前台风控（8.1.15）：申请与发牌、挂账同一套权限；先核对这项授权现在需不需要
       if (!can(req.actor, 'frontdesk.operate')) throw forbidden();
@@ -644,7 +647,8 @@ export function registerGrantRoutes(app: FastifyInstance, deps: Deps) {
     const approver = await authenticateApprover(sql, credentials, { actorId: req.actor.id, ip: req.ip, purpose: input.purpose });
     const rule = PURPOSE_RULES[input.purpose];
     if (!can(await subjectOf(sql, approver), rule.approver)) {
-      throw new AppError(403, 'AUTH_NOT_ALLOWED', `「${approver.displayName}」的岗位不能授权${rule.approverText}`);
+      const text = (scope as Partial<LineVoidScope>).gift ? '送菜，请值班经理、店总或店主授权' : rule.approverText;
+      throw new AppError(403, 'AUTH_NOT_ALLOWED', `「${approver.displayName}」的岗位不能授权${text}`);
     }
     if (isCashierDiscountPurpose(input.purpose) && isTechSupportPosition(approver.position as string | null | undefined)) {
       throw new AppError(403, 'AUTH_NOT_ALLOWED', `「${approver.displayName}」是技术支持部账号，默认不能在门店前台当场授权收银优惠；请由有授权权限的部门负责人、总经办成员或总裁授权`);
@@ -785,10 +789,14 @@ async function lockGrant(tx: Tx, grantId: string, purpose: GrantPurpose, actor: 
  */
 export async function consumeLineVoidGrant(
   tx: Tx,
-  opts: { grantId: string; actor: Actor; lineId: number; amount: number; usedRef: string },
+  opts: { grantId: string; actor: Actor; lineId: number; amount: number; gift: boolean; usedRef: string },
 ): Promise<{ approverId: number; approverName: string; reason: string }> {
   const g = await lockGrant(tx, opts.grantId, 'line_void', opts.actor);
   const s = g.scope as LineVoidScope;
+  // JD4：经理点头的是退就只能退、是送就只能送
+  if (!!s.gift !== opts.gift) {
+    throw unprocessable('GRANT_SCOPE', `经理授权的是${s.gift ? '送' : '退'}「${s.name}」，这一次是${opts.gift ? '送' : '退'}，请刷新页面后重新请经理授权`);
+  }
   if (s.lineId !== opts.lineId || s.amount !== opts.amount) {
     throw unprocessable('GRANT_SCOPE', `授权的是「${s.name}」${formatYuan(s.amount)}，与要退的这一道不一致，请按当前内容重新授权`);
   }

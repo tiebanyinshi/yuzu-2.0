@@ -2,15 +2,17 @@
 // 列表：询价单（询价中 / 已定标 / 已撤销）；新建：物料与数量（采购单位）。
 // 详情：比价表（每家的单价、货款、运费、综合到价、付款条件、交货、有效期；每行最低价与最低综合到价标出），登记 / 撤下报价，
 // 定标（理由必填；报价不够家数的标单一来源、负责人定标），转采购单（生成草稿），撤销定标、撤销询价单。
+// 采购登记的报价附报价截图（登记时附，或询价单开着时补附）；没有截图、也不是供应商自己报的不算家数，不够的由负责人定标（店主 2027-01-02，JD6）。
 
 import { PurchasingTabs } from './PurchasingTabs';
-import { useMemo, useState } from 'react';
+import { useMemo, useState, type ReactNode } from 'react';
 import { Link, useNavigate, useParams, useSearchParams } from 'react-router';
-import { Award, CloudOff, FileSearch, FileText, Plus, Scale, Trash2 } from 'lucide-react';
-import type { Material } from '@shared/inventory';
+import { Award, CloudOff, FileSearch, FileText, ImagePlus, Plus, Scale, Trash2 } from 'lucide-react';
+import { seesPrices, type Material } from '@shared/inventory';
 import { centsToInput, formatAmount, parseYuan } from '@shared/money';
-import { SOURCING_STATUS_LABELS, type PurchaseOrder, type SourcingEvent, type SourcingQuote, type SourcingStatus } from '@shared/purchasing';
+import { awardGate, noProofText, QUOTE_IMAGES_MAX, SOURCING_STATUS_LABELS, type PurchaseOrder, type SourcingEvent, type SourcingQuote, type SourcingStatus } from '@shared/purchasing';
 import { fitsDecimals, formatQty, parseQty, toBaseQty } from '@shared/quantity';
+import type { ImageRef } from '@shared/requests';
 import { DOC_ROW } from '../../lib/docRow';
 import { api, errorMessage, UncertainError } from '../../lib/api';
 import { useCan, useSession } from '../../lib/session';
@@ -19,6 +21,7 @@ import { cn, formatDateTime, uuid } from '../../lib/utils';
 import { PageHeader } from '../../components/AppShell';
 import { DataTable, type DataColumn } from '../../components/DataTable';
 import { EmptyState } from '../../components/EmptyState';
+import { ImagePicker, ImageThumbs } from '../../components/Images';
 import { SupplierSelect } from '../../components/ItemPicker';
 import { Money } from '../../components/Money';
 import { Dialog } from '../../components/Overlay';
@@ -35,6 +38,9 @@ import { useInvalidateAll, usePurchaseRules, useSourcing, useSourcingList } from
 import { BackTitle, DialogActions, TextField, AreaField, MoneyField } from '../inventory/formParts';
 import { waiting, FilterChips } from '../inventory/listParts';
 import { useRun } from '../inventory/useRun';
+
+/** 报价截图传到哪（只有采购能传，只有看得到单价的人能看） */
+const QUOTE_IMAGES = '/api/purchase-sourcing/quote-images';
 
 const STATUS_TONE: Record<SourcingStatus, 'yuzu' | 'pine' | 'neutral'> = { open: 'yuzu', awarded: 'pine', cancelled: 'neutral' };
 
@@ -312,7 +318,7 @@ export function SourcingDetailPage() {
                 <PurchaseFlowPanel
                   kind="sourcing"
                   id={ev.data!.id}
-                  version={`${ev.data!.status}|${ev.data!.quotes.filter((q) => q.status === 'active').length}|${ev.data!.purchaseOrder?.status ?? ''}`}
+                  version={`${ev.data!.status}|${ev.data!.quotes.filter((q) => q.status === 'active').length}|${ev.data!.quotes.filter((q) => q.images.length > 0).length}|${ev.data!.purchaseOrder?.status ?? ''}`}
                 />
               )}
               <Detail ev={ev.data!} />
@@ -333,6 +339,7 @@ function Detail({ ev }: { ev: SourcingEvent }) {
   const invalidate = useInvalidateAll();
   const [quoting, setQuoting] = useState(false);
   const [awarding, setAwarding] = useState(false);
+  const [attaching, setAttaching] = useState<SourcingQuote | null>(null);
   const [pending, setPending] = useState<Pending>(null);
   const {
     create,
@@ -355,6 +362,7 @@ function Detail({ ev }: { ev: SourcingEvent }) {
   const active = ev.quotes.filter((q) => q.status === 'active').sort((a, b) => (a.rank ?? 0) - (b.rank ?? 0));
   const withdrawn = ev.quotes.filter((q) => q.status === 'withdrawn');
   const awarded = ev.quotes.find((q) => q.id === ev.awardedQuoteId) ?? null;
+  const gate = awardGate(active, ev.minQuotes);
 
   const act = (path: string, body: unknown, success: string) =>
     run(async () => {
@@ -375,7 +383,7 @@ function Detail({ ev }: { ev: SourcingEvent }) {
           <span className="text-ink-3">要货日期</span> <span className="num">{ev.needBy ?? '—'}</span>
         </span>
         <span>
-          <span className="text-ink-3">有效报价</span> {active.length} 家（定标至少 {ev.minQuotes} 家）
+          <span className="text-ink-3">有效报价</span> {active.length} 家{gate.bare.length > 0 && `，${gate.bare.length} 家没有截图不算`}（定标至少 {ev.minQuotes} 家）
         </span>
         {ev.note && <span className="sm:col-span-3">{ev.note}</span>}
         {ev.status === 'awarded' && awarded && (
@@ -391,6 +399,11 @@ function Detail({ ev }: { ev: SourcingEvent }) {
             <span className="ml-2 text-ink-2">
               理由：{ev.awardReason}（{ev.awardedByName} · {ev.awardedAt ? formatDateTime(ev.awardedAt) : ''}）
             </span>
+            {gate.bare.length > 0 && (
+              <span className="mt-1 block text-ink-3" data-testid="sourcing-no-proof">
+                没有报价截图的：{gate.bare.join('、')}
+              </span>
+            )}
           </span>
         )}
         {ev.status === 'cancelled' && <span className="text-ink-3 sm:col-span-3">已撤销：{ev.cancelReason}</span>}
@@ -447,7 +460,7 @@ function Detail({ ev }: { ev: SourcingEvent }) {
       )}
       {error && <Notice tone="error" title={error} />}
 
-      <Compare ev={ev} quotes={active} />
+      <Compare ev={ev} quotes={active} onAttach={manage && ev.status === 'open' ? setAttaching : undefined} />
 
       {withdrawn.length > 0 && (
         <Card className="p-4 text-[12.5px] text-ink-3">
@@ -475,6 +488,7 @@ function Detail({ ev }: { ev: SourcingEvent }) {
 
       <QuoteDialog ev={ev} open={quoting} onClose={() => setQuoting(false)} />
       <AwardDialog ev={ev} quotes={active} open={awarding} onClose={() => setAwarding(false)} />
+      <AttachDialog quote={attaching} onClose={() => setAttaching(null)} />
       <ReasonDialog
         open={pending?.kind === 'withdraw'}
         title={pending?.kind === 'withdraw' ? `撤下 ${pending.quote.supplier.name} 的报价` : ''}
@@ -508,8 +522,9 @@ function Detail({ ev }: { ev: SourcingEvent }) {
   );
 }
 
-/** 比价表：行是物料与合计，列是各家有效报价（按综合到价排序）；每行最低价、最低综合到价标绿 */
-function Compare({ ev, quotes }: { ev: SourcingEvent; quotes: SourcingQuote[] }) {
+/** 比价表：行是物料与合计，列是各家有效报价（按综合到价排序）；每行最低价、最低综合到价标绿。onAttach：能给采购登记的报价补附截图 */
+function Compare({ ev, quotes, onAttach }: { ev: SourcingEvent; quotes: SourcingQuote[]; onAttach?: (q: SourcingQuote) => void }) {
+  const pricesShown = seesPrices(useCan());
   const lowestLanded = quotes.length ? Math.min(...quotes.map((q) => q.landedCents)) : null;
   return (
     <div data-testid="sourcing-compare">
@@ -547,7 +562,11 @@ function Compare({ ev, quotes }: { ev: SourcingEvent; quotes: SourcingQuote[] })
               header: (
                 <>
                   <span className="block text-[13px] font-bold text-ink">{q.supplier.name}</span>
-                  {q.viaLink && <span className="block text-[12px] font-semibold text-lake">供应商链接</span>}
+                  {q.viaLink ? (
+                    <span className="block text-[12px] font-semibold text-lake">供应商链接</span>
+                  ) : (
+                    <span className="block text-[12px] font-normal text-ink-2">采购登记 · {q.createdByName}</span>
+                  )}
                   <span className="font-normal">第 {q.rank} 名</span>
                 </>
               ),
@@ -589,7 +608,33 @@ function Compare({ ev, quotes }: { ev: SourcingEvent; quotes: SourcingQuote[] })
             <Row label="付款条件" quotes={quotes} ev={ev} render={(q) => `${q.payTerms}${q.creditDays ? `（${q.creditDays} 天）` : ''}`} />
             <Row label="交货" quotes={quotes} ev={ev} render={(q) => (q.deliveryDays === null ? '—' : `${q.deliveryDays} 天`)} />
             <Row label="有效期至" quotes={quotes} ev={ev} render={(q) => q.validUntil ?? '—'} />
-            <Row label="备注" quotes={quotes} ev={ev} render={(q) => q.note || '—'} last />
+            <Row label="备注" quotes={quotes} ev={ev} render={(q) => q.note || '—'} />
+            <Row
+              label="报价截图"
+              quotes={quotes}
+              ev={ev}
+              last
+              render={(q) =>
+                q.viaLink ? (
+                  <span className="text-ink-3">供应商自己报的，不用附</span>
+                ) : (
+                  <span className="flex flex-col items-end gap-1.5" data-testid={`quote-proof-${q.id}`}>
+                    {q.images.length === 0 ? (
+                      <span className="font-semibold text-clay">没有截图</span>
+                    ) : pricesShown ? (
+                      <ImageThumbs images={q.images} className="justify-end" />
+                    ) : (
+                      `有 ${q.images.length} 张`
+                    )}
+                    {onAttach && q.images.length < QUOTE_IMAGES_MAX && (
+                      <Button variant="secondary" size="sm" icon={<ImagePlus className="size-4" />} onClick={() => onAttach(q)} data-testid={`quote-attach-${q.id}`}>
+                        补附截图
+                      </Button>
+                    )}
+                  </span>
+                )
+              }
+            />
           </>
         }
       />
@@ -599,7 +644,7 @@ function Compare({ ev, quotes }: { ev: SourcingEvent; quotes: SourcingQuote[] })
 }
 
 /** 比价表表尾的一行（合计、运费、付款条件……）：表尾默认加粗，这几行用常规字重 */
-function Row({ label, quotes, ev, render, last }: { label: string; quotes: SourcingQuote[]; ev: SourcingEvent; render: (q: SourcingQuote) => string; last?: boolean }) {
+function Row({ label, quotes, ev, render, last }: { label: string; quotes: SourcingQuote[]; ev: SourcingEvent; render: (q: SourcingQuote) => ReactNode; last?: boolean }) {
   return (
     <tr className={cn('font-normal', !last && 'border-b border-line/70')}>
       <td className="px-3 py-2 text-ink-2">{label}</td>
@@ -626,10 +671,13 @@ function QuoteDialog({ ev, open, onClose }: { ev: SourcingEvent; open: boolean; 
   const [deliveryDays, setDeliveryDays] = useState('');
   const [validUntil, setValidUntil] = useState('');
   const [note, setNote] = useState('');
+  const [images, setImages] = useState<ImageRef[]>([]);
+  const [uploading, setUploading] = useState(false);
   const [clientKey, setClientKey] = useState(uuid);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
   useResetOnOpen(open, () => {
+    setImages([]);
     setSupplierId('');
     setPrices(Object.fromEntries(ev.lines.map((l) => [l.id, l.baseline ? centsToInput(l.baseline.priceCents) : ''])));
     setFreight('');
@@ -652,7 +700,9 @@ function QuoteDialog({ ev, open, onClose }: { ev: SourcingEvent; open: boolean; 
         ? '运费格式不正确'
         : !payTerms.trim()
           ? '请写付款条件，例如「月结 30 天」'
-          : null;
+          : uploading
+            ? '截图还在上传，等传完再登记'
+            : null;
   const save = async () => {
     if (blocking) return;
     setBusy(true);
@@ -668,6 +718,7 @@ function QuoteDialog({ ev, open, onClose }: { ev: SourcingEvent; open: boolean; 
         validUntil: validUntil || null,
         note: note.trim(),
         prices: parsed.map((p) => ({ lineId: p.l.id, priceCents: p.cents })),
+        imageIds: images.map((i) => i.id),
       });
       await invalidate();
       toast({ tone: 'success', title: '报价已登记', body: ev.docNo });
@@ -738,7 +789,44 @@ function QuoteDialog({ ev, open, onClose }: { ev: SourcingEvent; open: boolean; 
         <TextField label="报价有效期至" id="qt-valid" type="date" value={validUntil} onValue={setValidUntil} className="h-10" fieldClassName="sm:col-span-2" />
         <TextField label="备注" id="qt-note" value={note} onValue={setNote} maxLength={200} placeholder="售后、换货、开票" className="h-10" fieldClassName="sm:col-span-2" />
       </div>
+      <div className="mt-3">
+        <p className="text-[13px] font-semibold text-ink-2">报价截图</p>
+        <p className="mb-1.5 text-[12px] text-ink-3">供应商发来的报价单、聊天截图。没有截图的不算定标的家数；可以先登记，询价单定标前再补附</p>
+        <ImagePicker value={images} onChange={setImages} max={QUOTE_IMAGES_MAX} onBusyChange={setUploading} uploadUrl={QUOTE_IMAGES} testId="qt-images" />
+      </div>
       {blocking && <p className="mt-3 text-[12.5px] font-semibold text-clay">{blocking}</p>}
+      {error && <Notice tone="error" title={error} className="mt-3" />}
+    </Dialog>
+  );
+}
+
+/** 给采购登记的报价补附截图（JD6）：只加不减，附错了撤下这份报价重新登记 */
+function AttachDialog({ quote, onClose }: { quote: SourcingQuote | null; onClose: () => void }) {
+  const toast = useToast();
+  const invalidate = useInvalidateAll();
+  const [images, setImages] = useState<ImageRef[]>([]);
+  const [uploading, setUploading] = useState(false);
+  const { run, busy, error, setError } = useRun();
+  useResetOnOpen(!!quote, () => {
+    setImages([]);
+    setError(null);
+  });
+  const save = () =>
+    run(async () => {
+      await api.post(`/api/purchase-sourcing/quotes/${quote!.id}/images`, { imageIds: images.map((i) => i.id) });
+      await invalidate();
+      toast({ tone: 'success', title: '截图已附上', body: quote!.supplier.name });
+      onClose();
+    });
+  return (
+    <Dialog
+      open={!!quote}
+      onClose={busy ? () => {} : onClose}
+      title={quote ? `给 ${quote.supplier.name} 补附报价截图` : ''}
+      description="这一家发来的报价单、聊天截图。附上以后不能删；附错了撤下这份报价重新登记"
+      footer={<DialogActions onCancel={onClose} busy={busy} disabled={uploading || images.length === 0} onConfirm={save} testId="quote-attach-save" confirmLabel="附上" />}
+    >
+      <ImagePicker value={images} onChange={setImages} max={QUOTE_IMAGES_MAX - (quote?.images.length ?? 0)} onBusyChange={setUploading} uploadUrl={QUOTE_IMAGES} testId="quote-attach-images" />
       {error && <Notice tone="error" title={error} className="mt-3" />}
     </Dialog>
   );
@@ -752,7 +840,10 @@ function AwardDialog({ ev, quotes, open, onClose }: { ev: SourcingEvent; quotes:
   const [reason, setReason] = useState('');
   const [single, setSingle] = useState(false);
   const { run, busy, error, setError } = useRun();
-  const notEnough = quotes.length < ev.minQuotes;
+  const gate = awardGate(quotes, ev.minQuotes);
+  const notEnough = gate.route === 'single';
+  /** 够家数、只是有凭据的不够：负责人直接定标；采购去补截图，或请负责人来定 */
+  const needsLead = gate.route === 'lead' && !can('inventory.approve');
   useResetOnOpen(open, () => {
     setQuoteId(quotes[0]?.id ?? null);
     setReason('');
@@ -761,15 +852,17 @@ function AwardDialog({ ev, quotes, open, onClose }: { ev: SourcingEvent; quotes:
   });
   const blocking = !quoteId
     ? '请选中标的报价'
-    : reason.trim().length < 2
-      ? '请写定标理由'
-      : notEnough && !single
-        ? `有效报价只有 ${quotes.length} 家，不够 ${ev.minQuotes} 家：确实只能找这一家的，勾「单一来源」`
-        : notEnough && !can('inventory.approve')
-          ? '单一来源要由负责人定标'
-          : notEnough && reason.trim().length < 4
-            ? '单一来源请写清原因（至少 4 个字）'
-            : null;
+    : needsLead
+      ? noProofText(gate, ev.minQuotes)
+      : reason.trim().length < 2
+        ? '请写定标理由'
+        : notEnough && !single
+          ? `有效报价只有 ${quotes.length} 家，不够 ${ev.minQuotes} 家：确实只能找这一家的，勾「单一来源」`
+          : notEnough && !can('inventory.approve')
+            ? '单一来源要由负责人定标'
+            : notEnough && reason.trim().length < 4
+              ? '单一来源请写清原因（至少 4 个字）'
+              : null;
   const save = async () => {
     if (blocking) return;
     await run(async () => {
@@ -795,7 +888,10 @@ function AwardDialog({ ev, quotes, open, onClose }: { ev: SourcingEvent; quotes:
               <span className="flex-1 font-semibold">
                 第 {q.rank} 名 · <KeepParens text={q.supplier.name} />
               </span>
-              <span className="text-ink-3">{q.payTerms}</span>
+              <span className="text-right text-ink-3">
+                {q.payTerms}
+                {!q.viaLink && q.images.length === 0 && <span className="block text-[12px] font-semibold text-clay">没有截图</span>}
+              </span>
               <Money cents={q.landedCents} className="font-bold" />
             </label>
           </li>
@@ -809,6 +905,11 @@ function AwardDialog({ ev, quotes, open, onClose }: { ev: SourcingEvent; quotes:
             <span className="block text-[12px] text-ink-3">有效报价不够 {ev.minQuotes} 家；确实只能找这一家（品牌指定、独家代理等）的勾上并写清原因，由负责人定标</span>
           </span>
         </label>
+      )}
+      {gate.route === 'lead' && !needsLead && (
+        <p className="mt-3 text-[12.5px] text-ink-2" data-testid="award-no-proof">
+          没有报价截图的：{gate.bare.join('、')}。由你（负责人）直接定标，不用标单一来源；记录里会写明这几家没有截图。
+        </p>
       )}
       <Field label="定标理由" htmlFor="award-reason" className="mt-3">
         <Textarea

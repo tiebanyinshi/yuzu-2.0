@@ -469,7 +469,7 @@ export async function ruleCatalog(db: Db): Promise<RuleEntry[]> {
     '询价比价门槛',
     ['quoteThresholdCents', 'minQuotes'],
     (r) => (r.quoteThresholdCents > 0 ? `${formatYuan(r.quoteThresholdCents)} 及以上要询价比价，至少 ${r.minQuotes} 家报价` : '不要求询价比价'),
-    { hint: '合计到门槛的采购单第一次提交时要来自已定标的询价单；只有一家报价的标单一来源、由负责人定标；补单与改版不拦' },
+    { hint: '合计到门槛的采购单第一次提交时要来自已定标的询价单；家数只数供应商在链接里报的、附了报价截图的，不够的由负责人定标，只有一家报价的标单一来源；补单与改版不拦' },
   );
   const replText = (r: typeof pr) =>
     `可用天数少于 ${r.reorderDays} 天（物料设了提醒天数按物料的）就建议补，补到 ${r.targetDays} 天；` +

@@ -44,8 +44,18 @@ export const shiftBehalfPrint = (s: Pick<ShiftRecord, 'staffName' | 'drawerName'
 /** 作废过的实点，一次一行：报了实点以后又有现金进出、重新点过的。日后查长短款时，纸上要看得到前面报过多少 */
 export const shiftVoidedCounts = (s: Pick<ShiftRecord, 'blindVoided'>, tz: string) =>
   (s.blindVoided ?? []).map(
-    (v) => `作废的实点 ${formatYuan(v.countedCash)}${v.countedHkd !== null ? `、港元 ${formatHkd(v.countedHkd)}` : ''}：${v.countedByName} ${clockTextOf(v.countedAt, tz)} 报的`,
+    (v) => `作废的实点 ${formatYuan(v.countedCash)}${v.countedHkd !== null ? `、港元 ${formatHkd(v.countedHkd)}` : ''}：${v.countedByName} ${clockTextOf(v.countedAt, tz)} 报的${shiftVoidedGap(v)}`,
   );
+
+/**
+ * 作废的那次当时差多少，接在「报了多少」后面：先少报、等新的现金进来再报对的，不写出来纸上看着就是一次正常交班。
+ * 正在盲点的人拿到的班次上没有当时应有多少（服务端 blindView 去掉了），这里就不写。交班页的班次列表与打印的交班表共用
+ */
+export function shiftVoidedGap(v: Pick<NonNullable<ShiftRecord['blindVoided']>[number], 'countedCash' | 'expectedCash'>): string {
+  if (v.expectedCash === undefined) return '';
+  const diff = v.countedCash - v.expectedCash;
+  return diff === 0 ? '，当时与应有一致' : `，当时${diff > 0 ? '长款' : '短款'} ${formatYuan(Math.abs(diff))}`;
+}
 
 /**
  * 这个班到此刻的现金进出（试营业前排查，2026-12-31）：钱箱每进一笔、出一笔现金，这一串就变；扫码、刷卡、储值、团购不动钱箱，不变。

@@ -26,7 +26,7 @@ import { PrintButton } from '../print/PrintButton';
 import { NetPrintButton } from '../print/NetPrintButton';
 import { CrossDayShiftNotice, shiftKeys, StartShiftForm, useCurrentShift } from './ShiftGate';
 import { formatHkd } from '@shared/cashier-v8230';
-import { shiftBehalfPrint, shiftCashDifferences } from '@shared/shift-cash';
+import { shiftBehalfPrint, shiftCashDifferences, shiftVoidedGap } from '@shared/shift-cash';
 import { DEFAULT_FRONTDESK_RULES, type FrontdeskRules } from '@shared/frontdesk';
 import { HandoverList } from '../frontdesk/CashierRequests';
 
@@ -670,17 +670,12 @@ const countText = (c: Pick<VoidedCount, 'countedCash' | 'countedHkd'>) => `${for
 
 /** 作废的实点（2026-12-31）：报过以后又有现金进出、重新点过的，原来报了多少、当时差多少列出来，交班表上不会只剩最后那次 */
 function VoidedCounts({ list }: { list: VoidedCount[] }) {
-  const diffText = (v: VoidedCount) => {
-    if (v.expectedCash === undefined) return '';
-    const diff = v.countedCash - v.expectedCash;
-    return diff === 0 ? '，当时与应有一致' : `，当时${diff > 0 ? '长款' : '短款'} ${formatYuan(Math.abs(diff))}`;
-  };
   return (
     <ul className="mt-3 space-y-0.5 text-[12.5px] text-ink-2" data-testid="shift-voided-counts">
       {list.map((v) => (
         <li key={v.id}>
           作废的实点：{formatDateTime(v.countedAt)} {v.countedByName}报 <span className="num font-semibold">{countText(v)}</span>
-          {diffText(v)}；报过以后又有现金进出，重新点了
+          {shiftVoidedGap(v)}；报过以后又有现金进出，重新点了
         </li>
       ))}
     </ul>

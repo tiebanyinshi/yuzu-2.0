@@ -1,7 +1,7 @@
 /**
  * 前端线第三波：桌台新版里几段长的就地问流程（退菜、赠送、F8 更多里的撤台、拼台、维修、历史）。
  * 页面（TableDeskPage）给上下文，这里只管问一句、调柚子现成的接口、在「刚刚」写结果；页面行数有上限，这一段单独放。
- * 规矩照柚子：退菜分级（小额直接退、经理当场授权）、撤台与维修的原因、预计恢复时间必填。
+ * 规矩照柚子：退菜分级（小额直接退、经理当场授权）、赠送一律要经理点头（JD4）、撤台与维修的原因、预计恢复时间必填。
  * 结账、转挂账、返台补低消在 tableDeskPay.ts，F8 更多列哪几样在 tableDeskMore.ts（8.3.25 照旧版补的，docs/FRONTLINE_TABLES.md 第 7 节）。
  */
 import type { CheckoutDetail } from '@shared/checkout';
@@ -105,7 +105,10 @@ export const askReason = (c: FlowCtx, title: string, prompt: string, words: read
 
 // ───────────── 退菜、赠送 ─────────────
 
-/** Del 退菜（gift：F8 里「赠送选中的这道」）：照柚子选责任、写原因、按金额分级，超过的经理当场授权 */
+/**
+ * Del 退菜（gift：F8 里「赠送选中的这道」）：照柚子选责任、写原因、按金额分级，超过的经理当场授权。
+ * 赠送不分金额、不看是不是自己点的，店员一律要经理当场授权（店主 2027-01-02 JD4，服务端 authorizeLineVoid 同一条规矩）
+ */
 export async function voidFlow(c: FlowCtx, x: ViewLine | undefined, gift = false) {
   if (!x) return c.no('先选中一道菜', '↑ ↓ 选菜，再按 Del');
   if (c.blocked()) return;
@@ -161,13 +164,14 @@ export async function voidFlow(c: FlowCtx, x: ViewLine | undefined, gift = false
   if (reason === null) return;
   const netAmount = l.discount ? l.discount.finalAmount : l.amount;
   const mine = l.postedById === c.staffId && (Date.now() - new Date(l.postedAt).getTime()) / 60_000 <= (c.menu?.selfVoidMinutes ?? 15);
-  const tier = voidTier(c.menu?.rules, netAmount, { correct: c.can('frontdesk.correct'), mine });
-  const request: LineVoidGrantRequest = { purpose: 'line_void', scope: { lineId: l.id, amount: l.amount, name: l.name, reason: reason.trim() } };
+  const correct = c.can('frontdesk.correct');
+  const tier = gift ? (correct ? 'correct' : 'grant') : voidTier(c.menu?.rules, netAmount, { correct, mine });
+  const request: LineVoidGrantRequest = { purpose: 'line_void', scope: { lineId: l.id, amount: l.amount, name: l.name, reason: reason.trim(), ...(gift ? { gift: true } : {}) } };
   const authLines = [`${verb}「${l.name}」× ${l.quantity} · ${formatYuan(netAmount)}`, `${blame ? `责任：${VOID_BLAME_LABELS[blame]} · ` : ''}原因：${reason.trim()}`];
   const askGrant = async (): Promise<string | null> => {
     const how = await c.kit.askFor({
       title: `${title} · ${formatYuan(l.amount)}`,
-      prompt: `超过小额上限 ${formatYuan(c.menu?.rules.voidFreeCents ?? 0)}：要值班经理及以上当场授权`,
+      prompt: gift ? '送菜不分金额，都要值班经理及以上当场授权' : `超过小额上限 ${formatYuan(c.menu?.rules.voidFreeCents ?? 0)}：要值班经理及以上当场授权`,
       options: [
         { label: '经理在场授权', sub: '经理输自己的账号密码（柚子当场授权）', value: 'auth' },
         { label: '提交审批（暂未开放）', sub: '经理不在场时提交、批了通知你', value: 'apv' },
@@ -205,7 +209,7 @@ export async function voidFlow(c: FlowCtx, x: ViewLine | undefined, gift = false
         if (!(e instanceof ApiError && e.code === 'VOID_NEEDS_GRANT' && !grantId)) throw e;
         // 服务端说要授权（规则刚改、页面判断的分级不一样）：以服务端为准，转到授权
         const g = await askGrant();
-        if (!g) throw new Error('没有授权，没有退');
+        if (!g) throw new Error(`没有授权，没有${gift ? '送' : '退'}`);
         grantId = g;
         await send(g);
       }
@@ -215,7 +219,13 @@ export async function voidFlow(c: FlowCtx, x: ViewLine | undefined, gift = false
     null,
   );
   if (done === null) return;
-  const how = grantId ? '经理当场授权' : tier === 'small' ? `不超过 ${formatYuan(c.menu?.rules.voidFreeCents ?? 0)}，直接${verb}` : tier === 'correct' ? '你的岗位可以直接退' : '你点的、时限内直接退';
+  const how = grantId
+    ? '经理当场授权'
+    : tier === 'small'
+      ? `不超过 ${formatYuan(c.menu?.rules.voidFreeCents ?? 0)}，直接${verb}`
+      : tier === 'correct'
+        ? `你的岗位可以直接${gift ? '送' : '退'}`
+        : '你点的、时限内直接退';
   c.say(
     gift ? `已赠送 ${l.name} ×${l.quantity}（菜照出，${formatYuan(l.amount)} 不收）` : `已退 ${l.name} ×${l.quantity}（${formatYuan(l.amount)} 不收）`,
     [

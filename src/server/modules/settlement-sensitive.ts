@@ -10,13 +10,18 @@
 //     预授权是 CX23（⑥，团队负责人先离场）：登记、做单、撤销各一行，登记那一行记金额。
 //   · ⑤b 加「取消超时提醒」（CX37，值班经理取消一张浴票的提醒，写了原因）：默认列进日报，待确认（PENDING_DECISIONS「开发时补的默认值」）。
 //   · 店主 2026-12-27 加「客人待处理：已处理」（GP7，docs/GUEST_PENDING.md）：一位客人处理一次一行，一起消掉的超时提醒不另列。
+//   · 店主 2027-01-02 加「手填扣储值超限」（JD10）：一位店员一位会员一天一行，只提醒、扣款照旧不拦。
 
 import { COUPON_PLATFORM_LABELS, type CouponPlatform } from '@shared/checkout';
 import { PAYMENT_METHOD_LABELS, type PaymentMethod } from '@shared/labels';
 import { BATH_TICKET_HOURS } from '@shared/frontdesk-risk';
+import { MANUAL_CONSUME_SELF_LIMIT_CENTS } from '@shared/deduction';
 import { formatYuan } from '@shared/money';
+import { can, type Duty, type Role } from '@shared/permissions';
 import type { SettlementAnomaly } from '@shared/types';
 import type { Db } from '../db';
+import { subjectOf } from '../auth/role-permissions';
+import { clockIn, storeTimeZone } from '../lib/dates';
 import { currentStoreId } from '../lib/store-context';
 
 /**
@@ -536,6 +541,65 @@ export async function cashierSensitiveAnomalies(db: Db, date: string): Promise<S
           : p.ev === 'complete'
             ? `${head} 做单 ${formatYuan(Number(p.completedAmount ?? 0))} · 完成参考号 ${p.completedRef ?? ''} · ${p.staffName}`
             : `${head} 撤销 · ${p.voidReason ?? ''} · ${p.staffName}`,
+    });
+  }
+  out.push(...(await manualConsumeSplits(db, date)));
+  return out;
+}
+
+/** 说明里最多列几张单号 */
+const SPLIT_DOCS = 6;
+
+/**
+ * 手填金额拆成几笔扣储值（店主 2027-01-02，JD10）：单笔手填超过上限要当场授权（MANUAL_CONSUME_SELF_LIMIT_CENTS），拆成几笔就不用。
+ * 扣款不拦，只在这里列出来给店主、店总看：同一位店员、同一位会员、同一个营业日，没授权过的手填金额合计超过上限的一行。
+ *   · 只算会员工作台直接扣的手填那几行；从项目里选的、当场授权过的、已撤销的不算；结账与手牌预付用储值的有自己的账单，不算；
+ *   · 单笔本来就不用授权的人（能撤销会员消费的：值班经理及以上）不列，按他现在的岗位看。
+ */
+async function manualConsumeSplits(db: Db, date: string): Promise<SettlementAnomaly[]> {
+  const rows = await db<
+    {
+      staffId: number;
+      staffName: string;
+      role: Role;
+      duties: Duty[] | null;
+      position: unknown;
+      permissionAdjust: unknown;
+      memberId: number;
+      memberName: string;
+      memberNo: string;
+      count: number;
+      amount: number;
+      firstAt: string;
+      lastAt: string;
+      docNos: string[];
+    }[]
+  >`
+    SELECT s.id AS staff_id, s.display_name AS staff_name, s.role, s.duties, s.position, s.permission_adjust, m.id AS member_id, m.name AS member_name, m.member_no,
+           count(*)::int AS count, sum(x.manual)::bigint AS amount, min(c.created_at) AS first_at, max(c.created_at) AS last_at, array_agg(c.doc_no ORDER BY c.created_at, c.id) AS doc_nos
+    FROM consumptions c
+    CROSS JOIN LATERAL (SELECT sum(l.amount) AS manual FROM consumption_lines l WHERE l.consumption_id = c.id AND l.item_id IS NULL) x
+    JOIN staff s ON s.id = c.operator_id JOIN members m ON m.id = c.member_id
+    WHERE c.business_date = ${date} AND c.store_id = ${sid()} AND c.status = 'completed' AND c.checkout_id IS NULL AND c.over_limit_approved_by IS NULL AND x.manual > 0
+      AND NOT EXISTS (SELECT 1 FROM tag_deposits d WHERE d.consumption_id = c.id)
+    GROUP BY s.id, m.id HAVING sum(x.manual) > ${MANUAL_CONSUME_SELF_LIMIT_CENTS}
+    ORDER BY last_at, s.id, m.id`;
+  const out: SettlementAnomaly[] = [];
+  const tz = storeTimeZone();
+  for (const r of rows) {
+    if (can(await subjectOf(db, r), 'consume.reverse')) continue;
+    const [from, to] = [r.firstAt, r.lastAt].map((at) => clockIn(tz, new Date(at)));
+    const docs = `${r.docNos.slice(0, SPLIT_DOCS).join('、')}${r.docNos.length > SPLIT_DOCS ? ` 等 ${r.docNos.length} 笔` : ''}`;
+    out.push({
+      kind: 'manual_consume_split',
+      at: r.lastAt,
+      docNo: null,
+      memberName: r.memberName,
+      memberId: Number(r.memberId),
+      amount: Number(r.amount),
+      staffId: Number(r.staffId),
+      staffName: r.staffName,
+      description: `给会员「${r.memberName}」（${r.memberNo}）手填金额扣储值 ${r.count} 笔，合计 ${formatYuan(Number(r.amount))}，${from === to ? from : `${from}–${to}`}，都没有当场授权（单笔超过 ${formatYuan(MANUAL_CONSUME_SELF_LIMIT_CENTS)} 才要） · 单号 ${docs} · ${r.staffName}`,
     });
   }
   return out;

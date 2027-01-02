@@ -5,7 +5,7 @@ import { ArrowLeft, CircleAlert, CircleCheck, ClipboardList, CloudOff, FileSearc
 import type { ContractCheckResult, ContractLineCheck } from '@shared/contracts';
 import type { Material, Supplier } from '@shared/inventory';
 import { centsToInput, formatAmount, parseYuan } from '@shared/money';
-import { DEFAULT_CHANNEL_KEY, PURCHASE_METHOD_LABELS, PURCHASE_METHODS, type PoLineRequest, type PriceCompare, type PurchaseMethod, type PurchaseOrder } from '@shared/purchasing';
+import { beyondAward, DEFAULT_CHANNEL_KEY, PURCHASE_METHOD_LABELS, PURCHASE_METHODS, type PoLineRequest, type PriceCompare, type PurchaseMethod, type PurchaseOrder } from '@shared/purchasing';
 import { fitsDecimals, formatQty, lineAmountCents, parseQty, priceChangePercent, toBaseQty } from '@shared/quantity';
 import { MAX_LINE_IMAGES, type ImageRef, type OpenRequestLine } from '@shared/requests';
 import { api, ApiError, errorMessage, UncertainError } from '../../lib/api';
@@ -27,7 +27,7 @@ import { PriceHistoryButton } from './PriceHistory';
 import { useOpenLines } from '../requests/queries';
 import { useContractOptions } from '../contracts/queries';
 import { SourcingCreateDialog, type SourcingDraft } from './SourcingPage';
-import { useBaseline, useInvalidateAll, usePo, usePurchaseRules } from './queries';
+import { useBaseline, useInvalidateAll, usePo, usePurchaseRules, useSourcing } from './queries';
 import { SelfPurchaseFields, selfBody, selfProblem, selfStateFrom, type SelfState } from './SelfPurchaseFields';
 import { ValueOptions, TextField, CheckLine } from '../inventory/formParts';
 
@@ -384,8 +384,21 @@ function PoForm({ mode, existing }: { mode: Mode; existing?: PurchaseOrder }) {
   });
   const checkOf = (i: number): ContractLineCheck | null => (contractId ? (contractCheck.data?.lines.find((x) => x.lineNo === i + 1) ?? null) : null);
   const contractExceeded = !!contractId && !!contractCheck.data?.exceeded && contractCheck.data.contractId === contractId;
-  // 需求单转的采购单（8.0.1 采购组整改 04，CG04）：每一行都来自审核过的需求单时提交即确认（采购规则里可以关；命中审批规则的照规则）
-  const fromRequests = !!purchaseRules.data?.requestPoDirect && mode !== 'revise' && rows.length > 0 && rows.every((r) => r.l.requests.length > 0);
+  // 需求单转的采购单（8.0.1 采购组整改 04，CG04）：每一行都来自审核过的需求单时提交即确认（采购规则里可以关；命中审批规则的照规则）。
+  // 只认没改过版的；来自询价单的，超过免确认门槛、又有哪一行比中标价高或没询过价，也要负责人确认（2027-01-01，与服务端提交时同一处判断）
+  const requestRows = !!purchaseRules.data?.requestPoDirect && mode !== 'revise' && (existing?.revision ?? 1) === 1 && rows.length > 0 && rows.every((r) => r.l.requests.length > 0);
+  const sourcing = useSourcing(requestRows ? (existing?.sourcing?.id ?? null) : null).data;
+  const awarded = sourcing?.quotes.find((x) => x.id === sourcing.awardedQuoteId);
+  const overAward = !awarded
+    ? []
+    : rows.flatMap((r, i) => {
+        const line = sourcing!.lines.find((x) => x.materialId === r.l.materialId);
+        const priceCents = awarded.prices.find((x) => x.lineId === line?.id)?.priceCents;
+        const award = line && priceCents !== undefined ? { priceCents, factorMilli: line.factorMilli } : null;
+        return r.price !== null && beyondAward({ priceCents: r.price, factorMilli: r.l.factorMilli }, award) ? [`第 ${i + 1} 行${award ? '单价比中标价高' : '的物料没询过价'}`] : [];
+      });
+  const askOverAward = overAward.length > 0 && !!settings.data?.approvalRules.purchase_order && total > settings.data.approvalThresholdCents;
+  const fromRequests = requestRows && !askOverAward;
   const needsApproval = !!settings.data?.approvalRules.purchase_order && !fromRequests;
   // 询价门槛（E5）：没改过版、不是补单、不是从已定标的询价单转来的，合计到门槛要先询价（与服务端提交时的核对一致）
   const quoteThreshold = purchaseRules.data?.quoteThresholdCents ?? 0;
@@ -782,6 +795,11 @@ function PoForm({ mode, existing }: { mode: Mode; existing?: PurchaseOrder }) {
                 <span className="text-pine">提交即确认</span>
               )}
             </span>
+            {askOverAward && (
+              <span className="text-[12.5px] font-semibold text-yuzu-deep" data-testid="po-over-award">
+                {overAward.join('、')}，所以要负责人确认；照中标价下的提交即确认
+              </span>
+            )}
             {blocking && phase.kind === 'edit' && <span className="text-[12.5px] font-semibold text-clay">{blocking}</span>}
             {contractExceeded && contractNote.trim().length < 2 && phase.kind === 'edit' && (
               <span className="text-[12.5px] font-semibold text-clay" data-testid="po-contract-exceeded">

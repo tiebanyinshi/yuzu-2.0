@@ -2,18 +2,30 @@
 //
 // 询价单（物料与数量建好不改）→ 各家报价（每行含税单价、运费、付款条件、交货、有效期）→ 比价（综合到价 = 货款 + 运费）
 // → 定标（选一家、写理由；有效报价不够规则要求的家数时标单一来源、由负责人定标）→ 转采购单（生成草稿，采购单记下询价单）。
+// 家数只数有凭据的（店主 2027-01-02，JD6）：供应商自己在报价链接里报的，或采购登记时附了报价截图的；不够的由负责人定标，不用标单一来源。
 // 合计到询价门槛的采购单第一次提交时要来自已定标的询价单（purchasing.ts 的 submitLocked 里核对）。
 // v0.7.30：询价单可以从需求单发起（采购单表单里「改为询价」）或从补货建议发起；询价单的每一行记下来自哪几行需求，
 // 定标转采购单时一起带到采购单行上，需求单的进度照旧由采购单算。一行需求同时只能在一张没撤销的询价单里。
 //
-// 锁：报价、撤下、定标、撤销定标、撤销询价单都先锁询价单一行；转采购单在新建采购单的事务里锁询价单一行
+// 锁：报价、补附截图、撤下、定标、撤销定标、撤销询价单都先锁询价单一行；转采购单在新建采购单的事务里锁询价单一行
 // （操作编号的咨询锁 → 询价单 → 新采购单 → 需求单）；采购单提交时只读询价单、不加锁。
 // 带需求行建询价单：操作编号的咨询锁 → 需求单（id 升序，与转采购单同一把锁）→ 新询价单。
 
 import type { FastifyInstance, FastifyRequest } from 'fastify';
 import { z } from 'zod';
 import { can } from '@shared/permissions';
-import type { PriceHistory, PurchaseOrder, SourcingEvent, SourcingLineRequest, SourcingQuote, SourcingStatus, SourcingSummary } from '@shared/purchasing';
+import {
+  awardGate,
+  noProofText,
+  QUOTE_IMAGES_MAX,
+  type PriceHistory,
+  type PurchaseOrder,
+  type SourcingEvent,
+  type SourcingLineRequest,
+  type SourcingQuote,
+  type SourcingStatus,
+  type SourcingSummary,
+} from '@shared/purchasing';
 import { formatAmount } from '@shared/money';
 import { fitsDecimals, lineAmountCents, priceChangePercent, toBaseQty } from '@shared/quantity';
 import { readSnapshot, type Db, type Tx } from '../../db';
@@ -33,10 +45,15 @@ import { shiftDate } from '@shared/labels';
 import { actualPriceSql, docDateSchema, loadInventorySettings, nextDocNo, priceBaseline, sourcingHolds, todayIn } from './common';
 import { loadPurchaseRules } from './purchase-rules';
 import { createPo } from './purchasing';
-import { priceGuard } from './price-guard';
+import { canSeePrices, priceGuard } from './price-guard';
+import { saveImage } from '../requests';
 
 const id = z.number().int().positive();
 const Reason = z.string().trim().min(2, '请填写原因（至少 2 个字）').max(200);
+
+/** 报价截图（图片本体在 erp_images，scope = quote，与商城成交方案同一类） */
+const QUOTE_IMAGES = '/api/purchase-sourcing/quote-images';
+const quoteImageRefs = (ids: readonly (number | string)[]) => ids.map(Number).map((i) => ({ id: i, url: `${QUOTE_IMAGES}/${i}` }));
 
 // ───────────────────────── 读取 ─────────────────────────
 
@@ -78,9 +95,9 @@ export async function getSourcing(db: Db, eventId: number): Promise<SourcingEven
       requests,
     });
   }
-  const quotesRaw = await db<(Omit<SourcingQuote, 'supplier' | 'prices' | 'rank' | 'landedCents'> & { supplierId: number; supplierName: string })[]>`
+  const quotesRaw = await db<(Omit<SourcingQuote, 'supplier' | 'prices' | 'rank' | 'landedCents' | 'images'> & { supplierId: number; supplierName: string; imageIds: number[] })[]>`
     SELECT q.id, q.supplier_id, s.name AS supplier_name, q.status, q.goods_cents, q.freight_cents, q.pay_terms, q.credit_days, q.delivery_days,
-           q.valid_until, q.note, q.via_link_id IS NOT NULL AS via_link, cb.display_name AS created_by_name, q.created_at, q.withdraw_reason, wb.display_name AS withdrawn_by_name
+           q.valid_until, q.note, q.via_link_id IS NOT NULL AS via_link, q.image_ids, cb.display_name AS created_by_name, q.created_at, q.withdraw_reason, wb.display_name AS withdrawn_by_name
     FROM sourcing_quotes q JOIN suppliers s ON s.id = q.supplier_id JOIN staff cb ON cb.id = q.created_by LEFT JOIN staff wb ON wb.id = q.withdrawn_by
     WHERE q.event_id = ${eventId} ORDER BY q.id`;
   const prices = quotesRaw.length
@@ -88,13 +105,14 @@ export async function getSourcing(db: Db, eventId: number): Promise<SourcingEven
         SELECT quote_id, sourcing_line_id AS line_id, price_cents, amount_cents FROM sourcing_quote_lines
         WHERE quote_id IN ${db(quotesRaw.map((q) => q.id))}`
     : [];
-  const quotes: SourcingQuote[] = quotesRaw.map(({ supplierId, supplierName, ...q }) => {
+  const quotes: SourcingQuote[] = quotesRaw.map(({ supplierId, supplierName, imageIds, ...q }) => {
     const goods = Number(q.goodsCents);
     const freight = Number(q.freightCents);
     return {
       ...q,
       id: Number(q.id),
       supplier: { id: Number(supplierId), name: supplierName },
+      images: quoteImageRefs(imageIds),
       goodsCents: goods,
       freightCents: freight,
       landedCents: goods + freight,
@@ -256,6 +274,8 @@ const QuoteInput = z.object({
     .array(z.object({ lineId: id, priceCents: z.number('请填写单价').int().min(0, '单价不能为负').max(100_000_000) }))
     .min(1)
     .max(30),
+  /** 报价截图（JD6）：供应商发来的报价单、聊天截图；没有的先登记，以后再补附 */
+  imageIds: z.array(id).max(QUOTE_IMAGES_MAX, `一份报价最多附 ${QUOTE_IMAGES_MAX} 张截图`).default([]),
 });
 
 export async function lockEvent(tx: Tx, eventId: number) {
@@ -265,7 +285,21 @@ export async function lockEvent(tx: Tx, eventId: number) {
   return e;
 }
 
-export type QuoteFields = Omit<z.infer<typeof QuoteInput>, 'clientKey'> & { clientKey: string };
+export type QuoteFields = Omit<z.infer<typeof QuoteInput>, 'clientKey' | 'imageIds'> & { clientKey: string; imageIds?: number[] };
+
+/**
+ * 报价截图能不能附给这家（调用方已经锁住询价单一行）：要是报价截图这一类；同一张询价单里别家有效的报价正用着的不能再用
+ * （JD6：截图不能串到别家，一张图也不能顶两家）。撤下的那份不占着：选错供应商撤下重登的，照样用得回原来的图。
+ */
+async function assertQuoteImages(tx: Tx, eventId: number, supplierId: number, imageIds: number[]) {
+  if (imageIds.length === 0) return;
+  const found = await tx<{ id: number }[]>`SELECT id FROM erp_images WHERE id IN ${tx(imageIds)} AND scope = 'quote'`;
+  if (found.length !== new Set(imageIds).size) throw unprocessable('IMAGE_INVALID', '有的截图不存在，重新上传再试');
+  const [other] = await tx<{ name: string }[]>`
+    SELECT s.name FROM sourcing_quotes q JOIN suppliers s ON s.id = q.supplier_id
+    WHERE q.event_id = ${eventId} AND q.status = 'active' AND q.supplier_id <> ${supplierId} AND q.image_ids && ${imageIds}::bigint[] ORDER BY q.id LIMIT 1`;
+  if (other) throw unprocessable('QUOTE_IMAGE_TAKEN', `有一张截图已经附在「${other.name}」的报价上，请换成这一家自己的报价截图；一张图里有两家报价的，分开截成两张再传`);
+}
 
 /**
  * 登记一份报价（调用方已经锁住询价单一行、核对过询价中）：供应商没停用、这家没有有效报价、每行都报了价。
@@ -278,6 +312,8 @@ export async function insertQuoteLocked(tx: Tx, eventId: number, input: QuoteFie
   if (dup) throw conflict('QUOTE_EXISTS', `「${s.name}」已经有一份有效报价；要改请先撤下原来的`);
   const lines = await tx<{ id: number; baseQtyMilli: number; factorMilli: number }[]>`
     SELECT id, base_qty_milli, factor_milli FROM sourcing_lines WHERE event_id = ${eventId} ORDER BY line_no`;
+  const imageIds = [...new Set(input.imageIds ?? [])];
+  await assertQuoteImages(tx, eventId, input.supplierId, imageIds);
   const given = new Map(input.prices.map((p) => [p.lineId, p.priceCents]));
   if (given.size !== input.prices.length) throw badRequest('同一行只能报一个价');
   if (lines.length !== given.size || lines.some((l) => !given.has(Number(l.id)))) throw unprocessable('QUOTE_LINES', '每份报价要报全部物料的单价');
@@ -289,9 +325,9 @@ export async function insertQuoteLocked(tx: Tx, eventId: number, input: QuoteFie
   const goods = amounts.reduce((t, a) => t + a.amountCents, 0);
   const [q] = await tx<{ id: number }[]>`
     INSERT INTO sourcing_quotes (event_id, supplier_id, goods_cents, freight_cents, pay_terms, credit_days, delivery_days, valid_until, note,
-                                 client_key, request_hash, created_by, via_link_id)
+                                 client_key, request_hash, created_by, via_link_id, image_ids)
     VALUES (${eventId}, ${input.supplierId}, ${goods}, ${input.freightCents}, ${input.payTerms}, ${input.creditDays}, ${input.deliveryDays},
-            ${input.validUntil}, ${input.note}, ${input.clientKey}, ${requestHash}, ${actorId}, ${viaLinkId})
+            ${input.validUntil}, ${input.note}, ${input.clientKey}, ${requestHash}, ${actorId}, ${viaLinkId}, ${imageIds})
     RETURNING id`;
   for (const a of amounts) {
     await tx`INSERT INTO sourcing_quote_lines (quote_id, sourcing_line_id, price_cents, amount_cents) VALUES (${q!.id}, ${a.lineId}, ${a.priceCents}, ${a.amountCents})`;
@@ -301,7 +337,8 @@ export async function insertQuoteLocked(tx: Tx, eventId: number, input: QuoteFie
 
 export async function addQuote(deps: Deps, eventId: number, raw: unknown, actor: Actor, ip?: string) {
   const input = parse(QuoteInput, raw);
-  const requestHash = hashRequest({ ...input, clientKey: undefined, eventId });
+  // 没附截图的不算进内容：升级前没收到结果的那一次照原样重提，还认得出是同一份
+  const requestHash = hashRequest({ ...input, clientKey: undefined, imageIds: input.imageIds.length ? input.imageIds : undefined, eventId });
   const today = todayIn(deps.config.timezone);
   if (input.validUntil && input.validUntil < today) throw unprocessable('QUOTE_EXPIRED', '报价有效期已经过了，请供应商重新报价');
   await createOnce(deps.sql, 'sourcing_quotes', { key: input.clientKey, type: null, requestHash }, KEY_MISMATCH, async (tx) => {
@@ -314,11 +351,39 @@ export async function addQuote(deps: Deps, eventId: number, raw: unknown, actor:
       action: 'sourcing_doc',
       targetType: 'sourcing_quote',
       targetId: q.id,
-      detail: { docNo: e.docNo, supplierId: input.supplierId, goodsCents: q.goodsCents, freightCents: input.freightCents },
+      detail: { docNo: e.docNo, supplierId: input.supplierId, goodsCents: q.goodsCents, freightCents: input.freightCents, ...(input.imageIds.length ? { imageIds: input.imageIds } : {}) },
       ip,
     });
     return q.id;
   }).catch(onDuplicate({ sourcing_quotes_one_active: () => conflict('QUOTE_EXISTS', '这家供应商已经有一份有效报价；要改请先撤下原来的') }));
+  return getSourcing(deps.sql, eventId);
+}
+
+/**
+ * 给采购登记的报价补附截图（JD6）：询价单还开着、报价还有效时才能补；只加不减，同一张再附一次不算。附错了的撤下重报。
+ * 供应商自己在链接里报的不用附。
+ */
+export async function attachQuoteImages(deps: Deps, quoteId: number, raw: unknown, actor: Actor, ip?: string) {
+  const input = parse(z.object({ imageIds: z.array(id).min(1, '请先选截图').max(QUOTE_IMAGES_MAX, `一份报价最多附 ${QUOTE_IMAGES_MAX} 张截图`) }), raw);
+  const [head] = await deps.sql<{ eventId: number }[]>`SELECT event_id FROM sourcing_quotes WHERE id = ${quoteId}`;
+  if (!head) throw notFound('报价不存在');
+  const eventId = Number(head.eventId);
+  await withTx(deps.sql, async (tx) => {
+    const e = await lockEvent(tx, eventId);
+    const [q] = await tx<{ status: string; supplierId: number; viaLink: boolean; imageIds: number[] }[]>`
+      SELECT status, supplier_id, via_link_id IS NOT NULL AS via_link, image_ids FROM sourcing_quotes WHERE id = ${quoteId}`;
+    const had = q!.imageIds.map(Number);
+    const added = [...new Set(input.imageIds)].filter((i) => !had.includes(i));
+    if (added.length === 0) return;
+    if (e.status !== 'open') throw conflict('INVALID_STATE', e.status === 'awarded' ? '询价单已定标，不能再补附截图' : '询价单已撤销');
+    if (q!.status !== 'active') throw conflict('QUOTE_WITHDRAWN', '这份报价已撤下，不用再附截图');
+    if (q!.viaLink) throw conflict('QUOTE_VIA_LINK', '这份是供应商自己在报价链接里报的，不用附截图');
+    if (had.length + added.length > QUOTE_IMAGES_MAX) throw unprocessable('QUOTE_IMAGES_FULL', `一份报价最多附 ${QUOTE_IMAGES_MAX} 张截图，已经有 ${had.length} 张`);
+    await assertQuoteImages(tx, eventId, Number(q!.supplierId), added);
+    await tx`UPDATE sourcing_quotes SET image_ids = ${[...had, ...added]} WHERE id = ${quoteId}`;
+    await tx`UPDATE sourcing_events SET updated_at = now() WHERE id = ${eventId}`;
+    await writeAudit(tx, { staffId: actor.id, action: 'sourcing_doc', targetType: 'sourcing_quote', targetId: quoteId, detail: { docNo: e.docNo, action: 'attach', imageIds: added }, ip });
+  });
   return getSourcing(deps.sql, eventId);
 }
 
@@ -357,11 +422,18 @@ export async function awardSourcing(deps: Deps, eventId: number, raw: unknown, a
     if (!q || Number(q.eventId) !== eventId) throw notFound('报价不存在');
     if (q.status !== 'active') throw conflict('QUOTE_WITHDRAWN', '这份报价已撤下，不能定标');
     if (q.validUntil && q.validUntil < today) throw unprocessable('QUOTE_EXPIRED', '这份报价已过有效期，请供应商重新报价');
-    const [cnt] = await tx<{ n: number }[]>`SELECT count(*)::int AS n FROM sourcing_quotes WHERE event_id = ${eventId} AND status = 'active'`;
-    const n = cnt!.n;
+    const active = (
+      await tx<{ name: string; viaLink: boolean; imageIds: number[] }[]>`
+        SELECT s.name, q.via_link_id IS NOT NULL AS via_link, q.image_ids FROM sourcing_quotes q JOIN suppliers s ON s.id = q.supplier_id
+        WHERE q.event_id = ${eventId} AND q.status = 'active' ORDER BY q.id`
+    ).map((x) => ({ supplier: { name: x.name }, viaLink: x.viaLink, images: x.imageIds }));
+    const n = active.length;
     const rules = await loadPurchaseRules(tx);
+    // 家数只数有凭据的（JD6）：够家数、只是没有凭据的由负责人直接定标，不用标单一来源
+    const gate = awardGate(active, rules.minQuotes);
+    if (gate.route === 'lead' && !can(actor, 'inventory.approve')) throw unprocessable('QUOTES_NO_PROOF', noProofText(gate, rules.minQuotes));
     let singleSource = false;
-    if (n < rules.minQuotes) {
+    if (gate.route === 'single') {
       if (!input.singleSource) throw unprocessable('QUOTES_NOT_ENOUGH', `有效报价只有 ${n} 家，至少要 ${rules.minQuotes} 家；确实只能找这一家的，标「单一来源」并写原因，由负责人定标`);
       if (!can(actor, 'inventory.approve')) throw forbidden('单一来源要由负责人定标');
       if (input.reason.length < 4) throw unprocessable('REASON_TOO_SHORT', '单一来源请写清原因（至少 4 个字），例如「品牌指定，只有一家代理」');
@@ -376,7 +448,8 @@ export async function awardSourcing(deps: Deps, eventId: number, raw: unknown, a
       action: 'sourcing_doc',
       targetType: 'sourcing_event',
       targetId: eventId,
-      detail: { docNo: e.docNo, action: 'award', quoteId: input.quoteId, singleSource, reason: input.reason },
+      // 没有截图、也不是供应商自己报的几家写进记录（JD6）
+      detail: { docNo: e.docNo, action: 'award', quoteId: input.quoteId, singleSource, reason: input.reason, ...(gate.bare.length ? { noProof: gate.bare } : {}) },
     });
   });
   return getSourcing(deps.sql, eventId);
@@ -554,7 +627,24 @@ export function registerSourcingRoutes(app: FastifyInstance, deps: Deps) {
   app.post('/api/purchase-sourcing', { preHandler: guard('purchase.manage') }, async (req, reply) => replyOnce(reply, await createSourcing(deps, req.body, req.actor, req.ip)));
   app.post('/api/purchase-sourcing/:id/quotes', { preHandler: guard('purchase.manage') }, async (req) => addQuote(deps, eventId(req), req.body, req.actor, req.ip));
   app.post('/api/purchase-sourcing/quotes/:id/withdraw', { preHandler: guard('purchase.manage') }, async (req) => withdrawQuote(deps, eventId(req), req.body, req.actor));
-  // 单一来源由负责人定标：负责人没有编制采购单的权限也能定标（普通定标采购、负责人都可以）
+  // 报价截图（JD6）：只有采购能传；图上有价，看得到单价的人才能看，而且要附在某份报价上，或是自己刚传还没保存的
+  app.post(QUOTE_IMAGES, { preHandler: guard('purchase.manage'), bodyLimit: 1_600_000 }, async (req, reply) => {
+    const img = await saveImage(sql, req.body, req.actor, 'quote');
+    reply.code(201);
+    return quoteImageRefs([img.id])[0];
+  });
+  app.get(`${QUOTE_IMAGES}/:id`, { preHandler: guard('inventory.read') }, async (req, reply) => {
+    if (!canSeePrices(req.actor)) throw forbidden('没有查看报价的权限');
+    const [img] = await sql<{ mime: string; data: Buffer }[]>`
+      SELECT i.mime, i.data FROM erp_images i
+      WHERE i.id = ${eventId(req)} AND i.scope = 'quote'
+        AND (i.created_by = ${req.actor.id} OR EXISTS (SELECT 1 FROM sourcing_quotes q WHERE i.id = ANY (q.image_ids)))`;
+    if (!img) throw notFound('图片不存在');
+    reply.header('content-type', img.mime).header('cache-control', 'private, max-age=31536000, immutable').header('x-content-type-options', 'nosniff');
+    return reply.send(img.data);
+  });
+  app.post('/api/purchase-sourcing/quotes/:id/images', { preHandler: guard('purchase.manage') }, async (req) => attachQuoteImages(deps, eventId(req), req.body, req.actor, req.ip));
+  // 单一来源、报价没有凭据的由负责人定标：负责人没有编制采购单的权限也能定标（普通定标采购、负责人都可以）
   app.post('/api/purchase-sourcing/:id/award', { preHandler: guardAny('purchase.manage', 'inventory.approve') }, async (req) => awardSourcing(deps, eventId(req), req.body, req.actor));
   app.post('/api/purchase-sourcing/:id/reopen', { preHandler: guard('purchase.manage') }, async (req) => reopenSourcing(deps, eventId(req), req.body, req.actor));
   app.post('/api/purchase-sourcing/:id/cancel', { preHandler: guard('purchase.manage') }, async (req) => cancelSourcing(deps, eventId(req), req.body, req.actor));

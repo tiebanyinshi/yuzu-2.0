@@ -4,6 +4,7 @@ import type { ApprovalBrief } from './approvals';
 import type { ContractCheckResult } from './contracts';
 import type { ApprovalLog, DocRef, Ref, ReplenishMode } from './inventory';
 import type { DocTrail, VoidTrail } from './doc-trail';
+import type { ImageRef } from './requests';
 
 export const PO_STATUSES = ['draft', 'submitted', 'returned', 'approved', 'cancelled', 'closed'] as const;
 export type PoStatus = (typeof PO_STATUSES)[number];
@@ -55,7 +56,7 @@ export interface PoLine {
   /** 来自哪几行需求（v0.7.8，转采购单时带上；同一物料的几行需求可以合并成一行） */
   requests: PoLineRequest[];
   /** 图片（v0.7.8） */
-  images: import('./requests').ImageRef[];
+  images: ImageRef[];
   /** 已合格实收（库存单位）；称重物料可以比订购数量多出容差（v0.7.13） */
   receivedMilli: number;
   /** 称重物料（#14，v0.7.13） */
@@ -875,6 +876,19 @@ export interface SourcingLine {
   requests: SourcingLineRequest[];
 }
 
+/** 单价与它的包装（一个采购单位合多少库存单位，千分之一） */
+interface PricedUnit {
+  priceCents: number;
+  factorMilli: number;
+}
+
+/**
+ * 采购单这一行是不是超出了中标结果：单价比中标价高（各自折到库存单位再比，换了包装也不比错），或询价单里没有这个物料（award 为空）。
+ * 服务端决定要不要负责人确认、编制页提示「提交即确认」用同一处。金额乘换算会超过整数的安全范围，用大整数比。
+ */
+export const beyondAward = (line: PricedUnit, award: PricedUnit | null | undefined): boolean =>
+  !award || BigInt(line.priceCents) * BigInt(award.factorMilli) > BigInt(award.priceCents) * BigInt(line.factorMilli);
+
 /** 询价单行来自的需求行：与采购单行的需求关联同一形状 */
 export type SourcingLineRequest = PoLineRequest;
 
@@ -896,11 +910,36 @@ export interface SourcingQuote {
   rank: number | null;
   /** 供应商在报价链接里自己报的（8.0.21 供应商门户）；员工登记的为 false */
   viaLink: boolean;
+  /** 采购登记时附的报价截图（店主 2027-01-02，JD6）；图上有价，只有看得到单价的人能打开 */
+  images: ImageRef[];
   createdByName: string;
   createdAt: string;
   withdrawReason: string | null;
   withdrawnByName: string | null;
 }
+
+/** 一份报价最多附几张截图（与商城成交方案一样） */
+export const QUOTE_IMAGES_MAX = 9;
+
+/**
+ * 这几份有效报价该由谁定标（店主 2027-01-02，JD6；页面与服务端同一个结论）。数家数时只数有凭据的：供应商自己在报价链接里报的，或采购登记时附了截图的。
+ * - open：有凭据的够店里要求的家数，采购、负责人都能定；
+ * - lead：报价够家数、有凭据的不够，由负责人定标，不用标「单一来源」；
+ * - single：一共就不够家数，照旧标「单一来源」、写原因，由负责人定标。
+ * bare 是没有凭据的几家，提示与定标记录里写明。
+ */
+export function awardGate(
+  quotes: readonly { supplier: { name: string }; viaLink: boolean; images: readonly unknown[] }[],
+  minQuotes: number,
+): { route: 'open' | 'lead' | 'single'; proved: number; bare: string[] } {
+  const bare = quotes.filter((q) => !q.viaLink && q.images.length === 0).map((q) => q.supplier.name);
+  const proved = quotes.length - bare.length;
+  return { route: quotes.length < minQuotes ? 'single' : proved < minQuotes ? 'lead' : 'open', proved, bare };
+}
+
+/** 采购想定标、有凭据的报价不够时怎么说：哪里不够，两条路 */
+export const noProofText = (g: { proved: number; bare: string[] }, minQuotes: number) =>
+  `供应商自己在链接里报的、附了报价截图的只有 ${g.proved} 家，至少要 ${minQuotes} 家。给${g.bare.map((n) => `「${n}」`).join('')}补附报价截图，或请负责人来定标`;
 
 export interface SourcingEvent {
   id: number;
