@@ -33,3 +33,58 @@ export function overnightText(c: OvernightCheck): string {
 
 /** 收银台、房态没到标准时拒绝的那一句 */
 export const overnightRefusal = (room: string, c: OvernightCheck) => `${room} ${overnightText(c)}；照「房间价格」收`;
+
+/** 免过房费、结账这一刻按摩又不够了的那一行房费（行名里带着房号）：现在这间房算得上的按摩合计、要到多少 */
+export interface StaleOvernightWaive {
+  lineId: number;
+  tagCode: string;
+  name: string;
+  massage: number;
+  standard: number;
+}
+
+/** 收银台收钱之前、结账被拒时同一句：哪一行、差多少、先做什么（结账区窄，写短；标准多少写在明细那一行上） */
+export const overnightStaleText = (list: readonly StaleOvernightWaive[]) =>
+  `${list.map((w) => `手牌 ${w.tagCode}「${w.name}」免过，现在按摩 ${formatYuan(w.massage)}，离过夜标准差 ${formatYuan(w.standard - w.massage)}`).join('；')}：选中这一行按 → 恢复原价再结账；按摩转给了别的手牌的，把那张一起勾上`;
+
+/** 免过房费的一间房：按摩算哪几张账单的、要到多少 */
+export interface WaivedRoom {
+  bills: ReadonlySet<number>;
+  standard: number;
+}
+
+/** 一行按摩：此刻在哪张账单上；from 是转单来的、转过来之前在哪几张账单上（只有这次一起结的账单上的才有） */
+export interface MassageLine {
+  id: number;
+  billId: number;
+  amount: number;
+  from: readonly number[];
+}
+
+/**
+ * 每间免过房费的房此刻算得上的按摩合计。先算各自账单上的（同一位客人先后两间房，同一份按摩两间都算，RF92）；
+ * 不够的再把转给一起结的手牌的那几行算回来——转走的一行只回得到一间，也不能因此让本来够的另一间变成不够
+ * （不然一份按摩转来转去能免两间房的房费）；算回来还是不够的不占着，留给别的房
+ */
+export function waivedRoomMassage(rooms: readonly WaivedRoom[], lines: readonly MassageLine[]): number[] {
+  const held = rooms.map((r) => new Map(lines.filter((l) => r.bills.has(l.billId)).map((l) => [l.id, l.amount])));
+  const sum = (i: number) => [...held[i]!.values()].reduce((n, a) => n + a, 0);
+  rooms.forEach((room, i) => {
+    const back: { line: MassageLine; others: number[] }[] = [];
+    for (const line of lines) {
+      if (sum(i) >= room.standard) break;
+      if (held[i]!.has(line.id) || !line.from.some((b) => room.bills.has(b))) continue;
+      const others = rooms.flatMap((_, j) => (j !== i && held[j]!.has(line.id) ? [j] : []));
+      if (others.some((j) => sum(j) >= rooms[j]!.standard && sum(j) - line.amount < rooms[j]!.standard)) continue;
+      for (const j of others) held[j]!.delete(line.id);
+      held[i]!.set(line.id, line.amount);
+      back.push({ line, others });
+    }
+    if (sum(i) >= room.standard) return;
+    for (const { line, others } of back) {
+      held[i]!.delete(line.id);
+      for (const j of others) held[j]!.set(line.id, line.amount);
+    }
+  });
+  return rooms.map((_, i) => sum(i));
+}

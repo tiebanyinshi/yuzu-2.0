@@ -506,6 +506,8 @@ export interface CheckoutPreview {
   totalAmount: number;
   /** 团队套餐（店主 2026-12-11 TD7–TD10）：这次里的套餐团——保底差额、结账前的提醒、不能结的原因（有就不能结）。升级前的服务端没有这一项 */
   groupDeals?: import('./group-deal').GroupDealView[];
+  /** 免过房费（已达过夜标准）、此刻按摩又不够了的房费行：先恢复原价才能结（结账同样拒绝）；没有这种情况、升级前的服务端没有这一项 */
+  overnightStale?: import('./room-overnight').StaleOvernightWaive[];
   /** 服务费的比例（万分之几，0 = 不收）；升级前的服务端没有这一项 */
   serviceFeeBp?: number;
   /**

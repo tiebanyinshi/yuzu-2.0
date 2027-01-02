@@ -10,7 +10,7 @@ import { useState } from 'react';
 import { COUPON_CODE_PATTERN, COUPON_PLATFORM_LABELS, COUPON_PLATFORMS, normalizeCouponCode, type CheckoutPreview, type CouponPlatform } from '@shared/checkout';
 import type { VisitDetail } from '@shared/frontdesk';
 import type { TeamLeavePlan } from '@shared/group-reception';
-import { GROUP_BUY_MAX_LINES, GROUP_BUY_MAX_PER_VISIT, withBenefit } from '@shared/group-buy';
+import { GROUP_BUY_MAX_LINES, GROUP_BUY_MAX_PER_VISIT, groupBuyDueOf, withBenefit } from '@shared/group-buy';
 import type { VerificationView, VoucherPreview } from '@shared/integrations';
 import { formatYuan, parseYuan } from '@shared/money';
 import { useToast } from '../../components/Toast';
@@ -19,21 +19,6 @@ import { useReasons, useSession } from '../../lib/session';
 import { useVoucherStatus, VoucherVerifyDialog } from '../pay/VoucherVerify';
 import type { Ask, StagedCoupon } from './cashierDeskModel';
 import { useVisitOp } from './visitOps';
-
-/**
- * 通用团购券能抵的基数：应收（不含服务费）减单项打折后，再扣掉不进通用团购券抵扣的团队套餐成交价 / 保底差额（TD10）
- * 与收银台一步退房、一步结束挂的房费（JG52），与服务端 checkout-preview.ts / checkout.ts 同一口径。
- */
-export function groupBuyDueOf(p: Pick<CheckoutPreview, 'visits'> | undefined, due: number): number {
-  if (!p) return due;
-  let excluded = 0;
-  for (const v of p.visits) {
-    if (v.deal) excluded += v.deal.price + v.deal.shortfall;
-    for (const f of v.stayFees ?? []) excluded += f.amount;
-    for (const f of v.usageFees ?? []) excluded += f.amount;
-  }
-  return Math.max(0, due - excluded);
-}
 
 /**
  * 结账核对里登记着的团购券 → 账单与收款用的样子（金额是此刻抵的）。给了 due（应收减单项打折）的，通用代金券按这次用的

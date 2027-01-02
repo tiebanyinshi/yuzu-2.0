@@ -8,6 +8,7 @@ import { MAX_OVERTIME_HOURLY_CENTS, VOID_PERMISSIONS } from '@shared/frontdesk-v
 import { readSnapshot, type Tx } from '../../db';
 import { CABINET_PARITIES, MAX_BATCH_VISITS, MAX_CHECKIN_GUESTS, MAX_GROUP_CHECKOUT_VISITS, type FrontdeskRules } from '@shared/frontdesk';
 import { INVOICE_QR_BASE_URL, INVOICE_QR_BASE_URL_MAX } from '@shared/sales-invoices';
+import { paidMealsNowCovered } from '../dining-meals';
 import { productWrite } from '../product-library-hook';
 import { getVisitsBatch } from './visits-batch';
 import { HKD_RATE_MAX_PPM, HKD_RATE_MIN_PPM } from '@shared/cashier-v8230';
@@ -509,7 +510,9 @@ export function registerFrontdeskRoutes(app: FastifyInstance, deps: Deps) {
   app.post('/api/frontdesk/visits/:id/ticket', { preHandler: guard('frontdesk.operate') }, async (req) => {
     const { id } = parse(idParam, req.params);
     await setVisitTicket(deps, id, req.body, ctxOf(req));
-    return getVisit(sql, id, deps.config.timezone);
+    // 照价收过、现在的票却含的那几餐不自动退，带回去给收银台提示一句
+    const paidMeals = await paidMealsNowCovered(deps, id);
+    return { ...(await getVisit(sql, id, deps.config.timezone)), ...(paidMeals ? { paidMeals } : {}) };
   });
 
   // ── 结账 ──

@@ -36,12 +36,13 @@ export interface MassageGiftResult {
 
 /**
  * 这几张账单上算「按摩」的明细（价目表「按摩及助浴」那几个板块，没作废的）与原价、单项打折以后的价；按摩礼遇与过夜标准（需求 2，
- * room-overnight.ts）共用这一个口径。团员离场时打过的会员折扣（CX104）不算单项打折：会员折扣本来就不从按摩金额里扣（AY6）。只读
+ * room-overnight.ts）共用这一个口径。团员离场时打过的会员折扣（CX104）不算单项打折：会员折扣本来就不从按摩金额里扣（AY6）。
+ * rule 是这一行的折扣由哪条自动规则记的（手工打折、没打折为 null）。只读
  */
 export async function massageLinesOf(db: Db, billIds: readonly number[]) {
   if (billIds.length === 0) return [];
-  return db<{ id: number; billId: number; amount: number; finalAmount: number | null }[]>`
-    SELECT l.id, l.bill_id, l.amount, d.final_amount
+  return db<{ id: number; billId: number; amount: number; finalAmount: number | null; rule: string | null }[]>`
+    SELECT l.id, l.bill_id, l.amount, d.final_amount, d.rule
     FROM bill_lines l
     JOIN service_items i ON i.id = l.item_id
     LEFT JOIN item_room_groups g ON g.id = i.room_group_id

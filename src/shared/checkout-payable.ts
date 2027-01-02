@@ -1,10 +1,12 @@
 // 结账核对以后「现在结要付多少」（店主 2026-12-07 CX06 / P2：预付建议按结账同一套算法算；预结单、全团预付也用它）：
-// 结账核对的应收（不含服务费）− 单项打折，再带上结账时默认会带的优惠——登记着的团购券、覆盖正好是这几张的整单调整
-// （有它就不打会员折扣）、没有整单调整时省得最多的会员折扣——服务费按这些都扣完以后算（CX03），最后按档抹零。
+// 结账核对的应收（不含服务费）− 单项打折，再带上结账时默认会带的优惠——覆盖正好是这几张的整单调整、省得最多的会员折扣
+// （有整单调整时要开了「可与其他优惠同享」才带，WCP-D6）、登记着的团购券（通用的抵会员折扣抵完剩下的，Codex #169）——
+// 服务费按这些都扣完以后算（CX03），最后按档抹零。收银台 useStagedDue 带的是同一批，改一处要两处一起改。
 // 收银员在收款里另选的券、次卡、优惠不在这里（选了以后收款面板按同一个算法重算）。
 
 import type { CheckoutPreview } from './checkout';
 import { checkoutRoundOff, checkoutServiceFee, withServiceFees } from './frontdesk-billing';
+import { groupBuyDueOf } from './group-buy';
 import { waivedOf } from './tag-deposit';
 
 export interface PreviewPayable {
@@ -28,10 +30,14 @@ const sameIds = (a: readonly number[], b: readonly number[]) => a.length === b.l
 export function previewPayable(p: CheckoutPreview): PreviewPayable {
   const ids = p.visits.map((v) => Number(v.visitId));
   const lineDiscount = p.lineDiscountAmount ?? 0;
-  const groupBuy = p.groupBuyAmount ?? 0;
   const adj = (p.billAdjustments ?? []).find((a) => sameIds(a.visitIds.map(Number), ids));
   const adjustment = adj?.amount ?? 0;
-  const memberDiscount = adj ? 0 : (p.memberDiscounts?.[0]?.amount ?? 0);
+  const top = p.memberDiscounts?.[0];
+  const memberDiscount = top && (!adj || top.stackable) ? top.amount : 0;
+  // 结账核对给的是没用会员折扣时能抵多少：会员折扣先抵，通用券最多抵剩下的；抵门票、项目的不受影响。券不能抵的（套餐成交价、
+  // 一步结束的房费）不在能抵的里面，不重算就会拿券和会员折扣一起去减它们。核对给的已经更少的照它（团队分账先调小过，CX100）
+  const covered = (p.groupBuys ?? []).reduce((n, h) => n + (h.coveredCents === null ? 0 : h.amount), 0);
+  const groupBuy = Math.min(p.groupBuyAmount ?? 0, Math.max(covered, groupBuyDueOf(p, p.totalAmount - lineDiscount) - memberDiscount));
   const benefits = [
     { method: 'coupon', amount: groupBuy },
     { method: 'discount', amount: adjustment },

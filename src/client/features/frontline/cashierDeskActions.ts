@@ -5,7 +5,7 @@
  */
 import { useEffect, useRef, useState, type RefObject } from 'react';
 import type { QueryClient } from '@tanstack/react-query';
-import { DEFAULT_FRONTDESK_RULES, normalizeTagCode, tagBlockedText, uniqueTagMatch, ZONE_LABELS, type BillLine, type BoardTag, type VisitDetail } from '@shared/frontdesk';
+import { DEFAULT_FRONTDESK_RULES, normalizeTagCode, tagBlockedText, uniqueTagMatch, ZONE_LABELS, type BillLine, type BoardTag, type VisitDetail, type VisitTicketChanged } from '@shared/frontdesk';
 import { AUTH_CODE_PATTERN, type PayProvider, type PayTxView } from '@shared/integrations';
 import { CHECKOUT_METHOD_LABELS, ticketChangeNeedsGrant, ticketPriceText, type CheckoutDetail, type CheckoutPreview } from '@shared/checkout';
 import { AWAY_BATCH_MAX, awayUntilText } from '@shared/away-lock';
@@ -23,7 +23,9 @@ import {
 import type { CheckoutCouponOption } from '@shared/coupons';
 import type { TeamLeavePlan } from '@shared/group-reception';
 import { centsToInput, formatYuan, parseYuan } from '@shared/money';
+import { paidMealsText } from '@shared/dining-meals';
 import { ROUND_OFF_LABELS } from '@shared/frontdesk-billing';
+import { overnightStaleText } from '@shared/room-overnight';
 import { api, errorMessage, UncertainError } from '../../lib/api';
 import type { useCan, useSession } from '../../lib/session';
 import { formatTime, uuid } from '../../lib/utils';
@@ -714,9 +716,9 @@ export function cashierDeskCommands({
       return setTicketDlg(true);
     }
     try {
-      await api.post<VisitDetail>(`/api/frontdesk/visits/${x.id}/ticket`, { ticketTypeId: type.id, grantId: null });
+      const r = await api.post<VisitTicketChanged>(`/api/frontdesk/visits/${x.id}/ticket`, { ticketTypeId: type.id, grantId: null });
       refreshTeam([x.id]);
-      toast({ tone: 'success', title: `${x.tag.code} 票种改为 ${type.name}` });
+      toast({ tone: 'success', title: `${x.tag.code} 票种改为 ${type.name}`, ...(r.paidMeals ? { body: paidMealsText(r.paidMeals) } : {}) });
     } catch (e) {
       fail(e, '票种没改成');
     }
@@ -1358,6 +1360,8 @@ export function checkoutBlock(o: {
   // 团队套餐（店主 2026-12-11 TD8、TD10）：主手牌不在这次里、套餐内的打过折或登了团购券，结账核对给了原因
   const deal = (o.p?.groupDeals ?? []).flatMap((g) => g.blockers)[0];
   if (deal) return deal;
+  // 免过的房费按摩又不够了：结账会被拒，收钱之前就拦住
+  if (o.p?.overnightStale?.length) return overnightStaleText(o.p.overnightStale);
   if (o.backfillBlocked) return '正在补录纸质单，先填好实际离店时间';
   if (!o.canCheckout) return '这个账号没有结账权限';
   return null;
