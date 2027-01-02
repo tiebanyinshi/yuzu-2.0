@@ -1,0 +1,361 @@
+# 包房钟控 APK 云端自动正式签名与发布（店主 2027-01-01 拍板 AP7，docs/STORE_APPS.md 第 6.1 节）：
+#
+#   · 触发方式：
+#       1) 直接推送 main 且改动 android-room-panel/** 或语音资产时自动运行；
+#       2) 「合并列车」到站成功后自动核对 main 上 build-apk.sh 的版本号：仅当对应
+#          room-panel-v<版本> 尚未发布到 GitHub Releases 时才执行构建与正式签名（其余 PR 秒级跳过）；
+#       3) 随时可在 Actions 页面点击「包房钟控 APK 自动签名发布」→ Run workflow 手动出包/补发。
+#   · 签名安全：
+#       - 正式签名密钥（yuzu-terminal-release.jks）与口令加密托管于 GitHub Repository Secrets
+#         （ROOM_PANEL_KEYSTORE_B64、ROOM_PANEL_KEY_PASS），绝不进入 Git 仓库；
+#       - 运行机仅检出 main（绝不运行 PR 分支代码），所有动态输入仅走环境变量（防脚本注入）；
+#       - 构建后强制校验签名证书 SHA-256 指纹与既定正式证书一致，防误用错误密钥导致覆盖升级失败；
+#       - 临时密钥文件在 always() 收尾步骤中立即销毁。
+#   · 发布产物：
+#       - 自动发布 GitHub Release（标签 room-panel-v<版本>，与服务端 vX.Y.Z 标签完全隔离），
+#         内含正式签名 APK、中文名安装包、latest.json 与 config.json，并上传 30 天工作流制品；
+#       - 若已配置可选服务器推送 Secrets（ROOM_PANEL_OTA_SSH_KEY、ROOM_PANEL_OTA_TARGET，
+#         可选 ROOM_PANEL_OTA_KNOWN_HOSTS 与 Tailscale TS_OAUTH_CLIENT_ID / TS_OAUTH_SECRET），
+#         同步执行 android-room-panel/publish-ota.sh 原子发布到服务端 /apps/room-panel/；
+#       - 未配置 SSH 推送时，服务端或本机可直接运行 android-room-panel/sync-from-release.sh 从
+#         GitHub Release 拉取已正式签名的 APK 与 latest.json 并校验 SHA-256 后原子落盘（零密钥、零 SDK）。
+name: 包房钟控 APK 自动签名发布
+
+on:
+  push:
+    branches: [main]
+    paths:
+      - 'android-room-panel/**'
+      - 'demos/tangqi-room-panel/audio/**'
+  workflow_run:
+    workflows: [合并列车]
+    types: [completed]
+  workflow_dispatch:
+    inputs:
+      release_notes:
+        description: 写入 latest.json 与 GitHub Release 的本版更新说明（可选）
+        required: false
+        default: ''
+        type: string
+      min_version_code:
+        description: 强制提示升级的最低 versionCode（可选，默认 0）
+        required: false
+        default: '0'
+        type: string
+      force_update_prompt:
+        description: 是否置顶强提示立即升级
+        required: false
+        default: false
+        type: boolean
+      overwrite_release:
+        description: 若当前版本 room-panel-v<版本> 已存在，是否强制重签并覆盖发布
+        required: false
+        default: false
+        type: boolean
+      skip_ota_push:
+        description: 仅构建签名并发布 GitHub Release，跳过可选 SSH 推送到服务器
+        required: false
+        default: false
+        type: boolean
+
+permissions:
+  contents: read
+
+concurrency:
+  group: room-panel-apk-release
+  cancel-in-progress: false
+
+jobs:
+  release:
+    name: 云端正式签名与发布
+    if: github.event_name != 'workflow_run' || github.event.workflow_run.conclusion == 'success'
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    permissions:
+      contents: write
+    env:
+      EVENT_NAME: ${{ github.event_name }}
+      INPUT_RELEASE_NOTES: ${{ inputs.release_notes }}
+      INPUT_MIN_VERSION_CODE: ${{ inputs.min_version_code }}
+      INPUT_FORCE_UPDATE_PROMPT: ${{ inputs.force_update_prompt }}
+      INPUT_OVERWRITE_RELEASE: ${{ inputs.overwrite_release }}
+      INPUT_SKIP_OTA_PUSH: ${{ inputs.skip_ota_push }}
+      EXPECTED_CERT_SHA256: '89fae087d78a18323ca15135ba85dc655baccbe2525944d60e1f1e95d0352e5f'
+      HAS_KEYSTORE: ${{ secrets.ROOM_PANEL_KEYSTORE_B64 != '' && secrets.ROOM_PANEL_KEY_PASS != '' }}
+      HAS_OTA_SSH: ${{ secrets.ROOM_PANEL_OTA_SSH_KEY != '' && secrets.ROOM_PANEL_OTA_TARGET != '' }}
+      HAS_TAILSCALE: ${{ secrets.TS_OAUTH_CLIENT_ID != '' && secrets.TS_OAUTH_SECRET != '' }}
+    steps:
+      - name: 检出主线代码
+        uses: actions/checkout@v5
+        with:
+          ref: main
+          fetch-depth: 0
+
+      - name: 读取包房钟控版本并判定是否需要出包
+        id: meta
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          ver_name="$(sed -n 's/^VERSION_NAME="\([0-9][0-9.]*\)"/\1/p' android-room-panel/build-apk.sh | head -n 1)"
+          ver_code="$(sed -n 's/^VERSION_CODE="\([0-9][0-9]*\)"/\1/p' android-room-panel/build-apk.sh | head -n 1)"
+          if ! [[ "${ver_name}" =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]] || ! [[ "${ver_code}" =~ ^[0-9]+$ ]]; then
+            echo "无法解析合法版本号：VERSION_NAME=${ver_name} VERSION_CODE=${ver_code}" >&2
+            exit 1
+          fi
+          tag="room-panel-v${ver_name}"
+          commit="$(git rev-parse HEAD)"
+          echo "version_name=${ver_name}" >> "${GITHUB_OUTPUT}"
+          echo "version_code=${ver_code}" >> "${GITHUB_OUTPUT}"
+          echo "release_tag=${tag}" >> "${GITHUB_OUTPUT}"
+          echo "commit=${commit}" >> "${GITHUB_OUTPUT}"
+
+          exists="false"
+          if gh release view "${tag}" >/dev/null 2>&1; then
+            exists="true"
+          fi
+          echo "release_exists=${exists}" >> "${GITHUB_OUTPUT}"
+
+          if [ "${exists}" = "true" ] && [ "${INPUT_OVERWRITE_RELEASE}" != "true" ]; then
+            if [ "${EVENT_NAME}" = "workflow_dispatch" ]; then
+              echo "Release ${tag} 已存在；如需重签覆盖请勾选 overwrite_release。" >&2
+              exit 1
+            fi
+            echo "Release ${tag} 已存在，本次主线变动未递增包房钟控版本，自动跳过。"
+            echo "should_build=false" >> "${GITHUB_OUTPUT}"
+            exit 0
+          fi
+
+          if [ "${HAS_KEYSTORE}" != "true" ]; then
+            echo "缺少 GitHub Secrets：ROOM_PANEL_KEYSTORE_B64 或 ROOM_PANEL_KEY_PASS，无法执行正式签名。" >&2
+            exit 1
+          fi
+          echo "should_build=true" >> "${GITHUB_OUTPUT}"
+
+      - name: 配置 JDK 17
+        if: steps.meta.outputs.should_build == 'true'
+        uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '17'
+
+      - name: 核对 Android Build-Tools 与 Platform SDK
+        if: steps.meta.outputs.should_build == 'true'
+        run: |
+          set -euo pipefail
+          sdk="${ANDROID_HOME:-${ANDROID_SDK_ROOT:-/usr/local/lib/android/sdk}}"
+          if [ ! -d "${sdk}" ]; then
+            echo "运行机未找到 Android SDK：${sdk}" >&2
+            exit 1
+          fi
+          sdkmanager="${sdk}/cmdline-tools/latest/bin/sdkmanager"
+          has_bt="false"
+          for v in 35.0.1 35.0.0 34.0.0; do
+            if [ -x "${sdk}/build-tools/${v}/d8" ]; then
+              has_bt="true"
+              break
+            fi
+          done
+          has_plat="false"
+          for p in android-30 android-33 android-34; do
+            if [ -f "${sdk}/platforms/${p}/android.jar" ]; then
+              has_plat="true"
+              break
+            fi
+          done
+          if [ "${has_bt}" != "true" ] || [ "${has_plat}" != "true" ]; then
+            yes | "${sdkmanager}" --sdk_root="${sdk}" "build-tools;34.0.0" "platforms;android-34" >/dev/null
+          fi
+          echo "ANDROID_SDK=${sdk}" >> "${GITHUB_ENV}"
+
+      - name: 云端正式签名打包并校验既定证书指纹
+        if: steps.meta.outputs.should_build == 'true'
+        env:
+          ROOM_PANEL_KEYSTORE_B64: ${{ secrets.ROOM_PANEL_KEYSTORE_B64 }}
+          YUZU_APK_KEY_PASS: ${{ secrets.ROOM_PANEL_KEY_PASS }}
+          VER_NAME: ${{ steps.meta.outputs.version_name }}
+          RELEASE_NOTES: ${{ inputs.release_notes }}
+          MIN_VERSION_CODE: ${{ inputs.min_version_code || '0' }}
+          FORCE_UPDATE_PROMPT: ${{ inputs.force_update_prompt == true && 'true' || 'false' }}
+        run: |
+          set -euo pipefail
+          ks_file="${RUNNER_TEMP}/yuzu-terminal-release.jks"
+          printf '%s' "${ROOM_PANEL_KEYSTORE_B64}" | base64 --decode > "${ks_file}"
+          chmod 600 "${ks_file}"
+
+          if [ -z "${RELEASE_NOTES}" ]; then
+            RELEASE_NOTES="$(git log -1 --pretty=%s)"
+          fi
+          export RELEASE_NOTES
+          export YUZU_APK_KEYSTORE="${ks_file}"
+          export YUZU_APK_KEY_ALIAS="yuzu_terminal"
+
+          bash android-room-panel/build-apk.sh
+
+          apk_path="android-room-panel/dist/tangqi-room-panel-v${VER_NAME}-native-universal.apk"
+
+          # 强校验签名证书 SHA-256 与线上既有发布证书一致，防止误配密钥导致无法覆盖升级
+          apksigner_bin="$(find "${ANDROID_SDK}/build-tools" -maxdepth 2 -name apksigner | sort -V | tail -n 1)"
+          got_sha="$("${apksigner_bin}" verify --print-certs "${apk_path}" | sed -n 's/^Signer #1 certificate SHA-256 digest: //p' | tr '[:upper:]' '[:lower:]' | head -n 1)"
+          if [ "${got_sha}" != "${EXPECTED_CERT_SHA256}" ]; then
+            echo "签名证书指纹不匹配！预期=${EXPECTED_CERT_SHA256}，实际=${got_sha}" >&2
+            exit 1
+          fi
+          echo "✓ 正式发布签名证书校验通过（SHA-256: ${got_sha}）"
+
+          cp -f "${apk_path}" "android-room-panel/dist/包房钟控-v${VER_NAME}-小为面板通用云端联动版.apk"
+
+      - name: 上传工作流制品（30 天）
+        if: steps.meta.outputs.should_build == 'true'
+        uses: actions/upload-artifact@v4
+        with:
+          name: room-panel-apk-v${{ steps.meta.outputs.version_name }}
+          path: |
+            android-room-panel/dist/tangqi-room-panel-v${{ steps.meta.outputs.version_name }}-native-universal.apk
+            android-room-panel/dist/包房钟控-v${{ steps.meta.outputs.version_name }}-小为面板通用云端联动版.apk
+            android-room-panel/dist/latest.json
+            android-room-panel/dist/config.json
+          retention-days: 30
+          if-no-files-found: error
+
+      - name: 发布正式签名包至 GitHub Release
+        if: steps.meta.outputs.should_build == 'true'
+        env:
+          GH_TOKEN: ${{ github.token }}
+          TAG: ${{ steps.meta.outputs.release_tag }}
+          VER_NAME: ${{ steps.meta.outputs.version_name }}
+          VER_CODE: ${{ steps.meta.outputs.version_code }}
+          COMMIT_SHA: ${{ steps.meta.outputs.commit }}
+          EXISTS: ${{ steps.meta.outputs.release_exists }}
+        run: |
+          set -euo pipefail
+          apk_main="android-room-panel/dist/tangqi-room-panel-v${VER_NAME}-native-universal.apk"
+          apk_cn="android-room-panel/dist/包房钟控-v${VER_NAME}-小为面板通用云端联动版.apk"
+          latest_json="android-room-panel/dist/latest.json"
+          config_json="android-room-panel/dist/config.json"
+          apk_sha="$(sha256sum "${apk_main}" | awk '{print $1}')"
+
+          notes_file="${RUNNER_TEMP}/release-notes.md"
+          cat > "${notes_file}" <<EOF
+          ## 包房钟控 APK v${VER_NAME}（\`versionCode: ${VER_CODE}\`）
+
+          - **提交**：\`${COMMIT_SHA}\`
+          - **正式签名证书 SHA-256**：\`${EXPECTED_CERT_SHA256}\`（与 \`v1.0.0\`–\`v2.2.x\` 一致，可直接覆盖升级）
+          - **安装包 SHA-256**：\`${apk_sha}\`
+
+          ### 服务端零密钥同步命令
+          \`\`\`bash
+          bash android-room-panel/sync-from-release.sh /path/to/app-downloads --tag ${TAG}
+          \`\`\`
+          EOF
+
+          if [ "${EXISTS}" = "true" ]; then
+            gh release upload "${TAG}" "${apk_main}" "${apk_cn}" "${latest_json}" "${config_json}" --clobber
+            gh release edit "${TAG}" --title "包房钟控 APK v${VER_NAME}" --notes-file "${notes_file}"
+          else
+            gh release create "${TAG}" \
+              "${apk_main}" "${apk_cn}" "${latest_json}" "${config_json}" \
+              --target "${COMMIT_SHA}" \
+              --title "包房钟控 APK v${VER_NAME}" \
+              --notes-file "${notes_file}"
+          fi
+          echo "✓ GitHub Release ${TAG} 发布完成"
+
+      - name: 可选接入 Tailscale（配置 TS_OAUTH_* Secrets 时启用）
+        if: steps.meta.outputs.should_build == 'true' && env.HAS_OTA_SSH == 'true' && env.HAS_TAILSCALE == 'true' && env.INPUT_SKIP_OTA_PUSH != 'true'
+        uses: tailscale/github-action@v3
+        with:
+          oauth-client-id: ${{ secrets.TS_OAUTH_CLIENT_ID }}
+          oauth-secret: ${{ secrets.TS_OAUTH_SECRET }}
+          tags: tag:ci
+
+      - name: 可选原子推送至服务端 /apps/room-panel/（配置 ROOM_PANEL_OTA_* Secrets 时启用）
+        if: steps.meta.outputs.should_build == 'true' && env.HAS_OTA_SSH == 'true' && env.INPUT_SKIP_OTA_PUSH != 'true'
+        env:
+          ROOM_PANEL_OTA_SSH_KEY: ${{ secrets.ROOM_PANEL_OTA_SSH_KEY }}
+          ROOM_PANEL_OTA_TARGET: ${{ secrets.ROOM_PANEL_OTA_TARGET }}
+          ROOM_PANEL_OTA_KNOWN_HOSTS: ${{ secrets.ROOM_PANEL_OTA_KNOWN_HOSTS }}
+          ROOM_PANEL_OTA_VERIFY_URL: ${{ secrets.ROOM_PANEL_OTA_VERIFY_URL }}
+          VER_CODE: ${{ steps.meta.outputs.version_code }}
+        run: |
+          set -euo pipefail
+          ssh_dir="${RUNNER_TEMP}/ota_ssh"
+          mkdir -p "${ssh_dir}"
+          chmod 700 "${ssh_dir}"
+          key_file="${ssh_dir}/id_deploy"
+          printf '%s\n' "${ROOM_PANEL_OTA_SSH_KEY}" > "${key_file}"
+          chmod 600 "${key_file}"
+
+          kh_file="${ssh_dir}/known_hosts"
+          strict_opt="accept-new"
+          if [ -n "${ROOM_PANEL_OTA_KNOWN_HOSTS}" ]; then
+            printf '%s\n' "${ROOM_PANEL_OTA_KNOWN_HOSTS}" > "${kh_file}"
+            chmod 600 "${kh_file}"
+            strict_opt="yes"
+          fi
+
+          # 通过 GIT_SSH / 临时 ssh config 注入私钥，不修改 ~/.ssh
+          cfg_file="${ssh_dir}/config"
+          cat > "${cfg_file}" <<EOF
+          Host *
+            IdentityFile ${key_file}
+            IdentitiesOnly yes
+            BatchMode yes
+            ConnectTimeout 15
+            StrictHostKeyChecking ${strict_opt}
+            UserKnownHostsFile ${kh_file}
+          EOF
+          chmod 600 "${cfg_file}"
+
+          # 用临时包装脚本把 -F 传给 publish-ota.sh 内部的 ssh/scp
+          bin_dir="${RUNNER_TEMP}/ota_bin"
+          mkdir -p "${bin_dir}"
+          cat > "${bin_dir}/ssh" <<EOF
+          #!/usr/bin/env bash
+          exec /usr/bin/ssh -F "${cfg_file}" "\$@"
+          EOF
+          cat > "${bin_dir}/scp" <<EOF
+          #!/usr/bin/env bash
+          exec /usr/bin/scp -F "${cfg_file}" "\$@"
+          EOF
+          chmod +x "${bin_dir}/ssh" "${bin_dir}/scp"
+          export PATH="${bin_dir}:${PATH}"
+
+          bash android-room-panel/publish-ota.sh "${ROOM_PANEL_OTA_TARGET}"
+
+          if [ -n "${ROOM_PANEL_OTA_VERIFY_URL}" ]; then
+            remote_json="$(curl -fsSL --max-time 15 "${ROOM_PANEL_OTA_VERIFY_URL}")"
+            python3 - "${remote_json}" "${VER_CODE}" <<'PY'
+          import json, sys
+          data = json.loads(sys.argv[1])
+          want = int(sys.argv[2])
+          got = int(data.get("versionCode", 0))
+          assert got == want, f"线上 latest.json versionCode 不符：预期={want}，实际={got}"
+          print(f"✓ 线上回读校验通过：versionName={data.get('versionName')} versionCode={got}")
+          PY
+          fi
+
+      - name: 输出发布摘要
+        if: steps.meta.outputs.should_build == 'true'
+        env:
+          TAG: ${{ steps.meta.outputs.release_tag }}
+          VER_NAME: ${{ steps.meta.outputs.version_name }}
+          VER_CODE: ${{ steps.meta.outputs.version_code }}
+        run: |
+          {
+            echo "### 包房钟控 APK 云端正式签名发布完成"
+            echo ""
+            echo "- 版本：**v${VER_NAME}**（\`versionCode: ${VER_CODE}\`）"
+            echo "- GitHub Release 标签：\`${TAG}\`"
+            echo "- 正式签名证书：\`${EXPECTED_CERT_SHA256}\`（已核验）"
+            if [ "${HAS_OTA_SSH}" = "true" ] && [ "${INPUT_SKIP_OTA_PUSH}" != "true" ]; then
+              echo "- 服务器 OTA 推送：已自动原子推送"
+            else
+              echo "- 服务器 OTA 推送：未配置 SSH Secrets，可在服务器或任意本机执行 \`bash android-room-panel/sync-from-release.sh <app-downloads目标>\` 一键零密钥同步"
+            fi
+          } >> "${GITHUB_STEP_SUMMARY}"
+
+      - name: 销毁临时签名密钥与 SSH 凭据
+        if: always()
+        run: |
+          rm -rf "${RUNNER_TEMP}/yuzu-terminal-release.jks" "${RUNNER_TEMP}/ota_ssh" "${RUNNER_TEMP}/ota_bin" "${RUNNER_TEMP}/release-notes.md"

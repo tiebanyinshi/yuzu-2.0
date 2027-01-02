@@ -70,6 +70,21 @@ bash android-room-panel/publish-ota.sh /path/to/app-downloads
 bash android-room-panel/publish-ota.sh root@your-server:/srv/yuzu/app-downloads
 ```
 
+### 3.4 GitHub Actions 云端自动正式签名与零密钥同步（AP7，推荐）
+
+已启用工作流 [`../.github/workflows/room-panel-apk-release.yml`](../.github/workflows/room-panel-apk-release.yml)，正式签名密钥与口令安全托管在 GitHub 仓库加密 Secrets（`ROOM_PANEL_KEYSTORE_B64`、`ROOM_PANEL_KEY_PASS`），**任意电脑改完代码合入 `main` 后均无需再到固定主机手工签名**：
+
+1. **自动触发**：包含 `android-room-panel/` 递增版本的 PR 合入 `main`（无论直接合并还是合并列车到站）后自动运行，也可在 GitHub Actions 页面点击「包房钟控 APK 自动签名发布」手动运行；
+2. **证书指纹强校验 + 发布 GitHub Release**：云端构建并正式签名后强校验签名证书 SHA-256（防误用密钥），自动发布 `room-panel-v<版本>` Release（含英文名/中文名正式签名 APK、`latest.json`、`config.json`）；
+3. **服务端零密钥自动/一键同步**：
+   - 若配置了可选 GitHub Secrets（`ROOM_PANEL_OTA_SSH_KEY`、`ROOM_PANEL_OTA_TARGET`，可选 `ROOM_PANEL_OTA_KNOWN_HOSTS`、`ROOM_PANEL_OTA_VERIFY_URL` 及 Tailscale `TS_OAUTH_CLIENT_ID` / `TS_OAUTH_SECRET`），工作流自动原子推送到服务器 `/apps/room-panel/`；
+   - 未开放入站 SSH 时，可直接在服务端（或配 5 分钟 cron）或任意无密钥电脑运行零密钥同步脚本，自动从 GitHub Release 拉取并校验 SHA-256 后原子换盘：
+
+```bash
+# 在正式服或测试服直接拉取最新云端正式签名包（零密钥、零 JDK/SDK、幂等防降级）
+bash android-room-panel/sync-from-release.sh /srv/yuzu/app-downloads
+```
+
 发布成功后：
 1. 门店系统 `/apps/room-panel/latest.json` 与安装包自动对外提供（`no-store` / `no-cache`）；
 2. 公共下载页 `/download` 自动展示「包房钟控（小为智能面板）」卡片与扫码下载；
