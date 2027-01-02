@@ -403,6 +403,9 @@ CI 里「重试后才通过」本来就算失败（[`docs/TESTING.md`](TESTING.m
 | 2027-01-02 | 同上：派了钟又往后排过的技师，取消早先那一钟被拉回派钟前的排位，插到别人前面 | 退钟用例都是派了就取消，中间没有再排过队 | `tests/clockroom-undo-queue.test.ts` | 本次 |
 | 2027-01-02 | 同上：会员来了、预约单没点到店的，30 分钟后自动记爽约；技师收到的预约时间比门店时间早 8 小时 | 爽约用例只有没来的；通知用例没有核对写出来的钟点 | `tests/bookings-came-and-reschedule.test.ts`、`scripts/check-code.mjs`（拦把 UTC 钟点写给人看） | 本次 |
 | 2027-01-02 | 同上：留好的房又不空了，客人放回排队的那一刻，别的空房先留给了排在他后面的人 | 用例只有一间空房，没有「放回的同时另有一间空着」 | `tests/room-waits-vip.test.ts` | 本次 |
+| 2027-01-02 | 同上：团购券、次卡抵掉的项目，开退款单还能按原价退成现金 | 退款用例都是现金付的单，没有券抵了一部分再退的步骤 | `tests/refund-covered-items.test.ts`、`tests/refund-hints-unit.test.ts` | 本次 |
+| 2027-01-02 | 同上：外出、团员离场时扫码付的钱，结账抵掉后反结账就卡住——待处理里看不到、退不掉，重结还要客人再付一次 | 反结账用例只有结账当场扫码的，没有扫码变成预付再抵掉的 | `tests/checkout-void-scan-prepay.test.ts` | 本次 |
+| 2027-01-02 | 同上：一张团购券抵几项除不尽、剩下的整单免掉，结账 422 | 结账快照只有举例用例，没有拿随机账单核对「合计逐分相等」 | `tests/checkout-snapshot-share.test.ts`、`tests/upgrade-snapshot-coupon-floor.test.ts` | 本次 |
 
 补哪一样，按这个顺序选：能机械判断的写成检查脚本（`check:*`）；有明确输入输出的写成用例；是「PR 绿了、`main` 全量才红」的，补测试计划的对应关系（`scripts/test-plan.config.mjs` 的 `AREAS` / `HUBS`，让下次改到这里会挑到那条用例）；要读代码才能判断的写成可靠性清单条目。只写进文档不算补。
 
