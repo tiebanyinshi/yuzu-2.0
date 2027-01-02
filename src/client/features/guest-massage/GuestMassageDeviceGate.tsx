@@ -13,10 +13,12 @@ import { useLivePoll } from '../../lib/livePoll';
 import { useServerNow } from '../../lib/serverClock';
 import { setDisplayTimeZone } from '../../lib/utils';
 import { GuestMassagePage } from './GuestMassagePage';
+import { useDisablePinchZoom } from './useDisablePinchZoom';
 
 const DEVICE_URL = '/api/room-terminal/guest-massage/device';
 
 export function GuestMassageDeviceGate({ mode }: { mode: GuestMassageMode }) {
+  useDisablePinchZoom();
   const [state, setState] = useState<GuestMassageDeviceState | null>(null);
   const [error, setError] = useState<string | null>(null);
   /** 这次打开页面已经试过把旧登录换成设备钥匙（没换成的照旧用登录，不反复试） */
@@ -80,7 +82,7 @@ function PairScreen({ mode, state, error, onRetry }: { mode: GuestMassageMode; s
   const leftMin = pending ? Math.max(0, Math.ceil((Date.parse(pending.expiresAt) - now) / 60_000)) : 0;
 
   return (
-    <div className="flex h-dvh w-full flex-col items-center justify-center bg-gm-bg px-8 text-gm-ink select-none" data-testid="gm-pair-screen">
+    <div className="gm-no-zoom-surface flex h-dvh w-full flex-col items-center justify-center bg-gm-bg px-8 text-gm-ink select-none" data-testid="gm-pair-screen">
       <div className="flex items-center gap-3 text-[18px] text-gm-gold">
         <MonitorSmartphone className="size-6" aria-hidden />
         {meta.title}

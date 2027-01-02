@@ -20,6 +20,7 @@ import {
   guestDisplayGroupLabel,
   itemMatchesMode,
   normalizeGuestMassageConfig,
+  reconcileGuestMassageConfigWithGroups,
   type GuestMassageActiveSession,
   type GuestMassageConfig,
   type GuestMassageGroupRef,
@@ -256,12 +257,13 @@ export async function loadExtendableSessions(db: Db, filter: { spaceId?: number;
 export async function guestMassageView(deps: Deps, bound: BoundSpaceInfo, mode: GuestMassageMode): Promise<GuestMassageView> {
   const { sql } = deps;
   const store = currentStoreId();
-  const [config, roomGroupOpts, board, rankingRules] = await Promise.all([
+  const [rawConfig, roomGroupOpts, board, rankingRules] = await Promise.all([
     loadGuestMassageConfig(sql),
     itemRoomGroupOptions(sql, { onlyRoom: true }),
     sharedRead(sql, 'clockroom', () => clockroomBoard(sql, deps)),
     loadRankingRules(sql),
   ]);
+  const config = reconcileGuestMassageConfigWithGroups(rawConfig, roomGroupOpts);
 
   const at = new Date(board.serverTime);
   const nowMs = at.getTime();
@@ -536,7 +538,7 @@ export async function guestMassageView(deps: Deps, bound: BoundSpaceInfo, mode: 
 export async function guestMassageCatalogStamp(deps: Deps, spaceId: number, mode: GuestMassageMode): Promise<CatalogStamp> {
   // 多台客屏一起重连或被叫醒时，只合并本店同时到来的公共读取。时间取自这次查库，空间和模式仍逐台计算。
   const { content, nextBoundaryMs } = await sharedRead(deps.sql, 'guest-massage-catalog', () => catalogContent(deps));
-  const version = createHash('sha256').update(`v2|${mode}|${spaceId}|${content}`).digest('hex').slice(0, 16);
+  const version = createHash('sha256').update(`v3|${mode}|${spaceId}|${content}`).digest('hex').slice(0, 16);
   return { version, nextBoundaryMs };
 }
 

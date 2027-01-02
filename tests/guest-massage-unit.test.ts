@@ -10,14 +10,18 @@ import {
   durationOptionsOf,
   filterGuestMassageItems,
   groupMatchesMode,
+  groupObjMatchesMode,
+  groupRefsForMode,
   groupsForMode,
   guestDisplayGroupLabel,
   isRoomOnlyMassageGroup,
   itemMatchesMode,
   normalizeGuestMassageConfig,
+  reconcileGuestMassageConfigWithGroups,
 } from '../src/shared/guest-massage';
 import type { Permission } from '../src/shared/permissions';
 import { guestMassageOpLabel } from '../src/client/features/guest-massage/guestMassageOps';
+import { GUEST_MASSAGE_LOCKED_VIEWPORT, GUEST_MASSAGE_NO_ZOOM_CLASS, installPinchZoomLock } from '../src/client/features/guest-massage/useDisablePinchZoom';
 import { waitForGuestMassageCatalogChange, waitForGuestMassageChange, wakeGuestMassageCatalogWatchers, wakeGuestMassageWatchers } from '../src/server/modules/guest-massage-live';
 
 describe('对客按摩双 APK 共享规则（GM1–GM6）', () => {
@@ -244,5 +248,125 @@ describe('对客按摩双 APK 共享规则（GM1–GM6）', () => {
       remainingMinutes: 10,
       requiresReason: true,
     });
+  });
+
+  it('MC3 遗留 loungeGroupIds 中的「包房足浴」自动移出休息按摩并迁入包房按摩（无需手动改后台配置）', () => {
+    const groups = [
+      { id: 1, name: 'SPA', venueScope: 'room' as const },
+      { id: 2, name: '中医', venueScope: 'room' as const, guestDisplayName: '中式理疗' },
+      { id: 3, name: '大堂按摩', venueScope: 'room' as const },
+      { id: 4, name: '包房足浴', venueScope: 'room' as const },
+      { id: 5, name: '助浴', venueScope: 'pool_bath' as const },
+    ];
+
+    // 场景 1：1194 迁移遗留——包房按摩已手工勾选 [SPA, 中医]，休息按摩误留 [大堂按摩, 包房足浴]
+    const rawFromDb = normalizeGuestMassageConfig({
+      roomGroupIds: [1, 2],
+      loungeGroupIds: [3, 4],
+      roomGroups: ['SPA', '中医'],
+      loungeGroups: ['大堂按摩', '包房足浴'],
+    });
+    const reconciled = reconcileGuestMassageConfigWithGroups(rawFromDb, groups);
+    expect(reconciled.loungeGroupIds).toEqual([3]);
+    expect(reconciled.loungeGroups).toEqual(['大堂按摩']);
+    expect(reconciled.roomGroupIds).toEqual([1, 2, 4]);
+    expect(reconciled.roomGroups).toEqual(['SPA', '中医', '包房足浴']);
+
+    // 目录按模式筛选：休息按摩仅剩大堂按摩，包房按摩自动纳入包房足浴，浴区分类始终排除
+    expect(groupRefsForMode(groups, 'lounge', rawFromDb).map((g) => g.name)).toEqual(['大堂按摩']);
+    expect(groupRefsForMode(groups, 'room', rawFromDb).map((g) => g.name)).toEqual(['SPA', '中医', '包房足浴']);
+
+    // 即便传入未校准配置，groupObjMatchesMode 也在休息按摩硬性排除包房足浴
+    expect(groupObjMatchesMode(groups[3]!, 'lounge', { ...DEFAULT_GUEST_MASSAGE_CONFIG, loungeGroupIds: [3, 4] })).toBe(false);
+
+    // 场景 2：包房按摩留空走默认规则、休息按摩误留 [大堂按摩, 包房足浴] → 休息按摩移除包房足浴，包房按摩默认自动包含包房足浴
+    const roomDefault = normalizeGuestMassageConfig({ loungeGroupIds: [3, 4], loungeGroups: ['大堂按摩', '包房足浴'] });
+    expect(groupRefsForMode(groups, 'lounge', roomDefault).map((g) => g.name)).toEqual(['大堂按摩']);
+    expect(groupRefsForMode(groups, 'room', roomDefault).map((g) => g.name)).toEqual(['SPA', '中医', '包房足浴']);
+
+    // 场景 3：休息按摩只剩 [包房足浴] 时移出后不暴露包房足浴，自动回退非包房默认分类
+    const onlyRoomFootInLounge = normalizeGuestMassageConfig({ loungeGroupIds: [4], loungeGroups: ['包房足浴'] });
+    expect(groupRefsForMode(groups, 'lounge', onlyRoomFootInLounge).map((g) => g.name)).toEqual(['大堂按摩']);
+
+    // 场景 4：管理员后续在后台主动取消勾选包房按摩中的「包房足浴」并保存后，不会强行塞回
+    const adminRemoved = normalizeGuestMassageConfig({
+      roomGroupIds: [1, 2],
+      loungeGroupIds: [3],
+      roomGroups: ['SPA', '中医'],
+      loungeGroups: ['大堂按摩'],
+    });
+    expect(reconcileGuestMassageConfigWithGroups(adminRemoved, groups).roomGroupIds).toEqual([1, 2]);
+    expect(groupRefsForMode(groups, 'room', adminRemoved).map((g) => g.name)).toEqual(['SPA', '中医']);
+  });
+
+  it('对客双 APK 防缩放锁（installPinchZoomLock）：锁定 viewport、拦截多指/手势/滚轮/按键缩放，卸载完整还原', () => {
+    const classSet = new Set<string>();
+    const metaAttrs = new Map<string, string>([['content', 'width=device-width, initial-scale=1, viewport-fit=cover']]);
+    const meta = {
+      name: 'viewport',
+      getAttribute: (k: string) => metaAttrs.get(k) ?? null,
+      setAttribute: (k: string, v: string) => void metaAttrs.set(k, v),
+      removeAttribute: (k: string) => void metaAttrs.delete(k),
+      remove: () => undefined,
+    };
+    const docListeners = new Map<string, Set<(e: unknown) => void>>();
+    const winListeners = new Map<string, Set<(e: unknown) => void>>();
+    const add = (map: Map<string, Set<(e: unknown) => void>>) => (type: string, fn: (e: unknown) => void) => {
+      const set = map.get(type) ?? new Set();
+      set.add(fn);
+      map.set(type, set);
+    };
+    const remove = (map: Map<string, Set<(e: unknown) => void>>) => (type: string, fn: (e: unknown) => void) => {
+      map.get(type)?.delete(fn);
+    };
+    const fire = (map: Map<string, Set<(e: unknown) => void>>, type: string, payload: Record<string, unknown>) => {
+      let prevented = false;
+      const ev = { ...payload, preventDefault: () => void (prevented = true) };
+      for (const fn of map.get(type) ?? []) fn(ev);
+      return prevented;
+    };
+
+    const fakeDoc = {
+      documentElement: {
+        classList: {
+          add: (c: string) => void classSet.add(c),
+          remove: (c: string) => void classSet.delete(c),
+        },
+      },
+      querySelector: (sel: string) => (sel === 'meta[name="viewport"]' ? meta : null),
+      addEventListener: add(docListeners),
+      removeEventListener: remove(docListeners),
+    } as unknown as Document;
+    const fakeWin = {
+      addEventListener: add(winListeners),
+      removeEventListener: remove(winListeners),
+    } as unknown as Window;
+
+    const cleanup = installPinchZoomLock(fakeDoc, fakeWin);
+    expect(classSet.has(GUEST_MASSAGE_NO_ZOOM_CLASS)).toBe(true);
+    expect(metaAttrs.get('content')).toBe(GUEST_MASSAGE_LOCKED_VIEWPORT);
+
+    // 单指放行，双指/多指阻止
+    expect(fire(docListeners, 'touchstart', { touches: [{ id: 1 }] })).toBe(false);
+    expect(fire(docListeners, 'touchstart', { touches: [{ id: 1 }, { id: 2 }] })).toBe(true);
+    expect(fire(docListeners, 'touchmove', { touches: [{ id: 1 }] })).toBe(false);
+    expect(fire(docListeners, 'touchmove', { touches: [{ id: 1 }, { id: 2 }, { id: 3 }] })).toBe(true);
+    expect(fire(docListeners, 'gesturestart', {})).toBe(true);
+    expect(fire(docListeners, 'gesturechange', {})).toBe(true);
+
+    // Ctrl/Meta 滚轮与缩放快捷键阻止，普通滚轮与普通按键放行
+    expect(fire(winListeners, 'wheel', { ctrlKey: false, metaKey: false })).toBe(false);
+    expect(fire(winListeners, 'wheel', { ctrlKey: true, metaKey: false })).toBe(true);
+    expect(fire(winListeners, 'keydown', { ctrlKey: true, metaKey: false, key: '+' })).toBe(true);
+    expect(fire(winListeners, 'keydown', { ctrlKey: true, metaKey: false, key: '-' })).toBe(true);
+    expect(fire(winListeners, 'keydown', { ctrlKey: false, metaKey: true, key: '0' })).toBe(true);
+    expect(fire(winListeners, 'keydown', { ctrlKey: false, metaKey: false, key: '+' })).toBe(false);
+
+    // 离开页面卸载后完整还原
+    cleanup();
+    expect(classSet.has(GUEST_MASSAGE_NO_ZOOM_CLASS)).toBe(false);
+    expect(metaAttrs.get('content')).toBe('width=device-width, initial-scale=1, viewport-fit=cover');
+    expect(fire(docListeners, 'touchstart', { touches: [{ id: 1 }, { id: 2 }] })).toBe(false);
+    expect(fire(winListeners, 'wheel', { ctrlKey: true, metaKey: false })).toBe(false);
   });
 });

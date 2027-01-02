@@ -72,7 +72,7 @@ export function GuestMassageExtendPanel({
           {lookupTagHint && <span className="rounded-full border border-gm-gold/25 bg-gm-card px-3 py-1 text-[12px] text-gm-gold-pale">手牌 {lookupTagHint}</span>}
         </div>
 
-        <div className="mt-3 flex flex-1 min-h-0 flex-col gap-2.5 overflow-y-auto pr-1 2xl:mt-4 2xl:gap-3">
+        <div className="gm-scroll-y relative mt-3 flex flex-1 min-h-0 flex-col gap-2.5 pr-1 2xl:mt-4 2xl:gap-3">
           {sessions.length === 0 ? (
             <div className="flex flex-1 flex-col items-center justify-center rounded-2xl border border-gm-gold/12 bg-gm-card px-5 py-6 text-center">
               <PlusCircle className="size-8 text-gm-gold/75 2xl:size-10" aria-hidden />
@@ -140,7 +140,7 @@ export function GuestMassageExtendPanel({
       </div>
 
       {/* 右侧：单/双钟加钟档位选择 + 二次确认刷卡解锁 */}
-      <div className="flex min-h-0 flex-col overflow-y-auto rounded-2xl border border-gm-gold/14 bg-gm-card-lo px-5 py-4 2xl:rounded-3xl 2xl:px-9 2xl:py-7">
+      <div className="gm-scroll-y relative flex min-h-0 flex-col rounded-2xl border border-gm-gold/14 bg-gm-card-lo px-5 py-4 2xl:rounded-3xl 2xl:px-9 2xl:py-7">
         {selectedSession ? (
           <>
             <div className="flex items-center justify-between gap-3 rounded-xl border border-gm-gold/14 bg-gm-card-hi px-4 py-2.5 2xl:rounded-2xl 2xl:px-5 2xl:py-4">

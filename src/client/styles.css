@@ -453,6 +453,11 @@
     scrollbar-width: thin;
     scrollbar-color: var(--color-line-strong) transparent;
   }
+  /* 对客按摩双 APK 禁止双指/多指捏合缩放的交互平面，保留单指纵横滑动 */
+  .gm-no-zoom-surface {
+    touch-action: pan-x pan-y;
+    overscroll-behavior: none;
+  }
   /* 对客按摩双 APK 丝滑触控滑动容器：交给浏览器原生合成器线程做惯性滚动，隐藏滚动条并防回弹穿透 */
   .gm-scroll-y {
     overflow-y: auto;
@@ -502,6 +507,14 @@
       right: 0;
     }
   }
+}
+
+/* 对客按摩双 APK 激活态整页禁双指/多指缩放与弹性穿透（不影响员工端其他路由） */
+html.gm-no-zoom,
+html.gm-no-zoom body,
+html.gm-no-zoom #root {
+  touch-action: pan-x pan-y;
+  overscroll-behavior: none;
 }
 
 /* 撤销后的消费单金额划线 */
