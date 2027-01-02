@@ -742,7 +742,7 @@ export function RoomWaitsPage() {
                           <HeldMark text={heldTexts.get(String(w.id))} testId={`room-wait-held-by-${w.id}`} />
                         </div>
                         {canOp && (
-                          <div className="flex shrink-0 flex-wrap items-center gap-2">
+                          <div className="flex max-w-full shrink-0 flex-wrap items-center gap-2">
                             <PrintButton path={`/print/room-wait/${w.id}`} size="sm" testId={`room-wait-held-print-${w.id}`}>
                               打印领位单
                             </PrintButton>
