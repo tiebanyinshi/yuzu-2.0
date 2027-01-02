@@ -30,6 +30,7 @@ DROP INDEX cup_label_tickets_order_station_uq;
 DROP INDEX IF EXISTS cup_label_tickets_station_id_fk_idx;
 ALTER TABLE cup_label_tickets DROP CONSTRAINT IF EXISTS cup_label_tickets_station_id_fkey;
 ALTER TABLE cup_label_tickets DROP COLUMN IF EXISTS station_id;
+COMMENT ON TABLE cup_label_tickets IS '水吧下单自动出杯贴（678）：要打的杯贴，一次下单一张；下单的事务里登记、派发任务交给标签机。没有金额列';
 
 DROP TABLE IF EXISTS cup_label_station_printers;
 DELETE FROM schema_migrations WHERE version = '1201_cup_label_station_printers.sql';

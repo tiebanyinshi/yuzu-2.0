@@ -1080,6 +1080,8 @@ export const ALL_MIGRATIONS: readonly string[] = [
   '1197_taige_locker_consumption_and_clean_op_validate.sql',
   '1198_ent_restaurant_drinks.sql',
   '1199_massage_matrix_party_rooms.sql',
+  '1201_cup_label_station_printers.sql',
+  '1202_cup_label_station_printers_validate.sql',
 ];
 
 /** 从 first（含）起到最后一个迁移：升级用例从某个版本的库升级时应该应用的迁移 */
