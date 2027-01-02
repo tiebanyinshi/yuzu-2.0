@@ -148,7 +148,7 @@ export async function moreFlow(
     const slot = c.menu?.dishes.find((d) => d.id === ctx.cur!.line.itemId);
     const where = slot && voidBlockedText(slot, c.can) ? DINING_OUTLET_LABELS[slot.outlet] : null;
     if (where) add('赠送选中的这道（没有权限）', `${c.postName}没有${where}的权限，请${where}的同事或值班经理来办`, () => voidFlow(c, ctx.cur, true));
-    else add('赠送选中的这道', `${ctx.cur.line.name}：菜照出、不收钱；审批同退菜`, () => voidFlow(c, ctx.cur, true));
+    else add('赠送选中的这道', `${ctx.cur.line.name}：菜照出、不收钱${c.can('frontdesk.correct') ? '' : '；要值班经理及以上当场授权'}`, () => voidFlow(c, ctx.cur, true));
   }
   if (s && c.can('dining.order') && markOptions(ctx.cur?.line.status === 'active' ? ctx.cur.p : undefined, ctx.pending).length)
     add('这道菜的标记', '等叫 / 起菜、加急、打包；整单等叫（只是标记，不动金额）', () => marksFlow(c, t, ctx.cur, ctx.pending));

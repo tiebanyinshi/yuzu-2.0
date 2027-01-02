@@ -786,7 +786,8 @@ const VoidInput = z.object({
   /** 退主菜时连同它的加料一起退（8.1.17 BW8） */
   withAddons: WithAddonsField,
   /**
-   * 赠送（8.1.39，R14）：客户经理送的菜——菜照出（出品单不撤）、这一行不收钱（与退菜一样作废这一行，审批规则相同），
+   * 赠送（8.1.39，R14）：客户经理送的菜——菜照出（出品单不撤）、这一行不收钱（与退菜一样作废这一行），
+   * 店员一律要值班经理及以上当场授权，不分金额、不看是不是自己点的（店主 2027-01-02 JD4），
    * 服务费按没赠送的菜算，自然不算它；台账记「赠送」。不带时与升级前一样
    */
   gift: z.literal(true).optional(),
@@ -826,8 +827,8 @@ export async function voidTableLine(deps: Deps, lineId: number, raw: unknown, ct
     const addons = input.withAddons ? await lockAddonLines(tx, line!.id) : [];
     // 8.0.8（B02）：小额直接退、经理、当场授权、本人 15 分钟内（未带授权编号时，已自动免单的水果按实收 0 核对小额门槛；带了授权编号按授权记的原价核销）
     const voidCheckAmount = input.grantId ? line!.amount : Number(line!.netAmount);
-    const approval = await authorizeLineVoid(tx, { line: { ...line!, amount: voidCheckAmount }, actor: ctx.actor, at, grantId: input.grantId, what: '这项明细' });
     if (input.gift && line!.source !== 'dining') throw conflict('GIFT_NOT_DISH', `「${line!.name}」不是点的菜，不能赠送`);
+    const approval = await authorizeLineVoid(tx, { line: { ...line!, amount: voidCheckAmount }, actor: ctx.actor, at, grantId: input.grantId, what: '这项明细', gift: input.gift });
     const reason = input.gift ? `赠送：${input.reason}` : input.reason;
     await tx`
       UPDATE bill_lines SET status = 'voided', void_reason = ${reason}, voided_by = ${ctx.actor.id}, voided_at = ${at} WHERE id = ${line!.id}`;
