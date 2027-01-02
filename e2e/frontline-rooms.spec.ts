@@ -3084,6 +3084,45 @@ test.describe('前端线 · 房态（新版）· CRM 房态流程优化 P01（�
     }
   });
 
+  /** 右栏一写成这个状态就跟着来一下（人手连按的第二下正好落在回话以后），不靠测试机跑得多快 */
+  const followUp = (page: Page, when: string, how: 'enter' | 'click') =>
+    page.evaluate(
+      ([want, act]) => {
+        new MutationObserver((_, o) => {
+          if (document.querySelector('[data-testid="room-detail-status"]')?.textContent !== want) return;
+          const button = document.querySelector<HTMLButtonElement>('[data-testid="room-primary"]');
+          if (act === 'click' && (!button || button.disabled)) return;
+          o.disconnect();
+          if (act === 'click') button!.click();
+          else document.body.dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter', bubbles: true, cancelable: true }));
+        }).observe(document.body, { subtree: true, childList: true, characterData: true, attributes: true });
+      },
+      [when, how] as const,
+    );
+
+  test('刚标了待清，手快又按一下回车：不算清洁完成；点右栏按钮的马上就做', async ({ page }, testInfo) => {
+    test.skip(testInfo.project.name !== '门店电脑', '会改房态，只在门店电脑尺寸跑一次');
+    const { ids, acts } = await openDirty(page);
+    const status = page.getByTestId('room-detail-status');
+    try {
+      // 点「清洁完成」，一转待查按钮就变「查房完成」，接着点：马上做，不说「多按的没算」
+      await followUp(page, '待查', 'click');
+      await page.getByTestId('room-primary').click();
+      await expect(status).toHaveText('空闲');
+      expect(acts).toEqual([`${PAIR[0]} cleaned`, `${PAIR[0]} inspected`]);
+      // F10 标待清，说明那一问回车两下是「不写说明、确认」；再多按的一下不能当成清洁完成
+      await page.keyboard.press('F10');
+      await expect(page.getByTestId('room-ask')).toContainText('标待清');
+      await followUp(page, '待清', 'enter');
+      await typeEnter(page, 'E2E多按一下');
+      await expect(page.getByText('多按的这一下没算').or(status.getByText('待查')).first()).toBeVisible();
+      expect(acts).toHaveLength(2);
+      expect((await cardBySpace(page, ids[0])).status).toBe('dirty');
+    } finally {
+      for (const id of ids) await clearRoom(page, id);
+    }
+  });
+
   // 内测复盘（2027-01-01）：清洁完成之前就发出的那次取看板后到，这间又变回待清，接着按被拒「状态刚刚变了」
   test('清洁完成以后，动作之前发出的那次取看板才回来：不盖回旧的，接着能查房完成', async ({ page }, testInfo) => {
     test.skip(testInfo.project.name !== '门店电脑', '会改房态，只在门店电脑尺寸跑一次');

@@ -15,5 +15,8 @@ export function useRoomSel() {
   return { selKey, setSelKey, stays: (from: string | null, to: string) => followsTo(now.current, from, to) };
 }
 
-/** 这一间刚做完上一步还不到一秒：清洁完成的回话一到这间就变待查，多按的那一下不能当成「查房完成」（同吧台推单，PENDING_DECISIONS SO24） */
+/**
+ * 这一间刚做完上一步（退房、派清房员、清洁完成…）还不到一秒：多按的那一下回车不能当成「清洁完成」「查房完成」，没收拾的房就放出去了。
+ * 只管回车，点按钮的马上能做（同吧台推单，PENDING_DECISIONS SO24、NC9）
+ */
 export const justDone = (recent: { roomKey: string | null; at: number } | null, key: string, now = Date.now()): boolean => recent?.roomKey === key && now - recent.at < 1000;
