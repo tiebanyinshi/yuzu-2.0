@@ -4,7 +4,7 @@
 
 import { describe, expect, it } from 'vitest';
 import { diningOutletsOf, diningSlotOf, isRestaurantDrinkSlot, type DiningSlot } from '../src/shared/dining';
-import { canOrderSlot, orderDrinksOnly, orderOutletLabel, orderOutletsOf, outletBlockedText } from '../src/shared/dining-v8115';
+import { canOrderSlot, orderDrinksOnly, orderOutletLabel, orderOutletsOf, outletBlockedText, segmentTableHistory, type TableHistoryEntry } from '../src/shared/dining-v8115';
 import { canVoidSlot, VOID_PERMISSIONS, voidBlockedText, voidOutletsOf } from '../src/shared/frontdesk-v8117';
 import type { Permission } from '../src/shared/permissions';
 
@@ -113,5 +113,48 @@ describe('只能在餐厅点酒水、退酒水（娱乐部）', () => {
     expect(orderOutletsOf(none)).toEqual(['water']);
     expect(voidOutletsOf(none)).toEqual(['water']);
     expect(voidBlockedText({ outlet: 'restaurant' }, none)).toBe('不能退餐厅的菜');
+  });
+});
+
+describe('桌台历史按开台到清台分段（segmentTableHistory，2027-01-02）', () => {
+  const entry = (at: string, kind: TableHistoryEntry['kind'], sessionNo: string | null, text: string): TableHistoryEntry => ({
+    at,
+    kind,
+    sessionNo,
+    text,
+    operatorName: '演示',
+  });
+
+  it('按开台 → 结账 → 清台切分轮次，维修恢复单独成块，反结账回到用餐中，撤台归为已撤台', () => {
+    const entries: TableHistoryEntry[] = [
+      entry('2027-01-02T01:00:00Z', 'open', 'KT-1', '开台 4 人'),
+      entry('2027-01-02T01:50:00Z', 'checkout', 'KT-1', '结账 ¥288'),
+      entry('2027-01-02T02:00:00Z', 'clear', null, '清台完成'),
+      entry('2027-01-02T02:10:00Z', 'maintenance', null, '桌脚松动'),
+      entry('2027-01-02T02:30:00Z', 'restore', null, '已修好'),
+      entry('2027-01-02T03:00:00Z', 'open', 'KT-2', '开台 2 人'),
+      entry('2027-01-02T03:05:00Z', 'cancel', 'KT-2', '客人换桌撤台'),
+      entry('2027-01-02T04:00:00Z', 'open', 'KT-3', '开台 6 人'),
+      entry('2027-01-02T04:40:00Z', 'checkout', 'KT-3', '结账 ¥520'),
+      entry('2027-01-02T04:45:00Z', 'checkout_void', 'KT-3', '反结账加菜'),
+    ];
+
+    const segs = segmentTableHistory(entries, true);
+    expect(segs.map((s) => (s.type === 'cycle' ? `cycle:${s.round}:${s.sessionNo}:${s.status}` : `solo:${s.entries.length}`))).toEqual([
+      'cycle:3:KT-3:active',
+      'cycle:2:KT-2:cancelled',
+      'solo:2',
+      'cycle:1:KT-1:done',
+    ]);
+    const c1 = segs[3]!;
+    if (c1.type === 'cycle') {
+      expect(c1.clearedAt).toBe('2027-01-02T02:00:00Z');
+      expect(c1.entries.map((x) => x.kind)).toEqual(['open', 'checkout', 'clear']);
+    }
+    const rev = segmentTableHistory(entries, false);
+    const c3Rev = rev[0]!;
+    if (c3Rev.type === 'cycle') {
+      expect(c3Rev.entries.map((x) => x.kind)).toEqual(['checkout_void', 'checkout', 'open']);
+    }
   });
 });

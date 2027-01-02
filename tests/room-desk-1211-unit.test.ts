@@ -19,8 +19,10 @@ import {
   recordMatches,
   reminderPhase,
   roomFeeText,
+  segmentRoomRecords,
   vipText,
   type CatalogRoomPrice,
+  type RoomRecordRow,
 } from '../src/shared/room-center-1211';
 import { DEFAULT_ROOM_CENTER_RULES, normalizeRoomCenterRules } from '../src/shared/room-center-rules';
 
@@ -304,5 +306,55 @@ describe('规则的默认值（RF42、RF43、RF45）与归一', () => {
     expect(bad.autoExcluded).toEqual([3, 7]);
     expect(bad.vipQueue.enabled).toBe(true);
     expect(bad.roomPrice).toEqual({ enabled: false, graceMinutes: 5 });
+  });
+});
+
+describe('统一房态记录按轮次分段（segmentRoomRecords，2027-01-02）', () => {
+  const row = (key: string, at: string, kind: RoomRecordRow['kind'], cycleRole: RoomRecordRow['cycleRole'], tags: string[] = []): RoomRecordRow => ({
+    key,
+    kind,
+    at,
+    action: key,
+    room: 'F302',
+    tags,
+    operator: '演示',
+    text: key,
+    result: '成功',
+    detail: [],
+    cycleRole,
+  });
+
+  it('按开房 → 退房 → 清扫完成切出多轮次，最新轮次在上；支持轮内正序/倒序，轮次间维修单独成块', () => {
+    const rows: RoomRecordRow[] = [
+      row('r1-open', '2027-01-02T01:00:00Z', 'arrange', 'open', ['A001']),
+      row('r1-join', '2027-01-02T01:05:00Z', 'arrange', 'join', ['A002']),
+      row('r1-mid', '2027-01-02T01:30:00Z', 'order', 'mid', ['A001']),
+      row('r1-close', '2027-01-02T02:00:00Z', 'arrange', 'close', ['A001', 'A002']),
+      row('r1-clean', '2027-01-02T02:05:00Z', 'clean', 'clean'),
+      row('r1-done', '2027-01-02T02:15:00Z', 'clean', 'clean_done'),
+      row('maint-1', '2027-01-02T02:30:00Z', 'clean', 'standalone'),
+      row('maint-2', '2027-01-02T02:45:00Z', 'clean', 'standalone'),
+      row('r2-open', '2027-01-02T03:00:00Z', 'arrange', 'open', ['B003']),
+      row('r2-revoke', '2027-01-02T03:05:00Z', 'arrange', 'revoke', ['B003']),
+      row('r3-open', '2027-01-02T04:00:00Z', 'arrange', 'open', ['C004']),
+      row('r3-close', '2027-01-02T05:00:00Z', 'arrange', 'close', ['C004']),
+    ];
+
+    const segs = segmentRoomRecords(rows, true);
+    expect(segs.map((s) => (s.type === 'cycle' ? `cycle:${s.round}:${s.status}` : `solo:${s.rows.length}`))).toEqual(['cycle:3:dirty', 'cycle:2:revoked', 'solo:2', 'cycle:1:done']);
+    const r1 = segs[3]!;
+    expect(r1.type).toBe('cycle');
+    if (r1.type === 'cycle') {
+      expect(r1.tags).toEqual(['A001', 'A002']);
+      expect(r1.cleanedAt).toBe('2027-01-02T02:15:00Z');
+      expect(r1.rows.map((x) => x.key)).toEqual(['r1-open', 'r1-join', 'r1-mid', 'r1-close', 'r1-clean', 'r1-done']);
+    }
+
+    const rev = segmentRoomRecords(rows, false);
+    const r1Rev = rev[3]!;
+    if (r1Rev.type === 'cycle') {
+      expect(r1Rev.rows.map((x) => x.key)).toEqual(['r1-done', 'r1-clean', 'r1-close', 'r1-mid', 'r1-join', 'r1-open']);
+    }
+    expect(segmentRoomRecords([])).toEqual([]);
   });
 });

@@ -309,6 +309,7 @@ export function DetailBox({
   onLine,
   primaryActs,
   acts,
+  onHistory,
   empty,
   children,
 }: {
@@ -329,6 +330,7 @@ export function DetailBox({
   onLine: (i: number) => void;
   primaryActs?: DetailPrimaryAct[];
   acts: { key: string; label?: string; name: string; on: boolean; why?: string }[];
+  onHistory?: () => void;
   empty?: string;
   children?: ReactNode;
 }) {
@@ -349,6 +351,16 @@ export function DetailBox({
             <b className="num text-[18px] leading-tight text-ink">{title}</b>
             {statusLabel && <span className={cn('rounded-full px-2 py-0.5 text-[12px] leading-none font-bold', statusChip ?? 'bg-paper-2 text-ink-2')}>{statusLabel}</span>}
             {modeBadge && <span className="rounded-full bg-paper-2 px-2 py-0.5 text-[12px] leading-none font-medium text-ink-2">{modeBadge}</span>}
+            {onHistory && (
+              <button
+                type="button"
+                onClick={onHistory}
+                className="tap relative flex h-6 items-center rounded-full border border-pine/40 bg-pine-tint px-2 text-[12px] font-semibold text-pine hover:border-pine"
+                data-testid="tables-detail-history"
+              >
+                房态记录
+              </button>
+            )}
           </div>
           {metaChips && metaChips.length > 0 && (
             <p className="num mt-1 flex flex-wrap items-center gap-x-2 gap-y-0.5 text-[12px] text-ink-3">

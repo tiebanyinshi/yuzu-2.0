@@ -88,6 +88,7 @@ import { askReason, askUntil, voidFlow, type FlowCtx, type ViewLine } from './ta
 import { panelPaid, scanStateOf, type ScanState } from './tableDeskPay';
 import { usePayTerminalStatus } from '../pay/ScanPay';
 import { idleMoreFlow, moreFlow } from './tableDeskMore';
+import { TableHistoryDialog } from './TableHistoryDialog';
 import {
   asTagCode,
   BUFFET_VOID_WHY,
@@ -455,6 +456,7 @@ export function TableDeskPage() {
   };
   const [auth, setAuth] = useState<AuthAsk | null>(null);
   const [panelFor, setPanelFor] = useState<number | null>(null);
+  const [historyFor, setHistoryFor] = useState<{ id: number; name: string } | null>(null);
   /** 柚子的结账记录（补打、反结账）：0 是当天的列表，别的直接打开那一张 */
   const [recordsId, setRecordsId] = useState<number | null>(null);
   /** 每桌最近一张这一页结的结账单：F8「结账单」直接打开它 */
@@ -487,6 +489,7 @@ export function TableDeskPage() {
     openPanel: (sid) => setPanelFor(sid),
     parked,
     openRecords: (id) => setRecordsId(id),
+    openHistory: (t) => setHistoryFor(t),
     paid: (d, names) => {
       for (const n of names) {
         const t = tables.find((x) => x.name === n);
@@ -1310,6 +1313,7 @@ export function TableDeskPage() {
               }}
               primaryActs={detailView.primaryActs}
               acts={detailView.acts}
+              onHistory={() => setHistoryFor({ id: sel.id, name: sel.name })}
               note={
                 <>
                   <DeskPresenceNote sessionIds={s ? [s.id] : []} className="mt-1" />
@@ -1411,6 +1415,7 @@ export function TableDeskPage() {
           refresh();
         }}
       />
+      {historyFor && <TableHistoryDialog table={historyFor} onClose={() => setHistoryFor(null)} />}
       {/* 组合收款 / 优惠 / 免单 / 扫码 / 先开班：打开柚子现成的桌台结账面板（照 demo） */}
       {panelFor !== null && (
         <TableCheckoutDialog

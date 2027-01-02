@@ -1027,8 +1027,14 @@ export function useArrange(c: ArrangeCtx) {
     : [
         {
           k: '手牌',
-          // 第二份文档需求 7：手牌号、姓名、性别、联系方式只在这一行写一次（下面的客人信息不再重复）
-          v: [order.guest.tagCode, order.guest.guest, order.guest.profile.gender, order.guest.profile.hidden ? null : (order.guest.profile.phone ?? '没有联系方式'), order.guest.memberGradeLabel]
+          // 第二份文档需求 7：手牌号、姓名、性别、联系方式、会员档阶只在这一行写一次（康美部隐藏手机号，保留会员档阶与备注）
+          v: [
+            order.guest.tagCode,
+            order.guest.guest,
+            order.guest.profile.gender,
+            order.guest.profile.hidden || order.guest.profile.spendHidden ? null : (order.guest.profile.phone ?? '没有联系方式'),
+            order.guest.memberGradeLabel,
+          ]
             .filter(Boolean)
             .join(' · '),
           ok: true,

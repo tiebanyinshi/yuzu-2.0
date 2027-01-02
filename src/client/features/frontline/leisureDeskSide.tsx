@@ -158,6 +158,7 @@ export function DetailBox({
   now,
   acts,
   canSetup = false,
+  onRecords,
   children,
 }: {
   space: Space;
@@ -166,6 +167,8 @@ export function DetailBox({
   acts: { key: string; name: string; on: boolean; why: string }[];
   /** 店主：没设计费的另写「按价目表一键建」 */
   canSetup?: boolean;
+  /** 打开这一台的「房态记录」分段弹窗 */
+  onRecords?: () => void;
   children?: ReactNode;
 }) {
   const st = statusOf(s, room);
@@ -179,6 +182,16 @@ export function DetailBox({
         <b className="num text-[17px]">{s.code}</b>
         <StatusChip status={st} compact />
         {u && <span className="text-[14px] font-bold">手牌 {u.tagCode}</span>}
+        {onRecords && (
+          <button
+            type="button"
+            onClick={onRecords}
+            className="tap relative ml-auto flex h-7 items-center rounded-full border border-pine/40 bg-pine-tint px-2.5 text-[12px] font-semibold text-pine hover:border-pine"
+            data-testid="leisure-room-records"
+          >
+            房态记录
+          </button>
+        )}
       </div>
       <dl className="mt-1.5 grid grid-cols-[auto_1fr] gap-x-4 gap-y-0.5 text-[12.5px]">
         {/* 在用的台在矮屏上不写名称（卡片上有），给「今天结束的」留地方 */}

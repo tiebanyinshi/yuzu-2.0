@@ -192,9 +192,9 @@ export function planInspectAssign(
 
 export const ROOM_RECORD_KINDS = ['arrange', 'order', 'remind', 'clean'] as const;
 export type RoomRecordKind = (typeof ROOM_RECORD_KINDS)[number];
-export const ROOM_RECORD_KIND_LABELS: Record<RoomRecordKind, string> = { arrange: '排房记录', order: '下单记录', remind: '提醒记录', clean: '清扫记录' };
-/** 只看一间房时每行前面写的类别（两个字） */
-export const ROOM_RECORD_SHORT_LABELS: Record<RoomRecordKind, string> = { arrange: '排房', order: '下单', remind: '提醒', clean: '清扫' };
+export const ROOM_RECORD_KIND_LABELS: Record<RoomRecordKind, string> = { arrange: '排房记录', order: '下单记录', remind: '提醒记录', clean: '房态与清扫' };
+/** 只看一间房时每行前面写的类别 */
+export const ROOM_RECORD_SHORT_LABELS: Record<RoomRecordKind, string> = { arrange: '排房', order: '下单', remind: '提醒', clean: '房态/清扫' };
 /**
  * 四类合在一起（店主 2026-12-13，docs/CRM_ROOM_FLOW.md 第 48 节）：只给「只看一间房」用——一间房一天没几条，合起来按时间看这间房发生了什么；
  * 全店不合（量大，各类要看的也不一样）
@@ -204,6 +204,9 @@ export type RoomRecordScope = RoomRecordKind | typeof ROOM_RECORD_ALL;
 /** 一次最多查几天（营业日）、最多列几行 */
 export const MAX_RECORD_DAYS = 31;
 export const MAX_RECORD_ROWS = 1000;
+
+/** 单条记录在房间/台位使用周期中的角色（用于按「开房/开台 → 清台/清洁完成」清晰分段） */
+export type RoomRecordCycleRole = 'open' | 'join' | 'mid' | 'close' | 'revoke' | 'clean' | 'clean_done' | 'standalone';
 
 /** 记录的一行：时间、做了什么、哪间房、哪张手牌、谁做的、结果；detail 是详情里一项一项列的 */
 export interface RoomRecordRow {
@@ -221,6 +224,172 @@ export interface RoomRecordRow {
   /** 结果：成功 / 已完成 / 待处理 / 已取消…… */
   result: string;
   detail: { label: string; value: string }[];
+  /** 使用周期分段角色（单间/单台视图用） */
+  cycleRole?: RoomRecordCycleRole;
+}
+
+export type RoomCycleStatus = 'active' | 'dirty' | 'done' | 'revoked';
+
+export interface RoomRecordCycleBlock {
+  type: 'cycle';
+  id: string;
+  round: number;
+  status: RoomCycleStatus;
+  tags: string[];
+  startedAt: string;
+  endedAt: string | null;
+  cleanedAt: string | null;
+  rows: RoomRecordRow[];
+}
+
+export interface RoomRecordStandaloneBlock {
+  type: 'standalone';
+  id: string;
+  rows: RoomRecordRow[];
+}
+
+export type RoomRecordSegment = RoomRecordCycleBlock | RoomRecordStandaloneBlock;
+
+const ROLE_RANK: Record<RoomRecordCycleRole, number> = {
+  open: 0,
+  join: 1,
+  mid: 2,
+  close: 3,
+  revoke: 3,
+  clean: 4,
+  clean_done: 5,
+  standalone: 6,
+};
+
+/**
+ * 将单间/单台的房态记录按「开房/开台 → 服务/加单/退房 → 清洁/查房完成（清台）」切分为清晰的轮次块；
+ * 轮次之外独立发生的维修、占用、空房改房态单独成块，不混入客人轮次。返回顺序：最新轮次在上。
+ */
+export function segmentRoomRecords(rows: readonly RoomRecordRow[], chronologicalInside = true): RoomRecordSegment[] {
+  const roleOf = (r: RoomRecordRow): RoomRecordCycleRole => r.cycleRole ?? (r.kind === 'clean' ? 'clean' : 'mid');
+  const asc = [...rows].sort((a, b) => new Date(a.at).getTime() - new Date(b.at).getTime() || ROLE_RANK[roleOf(a)] - ROLE_RANK[roleOf(b)] || a.key.localeCompare(b.key));
+  const out: RoomRecordSegment[] = [];
+  const state: { cur: RoomRecordCycleBlock | null; solo: RoomRecordStandaloneBlock | null } = { cur: null, solo: null };
+  let round = 0;
+
+  const flushSolo = () => {
+    if (state.solo) {
+      out.push(state.solo);
+      state.solo = null;
+    }
+  };
+  const flushCycle = () => {
+    if (state.cur) {
+      out.push(state.cur);
+      state.cur = null;
+    }
+  };
+  const addTags = (c: RoomRecordCycleBlock, tags: readonly string[]) => {
+    for (const t of tags) if (t && !c.tags.includes(t)) c.tags.push(t);
+  };
+  const pushSolo = (row: RoomRecordRow) => {
+    if (!state.solo) state.solo = { type: 'standalone', id: `solo-${row.key}`, rows: [] };
+    state.solo.rows.push(row);
+  };
+  const startCycle = (row: RoomRecordRow): RoomRecordCycleBlock => {
+    flushSolo();
+    flushCycle();
+    round += 1;
+    const next: RoomRecordCycleBlock = {
+      type: 'cycle',
+      id: `cycle-${round}-${row.key}`,
+      round,
+      status: 'active',
+      tags: [...new Set(row.tags.filter(Boolean))],
+      startedAt: row.at,
+      endedAt: null,
+      cleanedAt: null,
+      rows: [row],
+    };
+    state.cur = next;
+    return next;
+  };
+
+  for (const row of asc) {
+    const role: RoomRecordCycleRole = row.cycleRole ?? (row.kind === 'clean' ? 'clean' : 'mid');
+    const cur = state.cur;
+    if (role === 'open') {
+      startCycle(row);
+      continue;
+    }
+    if (role === 'join') {
+      if (cur && cur.status === 'active') {
+        cur.rows.push(row);
+        addTags(cur, row.tags);
+      } else {
+        startCycle(row);
+      }
+      continue;
+    }
+    if (role === 'revoke') {
+      const target = !cur || cur.status === 'done' ? startCycle(row) : (cur.rows.push(row), addTags(cur, row.tags), cur);
+      target.status = 'revoked';
+      target.endedAt = row.at;
+      flushCycle();
+      continue;
+    }
+    if (role === 'close') {
+      const target = !cur || cur.status === 'done' ? startCycle(row) : (cur.rows.push(row), addTags(cur, row.tags), cur);
+      target.status = 'dirty';
+      target.endedAt = row.at;
+      continue;
+    }
+    if (role === 'clean') {
+      if (cur && (cur.status === 'dirty' || cur.status === 'active')) {
+        cur.rows.push(row);
+        if (cur.status === 'active') {
+          cur.status = 'dirty';
+          cur.endedAt = cur.endedAt ?? row.at;
+        }
+      } else {
+        flushCycle();
+        pushSolo(row);
+      }
+      continue;
+    }
+    if (role === 'clean_done') {
+      if (cur && (cur.status === 'dirty' || cur.status === 'active')) {
+        cur.rows.push(row);
+        cur.status = 'done';
+        cur.cleanedAt = row.at;
+        cur.endedAt = cur.endedAt ?? row.at;
+        flushCycle();
+      } else {
+        flushCycle();
+        pushSolo(row);
+      }
+      continue;
+    }
+    if (role === 'standalone') {
+      if (cur && cur.status === 'active') {
+        cur.rows.push(row);
+        addTags(cur, row.tags);
+      } else {
+        flushCycle();
+        pushSolo(row);
+      }
+      continue;
+    }
+    // mid
+    if (cur && cur.status !== 'done' && cur.status !== 'revoked') {
+      cur.rows.push(row);
+      addTags(cur, row.tags);
+    } else {
+      startCycle(row);
+    }
+  }
+  flushSolo();
+  flushCycle();
+
+  return out.reverse().map((block) => ({
+    ...block,
+    rows: chronologicalInside ? block.rows : [...block.rows].reverse(),
+  }));
 }
 
 export interface RoomRecordsResult {
