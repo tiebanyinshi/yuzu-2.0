@@ -82,6 +82,7 @@ import { invalidateBookingQueries, openTechBookingInDesk, OrderBookingBanner, us
 import { useHotelOps } from './roomDeskHotel';
 import { useSidePanel } from './roomDeskSidePanel';
 import { useRoomOps } from './roomDeskOps';
+import { justDone, useRoomSel } from './roomDeskSel';
 import { useDesk1211 } from './roomDesk1211';
 import { awaitIsLate } from '@shared/room-center-1211';
 import { useRoomExtras, useRoomFromUrl } from './roomDeskExtras';
@@ -201,7 +202,7 @@ export function RoomDeskPage({ dept = 'kangmei' }: { dept?: RoomDepartment }) {
     staleTime: 60_000,
   });
 
-  const [selKey, setSelKey] = useState<string | null>(null);
+  const { selKey, setSelKey, stays } = useRoomSel();
   /** 平板竖屏 / 窄屏（< 1024px）右侧抽屉是否打开（方案 A：点房间或触发流程立即滑出，不把详情压到最底） */
   const [drawerOpen, setDrawerOpen] = useState(false);
   const [text, setText] = useState('');
@@ -256,7 +257,7 @@ export function RoomDeskPage({ dept = 'kangmei' }: { dept?: RoomDepartment }) {
   const say = (title: string, body: string | undefined, roomKey: string | null) => {
     setRecent({ text: body ? `${title}。${body}` : title, roomKey, at: Date.now() });
     toast({ tone: 'success', title, body });
-    if (roomKey) {
+    if (roomKey && stays(selKey, roomKey)) {
       setSelKey(roomKey);
       setDrawerOpen(true);
       // 派到的房间被页签、状态筛选挡住时放开，让它看得见（照 demo）
@@ -401,7 +402,7 @@ export function RoomDeskPage({ dept = 'kangmei' }: { dept?: RoomDepartment }) {
       setSelKey(r.key);
       f.reveal(r, true);
     },
-    onOpenGuest: openGuest,
+    onOpenGuest: (g, into) => openGuestNow.current(g, into),
     refresh,
     no,
     say,
@@ -437,7 +438,7 @@ export function RoomDeskPage({ dept = 'kangmei' }: { dept?: RoomDepartment }) {
           kind: '手牌',
           label: `手牌 ${g.tagCode}`,
           sub: g.registeredIn ? `在 ${g.registeredIn}` : g.guest,
-          run: () => void (leisure ? leisureTagNow.current(g.tagCode, g) : openGuest(g)),
+          run: () => void (leisure ? leisureTagNow.current(g.tagCode, g) : openGuestNow.current(g)), // 查的时候可能已经刷了别人：按最新的走，不盖掉那一单
         });
       } catch (e) {
         // 不是在店的手牌：接着当房号、技师、项目查；只像手牌、别的都没对上时把原因说出来
@@ -876,8 +877,8 @@ export function RoomDeskPage({ dept = 'kangmei' }: { dept?: RoomDepartment }) {
   const mainAct = async () => {
     if (order) return arrange.step();
     if (!sel) return no('刷手牌开始安排，或选中一间房');
-    if (sel.status === 'dirty') return roomState(sel, 'cleaned');
-    if (sel.status === 'inspect') return roomState(sel, 'inspected');
+    if (sel.status === 'dirty' || sel.status === 'inspect')
+      return justDone(recent, sel.key) ? no(`${roomName(sel)}刚做完上一步，多按的这一下没算`, '看清现在是什么状态，再按一次') : roomState(sel, sel.status === 'dirty' ? 'cleaned' : 'inspected');
     if (sel.status === 'maintenance') return roomState(sel, 'restore');
     if (sel.status === 'blocked') return ops.unblock(sel); // 店主 2026-12-18（第 70 节）：占用的回车是取消占用（先确认一次）
     if (sel.status === 'in_use') {

@@ -139,12 +139,17 @@ async function passInspect(page: Page, spaceId: number) {
   if (r.status === 'inspect') await send(page, 'post', `/api/room-center/rooms/${spaceId}/inspected`, { clientKey: randomUUID(), expectedVersion: r.version });
 }
 
+/** 同一间刚做完一步，不到一秒的回车当连按、不往下推：用例按得比人快，接着按之前停一下 */
+const PRESS_AGAIN_MS = 1100;
+
 /** 选中的待清房回车清洁完成：后台开着「先待查」（演示库默认开）的先转待查，再回车查房完成才空闲 */
 async function enterClean(page: Page) {
   const step = (await getJson<RoomCenterBoard>(page, '/api/room-center')).inspectStep !== false;
+  await page.waitForTimeout(PRESS_AGAIN_MS);
   await page.keyboard.press('Enter');
   if (step) {
     await expect(page.getByTestId('room-detail-status')).toHaveText('待查');
+    await page.waitForTimeout(PRESS_AGAIN_MS);
     await page.keyboard.press('Enter');
   }
   await expect(page.getByTestId('room-detail-status')).toHaveText('空闲');
@@ -644,6 +649,101 @@ test.describe('前端线 · 房态（新版）· 刷卡', () => {
       await releaseGuest(page, tag);
     }
   });
+
+  // 内测复盘（2027-01-01）：查客人快慢不一，先敲的那张后回来，盖掉了已经开着的那一单
+  /** 压住查这张牌的那一次；release 放开、等页面收到回话 */
+  async function holdGuest(page: Page, tag: string) {
+    let open!: () => void;
+    const gate = new Promise<void>((done) => (open = done));
+    const on = (u: URL) => u.pathname === '/api/room-center/guest' && u.searchParams.get('tag') === tag;
+    const asked = page.waitForRequest((r) => on(new URL(r.url())));
+    const back = page.waitForResponse((r) => on(new URL(r.url())));
+    await page.route(on, async (route) => {
+      await gate;
+      await route.continue();
+    });
+    return {
+      asked,
+      release: async () => {
+        open();
+        await (await back).finished();
+        await page.waitForTimeout(300);
+      },
+    };
+  }
+
+  test('敲了甲的牌号还没查回来就刷了乙的手牌：后回来的甲不盖掉乙这一单', async ({ page }, testInfo) => {
+    test.skip(testInfo.project.name !== '门店电脑', '会绑卡，只在门店电脑尺寸跑一次');
+    await login(page, 'linlan');
+    await unbindAll(page);
+    const [a, b] = [await checkin(page, 'E2E 先敲后到 甲'), await checkin(page, 'E2E 先敲后到 乙')];
+    const who = page.getByTestId('room-order').getByTestId('room-order-手牌');
+    try {
+      await bindCard(page, (await poolOf(page)).find((x) => x.code === b)!.id, CARD.guest);
+      await page.goto(NEW_URL);
+      await expect(page.getByTestId('room-grid')).toBeVisible();
+      const late = await holdGuest(page, a);
+      await typeEnter(page, a);
+      await late.asked;
+      await swipe(page, CARD.guest);
+      await expect(who).toContainText(b);
+      await late.release();
+      expect(await who.textContent()).toContain(b);
+      await expect(page.getByText(`正在给手牌 ${b} 安排`).first()).toBeVisible();
+    } finally {
+      await page.unrouteAll({ behavior: 'ignoreErrors' });
+      await unbindAll(page);
+      await releaseGuest(page, a);
+      await releaseGuest(page, b);
+    }
+  });
+
+  test('排队等房点「安排」，还在查那位客人时先开了乙的一单：查回来不盖掉乙这一单', async ({ page }, testInfo) => {
+    test.skip(testInfo.project.name !== '门店电脑', '会发牌，只在门店电脑尺寸跑一次');
+    await login(page, 'linlan');
+    const spaceId = await ensureRoom(page);
+    const itemId = await ensureService(page);
+    const [a, b] = [await checkin(page, 'E2E 排队安排 甲'), await checkin(page, 'E2E 排队安排 乙')];
+    const who = page.getByTestId('room-order').getByTestId('room-order-手牌');
+    const at = new Date().toISOString();
+    // 看板上放一位留到这间房的甲（不真的排队），地址带着排队等房那一页「安排」跳过来的参数
+    const wait = {
+      id: 990001,
+      position: 1,
+      visitId: await visitOf(page, a),
+      tagCode: a,
+      guest: 'E2E',
+      itemId,
+      itemName: ITEM.name,
+      tier: null,
+      status: 'held',
+      heldSpaceId: spaceId,
+      heldAt: at,
+      createdAt: at,
+    };
+    try {
+      await page.route(
+        (u) => u.pathname === '/api/room-center',
+        async (route) => {
+          const response = await route.fetch();
+          await route.fulfill({ response, json: { ...((await response.json()) as RoomCenterBoard), waits: [wait] } });
+        },
+      );
+      const late = await holdGuest(page, a);
+      await page.goto(`${NEW_URL}?arrangeWait=${wait.id}`);
+      await late.asked;
+      await expect(page.getByTestId('room-grid')).toBeVisible();
+      await typeEnter(page, b);
+      await expect(who).toContainText(b);
+      await late.release();
+      expect(await who.textContent()).toContain(b);
+      await expect(page.getByText(`正在给手牌 ${b} 安排`).first()).toBeVisible();
+    } finally {
+      await page.unrouteAll({ behavior: 'ignoreErrors' });
+      await releaseGuest(page, a);
+      await releaseGuest(page, b);
+    }
+  });
 });
 
 // 店主 2026-12-16（docs/CRM_ROOM_FLOW.md 第 62 节，PENDING_DECISIONS DV8、DV9）：「项目安排也要改可以支持刷手牌，光标在哪列就填入哪列」。
@@ -1055,6 +1155,188 @@ test.describe('前端线 · 房态（新版）· 8.3.23 换到原地址之前补
       const r = await cardBySpace(page, spaceId);
       if (r.usage) await send(page, 'post', `/api/usages/${r.usage.id}/cancel`, { clientKey: randomUUID(), reason: 'E2E 收尾' });
       await releaseGuest(page, tag);
+    }
+  });
+
+  /** 用接口开这间派对房：第一张是主手牌，别的一并登记；返回使用单编号 */
+  async function openParty(page: Page, spaceId: number, tags: string[]): Promise<number> {
+    await send(page, 'post', '/api/usages', { clientKey: randomUUID(), spaceId, tagCode: tags[0], otherTags: tags.slice(1), guests: tags.length, note: '' });
+    return (await cardBySpace(page, spaceId)).usage!.id;
+  }
+  /** 别的机器把主手牌换成这位、把这位移出 */
+  const usageGuest = (page: Page, usageId: number, act: 'payer' | 'guests/leave', visitId: number) => send(page, 'post', `/api/usages/${usageId}/${act}`, { clientKey: randomUUID(), visitId });
+  async function closeParty(page: Page, spaceId: number, tags: string[]) {
+    await page.unrouteAll({ behavior: 'ignoreErrors' });
+    for (const t of tags) {
+      // 点的饮品先退掉：还挂着点单的使用单撤不了
+      const id = await visitOf(page, t);
+      const v = id ? await getJson<{ lines: { id: number; status: string }[] }>(page, `/api/frontdesk/visits/${id}`) : null;
+      for (const l of v?.lines.filter((x) => x.status === 'active') ?? []) await send(page, 'post', `/api/frontdesk/lines/${l.id}/void`, { reason: 'E2E 收尾' });
+    }
+    const r = await cardBySpace(page, spaceId);
+    if (r.usage) await send(page, 'post', `/api/usages/${r.usage.id}/cancel`, { clientKey: randomUUID(), reason: 'E2E 收尾' });
+    for (const t of tags) await releaseGuest(page, t);
+  }
+
+  // 内测复盘（2027-01-01）：窗口标题写着手牌 A，提交却没带是哪位，服务端挂给了提交那一刻的主手牌 B
+  test('房里点水吧：选饮品的窗口开着时别处换了主手牌，照窗口写的那位挂；那位移出了不让下，不挂到别人账上', async ({ page }, testInfo) => {
+    test.skip(testInfo.project.name !== '门店电脑', '会开单、点单，只在门店电脑尺寸跑一次');
+    await login(page, 'linlan');
+    const spaceId = await ensureParty(page);
+    const { key, orderOutlets } = await cardBySpace(page, spaceId);
+    test.skip(!orderOutlets.includes('water'), `${PARTY} 这一类房间没开水吧点单`);
+    const [a, b] = [await checkin(page, 'E2E 派对房点单 甲'), await checkin(page, 'E2E 派对房点单 乙')];
+    const ask = page.getByTestId('room-ask');
+    const picker = page.getByTestId('cart-picker');
+    const ordersOf = async () => (await getJson<RoomOrderHistory>(page, `/api/room-center/rooms/${key}/orders`)).orders;
+    /** 输 dd 选水吧，窗口里加一份饮品，停在「下单」之前 */
+    const pickDrink = async (tag: string) => {
+      await typeEnter(page, 'dd');
+      await expect(ask.getByText('点哪一处').or(picker)).toBeVisible();
+      if ((await ask.getByText('点哪一处').count()) > 0) {
+        const labels = await ask.getByRole('button').allTextContents();
+        await page.keyboard.press(String(labels.findIndex((l) => l.includes('水吧')) + 1));
+      }
+      await expect(page.getByRole('dialog')).toContainText(`手牌 ${tag}`);
+      await page.getByTestId('cart-search').fill('前端线柠檬茶');
+      await page.getByTestId('cart-search').press('Enter');
+      await expect(picker.getByTestId(/^cart-line-/)).toHaveCount(1);
+    };
+    try {
+      const usageId = await openParty(page, spaceId, [a, b]);
+      const [va, vb] = [(await visitOf(page, a))!, (await visitOf(page, b))!];
+      const before = (await ordersOf()).length;
+      await page.goto('/crm/leisure/rooms');
+      await expect(page.getByTestId(`room-${PARTY}`)).toBeVisible();
+      await typeEnter(page, PARTY);
+      await expect(page.getByTestId(`room-roster-${a}`)).toContainText('主手牌');
+
+      await pickDrink(a);
+      await usageGuest(page, usageId, 'payer', vb);
+      await page.getByTestId('cart-confirm').click();
+      await expect(picker).toHaveCount(0);
+      await expect.poll(async () => (await ordersOf()).length).toBe(before + 1);
+      expect((await ordersOf())[0]!.tagCode, '窗口写的是谁就挂谁').toBe(a);
+      await expect(page.getByTestId('room-recent')).toContainText(a);
+
+      // 主手牌是乙：窗口开着时换回甲、把乙移出，下单被拒，一单也没多
+      await page.reload();
+      await expect(page.getByTestId(`room-${PARTY}`)).toBeVisible();
+      await typeEnter(page, PARTY);
+      await expect(page.getByTestId(`room-roster-${b}`)).toContainText('主手牌');
+      await pickDrink(b);
+      await usageGuest(page, usageId, 'payer', va);
+      await usageGuest(page, usageId, 'guests/leave', vb);
+      await page.getByTestId('cart-confirm').click();
+      await expect(page.getByText('里已经没有这位客人了').first()).toBeVisible();
+      expect((await ordersOf()).length).toBe(before + 1);
+    } finally {
+      await closeParty(page, spaceId, [a, b]);
+    }
+  });
+
+  // 内测复盘（2027-01-01）：名单按第几行记选中，别处换了主手牌名单重排，回车选成了另一位
+  test('安排康美项目：名单重排以后选中的还是原来那位；选中的移出了谁也不选，回车提示重新选', async ({ page }, testInfo) => {
+    test.skip(testInfo.project.name !== '门店电脑', '会开单，只在门店电脑尺寸跑一次');
+    await login(page, 'linlan');
+    const spaceId = await ensureParty(page);
+    const tags = [await checkin(page, 'E2E 安排选人 甲'), await checkin(page, 'E2E 安排选人 乙'), await checkin(page, 'E2E 安排选人 丙')];
+    const [, b, c] = tags as [string, string, string];
+    const rowOf = (tag: string) => page.getByTestId(`arrange-pick-${tag}`);
+    const picked = page.getByTestId('arrange-pick').locator('li[aria-selected="true"]');
+    try {
+      const usageId = await openParty(page, spaceId, tags);
+      await page.goto('/crm/leisure/rooms');
+      await expect(page.getByTestId(`room-${PARTY}`)).toBeVisible();
+      await typeEnter(page, PARTY);
+      await page.getByTestId('room-lead-F8').click();
+      await expect(rowOf(tags[0]!)).toContainText('主手牌');
+      await page.keyboard.press('ArrowDown');
+      await expect(picked).toContainText(b);
+      await usageGuest(page, usageId, 'payer', (await visitOf(page, c))!);
+      await page.evaluate(() => window.dispatchEvent(new Event('focus')));
+      await expect(rowOf(c)).toContainText('主手牌');
+      await page.keyboard.press('Enter');
+      const order = page.getByTestId('room-order');
+      await expect(order.getByTestId('room-order-手牌')).toContainText(b);
+
+      // 选中的那位被移出：没有哪一行选中，回车不替人另选一位；↑ ↓ 选好再按才算
+      await page.keyboard.press('Escape');
+      await expect(order).toHaveCount(0);
+      await page.getByTestId('room-lead-F8').click();
+      await page.keyboard.press('ArrowDown');
+      await page.keyboard.press('ArrowDown');
+      await expect(picked).toContainText(b);
+      await usageGuest(page, usageId, 'guests/leave', (await visitOf(page, b))!);
+      await page.evaluate(() => window.dispatchEvent(new Event('focus')));
+      await expect(rowOf(b)).toHaveCount(0);
+      await expect(picked).toHaveCount(0);
+      await page.keyboard.press('Enter');
+      await expect(page.getByTestId('arrange-pick-problem')).toContainText('已经不在名单里了');
+      await expect(order).toHaveCount(0);
+      await page.keyboard.press('ArrowDown');
+      await expect(picked).toContainText(tags[0]!);
+      await page.keyboard.press('Enter');
+      await expect(order.getByTestId('room-order-手牌')).toContainText(tags[0]!);
+    } finally {
+      await closeParty(page, spaceId, tags);
+    }
+  });
+
+  // 内测复盘（2027-01-01）：第三张还在查，回车就开了房，这张没登记进去，读卡那一行照样写「登记了手牌」
+  test('开房登记：刷上的手牌还在查，回车不开房、写等查完；查完再按，几张都登记进去', async ({ page }, testInfo) => {
+    test.skip(testInfo.project.name !== '门店电脑', '会开单，只在门店电脑尺寸跑一次');
+    await login(page, 'linlan');
+    const spaceId = await ensureParty(page);
+    const tags = [await checkin(page, 'E2E 开房登记 甲'), await checkin(page, 'E2E 开房登记 乙'), await checkin(page, 'E2E 开房登记 丙')];
+    const [a, b, c] = tags as [string, string, string];
+    const sent: string[][] = [];
+    let open!: () => void;
+    const gate = new Promise<void>((done) => (open = done));
+    try {
+      await page.route(
+        (u) => u.pathname === '/api/room-center/guest' && u.searchParams.get('tag') === c,
+        async (route) => {
+          await gate;
+          await route.continue();
+        },
+      );
+      page.on('request', (r) => {
+        if (r.method() === 'POST' && new URL(r.url()).pathname === `/api/room-center/rooms/${spaceId}/usage`) sent.push((r.postDataJSON() as { otherTags?: string[] }).otherTags ?? []);
+      });
+      await page.goto('/crm/leisure/rooms');
+      await expect(page.getByTestId(`room-${PARTY}`)).toBeVisible();
+      await typeEnter(page, PARTY);
+      await page.getByTestId('room-primary').click();
+      const tagBox = page.getByTestId('open-reg-tag');
+      for (const t of [a, b]) {
+        await tagBox.fill(t);
+        await tagBox.press('Enter');
+        await expect(page.getByTestId(`open-reg-row-${t}`)).toBeVisible();
+      }
+      await page.getByTestId('open-reg-guests').fill('3');
+      await page.getByTestId(`open-reg-primary-${a}`).click();
+      await expect(page.getByTestId('open-reg-go')).toBeEnabled();
+      await tagBox.fill(c);
+      await tagBox.press('Enter');
+      await expect(page.getByText(`正在查手牌 ${c}`)).toBeVisible();
+      await tagBox.press('Enter');
+      const problem = page.getByTestId('open-reg-problem');
+      await expect.poll(async () => sent.length + (await problem.count())).toBeGreaterThan(0);
+      expect(sent, '还在查的那张没登记进去，不能开房').toEqual([]);
+      await expect(problem).toContainText('还在查');
+      await expect(page.getByTestId('open-reg-go')).toBeDisabled();
+      open();
+      await expect(page.getByTestId(`open-reg-row-${c}`)).toBeVisible();
+      await expect(problem).toHaveCount(0);
+      await tagBox.press('Enter');
+      await expect(page.getByTestId('room-recent')).toContainText(`主手牌 ${a} · 另登记 2 位 · 3 位`);
+      expect(sent).toEqual([[b, c]]);
+      const people = (await cardBySpace(page, spaceId)).usage!.people!;
+      expect(people.map((x) => x.tagCode).sort()).toEqual([...tags].sort());
+    } finally {
+      open();
+      await closeParty(page, spaceId, tags);
     }
   });
 
@@ -2699,6 +2981,231 @@ test.describe('前端线 · 房态（新版）· CRM 房态流程优化 P01（�
       for (const id of ids) await clearRoom(page, id);
       await releaseGuest(page, a);
       await releaseGuest(page, b);
+    }
+  });
+
+  /** 两间专用房标成待清，打开房态、选中第一间；记下页面发出去的改房态动作（哪间、哪个动作） */
+  async function openDirty(page: Page): Promise<{ ids: [number, number]; acts: string[] }> {
+    const ids = (await preparePair(page)) as [number, number];
+    for (const id of ids) await send(page, 'post', `/api/room-center/rooms/${id}/dirty`, { clientKey: randomUUID(), expectedVersion: (await cardBySpace(page, id)).version, note: 'E2E' });
+    expect((await boardOf(page)).inspectStep, '演示库默认开着查房这一步').not.toBe(false);
+    const acts: string[] = [];
+    page.on('request', (r) => {
+      const m = /\/api\/room-center\/rooms\/(\d+)\/(cleaned|inspected)$/.exec(r.url());
+      if (m && r.method() === 'POST') acts.push(`${PAIR[ids.indexOf(Number(m[1]))]} ${m[2]}`);
+    });
+    await page.goto(NEW_URL);
+    await expect(page.getByTestId(`room-${PAIR[0]}`)).toBeVisible();
+    await typeEnter(page, PAIR[0]);
+    await expect(page.getByTestId('room-detail-status')).toHaveText('待清');
+    return { ids, acts };
+  }
+
+  // 内测复盘（2027-01-01）：上一间的回话把选中拉了回去，接着的回车给没查过的上一间「查房完成」
+  test('连着清两间：上一间的回话到了，选中的还是员工走到的那一间，回车清的是它', async ({ page }, testInfo) => {
+    test.skip(testInfo.project.name !== '门店电脑', '会改房态，只在门店电脑尺寸跑一次');
+    const { ids, acts } = await openDirty(page);
+    let open!: () => void;
+    const gate = new Promise<void>((done) => (open = done));
+    try {
+      await page.route(`**/api/room-center/rooms/${ids[0]}/cleaned`, async (route) => {
+        const response = await route.fetch();
+        await gate;
+        await route.fulfill({ response });
+      });
+      await page.keyboard.press('Enter');
+      await expect.poll(() => acts).toEqual([`${PAIR[0]} cleaned`]);
+      const title = page.getByTestId('room-detail').locator('h2');
+      await typeEnter(page, PAIR[1]);
+      await expect(title).toContainText(PAIR[1]);
+      open();
+      await expect(page.getByTestId('room-recent')).toContainText(`${PAIR[0]}清洁完成`);
+      await page.keyboard.press('Enter');
+      await expect.poll(() => acts.length).toBe(2);
+      expect(acts).toEqual([`${PAIR[0]} cleaned`, `${PAIR[1]} cleaned`]);
+      await expect(title).toContainText(PAIR[1]);
+      await expect(page.getByTestId('room-detail-status')).toHaveText('待查');
+      expect((await cardBySpace(page, ids[0])).status).toBe('inspect');
+    } finally {
+      open();
+      await page.unrouteAll({ behavior: 'ignoreErrors' });
+      for (const id of ids) await clearRoom(page, id);
+    }
+  });
+
+  // 内测复盘（2027-01-01）：清洁完成之后，按住的、多按的那一下成了「查房完成」，没查的房变空闲
+  test('待清的房按住回车：只清洁完成，不接着查房完成；松开以后再按才是查房完成', async ({ page }, testInfo) => {
+    test.skip(testInfo.project.name !== '门店电脑', '会改房态，只在门店电脑尺寸跑一次');
+    const { ids, acts } = await openDirty(page);
+    const status = page.getByTestId('room-detail-status');
+    try {
+      await page.keyboard.down('Enter');
+      // 一直按到回话以后 2 秒：过了「刚做完不到一秒」还在重复
+      const back = page.waitForResponse((r) => r.url().endsWith('/cleaned') && r.request().method() === 'POST').then(() => Date.now());
+      let until = Infinity;
+      void back.then((at) => (until = at + 2000));
+      while (Date.now() < until) {
+        await page.waitForTimeout(50);
+        await page.keyboard.down('Enter');
+      }
+      await page.keyboard.up('Enter');
+      expect(acts).toEqual([`${PAIR[0]} cleaned`]);
+      await expect(status).toHaveText('待查');
+      expect((await cardBySpace(page, ids[0])).status).toBe('inspect');
+      await page.keyboard.press('Enter');
+      await expect(status).toHaveText('空闲');
+    } finally {
+      for (const id of ids) await clearRoom(page, id);
+    }
+  });
+
+  test('待清的房回车以后手快又按一下：不算查房完成，写一句；过一秒再按才是', async ({ page }, testInfo) => {
+    test.skip(testInfo.project.name !== '门店电脑', '会改房态，只在门店电脑尺寸跑一次');
+    const { ids, acts } = await openDirty(page);
+    const status = page.getByTestId('room-detail-status');
+    try {
+      // 一画出「待查」就跟着来一下回车（人手连按的第二下正好落在回话以后），不靠测试机跑得多快
+      await page.evaluate(() => {
+        new MutationObserver((_, o) => {
+          if (document.querySelector('[data-testid="room-detail-status"]')?.textContent !== '待查') return;
+          o.disconnect();
+          document.body.dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter', bubbles: true, cancelable: true }));
+        }).observe(document.body, { subtree: true, childList: true, characterData: true });
+      });
+      await page.keyboard.press('Enter');
+      await expect(page.getByText('多按的这一下没算').or(status.getByText('空闲')).first()).toBeVisible();
+      expect(acts).toEqual([`${PAIR[0]} cleaned`]);
+      expect((await cardBySpace(page, ids[0])).status).toBe('inspect');
+      await page.waitForTimeout(PRESS_AGAIN_MS);
+      await page.keyboard.press('Enter');
+      await expect(status).toHaveText('空闲');
+    } finally {
+      for (const id of ids) await clearRoom(page, id);
+    }
+  });
+
+  // 内测复盘（2027-01-01）：清洁完成之前就发出的那次取看板后到，这间又变回待清，接着按被拒「状态刚刚变了」
+  test('清洁完成以后，动作之前发出的那次取看板才回来：不盖回旧的，接着能查房完成', async ({ page }, testInfo) => {
+    test.skip(testInfo.project.name !== '门店电脑', '会改房态，只在门店电脑尺寸跑一次');
+    const { ids } = await openDirty(page);
+    const status = page.getByTestId('room-detail-status');
+    let [openOld, openRest]: (() => void)[] = [];
+    const [old, rest] = [new Promise<void>((done) => (openOld = done)), new Promise<void>((done) => (openRest = done))];
+    try {
+      // 第一次取到的是动作之前的，压住；后面再取的也压住（10 秒一次的会把它纠正过来，看不出来）
+      let n = 0;
+      let read!: () => void;
+      const taken = new Promise<void>((done) => (read = done));
+      await page.route(
+        (u) => u.pathname === '/api/room-center',
+        async (route) => {
+          if (n++ > 0) {
+            await rest;
+            return route.continue().catch(() => undefined);
+          }
+          const response = await route.fetch();
+          read();
+          await old;
+          await route.fulfill({ response });
+        },
+      );
+      await page.evaluate(() => window.dispatchEvent(new Event('focus')));
+      await taken;
+      await page.keyboard.press('Enter');
+      await expect(status).toHaveText('待查');
+      const late = page.waitForResponse((r) => new URL(r.url()).pathname === '/api/room-center');
+      openOld!();
+      await (await late).finished();
+      await page.waitForTimeout(300);
+      expect(await status.textContent()).toBe('待查');
+      await page.waitForTimeout(PRESS_AGAIN_MS);
+      await page.keyboard.press('Enter');
+      await expect(status).toHaveText('空闲');
+    } finally {
+      openOld!();
+      openRest!();
+      await page.unrouteAll({ behavior: 'ignoreErrors' });
+      for (const id of ids) await clearRoom(page, id);
+    }
+  });
+
+  /** 给这一单拍一张留夜确认单、压住不让传完；返回的函数放开并等它写进这一单 */
+  async function slipUpload(page: Page): Promise<() => Promise<void>> {
+    let open!: () => void;
+    const gate = new Promise<void>((done) => (open = done));
+    await page.route('**/api/oa/attachments', async (route) => {
+      await gate;
+      await route.continue();
+    });
+    const asked = page.waitForRequest('**/api/oa/attachments');
+    await page.getByTestId('room-order-slip-add-input').setInputFiles({ name: '留夜确认单.png', mimeType: 'image/png', buffer: solidPng(60, 90, 160) });
+    await asked;
+    await page.getByTestId('room-input').focus();
+    return async () => {
+      open();
+      await expect(page.getByTestId('room-order-slip')).toContainText('已拍 1 张');
+      await page.unroute('**/api/oa/attachments');
+    };
+  }
+
+  // 内测复盘（2027-01-01）：问句开着时照片传完，答完问句把弹问句以前的那一份写了回去，照片没了也不说
+  test('留夜确认单在选技师的问句开着时传完：选完技师照片还在这一单里，派钟以后挂上', async ({ page }, testInfo) => {
+    test.skip(testInfo.project.name !== '门店电脑', '会登记、派钟、传照片，只在门店电脑尺寸跑一次');
+    const ids = await preparePair(page);
+    const tag = await checkin(page, 'E2E 留夜确认单 选技师');
+    try {
+      await page.goto(NEW_URL);
+      await expect(page.getByTestId(`room-${PAIR[0]}`)).toBeVisible();
+      await typeEnter(page, PAIR[0]);
+      await typeEnter(page, tag);
+      await typeEnter(page, '前端线房态');
+      await expect(page.getByTestId('room-order-项目')).toContainText(ITEM.name);
+      await page.getByTestId('room-order-night-yes').click();
+      const finish = await slipUpload(page);
+      await page.keyboard.press('F2');
+      await expect(page.getByTestId('room-ask')).toContainText('选技师');
+      await finish();
+      await typeEnter(page, `#${TECH.techNo}`);
+      await expect(page.getByTestId('room-go')).toContainText(`派钟 · 通知 ${TECH.techNo} 号到 ${PAIR[0]}`);
+      expect(await page.getByTestId('room-order-slip').textContent()).toContain('已拍 1 张');
+      await page.keyboard.press('Enter');
+      await expect(page.getByTestId('room-recent')).toContainText('留夜确认单 1 张');
+      await expect.poll(async () => (await cardBySpace(page, ids[0]!)).guests.find((g) => g.tagCode === tag)?.overnightPhotos.length).toBe(1);
+    } finally {
+      await page.unrouteAll({ behavior: 'ignoreErrors' });
+      for (const id of ids) await clearRoom(page, id);
+      await releaseGuest(page, tag);
+    }
+  });
+
+  test('留夜确认单在「专业价 / 资深价」的问句开着时传完：选完档次照片还在这一单里', async ({ page }, testInfo) => {
+    test.skip(testInfo.project.name !== '门店电脑', '会发牌，只在门店电脑尺寸跑一次');
+    await preparePair(page);
+    const tag = await checkin(page, 'E2E 留夜确认单 选档次');
+    try {
+      // 专用项目在页面上改成双价的，选它时会先问一句；只看这一单、不派钟
+      await page.route(/\/api\/catalog(\?|$)/, async (route) => {
+        const response = await route.fetch();
+        const json = (await response.json()) as { items: { name: string; catalogCategory: string | null; prices: object[] }[] };
+        const it = json.items.find((x) => x.name === ITEM.name)!;
+        Object.assign(it, { catalogCategory: it.catalogCategory ?? 'E2E', prices: ['professional', 'premium'].map((tier) => ({ ...it.prices[0], tier })) });
+        await route.fulfill({ response, json });
+      });
+      await page.goto(NEW_URL);
+      await expect(page.getByTestId(`room-${PAIR[0]}`)).toBeVisible();
+      await typeEnter(page, PAIR[0]);
+      await typeEnter(page, tag);
+      await page.getByTestId('room-order-night-yes').click();
+      const finish = await slipUpload(page);
+      await typeEnter(page, '前端线房态');
+      await expect(page.getByTestId('room-ask')).toContainText('专业价 / 资深价');
+      await finish();
+      await page.keyboard.press('1');
+      await expect(page.getByTestId('room-order-项目')).toContainText(ITEM.name);
+      expect(await page.getByTestId('room-order-slip').textContent()).toContain('已拍 1 张');
+    } finally {
+      await page.unrouteAll({ behavior: 'ignoreErrors' });
+      await releaseGuest(page, tag);
     }
   });
 
