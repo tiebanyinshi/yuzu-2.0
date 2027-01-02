@@ -187,6 +187,8 @@ export interface TerminalView {
   sessions: TerminalSession[];
   requests: TerminalRequest[];
   calls: ServiceCall[];
+  /** 这间房当前是否有在用订单（开着的登记单、未结束的钟单或开着的使用单），供包房钟控右侧呼叫记录显示口径使用 */
+  orderActive?: boolean;
 }
 
 /** 只读账单的一行 */

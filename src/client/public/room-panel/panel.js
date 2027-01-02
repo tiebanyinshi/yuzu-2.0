@@ -598,6 +598,7 @@
     return {
       serverTimeMs: parseIsoUtcMs(o.serverTime),
       bound: bound,
+      orderActive: !!o.orderActive,
       roomId: room ? room.id || 0 : 0,
       roomCode: room ? room.code || '' : '',
       roomLabel: room ? room.label || '' : '',
@@ -632,22 +633,34 @@
     return mode === 'double' ? '加双钟' : '加单钟';
   }
 
-  function findActiveCall(calls) {
+  function findPendingCall(calls) {
     if (!calls) return null;
     var i;
     for (i = 0; i < calls.length; i++) {
-      if (calls[i].status === 'pending' || calls[i].status === 'acked') {
+      if (calls[i].status === 'pending') {
         return calls[i];
       }
     }
     return null;
   }
 
+  function collectOrderCalls(calls) {
+    var out = [];
+    if (!calls) return out;
+    var i;
+    for (i = 0; i < calls.length; i++) {
+      var st = calls[i].status;
+      if (st === 'pending' || st === 'acked' || st === 'done') {
+        out.push(calls[i]);
+      }
+    }
+    return out;
+  }
+
   function callStatusLabel(c) {
     if (!c) return '';
     if (c.status === 'pending') return '等待康美响应';
-    if (c.status === 'acked') return c.ackedByName ? '已由 ' + c.ackedByName + ' 响应' : '康美已响应';
-    if (c.status === 'done') return '已完成';
+    if (c.status === 'acked' || c.status === 'done') return c.ackedByName ? '已由 ' + c.ackedByName + ' 响应' : '康美已响应';
     if (c.status === 'cancelled') return '已取消';
     return c.status;
   }
@@ -865,7 +878,7 @@
       parts.push(state.deviceState.state + ':' + state.deviceState.code + ':' + state.deviceState.expiresAtMs);
     }
     if (state.view) {
-      parts.push((state.view.bound ? 'B' : 'U') + ':' + state.view.roomId + ':' + state.view.roomLabel);
+      parts.push((state.view.bound ? 'B' : 'U') + ':' + (state.view.orderActive ? '1' : '0') + ':' + state.view.roomId + ':' + state.view.roomLabel);
       var i;
       for (i = 0; i < state.view.sessions.length; i++) {
         var s = state.view.sessions[i];
@@ -1230,27 +1243,62 @@
 
   function buildRightRail(view) {
     var rail = el('aside', 'right-rail');
-    var openCall = findActiveCall(view.calls);
+    var pendingCall = findPendingCall(view.calls);
+    var orderCalls = collectOrderCalls(view.calls);
+    var latestCall = pendingCall || (orderCalls.length > 0 ? orderCalls[0] : null);
 
-    var btnCall = el('button', 'call-btn' + (openCall ? ' call-btn-active' : ''), openCall ? '正在呼叫康美…' : state.callButtonLabel);
+    var btnCall = el('button', 'call-btn' + (pendingCall ? ' call-btn-active' : ''), pendingCall ? '正在呼叫康美…' : state.callButtonLabel);
     btnCall.type = 'button';
-    btnCall.disabled = !!openCall || state.actionBusy;
+    btnCall.disabled = !!pendingCall || state.actionBusy;
     btnCall.addEventListener('click', function () {
       executeQuickCall();
     });
     rail.appendChild(btnCall);
 
-    var card = el('div', 'call-card' + (openCall ? ' call-card-active' : ''));
-    card.appendChild(el('div', 'call-card-title', '康美服务呼叫状态'));
-    if (openCall) {
-      card.appendChild(el('div', 'call-card-body call-card-body-active', '● ' + callStatusLabel(openCall) + ' · ' + formatStoreTime(openCall.createdAtMs, false) + ' 已推送康美弹窗'));
-      var btnCancel = el('button', 'btn-secondary cancel-call-btn', '取消呼叫');
-      btnCancel.type = 'button';
-      btnCancel.disabled = state.actionBusy;
-      btnCancel.addEventListener('click', function () {
-        executeCancelCall(openCall.id);
-      });
-      card.appendChild(btnCancel);
+    var cardCls = 'call-card';
+    if (pendingCall) cardCls += ' call-card-active';
+    else if (latestCall) cardCls += ' call-card-done';
+    var card = el('div', cardCls);
+
+    var head = el('div', 'call-card-head');
+    head.appendChild(el('div', 'call-card-title', '康美服务呼叫状态'));
+    if (orderCalls.length > 0) {
+      head.appendChild(el('span', 'call-count-badge', (view.orderActive ? '本单 ' : '已呼 ') + orderCalls.length + ' 次'));
+    }
+    card.appendChild(head);
+
+    if (latestCall) {
+      var isPending = latestCall.status === 'pending';
+      var bodyCls = 'call-card-body ' + (isPending ? 'call-card-body-active' : 'call-card-body-done');
+      card.appendChild(el('div', bodyCls, '● ' + callStatusLabel(latestCall) + ' · ' + formatStoreTime(latestCall.createdAtMs, false) + ' 已推送康美弹窗'));
+      if (isPending) {
+        var btnCancel = el('button', 'btn-secondary cancel-call-btn', '取消呼叫');
+        btnCancel.type = 'button';
+        btnCancel.disabled = state.actionBusy;
+        btnCancel.addEventListener('click', function () {
+          executeCancelCall(latestCall.id);
+        });
+        card.appendChild(btnCancel);
+      } else {
+        card.appendChild(el('div', 'call-done-pill', '完成'));
+      }
+
+      if (orderCalls.length > 1) {
+        var histList = el('div', 'call-history-list');
+        var hi;
+        for (hi = 0; hi < orderCalls.length; hi++) {
+          var hItem = orderCalls[hi];
+          if (hItem.id === latestCall.id) continue;
+          var seq = orderCalls.length - hi;
+          var row = el('div', 'call-history-item');
+          var metaText = '第' + seq + '次 · ' + formatStoreTime(hItem.createdAtMs, false);
+          if (hItem.ackedByName) metaText += ' · ' + hItem.ackedByName;
+          row.appendChild(el('span', 'call-history-meta', metaText));
+          row.appendChild(el('span', 'call-history-tag', hItem.status === 'pending' ? '呼叫中' : '完成'));
+          histList.appendChild(row);
+        }
+        card.appendChild(histList);
+      }
     } else {
       card.appendChild(el('div', 'call-card-body', '点击上方按钮，0.5 秒内弹窗并响铃通知康美与前台。'));
     }
@@ -1597,6 +1645,9 @@
         state.view = parseTerminalView(res.json);
         callNative('onTerminalMutated');
         showNotice('已取消呼叫', 'ok');
+      } else if (res.status === 409 && res.errorCode === 'CALL_CLOSED') {
+        syncTerminal();
+        showNotice(displayResError(res, '康美已响应，无需取消'), 'info');
       } else {
         showNotice(displayResError(res, '取消呼叫失败'), 'err');
       }

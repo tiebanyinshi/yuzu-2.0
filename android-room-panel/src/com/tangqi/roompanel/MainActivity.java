@@ -689,6 +689,7 @@ public final class MainActivity extends Activity implements ClockMonitorService.
             }
             if (snap.view != null) {
                 sb.append(snap.view.bound).append('|')
+                        .append(snap.view.orderActive).append('|')
                         .append(snap.view.roomId).append('|')
                         .append(snap.view.roomLabel).append('|');
                 for (TerminalModels.SessionInfo s : snap.view.sessions) {
@@ -1489,11 +1490,16 @@ public final class MainActivity extends Activity implements ClockMonitorService.
         rail.setBackgroundColor(C_BG_RAIL);
         rail.setPadding(dp(12), dp(12), dp(12), dp(12));
 
-        // 1. 一键呼叫服务（醒目大按钮，直连康美养生 ≤ 0.5 秒弹窗）
-        final TerminalModels.CallInfo openCall = view.activeCall();
-        Button btnCall = makeButton(openCall != null ? "正在呼叫康美…" : config.getCallButtonLabel(), true, 16.5f);
-        btnCall.setEnabled(openCall == null && !actionBusy);
-        if (openCall == null) {
+        // 1. 一键呼叫服务（仅待响应态锁定，康美部完成响应后立即刷新恢复可再次呼叫）
+        final TerminalModels.CallInfo pendingCall = view.pendingCall();
+        final List<TerminalModels.CallInfo> orderCalls = view.orderCalls();
+        final TerminalModels.CallInfo latestCall = pendingCall != null
+                ? pendingCall
+                : (orderCalls.isEmpty() ? null : orderCalls.get(0));
+
+        Button btnCall = makeButton(pendingCall != null ? "正在呼叫康美…" : config.getCallButtonLabel(), true, 16.5f);
+        btnCall.setEnabled(pendingCall == null && !actionBusy);
+        if (pendingCall == null) {
             btnCall.setBackground(roundRect(0xFFB8672B, dp(12), dp(1), C_GOLD_HI));
             btnCall.setTextColor(C_INK);
         }
@@ -1505,25 +1511,42 @@ public final class MainActivity extends Activity implements ClockMonitorService.
         });
         rail.addView(btnCall, new LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, dp(64)));
 
-        // 当前呼叫状态卡片
+        // 当前呼叫状态卡片（跟随订单刷新清空呼叫次数记录）
+        int borderColor = pendingCall != null ? C_WARN : (latestCall != null ? C_OK : C_LINE);
         LinearLayout callCard = new LinearLayout(this);
         callCard.setOrientation(LinearLayout.VERTICAL);
-        callCard.setBackground(roundRect(C_BG_CARD, dp(10), dp(1), openCall != null ? C_WARN : C_LINE));
+        callCard.setBackground(roundRect(C_BG_CARD, dp(10), dp(1), borderColor));
         callCard.setPadding(dp(12), dp(10), dp(12), dp(10));
         LinearLayout.LayoutParams ccLp = new LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT);
         ccLp.topMargin = dp(10);
+
+        LinearLayout ccHead = new LinearLayout(this);
+        ccHead.setOrientation(LinearLayout.HORIZONTAL);
+        ccHead.setGravity(Gravity.CENTER_VERTICAL);
 
         TextView ccTitle = new TextView(this);
         ccTitle.setText("康美服务呼叫状态");
         ccTitle.setTextColor(C_INK_3);
         ccTitle.setTextSize(12f);
         ccTitle.setTypeface(Typeface.DEFAULT_BOLD);
-        callCard.addView(ccTitle);
+        ccHead.addView(ccTitle, new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f));
+
+        if (!orderCalls.isEmpty()) {
+            TextView ccCount = new TextView(this);
+            ccCount.setText((view.orderActive ? "本单 " : "已呼 ") + orderCalls.size() + " 次");
+            ccCount.setTextColor(C_GOLD_HI);
+            ccCount.setTextSize(12f);
+            ccCount.setTypeface(Typeface.DEFAULT_BOLD);
+            ccCount.setPadding(dp(7), dp(2), dp(7), dp(2));
+            ccCount.setBackground(roundRect(C_BG_CARD_HI, dp(99), dp(1), C_LINE));
+            ccHead.addView(ccCount);
+        }
+        callCard.addView(ccHead, new LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT));
 
         TextView ccBody = new TextView(this);
-        if (openCall != null) {
-            ccBody.setText("● " + openCall.statusLabel() + "\n" + PanelLogic.formatStoreTime(openCall.createdAtMs, false) + " 已推送康美弹窗");
-            ccBody.setTextColor(C_GOLD_HI);
+        if (latestCall != null) {
+            ccBody.setText("● " + latestCall.statusLabel() + "\n" + PanelLogic.formatStoreTime(latestCall.createdAtMs, false) + " 已推送康美弹窗");
+            ccBody.setTextColor(latestCall.isPending() ? C_GOLD_HI : C_INK_2);
         } else {
             ccBody.setText("点击上方按钮，0.5 秒内弹窗并响铃通知康美与前台。");
             ccBody.setTextColor(C_INK_3);
@@ -1534,18 +1557,77 @@ public final class MainActivity extends Activity implements ClockMonitorService.
         cbLp.topMargin = dp(6);
         callCard.addView(ccBody, cbLp);
 
-        if (openCall != null) {
-            Button btnCancelCall = makeButton("取消呼叫", false, 12.5f);
-            btnCancelCall.setEnabled(!actionBusy);
-            btnCancelCall.setOnClickListener(new View.OnClickListener() {
-                @Override
-                public void onClick(View v) {
-                    executeCancelCall(openCall.id);
+        if (latestCall != null) {
+            if (latestCall.isPending()) {
+                Button btnCancelCall = makeButton("取消呼叫", false, 12.5f);
+                btnCancelCall.setEnabled(!actionBusy);
+                btnCancelCall.setOnClickListener(new View.OnClickListener() {
+                    @Override
+                    public void onClick(View v) {
+                        executeCancelCall(latestCall.id);
+                    }
+                });
+                LinearLayout.LayoutParams canLp = new LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, dp(36));
+                canLp.topMargin = dp(8);
+                callCard.addView(btnCancelCall, canLp);
+            } else {
+                TextView donePill = new TextView(this);
+                donePill.setText("完成");
+                donePill.setTextColor(C_OK);
+                donePill.setTextSize(13f);
+                donePill.setTypeface(Typeface.DEFAULT_BOLD);
+                donePill.setGravity(Gravity.CENTER);
+                donePill.setBackground(roundRect(C_OK_BG, dp(10), dp(1), C_OK));
+                LinearLayout.LayoutParams doneLp = new LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, dp(36));
+                doneLp.topMargin = dp(8);
+                callCard.addView(donePill, doneLp);
+            }
+
+            if (orderCalls.size() > 1) {
+                View sep = new View(this);
+                sep.setBackgroundColor(C_LINE);
+                LinearLayout.LayoutParams sepLp = new LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, Math.max(1, dp(1)));
+                sepLp.topMargin = dp(8);
+                sepLp.bottomMargin = dp(6);
+                callCard.addView(sep, sepLp);
+
+                ScrollView histScroll = new ScrollView(this);
+                LinearLayout histList = new LinearLayout(this);
+                histList.setOrientation(LinearLayout.VERTICAL);
+                for (int i = 0; i < orderCalls.size(); i++) {
+                    TerminalModels.CallInfo item = orderCalls.get(i);
+                    if (item.id == latestCall.id) continue;
+                    int seq = orderCalls.size() - i;
+                    LinearLayout row = new LinearLayout(this);
+                    row.setOrientation(LinearLayout.HORIZONTAL);
+                    row.setGravity(Gravity.CENTER_VERTICAL);
+                    row.setPadding(0, dp(3), 0, dp(3));
+
+                    TextView meta = new TextView(this);
+                    StringBuilder msb = new StringBuilder();
+                    msb.append("第").append(seq).append("次 · ").append(PanelLogic.formatStoreTime(item.createdAtMs, false));
+                    if (item.ackedByName != null && !item.ackedByName.isEmpty()) {
+                        msb.append(" · ").append(item.ackedByName);
+                    }
+                    meta.setText(msb.toString());
+                    meta.setTextColor(C_INK_3);
+                    meta.setTextSize(12f);
+                    meta.setSingleLine(true);
+                    row.addView(meta, new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f));
+
+                    TextView tag = new TextView(this);
+                    tag.setText(item.isPending() ? "呼叫中" : "完成");
+                    tag.setTextColor(C_OK);
+                    tag.setTextSize(12f);
+                    tag.setTypeface(Typeface.DEFAULT_BOLD);
+                    row.addView(tag);
+
+                    histList.addView(row, new LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT));
                 }
-            });
-            LinearLayout.LayoutParams canLp = new LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, dp(36));
-            canLp.topMargin = dp(8);
-            callCard.addView(btnCancelCall, canLp);
+                histScroll.addView(histList);
+                LinearLayout.LayoutParams hsLp = new LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, dp(110));
+                callCard.addView(histScroll, hsLp);
+            }
         }
         rail.addView(callCard, ccLp);
         return rail;
@@ -1877,6 +1959,10 @@ public final class MainActivity extends Activity implements ClockMonitorService.
                             ClockMonitorService svc = ClockMonitorService.getInstance();
                             if (svc != null) svc.acceptFreshView(TerminalModels.TerminalView.fromJson(res.json));
                             showNotice("已取消呼叫", C_OK_BG, C_OK);
+                        } else if (res.status == 409 && "CALL_CLOSED".equals(res.errorCode)) {
+                            ClockMonitorService svc = ClockMonitorService.getInstance();
+                            if (svc != null) svc.triggerImmediateSync();
+                            showNotice(res.displayError("康美已响应，无需取消"), C_BG_CARD_HI, C_GOLD_HI);
                         } else {
                             showNotice(res.displayError("取消呼叫失败"), C_ERR_BG, C_ERR);
                         }
