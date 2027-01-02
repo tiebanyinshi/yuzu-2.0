@@ -36,11 +36,7 @@
             </view>
           </view>
 
-          <!-- 二期：多人关联手牌切换诚实引导 -->
-          <view class="band-tabs">
-            <view class="btab on"><text>本人 · {{tagCode}}</text></view>
-            <view class="btab" hover-class="tap" data-key="bands" bindtap="onPhase2Tap"><text>+ 同行手牌</text></view>
-          </view>
+          <view wx:for="{{sessions}}" wx:key="key" class="session-row">{{item.label}}</view>
 
           <!-- 内嵌微玻璃三联数据舱 -->
           <view class="pass-metrics">
@@ -87,7 +83,7 @@
 
         <!-- 在店快捷动作条（直达联系前厅/管家） -->
         <view class="in-acts">
-          <view class="in-act" hover-class="tap" bindtap="onBill"><text class="ia-t">完整手牌账单</text></view>
+          <view class="in-act" hover-class="tap" bindtap="onCoupons"><text class="ia-t">我的券</text></view>
           <view class="in-act" hover-class="tap" bindtap="onSupport"><text class="ia-t">在线会员管家</text></view>
           <view class="in-act" hover-class="tap" bindtap="onCallStore"><text class="ia-t">致电前厅</text></view>
         </view>
@@ -118,17 +114,17 @@
             <image class="fo-med-img" src="/assets/icons/car-mint.png" mode="aspectFit" />
           </view>
           <view class="fo-body">
-            <text class="fo-t">免费停车</text>
-            <text class="fo-s">前厅/管家办理</text>
+            <text class="fo-t">停车优惠</text>
+            <text class="fo-s">{{bound ? '查权益 · 前台登记' : '前台办理'}}</text>
           </view>
         </view>
-        <view class="fo-card right" hover-class="tap" data-key="fastout" bindtap="onPhase2Tap">
+        <view class="fo-card right" hover-class="tap" bindtap="onCheckoutInfo">
           <view class="fo-med">
             <image class="fo-med-img" src="/assets/icons/ticket-gold.png" mode="aspectFit" />
           </view>
           <view class="fo-body">
-            <text class="fo-t">0 秒预退房</text>
-            <text class="fo-s">筹备中 · 前厅结</text>
+            <text class="fo-t">{{billOpen ? '核对账单' : '离店结账'}}</text>
+            <text class="fo-s">前台结账开票</text>
           </view>
         </view>
       </view>
@@ -144,12 +140,12 @@
           <view class="svc-tile" hover-class="tap" data-key="extend" bindtap="onPhase2Tap">
             <view class="svc-ic"><image class="svc-img" src="/assets/icons/clock-wood.png" mode="aspectFit" /></view>
             <text class="svc-t">在店加钟</text>
-            <text class="svc-s">暂未线上开放</text>
+            <text class="svc-s">联系服务员</text>
           </view>
           <view class="svc-tile" hover-class="tap" data-key="bands" bindtap="onPhase2Tap">
             <view class="svc-ic"><image class="svc-img" src="/assets/icons/card-wood.png" mode="aspectFit" /></view>
             <text class="svc-t">同行手牌</text>
-            <text class="svc-s">暂未线上开放</text>
+            <text class="svc-s">前台核对</text>
           </view>
           <view class="svc-tile" hover-class="tap" bindtap="onNewBooking">
             <view class="svc-ic"><image class="svc-img" src="/assets/icons/calendar-wood.png" mode="aspectFit" /></view>
@@ -232,10 +228,11 @@
   <view wx:if="{{phase2Open}}" class="p2-mask" catchtouchmove="onHold" bindtap="onClosePhase2">
     <view class="p2-sheet" catchtap="onHold">
       <view class="p2-hd">
-        <text class="p2-tag">二期筹备中</text>
+        <text class="p2-tag">前台办理</text>
         <text class="p2-close" hover-class="tap" bindtap="onClosePhase2">关闭</text>
       </view>
       <text class="p2-title">{{phase2Title}}</text>
+      <text wx:if="{{parkingInfo}}" class="p2-desc">{{parkingInfo}}</text>
       <text class="p2-desc">{{phase2Desc}}</text>
       <view class="p2-acts">
         <button class="btn primary block" hover-class="btn-hover" bindtap="onSupport">联系在线客服 / 管家</button>

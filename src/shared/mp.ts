@@ -240,9 +240,12 @@ export interface MpBenefitItem {
   limit: number | null;
   /** 券类、事件礼：这一项发的券里现在能用的张数 */
   available: number;
+  /** 已发布的本人停车权益。按营业日登记，非道闸放行结果。 */
+  parking?: { hours: number; usedToday: boolean };
 }
 
 export interface MpBenefits {
+  bindVersion?: number;
   /** 营业日所在的月份 YYYY-MM */
   month: string;
   /** 现在的档阶，例如「L2 潭影 · 初」 */
@@ -1120,6 +1123,10 @@ export type MpFoodAbandonResult = { status: 'ordered'; ordered: MpFoodOrdered } 
 
 /** 「我的账单」：在店手牌的账单（结账照旧在前台） */
 export interface MpFoodBill {
+  /** 账单和预约一起显示时核对同一条绑定。 */
+  bindVersion?: number;
+  /** 本人手牌上的在途服务，不含单号、房间、员工资料或加钟报价。 */
+  sessions?: { itemName: string; status: 'waiting' | 'serving' | 'paused'; endTime: string | null }[];
   /** 有在店手牌 */
   open: boolean;
   /** 没绑定、没有在店手牌时的说明 */
@@ -1258,6 +1265,12 @@ export interface MpBookingHome {
     minLeadMinutes: number;
   };
   bookings: MpBookingView[];
+}
+
+/** 对客展示中的技师此刻的状态，与预约时段的余量分开。 */
+export interface MpBookingLive {
+  refreshSeconds: number;
+  technicians: { id: number; status: 'idle' | 'busy'; freeInMinutes: number | null; skillTags: string[] }[];
 }
 
 /** 一个可约的时段 */

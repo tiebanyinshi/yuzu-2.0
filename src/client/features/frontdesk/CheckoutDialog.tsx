@@ -17,7 +17,7 @@ import {
   type RefundShiftOptions,
   type RefundSummary,
 } from '@shared/checkout';
-import type { VisitDetail } from '@shared/frontdesk';
+import type { VisitDetail, VisitTicketChanged } from '@shared/frontdesk';
 import { ticketGrantCovers, type TicketGrant, type TicketGrantRequest } from '@shared/grants';
 import { describeHours, shiftDate } from '@shared/labels';
 import { formatYuan } from '@shared/money';
@@ -380,7 +380,7 @@ function CheckoutDetailView({ id, onBack }: { id: number; onBack: () => void }) 
  * 改票种（在店期间）：之后结账按新票种（选定时的票价）计算门票。
  * 改成更便宜的票种或免票要值班经理及以上当场授权并填原因（R1.2，店主 2026-10-29 签认）。
  */
-export function TicketDialog({ open, visit, onClose, onDone }: { open: boolean; visit: VisitDetail; onClose: () => void; onDone: (v: VisitDetail) => void }) {
+export function TicketDialog({ open, visit, onClose, onDone }: { open: boolean; visit: VisitDetail; onClose: () => void; onDone: (v: VisitTicketChanged) => void }) {
   const types = useTicketTypes();
   const [pick, setPick] = useState<number | null>(null);
   const [reason, setReason] = useState('');
@@ -405,7 +405,7 @@ export function TicketDialog({ open, visit, onClose, onDone }: { open: boolean; 
     setBusy(true);
     setError(null);
     try {
-      onDone(await api.post<VisitDetail>(`/api/frontdesk/visits/${visit.id}/ticket`, { ticketTypeId: pick, grantId: needsGrant && grant ? grant.grantId : null }));
+      onDone(await api.post<VisitTicketChanged>(`/api/frontdesk/visits/${visit.id}/ticket`, { ticketTypeId: pick, grantId: needsGrant && grant ? grant.grantId : null }));
     } catch (e) {
       setError(errorMessage(e));
       if (e instanceof ApiError && e.code.startsWith('GRANT_')) setGrant(null);

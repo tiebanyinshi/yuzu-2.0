@@ -493,4 +493,171 @@ describe('包房钟控轻量化云端热页（src/client/public/room-panel）', 
     okBtn!.click();
     expect(get('modal-backdrop').className).toContain('hidden');
   });
+
+  // 重点观察：康美部响应呼叫后，包房钟控右侧「取消呼叫」立即转变为「完成」、「正在呼叫康美…」同步刷新为「一键呼叫服务」，且呼叫次数记录随订单刷新清空；到期 2027-03-01
+  it('右侧呼叫联动：康美响应后「取消呼叫」转「完成」并恢复「一键呼叫服务」，随订单刷新清空次数记录', () => {
+    interface El {
+      tag: string;
+      textContent: string;
+      className: string;
+      value: string;
+      disabled: boolean;
+      type: string;
+      children: El[];
+      readonly firstChild: El | null;
+      addEventListener(ev: string, fn: () => void): void;
+      appendChild(child: El): El;
+      removeChild(child: El): void;
+    }
+    const makeEl = (tag = 'div'): El => ({
+      tag,
+      textContent: '',
+      className: '',
+      value: '',
+      disabled: false,
+      type: '',
+      children: [],
+      get firstChild() {
+        return this.children[0] ?? null;
+      },
+      appendChild(child: El) {
+        this.children.push(child);
+        return child;
+      },
+      removeChild(child: El) {
+        this.children = this.children.filter((x) => x !== child);
+      },
+      addEventListener() {},
+    });
+    const walk = (n: El, out: El[] = []): El[] => {
+      out.push(n);
+      for (const c of n.children) walk(c, out);
+      return out;
+    };
+    const byClass = (root: El, cls: string) => walk(root).filter((n) => n.className.split(/\s+/).includes(cls));
+    const textOf = (n: El): string => [n.textContent, ...n.children.map(textOf)].filter(Boolean).join(' ');
+
+    const baseView = (calls: unknown[], orderActive = true) => ({
+      serverTime: '2027-01-02T06:01:19.000Z',
+      terminal: { id: 1, note: '', byDevice: true },
+      room: { id: 305, code: 'S305', displayName: '', label: 'S305', businessType: 'SPA', capacity: 1, floorCode: '3F' },
+      sessions: [],
+      requests: [],
+      calls,
+      orderActive,
+    });
+
+    let currentView = baseView([]);
+    const byId = new Map<string, El>();
+    const get = (id: string) => byId.get(id) ?? byId.set(id, makeEl()).get(id)!;
+    const clicks = new Map<string, () => void>();
+    get('btn-refresh').addEventListener = (_: string, fn: () => void) => {
+      clicks.set('refresh', fn);
+    };
+
+    class FakeXHR {
+      readyState = 0;
+      status = 0;
+      responseText = '';
+      path = '';
+      onreadystatechange: () => void = () => {};
+      open(_: string, path: string) {
+        this.path = path;
+      }
+      setRequestHeader() {}
+      send() {
+        this.readyState = 4;
+        if (this.path === '/api/room-terminal') {
+          this.status = 200;
+          this.responseText = JSON.stringify(currentView);
+        } else if (this.path === '/api/ping') {
+          this.status = 200;
+          this.responseText = JSON.stringify({ version: '8.5.320', timezone: 'Asia/Shanghai', time: '2027-01-02T06:01:19.000Z' });
+        } else {
+          this.status = 404;
+          this.responseText = '{}';
+        }
+        this.onreadystatechange();
+      }
+    }
+    const win = {
+      location: { origin: 'https://store.example', protocol: 'https:', host: 'store.example' },
+      localStorage: { getItem: () => null, setItem() {}, removeItem() {} },
+      setTimeout: () => 1,
+      clearTimeout() {},
+      setInterval: () => 1,
+      clearInterval() {},
+    };
+    const document = { activeElement: null, getElementById: get, createElement: makeEl };
+    vm.runInContext(readFileSync(jsPath, 'utf8'), vm.createContext({ window: win, document, XMLHttpRequest: FakeXHR, encodeURIComponent, Date, Math, JSON, String, parseInt, isNaN, Uint8Array }));
+
+    const body = get('body-container');
+    const refreshWith = (v: ReturnType<typeof baseView>) => {
+      currentView = v;
+      clicks.get('refresh')!();
+    };
+
+    // 1. 初始无呼叫：顶部「一键呼叫服务」可点，卡片无次数角标与操作按钮
+    expect(byClass(body, 'call-btn')[0]?.textContent).toBe('一键呼叫服务');
+    expect(byClass(body, 'call-btn')[0]?.disabled).toBe(false);
+    expect(byClass(body, 'call-count-badge')).toHaveLength(0);
+    expect(byClass(body, 'cancel-call-btn')).toHaveLength(0);
+    expect(byClass(body, 'call-done-pill')).toHaveLength(0);
+
+    // 2. 发起第 1 次呼叫（待康美响应）：顶部锁定「正在呼叫康美…」，卡片显示「取消呼叫」与「本单 1 次」
+    refreshWith(baseView([{ id: 101, target: 'service', note: '', status: 'pending', createdAt: '2027-01-02T06:01:00.000Z', ackedByName: null }]));
+    expect(byClass(body, 'call-btn')[0]?.textContent).toBe('正在呼叫康美…');
+    expect(byClass(body, 'call-btn')[0]?.disabled).toBe(true);
+    expect(byClass(body, 'call-count-badge')[0]?.textContent).toBe('本单 1 次');
+    expect(byClass(body, 'cancel-call-btn')[0]?.textContent).toBe('取消呼叫');
+    expect(byClass(body, 'call-done-pill')).toHaveLength(0);
+
+    // 3. 康美部（李佳豪）完成响应（acked）：「取消呼叫」转变为「完成」，同时顶部刷新恢复「一键呼叫服务」可再次点击
+    refreshWith(baseView([{ id: 101, target: 'service', note: '', status: 'acked', createdAt: '2027-01-02T06:01:00.000Z', ackedByName: '李佳豪' }]));
+    expect(byClass(body, 'call-btn')[0]?.textContent).toBe('一键呼叫服务');
+    expect(byClass(body, 'call-btn')[0]?.disabled).toBe(false);
+    expect(byClass(body, 'cancel-call-btn')).toHaveLength(0);
+    expect(byClass(body, 'call-done-pill')[0]?.textContent).toBe('完成');
+    expect(byClass(body, 'call-count-badge')[0]?.textContent).toBe('本单 1 次');
+    expect(textOf(body)).toContain('已由 李佳豪 响应');
+
+    // 4. 同一笔订单内再次呼叫（第 2 次 pending + 第 1 次 acked + 一条已取消不计入次数）
+    refreshWith(
+      baseView([
+        { id: 103, target: 'service', note: '', status: 'pending', createdAt: '2027-01-02T06:05:00.000Z', ackedByName: null },
+        { id: 102, target: 'service', note: '', status: 'cancelled', createdAt: '2027-01-02T06:03:00.000Z', ackedByName: null },
+        { id: 101, target: 'service', note: '', status: 'acked', createdAt: '2027-01-02T06:01:00.000Z', ackedByName: '李佳豪' },
+      ]),
+    );
+    expect(byClass(body, 'call-btn')[0]?.textContent).toBe('正在呼叫康美…');
+    expect(byClass(body, 'call-btn')[0]?.disabled).toBe(true);
+    expect(byClass(body, 'call-count-badge')[0]?.textContent).toBe('本单 2 次');
+    expect(byClass(body, 'cancel-call-btn')[0]?.textContent).toBe('取消呼叫');
+    expect(byClass(body, 'call-history-item')).toHaveLength(1);
+    expect(textOf(byClass(body, 'call-history-item')[0]!)).toContain('第1次');
+    expect(textOf(byClass(body, 'call-history-item')[0]!)).toContain('李佳豪');
+
+    // 5. 第 2 次也由康美完成响应：顶部再次恢复「一键呼叫服务」，主区变「完成」，历史保留第 1 次
+    refreshWith(
+      baseView([
+        { id: 103, target: 'service', note: '', status: 'acked', createdAt: '2027-01-02T06:05:00.000Z', ackedByName: '王芳' },
+        { id: 101, target: 'service', note: '', status: 'acked', createdAt: '2027-01-02T06:01:00.000Z', ackedByName: '李佳豪' },
+      ]),
+    );
+    expect(byClass(body, 'call-btn')[0]?.textContent).toBe('一键呼叫服务');
+    expect(byClass(body, 'call-btn')[0]?.disabled).toBe(false);
+    expect(byClass(body, 'call-done-pill')[0]?.textContent).toBe('完成');
+    expect(byClass(body, 'call-count-badge')[0]?.textContent).toBe('本单 2 次');
+    expect(byClass(body, 'call-history-item')).toHaveLength(1);
+
+    // 6. 跟随订单刷新清空（订单结束或切换新单，服务端返回空 calls）：右侧次数与记录彻底清空
+    refreshWith(baseView([], false));
+    expect(byClass(body, 'call-btn')[0]?.textContent).toBe('一键呼叫服务');
+    expect(byClass(body, 'call-btn')[0]?.disabled).toBe(false);
+    expect(byClass(body, 'call-count-badge')).toHaveLength(0);
+    expect(byClass(body, 'call-done-pill')).toHaveLength(0);
+    expect(byClass(body, 'call-history-item')).toHaveLength(0);
+    expect(textOf(body)).not.toContain('李佳豪');
+    expect(textOf(body)).toContain('点击上方按钮，0.5 秒内弹窗并响铃通知康美与前台。');
+  });
 });

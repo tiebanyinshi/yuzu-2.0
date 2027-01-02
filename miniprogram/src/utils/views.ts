@@ -140,6 +140,7 @@ const BENEFIT_GROUPS: [MpBenefitItem['category'], string, string][] = [
 const PERIOD_NOW: Record<string, string> = { day: '今天', month: '本月', year: '今年' };
 
 export function benefitMeta(i: MpBenefitItem): string {
+  if (i.parking) return `最多免 ${i.parking.hours} 小时 · 本营业日${i.parking.usedToday ? '已登记' : '未登记'}`;
   if (i.category === 'service') {
     if (i.limit !== null && PERIOD_NOW[i.period]) return `${i.allowance} · ${PERIOD_NOW[i.period]}已用 ${i.used || 0} 次`;
     return i.used ? `${i.allowance} · 本月用了 ${i.used} 次` : i.allowance;

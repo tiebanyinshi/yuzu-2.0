@@ -688,6 +688,7 @@ button:disabled {
   flex-direction: column;
   width: 230px;
   min-width: 230px;
+  min-height: 0;
   padding: 12px;
   background-color: #201A15;
   border-left: 1px solid #3A2F26;
@@ -696,6 +697,8 @@ button:disabled {
 .call-btn {
   width: 100%;
   height: 64px;
+  -webkit-flex-shrink: 0;
+  flex-shrink: 0;
   border-radius: 12px;
   background-color: #B8672B;
   border: 1px solid #ECD3A2;
@@ -715,6 +718,11 @@ button:disabled {
 }
 
 .call-card {
+  display: -webkit-flex;
+  display: flex;
+  -webkit-flex-direction: column;
+  flex-direction: column;
+  min-height: 0;
   margin-top: 10px;
   padding: 10px 12px;
   border-radius: 10px;
@@ -726,10 +734,36 @@ button:disabled {
   border-color: #E5A94C;
 }
 
+.call-card-done {
+  border-color: #3B8765;
+}
+
+.call-card-head {
+  display: -webkit-flex;
+  display: flex;
+  -webkit-align-items: center;
+  align-items: center;
+  -webkit-justify-content: space-between;
+  justify-content: space-between;
+  -webkit-flex-shrink: 0;
+  flex-shrink: 0;
+}
+
 .call-card-title {
   color: #B5A495;
   font-size: 12px;
   font-weight: 700;
+}
+
+.call-count-badge {
+  padding: 2px 7px;
+  border-radius: 999px;
+  background-color: #2F261F;
+  border: 1px solid #4A3B2F;
+  color: #ECD3A2;
+  font-size: 12px;
+  font-weight: 700;
+  white-space: nowrap;
 }
 
 .call-card-body {
@@ -737,10 +771,16 @@ button:disabled {
   color: #B5A495;
   font-size: 12.5px;
   line-height: 1.5;
+  -webkit-flex-shrink: 0;
+  flex-shrink: 0;
 }
 
 .call-card-body-active {
   color: #ECD3A2;
+}
+
+.call-card-body-done {
+  color: #DFD3C3;
 }
 
 .cancel-call-btn {
@@ -748,6 +788,66 @@ button:disabled {
   height: 36px;
   margin-top: 8px;
   font-size: 12.5px;
+  -webkit-flex-shrink: 0;
+  flex-shrink: 0;
+}
+
+.call-done-pill {
+  display: -webkit-flex;
+  display: flex;
+  -webkit-align-items: center;
+  align-items: center;
+  -webkit-justify-content: center;
+  justify-content: center;
+  width: 100%;
+  height: 36px;
+  margin-top: 8px;
+  border-radius: 10px;
+  background-color: #1C352A;
+  border: 1px solid #3B8765;
+  color: #4EC991;
+  font-size: 13px;
+  font-weight: 700;
+  -webkit-flex-shrink: 0;
+  flex-shrink: 0;
+}
+
+.call-history-list {
+  -webkit-flex: 1;
+  flex: 1;
+  min-height: 0;
+  overflow-y: auto;
+  margin-top: 8px;
+  padding-top: 8px;
+  border-top: 1px solid #3A2F26;
+}
+
+.call-history-item {
+  display: -webkit-flex;
+  display: flex;
+  -webkit-align-items: center;
+  align-items: center;
+  -webkit-justify-content: space-between;
+  justify-content: space-between;
+  padding: 4px 0;
+}
+
+.call-history-meta {
+  color: #B5A495;
+  font-size: 12px;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  margin-right: 6px;
+}
+
+.call-history-tag {
+  color: #4EC991;
+  font-size: 12px;
+  font-weight: 700;
+  white-space: nowrap;
+  -webkit-flex-shrink: 0;
+  flex-shrink: 0;
 }
 
 .sync-footer {
@@ -757,6 +857,8 @@ button:disabled {
   font-size: 12px;
   line-height: 1.45;
   text-align: center;
+  -webkit-flex-shrink: 0;
+  flex-shrink: 0;
 }
 
 /* 弹窗（加钟选择 / 下钟确认） */

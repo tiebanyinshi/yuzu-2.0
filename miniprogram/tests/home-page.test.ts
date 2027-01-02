@@ -343,6 +343,13 @@ describe('首页悬浮预订舱与跨店隔离保护', () => {
           },
         },
       }),
+      '/v1/bookings/live': () => ({
+        status: 200,
+        data: { refreshSeconds: 30, technicians: [
+          { id: 1, status: 'busy', freeInMinutes: null, skillTags: [] },
+          { id: 2, status: 'busy', freeInMinutes: 20, skillTags: ['推拿'] },
+        ] },
+      }),
       '/v1/food/bill': () => ({
         status: 200,
         data: { open: true, notice: null, tagCode: 'A088', checkedInAt: '2026-12-28T05:00:00.000Z', lines: [], total: 69900 },
@@ -362,6 +369,7 @@ describe('首页悬浮预订舱与跨店隔离保护', () => {
     const hp = page as unknown as HomePage & {
       load(): Promise<void>;
       onTrip(): void;
+      onToggleStore(): void;
       onMemberLevel(): void;
       onPrices(): void;
       onGuide(): void;
@@ -379,6 +387,7 @@ describe('首页悬浮预订舱与跨店隔离保护', () => {
     expect((hp.data.homeCard as { coupons: number }).coupons).toBe(4);
     expect(hp.data.inStoreTag).toBe('A088');
     expect(hp.data.inStoreTotal).toBe('¥699.00');
+    await vi.waitFor(() => expect(hp.data.liveSummary).toBe('公示技师 2 位忙碌 · 最快约 20 分钟后结束服务'));
 
     hp.onTrip();
     hp.onMemberLevel();
@@ -398,6 +407,9 @@ describe('首页悬浮预订舱与跨店隔离保护', () => {
       '/pages/tier-compare/index',
       '/pages/booking/index?kind=technician&itemId=11',
     ]);
+    hp.onToggleStore();
+    expect(hp.data.liveSummary).toBe('');
+    hp.onHide();
   });
 
   it('快捷切换营业日与预计到店时段/人数后，主 CTA 携带真实参数跳转预约页；默认展示 3 帧冬日汤泉主题光影轮播', async () => {

@@ -46,11 +46,19 @@
 | 位置                                                     | 做什么                                                                                                                                                         |
 | -------------------------------------------------------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------- |
 | `src/shared/frontdesk-billing.ts` `checkoutServiceFee`   | 服务费的合计、基数与每人分到多少；`withServiceFees` 把这次的服务费那几行加进抹零能记的行                                                                       |
-| `src/shared/checkout-payable.ts` `previewPayable`        | 「现在结要付多少」：带上结账时默认会带的优惠，再算服务费与抹零。默认的优惠是登记的团购券，加上覆盖正好是这几张的整单调整，没有整单调整时再加省得最多的会员折扣 |
+| `src/shared/checkout-payable.ts` `previewPayable`        | 「现在结要付多少」：结账时默认会带的优惠都带上（同收银台 `useStagedDue`，见表下），再算服务费与抹零                                                            |
 | 结账核对 `checkout-preview.ts`                           | 只给每位客人的基数，即 `serviceFee: { bp, visits: [{ visitId, base }] }`；`totalAmount`、`visits[].amount`、`discountBase` 都**不含**服务费                    |
 | 结账 `checkout.ts`                                       | 按收款里的优惠算服务费，再与页面带来的 `expectedTotal` 核对（含服务费），对不上回 `PRICE_CHANGED`；优惠各自的金额照旧在后面按各自的算法核对                    |
 | 收银台 `usePayRows`、`stagedCharges`、`seedPresetsFor`   | 收款中按登记的几笔算，收款前按会自动带上的优惠算；自动带的押金抵到「应收 + 服务费 − 抹零」                                                                     |
 | 预结单、预付确认单、预付建议 `prepay.ts`、团队主手牌先走 | 用 `previewPayable`                                                                                                                                            |
+
+默认会带的优惠：
+
+- 覆盖正好是这几张的整单调整；
+- 省得最多的会员折扣。有整单调整时，要开了「可与其他优惠同享」才带（WCP-D6）；
+- 登记的团购券。通用的抵会员折扣抵完剩下的，不抵团队套餐成交价和一步退房、一步结束的房费。
+
+`tests/prebill-payable.test.ts` 拿预付建议、预结单、收银台页面与结账实收对同一个数。
 
 ### 1.3 界面
 

@@ -8,6 +8,25 @@
     "dry-run": "node upload.mjs --dry-run"
   },
   "dependencies": {
+    "decompress": "file:ci-decompress",
     "miniprogram-ci": "2.1.31"
+  },
+  "overrides": {
+    "cacheable-request": {
+      "http-cache-semantics": "4.3.0"
+    },
+    "css-select": {
+      "domutils": "4.2.0"
+    },
+    "download": {
+      "decompress": "$decompress"
+    },
+    "miniprogram-ci": {
+      "html-minifier": "5.8.9"
+    },
+    "less": {
+      "image-size": "1.2.1",
+      "make-dir": "3.1.0"
+    }
   }
 }

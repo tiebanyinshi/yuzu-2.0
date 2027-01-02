@@ -267,18 +267,25 @@ public final class TerminalModels {
             this.ackedByName = ackedByName;
         }
 
+        public boolean isPending() {
+            return "pending".equals(status);
+        }
+
+        public boolean isResponded() {
+            return "acked".equals(status) || "done".equals(status);
+        }
+
         public boolean isOpen() {
-            return "pending".equals(status) || "acked".equals(status);
+            return isPending();
         }
 
         public String statusLabel() {
             if ("pending".equals(status)) return "等待康美响应";
-            if ("acked".equals(status)) {
+            if ("acked".equals(status) || "done".equals(status)) {
                 return (ackedByName != null && !ackedByName.isEmpty())
                         ? ("已由 " + ackedByName + " 响应")
                         : "康美已响应";
             }
-            if ("done".equals(status)) return "已完成";
             if ("cancelled".equals(status)) return "已取消";
             return status;
         }
@@ -298,6 +305,7 @@ public final class TerminalModels {
     public static final class TerminalView {
         public final long serverTimeMs;
         public final boolean bound;
+        public final boolean orderActive;
         public final int roomId;
         public final String roomCode;
         public final String roomLabel;
@@ -308,6 +316,7 @@ public final class TerminalModels {
         public TerminalView(
                 long serverTimeMs,
                 boolean bound,
+                boolean orderActive,
                 int roomId,
                 String roomCode,
                 String roomLabel,
@@ -316,6 +325,7 @@ public final class TerminalModels {
                 List<CallInfo> calls) {
             this.serverTimeMs = serverTimeMs;
             this.bound = bound;
+            this.orderActive = orderActive;
             this.roomId = roomId;
             this.roomCode = roomCode;
             this.roomLabel = roomLabel;
@@ -324,11 +334,25 @@ public final class TerminalModels {
             this.calls = calls;
         }
 
-        public CallInfo activeCall() {
+        public CallInfo pendingCall() {
             for (CallInfo c : calls) {
-                if (c.isOpen()) return c;
+                if (c.isPending()) return c;
             }
             return null;
+        }
+
+        public List<CallInfo> orderCalls() {
+            List<CallInfo> list = new ArrayList<CallInfo>();
+            for (CallInfo c : calls) {
+                if (c.isPending() || c.isResponded()) {
+                    list.add(c);
+                }
+            }
+            return list;
+        }
+
+        public CallInfo activeCall() {
+            return pendingCall();
         }
 
         public static TerminalView fromJson(JSONObject o) {
@@ -336,6 +360,7 @@ public final class TerminalModels {
             JSONObject term = o.optJSONObject("terminal");
             JSONObject room = o.optJSONObject("room");
             boolean bound = term != null && room != null;
+            boolean orderActive = o.optBoolean("orderActive", false);
 
             List<SessionInfo> sessions = new ArrayList<SessionInfo>();
             JSONArray sArr = o.optJSONArray("sessions");
@@ -358,6 +383,7 @@ public final class TerminalModels {
             return new TerminalView(
                     serverMs,
                     bound,
+                    orderActive,
                     room != null ? room.optInt("id", 0) : 0,
                     room != null ? room.optString("code", "") : "",
                     room != null ? room.optString("label", "") : "",

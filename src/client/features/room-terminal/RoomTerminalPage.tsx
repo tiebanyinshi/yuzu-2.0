@@ -429,7 +429,7 @@ function RoomTerminalBody({ staffId, panelDevice, onLost }: { staffId: number; p
                       </span>
                       <span className="flex items-center gap-1">
                         <Badge tone={c.status === 'pending' ? 'yuzu' : c.status === 'acked' ? 'lake' : 'neutral'}>{SERVICE_CALL_STATUS_LABELS[c.status]}</Badge>
-                        {(c.status === 'pending' || c.status === 'acked') && (
+                        {c.status === 'pending' && (
                           <Button
                             size="sm"
                             variant="ghost"

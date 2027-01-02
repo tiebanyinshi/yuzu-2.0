@@ -3,7 +3,8 @@
 // 结账、降档、打折在锁住来访以后调用，读到的进餐登记与票种就是这一刻的。
 //
 //   · 自动判定（auto）：入场选的票种勾了「参与自动判定」、不是免票，而且这次来访没有按老规矩（included / paid）在入口收过餐的；
-//   · 随门票结的餐：进餐登记 kind = ticket、那一行没作废的；
+//   · 随门票结的餐：进餐登记 kind = ticket、那一行没作废的；按含餐登记（included，已折成 0）以后又改过票种的那几餐也算——
+//     当时含它的票已经换掉了，照现在的票算含不含（不然先吃再改成不含餐的票，那一餐就白吃）。没改过票的照登记时的，不重算；
 //   · 只补不退（floor）：团队预订来的（同行组按团队预订建的），或登记了抵门票的团购券（收款前登记着的）；
 //   · 畅玩券（2026-12-10，WQ4–WQ6，docs/PLAY_PASS.md）：规则生效时读每位客人随门票结的娱乐、新生乐园门票、单独卖的畅玩卷（play-pass-data.ts）；
 //     不生效时只读已随门票结（折成 0）的那几行，照价收进随票娱乐费（2026-12-11）。
@@ -47,6 +48,8 @@ export interface TicketPickContext {
   types: Map<number, TypeRow>;
   periods: PickPeriods;
   meals: Map<number, { period: MealPeriodKey; at: Date; kind: string }[]>;
+  /** 有含餐登记的客人最近一次改票种的时刻（没改过的不在里面）：在它以前按含餐登记的那几餐照现在的票算 */
+  ticketChangedAt: Map<number, Date>;
   floor: Set<number>;
   timeZone: string;
   /** 畅玩券：券价与自动换（规则不生效为 null）、每位客人的娱乐 / 新生乐园 / 单独买的（规则不生效时只有已随门票结的那几行，带 off） */
@@ -78,6 +81,7 @@ export async function loadTicketPick(db: Db, visitIds: number[], timeZone: strin
   const periods: PickPeriods = {};
   for (const p of rules.mealPeriods) if (p.price > 0) periods[p.key] = { price: Number(p.price), sellAlone: p.sellAlone };
   const meals = new Map<number, { period: MealPeriodKey; at: Date; kind: string }[]>();
+  const ticketChangedAt = new Map<number, Date>();
   const floor = new Set<number>();
   if (ids.length) {
     // 先找这几位客人的进餐记录，再按明细主键核对是否已作废。高峰时明细增长很快，
@@ -91,6 +95,12 @@ export async function loadTicketPick(db: Db, visitIds: number[], timeZone: strin
       list.push({ period: r.period, at: new Date(r.createdAt), kind: r.kind });
       meals.set(Number(r.visitId), list);
     }
+    const included = [...new Set(rows.filter((r) => r.kind === 'included').map((r) => Number(r.visitId)))];
+    if (included.length) {
+      const changes = await db<{ visitId: number; at: Date }[]>`
+        SELECT visit_id, max(created_at) AS at FROM visit_ticket_changes WHERE visit_id IN ${db(included)} GROUP BY visit_id`;
+      for (const c of changes) ticketChangedAt.set(Number(c.visitId), new Date(c.at));
+    }
     const held = await db<{ id: number }[]>`
       SELECT v.id FROM visits v JOIN visit_groups g ON g.id = v.group_id WHERE v.id IN ${db(ids)} AND g.group_booking_id IS NOT NULL
       UNION
@@ -100,7 +110,7 @@ export async function loadTicketPick(db: Db, visitIds: number[], timeZone: strin
   const cfg = await loadPlayPass(db);
   const play = await loadPlayActivity(db, cfg, ids);
   const playPass = cfg.active && cfg.passItem ? { price: cfg.passItem.price, autoSwap: cfg.rules.autoSwap } : null;
-  return { types: new Map(types.map((t) => [Number(t.id), t])), periods, meals, floor, timeZone, playPass, play };
+  return { types: new Map(types.map((t) => [Number(t.id), t])), periods, meals, ticketChangedAt, floor, timeZone, playPass, play };
 }
 
 /** 这位客人按实际参不参与自动判定：票种勾了、不是免票、这次来访没有按老规矩在入口收过餐 */
@@ -135,6 +145,7 @@ export function pickVisitTicket(ctx: TicketPickContext, v: PickVisit, end: Date,
         sortOrder: 0,
       };
   const auto = isAutoPick(ctx, v);
+  const changedAt = ctx.ticketChangedAt.get(Number(v.id));
   // 入场选了 6 小时票的，不自动判定也要能换成 12 / 24 小时的票（WQ3），候选照样给
   const candidates =
     auto || booked.hours === 6
@@ -151,7 +162,7 @@ export function pickVisitTicket(ctx: TicketPickContext, v: PickVisit, end: Date,
     candidates,
     auto,
     floor: ctx.floor.has(Number(v.id)),
-    meals: (ctx.meals.get(Number(v.id)) ?? []).filter((m) => m.kind === 'ticket').map((m) => ({ period: m.period, at: m.at })),
+    meals: (ctx.meals.get(Number(v.id)) ?? []).filter((m) => m.kind === 'ticket' || (m.kind === 'included' && !!changedAt && m.at <= changedAt)).map((m) => ({ period: m.period, at: m.at })),
     periods: ctx.periods,
     playPass: playPassOf(ctx, Number(v.id)),
   });

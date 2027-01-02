@@ -24,19 +24,25 @@ import {
   type MpBookingAdminOp,
   type MpBookingDone,
   type MpBookingHome,
+  type MpBookingLive,
   type MpBookingRules,
   type MpBookingSlot,
   type MpBookingStatus,
   type MpBookingView,
 } from '@shared/mp';
+import { canServe } from '@shared/technicians';
 import { isUniqueViolation, type Db, type Tx } from '../../db';
 import type { Deps, OpContext } from '../../lib/context';
 import { AppError, badRequest, conflict, unprocessable } from '../../lib/errors';
 import { hashRequest } from '../../lib/idempotency';
 import { saveRuleSetting } from '../../lib/rule-settings';
+import { sharedRead } from '../../lib/shared-read';
 import { setTxTimeouts } from '../../lib/tx';
 import { parse } from '../../lib/validate';
 import { bookingBoard, bookingSlots, cancelBookingFromMp, createBookingFromMp, getBooking, loadBookingRules, memberBookings, mpBookingBan, type MpBooking } from '../bookings';
+import { loadPricedItems } from '../pricing';
+import { customerRanking } from '../technician-ranking';
+import { loadTechnicianRules, loadTechnicians } from '../technicians';
 import { bindingStateOf, lockOpenidShared } from './member';
 import { mpToday } from './public';
 import { loadBookingMpRules } from './rules';
@@ -207,6 +213,30 @@ export async function bookingHome(deps: Deps, openid: string): Promise<MpBooking
   }
   if (!open && !notice) notice = '小程序预约还没开放，请打电话给门店';
   return { open, notice, bookNotice, canBook: open && notice === null && bookNotice === null, ...base, bookings };
+}
+
+/** 只投影门店对客榜中在店、能做至少一个小程序开放项目的技师。未来能否预约仍只认 bookingSlots。 */
+export async function bookingLive(deps: Deps, openid: string): Promise<MpBookingLive> {
+  const { sql } = deps;
+  const { binding } = await bindingStateOf(sql, openid);
+  if (!binding) throw new AppError(403, 'MP_NOT_BOUND', '请先绑定会员');
+  const problem = await memberProblem(sql, binding.memberId);
+  if (problem) throw new AppError(403, 'MEMBER_UNAVAILABLE', problem);
+  return sharedRead(sql, 'mp-booking-live', async (): Promise<MpBookingLive> => {
+    const [mp, rules] = await Promise.all([loadBookingMpRules(sql), loadTechnicianRules(sql)]);
+    if (!mp.enabled || !mp.itemIds.length || !rules.enabled) throw new AppError(403, 'MP_BOOKING_DISABLED', '技师预约还没开放');
+    const items = [...(await loadPricedItems(sql, mp.itemIds)).values()].filter((i) => i.active && i.technicianRequired);
+    if (!items.length) throw new AppError(403, 'MP_BOOKING_DISABLED', '技师预约还没开放');
+    const board = await customerRanking(sql, deps);
+    const roster = await loadTechnicians(sql, board.all);
+    const live: MpBookingLive = { refreshSeconds: board.refreshSeconds, technicians: [] };
+    for (const { id, status, freeInMinutes, skillTags } of board.techs) {
+      const tech = roster.get(id);
+      if (!tech || status === 'rest' || !items.some((i) => canServe(tech, i, rules.tierByGrade) === null)) continue;
+      live.technicians.push({ id, status, freeInMinutes, skillTags });
+    }
+    return live;
+  });
 }
 
 const SlotQuery = z.object({

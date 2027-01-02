@@ -84,15 +84,22 @@ afterEach(() => {
 });
 
 describe('v0.6.1 行程中心（在店手牌 + 我的预约三态筛选 + 二期诚实入口）', () => {
-  it('正确整合 /v1/food/bill 与 /v1/bookings，支持待确认/待到店/历史筛选与二期诚实弹层直达客服/前厅', async () => {
+  it('本人的在店服务、核账与停车登记，预约筛选和前台联系方式', async () => {
     const { page, navs, calls } = await mountPage('../src/pages/trip/index', {
       '/v1/home': {
         status: 200,
         data: { stores: [{ code: 'baoan', name: '宝安店', isHome: true, hours: '24h', address: '深圳', phone: '0755-23988888', latitude: null, longitude: null, notice: '', imageId: null }], banners: [] },
       },
+      '/v1/benefits': { status: 200, data: { bindVersion: 2, items: [{ parking: { hours: 3, usedToday: true } }] } },
       '/v1/food/bill': {
         status: 200,
         data: {
+          bindVersion: 2,
+          sessions: [
+            { itemName: '推拿', status: 'serving', endTime: '00:15' },
+            { itemName: '足疗', status: 'waiting', endTime: null },
+            { itemName: '采耳', status: 'paused', endTime: null },
+          ],
           open: true,
           notice: null,
           tagCode: 'B108',
@@ -130,9 +137,11 @@ describe('v0.6.1 行程中心（在店手牌 + 我的预约三态筛选 + 二期
 
     page.onLoad!();
     await page.load!();
-    await new Promise((r) => setTimeout(r, 20));
-
     expect(page.data.billOpen).toBe(true);
+    expect(page.data.sessions).toEqual([{ key: 0, label: '推拿 · 预计 00:15 结束' }, { key: 1, label: '足疗 · 等待服务' }, { key: 2, label: '采耳 · 已暂停' }]);
+    page.onCheckoutInfo!();
+    page.onCoupons!();
+    expect(navs).toEqual(['/pages/bill/index', '/pages/coupons/index']);
     expect(page.data.tagCode).toBe('B108');
     expect(page.data.billTotal).toBe('¥188.00');
     expect(page.data.pendingCount).toBe(1);
@@ -151,7 +160,8 @@ describe('v0.6.1 行程中心（在店手牌 + 我的预约三态筛选 + 二期
 
     // 二期功能诚实引导入口：不造假数据，弹层提示暂未线上开放并提供客服/电话快捷动作
     for (const key of ['bands', 'parking', 'fastout', 'extend']) {
-      page.onPhase2Tap!({ currentTarget: { dataset: { key } } });
+      await page.onPhase2Tap!({ currentTarget: { dataset: { key } } });
+      expect(page.data.parkingInfo).toBe(key === 'parking' ? '最多免 3 小时 · 本营业日已登记' : '');
       expect(page.data.phase2Open).toBe(true);
       expect(String(page.data.phase2Desc)).toContain('暂未线上开放');
     }
@@ -160,6 +170,117 @@ describe('v0.6.1 行程中心（在店手牌 + 我的预约三态筛选 + 二期
     page.onSupport!();
     expect(page.data.phase2Open).toBe(false);
     expect(navs).toContain('/pages/support/index');
+    page.onHide!();
+    expect(page.data.sessions).toEqual([]);
+    expect(page.data.parkingInfo).toBe('');
+  });
+
+  it('手牌与预约绑定版本不符时只再查一次，不显示错误会员的服务或金额', async () => {
+    const bill = vi.fn(() => ({ status: 200, data: { open: true, bindVersion: 1, sessions: [{ itemName: '旧服务' }], total: 500 } }));
+    const { page } = await mountPage('../src/pages/trip/index', {
+      '/v1/food/bill': bill,
+      '/v1/bookings': { status: 200, data: { bindVersion: 3, bound: true } },
+    });
+    await page.load!();
+    await vi.waitFor(() => expect(page.data.state).toBe('error'));
+    expect(bill).toHaveBeenCalledTimes(2);
+    expect(page.data.sessions).toEqual([]);
+    expect(page.data.billTotal).toBe('');
+  });
+
+  it('首页带时间预选和手选时段只补充可约技师的当前状态，切换包房不保留', async () => {
+    const startsAt = '2027-01-03T11:30:00Z';
+    const other = '2027-01-03T12:00:00Z';
+    const { page } = await mountPage('../src/pages/booking/index', {
+      '/v1/bookings': { status: 200, data: {
+        canBook: true, items: [{ id: 1 }], spaces: [{ id: 2 }], dates: ['2027-01-03'], durations: [120],
+      } },
+      '/v1/bookings/slots?kind=technician&date=2027-01-03&itemId=1': { status: 200, data: [
+        { startsAt, free: 1, technicians: [{ id: 4, techNo: 'B1' }] },
+        { startsAt: other, free: 1, technicians: [{ id: 5, techNo: 'B2' }] },
+      ] },
+      '/v1/bookings/live': { status: 200, data: {
+        refreshSeconds: 30, technicians: [
+          { id: 4, status: 'busy', freeInMinutes: 15, skillTags: ['肩颈'] },
+          { id: 5, status: 'idle', freeInMinutes: null, skillTags: [] },
+        ],
+      } },
+    });
+    page.onLoad!({ time: '19:30' });
+    page.onShow!();
+    await vi.waitFor(() => expect(page.data.techs).toEqual([{ id: 4, label: 'B1 号', now: '忙碌 · 本次服务约剩 15 分钟', skills: '肩颈' }]));
+    expect(page.data.slot).toBe(startsAt);
+    page.onSlot!({ currentTarget: { dataset: { at: other } } });
+    await vi.waitFor(() => expect(page.data.techs).toEqual([{ id: 5, label: 'B2 号', now: '当前空闲', skills: '' }]));
+    page.onKind!({ currentTarget: { dataset: { kind: 'space' } } });
+    expect(page.data.techs).toEqual([]);
+    page.onHide!();
+  });
+
+  it('切回预约页先清时段和技师，旧确认框不能提交刷新或改选后的预约，重选后只发一次', async () => {
+    const startsAt = '2027-01-03T11:30:00Z';
+    const other = '2027-01-03T12:00:00Z';
+    const technicians = [{ id: 2, techNo: 'A2' }, { id: 3, techNo: 'A3' }];
+    const submitted: unknown[] = [];
+    const { page } = await mountPage('../src/pages/booking/index', {
+      '/v1/bookings': (body) => {
+        if (body && typeof body === 'object' && 'clientKey' in body) {
+          submitted.push(body);
+          return { status: 201, data: { booking: {
+            id: 1, title: '揉肩 · A2 号技师', kind: 'technician', status: 'pending', startsAt, endsAt: other, guests: 1,
+          } } };
+        }
+        return { status: 200, data: {
+          bindVersion: 1, canBook: true, items: [{ id: 1, name: '揉肩' }], spaces: [], dates: ['2027-01-03'], durations: [],
+          rules: { cancelLeadMinutes: 60, noShowMinutes: 30 },
+        } };
+      },
+      '/v1/bookings/slots?kind=technician&date=2027-01-03&itemId=1': { status: 200, data:
+        [startsAt, other].map((at) => ({ startsAt: at, free: 2, technicians })),
+      },
+      '/v1/bookings/live': { status: 200, data: { refreshSeconds: 30, technicians: [] } },
+    });
+    const modals: { content: string; success: (r: { confirm: boolean }) => void }[] = [];
+    vi.stubGlobal('wx', { ...wx, showModal: (m: typeof modals[number]) => modals.push(m) });
+    const select = (at = startsAt, id = 2) => {
+      page.onSlot!({ currentTarget: { dataset: { at } } });
+      page.onTech!({ currentTarget: { dataset: { id } } });
+    };
+    const open = () => {
+      page.onSubmit!();
+      const modal = modals[modals.length - 1]!;
+      expect(modal.content).toContain('揉肩 · A2 号技师');
+      expect(modal.content).toContain('19:30');
+      return () => modal.success({ confirm: true });
+    };
+    page.onShow!();
+    await vi.waitFor(() => expect(page.data.slots).toHaveLength(2));
+    select();
+    const beforeHide = open();
+    page.onHide!();
+    page.onShow!();
+    page.onSubmit!();
+    expect(page.data).toMatchObject({ slot: '', technicianId: 0, techs: [], rawSlots: [] });
+    expect(modals).toHaveLength(1);
+    await vi.waitFor(() => expect(page.data.slots).toHaveLength(2));
+    select();
+    beforeHide();
+    const beforeTech = open();
+    select(startsAt, 3);
+    beforeTech();
+    select();
+    const beforeSlot = open();
+    select(other);
+    beforeSlot();
+    expect(page.data.busy).toBe(false);
+    expect(submitted).toHaveLength(0);
+    select();
+    const confirm = open();
+    confirm();
+    confirm();
+    await vi.waitFor(() => expect(page.data.state).toBe('done'));
+    expect(submitted).toEqual([expect.objectContaining({ itemId: 1, startsAt, technicianId: 2, bindVersion: 1 })]);
+    page.onHide!();
   });
 
   it('切离页面（onHide）、出错或迟到响应到达时不残留、不覆盖他人手牌与预约数据', async () => {
@@ -321,12 +442,13 @@ describe('v0.6.1 会籍中心、会员码双页签、价目快捷预约与券包
       },
     });
     page.onLoad!({ kind: 'technician', date: '2026-12-30', time: '21:00', guests: '3' });
-    await page.load!();
-    await new Promise((r) => setTimeout(r, 30));
+    page.onShow!();
+    await vi.waitFor(() => expect(page.data.slots).toHaveLength(2));
     expect(page.data.date).toBe('2026-12-30');
     expect(page.data.guests).toBe(3);
     // 2026-12-30T13:00:00.000Z 为北京时间 21:00
     expect(page.data.slot).toBe('2026-12-30T13:00:00.000Z');
     expect((page.data.techs as { label: string }[]).map((t) => t.label)).toEqual(['26 号']);
+    page.onHide!();
   });
 });

@@ -550,6 +550,11 @@ export async function buildGateway(deps: GatewayDeps): Promise<FastifyInstance> 
 
   // 预约（第三期 3d）：预约页与我的预约、可约时段、预约、结果不确定时确认作废、自己取消
   app.get('/v1/bookings', async (req, reply) => member(reply, 'GET', '/api/mp/bookings', openidOf(req)));
+  app.get('/v1/bookings/live', async (req, reply) => {
+    const openid = openidOf(req);
+    if (!slotLimit.take(`live:${openid}`)) throw TOO_MANY();
+    return member(reply, 'GET', '/api/mp/bookings/live', openid);
+  });
   app.get('/v1/bookings/slots', async (req, reply) => {
     const openid = openidOf(req);
     if (!slotLimit.take(`slot:${openid}`)) throw TOO_MANY();

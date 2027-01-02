@@ -1,0 +1,9 @@
+{
+  "name": "@yuzu/automator-jimp",
+  "private": true,
+  "main": "index.cjs",
+  "version": "1.0.0",
+  "dependencies": {
+    "jimp-modern": "npm:jimp@2.4.0"
+  }
+}

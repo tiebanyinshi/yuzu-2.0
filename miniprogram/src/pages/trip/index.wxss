@@ -83,27 +83,12 @@
   background-color: #5EE0B1;
   margin-right: 10rpx;
 }
-.band-tabs {
+.session-row {
   position: relative;
   z-index: 2;
-  display: flex;
-  margin-top: 22rpx;
-}
-.btab {
-  padding: 8rpx 20rpx;
-  margin-right: 12rpx;
-  border-radius: 999rpx;
-  font-size: 21rpx;
-  font-weight: 500;
-  background-color: rgba(251, 246, 238, 0.1);
-  color: rgba(250, 244, 232, 0.78);
-  border: 1px solid rgba(251, 246, 238, 0.16);
-}
-.btab.on {
-  background: linear-gradient(135deg, #F0D9AA 0%, #CCA464 100%);
-  color: #1E140D;
-  border-color: transparent;
-  font-weight: 700;
+  margin-top: 16rpx;
+  font-size: 28rpx;
+  word-break: break-all;
 }
 .pass-metrics {
   position: relative;
@@ -330,7 +315,7 @@
   color: #FAF4E8;
 }
 
-/* 一级高亮动作双卡：免费停车 + 0 秒预退房 */
+/* 停车与结账 */
 .fast-out-bar {
   display: flex;
   margin-top: 24rpx;

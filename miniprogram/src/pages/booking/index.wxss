@@ -61,6 +61,27 @@
   display: block;
   font-weight: 600;
 }
+.tech-heading {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  margin-bottom: 16rpx;
+}
+.tech-choice {
+  min-width: 0;
+  word-break: break-all;
+  padding: 16rpx;
+}
+.tech-now,
+.tech-skills {
+  display: block;
+  margin-top: 6rpx;
+  font-size: 26rpx;
+  color: var(--ink-soft);
+}
+.tech-now {
+  color: var(--wood-dark);
+}
 .chips-row {
   display: flex;
   flex-wrap: wrap;
