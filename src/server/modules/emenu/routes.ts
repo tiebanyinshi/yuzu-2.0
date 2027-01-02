@@ -32,7 +32,8 @@ import { abandonEmenuOrder, checkEmenuTable, emenuGuest, emenuImage, emenuMenu, 
 import { clearOrderPin, orderPinStatus, resolveWaiter, setOrderPin } from './pins';
 import { copyMenu, createMenu, fillMenu, importMenu, menuWork, menuZones, swapMenuDish, updateMenu } from './menus';
 import { loadMenus, tabletMenuId } from './tablet-menu';
-import { tabletMenuById, tabletMenus, tabletResume, tabletTables } from './tablet-tables';
+import { tabletMenuById, tabletMenus, tabletTables, tabletZones } from './tablet-tables';
+import { tabletOrdered, tabletResume, verifySeat } from './tablet-seat';
 import { tabletClearTable, tabletEditTable, tabletOpenTable } from './tablet-open';
 import { brandFontStatus, readBrandFont } from './fonts';
 import type { BrandFontStatus } from '@shared/emenu-brand-font';
@@ -69,13 +70,27 @@ export function registerEmenuRoutes(app: FastifyInstance, deps: Deps) {
       return emenuMenu(tx, deps, req.actor, { ...(menu === undefined ? {} : { menuId: menu }), ...(table ? { table } : {}) });
     });
   });
-  // 第 E3 批（MU10、MU12）：这一餐能选的菜单；选桌页（这份菜单所在位置的桌与状态）
+  // 平板免密选区点单（店主 2027-01-02，docs/EMENU_BUFFET_DRINKS.md 第 4.4 节）：选区域、选桌、填手牌都不用密码、都只读；
+  // 手牌只露末两位，不带谁点了什么。下单那一步才要点单密码
+  app.get('/api/emenu/zones', { preHandler: tablet }, async () => readSnapshot(sql, (tx) => tabletZones(tx, deps)));
+  // ?menu= 与 /menus 留给升级时还开着的旧页面
   app.get('/api/emenu/menus', { preHandler: tablet }, async () => readSnapshot(sql, (tx) => tabletMenus(tx, deps)));
   app.get('/api/emenu/tables', { preHandler: tablet }, async (req) => {
-    const { menu } = parse(z.object({ menu: z.coerce.number('请先选菜单').int().positive('请先选菜单') }), req.query ?? {});
-    return readSnapshot(sql, (tx) => tabletTables(tx, menu));
+    const q = parse(
+      z
+        .object({ zone: z.coerce.number('请先选区域').int().positive('请先选区域').optional(), menu: z.coerce.number('请先选菜单').int().positive('请先选菜单').optional() })
+        .refine((v) => v.zone !== undefined || v.menu !== undefined, '请先选区域'),
+      req.query ?? {},
+    );
+    return readSnapshot(sql, (tx) => tabletTables(tx, q.zone !== undefined ? { zoneId: q.zone } : { menuId: q.menu! }));
   });
-  // 平板手牌开台（第 E3 批第三步，MU18）：客人在欢迎页填好手牌、人数，门店系统核对通过的这一刻开台
+  app.get('/api/emenu/guest/verify', { preHandler: tablet }, async (req) => readSnapshot(sql, (tx) => verifySeat(tx, req.query ?? {})));
+  // 看已下单：总是要服务员的点单密码（MX5），不看「点单密码」开关
+  app.post('/api/emenu/ordered', { preHandler: tablet }, async (req) => {
+    await resolveWaiter(deps, (req.body as { pin?: unknown } | null)?.pin, req.actor, req.ip);
+    return readSnapshot(sql, (tx) => tabletOrdered(tx, req.body));
+  });
+  // 平板手牌开台（第 E3 批第三步，MU18）：2027-01-02 起新页面在下单那一刻才开台（core.ts），这条留给升级时还开着的旧页面
   app.post('/api/emenu/tables/:id/open', { preHandler: tablet }, async (req) => tabletOpenTable(deps, parse(idParam, req.params).id, req.body, ctxOf(req)));
   // 选桌页清台（MU21）：服务员的点单密码，撤掉这张桌的手牌开台
   app.post('/api/emenu/tables/:id/clear', { preHandler: tablet }, async (req) => {
@@ -83,7 +98,7 @@ export function registerEmenuRoutes(app: FastifyInstance, deps: Deps) {
     const { pin } = parse(z.object({ pin: z.string('请输入点单密码').optional() }).passthrough(), req.body ?? {});
     return tabletClearTable(deps, id, req.body, ctxOf(req), () => resolveWaiter(deps, pin, req.actor, req.ip));
   });
-  // 选桌页改人数、换手牌（MU20，换手牌只在下第一单之前）：服务员的点单密码
+  // 选桌页改人数（自助桌也能改）、换手牌（MU20，只在下第一单之前）：服务员的点单密码
   app.post('/api/emenu/tables/:id/edit', { preHandler: tablet }, async (req) => {
     const { id } = parse(idParam, req.params);
     const { pin } = parse(z.object({ pin: z.string('请输入点单密码').optional() }).passthrough(), req.body ?? {});
@@ -102,7 +117,7 @@ export function registerEmenuRoutes(app: FastifyInstance, deps: Deps) {
     assertOrderOrigin(req);
     return placeEmenuOrder(deps, req.body, ctxOf(req));
   });
-  // 离开电子菜单前核对一位点单的同事（8.1.15，TC5）：后台开了「点单密码」时，平板上的「返回工作台」「退出登录」先过这一步。
+  // 离开电子菜单前核对一位点单的同事（8.1.15，TC5；店主 2027-01-02 MX5 起不看开关，总是要）：平板上的「返回工作台」「退出登录」先过这一步。
   // 与下单同一套密码、同一份限次（错多了锁，按这台平板登录的账号记）；只核对、不写业务数据
   app.post('/api/emenu/staff-check', { preHandler: tablet }, async (req) => {
     const waiter = await resolveWaiter(deps, (req.body as { pin?: unknown } | null)?.pin, req.actor, req.ip);

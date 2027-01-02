@@ -2,9 +2,9 @@
  * 点单页：这一单送到哪张桌、餐厅的菜要不要先选桌（试营业前排查，2026-12-31）。和服务端 prepareDiningOrder 一个口径：
  *   · 平板刷手牌开的台：选了这张手牌，菜记在手牌上、送到那张桌（下单带 tagTable，服务端核对还是那次开台）；
  *   · 没开台的手牌点餐厅的菜要先选桌（SM17）：加这道菜的时候就问桌号，不等整单提交了才被拒、把饮品一起带下水；
- *   · 送到客房、房间点单不算；娱乐部在餐厅只点酒水，不用选桌（issue #1230）。
+ *   · 餐厅的酒水谁点都不用选桌，记在手牌上（店主 2027-01-02 MX14，原来只有娱乐部可以，issue #1230）；送到客房、房间点单不算。
  */
-import type { DiningGuest, MenuDish, TablesBoard } from '@shared/dining';
+import { isRestaurantDrinkSlot, type DiningGuest, type MenuDish, type TablesBoard } from '@shared/dining';
 import { ORDER_SWITCHES } from '@shared/room-orders';
 import { cn } from '../../lib/utils';
 import type { useToast } from '../../components/Toast';
@@ -21,7 +21,8 @@ export interface SeatRules {
   toRoom: boolean;
 }
 /** 点给手牌、又不是送房间的：这时才论桌 */
-const byTag = (t: Target | null, c: SeatRules): DiningGuest | null => (t?.kind === 'guest' && c.tablesOn && !c.drinksOnly && !t.room && !t.g.deliverRoom && !(c.toRoom && t.g.roomNo) ? t.g : null);
+export const inDining = (t: Target | null, c: SeatRules): DiningGuest | null => (t?.kind === 'guest' && c.tablesOn && !t.room && !t.g.deliverRoom && !(c.toRoom && t.g.roomNo) ? t.g : null);
+const byTag = (t: Target | null, c: SeatRules): DiningGuest | null => (c.drinksOnly ? null : inDining(t, c));
 
 /** 这一单送到哪张桌（这张手牌开着的台）；没开台、送房间的为 null */
 export const seatOf = (t: Target | null, c: SeatRules): NonNullable<DiningGuest['table']> | null => byTag(t, c)?.table ?? null;
@@ -30,7 +31,9 @@ export const lacksSeat = (t: Target | null, c: SeatRules): boolean => {
   const g = byTag(t, c);
   return !!g && !g.table;
 };
-export const isTableDish = (d: Pick<MenuDish, 'outlet'> | null) => d?.outlet === 'restaurant';
+type Slot = Pick<MenuDish, 'outlet'> & { group?: string };
+/** 要先选桌的：餐厅的菜。餐厅的酒水不用（和服务端 dishesNeedingTable 一个口径；临时项目没有小分类，算菜） */
+export const isTableDish = (d: Slot | null) => d?.outlet === 'restaurant' && !isRestaurantDrinkSlot({ outlet: d.outlet, group: d.group ?? '' });
 /** 点给谁：「桌 A01」「房 301（手牌 A8062）」「手牌 A8062 · 桌 A05」（平板开着台、这一单送过去的）；还没选为空 */
 export const whoText = (t: Target | null, seat: { name: string } | null): string =>
   !t ? '' : t.kind === 'table' ? `桌 ${t.name}` : t.room ? `房 ${t.room.code}（手牌 ${t.g.tagCode}）` : `手牌 ${t.g.tagCode}${seat ? ` · 桌 ${seat.name}` : ''}`;
@@ -112,11 +115,13 @@ export async function askSeat(o: {
 }
 
 /** 单里有那间房没开放的几处的菜：下了会被拒，下单键上写为什么、该怎么点（试营业前排查，2026-12-31）；下得了的为 null */
-export function closedProblem(t: { kind: 'guest'; g: RoomGuest } | { kind: 'table' } | null, lines: readonly { dish: Pick<MenuDish, 'outlet'> | null }[]): string | null {
+export function closedProblem(t: { kind: 'guest'; g: RoomGuest } | { kind: 'table' } | null, lines: readonly { dish: Slot | null }[]): string | null {
+  // 单里餐厅的都是酒水：改敲手牌就能下，不用选桌
+  const food = lines.some((l) => isTableDish(l.dish));
   const c =
     t?.kind === 'guest'
       ? closedText(
-          t.g,
+          food ? t.g : { ...t.g, roomClosed: t.g.roomClosed?.map((x) => ({ ...x, byTag: true })) },
           ORDER_SWITCHES.filter((o) => lines.some((l) => l.dish?.outlet === o)),
         )
       : null;
@@ -149,7 +154,7 @@ export function SeatLine(p: {
   if (p.lacks)
     return (
       <p className="mt-1.5 text-[12.5px] text-ink-3" data-testid="order-no-seat">
-        这张手牌没有开台：点餐厅的菜会先问坐哪桌
+        这张手牌没有开台：点餐厅的菜会先问坐哪桌，酒水直接记手牌
       </p>
     );
   if (!p.open) return null;

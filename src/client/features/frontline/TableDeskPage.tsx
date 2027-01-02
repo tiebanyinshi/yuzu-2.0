@@ -63,6 +63,7 @@ import { FRONTLINE_PATHS } from './frontlinePaths';
 import { orderCardLookup } from './orderDeskCard';
 import { addonsUnder, heldIn, rushOf, servedText, servePlan, serveRow } from './tableDeskAddons';
 import { buildTableDetailView } from './tableDeskDetail';
+import { TagDrinksBox } from './tableDeskDrinks';
 import { TableAskPanel, useStrictAsk } from './tableDeskAsk';
 import { usePinPrompt } from './deskMember';
 import {
@@ -556,7 +557,7 @@ export function TableDeskPage() {
     let main: string | null = null;
     // 点单页带来的手牌：先填好，直接回车就挂它；挂不上的说原因、不再填
     let ready = carried.current?.tableId === t.id && performance.now() < carried.current.until ? carried.current.tag : '';
-    // 自助桌不问主牌：菜不收钱，平板上只填桌号就能点
+    // 自助桌不问主牌：菜不收钱；酒水另收费，点的时候再刷手牌
     if (mode === 'tag' && !buffet) {
       let err = '';
       // 没有手牌的客人（只来吃饭的）：空着回车两次就开台，免得手快多按一下就漏了主牌
@@ -611,7 +612,7 @@ export function TableDeskPage() {
       if (!d) return;
       carried.current = null;
       locate(t);
-      if (d.kind === 'buffet') return say(`${t.name} 已开台（自助），${guests} 位`, '自助桌的菜不收钱、不结账；平板上只填桌号就能点 · 吃完按 F9 清台', t.id);
+      if (d.kind === 'buffet') return say(`${t.name} 已开台（自助），${guests} 位`, '自助菜品不收钱、不结账；酒水另收费，记客人手牌 · 吃完按 F9 清台', t.id);
       say(
         `${t.name} 已开台，${guests} 位`,
         main
@@ -1259,6 +1260,7 @@ export function TableDeskPage() {
             >
               {s && !detail && detailQ.isError && <Notice tone="error" title={`明细没取到：${errorMessage(detailQ.error)}`} className="mt-2" />}
               {s && !detail && detailQ.isPending && <Skeleton className="mt-2 h-20" />}
+              <TagDrinksBox drinks={detail?.tagDrinks} />
             </DetailBox>
           ) : (
             <div className="rounded-[14px] border border-line bg-card px-4 py-3" data-testid="tables-detail">

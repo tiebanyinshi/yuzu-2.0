@@ -44,12 +44,20 @@ export interface TableSession {
   tagCode: string;
   tableName: string;
   guests: number;
-  /** 只填桌号的：下单前核对桌号时门店系统答的时刻（checkedAt），下单时带回 seenAt（#332）；断网的、带手牌的没有 */
+  /** 核对手牌与桌时门店系统答的时刻（checkedAt）与桌台版本，下单时原样带回（#332）：这之后清过台、换过台的不记。断网的没有 */
   seenAt?: string;
   tableRevision?: string;
   /** 平板开台（第 E3 批）：服务员这一餐选的菜单、交给客人的那一刻（下单时带回，到了下一餐照旧点完这一单） */
   menuId?: number;
   menuSince?: string;
+  /** 店主 2027-01-02（docs/EMENU_BUFFET_DRINKS.md）：选桌页点的那张桌。核对手牌、看已下单用它；断网点餐的没有 */
+  tableId?: number;
+  /** 桌在哪个区域（确认框里写） */
+  zone?: string;
+  /** 自助桌：酒水另收费、别的菜 ¥0 */
+  buffet?: boolean;
+  /** 进来时这张桌已经开着：人数照桌上记的，确认框里不给改。没开的下单那一刻按确认框里的人数开台（MX3、MX11） */
+  tableOpen?: boolean;
 }
 
 interface SavedState {
@@ -68,12 +76,19 @@ const PENDING_KEY = 'yuzu.emenu.pending.v1';
 const read = <T>(key: string) => readLocalJson(key) as T | null;
 
 const write = (key: string, value: unknown): boolean => writeLocal(key, value === null ? null : JSON.stringify(value));
+const isObject = (x: unknown): x is Record<string, unknown> => typeof x === 'object' && x !== null && !Array.isArray(x);
 
 /** 这一次点餐：maxIdleMs 之内动过的才要（0 为不限）；格式不对的当没有 */
 export function loadState(maxIdleMs: number): SavedState | null {
   const s = read<SavedState>(STATE_KEY);
   if (!s || typeof s.session?.visitId !== 'number' || typeof s.session.tagCode !== 'string' || !Array.isArray(s.cart)) return null;
   if (maxIdleMs > 0 && Date.now() - (s.touchedAt ?? 0) > maxIdleMs) return null;
+  // 升级前（2027-01-02 以前）存下的没有桌台编号，核对不了手牌与桌：菜按桌留着，回选桌页重新点这张桌再拿回来。断网点餐的本来就没有
+  if (s.session.visitId > 0 && s.session.tableId === undefined) {
+    parkCart(s.session.tableName, s.session.visitId, s.cart, { ...EMPTY_REMARK, ...s.remark });
+    write(STATE_KEY, null);
+    return null;
+  }
   return { session: s.session, cart: s.cart.filter((l) => l && l.quantity > 0), remark: { ...EMPTY_REMARK, ...s.remark }, lang: s.lang === 'en' ? 'en' : 'zh', touchedAt: s.touchedAt };
 }
 
@@ -118,21 +133,29 @@ export function loadAnyDeskOp(kind: DeskOpKind): DeskOp | null {
 }
 export const dropDeskOp = (kind: DeskOpKind) => void write(opKeyOf(kind), null);
 
-/** 平板开台（第 E3 批）：这台平板这一餐选的菜单、选桌页上次点的分区 */
+/** 选桌页记在这台平板上的（店主 2027-01-02「自动记住本台平板上次选的区域」）：上次选的区域、每个区域这一餐选的菜单、上次点的首字母分区 */
 export interface DeskState {
-  menuId: number | null;
-  menuName: string;
-  meal: string | null;
+  zoneId: number | null;
+  /** 有两份以上菜单的区域选了哪一份（键是区域编号）：换了一餐就不认，重新选 */
+  picks: Record<string, { menuId: number; meal: string }>;
   group: string;
 }
-const DESK_KEY = 'yuzu.emenu.desk.v1';
-export const loadDesk = (): DeskState => ({ menuId: null, menuName: '', meal: null, group: '', ...read<Partial<DeskState>>(DESK_KEY) });
+/** 升级前那一份（v1）记的是菜单，不认，从头选区域 */
+const DESK_KEY = 'yuzu.emenu.desk.v2';
+export function loadDesk(): DeskState {
+  const d = read<Partial<DeskState>>(DESK_KEY);
+  const picks: DeskState['picks'] = {};
+  for (const [zone, p] of Object.entries(isObject(d?.picks) ? d.picks : {})) {
+    if (isObject(p) && typeof p.menuId === 'number' && typeof p.meal === 'string') picks[zone] = { menuId: p.menuId, meal: p.meal };
+  }
+  return { zoneId: typeof d?.zoneId === 'number' ? d.zoneId : null, picks, group: typeof d?.group === 'string' ? d.group : '' };
+}
 export const saveDesk = (patch: Partial<DeskState>) => void write(DESK_KEY, { ...loadDesk(), ...patch });
 export const rememberTable = (name: string) => void write(TABLE_KEY, name);
 
 /**
- * 没下单的菜按桌留在这台平板上 3 小时（MU23）：客人页没人动锁回选桌页、服务员结束这一次点餐时存下；
- * 服务员再点到这张桌（同一拨客人：同一张手牌，自助桌按桌）接着点时拿回来。换一台平板看不到
+ * 没下单的菜按「桌 + 手牌」留在这台平板上 3 小时（MU23；店主 2027-01-02 起按手牌，同一张自助桌几位客人各留各的）：
+ * 返回选桌页、没人动自动回去时存下；同一张手牌再进这张桌时拿回来。换一台平板看不到
  */
 interface ParkedCart {
   table: string;
@@ -149,25 +172,36 @@ const loadParked = (): ParkedCart[] => {
   return Array.isArray(list) ? list.filter((p) => p && typeof p.table === 'string' && Array.isArray(p.cart) && Date.now() - (p.at ?? 0) < PARKED_MS) : [];
 };
 export function parkCart(table: string, visitId: number, cart: CartLine[], remark: Remark): void {
-  const rest = loadParked().filter((p) => !sameTable(p.table, table));
+  const rest = loadParked().filter((p) => !(sameTable(p.table, table) && p.visitId === visitId));
   write(PARKED_KEY, cart.length ? [...rest, { table, visitId, cart, remark, at: Date.now() }] : rest);
 }
 /**
- * 拿回这张桌留着的菜（拿了就从平板上去掉）。换了一拨客人的不给、扔掉：手牌不同；或者这张桌现在这次开台是存下以后才开的
- * （清过台重新开——自助桌每拨客人都没有手牌，只能看开台时刻，#646 审查 P1）。不知道开台时刻的也不给
+ * 拿回这位客人在这张桌留着的菜（拿了就从平板上去掉）。认手牌：同一次来访就是同一位客人，桌还没开台、清过台重新坐下都给。
+ * 断网点餐没有手牌（visitId 为 0），只能看开台时刻：这张桌现在这次开台是存下以后才开的，不给（#646 审查 P1）
  */
 export function takeParked(table: string, visitId: number, openedAt: string | null): { cart: CartLine[]; remark: Remark } | null {
   const all = loadParked();
-  const hit = all.find((p) => sameTable(p.table, table));
+  const hit = all.find((p) => sameTable(p.table, table) && p.visitId === visitId);
   if (!hit) return null;
   write(
     PARKED_KEY,
     all.filter((p) => p !== hit),
   );
   const opened = openedAt ? new Date(openedAt).getTime() : NaN;
-  const same = hit.visitId === visitId && Number.isFinite(opened) && opened <= hit.at;
+  const same = visitId > 0 || (Number.isFinite(opened) && opened <= hit.at);
   return same ? { cart: hit.cart, remark: hit.remark ?? EMPTY_REMARK } : null;
 }
+/** 这张桌清了台：留着的菜都扔掉（上一拨客人的） */
+export const dropParked = (table: string): void =>
+  void write(
+    PARKED_KEY,
+    loadParked().filter((p) => !sameTable(p.table, table)),
+  );
+/** 选桌页上「未下单 N 道」：这张桌在这台平板上留着几道（几张手牌的加在一起） */
+export const parkedCount = (table: string): number =>
+  loadParked()
+    .filter((p) => sameTable(p.table, table))
+    .reduce((n, p) => n + p.cart.reduce((k, l) => k + l.quantity, 0), 0);
 
 // ───────────────────────── 结果待确认 ─────────────────────────
 
@@ -299,8 +333,7 @@ export interface QueuedOrder {
 const QUEUE_KEY = 'yuzu.emenu.queue.v1';
 const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 const BODY_KEYS = new Set(['clientKey', 'visitId', 'tagCode', 'tableName', 'guests', 'lines', 'avoid', 'serve', 'customNote', 'expectedTotal', 'queuedAt']);
-const LINE_KEYS = new Set(['itemId', 'quantity', 'methods', 'addonOf', 'swaps']);
-const isObject = (x: unknown): x is Record<string, unknown> => typeof x === 'object' && x !== null && !Array.isArray(x);
+const LINE_KEYS = new Set(['itemId', 'quantity', 'methods', 'addonOf', 'swaps', 'note']);
 const intIn = (x: unknown, min: number, max = Number.MAX_SAFE_INTEGER) => Number.isInteger(x) && (x as number) >= min && (x as number) <= max;
 const strings = (x: unknown) => Array.isArray(x) && x.every((v) => typeof v === 'string');
 const lineOk = (l: unknown) =>
@@ -310,6 +343,7 @@ const lineOk = (l: unknown) =>
   intIn(l.quantity, 1) &&
   (l.methods === undefined || strings(l.methods)) &&
   (l.addonOf === undefined || intIn(l.addonOf, 0)) &&
+  (l.note === undefined || typeof l.note === 'string') &&
   (l.swaps === undefined || (Array.isArray(l.swaps) && l.swaps.every((w) => isObject(w) && Object.keys(w).length === 2 && intIn(w.from, 1) && intIn(w.to, 1))));
 
 /**

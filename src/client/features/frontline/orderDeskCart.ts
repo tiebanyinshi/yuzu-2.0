@@ -5,8 +5,10 @@
 //     对不上的不放回（不会把菜挂到别人头上）；换了账号、过了 4 小时不放回；存不了、读不了只是不记住。
 import { useEffect, useRef } from 'react';
 import type { DiningGuest, MenuDish } from '@shared/dining';
-import type { DishSwapChoice } from '@shared/dishes';
+import { comboChoice, methodsExtra, type DishSwapChoice } from '@shared/dishes';
+import { weighedAmount } from '@shared/dish-price-mode';
 import { formatYuan } from '@shared/money';
+import { methodOptionsOf } from '../dining/DishOptionsDialog';
 import { isCustomItem, type CustomItem } from './orderDeskCustom';
 import { isRoomSpot, type RoomSpot } from './orderDeskRoom';
 
@@ -55,6 +57,13 @@ export const cartNames = (cart: readonly Pick<CartLine, 'dishId' | 'quantity' | 
     .join('、');
 
 // ───────────── 客人要付多少 ─────────────
+
+/** 一行的单价（和服务端同样算）：时价按填的价；称重按每斤单价 × 斤数；其余按售价 + 做法加价 + 换菜差价 */
+export const unitOf = (l: CartLine, d: MenuDish | null) => {
+  if (!d) return 0;
+  const base = d.priceMode === 'open' && l.customPrice ? l.customPrice : d.priceMode === 'weight' && l.weight ? weighedAmount(l.customPrice ?? d.price, l.weight) : d.price;
+  return base + methodsExtra(methodOptionsOf(d), l.methods ?? []) + comboChoice(d.combo ?? [], l.swaps).extra;
+};
 
 /**
  * 开了「果吧免费供应」，果吧的这一行客人不用付（试营业前排查，2026-12-31）：服务端照售价记账、同一笔里折成 0（dining-meals.ts 的

@@ -1084,6 +1084,8 @@ export const ALL_MIGRATIONS: readonly string[] = [
   '1202_cup_label_station_printers_validate.sql',
   '1203_sourcing_quote_images.sql',
   '1204_sourcing_quote_images_validate.sql',
+  '1205_emenu_buffet_drinks.sql',
+  '1206_emenu_buffet_drinks_validate.sql',
 ];
 
 /** 从 first（含）起到最后一个迁移：升级用例从某个版本的库升级时应该应用的迁移 */

@@ -1,11 +1,11 @@
 // 电子菜单第 E3 批第三步「平板手牌开台」（店主 2026-12-14 MU6「就是系统里的开台」、MU18、MU21，docs/EMENU_MENUS.md 第 7 节，迁移 919）：
-//   · 开台：服务员在选桌页点空桌、填人数（收费区的桌顺手填客人的手牌；店主 2026-12-16 MU43，原来是客人在欢迎页填），
-//     门店系统核对通过的这一刻开台（MU18），再把平板交给客人。
-//     收费区的桌是手牌开台（table_sessions.kind = tag，连上那张手牌的来访）：桌台账单不记菜，菜照旧记在手牌上、离店一起结；
-//     收银桌台看板显示「用餐中 · 手牌 · 人数」（guest_label 写手牌号）。自助餐区的桌照旧是自助桌（不带手牌）。
-//   · 清台（MU21）：服务员在选桌页清台 = 撤掉这次手牌开台（桌台账单是空的）；收银桌台页 F9 也行（MU37）。
-//     自助桌也能在选桌页清（MU41），还有没上的菜的不清、到收银桌台页处理。
-// 写入照 docs/LOCKING.md「平板手牌开台」：操作编号 → 桌台 FOR UPDATE →（手牌开台）来访 FOR SHARE → 建账单与开台。
+// 平板选桌页上动开台的几样，都要服务员的点单密码（路由里核对），同一个编号原样重提拿回原结果。
+//   · 清台（MU21）：手牌开台 = 撤掉这次开台（桌台账单是空的，菜在手牌上）；收银桌台页 F9 也行（MU37）。自助桌也能清（MU41），
+//     还有没上的菜的不清、到收银桌台页处理。自助桌上另收费的酒水在客人手牌上，清台不动它（店主 2027-01-02 MX6）；
+//   · 改人数、换手牌（MU20）：换手牌只在收费区的桌、这次开台还没下过单时；自助桌只改人数（MX11）；
+//   · 开台：店主 2027-01-02（MX3）起新页面在下单那一刻才开台（core.ts 的 seatForOrder），tabletOpenTable 留给升级时还开着的旧页面。
+//     收费区的桌是手牌开台（table_sessions.kind = tag，连上那张手牌的来访），自助餐区的桌是自助桌。
+// 写入照 docs/LOCKING.md「平板手牌开台」：操作编号 → 桌台 FOR UPDATE → 开台 → 来访，与平板下单同一个方向。
 
 import { z } from 'zod';
 import { EMENU_MAX_GUESTS } from '@shared/emenu';
@@ -193,8 +193,9 @@ const EditInput = z
   .refine((v) => (v.visitId === undefined) === (v.tagCode === undefined), '换手牌要带手牌号');
 
 /**
- * 选桌页改人数、换手牌（第 E3 批，MU20）：都在锁着的选桌页里、服务员点单密码（只在第一次核对，原样重提先查回）。
- * 换手牌只在这次开台下第一单之前——下过单的菜已经记在原来那张手牌上。锁：编号 → 桌台 → 这次开台 →（换手牌）新手牌来访 FOR SHARE
+ * 选桌页改人数、换手牌（第 E3 批，MU20）：服务员点单密码（只在第一次核对，原样重提先查回）。自助桌只能改人数（店主 2027-01-02 MX11）：
+ * 哪张手牌都能在上面点，不用换。收费区的桌换手牌只在这次开台下第一单之前——下过单的菜已经记在原来那张手牌上。
+ * 锁：编号 → 桌台 → 这次开台 →（换手牌）来访
  */
 export async function tabletEditTable(
   deps: Deps,
@@ -202,7 +203,7 @@ export async function tabletEditTable(
   raw: unknown,
   ctx: OpContext,
   authorize: () => Promise<Actor>,
-): Promise<{ tableName: string; guests: number; tag: { visitId: number; code: string } }> {
+): Promise<{ tableName: string; guests: number; tag: { visitId: number; code: string } | null }> {
   const input = parse(EditInput, raw);
   const { clientKey: key, ...payload } = input;
   const requestHash = hashRequest({ action: 'tablet_edit', tableId, ...payload });
@@ -211,9 +212,10 @@ export async function tabletEditTable(
     const at = ctx.at ?? new Date();
     const waiter = await authorize();
     const t = await lockTableForOpen(tx, tableId);
-    const [s] = await tx<{ id: number; sessionNo: string; tableId: number; status: string; kind: string; guests: number; visitId: number; openedAt: string }[]>`
+    const [s] = await tx<{ id: number; sessionNo: string; tableId: number; status: string; kind: string; guests: number; visitId: number | null; openedAt: string }[]>`
       SELECT id, session_no, table_id, status, kind, guests, visit_id, opened_at FROM table_sessions WHERE id = ${input.sessionId} AND store_id = ${currentStoreId()} FOR UPDATE`;
-    if (!s || Number(s.tableId) !== t.id || s.kind !== 'tag') throw conflict('TABLE_NOT_DINING', `桌「${t.name}」没有这次平板手牌开的台，请刷新选桌页`);
+    if (!s || Number(s.tableId) !== t.id || s.kind === 'regular') throw conflict('TABLE_NOT_DINING', `桌「${t.name}」没有这次平板能改的台，请刷新选桌页`);
+    if (s.kind === 'buffet' && input.visitId !== undefined) throw conflict('TAG_NOT_BOUND', `桌「${t.name}」是自助桌，不用换手牌：直接用那张手牌继续点就行，酒水记在点的那张上`);
     if (s.status !== 'open') throw conflict('TABLE_CHANGED', `桌「${t.name}」的这拨客人已经清台了，请刷新选桌页`);
     const patch: { guests?: number; visitId?: number; code?: string } = {};
     if (input.guests !== undefined && input.guests !== s.guests) patch.guests = input.guests;
@@ -222,7 +224,7 @@ export async function tabletEditTable(
       // 先锁原来那张手牌的来访（平板带手牌下单也锁它）：正在下的第一单等它提交了再数，数得到（#643 审查 P1）
       await tx`SELECT id FROM visits WHERE id = ${s.visitId} FOR UPDATE`;
       const [cnt] = await tx<{ n: number }[]>`
-        SELECT count(*)::int AS n FROM emenu_orders WHERE visit_id = ${s.visitId} AND created_at >= ${s.openedAt}`;
+        SELECT count(*)::int AS n FROM emenu_orders WHERE visit_id = ${s.visitId} AND table_session_id IS NULL AND created_at >= ${s.openedAt}`;
       const n = cnt?.n ?? 0;
       if (n > 0) throw conflict('TAG_LOCKED', `桌「${t.name}」已经下过 ${n} 单，菜记在原来那张手牌上，不能换手牌：请清台后用新手牌重新开台`);
       const [v] = await tx<{ status: string; code: string }[]>`
@@ -261,9 +263,9 @@ export async function tabletEditTable(
     });
     return Number(s.id);
   });
-  const [r] = await deps.sql<{ tableName: string; guests: number; visitId: number; code: string }[]>`
+  const [r] = await deps.sql<{ tableName: string; guests: number; visitId: number | null; code: string | null }[]>`
     SELECT d.name AS table_name, s.guests, s.visit_id, h.code
-      FROM table_sessions s JOIN dining_tables d ON d.id = s.table_id JOIN visits v ON v.id = s.visit_id JOIN hand_tags h ON h.id = v.tag_id
+      FROM table_sessions s JOIN dining_tables d ON d.id = s.table_id LEFT JOIN visits v ON v.id = s.visit_id LEFT JOIN hand_tags h ON h.id = v.tag_id
      WHERE s.id = ${run.refId}`;
-  return { tableName: r!.tableName, guests: r!.guests, tag: { visitId: Number(r!.visitId), code: r!.code } };
+  return { tableName: r!.tableName, guests: r!.guests, tag: r!.visitId === null ? null : { visitId: Number(r!.visitId), code: r!.code! } };
 }

@@ -37,7 +37,9 @@ export interface EmenuRules {
   motion: boolean;
   /**
    * 点单密码（8.0.15，EM1）：true 下单、重新提交、作废都要服务员输 6 位点单密码，经办人记这位服务员；
-   * false（默认）不要密码，核对手牌与桌号后直接下单，经办人记这台平板登录的账号。
+   * false 不要密码，核对手牌与桌号后直接下单，经办人记这台平板登录的账号。
+   * 店主 2027-01-02（MX4）起默认要：平板打开就能选桌、填手牌，下单这一步是唯一的关口。
+   * 清台、改人数、换手牌、看已下单、退出平板点餐不看这个开关，总是要密码（MX5）
    */
   requirePin: boolean;
   /**
@@ -81,7 +83,7 @@ export const DEFAULT_EMENU_RULES: EmenuRules = {
   langSwitch: true,
   optionsEn: {},
   motion: true,
-  requirePin: false,
+  requirePin: true,
   textSize: 'large',
 };
 
@@ -404,8 +406,11 @@ export type EmenuSpecState = 'ok' | 'sold_out' | 'off' | 'unavailable' | 'closed
 export interface EmenuSpecOptions {
   methods: DishMethodOption[];
   groups: DishMethodGroup[];
-  /** 加料：另外的菜，加进未下单时另起一行、挂在这道菜上（不一定排在电子菜单上） */
-  addons: { itemId: number; name: string; price: number; state: EmenuSpecState; remaining: number | null }[];
+  /**
+   * 加料：另外的菜，加进未下单时另起一行、挂在这道菜上（不一定排在电子菜单上）。
+   * extraCharge：这样加料自己是要另收费的酒水。自助桌上主菜是自助菜品的，不能这样配，要单独点（MX10）
+   */
+  addons: { itemId: number; name: string; price: number; state: EmenuSpecState; remaining: number | null; extraCharge?: true }[];
   /** 套餐里可换的几样（8.1.17 BW7）；没有可换的套餐不带 */
   swaps?: EmenuComboSwapPart[];
 }
@@ -435,6 +440,11 @@ export interface EmenuSpecView {
   options?: EmenuSpecOptions;
   /** state 为 closed 时：下一次开卖是一天里第几分钟（「11:00 开卖」） */
   opensAt?: number;
+  /**
+   * 自助桌上要另收费的酒水（店主 2027-01-02 MX6）。选好的桌在收费区的不带（都要收钱，不用标）；
+   * 还没选桌的照带，断网时靠它认出点不了的酒水。页面只在自助桌上标「另收费」
+   */
+  extraCharge?: true;
 }
 
 /** 菜名、单位、介绍这些文字（中英文） */
@@ -459,6 +469,8 @@ export interface EmenuDishView extends EmenuDishText {
   specs: EmenuSpecView[];
   /** 时价的菜（点的时候才定价）：价格的位置写「时价」，不写价目表上那个数；称重的单位由服务端换成「斤」（试营业前排查，2026-12-31） */
   marketPrice?: true;
+  /** 每个规格都另收费（specs 的 extraCharge 都有）：菜单卡上标「另收费」 */
+  extraCharge?: true;
 }
 
 export interface EmenuPageView {
@@ -580,7 +592,10 @@ export interface EmenuOrderedLine {
   name: string;
   nameEn: string;
   quantity: number;
+  /** 照价的金额（分） */
   amount: number;
+  /** 要付的（分）：自助菜品是 0，水吧赠饮这类折过的是折完的数 */
+  due: number;
 }
 
 /** 按手牌找到的在店客人：只给点餐要的（不含会员姓名、手机号、余额与别的消费） */
@@ -642,6 +657,11 @@ export interface EmenuOrderBody {
   customNote: string;
   /** 页面上看到的合计（分）：与门店系统按现在的价格算的不一样时拒绝 */
   expectedTotal: number;
+  /**
+   * 自助桌：页面上写的「另收费酒水」合计（分，店主 2027-01-02 MX6），没有酒水的带 0。门店系统按自己认的酒水与现价重算，
+   * 不一样整单拒绝——页面写 ¥0 的不会变成收钱，写收多少就记多少。收费区的桌不带
+   */
+  expectedPaid?: number;
   /** 断网时存在平板上、网通后补发的单（餐厅第 3b 批）：平板上点「下单」的那一刻（ISO）；当场发的不带 */
   queuedAt?: string;
   /** 只填桌号、当场发的单：核对桌号时门店系统答的 checkedAt；这之后清过台、换过台的拒绝（TABLE_TURNED_OVER，#332） */
@@ -663,6 +683,20 @@ export interface EmenuOrderResult {
   /** 同一个操作编号已经下过：这是第一次的结果 */
   replayed: boolean;
   guest: EmenuGuest;
+  /** 自助桌带手牌的单：拆成的两张账（店主 2027-01-02 MX7）。别的单没有 */
+  split?: EmenuOrderSplit;
+}
+
+/** 自助桌的一单拆成的两张账：自助菜品记桌台、¥0；另收费的酒水记客人手牌 */
+export interface EmenuOrderSplit {
+  /** 自助菜品几份（加料跟着主菜，不另算份数） */
+  freeQuantity: number;
+  /** 另收费的酒水几份 */
+  paidQuantity: number;
+  /** 另收费的合计（分） */
+  paidTotal: number;
+  /** 酒水那张出品单号（与自助菜品的不是同一个）；没点酒水的为 null */
+  drinksOrderNo: string | null;
 }
 
 /** 结果待确认时按操作编号查回 / 确认作废的答复 */

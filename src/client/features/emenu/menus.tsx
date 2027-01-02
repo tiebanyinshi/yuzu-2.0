@@ -87,7 +87,7 @@ export function MenusTab({ admin, onOpenPages, onOpenDishes }: { admin: EmenuAdm
       <div className="flex flex-wrap items-center gap-3">
         <p className="min-w-0 flex-1 text-[13px] leading-relaxed text-ink-3">
           一份菜单 = 用在哪几个出餐位置、哪几个出餐时间。新建好点「一键导入」，把那里、那时能卖、英文齐了的菜照 SKU 表的分类排进来；以后的新菜在「待上平板」里补进。
-          服务员每餐选菜单之前，平板用排在最前、管现在这一段的那一份。
+          平板上选了区域，就用管那个位置、这一段的那一份；有两份以上时服务员点一份，顶栏随时能换。
         </p>
         <Button variant="primary" icon={<Plus className="size-4" />} onClick={() => setEditing('new')} data-testid="emenu-menu-new">
           新建菜单
@@ -395,6 +395,11 @@ function MenuDialog({ target, data, onClose }: { target: EmenuMenuAdmin | 'new' 
             )}
             {chip(allZones || rooms, DISH_SHEET_ROOMS, () => setRooms(!rooms), 'emenu-menu-zone-rooms', allZones)}
           </div>
+          {data.zones.some((z) => z.buffet && (allZones || zoneIds.includes(z.id))) && (
+            <p className="mt-1.5 text-[12.5px] leading-relaxed text-ink-3" data-testid="emenu-menu-buffet-note">
+              给酒水勾自助位置只是开放展示和点单，系统按原价另收费，不会免费。
+            </p>
+          )}
         </Field>
         <Field label="出餐时间" hint="餐饮设置里的四个餐段；时间在「餐饮设置 → 餐段」里改。">
           <div className="flex flex-wrap gap-1.5" data-testid="emenu-menu-periods">
@@ -404,7 +409,7 @@ function MenuDialog({ target, data, onClose }: { target: EmenuMenuAdmin | 'new' 
           </div>
         </Field>
         <div className="grid gap-3 sm:grid-cols-2">
-          <Field label="排序" htmlFor="em-sort" hint="小的排在前面；服务员每餐选菜单之前，平板用排在最前、管现在这一段的那一份">
+          <Field label="排序" htmlFor="em-sort" hint="小的排在前面；同一个位置、同一段有两份以上时，平板照这个顺序列给服务员选">
             <Input id="em-sort" inputMode="numeric" value={sortOrder} onChange={(e) => setSortOrder(e.target.value)} data-testid="emenu-menu-sort" />
           </Field>
           {existing && (

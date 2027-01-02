@@ -1,7 +1,10 @@
 // 平板点餐页的弹窗：设计稿「输入信息」「确认信息」共用的那种（左边几项、右边数字键盘）、「下单成功」，
 // 以及设计稿之外补的小确认框与提示条（docs/EMENU.md 第 3.11 节）。坐标都是设计稿 1024×768 上量的。
 
-import { useEffect, useRef, type ReactNode } from 'react';
+import { useEffect, useRef, useState, type ReactNode } from 'react';
+import type { EmenuOrderResult } from '@shared/emenu';
+import { maskTag } from '@shared/emenu-menus';
+import { formatYuan } from '@shared/money';
 import { namePair, useLang, useM } from './i18n';
 import { BackspaceIcon, CheckMark } from './icons';
 import { useExitGhost } from './motion';
@@ -179,15 +182,22 @@ export function InfoModal({
   const en = useLang() === 'en';
   const m = useM();
   const field = fields.find((f) => f.key === active && !f.readOnly) ?? null;
-  const state = useRef({ field, fields, onChange, onActive, onEnter, disabled });
-  state.current = { field, fields, onChange, onActive, onEnter, disabled };
+  // 刚选中、已经有内容的一项（底色标着）：第一个键从头填，不接在后面——人数 3 改成 4 不会变成 34，手牌不用先清空
+  const [fresh, setFresh] = useState('');
+  useEffect(() => setFresh(active), [active]);
+  const state = useRef({ field, fields, onChange, onActive, onEnter, disabled, fresh });
+  state.current = { field, fields, onChange, onActive, onEnter, disabled, fresh };
 
   const type = (ch: string) => {
     const { field: f, onChange: change, disabled: off } = state.current;
-    if (!f || off || f.value.length >= f.maxLength || !accepts(f.kind, ch)) return;
-    change(f.key, f.value + (f.kind === 'tag' ? ch.toUpperCase() : ch));
+    if (!f || off || !accepts(f.kind, ch)) return;
+    const kept = state.current.fresh === f.key ? '' : f.value;
+    if (kept.length >= f.maxLength) return;
+    setFresh('');
+    change(f.key, kept + (f.kind === 'tag' ? ch.toUpperCase() : ch));
   };
   const erase = () => {
+    setFresh('');
     const { field: f, onChange: change, disabled: off } = state.current;
     if (f && !off && f.value) change(f.key, f.value.slice(0, -1));
   };
@@ -268,15 +278,16 @@ export function InfoModal({
             data-testid={`emenu-field-${f.key}`}
             data-value={f.mask ? '*'.repeat(f.value.length) : f.value}
           >
+            <span style={{ position: 'absolute', inset: '-6px 0' }} />
             {en && f.labelEn ? (
-              <span className="em-en" style={{ ...box(0, 10.4), fontSize: 12, lineHeight: '12px', whiteSpace: 'nowrap' }}>
+              <span className="em-en" style={{ ...box(0, 11), fontSize: 11, lineHeight: '11px', whiteSpace: 'nowrap' }}>
                 {f.labelEn}
               </span>
             ) : (
               <span style={{ ...box(0, 8), fontSize: 16, lineHeight: '16px' }}>{f.label}</span>
             )}
             <span className="em-en" style={{ ...box(41, 7.4, 78), fontSize: 16, lineHeight: '16px', whiteSpace: 'nowrap', overflow: 'hidden', letterSpacing: f.mask ? '-0.87px' : undefined }}>
-              {f.mask ? '*'.repeat(f.value.length) : f.value}
+              <span style={on && fresh === f.key && f.value && !f.mask ? { background: 'var(--em-band)' } : undefined}>{f.mask ? '*'.repeat(f.value.length) : f.value}</span>
               {/* 光标：占位是 0 高，画在里面绝对定位的一条上（直接放一条 15 高的会把这一行顶高、字往下掉 1 像素） */}
               {on && !disabled && (
                 <span style={{ position: 'relative', display: 'inline-block', width: 0, height: 0 }}>
@@ -284,7 +295,8 @@ export function InfoModal({
                 </span>
               )}
             </span>
-            <span style={{ ...box(36.8, 24.8, 79.3, 0), borderTop: on ? '0.8px solid var(--em-ink)' : LINE }} />
+            {/* 改不了的（确认框里的桌）没有下面那一条线 */}
+            {!(f.readOnly && f.value) && <span style={{ ...box(36.8, 24.8, 79.3, 0), borderTop: on ? '0.8px solid var(--em-ink)' : LINE }} />}
           </button>
         );
       })}
@@ -357,6 +369,8 @@ export function ModalButton({
       }}
       data-testid={testId}
     >
+      {/* 看上去照设计稿 28 高，点按区域放到 44 */}
+      <span style={{ position: 'absolute', inset: '-8px 0' }} />
       {!primary && <Hairline />}
       {/* 设计稿里字的文字框在按钮上沿往下 8（不是正中：正中是 6.15） */}
       <span style={{ position: 'absolute', left: 0, right: 0, top: 8, textAlign: 'center', whiteSpace: 'nowrap' }}>{children}</span>
@@ -364,7 +378,7 @@ export function ModalButton({
   );
 }
 
-/** 弹窗底部的一行提示（红字）与候选（手牌、桌号数字重了时点选）。y 相对弹窗左上角；h 是这一块的高（弹窗往下长了时跟着高） */
+/** 弹窗底部的一行提示（红字）与候选（手牌数字重了时点选）。y 相对弹窗左上角；h 是这一块的高（弹窗往下长了时跟着高） */
 export function ModalNote({
   y = 458,
   h = 34,
@@ -398,7 +412,7 @@ export function ModalNote({
           type="button"
           onClick={() => onPick?.(c)}
           className="em-en"
-          style={{ height: 22, padding: '0 10px', border: '0.5px solid var(--em-tan)', borderRadius: 1.5, background: 'transparent', fontSize: 13, color: 'var(--em-ink)' }}
+          style={{ height: 36, padding: '0 14px', border: '0.5px solid var(--em-tan)', borderRadius: 1.5, background: 'transparent', fontSize: 15, color: 'var(--em-ink)' }}
           data-testid={`emenu-pick-${c}`}
         >
           {c}
@@ -426,10 +440,22 @@ export function BiText({ text }: { text: string }) {
 }
 
 /**
- * 下单成功：弹窗出现 2 秒，对勾画出来（设计稿「下单成功」）。
+ * 下单成功：弹窗出现 2 秒，对勾画出来（设计稿「下单成功」），下面是门店系统记下的数（店主 2027-01-02）——
+ * 自助桌写自助几份 ¥0、另收费多少记在哪张手牌，收费区写合计；手牌只露末两位（这一屏客人也看得到）。没点的那一样不写。
  * queued：断网时存在了这台平板上（餐厅第 3b 批），网通了自动发给厨房——标题换成「已存在平板上」，多停 1 秒
  */
-export function SuccessModal({ onDone, queued = false }: { onDone: () => void; queued?: boolean }) {
+export function SuccessModal({ order, onDone, queued = false }: { order?: EmenuOrderResult; onDone: () => void; queued?: boolean }) {
+  const m = useM();
+  const en = useLang() === 'en';
+  const tag = maskTag(order?.guest.tagCode ?? '');
+  const parts = !order
+    ? []
+    : order.split
+      ? [
+          ...(order.split.freeQuantity > 0 ? [m.doneFree(order.split.freeQuantity)] : []),
+          ...(order.split.paidQuantity > 0 ? [m.donePaid(order.split.paidQuantity, formatYuan(order.split.paidTotal), tag)] : []),
+        ]
+      : [order.guest.tagCode ? m.doneTotal(formatYuan(order.total), tag) : m.doneTable(order.tableName)];
   const done = useRef(onDone);
   done.current = onDone;
   useEffect(() => {
@@ -439,7 +465,16 @@ export function SuccessModal({ onDone, queued = false }: { onDone: () => void; q
   return (
     <Backdrop onClick={onDone}>
       <Frame title={queued ? '已存在平板上' : '下单成功'} subtitle={queued ? 'SAVED · SENDS WHEN ONLINE' : 'ORDER CONFIRMED'} testId={queued ? 'emenu-queued' : 'emenu-success'}>
-        <CheckMark style={{ ...box(114, 174.9) }} />
+        <CheckMark style={{ ...box(114, parts.length ? 142 : 174.9) }} />
+        {parts.length > 0 && (
+          <div className={en ? 'em-en' : undefined} style={{ ...box(20, 384, 389.1), textAlign: 'center', fontSize: 16, lineHeight: '26px' }} data-testid="emenu-success-split">
+            {parts.map((text) => (
+              <div key={text} style={{ whiteSpace: 'nowrap' }}>
+                {text}
+              </div>
+            ))}
+          </div>
+        )}
       </Frame>
     </Backdrop>
   );

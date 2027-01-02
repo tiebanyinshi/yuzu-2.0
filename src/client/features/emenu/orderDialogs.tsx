@@ -1,12 +1,19 @@
-import { useState, type ReactNode } from 'react';
+// 平板下单的两个弹窗：确认下单、结果待确认。没下成时人留在哪由 landing.ts 定，发出去与查回在 orderFlow.ts。
+
+import { useRef, useState, type ReactNode } from 'react';
+import type { BuffetTotals } from '@shared/buffet-drinks';
 import { EMENU_PIN_LENGTH } from '@shared/emenu';
+import { maskTag } from '@shared/emenu-menus';
+import { formatYuan } from '@shared/money';
 import { ApiError } from '../../lib/api';
-import { both, bothText, useLang, useM, type Messages } from './i18n';
+import { both, bothText, useLang, useM, type Both, type Messages } from './i18n';
+import type { Landing } from './landing';
 import { Backdrop, BiText, Frame, InfoModal, ModalButton, ModalNote, type InfoField } from './modals';
 import { yuan } from './pages';
+import { SplitLines } from './paid';
 import { box } from './stage';
 import type { PendingOrder, TableSession } from './store';
-import { checkTableInput, fieldLabel, reasonOf, resolveInfo, tableFields } from './tableInfo';
+import { checkTableInput, fieldLabel, reasonOf, sessionOf, tableFields, verifySeat } from './tableInfo';
 
 /**
  * 服务员那一步的弹窗切到英文时往下多长的一截（8.1.6，QZ6）：提示是英文在上、中文在下的两三行；中文时是 0（与设计稿一样）。
@@ -14,118 +21,130 @@ import { checkTableInput, fieldLabel, reasonOf, resolveInfo, tableFields } from 
  */
 export const STAFF_EXTRA = { confirm: 22, pending: 44, dialog: 36 };
 
+/** 按「下单」那一刻未下单上写的数：确认框里写的、交给门店系统核对的都是它，输密码这会儿菜单又取了一次也不变 */
+export interface ConfirmTotals extends BuffetTotals {
+  /** 自助桌：两行（自助 ¥0、另收费记手牌）；收费区的桌一行合计 */
+  split: boolean;
+}
+
+/** 候选手牌那一排占的高：弹窗往下长，不压到按钮 */
+const PICK_H = 42;
+
 /**
- * 设计稿「确认下单」：带出起始页填的手牌、桌号、人数（都还能改），服务员输点单密码。
- * 后台没开「点单密码」（8.0.15 起默认不开）时没有密码那一项：核对一下手牌、桌号、人数，点「下单」。
+ * 确认下单（店主 2027-01-02，docs/EMENU_BUFFET_DRINKS.md 第 2.1 节 ⑤）：服务员核对区域、桌、手牌、人数和钱，输点单密码。
+ *   · 桌不能改（换桌回选桌页）；
+ *   · 手牌：自助桌能改（几位客人同桌各记各的），收费区的桌还没开台时能改，开着的只认那一张。改过的先向门店系统核对；
+ *   · 人数：桌还没开台时能改（下单那一刻按它开台），开着的在选桌页改。
+ * 后台关了「点单密码」时没有密码那一项。断网点餐没有手牌、不要密码，单存在平板上。
  */
 export function ConfirmOrder({
   session,
+  totals,
   requirePin,
-  tagOptional,
   offlineTables,
   busy,
   note,
   onCancel,
   onResolved,
+  onTableGone,
   onSubmit,
 }: {
   session: TableSession;
+  totals: ConfirmTotals;
   requirePin: boolean;
-  /** 店里有自助餐区（餐厅第 3 批）：手牌没填时拿桌号去问门店系统，自助餐区的桌只填桌号也行 */
-  tagOptional: boolean;
-  /**
-   * 断网了（餐厅第 3b 批）：自助餐区的桌（核对桌号用）。这时手牌灰掉、不要点单密码（补发时不核对，ZB20），只填桌号，
-   * 这一单存在平板上；没断网为 null
-   */
+  /** 断网点餐（餐厅第 3b 批）：自助餐区的桌（核对桌号用）；这一单存在平板上，补发时不核对密码（ZB20）。不是断网点餐为 null */
   offlineTables: { name: string; area: string }[] | null;
   busy: boolean;
   note: { error?: string; hint?: string } | null;
   onCancel: () => void;
-  /** 手牌、桌号改过并且核对上了：这一次点餐跟着改 */
+  /** 手牌、人数改过并且核对上了：这一次点餐跟着改 */
   onResolved: (next: TableSession) => void;
-  onSubmit: (session: TableSession, pin: string) => Promise<void>;
+  /** 核对改过的手牌时门店系统说这张桌用不了了（清过台、别的手牌开了……）：回选桌页 */
+  onTableGone: (reason: Both) => void;
+  /** 发出去。没下成、留在这里的，答复该改哪一项（landing.ts） */
+  onSubmit: (session: TableSession, pin: string) => Promise<Landing | null>;
 }) {
   const m = useM();
   const lang = useLang();
-  // 服务员那一步（QZ6）：切到英文时提示英文在上、中文在下
+  const en = lang === 'en';
+  // 服务员那一步（QZ6）：两种语言都备好，按现在的语言显示
   const staff = (pick: (t: Messages) => string) => bothText(both(pick), lang);
   const offline = offlineTables !== null;
   const askPin = requirePin && !offline;
+  const tagFixed = offline || session.tableId === undefined || (!session.buffet && !!session.tableOpen);
+  const guestsFixed = !offline && !!session.tableOpen;
   const [values, setValues] = useState({ tag: session.tagCode, table: session.tableName, guests: String(session.guests), pin: '' });
-  // 不要密码时一开始哪一项都不接收键盘：手牌、桌号、人数是带出来的，免得碰到键盘改掉
+  // 不要密码时一开始哪一项都不接收键盘：手牌、人数是带出来的，免得碰到键盘改掉
   const [active, setActive] = useState(askPin ? 'pin' : '');
   const [checking, setChecking] = useState(false);
-  const [local, setLocal] = useState<{ error?: string; hint?: string; pick?: 'tag' | 'table'; candidates?: string[] } | null>(null);
+  const [local, setLocal] = useState<{ error?: string; hint?: string; candidates?: string[] } | null>(null);
+  /** 门店系统刚说这张手牌不对（结了账、换了牌……）：号码没改也要重新核对一次，可能是同一张牌的新客人 */
+  const recheck = useRef(false);
   const off = busy || checking;
-  // 服务员在选桌页选的桌（第 E4 批）：确认下单时桌号不改——换桌在收银桌台页做
-  const tableFixed = session.menuId !== undefined && !offline;
+  const [tag, table, guests] = tableFields(values, offline, true) as [InfoField, InfoField, InfoField];
   const fields: InfoField[] = [
-    ...tableFields(values, offline, tableFixed),
+    table,
+    { ...tag, readOnly: tagFixed },
+    { ...guests, readOnly: guestsFixed },
     ...(askPin ? [{ key: 'pin', ...fieldLabel('fieldPin'), value: values.pin, kind: 'digits' as const, maxLength: EMENU_PIN_LENGTH, mask: true }] : []),
   ];
   const go = async (v = values) => {
     if (off) return;
-
-    const result = checkTableInput(v, { tagOptional, offlineTables, requirePin });
+    const result = checkTableInput(v, { offlineTables, requirePin });
     if ('field' in result) {
       setActive(result.field);
       setLocal({ error: staff((t) => t[result.reason]) });
       return;
     }
-    if ('session' in result) {
-      setLocal(null);
-      onResolved(result.session);
-      await onSubmit(result.session, '');
-      return;
-    }
-    const { guests } = result;
-    let next: TableSession = { ...session, guests };
     setLocal(null);
-    // 手牌、桌号改过：先向门店系统核对。只填桌号的每次下单前都再核对一次：带上门店系统答的时刻（seenAt），
-    // 这一单要是晚到、这张桌那时已经清过台换了一拨客人，门店系统不记（#332 buffet-order-stale-session）
-    if (v.tag !== session.tagCode || v.table !== session.tableName || (session.visitId === 0 && !v.tag)) {
+    let next: TableSession = 'session' in result ? result.session : { ...session, guests: result.guests };
+    // 手牌改过：先向门店系统核对，认得出、在店、这张桌能用才发（只读，不开台）
+    if (!offline && (v.tag !== session.tagCode || recheck.current) && session.tableId !== undefined) {
       setChecking(true);
       try {
-        const r = await resolveInfo(v.tag, v.table, m);
-        if ('needTag' in r) {
+        const r = await verifySeat(v.tag, session.tableId);
+        if ('candidates' in r) {
           setActive('tag');
-          setLocal({ error: staff((t) => t.needTagHere) });
+          setLocal({ hint: staff((t) => t.pickTag), candidates: r.candidates });
           return;
         }
-        if ('pick' in r) {
-          setActive(r.pick);
-          setLocal({ hint: staff((t) => (r.pick === 'tag' ? t.pickTag : t.pickTable)), pick: r.pick, candidates: r.candidates });
-          return;
-        }
-        next = {
-          visitId: r.guest.visitId,
-          tagCode: r.guest.tagCode,
-          tableName: r.tableName,
-          guests,
-          ...(r.guest.visitId === 0 && r.checkedAt ? { seenAt: r.checkedAt, tableRevision: r.tableRevision } : {}),
-        };
-        setValues((cur) => ({ ...cur, tag: next.tagCode, table: next.tableName }));
+        recheck.current = false;
+        next = { ...session, ...sessionOf(r.seat, next.guests, session.zone) };
+        setValues((cur) => ({ ...cur, tag: next.tagCode, guests: String(next.guests) }));
       } catch (error) {
-        setLocal({ error: bothText(error instanceof ApiError ? reasonOf(error) : both((t) => t.network), lang) });
-        if (error instanceof ApiError) setActive(error.code.startsWith('TABLE') ? 'table' : 'tag');
+        const reason = error instanceof ApiError ? reasonOf(error) : both((t) => t.network);
+        if (error instanceof ApiError && error.code.startsWith('TABLE_')) return onTableGone(reason);
+        setActive('tag');
+        setLocal({ error: bothText(reason, lang) });
         return;
       } finally {
         setChecking(false);
       }
     }
-    onResolved(next);
-    await onSubmit(next, requirePin ? v.pin : '');
-    // 没下成（密码不对等）：密码清掉重输
+    // 断网的这一单不带手牌，这一次点餐的手牌不动：存不下、网又通了照样接着用
+    if (!offline) onResolved(next);
+    const landing = await onSubmit(next, askPin ? v.pin : '');
+    // 没下成（密码不对、手牌不对等）：密码清掉重输，光标落在要改的那一项
     setValues((cur) => ({ ...cur, pin: '' }));
-    setActive(requirePin ? 'pin' : '');
+    recheck.current = landing === 'tag';
+    setActive(landing === 'tag' && !tagFixed ? 'tag' : askPin ? 'pin' : '');
   };
   const shown = local ?? note;
+  const picking = !!local?.candidates?.length;
+  // 两行数比一行多占的高：按钮与提示跟着往下
+  const down = totals.split ? 14 : 0;
+  const noteH = 34 + (en ? STAFF_EXTRA.confirm : 0) + (picking ? PICK_H : 0);
+  const small = (x: number, y: number, w: number, text: string, testId: string) => (
+    <div className={`em-clip${en ? ' em-en' : ''}`} style={{ ...box(x, y, w), fontSize: 11, lineHeight: '13px', color: 'var(--em-mute)' }} data-testid={testId}>
+      {text}
+    </div>
+  );
   return (
     <Backdrop>
       <InfoModal
         title="确认信息"
         subtitle="CONFIRM INFORMATION"
-        extra={lang === 'en' ? STAFF_EXTRA.confirm : 0}
+        extra={noteH - 34 + down}
         fields={fields}
         active={active}
         onActive={setActive}
@@ -138,19 +157,33 @@ export function ConfirmOrder({
         testId="emenu-confirm"
         footer={
           <>
-            <ModalButton x={21.4} y={423.8} w={119} onClick={onCancel} disabled={off} testId="emenu-confirm-cancel">
+            {session.zone && small(21.4, 180, 122, session.zone, 'emenu-confirm-zone')}
+            {guestsFixed && small(21.4, 180 + 2 * 65.8, 122, m.guestsFixed, 'emenu-confirm-guests-fixed')}
+            {totals.split ? (
+              <SplitLines totals={totals} tagCode={offline ? '' : values.tag} style={{ ...box(10, 392.5, 409.1), fontSize: 14, lineHeight: '19px' }} />
+            ) : (
+              <div
+                className={en ? 'em-en' : undefined}
+                style={{ ...box(10, 396, 409.1), textAlign: 'center', fontSize: 14, lineHeight: '18px', whiteSpace: 'nowrap' }}
+                data-testid="emenu-confirm-total"
+              >
+                {m.confirmTotal(formatYuan(totals.listTotal), values.tag)}
+              </div>
+            )}
+            <ModalButton x={21.4} y={423.8 + down} w={119} onClick={onCancel} disabled={off} testId="emenu-confirm-cancel">
               {m.cancel}
             </ModalButton>
-            <ModalButton x={150.7} y={423.8} w={256.9} primary onClick={() => void go()} disabled={off} testId="emenu-confirm-go">
+            <ModalButton x={150.7} y={423.8 + down} w={256.9} primary onClick={() => void go()} disabled={off} testId="emenu-confirm-go">
               {off ? m.placing : m.placeOrder}
             </ModalButton>
             <ModalNote
-              h={34 + (lang === 'en' ? STAFF_EXTRA.confirm : 0)}
+              y={460 + down}
+              h={noteH}
               error={shown?.error}
               hint={shown?.hint ?? (offline && !shown?.error ? staff((t) => t.offlineHint) : undefined)}
               candidates={local?.candidates}
               onPick={(c) => {
-                const next = { ...values, [local!.pick!]: c };
+                const next = { ...values, tag: c };
                 setValues(next);
                 void go(next);
               }}
@@ -165,6 +198,7 @@ export function ConfirmOrder({
 /**
  * 设计稿之外补的「下单结果待确认」：查回、原样重新提交、作废重填。
  * 开着「点单密码」时后两样要服务员输密码（左边一项密码、右边数字键盘）；没开时就是三个按钮，不要键盘。
+ * 选桌页上谁拿着平板都点得开这一屏：手牌只露末两位（店主 2027-01-02 MX5）。
  */
 export function PendingOrderModal({
   pending,
@@ -210,7 +244,7 @@ export function PendingOrderModal({
     );
   const body = (
     <>
-      {info(m.fieldTag, pending.body.tagCode || '—', 0)}
+      {info(m.fieldTag, pending.body.tagCode ? maskTag(pending.body.tagCode) : '—', 0)}
       {info(m.fieldTable, pending.body.tableName, 1)}
       {info(m.thisOrder, m.pendingAmount(pending.quantity, yuan(pending.body.expectedTotal)), 2)}
       <ModalButton x={21.4} y={423.8} w={119} onClick={onCheck} disabled={busy} testId="emenu-pending-check">
@@ -256,7 +290,7 @@ export function PendingOrderModal({
         aria-label={m.notNow}
         data-testid="emenu-pending-close"
       >
-        ×
+        <span style={{ position: 'absolute', inset: -8 }} />×
       </button>
     </>
   );

@@ -4,7 +4,8 @@
 //     没有这一行 = 每道菜都照默认（@shared/dish-locations 的 defaultZoneAllowed、defaultRooms）。
 //     老规则（「分类在哪能点」「能点的分区」「房态点单能点的分类」）在 v8.4.189 起的启动换算里换成了这一份，迁移 1041 删掉了老设置；
 //   · 核对的地方（服务端照同一份规则拦，绕过页面也一样）：
-//       桌台点单、平板只填桌号的单 → 按桌所在的位置（tables.ts）；平板刷手牌、填了桌号的单 → 同上，自助位置的桌不收刷手牌的单（SM4）；
+//       桌台点单、平板下的单 → 按桌所在的位置（tables.ts、emenu/core.ts）。给酒水勾自助位置只是能在自助桌上点，
+//       照原价另收费、记到客人手牌（店主 2027-01-02 MX6，取代 SM4「到吧台买」；buffet-drinks.ts）；
 //       吧台刷手牌点水吧、果吧 → 按「水吧台」「果吧台」（SM18，dining-order-v8115.ts）；房态点单 → 按「其他包房」（room-orders.ts）；
 //       餐厅的菜一律要选桌（SM17）。前台「加项目」是员工补记、小程序按它自己的可点名单，都不看位置（与以前一样）。
 //
@@ -124,11 +125,11 @@ export async function assertDishLocations(db: Db, at: { area: string; buffet: bo
   const { zone, blocked } = await blockedAt(db, map, at, itemIds);
   if (blocked.length === 0) return;
   const names = blocked.map((b) => b.name);
-  // 自助位置的桌：没勾的就是不在自助里（自助桌不收刷手牌的单，要收钱的到吧台买，SM4）
+  // 自助位置的桌：没勾的就是不在这里卖。酒水要勾了才能在自助桌上点（照原价另收费，MX6），没勾的照旧到吧台买
   const why = !zone
     ? '在这张桌不能点（这张桌还没分到出餐位置，写了出餐位置的菜只在勾了的位置能点）'
     : at.buffet
-      ? '不在自助里，自助桌不能点（要收钱的酒水、饮品请到吧台买）'
+      ? '没勾自助位置，自助桌上不能点（要在这里卖，请在菜品管理勾上这个位置；酒水勾了照原价另收费）'
       : `在「${zone.name}」不能点（菜品表里这个出餐位置没勾），请换一道菜`;
   throw unprocessable('DISH_NOT_IN_ZONE', `${quoted(names)}${why}`, { items: names, itemIds: blocked.map((b) => b.id), zone: zone?.name ?? null });
 }

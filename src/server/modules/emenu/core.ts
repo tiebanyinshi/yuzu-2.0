@@ -4,11 +4,12 @@
 // 同一个事务里扣沽清、建出品单、写操作编号），这里另写一行点餐单（emenu_orders：桌号、人数、备注、确认的服务员、哪台平板）。
 // 经办人是输点单密码的那位服务员（emenu/pins.ts），不是平板登录的账号。
 //
-// 加锁：点单密码在事务外核对（不加锁）；事务里与点单页下单同一套——来访 → 账单 → 沽清 → 出品单，之后写点餐单一行；
-// 写操作编号前照旧与「确认作废」串行（业务类型 bill_post）。读电子菜单的分类、版面、菜品都不加锁。
-// 餐厅第 3 批（docs/DINING_BUFFET_ROOM.md 第 5.2 节）：自助餐区的桌只填桌号、不填手牌也能下单——记在这张桌这次开台的账单上
-// （没开台的自动开一张自助桌），与点单页给桌台加菜同一个核心（tables.ts 的 postSessionLinesTx）；业务类型记 table_post，
-// 加锁 桌台 → 开台 → 账单 → 沽清 → 出品单（docs/LOCKING.md 第 1 节）。
+// 加锁（docs/LOCKING.md 第 6 节，店主 2027-01-02 起）：点单密码在事务外核对（不加锁）；带手牌的单 操作编号 → 桌台 → 开台 → 来访 → 账单 → 沽清
+// → 出品单，写操作编号前照旧与「确认作废」串行（业务类型 bill_post）。读电子菜单的分类、版面、菜品都不加锁。
+// 平板免密选区点单（店主 2027-01-02，docs/EMENU_BUFFET_DRINKS.md）：选桌、填手牌都只读，下单这一刻才开台（没开的话）、记账、出单，一笔做完：
+//   · 收费区的桌：整单照原价记在客人手牌上；
+//   · 自助桌：自助菜品记这张桌的账单、折成 0，餐厅的酒水照原价记在客人手牌上（buffet-drinks.ts）；
+//   · 自助桌只填桌号、没填手牌的（断网补单、升级时还开着的旧页面，餐厅第 3 批）：记在这张桌的账单上，业务类型 table_post，不收酒水。
 
 import { sniffImage } from '../../lib/image-type';
 import { createHash } from 'node:crypto';
@@ -45,6 +46,7 @@ import {
   type EmenuLayout,
   type EmenuMenu,
   type EmenuOpLookup,
+  type EmenuOrderedLine,
   type EmenuOrderResult,
   type EmenuPageView,
   type EmenuRules,
@@ -56,7 +58,8 @@ import {
 import { normalizeTagCode } from '@shared/frontdesk';
 import { hasCrops, type EmenuCrops } from '@shared/emenu-crops';
 import { tabletMealAt } from '@shared/emenu-menus';
-import type { Db, Sql, Tx } from '../../db';
+import { formatYuan } from '@shared/money';
+import { isUniqueViolation, type Db, type Sql, type Tx } from '../../db';
 import { writeAudit } from '../../lib/audit';
 import { clockIn } from '../../lib/dates';
 import type { Actor, Deps, OpContext } from '../../lib/context';
@@ -64,7 +67,7 @@ import { AppError, badRequest, conflict, notFound, unprocessable } from '../../l
 import { isFenced } from '../../lib/fences';
 import { hashRequest } from '../../lib/idempotency';
 import { imageSize } from '../../lib/image-size';
-import { parse, positiveCents } from '../../lib/validate';
+import { cents, parse, positiveCents } from '../../lib/validate';
 import { loadDiningRules, saleFields } from '../dining';
 import { cleanupQuarantinedAfterCommit, placeBufferBlob, readBlobBuffer, registerBlobObject, withBlobGcSharedLock } from '../blobs';
 import { assertOrderOutlets } from '../dining-order-v8115';
@@ -72,7 +75,7 @@ import { waterItemIds } from '../dining-pickup';
 import { DishLineFields } from '../dish-lines';
 import { comboRemainingOf, dishOptionsOf } from '../dish-options';
 import { postChargesTx } from '../frontdesk/bills';
-import { assertOpen, businessDate, lockVisits, runIdempotent, saveKey } from '../frontdesk/common';
+import { businessDate, runIdempotent, saveKey } from '../frontdesk/common';
 import { abandonFrontdeskOp } from '../frontdesk/visits';
 import { pricesColumn } from '../pricing';
 import { resolveWaiter } from './pins';
@@ -82,9 +85,11 @@ import { studioPublishedRef } from '../studio/published';
 import { activeBuffetAreas, sessionKindFor } from '../buffet-tables';
 import { assertDishLocations, itemsBlockedAt } from '../dish-locations';
 import { tabletMenuId } from './tablet-menu';
-import { orderMenuId, tabletMeal } from './tablet-tables';
-import { tableZoneOf } from '../menu-rules';
-import { assertNotParked, assertSessionOpen, assertTablesEnabled, lockSessions, lockTableForOpen, openSessionTx, postSessionLinesTx } from '../tables';
+import { assertMenuCovers, openSessionAt, orderMenuId, tabletMeal, tablePlaceOf, tableRevisionOf } from './tablet-tables';
+import { lockDrinkGuest, postBuffetSplitTx, type DrinkGuest } from '../buffet-drinks';
+import { extraChargeItems } from '../extra-charge';
+import { openTagTableOf } from '../tag-tables';
+import { assertNotParked, assertSessionOpen, assertTablesEnabled, lockSessions, lockTableForOpen, openSessionTx, postSessionLinesTx, type LockedSession } from '../tables';
 import { assertTableUsable } from '../tables-v8115';
 import { derivedKey } from '../../lib/derived-key';
 
@@ -296,6 +301,11 @@ export async function dishViews(
     [...options].filter(([, o]) => o.comboIds).map(([id]) => id),
     today,
   );
+  // 自助桌上另收费的酒水（店主 2027-01-02 MX6）：和入账同一个判断。选好的桌在收费区的不标（都要收钱）；
+  // 还没选桌的照标，断网时平板靠它认出点不了的酒水
+  const paidTable = !!place?.at && !place.at.buffet;
+  const { isExtra } = await extraChargeItems(db, paidTable ? [] : [...specs.map((s) => Number(s.itemId)), ...[...options.values()].flatMap((o) => o.view?.addons.map((a) => a.itemId) ?? [])]);
+  const mark = (itemId: number) => (isExtra(itemId) ? { extraCharge: true as const } : {});
   const out = new Map<number, EmenuDishView>();
   for (const { imageId, detailImageId, active, ...dish } of dishes) {
     // 卡上每个规格都按斤卖、都是时价的：价后面写「/斤」、写「时价」（原来称重菜写成「¥288/份」，那是一斤的价；试营业前排查，2026-12-31）
@@ -331,11 +341,13 @@ export async function dishViews(
             state,
             remaining,
             ...(opensAt !== undefined ? { opensAt } : {}),
-            ...(o ? { options: o } : {}),
+            ...(o ? { options: { ...o, addons: o.addons.map((a) => ({ ...a, ...mark(a.itemId) })) } } : {}),
+            ...mark(Number(s.itemId)),
           };
         }),
     });
   }
+  for (const d of out.values()) if (d.specs.length > 0 && d.specs.every((x) => x.extraCharge)) d.extraCharge = true;
   return out;
 }
 
@@ -442,7 +454,7 @@ export async function emenuMenu(db: Db, deps: Deps, actor?: Actor, opts: { menuI
       ? {
           minute,
           rules: diningRules,
-          ...(opts.table ? { at: (await tableZoneOf(db, opts.table)) ?? { area: '', buffet: false } } : {}),
+          ...(opts.table ? { at: await tablePlaceOf(db, opts.table) } : {}),
         }
       : null,
   );
@@ -499,22 +511,27 @@ export async function emenuMenu(db: Db, deps: Deps, actor?: Actor, opts: { menuI
 
 // ───────────────────────── 按手牌找客人、已下单 ─────────────────────────
 
-/** 这次来访在平板上看到的：手牌号、有效的餐饮明细与合计（不含会员姓名、手机号、余额与别的消费） */
-export async function emenuGuestOf(db: Db, visitId: number): Promise<EmenuGuest> {
+/**
+ * 这次来访在平板上看到的：手牌号、有效的餐饮明细与合计（不含会员姓名、手机号、余额与别的消费）。
+ * 消费要输过点单密码才给（店主 2027-01-02 MX5：平板在客人手上，谁都能试手牌号）：没输的 ordered 是空的
+ */
+export async function emenuGuestOf(db: Db, visitId: number, opts: { ordered: boolean }): Promise<EmenuGuest> {
   const [v] = await db<{ id: number; billId: number; tagCode: string; checkedInAt: string }[]>`
     SELECT v.id, v.bill_id, h.code AS tag_code, v.checked_in_at FROM visits v JOIN hand_tags h ON h.id = v.tag_id WHERE v.id = ${visitId}`;
   if (!v) throw notFound('来访不存在');
-  const lines = await orderedLinesOf(db, Number(v.billId));
+  const lines = opts.ordered ? await orderedLinesOf(db, Number(v.billId)) : [];
   return { visitId: Number(v.id), tagCode: v.tagCode, checkedInAt: v.checkedInAt, ordered: lines, orderedTotal: lines.reduce((s, l) => s + l.amount, 0) };
 }
 
-/** 一张账单上有效的餐饮明细（平板「已下单」）；英文名跟着菜品（菜品理顺第 2 批），菜品没写的用电子菜单卡上原来的 */
-async function orderedLinesOf(db: Db, billId: number) {
-  return db<{ lineId: number; itemId: number | null; name: string; nameEn: string; quantity: number; amount: number }[]>`
-    SELECT l.id AS line_id, l.item_id, l.name, coalesce(nullif(i.dish_name_en, ''), d.name_en, '') AS name_en, l.quantity, l.amount
+/** 一张账单上有效的餐饮明细（平板「已下单」）：照价与要付的（自助菜品 0、赠饮折过的按折完的）；英文名跟着菜品（菜品理顺第 2 批），菜品没写的用电子菜单卡上原来的 */
+export async function orderedLinesOf(db: Db, billId: number): Promise<EmenuOrderedLine[]> {
+  const rows = await db<EmenuOrderedLine[]>`
+    SELECT l.id AS line_id, l.item_id, l.name, coalesce(nullif(i.dish_name_en, ''), d.name_en, '') AS name_en, l.quantity, l.amount, coalesce(ld.final_amount, l.amount)::bigint AS due
     FROM bill_lines l LEFT JOIN service_items i ON i.id = l.item_id
     LEFT JOIN emenu_dish_specs sp ON sp.item_id = l.item_id LEFT JOIN emenu_dishes d ON d.id = sp.dish_id
+    LEFT JOIN LATERAL (SELECT x.final_amount FROM bill_line_discounts x WHERE x.line_id = l.id AND x.status = 'active' ORDER BY x.id DESC LIMIT 1) ld ON true
     WHERE l.bill_id = ${billId} AND l.source = 'dining' AND l.status = 'active' ORDER BY l.id`;
+  return rows.map((r) => ({ ...r, due: Number(r.due) }));
 }
 
 const TagInput = z.object({ tag: z.string('请输入手牌号').trim().min(1, '请输入手牌号').max(16, '手牌号太长') });
@@ -523,19 +540,24 @@ const TagInput = z.object({ tag: z.string('请输入手牌号').trim().min(1, '�
  * 按输入的手牌找在店客人（DC4）：键盘只有数字，输入全是数字时与牌号的数字部分相同也算（8060 → A8060）。
  * 对不上：TAG_NOT_IN_STORE；数字对得上几张在店的牌：TAG_AMBIGUOUS（带候选，页面让客人点选）
  */
-export async function emenuGuest(db: Db, raw: unknown): Promise<EmenuGuest> {
-  if (!(await emenuEnabled(db))) throw disabledError();
-  const { tag } = parse(TagInput, raw);
+export async function findOpenTag(db: Db, tag: string): Promise<{ visitId: number; code: string }> {
   const q = normalizeTagCode(tag);
   if (!/^[A-Z0-9]+$/.test(q)) throw badRequest('手牌号只有字母与数字', { field: 'tag' });
   const open = await db<{ visitId: number; code: string }[]>`
-    SELECT v.id AS visit_id, h.code FROM visits v JOIN hand_tags h ON h.id = v.tag_id WHERE v.status = 'open' ORDER BY h.code`;
+    SELECT v.id AS visit_id, h.code FROM visits v JOIN hand_tags h ON h.id = v.tag_id WHERE v.status = 'open' AND v.store_id = ${currentStoreId()} ORDER BY h.code`;
   const hits = matchByDigits(open, q);
-  if (hits.length === 0) throw new AppError(404, 'TAG_NOT_IN_STORE', `手牌 ${q} 现在没有在店客人，请核对牌号`);
+  if (hits.length === 0) throw new AppError(404, 'TAG_NOT_IN_STORE', `手牌 ${q} 现在没有在店客人，请核对牌号`, { field: 'tag' });
   if (hits.length > 1) {
-    throw conflict('TAG_AMBIGUOUS', `有 ${hits.length} 张在店的手牌数字是 ${q}，请点选是哪一张`, { candidates: hits.map((h) => h.code) });
+    throw conflict('TAG_AMBIGUOUS', `有 ${hits.length} 张在店的手牌数字是 ${q}，请点选是哪一张`, { field: 'tag', candidates: hits.map((h) => h.code) });
   }
-  return emenuGuestOf(db, Number(hits[0]!.visitId));
+  return { visitId: Number(hits[0]!.visitId), code: hits[0]!.code };
+}
+
+/** GET /api/emenu/guest：只回是哪张在店的手牌，不带消费（升级时还开着的旧页面、服务员的平板看板补全牌号用） */
+export async function emenuGuest(db: Db, raw: unknown): Promise<EmenuGuest> {
+  if (!(await emenuEnabled(db))) throw disabledError();
+  const { tag } = parse(TagInput, raw);
+  return emenuGuestOf(db, (await findOpenTag(db, tag)).visitId, { ordered: false });
 }
 
 // ───────────────────────── 下单 ─────────────────────────
@@ -573,8 +595,8 @@ const OrderInput = z.object({
   /** 断网时存在平板上、网通后补发的单（餐厅第 3b 批）：平板上点「下单」的那一刻（平板的时钟）；当场发的不带 */
   queuedAt: z.iso.datetime({ offset: true, message: '断网补单的时间格式不对' }).optional(),
   /**
-   * 只填桌号的单：平板核对桌号时门店系统答的那一刻（GET /api/emenu/table 的 checkedAt，原样带回）。这之后这张桌清过台、换过台的不记——
-   * 那是上一拨客人的单晚到了（结果待确认原样重提、网慢），记了就挂到下一拨客人的账上（#332 buffet-order-stale-session）。旧平板不带，照旧
+   * 平板核对手牌与桌时门店系统答的那一刻（checkedAt，原样带回；断网补单不带）。这之后这张桌清过台、换过台的不记——
+   * 那是上一拨客人的单晚到了（结果待确认原样重提、网慢），记了就挂到下一拨客人的账上（#332 buffet-order-stale-session）。旧平板带手牌的不带，照旧
    */
   seenAt: z.iso.datetime({ offset: true, message: '核对桌号的时间格式不对' }).optional(),
   tableRevision: z
@@ -582,6 +604,8 @@ const OrderInput = z.object({
     .regex(/^[a-f0-9]{64}$/, '请重新核对桌号')
     .optional(),
   expectedTotal: positiveCents('本次合计'),
+  /** 自助桌：页面上写的另收费酒水合计（没点酒水写 0，店主 2027-01-02 MX6）；收费区的桌不带 */
+  expectedPaid: cents('另收费酒水合计').optional(),
   /**
    * 第 E3 批（MU10）：服务员这一餐选的菜单，与这张桌交给客人的那一刻（平板的时钟）。旧平板不带，照以前自动挑的那份；
    * 到了下一餐，上一餐交出去的桌照旧点完这一单（orderMenuId）
@@ -602,8 +626,8 @@ async function resolveTable(db: Db, input: string): Promise<string> {
 }
 
 /**
- * 平板上核对桌号（开始点单时）：返回桌台的名称；餐厅第 3 批起另带 buffet——这张桌能不能只填桌号（自助餐区的桌，没开着收费台），
- * 能的话 guest 是这张桌这次开台已经点了的（还没开台的为空单）
+ * GET /api/emenu/table：升级时还开着的旧页面核对桌号用。能不能只填桌号（自助餐区的桌，没开着收费台），能的话带上核对的那一刻与桌台版本。
+ * 不带这张桌已经点了什么（店主 2027-01-02 MX5，要输点单密码才看）
  */
 export async function checkEmenuTable(db: Db, raw: unknown): Promise<EmenuTableCheck> {
   if (!(await emenuEnabled(db))) throw disabledError();
@@ -611,45 +635,24 @@ export async function checkEmenuTable(db: Db, raw: unknown): Promise<EmenuTableC
   const tableName = await resolveTable(db, table);
   // 不能只填桌号的（不在自助餐区、开着收费台）：与升级前的答复完全一样
   const checkedAt = new Date().toISOString();
-  const buffet = await buffetTableOf(db, tableName, checkedAt);
-  if (!buffet || (buffet.session && buffet.session.kind !== 'buffet')) return { tableName };
-  const guest = buffet.session
-    ? await emenuTableGuestOf(db, buffet.session.id)
-    : { visitId: 0, tagCode: '', checkedInAt: new Date().toISOString(), ordered: [], orderedTotal: 0, table: { name: tableName, sessionNo: null } };
-  // 核对的这一刻（门店系统的钟）：平板只填桌号下单时原样带回（seenAt），这之后清过台、换过台的单不记
-  return { tableName, buffet: true, guest, checkedAt, tableRevision: buffet.tableRevision };
-}
-
-/**
- * 清台与核对可能落在同一毫秒，等桌锁的操作也可能更早取到时间。以已结束的开台和换入、换出记录区分。
- * 只开台不算换客（服务员可以先开）。核对时先取版本再读当前开台，下单时持桌锁复核。
- */
-async function buffetRevision(db: Db, tableId: number, checkedAt: string): Promise<string> {
-  const [history] = await db`SELECT count(*) AS closed, max(id) AS last_closed,
-    (SELECT max(id) FROM table_session_moves WHERE from_table_id = ${tableId}) AS last_move,
-    (SELECT max(id) FROM table_session_moves WHERE to_table_id = ${tableId}) AS last_arrival
-    FROM table_sessions WHERE table_id = ${tableId} AND closed_at IS NOT NULL`;
-  return hashRequest([tableId, checkedAt, history!.closed, history!.lastClosed, history!.lastMove, history!.lastArrival]);
-}
-
-/** 这张桌在不在现在生效的自助餐区；在的话带上它现在开着的那一次开台（转挂账的不算，拼台时是先开的那一张） */
-async function buffetTableOf(db: Db, tableName: string, checkedAt: string) {
-  const areas = await activeBuffetAreas(db);
-  if (areas.length === 0) return null;
   const [t] = await db<{ id: number; area: string }[]>`SELECT id, area FROM dining_tables WHERE name = ${tableName} AND active AND store_id = ${currentStoreId()}`;
-  if (!t || !areas.includes(t.area)) return null;
-  const tableRevision = await buffetRevision(db, Number(t.id), checkedAt);
-  const [open] = await db<{ id: number; kind: string }[]>`
-    SELECT id, kind FROM table_sessions WHERE table_id = ${t.id} AND status = 'open' AND parked_at IS NULL ORDER BY shared, id LIMIT 1`;
-  return { tableRevision, session: open ? { id: Number(open.id), kind: open.kind } : null };
+  if (!t || (await sessionKindFor(db, t.area)) !== 'buffet') return { tableName };
+  // 先取版本再读开台：只开台不算换客（服务员可以先开），下单时持桌锁复核
+  const tableRevision = await tableRevisionOf(db, Number(t.id), checkedAt);
+  const open = await openSessionAt(db, Number(t.id));
+  if (open && open.kind !== 'buffet') return { tableName };
+  const guest = open
+    ? await emenuTableGuestOf(db, open.id, { ordered: false })
+    : { visitId: 0, tagCode: '', checkedInAt: checkedAt, ordered: [], orderedTotal: 0, table: { name: tableName, sessionNo: null } };
+  return { tableName, buffet: true, guest, checkedAt, tableRevision };
 }
 
-/** 自助桌在平板上看到的「已下单」：这次开台全部有效的餐饮明细（点单页点的也在） */
-export async function emenuTableGuestOf(db: Db, sessionId: number): Promise<EmenuGuest> {
+/** 自助桌在平板上看到的「已下单」：这次开台全部有效的餐饮明细（点单页点的也在）；没输点单密码的不带明细 */
+async function emenuTableGuestOf(db: Db, sessionId: number, opts: { ordered: boolean }): Promise<EmenuGuest> {
   const [s] = await db<{ billId: number; sessionNo: string; openedAt: string; tableName: string }[]>`
     SELECT s.bill_id, s.session_no, s.opened_at, t.name AS table_name FROM table_sessions s JOIN dining_tables t ON t.id = s.table_id WHERE s.id = ${sessionId}`;
   if (!s) throw notFound('开台记录不存在');
-  const lines = await orderedLinesOf(db, Number(s.billId));
+  const lines = opts.ordered ? await orderedLinesOf(db, Number(s.billId)) : [];
   return {
     visitId: 0,
     tagCode: '',
@@ -685,10 +688,33 @@ async function assertOnMenu(tx: Tx, lines: { itemId: number; addonOf?: number | 
   }
 }
 
-async function orderByKey(db: Db, key: string): Promise<Omit<EmenuOrderResult, 'replayed'> | null> {
-  const [o] = await db<{ visitId: number | null; tableSessionId: number | null; orderNo: string | null; tableName: string; guests: number; total: number; quantity: number; waiterName: string }[]>`
-    SELECT o.visit_id, o.table_session_id, o.order_no, o.table_name, o.guests, o.total, o.quantity, s.display_name AS waiter_name
-    FROM emenu_orders o JOIN staff s ON s.id = o.waiter_id WHERE o.client_key = ${key}`;
+/** 这个编号下的单。opts.ordered：带不带这位客人已经点了的（输过点单密码的才带，MX5） */
+async function orderByKey(db: Db, key: string, opts: { ordered: boolean }): Promise<Omit<EmenuOrderResult, 'replayed'> | null> {
+  const [o] = await db<
+    {
+      visitId: number | null;
+      tableSessionId: number | null;
+      orderNo: string | null;
+      drinksOrderNo: string | null;
+      drinksTotal: number | null;
+      tableName: string;
+      guests: number;
+      total: number;
+      quantity: number;
+      waiterName: string;
+      freeQuantity: number;
+      paidQuantity: number;
+    }[]
+  >`
+    SELECT o.visit_id, o.table_session_id, o.order_no, o.drinks_order_no, o.drinks_total, o.table_name, o.guests, o.total, o.quantity, s.display_name AS waiter_name,
+           q.free_quantity, q.paid_quantity
+    FROM emenu_orders o JOIN staff s ON s.id = o.waiter_id LEFT JOIN table_sessions ts ON ts.id = o.table_session_id
+    -- 两张账各几份（加料跟着主菜，不另算）：记在这次开台账单上的是自助菜品，别的（转过单也算）是酒水
+    LEFT JOIN LATERAL (
+      SELECT coalesce(sum(l.quantity) FILTER (WHERE l.bill_id = ts.bill_id), 0)::int AS free_quantity, coalesce(sum(l.quantity) FILTER (WHERE l.bill_id <> ts.bill_id), 0)::int AS paid_quantity
+        FROM bill_lines l WHERE l.post_key = o.client_key AND l.source = 'dining' AND l.addon_of IS NULL
+    ) q ON true
+    WHERE o.client_key = ${key}`;
   if (!o) return null;
   return {
     orderNo: o.orderNo,
@@ -698,7 +724,8 @@ async function orderByKey(db: Db, key: string): Promise<Omit<EmenuOrderResult, '
     quantity: o.quantity,
     waiterName: o.waiterName,
     // 只填桌号的单（餐厅第 3 批）记在开台上
-    guest: o.visitId === null ? await emenuTableGuestOf(db, Number(o.tableSessionId)) : await emenuGuestOf(db, Number(o.visitId)),
+    guest: o.visitId === null ? await emenuTableGuestOf(db, Number(o.tableSessionId), opts) : await emenuGuestOf(db, Number(o.visitId), opts),
+    ...(o.drinksTotal === null ? {} : { split: { freeQuantity: o.freeQuantity, paidQuantity: o.paidQuantity, paidTotal: Number(o.drinksTotal), drinksOrderNo: o.drinksOrderNo } }),
   };
 }
 
@@ -735,114 +762,211 @@ export async function placeEmenuOrder(deps: Deps, raw: unknown, from: OpContext)
   // 断网补单（第 3b 批，ZB21）：断网时平板只能填桌号，补发的单只能是只填桌号的
   if (input.queuedAt !== undefined && input.visitId !== 0) throw badRequest('断网存在平板上的单只能只填桌号', { field: 'tag' });
   if (input.tableRevision !== undefined && input.seenAt === undefined) throw badRequest('请重新核对桌号', { field: 'table' });
-  if (input.seenAt !== undefined && input.visitId !== 0) throw badRequest('带手牌点的单不用带核对桌号的时间', { field: 'tag' });
 
   // 点单密码在事务外核对：密码不对、锁了、没有权限都在这里拒绝，不碰账单。
-  // 后台没开「点单密码」（8.0.15 起默认不开）：不核对，经办人记这台平板登录的账号。
+  // 后台关了「点单密码」的：不核对，经办人记这台平板登录的账号（店主 2027-01-02 MX4 起默认要）。
   // 断网补单网通了自动发，不再输密码（ZB20）：经办人记这台平板，操作记录写明没核对点单密码
   const waiter = input.queuedAt !== undefined ? device : await orderOperator(deps, rules, raw, device, source);
 
   if (input.visitId === 0) return placeTableOrder(deps, input, { rules, avoid, note }, waiter, from);
 
+  return placeTagOrder(deps, input, { rules, avoid, note }, waiter, from);
+}
+
+/** 平板上这一单的桌、这次开台与客人：都锁好、核对过。没开台的这时才开（店主 2027-01-02 MX3） */
+interface OrderSeat {
+  tableName: string;
+  area: string;
+  /** 自助桌：这次开台；收费区的桌、没建桌台的为 null（整单记手牌） */
+  buffet: LockedSession | null;
+  guest: DrinkGuest;
+  /** 桌上记的人数（开着的照它的，没开的是这一单填的） */
+  guests: number;
+  /** 这一单自动开的那次台 */
+  opened: { sessionNo: string } | null;
+}
+
+/**
+ * 桌台 → 开台 → 来访，依次锁好、核对（docs/LOCKING.md 第 6 节；选桌页换手牌、清台也是这个顺序，不会反着等）：
+ *   · 收银开的收费台拒绝（MU24）；收费区的桌开着别的手牌的拒绝（刚换了手牌、给了下一位，#643 审查 P1）；
+ *   · 自助桌哪张在店的手牌都能点，几位客人同桌各记各的酒水（MX12）；
+ *   · 核对手牌以后这张桌清过台、换过台的不记：那是上一拨客人的单（TABLE_TURNED_OVER，#332）；
+ *   · 没开台的现在开：自助区开自助桌，收费区开手牌开台。这张手牌在收费区别的桌开着台的拒绝；
+ *     从这张桌换台走了、平板还写着旧桌号的照记，菜跟着新桌走（tag-tables.ts）。
+ * 店里没建桌台、桌台点单关着、包房（收银开台，MU11）：照以前只记手牌、不开台
+ */
+async function seatForOrder(tx: Tx, deps: Deps, input: z.infer<typeof OrderInput>, waiter: Actor, at: Date): Promise<OrderSeat> {
+  const tableName = await resolveTable(tx, input.tableName);
+  const [row] = await tx<{ id: number; area: string; roomTypeId: number | null }[]>`
+    SELECT id, area, room_type_id FROM dining_tables WHERE name = ${tableName} AND active AND store_id = ${currentStoreId()}`;
+  if (!row || row.roomTypeId !== null || !(await loadDiningRules(tx)).tablesEnabled) {
+    return { tableName, area: row?.area ?? '', buffet: null, guest: await lockDrinkGuest(tx, input), guests: input.guests, opened: null };
+  }
+  // ① 桌台
+  const t = await lockTableForOpen(tx, Number(row.id));
+  const turnedOver = () => conflict('TABLE_TURNED_OVER', `桌 ${t.name} 核对后变动过，菜没有记、没有发给厨房：请回选桌页重新点这张桌`, { field: 'table' });
+  const revisionOk = async () => !input.seenAt || !input.tableRevision || (await tableRevisionOf(tx, t.id, input.seenAt)) === input.tableRevision;
+  // ② 开台：持桌锁时别人开不了、换不进来；结账、撤台只锁开台，锁住以后再看一眼状态
+  const open = await openSessionAt(tx, t.id);
+  if (open?.kind === 'regular') throw conflict('TABLE_CASHIER_OPENED', `桌 ${t.name} 是收银开的收费台，平板上不能点：请在点单页点`, { field: 'table' });
+  const s = open ? (await lockSessions(tx, [open.id])).get(open.id)! : null;
+  if (s && s.status !== 'open') throw turnedOver();
+  if (s) assertNotParked(s);
+  const buffet = s ? s.kind === 'buffet' : (await sessionKindFor(tx, t.area)) === 'buffet';
+  if (buffet && !(await revisionOk())) throw turnedOver();
+  // ③ 来访
+  const guest = await lockDrinkGuest(tx, input);
+  const seat = { tableName: t.name, area: t.area, guest };
+  if (s && !buffet && Number(s.visitId) !== guest.visit.id) {
+    throw conflict('TABLE_TAG_CHANGED', `桌 ${t.name} 现在是别的手牌开的台，不是 ${guest.tagCode}：请回选桌页重新点这张桌`, { field: 'table' });
+  }
+  if (s) return { ...seat, buffet: buffet ? s : null, guests: s.guests, opened: null };
+  // ④ 没开台：现在开
+  if (!buffet) {
+    const seated = await openTagTableOf(tx, guest.visit.id);
+    if (seated) {
+      const [moved] = await tx`SELECT 1 FROM table_session_moves WHERE session_id = ${seated.sessionId} AND from_table_id = ${t.id} LIMIT 1`;
+      if (moved) return { ...seat, buffet: null, guests: input.guests, opened: null };
+      throw conflict('TAG_SEATED', `手牌 ${guest.tagCode} 已经在桌「${seated.name}」开着台：请到那张桌接着点，或先在那张桌清台`, { field: 'tag' });
+    }
+    if (!(await revisionOk())) throw turnedOver();
+  }
+  assertTableUsable(t, '开台');
+  if (input.menuId !== undefined) await assertMenuCovers(tx, input.menuId, t);
+  const made = await openSessionTx(
+    tx,
+    deps,
+    t,
+    { guests: input.guests, guestLabel: `手牌 ${guest.tagCode}`, visitId: guest.visit.id, openKey: derivedKey(`emenu-open:${input.clientKey}`) },
+    { actor: waiter, at },
+  ).catch((e: unknown) => {
+    // 两台平板同时给同一张手牌开两张桌：后到的撞上「一张手牌只开一张桌」的唯一索引（迁移 919）
+    if (isUniqueViolation(e, 'table_sessions_open_tag_uq')) throw conflict('TAG_SEATED', `手牌 ${guest.tagCode} 刚刚在别的桌开了台：请到那张桌接着点`, { field: 'tag' });
+    throw e;
+  });
+  return { ...seat, buffet: buffet ? (await lockSessions(tx, [made.id])).get(made.id)! : null, guests: input.guests, opened: made };
+}
+
+/**
+ * 带手牌的平板单（店主 2027-01-02，docs/EMENU_BUFFET_DRINKS.md 第 4.1 节）：开台（没开的话）、记账、出单、写编号都在一笔里。
+ * 收费区的桌整单记手牌；自助桌拆成两张账。业务类型 bill_post，编号指向这次来访（查回、确认作废照旧）
+ */
+async function placeTagOrder(deps: Deps, input: z.infer<typeof OrderInput>, composed: { rules: EmenuRules; avoid: string[]; note: string }, waiter: Actor, from: OpContext): Promise<EmenuOrderResult> {
+  const device = from.actor;
+  const { rules, avoid, note } = composed;
   const { clientKey: key, ...payload } = input;
   const tagCode = normalizeTagCode(input.tagCode);
   const requestHash = hashRequest({ emenu: 1, ...payload, tagCode, avoid });
+  const itemIds = input.lines.map((l) => l.itemId);
   const { replayed } = await runIdempotent(deps, { key, opType: 'bill_post', requestHash }, async (tx) => {
     const at = new Date();
-    // 来访：锁住以后核对还在店、还是页面上那张牌（客人换过牌、这张牌换了人都拒绝）
-    const visit = (await lockVisits(tx, [input.visitId])).get(input.visitId)!;
-    assertOpen(visit);
-    const [tag] = await tx<{ code: string }[]>`SELECT code FROM hand_tags WHERE id = ${visit.tagId}`;
-    if (normalizeTagCode(tag!.code) !== tagCode) {
-      throw conflict('TAG_CHANGED', `这位客人现在用的是手牌 ${tag!.code}，不是 ${tagCode}，请服务员回选桌页重新点这张桌`);
-    }
-    const tableName = await resolveTable(tx, input.tableName);
-    // 平板手牌开台的桌（第 E3 批）：这张桌开着的手牌开台连的不是这张牌（选桌页刚换了手牌）的不收，免得菜记到换下来的那张牌上
-    // （#643 审查 P1；换手牌那边先锁原来那张牌的来访，与这里锁来访排队）
-    const tagTables = await tx<{ visitId: number }[]>`
-      SELECT s.visit_id FROM table_sessions s JOIN dining_tables d ON d.id = s.table_id
-       WHERE d.store_id = ${currentStoreId()} AND lower(btrim(d.name)) = lower(btrim(${tableName})) AND s.status = 'open' AND s.kind = 'tag'`;
-    if (tagTables.length > 0 && !tagTables.some((r) => Number(r.visitId) === input.visitId)) {
-      throw conflict('TABLE_TAG_CHANGED', `桌 ${tableName} 开台连的不是手牌 ${tagCode}（刚在选桌页换了手牌）：请服务员回选桌页重新点这张桌`);
-    }
-    const zone = await tableZoneOf(tx, tableName);
-    // 菜品 SKU 表第 2 批（SM28，docs/DISH_SKU_MATRIX.md 第 4.3 节）：按菜勾的出餐位置核对。自助位置的桌只填桌号点、勾了的免费；
-    // 刷手牌在自助桌上点会照价记到手牌上，与「勾了就免费」对不上，不收（要收钱的酒水、饮品到吧台刷手牌买，SM4）
-    if (zone?.buffet) {
-      throw unprocessable('BUFFET_TAG_ORDER', `「${tableName}」在自助位置，手牌那一格不用填：清空手牌再下单（要收钱的酒水、饮品请到吧台刷手牌买）`);
-    }
-    await assertDishLocations(
-      tx,
-      { area: zone?.area ?? '', buffet: false },
-      input.lines.map((l) => l.itemId),
-    );
+    const seat = await seatForOrder(tx, deps, input, waiter, at);
+    const { tableName, guest } = seat;
     await assertOnMenu(tx, input.lines, await orderMenuId(tx, deps, input.menuId, input.menuSince, at, () => tabletMenuId(tx, deps, at)));
     // 8.1.17（BW3）：按出品口核对下单权限，与点单页同一个函数——这台平板的岗位（「点餐平板」默认三处都有）；
     // 开着「点单密码」时输密码确认的服务员是经办人，也要能在那一处下单（与他在点单页下单一样）
     await assertTabletOutlets(tx, device, itemIds, 'tablet');
     if (waiter.id !== device.id) await assertTabletOutlets(tx, waiter, itemIds, 'waiter');
-    // 水吧的饮品一杯一行（平板不知道哪些是饮品，在这里拆；和点单页下单拆的一样）
-    const cups = await waterItemIds(tx, itemIds);
-    const posted = await postChargesTx(
-      tx,
-      deps,
-      input.visitId,
-      {
-        clientKey: key,
-        lines: cupLines(input.lines, (l) => cups.has(l.itemId)).map((l) => ({
-          itemId: l.itemId,
-          quantity: l.quantity,
-          note: l.note || undefined,
-          tier: undefined,
-          technicianId: undefined,
-          callType: undefined,
-          methods: l.methods,
-          addonOf: l.addonOf,
-          swaps: l.swaps,
-        })),
-        customLines: [],
-        expectedTotal: input.expectedTotal,
-        backfill: undefined,
-        orderNote: note || undefined,
-      },
-      { key, requestHash, backfill: null, deliverTo: tableName },
-      { ...from, actor: waiter, at },
-      { dining: { onlyKitchen: true } },
-    );
+    const ctx = { ...from, actor: waiter, at };
+    const posted = seat.buffet
+      ? await postBuffetSplitTx(
+          tx,
+          deps,
+          {
+            key,
+            requestHash,
+            session: seat.buffet,
+            tableName,
+            guest,
+            lines: input.lines.map((l) => ({ itemId: l.itemId, quantity: l.quantity, note: l.note || undefined, methods: l.methods, addonOf: l.addonOf, swaps: l.swaps })),
+            expectedTotal: input.expectedTotal,
+            expectedPaid: input.expectedPaid,
+            orderNote: note || undefined,
+            from: 'tablet',
+          },
+          ctx,
+        )
+      : await postPaidTable(tx, deps, input, { key, requestHash, note, seat }, ctx);
+    const drinks = 'drinksTotal' in posted ? { total: posted.drinksTotal, orderNo: posted.drinksOrderNo, quantity: posted.drinksQuantity } : null;
+    if (drinks) await saveKey(tx, key, 'bill_post', requestHash, guest.visit.id, waiter.id);
     const date = await businessDate(tx, deps, at);
     const quantity = posted.lines.reduce((s, l) => s + l.quantity, 0);
     await tx`
-      INSERT INTO emenu_orders (client_key, visit_id, tag_code, table_name, guests, avoid, serve, custom_note, note, order_no, total, line_count, quantity,
-                                waiter_id, device_staff_id, business_date, created_at)
-      VALUES (${key}, ${visit.id}, ${tag!.code}, ${tableName}, ${input.guests}, ${avoid}, ${input.serve ?? ''}, ${input.customNote}, ${note}, ${posted.orderNo},
-              ${posted.total}, ${posted.lines.length}, ${quantity}, ${waiter.id}, ${device.id}, ${date}, ${at})`;
+      INSERT INTO emenu_orders (client_key, visit_id, table_session_id, tag_code, table_name, guests, avoid, serve, custom_note, note, order_no, drinks_total, drinks_order_no,
+                                total, line_count, quantity, waiter_id, device_staff_id, business_date, created_at)
+      VALUES (${key}, ${guest.visit.id}, ${seat.buffet?.id ?? null}, ${guest.tagCode}, ${tableName}, ${seat.guests}, ${avoid}, ${input.serve ?? ''}, ${input.customNote}, ${note},
+              ${posted.orderNo}, ${drinks?.total ?? null}, ${drinks?.orderNo ?? null}, ${posted.total}, ${posted.lines.length}, ${quantity}, ${waiter.id}, ${device.id}, ${date}, ${at})`;
     await writeAudit(tx, {
       staffId: waiter.id,
       action: 'emenu_order',
       targetType: 'visit',
-      targetId: visit.id,
+      targetId: guest.visit.id,
       detail: {
-        summary: `平板点餐：手牌 ${tag!.code}、桌 ${tableName}、${input.guests} 人，${quantity} 份 ¥${(posted.total / 100).toFixed(2)}${note ? `（${note}）` : ''}`,
-        visitNo: visit.visitNo,
+        summary: `平板点餐：手牌 ${guest.tagCode}、桌 ${tableName}、${seat.guests} 人，${quantity} 份${
+          drinks ? `，自助菜品 ¥0（照价 ${formatYuan(posted.total - drinks.total)}），另收费酒水 ${drinks.quantity} 份 ${formatYuan(drinks.total)} 记手牌` : ` ${formatYuan(posted.total)}`
+        }${note ? `（${note}）` : ''}`,
+        visitNo: guest.visit.visitNo,
         orderNo: posted.orderNo,
+        ...(drinks ? { buffet: true, sessionNo: seat.buffet!.sessionNo, drinksTotal: drinks.total, drinksOrderNo: drinks.orderNo } : {}),
+        ...(seat.opened ? { autoOpened: seat.opened.sessionNo } : {}),
         deviceStaffId: device.id,
         deviceUsername: device.username,
         ...(rules.requirePin ? {} : { noPin: true }),
       },
-      ip: source,
+      ip: from.ip ?? '',
       businessDate: date,
     });
-    return visit.id;
+    return guest.visit.id;
   });
-  const order = await orderByKey(deps.sql, key);
+  // 已下单的内容只给输过点单密码的（MX5）：关了「点单密码」的店下单不问密码，也就不带
+  const order = await orderByKey(deps.sql, key, { ordered: rules.requirePin });
   // 编号是点单页（不是平板）用过的：内容摘要对不上时 runIdempotent 已经拒绝；走到这里一定有点餐单
   if (!order) throw conflict('IDEMPOTENCY_CONFLICT', '该操作编号已用于另一笔不同的业务，请重新下单');
   return { ...order, replayed };
 }
 
+/** 收费区的桌（和没建桌台、桌台点单关着的店）：菜和酒水都照原价记在客人手牌上 */
+async function postPaidTable(tx: Tx, deps: Deps, input: z.infer<typeof OrderInput>, a: { key: string; requestHash: string; note: string; seat: OrderSeat }, ctx: OpContext & { at: Date }) {
+  // 页面当它是自助桌（写着菜 ¥0）、门店系统这边已经不是（后台刚把这一区改掉了自助）：不能照原价记
+  if (input.expectedPaid !== undefined && input.expectedPaid !== input.expectedTotal) {
+    throw conflict('PRICE_CHANGED', `桌 ${a.seat.tableName} 现在不算自助，菜都照原价收：请核对合计后重新确认`, { total: input.expectedTotal });
+  }
+  const itemIds = input.lines.map((l) => l.itemId);
+  await assertDishLocations(tx, { area: a.seat.area, buffet: false }, itemIds);
+  // 水吧的饮品一杯一行（平板不知道哪些是饮品，在这里拆；和点单页下单拆的一样）
+  const cups = await waterItemIds(tx, itemIds);
+  return postChargesTx(
+    tx,
+    deps,
+    a.seat.guest.visit.id,
+    {
+      clientKey: a.key,
+      lines: cupLines(input.lines, (l) => cups.has(l.itemId)).map((l) => ({
+        itemId: l.itemId,
+        quantity: l.quantity,
+        note: l.note || undefined,
+        tier: undefined,
+        technicianId: undefined,
+        callType: undefined,
+        methods: l.methods,
+        addonOf: l.addonOf,
+        swaps: l.swaps,
+      })),
+      customLines: [],
+      expectedTotal: input.expectedTotal,
+      backfill: undefined,
+      orderNote: a.note || undefined,
+    },
+    { key: a.key, requestHash: a.requestHash, backfill: null, deliverTo: a.seat.tableName },
+    ctx,
+    { dining: { onlyKitchen: true } },
+  );
+}
+
 /**
- * 自助餐区的桌只填桌号下单（餐厅第 3 批，ZB1、ZB19）：记在这张桌这次开台的账单上；这桌没开台的自动开一张自助桌（人数照填的记），
- * 开着收费台的拒绝（ZB24，请填手牌或请服务员处理）。菜照价记、同一笔里折成 0「自助」，只能点餐厅的菜（ZB22、ZB23）。
+ * 自助餐区的桌只填桌号下单（餐厅第 3 批，ZB1、ZB19）：断网补单（酒水断网点不了，MX15）和升级时还开着的旧页面走这里，新页面都带手牌。
+ * 记在这张桌这次开台的账单上；这桌没开台的自动开一张自助桌（人数照填的记），开着收费台的拒绝（ZB24，请填手牌或请服务员处理）。
+ * 菜照价记、同一笔里折成 0「自助」，只能点餐厅的菜（ZB22、ZB23）；单里有另收费的酒水整单拒绝（DRINK_TAG_REQUIRED，extra-charge.ts）。
  * 操作编号记作桌台点单（table_post，ref 是开台），查回、作废与点单页给桌台加菜同一类。
  */
 async function placeTableOrder(
@@ -873,19 +997,18 @@ async function placeTableOrder(
     const t = await lockTableForOpen(tx, Number(row.id));
     if ((await sessionKindFor(tx, t.area)) !== 'buffet') throw tagRequired(t.name);
     // ② 开台：这张桌开着的那一次（转挂账的不算；拼台时记到先开的那一张），没有就开一张自助桌
-    const [open] = await tx<{ id: number }[]>`
-      SELECT id FROM table_sessions WHERE table_id = ${t.id} AND status = 'open' AND parked_at IS NULL ORDER BY shared, id LIMIT 1`;
+    const open = await openSessionAt(tx, t.id);
     // 先记下开台编号再核对。若正好撤台，随后锁原开台时还会核实状态，不能换成另一次开台。
     if (placedAt) await assertNotClearedSince(tx, deps, t, placedAt, 'offline');
     if (input.tableRevision && input.seenAt) {
-      if ((await buffetRevision(tx, t.id, input.seenAt)) !== input.tableRevision) {
+      if ((await tableRevisionOf(tx, t.id, input.seenAt)) !== input.tableRevision) {
         throw conflict('TABLE_TURNED_OVER', `桌 ${t.name} 核对后变动过，菜没有记、没有发给厨房：请重新核对桌号`, { field: 'table' });
       }
     } else if (seenAt) await assertNotClearedSince(tx, deps, t, seenAt, 'online');
     let opened: { sessionNo: string } | null = null;
     let sessionId: number;
     if (open) {
-      sessionId = Number(open.id);
+      sessionId = open.id;
     } else {
       assertTableUsable(t, '开台');
       const made = await openSessionTx(tx, deps, t, { guests: input.guests, guestLabel: '', openKey: derivedKey(`emenu-buffet-open:${key}`) }, { actor: waiter, at });
@@ -944,7 +1067,7 @@ async function placeTableOrder(
     });
     return s.id;
   });
-  const order = await orderByKey(deps.sql, key);
+  const order = await orderByKey(deps.sql, key, { ordered: rules.requirePin && !input.queuedAt });
   if (!order) throw conflict('IDEMPOTENCY_CONFLICT', '该操作编号已用于另一笔不同的业务，请重新下单');
   return { ...order, replayed };
 }
@@ -1013,7 +1136,8 @@ const KeyParam = z.object({ key: z.uuid('操作编号格式不正确') });
 /** 结果待确认时按操作编号查回（只读）：查到就是已经下单；查不到只代表此刻没有已提交的结果 */
 export async function emenuOpLookup(db: Db, rawParams: unknown): Promise<EmenuOpLookup> {
   const { key } = parse(KeyParam, rawParams);
-  const order = await orderByKey(db, key);
+  // 查回不用密码：只说下没下成，不带客人已经点了的（MX5）
+  const order = await orderByKey(db, key, { ordered: false });
   if (order) return { found: true, order: { ...order, replayed: true } };
   // 填手牌的单记作挂账（bill_post），只填桌号的单记作桌台点单（table_post，餐厅第 3 批）。平板作废时两类都登记（abandonEmenuOrder）：
   // 两类都登记上了才算作废——只登记上一类时，另一类的原请求还可能生效
@@ -1032,7 +1156,7 @@ export async function abandonEmenuOrder(deps: Deps, rawParams: unknown, raw: unk
   const first = await abandonFrontdeskOp(deps, key, 'bill_post', { actor: waiter, ip: source });
   const result = first.found ? first : await abandonFrontdeskOp(deps, key, 'table_post', { actor: waiter, ip: source });
   if (!result.found) return { found: false, abandoned: result.abandoned };
-  const order = await orderByKey(deps.sql, key);
+  const order = await orderByKey(deps.sql, key, { ordered: false });
   if (!order) throw conflict('IDEMPOTENCY_CONFLICT', '该操作编号属于前台的另一笔挂账，不能在平板上作废');
   return { found: true, order: { ...order, replayed: true } };
 }

@@ -24,6 +24,9 @@ export const DISH_SHEET_MEALS: readonly { key: MealPeriodKey; label: string }[] 
 /** 出餐位置的最后一列：房态中心的房间（康美房、休息房、客房）里点（SM4） */
 export const DISH_SHEET_ROOMS = '其他包房';
 
+/** 表的说明与上传弹窗里写的：自助位置那几列勾了是什么意思（店主 2027-01-02 MX6，酒水按 isBuffetExtraChargeSlot 认） */
+export const DISH_SHEET_BUFFET_NOTE = '自助位置勾了的菜免费；餐厅的酒水勾了也照原价另收费，记在客人手牌上；没勾的不能点';
+
 /** 新菜的价目分类按出品口给（SM12：券的适用范围、部门营业额按它；菜品管理不显示这一格） */
 export const NEW_DISH_CATEGORY: Record<DiningOutlet, string> = { restaurant: '餐饮', water: '水吧', fruit: '果吧' };
 

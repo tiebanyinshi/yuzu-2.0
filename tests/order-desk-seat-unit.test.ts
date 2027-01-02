@@ -1,6 +1,6 @@
 // 点单页：这一单送到哪张桌、餐厅的菜要不要先选桌、厨房收不到纸单的提醒（试营业前排查，2026-12-31）的纯逻辑：
 //   · 平板刷手牌开的台：选了那张手牌就认得他坐哪桌（原来桌台页叫去点单页、点单页又叫去桌台页，两边互相推）；
-//   · 没开台的手牌点餐厅的菜要先选桌（SM17）；送客房、房间点单、只点酒水的岗位（issue #1230）不用；
+//   · 没开台的手牌点餐厅的菜要先选桌（SM17）；餐厅的酒水谁点都不用（店主 2027-01-02 MX14）；送客房、房间点单、只点酒水的岗位（issue #1230）不用；
 //   · 厨房屏停用、档口没绑打印机：点单页、厨房出品的注意项写出来，桌台页那一道写「厨房没收到纸单」。
 import { expect, vi } from 'vitest';
 import { test } from './steps';
@@ -26,10 +26,13 @@ test('这一单送到哪张桌', async ({ step }) => {
     expect(whoText(t, A05)).toBe('手牌 A8061 · 桌 A05');
     expect(whoText(t, null)).toBe('手牌 A8061');
   });
-  await step('没开台的手牌点餐厅的菜要先选桌；水吧、果吧的不用', () => {
+  await step('没开台的手牌点餐厅的菜要先选桌；餐厅的酒水、水吧、果吧的不用', () => {
     expect(seatOf(guest(), rules)).toBeNull();
     expect(lacksSeat(guest(), rules)).toBe(true);
-    expect(isTableDish({ outlet: 'restaurant' })).toBe(true);
+    expect(isTableDish({ outlet: 'restaurant', group: '热菜' })).toBe(true);
+    expect(isTableDish({ outlet: 'restaurant' })).toBe(true); // 临时项目没有小分类，算菜
+    expect(isTableDish({ outlet: 'restaurant', group: '酒水' })).toBe(false);
+    expect(isTableDish({ outlet: 'restaurant', group: '酒水套餐' })).toBe(true);
     expect(isTableDish({ outlet: 'water' })).toBe(false);
     expect(isTableDish(null)).toBe(false);
   });
