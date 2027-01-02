@@ -270,7 +270,7 @@ const clearEmenuStorage = (page: Page) =>
 
 /** 没下单的菜（按「桌 + 手牌」留在这台平板上，docs/EMENU_BUFFET_DRINKS.md 第 2.3 节） */
 const parkedCarts = (page: Page) =>
-  page.evaluate(() => JSON.parse(localStorage.getItem('yuzu.emenu.parked.v1') ?? '[]') as { table: string; visitId: number; cart: { itemId: number; quantity: number }[] }[]);
+  page.evaluate(() => JSON.parse(localStorage.getItem('yuzu.emenu.parked.v1') ?? '[]') as { table: string; visitId: number; cart: { itemId: number; quantity: number }[]; heldBy?: string }[]);
 
 /** 平板开台用的专用桌（区域「E2E 点单区」，收费位置） */
 const TABLET_TABLE = 'E2E平板01';
@@ -843,6 +843,91 @@ test.describe('8.0.10 点餐系统 · 平板电子菜单', () => {
     await notice.getByTestId('emenu-notice-ok').click();
     await expect(page.getByTestId('emenu-cart-9003')).toContainText('广式猪脚姜浸花胶');
     await expect(page.getByTestId('emenu-submit')).toBeEnabled();
+    await clearEmenuStorage(page);
+  });
+
+  // 重点观察：一单发出去没收到答复，那份菜不能当成没下单的再下一遍（#1278 审查 P1）；到期 2027-02-28；来源 PR #1278
+  test('没收到答复的那一单，菜挂在它名下：平板更新以后第一次打开也一样；查回来下成了就没有了，作废、被拒绝了才放回这张桌', async ({ page }, info) => {
+    test.skip(info.project.name !== '门店电脑', '这一条看的是菜留不留，与屏幕尺寸无关，只跑一次');
+    const guest = { visitId: 1, tagCode: 'A8060', ordered: [], orderedTotal: 0 };
+    const order = { orderNo: 'D0001', tableName: 'A01', guests: 2, total: 9600, quantity: 2, waiterName: '测试服务员', replayed: false, guest };
+    /** 门店系统那边其实下成了没有 */
+    let really = true;
+    const posts: string[] = [];
+    await page.route('**/api/emenu/**', async (route) => {
+      const req = route.request();
+      const url = new URL(req.url());
+      if (url.pathname === '/api/emenu/menu') return route.fulfill({ json: syntheticMenu() });
+      if (url.pathname === '/api/emenu/orders') {
+        posts.push((req.postDataJSON() as { clientKey: string }).clientKey);
+        return route.fulfill({ status: 422, json: { error: { code: 'DISH_SOLD_OUT', message: '「广式猪脚姜浸花胶」今天已经沽清了' } } });
+      }
+      if (url.pathname.startsWith('/api/emenu/orders/by-key/')) {
+        if (really) return route.fulfill({ json: { found: true, order } });
+        return route.fulfill({ json: { found: false, abandoned: req.method() === 'POST' } });
+      }
+      return route.fulfill({ status: 404, json: { error: { code: 'NOT_FOUND', message: '没有' } } });
+    });
+    await mockDesk(page);
+    await page.emulateMedia({ reducedMotion: 'reduce' });
+    await loginStaff(page, 'linlan');
+    /** 升级前的页面留在平板上的两样：这一次点餐（没有桌台编号）、没收到答复的那一单 */
+    const oldPage = async (key: string) => {
+      await clearEmenuStorage(page);
+      await page.evaluate((k) => {
+        const lines = [{ itemId: 9003, quantity: 2 }];
+        const body = { clientKey: k, visitId: 1, tagCode: 'A8060', tableName: 'A01', guests: 2, lines, avoid: [], serve: null, customNote: '', expectedTotal: 9600 };
+        const session = { visitId: 1, tagCode: 'A8060', tableName: 'A01', guests: 2, menuId: 7 };
+        localStorage.setItem('yuzu.emenu.state.v1', JSON.stringify({ session, cart: [{ ...lines[0], dishId: 3 }], remark: { avoid: [], serve: null, custom: '' }, lang: 'zh', touchedAt: Date.now() }));
+        localStorage.setItem('yuzu.emenu.pending.v1', JSON.stringify({ key: k, body, quantity: 2, createdAt: new Date().toISOString() }));
+      }, key);
+      await page.goto('/emenu');
+      await expectDesk(page, 'tables');
+    };
+    const card = page.getByTestId('emenu-desk-table-A01');
+    const note = page.getByTestId('emenu-desk-notice');
+    const pending = page.getByTestId('emenu-pending');
+    const typePin = async () => {
+      for (const d of DESK_PIN) await pending.getByTestId(`emenu-key-${d}`).click();
+    };
+
+    // ① 那一单其实下成了：点开自动查回来，这张桌没有「未下单」，同一张手牌再进来是空的
+    await oldPage('11111111-1111-4111-8111-111111111111');
+    await expect(note).toContainText('结果待确认');
+    await expect(card).not.toContainText('未下单');
+    await note.click();
+    await expect(page.getByTestId('emenu-success')).toBeVisible();
+    await expectDesk(page, 'tables');
+    await expect(card).not.toContainText('未下单');
+    await enterViaDesk(page);
+    await expect(page.getByTestId('emenu-order-count')).toHaveCount(0);
+    expect(await parkedCarts(page)).toEqual([]);
+
+    // ② 没下成：作废以后菜放回这张桌，同一张手牌再进来还在
+    really = false;
+    await oldPage('22222222-2222-4222-8222-222222222222');
+    await expect(card).not.toContainText('未下单');
+    await note.click();
+    await typePin();
+    await pending.getByTestId('emenu-pending-abandon').click();
+    await expect(note).toContainText('已作废，没有下成');
+    await expect(note).toContainText('A01 还有 2 道没下单');
+    await expect(card).toContainText('未下单 2 道');
+    await enterViaDesk(page);
+    await expect(page.getByTestId('emenu-order-count')).toHaveText('2');
+
+    // ③ 没处理就先进了这张桌：菜看不到；重新提交被拒绝，菜放回未下单
+    await oldPage('33333333-3333-4333-8333-333333333333');
+    await enterViaDesk(page);
+    await expect(page.getByTestId('emenu-order-count')).toHaveText('!');
+    await page.getByTestId('emenu-order-open').click();
+    await typePin();
+    await pending.getByTestId('emenu-pending-retry').click();
+    await expect(page.getByTestId('emenu-notice')).toContainText('菜还在「未下单」里');
+    await page.getByTestId('emenu-notice-ok').click();
+    await expect(page.getByTestId('emenu-cart-9003')).toContainText('广式猪脚姜浸花胶');
+    await expect(page.getByTestId('emenu-qty-9003')).toHaveText('2');
+    expect(posts).toEqual(['33333333-3333-4333-8333-333333333333']);
     await clearEmenuStorage(page);
   });
 
@@ -1645,11 +1730,12 @@ test.describe('8.0.10 点餐系统 · 平板电子菜单', () => {
     await expect(page.getByTestId('emenu-pending')).toBeVisible();
     expect(await queue()).toEqual([]);
     expect(await pendingKey()).toBe(sentKey);
-    // 返回选桌页也不把这份菜另留一份：那一单要是其实下成了，同一张手牌再进来拿它下就重复了
+    // 返回选桌页，这份菜挂在那一单名下、不算没下单的：那一单要是其实下成了，同一张手牌再进来拿它下就重复了
     await page.getByTestId('emenu-pending-close').click();
     await page.getByTestId('emenu-leave-key').click();
     await expectDesk(page);
-    expect(await parkedCarts(page)).toEqual([]);
+    expect((await parkedCarts(page)).map((p) => [p.visitId, p.heldBy])).toEqual([[1, sentKey]]);
+    await expect(page.getByTestId('emenu-desk')).not.toContainText('未下单');
     await clearEmenuStorage(page);
   });
 });

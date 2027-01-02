@@ -683,6 +683,8 @@ test.describe('前端线 · 点单（新版）· 自助桌与酒水另收费', (
     guest = (await checkinGuests(owner, 1, 'E2E 自助酒水'))[0]!;
   });
   test.afterEach(async () => {
+    // 按尺寸跳过的用例不跑上面那一步，这一步照样会来：什么都没建，不用收
+    if (!restoreRules) return;
     await clearPlace(owner, AREA, [TABLE]);
     if (guest) await cancelGuest(owner, guest);
     guest = null;

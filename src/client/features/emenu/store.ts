@@ -78,18 +78,28 @@ const read = <T>(key: string) => readLocalJson(key) as T | null;
 const write = (key: string, value: unknown): boolean => writeLocal(key, value === null ? null : JSON.stringify(value));
 const isObject = (x: unknown): x is Record<string, unknown> => typeof x === 'object' && x !== null && !Array.isArray(x);
 
-/** 这一次点餐：maxIdleMs 之内动过的才要（0 为不限）；格式不对的当没有 */
-export function loadState(maxIdleMs: number): SavedState | null {
+/**
+ * 这一次点餐：maxIdleMs 之内动过的才要（0 为不限）；格式不对的当没有。两种接不下去，菜留在平板上、从选桌页重新进：
+ *   · 升级前（2027-01-02 以前）存下的没有桌台编号，核对不了手牌与桌（断网点餐的本来就没有，照旧接着点）；
+ *   · 这份菜发出过一单、结果待确认，那一单却是别的账号、别的门店的，在这里处理不了。
+ * 发出过一单、结果待确认的挂在那一单名下（#1278 审查 P1）：那一单要是其实下成了，再拿出来下就重复收钱
+ */
+export function loadState(maxIdleMs: number, here: OrderOrigin): SavedState | null {
   const s = read<SavedState>(STATE_KEY);
   if (!s || typeof s.session?.visitId !== 'number' || typeof s.session.tagCode !== 'string' || !Array.isArray(s.cart)) return null;
   if (maxIdleMs > 0 && Date.now() - (s.touchedAt ?? 0) > maxIdleMs) return null;
-  // 升级前（2027-01-02 以前）存下的没有桌台编号，核对不了手牌与桌：菜按桌留着，回选桌页重新点这张桌再拿回来。断网点餐的本来就没有
-  if (s.session.visitId > 0 && s.session.tableId === undefined) {
-    parkCart(s.session.tableName, s.session.visitId, s.cart, { ...EMPTY_REMARK, ...s.remark });
+  const { visitId, tableName, tableId, menuId } = s.session;
+  const cart = s.cart.filter((l) => l && l.quantity > 0);
+  const remark = { ...EMPTY_REMARK, ...s.remark };
+  const waiting = current();
+  const sent = waiting && sentFrom(waiting, s.session) ? waiting : null;
+  if ((tableId === undefined && (visitId > 0 || menuId !== undefined)) || (sent && !pendingIsHere(sent, here))) {
+    parkCart(tableName, visitId, cart, remark, { heldBy: sent?.key, at: s.touchedAt });
     write(STATE_KEY, null);
     return null;
   }
-  return { session: s.session, cart: s.cart.filter((l) => l && l.quantity > 0), remark: { ...EMPTY_REMARK, ...s.remark }, lang: s.lang === 'en' ? 'en' : 'zh', touchedAt: s.touchedAt };
+  // 没有手牌的只有断网点餐，只点自助桌（升级前存下的没写）
+  return { session: visitId > 0 ? s.session : { ...s.session, buffet: true }, cart, remark, lang: s.lang === 'en' ? 'en' : 'zh', touchedAt: s.touchedAt };
 }
 
 export function saveState(state: Omit<SavedState, 'touchedAt'> | null) {
@@ -157,6 +167,8 @@ interface ParkedCart {
   cart: CartLine[];
   remark: Remark;
   at: number;
+  /** 从哪一单发出去的（操作编号）：那一单的结果没确认之前不给、不算「未下单」；确认没下成才放开，下成了就扔掉（settleParked） */
+  heldBy?: string;
 }
 const PARKED_KEY = 'yuzu.emenu.parked.v1';
 export const PARKED_MS = 3 * 3600_000;
@@ -165,25 +177,32 @@ const loadParked = (): ParkedCart[] => {
   const list = read<ParkedCart[]>(PARKED_KEY);
   return Array.isArray(list) ? list.filter((p) => p && typeof p.table === 'string' && Array.isArray(p.cart) && Date.now() - (p.at ?? 0) < PARKED_MS) : [];
 };
-export function parkCart(table: string, visitId: number, cart: CartLine[], remark: Remark): void {
-  const rest = loadParked().filter((p) => !(sameTable(p.table, table) && p.visitId === visitId));
-  write(PARKED_KEY, cart.length ? [...rest, { table, visitId, cart, remark, at: Date.now() }] : rest);
+export function parkCart(table: string, visitId: number, cart: CartLine[], remark: Remark, { heldBy, at = Date.now() }: { heldBy?: string; at?: number } = {}): void {
+  const rest = loadParked().filter((p) => !(sameTable(p.table, table) && p.visitId === visitId && p.heldBy === heldBy));
+  write(PARKED_KEY, cart.length ? [...rest, { table, visitId, cart, remark, at, heldBy }] : rest);
 }
 /**
  * 拿回这位客人在这张桌留着的菜（拿了就从平板上去掉）。认手牌：同一次来访就是同一位客人，桌还没开台、清过台重新坐下都给。
- * 断网点餐没有手牌（visitId 为 0），只能看开台时刻：这张桌现在这次开台是存下以后才开的，不给（#646 审查 P1）
+ * 升级前的自助桌不填手牌（visitId 为 0），只能看开台时刻：这张桌现在这次开台是存下以后才开的，不给、扔掉（#646 审查 P1）
  */
 export function takeParked(table: string, visitId: number, openedAt: string | null): { cart: CartLine[]; remark: Remark } | null {
   const all = loadParked();
-  const hit = all.find((p) => sameTable(p.table, table) && p.visitId === visitId);
+  const mine = all.filter((p) => !p.heldBy && sameTable(p.table, table));
+  const hit = mine.find((p) => p.visitId === visitId) ?? mine.find((p) => p.visitId === 0);
   if (!hit) return null;
   write(
     PARKED_KEY,
     all.filter((p) => p !== hit),
   );
   const opened = openedAt ? new Date(openedAt).getTime() : NaN;
-  const same = visitId > 0 || (Number.isFinite(opened) && opened <= hit.at);
+  const same = hit.visitId > 0 || (Number.isFinite(opened) && opened <= hit.at);
   return same ? { cart: hit.cart, remark: hit.remark ?? EMPTY_REMARK } : null;
+}
+/** 那一单有结论了：下成了，挂在它名下的菜扔掉；确认没下成，放开，同一张手牌再进来还在 */
+function settleParked(key: string, placed: boolean): void {
+  const all = loadParked();
+  if (!all.some((p) => p.heldBy === key)) return;
+  write(PARKED_KEY, placed ? all.filter((p) => p.heldBy !== key) : all.map((p) => (p.heldBy === key ? { ...p, heldBy: undefined } : p)));
 }
 /** 这张桌清了台：留着的菜都扔掉（上一拨客人的） */
 export const dropParked = (table: string): void =>
@@ -191,10 +210,10 @@ export const dropParked = (table: string): void =>
     PARKED_KEY,
     loadParked().filter((p) => !sameTable(p.table, table)),
   );
-/** 选桌页上「未下单 N 道」：这张桌在这台平板上留着几道（几张手牌的加在一起） */
+/** 选桌页上「未下单 N 道」：这张桌在这台平板上留着几道（几张手牌的加在一起）。结果待确认的不算 */
 export const parkedCount = (table: string): number =>
   loadParked()
-    .filter((p) => sameTable(p.table, table))
+    .filter((p) => !p.heldBy && sameTable(p.table, table))
     .reduce((n, p) => n + p.cart.reduce((k, l) => k + l.quantity, 0), 0);
 
 // ───────────────────────── 结果待确认 ─────────────────────────
@@ -222,6 +241,10 @@ export function pendingIsHere(order: PendingOrder, here: OrderOrigin): boolean {
   // 旧版已转出的离线单没有来源，保留原记录，不能猜是哪家店。旧在线单照常处理。
   return order.body.queuedAt === undefined && order.refused === undefined;
 }
+
+/** 待确认的那一单是不是从这一次点餐发出去的：同一张手牌、同一张桌。断网存下来补发的不算，那份菜存下时就清掉了 */
+export const sentFrom = ({ body }: PendingOrder, s: Pick<TableSession, 'visitId' | 'tableName'>): boolean =>
+  body.queuedAt === undefined && body.visitId === s.visitId && sameTable(body.tableName, s.tableName);
 
 /** 传给门店系统的是请求前提，原请求体及编号照旧。 */
 export function orderUrl(path: string, origin?: OrderOrigin): string {
@@ -273,7 +296,12 @@ export function savePending(p: PendingOrder): 'saved' | 'failed' | 'other' {
   return 'saved';
 }
 
-export function removePending(key: string) {
+/**
+ * 有结论了才删。placed：下成了；明确拒绝、确认作废（没下成）为 false。
+ * 先定挂在它名下的菜、再删记录：中间页面被系统关掉，也不会拿下成了的菜再下一遍
+ */
+export function removePending(key: string, placed: boolean) {
+  settleParked(key, placed);
   if (current()?.key !== key) return;
   if (!write(PENDING_KEY, null)) settled.add(key);
   notify();

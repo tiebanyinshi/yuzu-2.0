@@ -40,7 +40,7 @@ import { LogoBlock, LogoRowBlock, PageWithImages, skipPageNodes, studioAssetUrl,
 import { StudioPreviewBand } from './previewBar';
 import { EMENU_SURFACE, pageKeyOf, pagePinOf, resolveStartCover, studioPreviewMenuPath, studioPreviewPath, type StudioNode, type StudioPreviewView } from '@shared/studio';
 import { StudioNodes } from '../../studio-render/StudioNodes';
-import { cartKey, EMPTY_REMARK, enqueueOrder, loadState, parkCart, rememberTable, saveState, takeParked, type CartLine, type Remark, type TableSession } from './store';
+import { cartKey, EMPTY_REMARK, enqueueOrder, loadState, parkCart, parkedCount, rememberTable, saveState, sentFrom, takeParked, type CartLine, type Remark, type TableSession } from './store';
 import { OptionsDrawer, type PickedOptions } from './options';
 import { cartRows, cartTotals, optionLineKeys, orderLines, withLineNote, withOptionLines } from './cart';
 import { dishDetail, indexMenu, type FlatPage } from './catalog';
@@ -92,11 +92,14 @@ type Overlay =
   | { kind: 'leave' }
   | null;
 
+/** 选桌页顶上那句：这张桌还有几道没下单 */
+const keptText = (table: string, n: number): string | null => (n > 0 ? `${table} 还有 ${n} 道没下单，留在这台平板上 3 小时，同一张手牌再进来还在` : null);
+
 export function EmenuPage() {
   const qc = useQueryClient();
   const can = useCan();
   const { staff, store } = useSession();
-  const saved = useMemo(() => loadState(RESTORE_MS), []);
+  const saved = useMemo(() => loadState(RESTORE_MS, { storeId: store.id, staffId: staff.id }), []); // eslint-disable-line react-hooks/exhaustive-deps
   const [session, setSession] = useState<TableSession | null>(saved?.session ?? null);
   // 工作台预览的条件（设计师 2026-12-17，链接上带的）：看哪份菜单、门店的几点、菜怎么显示（凭预览码另取），语言与字号
   // 第二步起在预览页里也能换（顶上那一条，previewBar.tsx），换了写回地址栏
@@ -168,6 +171,8 @@ export function EmenuPage() {
     onPlaced: (order) => {
       // 查回来的是上一张桌的单、这张桌还有没下单的菜：先留在平板上，别跟着清掉
       if (heldCart !== cart) keepCart();
+      // 下成了的菜马上从平板上去掉，不等下一次画页面：中间页面被系统关掉，再打开就又成了没下单的
+      saveState(null);
       rememberTable(order.tableName);
       setCart([]);
       setRemark(EMPTY_REMARK);
@@ -188,9 +193,9 @@ export function EmenuPage() {
   const drinksOff = buffet && offlineOrder;
   /**
    * 结果待确认的那一单是从现在这份「未下单」发出去的（菜还留在这里；原样重提用记下的原请求，不用它）。
-   * 刷新后恢复的（RESTORE_MS 内）有待确认的一律当作是它的
+   * 刷新后恢复的（RESTORE_MS 内）按手牌和桌认（sentFrom）
    */
-  const [heldCart, setHeldCart] = useState<CartLine[] | null>(() => (pending && saved?.cart.length ? saved.cart : null));
+  const [heldCart, setHeldCart] = useState<CartLine[] | null>(() => (pending && saved?.cart.length && sentFrom(pending, saved.session) ? saved.cart : null));
   /**
    * 有一单结果待确认时先处理它、不加菜不下单。断网时例外（ZB27）：那一单要等网通了才处理得了，下一位照样能点、单存在平板上；
    * 但发出那一单的这份「未下单」不放开——再拿它下一单，那一单要是其实下成了就重复了。清空了（换下一位）才算新的
@@ -233,18 +238,27 @@ export function EmenuPage() {
   );
   /**
    * 离开一张桌（返回、结束点餐、多久没人动、桌变了）：不要密码，没下单的菜按「桌 + 手牌」留在平板上（MU23）。
-   * 发出过一单、结果待确认的那一份不留（那一单要是其实下成了，再拿它下就重复了）；确认作废了的（abandoned）留。
+   * 发出过一单、结果待确认的那一份挂在那一单名下：确认没下成才给回（那一单要是其实下成了，再拿它下就重复了）；确认作废了的（abandoned）照常留。
    */
   const leave = useRef((_abandoned?: boolean) => {});
   leave.current = (abandoned = false) => {
-    const kept = heldCart !== cart || abandoned ? keepCart() : null;
-    reset([abandoned ? ZH_M.abandoned : null, kept].filter(Boolean).join('。') || null);
+    const kept = heldCart !== cart || abandoned ? keepCart() : pending && keepCart(pending.key);
+    // 离开那张桌以后才作废的：挂在那一单名下的菜刚放开，写出来
+    const back = abandoned && pending ? keptText(pending.body.tableName, parkedCount(pending.body.tableName)) : null;
+    reset([abandoned ? ZH_M.abandoned : null, kept || back].filter(Boolean).join('。') || null);
   };
   /** 没下单的菜留在平板上，答复写在选桌页顶上的那句话。断网点餐没有手牌，再进这张桌认不出是不是同一位客人，不留（离开前先问一句） */
-  const keepCart = (): string | null => {
+  const keepCart = (heldBy?: string): string | null => {
     if (!session || session.visitId <= 0 || !cart.length) return null;
-    parkCart(session.tableName, session.visitId, cart, remark);
-    return `${session.tableName} 还有 ${cart.reduce((sum, l) => sum + l.quantity, 0)} 道没下单，留在这台平板上 3 小时，同一张手牌再进来还在`;
+    parkCart(session.tableName, session.visitId, cart, remark, { heldBy });
+    // 同一份菜只留在一处：这一次点餐的记录当场清掉
+    saveState(null);
+    return heldBy
+      ? null
+      : keptText(
+          session.tableName,
+          cart.reduce((sum, l) => sum + l.quantity, 0),
+        );
   };
   const leaveTable = useCallback((abandoned = false) => leave.current(abandoned), []);
   useEffect(() => {
@@ -472,6 +486,7 @@ export function EmenuPage() {
         flow.setNote({ error: both((t) => t.queueFailed) });
         return 'stay';
       }
+      saveState(null);
       rememberTable(next.tableName);
       setCart([]);
       setRemark(EMPTY_REMARK);
@@ -511,6 +526,12 @@ export function EmenuPage() {
     setHeldCart(null);
     flow.setNote(null);
     refreshMenu();
+    // 离开过又回到这张桌的：那份菜刚从那一单名下放开，放回未下单
+    const back = mine && !cart.length ? takeParked(session.tableName, session.visitId, null) : null;
+    if (back) {
+      setCart(back.cart);
+      setRemark(back.remark);
+    }
     const reason = result.message;
     if (mine && result.error && landingOf(result.error.code) === 'desk') tableGone(reason);
     else setOverlay({ kind: 'notice', text: both((t, l) => (mine ? t.notPlaced(reason[l]) : t.notPlacedOnly(reason[l]))) });

@@ -70,10 +70,10 @@ export function useOrderFlow({
   const settle = useCallback(
     (key: string, found: EmenuOpLookup, miss: Both | null) => {
       if (found.found) {
-        removePending(key);
         placed(found.order);
+        removePending(key, true);
       } else if (found.abandoned) {
-        removePending(key);
+        removePending(key, false);
         setNote(null);
         on.current.onAbandoned();
       } else if (miss) {
@@ -128,8 +128,8 @@ export function useOrderFlow({
       opBegin();
       try {
         const order = await api.post<EmenuOrderResult>(orderUrl('/api/emenu/orders', p.origin), { ...p.body, pin }, { headers: { [REPEAT_SEEN_HEADER]: seenHeaderValue(seen) } });
-        removePending(p.key);
         placed(order);
+        removePending(p.key, true);
         return { outcome: 'ok' };
       } catch (raw) {
         // 第一次发被「连不上服务器、没发出去」挡下（8.1.3）：等同明确拒绝，这一单没下、菜还在；重提时照旧待确认
@@ -141,7 +141,7 @@ export function useOrderFlow({
             return { outcome: 'uncertain' };
           }
           if (!isRetry) {
-            removePending(p.key);
+            removePending(p.key, false);
             return rejected(reasonOf(error), error);
           }
           // 点单密码不对、锁了、这位员工没有权限：门店系统在动账单之前就拒绝了，这一次什么都没做
@@ -161,8 +161,8 @@ export function useOrderFlow({
               /* 作废没有完成，下面按待确认处理 */
             }
             if (fenced?.found) {
-              removePending(p.key);
               placed(fenced.order);
+              removePending(p.key, true);
               return { outcome: 'ok' };
             }
             if (!fenced?.abandoned) {
@@ -172,7 +172,7 @@ export function useOrderFlow({
             }
           }
           // 门店系统明确拒绝（含这个编号已经作废）：没有生效
-          removePending(p.key);
+          removePending(p.key, false);
           return rejected(reasonOf(error), error);
         }
         const reason = error instanceof UncertainError && error.reason !== 'server' ? reasonOf(error) : both((t) => t.serverTrouble);
