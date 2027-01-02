@@ -52,6 +52,8 @@ export interface DishNow {
   locZoneIds: number[];
   rooms: boolean;
   price: number;
+  /** 基础规格/容量（如 550ml；店主 2027-01-02，迁移 1207） */
+  spec: string;
   dishSort: number | null;
   updatedAt: string;
   rev: string;
@@ -113,6 +115,7 @@ export async function loadSheetState(db: Db): Promise<SheetState> {
       stationName: string;
       diningOutlet: string | null;
       diningGroup: string;
+      dishSpec: string;
       salePeriods: string[] | null;
       dishSort: number | null;
       updatedAt: Date;
@@ -121,7 +124,7 @@ export async function loadSheetState(db: Db): Promise<SheetState> {
       deleted: boolean;
     }[]
   >`
-    SELECT i.id, i.name, i.category, i.active, i.station_id, s.name AS station_name, i.dining_outlet, i.dining_group, i.sale_periods, i.dish_sort,
+    SELECT i.id, i.name, i.category, i.active, i.station_id, s.name AS station_name, i.dining_outlet, i.dining_group, i.dish_spec, i.sale_periods, i.dish_sort,
            i.updated_at, (extract(epoch FROM i.updated_at) * 1000000)::bigint::text AS rev,
            ${pricesColumn(db, { base: true })} AS prices,
            i.dish_deleted_at IS NOT NULL AS deleted
@@ -225,6 +228,7 @@ export async function loadSheetState(db: Db): Promise<SheetState> {
       locZoneIds,
       rooms,
       price,
+      spec: r.dishSpec,
       dishSort: r.dishSort === null ? null : Number(r.dishSort),
       updatedAt: new Date(r.updatedAt).toISOString(),
       rev: r.rev,

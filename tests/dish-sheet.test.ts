@@ -104,8 +104,8 @@ test('菜品 SKU 表：导出', async ({ step }) => {
     expect(header.filter((h) => h === '其他包房')).toHaveLength(1);
     expect(header.indexOf('其他包房')).toBe(header.indexOf('档口1') - 1);
     expect(header).toContain('2楼零点');
-    // 店主 2026-12-15：最后两列是水吧饮品的温度、糖度（docs/WATER_DRINKS.md）
-    expect(header.slice(-6)).toEqual(['档口1', '档口2', '档口3', '售价(元)', '温度', '糖度']);
+    // 店主 2026-12-15 / 2027-01-02：售价后为规格/容量，末尾三列为水吧饮品的温度、糖度、自定义规格（docs/WATER_DRINKS.md）
+    expect(header.slice(-8)).toEqual(['档口1', '档口2', '档口3', '售价(元)', '规格/容量', '温度', '糖度', '自定义规格']);
     const byName = new Map(rows.map((r) => [r[1], asRecord(header, r)]));
     expect([...byName.keys()].sort()).toEqual(['回锅肉', '拍黄瓜', '柠檬茶'].sort());
     const pork = byName.get('回锅肉')!;

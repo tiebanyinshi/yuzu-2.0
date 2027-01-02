@@ -12,7 +12,7 @@ import { Money } from '../../components/Money';
 import { Badge, Kbd } from '../../components/ui';
 import { OffSaleHint } from '../dining/DishBlockedNotice';
 import { methodOptionsOf } from '../dining/DishOptionsDialog';
-import { partsText, pickedMethods } from '@shared/dishes';
+import { fixedMethodBadges, partsText, pickedMethods } from '@shared/dishes';
 import { PartTicketsLine } from '../dining/KitchenParts';
 import { CUP_STATE_LABELS, cupRows, STATE_LABELS, ticketClock, type BarPart, type BarTicket, type TicketState } from './barDeskModel';
 import { unitOf, whoOf, type BarOrder, type CartLine } from './barDeskOrder';
@@ -425,6 +425,7 @@ export function MenuGrid({ ord, onAdd }: { ord: BarOrder; onAdd: (d: MenuDish) =
           {list.map((d) => {
             const why = ord.unsellable(d);
             const on = ord.hit?.id === d.id;
+            const tags = [d.spec, ...fixedMethodBadges(methodOptionsOf(d), d.methodGroups ?? [])].filter(Boolean);
             return (
               <button
                 key={d.id}
@@ -434,10 +435,7 @@ export function MenuGrid({ ord, onAdd }: { ord: BarOrder; onAdd: (d: MenuDish) =
                 data-testid={`bar-dish-${d.name}`}
               >
                 <span className="block text-[14px] font-bold">{d.name}</span>
-                <span className="block text-[12px] text-ink-3">
-                  {ord.searching ? `${DINING_OUTLET_LABELS[d.outlet]} · ` : ''}
-                  {d.group}
-                </span>
+                <span className="block text-[12px] text-ink-3">{[ord.searching ? DINING_OUTLET_LABELS[d.outlet] : '', d.group, ...tags].filter(Boolean).join(' · ')}</span>
                 {why ? (
                   <span className="block text-[12px] font-semibold text-clay">{why}</span>
                 ) : (
@@ -559,7 +557,9 @@ export function PickPanel({ p, onOpt, onStep, onAdd, onCancel }: { p: Picking; o
           <div key={st.name} className={cn('rounded-[12px] border px-3 py-2', k === p.at ? 'border-pine bg-pine-tint' : 'border-line')} data-testid={`bar-pick-step-${st.name}`}>
             <button type="button" onClick={() => onStep(k)} className="text-[13.5px] font-bold">
               {st.name}
-              <span className="ml-1.5 text-[12px] font-normal text-ink-3">{st.required ? '必选' : st.multi ? '可多选' : '可不选'}</span>
+              <span className="ml-1.5 text-[12px] font-normal text-ink-3">
+                {st.kind === 'group' && st.required && st.opts.length === 1 ? '固定' : st.required ? '必选' : st.multi ? '可多选' : '可不选'}
+              </span>
             </button>
             <div className="mt-1.5 flex flex-wrap gap-1.5">
               {st.opts.map((x, i) => {

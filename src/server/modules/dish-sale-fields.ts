@@ -39,3 +39,13 @@ export async function writeDishUnit(tx: Tx, id: number, next: string | undefined
   await tx`UPDATE service_items SET dish_unit = ${next} WHERE id = ${id}`;
   return [{ label: '单位', before: row?.dishUnit || '（没有）', after: next || '（没有）' }];
 }
+
+/** 基础规格/容量（如 550ml、330ml/瓶；店主 2027-01-02，迁移 1207）：不带的不改；空 = 清空 */
+export async function writeDishSpec(tx: Tx, id: number, next: string | undefined, opts: { fresh?: boolean } = {}) {
+  if (next === undefined) return [];
+  const value = next.trim();
+  const [row] = opts.fresh ? [{ dishSpec: '' }] : await tx<{ dishSpec: string }[]>`SELECT dish_spec FROM service_items WHERE id = ${id}`;
+  if ((row?.dishSpec ?? '') === value) return [];
+  await tx`UPDATE service_items SET dish_spec = ${value} WHERE id = ${id}`;
+  return [{ label: '规格/容量', before: row?.dishSpec || '（没有）', after: value || '（没有）' }];
+}

@@ -134,24 +134,24 @@ beforeAll(async () => {
 afterAll(async () => ctx?.close());
 
 test('水吧饮品表：导出', async ({ step }) => {
-  await step('只有水吧的饮品；最后两列温度、糖度照这杯现在的写；文件名「水吧饮品表」；说明里写清只改水吧', async () => {
+  await step('只有水吧的饮品；末尾包含规格/容量、温度、糖度、自定义规格；文件名「水吧饮品表」；说明里写清只改水吧', async () => {
     const { header, records, noteText, disposition } = await exported('?outlet=water');
-    expect(header.slice(-2)).toEqual(['温度', '糖度']);
+    expect(header.slice(-4)).toEqual(['规格/容量', '温度', '糖度', '自定义规格']);
     expect(records.map((r) => r['菜品名称']).sort()).toEqual(['杨枝甘露', '柠檬茶'].sort());
     const mango = records.find((r) => r['菜品名称'] === '杨枝甘露')!;
-    expect([mango['温度'], mango['糖度']]).toEqual(['正常冰/少冰/去冰', '正常糖/少糖']);
-    // 规格不是温度、糖度：两格空着
+    expect([mango['温度'], mango['糖度'], mango['自定义规格']]).toEqual(['正常冰/少冰/去冰', '正常糖/少糖', '']);
+    // 原来设的「规格」做法组导进「自定义规格」列；温度、糖度空着
     const tea = records.find((r) => r['菜品名称'] === '柠檬茶')!;
-    expect([tea['温度'], tea['糖度']]).toEqual(['', '']);
+    expect([tea['温度'], tea['糖度'], tea['自定义规格']]).toEqual(['', '', '规格（必选）：大杯+3/中杯']);
     expect(decodeURIComponent(disposition)).toContain('水吧饮品表.xlsx');
     expect(noteText).toContain('这一份只有水吧的菜');
     expect(noteText).toContain('第一个是点单时默认选的');
   });
-  await step('整张菜品表也带这两列；别处的菜两格空着；出品口写错的拒绝', async () => {
+  await step('整张菜品表也带这几列；别处的菜温度、糖度、自定义规格空着；出品口写错的拒绝', async () => {
     const { header, records } = await exported();
-    expect(header.slice(-2)).toEqual(['温度', '糖度']);
+    expect(header.slice(-4)).toEqual(['规格/容量', '温度', '糖度', '自定义规格']);
     const pork = records.find((r) => r['菜品名称'] === '回锅肉')!;
-    expect([pork['温度'], pork['糖度']]).toEqual(['', '']);
+    expect([pork['温度'], pork['糖度'], pork['自定义规格']]).toEqual(['', '', '']);
     const bad = await ctx.app.inject({ method: 'GET', url: '/api/dining/dishes/sheet.xlsx?outlet=bar', headers: { cookie: ctx.owner } });
     expect(bad.statusCode).toBe(400);
   });
@@ -226,9 +226,9 @@ test('水吧饮品表：上传', async ({ step }) => {
       options: ['温度:冷', '温度:热+200', '糖度:正常糖', '糖度:少糖', '糖度:无糖（不推荐）', '规格:大杯+300', '规格:中杯'],
     });
   });
-  await step('以前导出的表（没有温度、糖度两列）：只改表里有的，做法一个不动', async () => {
+  await step('以前导出的表（没有规格/容量、温度、糖度、自定义规格这几列）：只改表里有的，做法与规格一个不动', async () => {
     const { header, records } = await exported('?outlet=water');
-    const oldHeader = header.slice(0, -2);
+    const oldHeader = header.slice(0, -4);
     records.find((r) => r['菜品名称'] === '杨枝甘露')!['售价(元)'] = '23';
     const before = await methodsOf('杨枝甘露');
     const p = await preview(
@@ -243,6 +243,43 @@ test('水吧饮品表：上传', async ({ step }) => {
     expect((await apply(p.body)).status).toBe(200);
     expect(await methodsOf('杨枝甘露')).toEqual(before);
     expect((await dishOf('杨枝甘露')).prices).toEqual([{ tier: 'standard', price: 2300 }]);
+  });
+  await step('批量写入基础规格/容量（如 550ml）、仅热饮与自定义规格/标签，支持退回上一份且点单菜单同步带出 spec', async () => {
+    const { header, records } = await exported('?outlet=water');
+    Object.assign(records.find((r) => r['菜品名称'] === '杨枝甘露')!, {
+      '规格/容量': '550ml',
+      温度: '热',
+      糖度: '',
+      自定义规格: '奶底（必选）：鲜奶/燕麦奶+3；去奶盖/不要吸管',
+    });
+    const p = await preview(sheetFile(header, records));
+    expect(p.status, JSON.stringify(p.body)).toBe(200);
+    expect(p.body.issues).toEqual([]);
+    expect(detailsOf(p.body, '杨枝甘露')).toContain('规格/容量 （未填） → 550ml');
+    expect(detailsOf(p.body, '杨枝甘露')).toContain('温度 正常冰/少冰/去冰 → 热');
+    expect(detailsOf(p.body, '杨枝甘露')).toContain('自定义规格 （不设） → 奶底（必选）：鲜奶/燕麦奶+3；去奶盖/不要吸管');
+    expect((await apply(p.body)).status).toBe(200);
+    expect((await dishOf('杨枝甘露')).spec).toBe('550ml');
+    expect(await methodsOf('杨枝甘露')).toEqual({
+      groups: ['温度（必选）', '奶底（必选）'],
+      options: ['温度:热', '奶底:鲜奶', '奶底:燕麦奶+300', ':去奶盖', ':不要吸管'],
+    });
+    const menuRes = await api<{ dishes: { name: string; spec?: string }[] }>(ctx.app, ctx.owner, 'GET', '/api/dining/menu');
+    expect(menuRes.status).toBe(200);
+    expect(menuRes.body.dishes.find((d) => d.name === '杨枝甘露')?.spec).toBe('550ml');
+
+    // 退回上一份：基础规格与自定义规格一并恢复
+    const list = (await api<{ uploads: DishSheetUpload[] }>(ctx.app, ctx.owner, 'GET', '/api/dining/dishes/sheet/uploads')).body.uploads;
+    const latest = list.find((u) => u.canRollback)!;
+    const rp = await api<DishSheetPreview>(ctx.app, ctx.owner, 'POST', '/api/dining/dishes/sheet/rollback/preview', { uploadId: latest.id });
+    expect(rp.status, JSON.stringify(rp.body)).toBe(200);
+    const rb = await api(ctx.app, ctx.owner, 'POST', '/api/dining/dishes/sheet/rollback', { clientKey: randomUUID(), uploadId: latest.id, digest: rp.body.digest });
+    expect(rb.status, JSON.stringify(rb.body)).toBe(200);
+    expect((await dishOf('杨枝甘露')).spec).toBe('');
+    expect(await methodsOf('杨枝甘露')).toEqual({
+      groups: ['温度（必选）', '糖度（必选）'],
+      options: ['温度:正常冰', '温度:少冰', '温度:去冰', '糖度:正常糖', '糖度:少糖'],
+    });
   });
 });
 

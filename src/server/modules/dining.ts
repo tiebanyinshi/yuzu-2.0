@@ -485,6 +485,7 @@ export async function kitchenDishes(db: Db, today: string, clock?: DiningClock):
       remaining: number | null;
       diningOutlet: string | null;
       diningGroup: string;
+      dishSpec: string;
       priceMode: PriceMode;
       saleWindows: DishWindow[] | null;
       salePeriods: string[] | null;
@@ -492,7 +493,7 @@ export async function kitchenDishes(db: Db, today: string, clock?: DiningClock):
   >`
     SELECT i.id, i.name, i.category, i.station_id, s.name AS station_name, ${pricesColumn(db)} AS prices, i.sale_windows, i.sale_periods,
            (SELECT d.remaining FROM dish_limits d WHERE d.item_id = i.id AND d.business_date = ${today}) AS remaining,
-           i.dining_outlet, i.dining_group, i.price_mode
+           i.dining_outlet, i.dining_group, i.dish_spec, i.price_mode
     FROM service_items i JOIN kitchen_stations s ON s.id = i.station_id AND s.active
     WHERE i.active AND NOT i.technician_required ORDER BY i.dish_sort NULLS LAST, s.sort_order, s.id, i.sort_order, i.id`;
   const rules = await loadDiningRules(db);
@@ -506,7 +507,7 @@ export async function kitchenDishes(db: Db, today: string, clock?: DiningClock):
       )
     : new Map<number, DishStationWindow[]>();
   // 8.1.17（BW10）：菜品表里排过的按排的先后（同一个小类挨在一起），没排过的在后面、照原来的顺序
-  return rows.map(({ prices, diningOutlet, diningGroup, saleWindows, salePeriods: rawPeriods, priceMode, ...r }) => {
+  return rows.map(({ prices, diningOutlet, diningGroup, dishSpec, saleWindows, salePeriods: rawPeriods, priceMode, ...r }) => {
     const slot = diningSlotOf({ outlet: diningOutlet, group: diningGroup, category: r.category, stationName: r.stationName }, outlets);
     // 8.1.39：此刻落在哪一段档口时段的，写那个档口
     const timed = minute === null ? undefined : windows.get(r.id)?.find((w) => inWindow(w, minute));
@@ -519,6 +520,7 @@ export async function kitchenDishes(db: Db, today: string, clock?: DiningClock):
       price: defaultPrice(prices),
       outlet: slot.outlet,
       group: slot.group,
+      ...(dishSpec ? { spec: dishSpec } : {}),
       // 8.1.39：时价 / 杂项、称重的菜才带（点单页点的时候弹出来填价、斤数）
       ...(priceMode !== 'fixed' ? { priceMode } : {}),
     };

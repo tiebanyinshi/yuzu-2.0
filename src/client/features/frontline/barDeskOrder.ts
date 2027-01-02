@@ -20,7 +20,7 @@ import { useCan, useSession } from '../../lib/session';
 import { uuid } from '../../lib/utils';
 import { useToast } from '../../components/Toast';
 import { useFrontdeskOp } from '../frontdesk/pending';
-import { methodOptionsOf, swappableOf } from '../dining/DishOptionsDialog';
+import { autoMethodsOf, firstSelectableStep, methodOptionsOf, needsOptions, swappableOf } from '../dining/DishOptionsDialog';
 import { orderExtras, useOrderOutlets } from '../dining/OrderExtras';
 import { useDiningMenu, useTablesBoard } from '../dining/queries';
 import { addonsForCups, BAR_NOTE_WORDS, BAR_OUTLET_LABELS, BAR_OUTLETS, cupsOf, isBarOutlet, normTag, tableNamed, withCups, type BarOutlet, type TableNames } from './barDeskModel';
@@ -208,8 +208,9 @@ export function useBarOrder(o: { kit: ReturnType<typeof useAsk>; outlet: BarOutl
     }
     setText('');
     if (isBarOutlet(d.outlet) && d.outlet !== outlet) o.setOutlet(d.outlet);
-    if (d.methods?.length || d.addons?.length) return setPicking(startPick(d, n));
-    push(d, { quantity: n }, []);
+    if (needsOptions(d)) return setPicking(startPick(d, n));
+    const auto = autoMethodsOf(d);
+    push(d, { quantity: n, ...(auto.length ? { methods: auto } : {}) }, []);
   };
   /** 放进单里：限量的不超过还剩的；和单里一模一样的一行合成一行；加料跟在主饮品下面 */
   const push = (d: MenuDish, main: Pick<CartLine, 'quantity' | 'methods'>, addons: { dishId: number; quantity: number }[]) => {
@@ -220,8 +221,11 @@ export function useBarOrder(o: { kit: ReturnType<typeof useAsk>; outlet: BarOutl
     const fit = left === null ? n : Math.max(0, Math.min(n, left - had));
     if (fit < n) info(`「${d.name}」只剩 ${left} 份`, fit ? `先加了 ${fit} 杯` : '单里已经点满了');
     if (fit <= 0) return;
-    const plain = !main.methods?.length && !addons.length;
-    const i = plain ? list.findIndex((l) => l.dishId === d.id && !l.note && !l.methods?.length && !l.addonOf && !FLAGS.some((f) => l[f]) && !list.some((x) => x.addonOf === l.key)) : -1;
+    const methodKey = (m?: readonly string[]) => (m ?? []).join('\0');
+    const plain = !addons.length;
+    const i = plain
+      ? list.findIndex((l) => l.dishId === d.id && !l.note && methodKey(l.methods) === methodKey(main.methods) && !l.addonOf && !FLAGS.some((f) => l[f]) && !list.some((x) => x.addonOf === l.key))
+      : -1;
     if (i >= 0) {
       setCur(i);
       setCart(list.map((l, k) => (k === i ? { ...l, quantity: Math.min(99, l.quantity + fit) } : l)));
@@ -234,11 +238,11 @@ export function useBarOrder(o: { kit: ReturnType<typeof useAsk>; outlet: BarOutl
     setText('');
     setArmed(false);
   };
-  /** 选规格的几步（同点单页）：必选的组默认带上排第一的那个；可不选的组默认不选 */
+  /** 选规格的几步（同点单页）：必选的组默认带上排第一的那个；可不选的组默认不选；初始焦点自动跳过单选项固定组 */
   const startPick = (d: MenuDish, n: number): Picking => {
     const steps = [...methodSteps(d), ...addonSteps(d, '小料', (id) => outletBlockedText(dishOf(id), can))];
     const chosen = steps.map((st) => (st.kind === 'group' && st.required ? [st.opts[0]!.value] : []));
-    return { dish: d, qty: n, steps, at: 0, chosen };
+    return { dish: d, qty: n, steps, at: firstSelectableStep(steps), chosen };
   };
   /** 面板里选一个（数字键或点）：单选的换成这一个、选完跳到下一组；多选的选上 / 去掉；小料按一次加一份 */
   /** g：点的是哪一组（触屏点别的组里的选项时带上，换组与选中在同一次更新里；数字键不带 = 当前这一组） */

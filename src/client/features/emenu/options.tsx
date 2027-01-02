@@ -9,7 +9,7 @@
 // 核对与点单页、门店系统同一个函数（@shared/dishes 的 methodChoiceProblem）；价格以门店系统为准。
 
 import { useState, type CSSProperties, type ReactNode } from 'react';
-import { methodChoiceProblem, methodsExtra, pickedMethods, plusYuan, swapText, type DishMethodOption, type DishSwapChoice } from '@shared/dishes';
+import { methodChoiceProblem, methodsExtra, pickedMethods, plusYuan, singleRequiredMethods, swapText, type DishMethodOption, type DishSwapChoice } from '@shared/dishes';
 import type { EmenuComboSwapPart, EmenuDishView, EmenuSpecView } from '@shared/emenu';
 import { dishNames, specLabel, useLang, useM } from './i18n';
 import { MinusDot, PlusDot } from './icons';
@@ -67,7 +67,8 @@ export function OptionsDrawer({
   const m = useM();
   const drop = useDrawerDrop();
   const options = spec.options!;
-  const [methods, setMethods] = useState<string[]>([]);
+  // 单选项必选组（例如奶茶温度只设「热」或「冰沙」）默认自动选中；多选项必选组仍需客人主动点选
+  const [methods, setMethods] = useState<string[]>(() => singleRequiredMethods(options.methods, options.groups).map((o) => o.name));
   const [addons, setAddons] = useState<Record<number, number>>({});
   const swapParts = options.swaps ?? [];
   const [swapped, setSwapped] = useState<Record<number, number>>(() => Object.fromEntries(swapParts.map((p) => [p.itemId, firstChoice(p)])));

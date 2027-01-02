@@ -36,7 +36,7 @@ export const DISH_GROUP_BAD = /[:：\s]/;
 export const DISH_SHEET_STATIONS = ['档口1', '档口2', '档口3'] as const;
 
 /** 表头第二行的固定列（出餐位置那几列按门店的分区名单生成，夹在中间） */
-export const DISH_SHEET_HEAD = { code: 'SKU编码', name: '菜品名称', group: '分类', price: '售价(元)' } as const;
+export const DISH_SHEET_HEAD = { code: 'SKU编码', name: '菜品名称', group: '分类', price: '售价(元)', spec: '规格/容量' } as const;
 
 /** 勾选格认的写法（√、✓、1 都认；大小写、全角都算） */
 const CHECKED = new Set(['√', '✓', '✔', '☑', '1', '１', 'y', 'yes', '是', '有', 'v', 'x', '×']);
@@ -56,11 +56,13 @@ export function parseSheetPriceCell(raw: string): number | null {
 export const MAX_DISH_SHEET_PRICE = 1_000_000;
 export const priceCellText = (cents: number | null): string => (cents === null ? '' : (cents / 100).toFixed(2).replace(/\.?0+$/, ''));
 
-/** 水吧饮品的两列（表的最后，只填水吧的饮品；docs/WATER_DRINKS.md） */
+/** 水吧饮品的两列（温度、糖度）与可选的自定义规格列（表的最后，只填水吧的饮品；docs/WATER_DRINKS.md） */
 export const DISH_SHEET_WATER = [
   { key: 'temp', head: '温度' },
   { key: 'sugar', head: '糖度' },
 ] as const;
+/** 水吧饮品自定义规格与制作标签列（选填，老表没有这一列时不动原有自定义规格） */
+export const DISH_SHEET_WATER_EXTRA = '自定义规格';
 /** 只导出水吧饮品的那一份表的文件名 */
 export const DISH_SHEET_WATER_FILE = '水吧饮品表.xlsx';
 
@@ -85,12 +87,16 @@ export interface DishSheetRow {
   coStations: { name: string; task: string }[];
   /** 售价（分）；null = 待定价 */
   price: number | null;
+  /** 基础规格/容量（如 550ml、330ml/瓶；店主 2027-01-02，迁移 1207）：undefined = 老表没有这一列（不改）；空串 = 清空 */
+  spec?: string;
   /**
    * 水吧饮品的温度、糖度（店主 2026-12-15，docs/WATER_DRINKS.md）：一格的标准写法「正常冰/少冰/去冰」，空 = 这杯不设；
    * 没有这一项（undefined）= 表里没有这一列（以前导出的表、以前的留底）或不是水吧的菜：不改
    */
   temp?: string;
   sugar?: string;
+  /** 水吧饮品的自定义规格组与制作标签（如「杯型（必选）：中杯/大杯+4；去奶盖」）：undefined = 老表没有这一列或不是水吧（不改）；空串 = 清空 */
+  extraSpecs?: string;
   /** 只在升级 918 以前的留底里有：那时的几档价（分）。退回时并成一个售价（有标准价留标准价，没有的留最便宜的一档，SM11）；新的留底不再写 */
   tierPrices?: TierPrice[];
 }
@@ -105,7 +111,7 @@ export const coStationsText = (list: readonly { name: string; task: string }[]):
 export const locationsText = (r: Pick<DishSheetRow, 'zones' | 'rooms'>): string => [...r.zones, ...(r.rooms ? [DISH_SHEET_ROOMS] : [])].join('、') || '（没勾）';
 
 /** 一处问题指的是哪一格：上传弹窗里就地给那一格的输入框改（店主 2026-12-15「应该在这个弹窗里全部都弄好」，SM43） */
-export type DishSheetField = 'code' | 'name' | 'group' | 'meals' | 'zones' | 'station' | 'co' | 'price' | 'temp' | 'sugar';
+export type DishSheetField = 'code' | 'name' | 'group' | 'meals' | 'zones' | 'station' | 'co' | 'price' | 'spec' | 'temp' | 'sugar' | 'extraSpecs';
 
 /** 一处问题：哪一行、哪道菜、什么问题（有一处整份不生效） */
 export interface DishSheetIssue {
@@ -133,8 +139,10 @@ export interface DishSheetFix {
   /** 档口2、档口3（同时出单档口），最多两个 */
   co?: { name: string; task: string }[];
   price?: string;
+  spec?: string;
   temp?: string;
   sugar?: string;
+  extraSpecs?: string;
 }
 /** 一次最多就地改多少行 */
 export const MAX_DISH_SHEET_FIXES = 500;

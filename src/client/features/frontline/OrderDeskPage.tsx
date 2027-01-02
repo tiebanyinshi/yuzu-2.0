@@ -35,7 +35,7 @@ import { pickupLabel } from '@shared/dining-meals';
 import { roomSetGuestsHint } from '@shared/room-sets';
 import { canOrderSlot, MAX_ORDER_NOTE, orderDrinksOnly, orderOutletLabel, outletBlockedText, VOID_BLAME_LABELS, VOID_BLAMES, type VoidBlame } from '@shared/dining-v8115';
 import { MAX_CUSTOM_DISHES } from '@shared/dining-custom';
-import { methodChoiceProblem, pickedMethods, type DishSwapChoice } from '@shared/dishes';
+import { fixedMethodBadges, methodChoiceProblem, pickedMethods, type DishSwapChoice } from '@shared/dishes';
 import { windowsText } from '@shared/dining-v8139';
 import { voidBlockedText } from '@shared/frontdesk-v8117';
 import { isEntBarStaff } from '@shared/store-sections';
@@ -58,7 +58,7 @@ import { DeskPresenceNote } from '../frontdesk/DeskPresence';
 import { deskTargetOf, useDeskAction } from '../../lib/deskPresence';
 import { GuestNoteStrip } from '../frontdesk/guest';
 import { PendingPanel, useFrontdeskOp, useFrontdeskPending } from '../frontdesk/pending';
-import { methodOptionsOf, needsOptions, swappableOf } from '../dining/DishOptionsDialog';
+import { autoMethodsOf, methodOptionsOf, needsOptions } from '../dining/DishOptionsDialog';
 import { DishBlockedNotice, OffSaleHint } from '../dining/DishBlockedNotice';
 import { NoPaperCart, noPaperDishes } from '../dining/NoPaperNotice';
 import { orderExtras, useOrderOutlets } from '../dining/OrderExtras';
@@ -66,10 +66,10 @@ import { useDiningMenu, useTablesBoard } from '../dining/queries';
 import { afterPlaced, freeText, orderFound, recoveredOrder, sentFlags, type OrderResult, type Submission } from './placedOrder';
 import { useRowPick } from './deskRowPick';
 import { useSubmitLatch } from './submitLatch';
-import { addonSteps, askPrice, guestAt, guestAtTagTable, guestByTag, methodSteps, orderNosBefore, pendingOf, receiptOf, splitDrinks, tableBillOf, toggleOpt, whichTarget } from './dishOrderKit';
+import { askPrice, guestAt, guestAtTagTable, guestByTag, orderNosBefore, pendingOf, receiptOf, splitDrinks, tableBillOf, toggleOpt, whichTarget } from './dishOrderKit';
 import { cartNames, dueOf, dueText, FLAG_LABELS, forgetKeptCart, freeFruit, hasNote, QUICK_NOTES, toggleNote, unitOf, useKeptCart, type CartLine, type Flag, type Target } from './orderDeskCart';
 import { OrderSheet, putSheet, STATE_LABELS, useSheetPick, type Sheet } from './orderDeskSheet';
-import { PickPanel, type Picking, type Step } from './orderDeskPick';
+import { buildPicking, PickPanel, type Picking, type Step } from './orderDeskPick';
 import { TeamCard } from './TeamCard';
 import { FloorPicker, MealTabs, roomSetParts, roomSetSmall, useMenuTiers, type MenuTier } from './orderDeskTiers';
 import { cartHold, sheetHold } from './orderDeskRoomSet';
@@ -374,13 +374,14 @@ export function OrderDeskPage() {
     const t = await askTarget(d.name);
     if (!t) return;
     // 按 Esc 先下单里的饮品：搜菜的字也清掉，回车就是下单（原来字还在，回车又问坐哪桌）
-    const line = needsOptions(d) || d.priceMode ? null : { key: uuid(), dishId: d.id, quantity: Math.min(n, d.remaining ?? n), note: '' };
+    const auto = needsOptions(d) ? [] : autoMethodsOf(d);
+    const line = needsOptions(d) || d.priceMode ? null : { key: uuid(), dishId: d.id, quantity: Math.min(n, d.remaining ?? n), note: '', ...(auto.length ? { methods: auto } : {}) };
     if (isTableDish(d) && lacksSeat(t, seatRules) && !(await seatFirst(d.name, t, line))) return void (cartNow.current.length && setText(''));
     // 搜菜的字用完就清掉：做法面板、称重时价的问答开着的时候输入框是空的，按 Esc 不加也不会留下刚才搜的字
     setText('');
     if (needsOptions(d)) return setPicking(startPick(d, n));
     const price = d.priceMode ? await askPrice(d, kit, toast) : {};
-    if (price) push(d, { quantity: d.priceMode === 'weight' ? 1 : n, ...price }, []);
+    if (price) push(d, { quantity: d.priceMode === 'weight' ? 1 : n, ...price, ...(auto.length ? { methods: auto } : {}) }, []);
   };
   /** 放进菜篮：限量的不超过还剩的份数；和单里一模一样的一行（没做法、没备注、不是称重时价）合成一行；加料跟在主菜下面 */
   const push = (d: MenuDish, main: Omit<CartLine, 'key' | 'dishId' | 'note'>, addons: { dishId: number; quantity: number }[]) => {
@@ -428,32 +429,8 @@ export function OrderDeskPage() {
     setCur(next.at);
     setArmed(false);
   };
-  /** 做法面板要问哪几步。必选的组默认带上排第一的那个（照 demo）；可不选的组默认不选 */
-  const startPick = (d: MenuDish, qty: number): Picking => {
-    const steps = methodSteps(d);
-    const outOf = (id: number, need: number) => (dishOf(id)?.remaining ?? Infinity) < need;
-    for (const p of swappableOf(d)) {
-      steps.push({
-        kind: 'swap',
-        name: `套餐 · ${p.name}`,
-        required: true,
-        multi: false,
-        from: p.itemId,
-        opts: [
-          { label: p.name, sub: '不换', value: String(p.itemId), off: outOf(p.itemId, p.quantity * qty) ? '今天卖完了' : undefined },
-          ...(p.swaps ?? []).map((w) => ({
-            label: w.name,
-            sub: w.priceDiff ? `${w.priceDiff > 0 ? '+' : '−'}${formatYuan(Math.abs(w.priceDiff))}` : '同价',
-            value: String(w.itemId),
-            off: !w.available || outOf(w.itemId, p.quantity * qty) ? '今天没有' : undefined,
-          })),
-        ],
-      });
-    }
-    steps.push(...addonSteps(d, '加料', (id) => outletBlockedText(dishOf(id), can) ?? (buffet ? addonApart(d, dishOf(id)) : null)));
-    const chosen = steps.map((st) => (st.kind === 'swap' ? [(st.opts.find((o) => !o.off) ?? st.opts[0]!).value] : st.kind === 'group' && st.required ? [st.opts[0]!.value] : []));
-    return { dish: d, qty, steps, at: 0, chosen };
-  };
+  /** 做法面板要问哪几步（建步与跳过单选项固定组见 orderDeskPick.ts） */
+  const startPick = (d: MenuDish, qty: number): Picking => buildPicking(d, qty, dishOf, (id) => outletBlockedText(dishOf(id), can) ?? (buffet ? addonApart(d, dishOf(id)) : null));
   /** 面板里选一个：单选的组换成这一个（可不选的再按一次是不选）；做法多选是选上 / 去掉；加料按一次加一份。数字键选现在这一组的，手指点哪一组就是哪一组的 */
   const pickOpt = (i: number, at = picking?.at ?? 0) => {
     if (frozen()) return;
@@ -697,7 +674,8 @@ export function OrderDeskPage() {
         setPicking(startPick(d, v.keep));
         return toast({ tone: 'success', title: `「${v.line.name}」整行已退，留 ${v.keep} 份`, body: '这道菜有做法 / 规格：重新选一遍加入，再回车下单' });
       }
-      push(d, { quantity: v.keep }, []);
+      const auto = autoMethodsOf(d);
+      push(d, { quantity: v.keep, ...(auto.length ? { methods: auto } : {}) }, []);
       return toast({ tone: 'success', title: `「${v.line.name}」整行已退，留的 ${v.keep} 份放回了这一单`, body: '按回车重新下单（口味备注要重新写）；不下单就等于全部退了' });
     }
     toast({ tone: 'success', title: `「${v.line.name}」已退`, body: note });
@@ -1208,6 +1186,7 @@ export function OrderDeskPage() {
                   {shown.map((d, i) => {
                     const why = unsellable(d);
                     const on = searching && i === hitPick.row;
+                    const specTags = [d.spec, ...fixedMethodBadges(methodOptionsOf(d), d.methodGroups ?? [])].filter(Boolean);
                     const small =
                       why ??
                       roomSetSmall(d) ??
@@ -1220,10 +1199,8 @@ export function OrderDeskPage() {
                             : d.combo?.length
                               ? `含 ${d.combo.map((c) => c.name).join('、')}`
                               : needsOptions(d)
-                                ? [...(d.methodGroups ?? []).map((g) => g.name), d.addons?.length ? '加料' : ''].filter(Boolean).join(' · ') || '可选做法'
-                                : searching
-                                  ? orderOutletLabel(d.outlet, can)
-                                  : d.group);
+                                ? [...specTags, ...(d.methodGroups ?? []).map((g) => g.name), d.addons?.length ? '加料' : ''].filter(Boolean).join(' · ') || '可选做法'
+                                : [...specTags, searching ? orderOutletLabel(d.outlet, can) : d.group].filter(Boolean).join(' · '));
                     return (
                       <button
                         key={d.id}

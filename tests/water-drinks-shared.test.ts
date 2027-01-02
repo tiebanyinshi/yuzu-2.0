@@ -3,8 +3,20 @@
 // 换温度糖度时把别的做法组弄丢、同一个名字写在两组里、超过一道菜的做法上限照样存。
 import { describe, expect, it } from 'vitest';
 import { test } from './steps';
-import { MAX_DISH_METHOD_LENGTH, MAX_DISH_METHODS, type DishMethodGroup, type DishMethodOption } from '../src/shared/dishes';
-import { MAX_WATER_CHOICES, mergeWater, parseWaterChoices, splitWater, waterChoicesText, waterPresetsOf, waterTextOf, type WaterChoice } from '../src/shared/water-drinks';
+import { fixedMethodBadges, hasSelectableMethods, MAX_DISH_METHOD_LENGTH, MAX_DISH_METHODS, singleRequiredMethods, type DishMethodGroup, type DishMethodOption } from '../src/shared/dishes';
+import {
+  MAX_WATER_CHOICES,
+  mergeWater,
+  parseWaterChoices,
+  parseWaterExtraSpecs,
+  splitWater,
+  toggleWaterChoice,
+  waterChoicesText,
+  waterExtraText,
+  waterPresetsOf,
+  waterTextOf,
+  type WaterChoice,
+} from '../src/shared/water-drinks';
 
 const ok = (raw: string) => {
   const r = parseWaterChoices(raw, '温度');
@@ -129,5 +141,86 @@ describe('常用的写法', () => {
   it('店里用得多的在前，再接上内置的；去重、限个数', () => {
     expect(waterPresetsOf(['冷/热', '正常冰/少冰/少少冰/去冰', '冷/热', '', '冰沙/去冰'], 'temp', 4)).toEqual(['冷/热', '正常冰/少冰/少少冰/去冰', '冰沙/去冰', '冰沙']);
     expect(waterPresetsOf([], 'sugar')).toEqual(['正常糖/少糖/少少糖/无糖（不推荐）', '无糖']);
+  });
+});
+
+describe('单选项点选与单选项必选组联动（WD13–WD14）', () => {
+  it('toggleWaterChoice 支持一键勾选和取消，保留其他项加价；语法错误时不破坏原文', () => {
+    expect(toggleWaterChoice('', '热', '温度')).toBe('热');
+    expect(toggleWaterChoice('冷/热+2', '少冰', '温度')).toBe('冷/热+2/少冰');
+    expect(toggleWaterChoice('冷/热+2', '热', '温度')).toBe('冷');
+    expect(toggleWaterChoice('热+', '冷', '温度')).toBeNull();
+  });
+
+  it('parseWaterExtraSpecs 与 waterExtraText 支持自定义规格组与可多选标签互转，并拦截非法写法', () => {
+    const raw = '杯型（必选）：中杯/大杯+4；奶底：鲜奶、燕麦奶+3；去奶盖/不要吸管/双份浓缩+5';
+    const p = parseWaterExtraSpecs(raw);
+    expect(p.ok).toBe(true);
+    if (!p.ok) return;
+    expect(p.groups).toEqual([
+      { name: '杯型', required: true },
+      { name: '奶底', required: false },
+    ]);
+    expect(p.options).toEqual([
+      { name: '中杯', group: '杯型', price: 0 },
+      { name: '大杯', group: '杯型', price: 400 },
+      { name: '鲜奶', group: '奶底', price: 0 },
+      { name: '燕麦奶', group: '奶底', price: 300 },
+      { name: '去奶盖', group: '', price: 0 },
+      { name: '不要吸管', group: '', price: 0 },
+      { name: '双份浓缩', group: '', price: 500 },
+    ]);
+    expect(p.text).toBe('杯型（必选）：中杯/大杯+4；奶底：鲜奶/燕麦奶+3；去奶盖/不要吸管/双份浓缩+5');
+    expect(waterExtraText(p.options, p.groups)).toBe(p.text);
+
+    // 拦截温度/糖度误填进自定义规格、组名超长、重名、空选项
+    const dupWater = parseWaterExtraSpecs('温度：冷/热');
+    expect(dupWater.ok ? '' : dupWater.message).toContain('请填在前面的「温度」列里');
+    const emptyGroup = parseWaterExtraSpecs('杯型（必选）：');
+    expect(emptyGroup.ok ? '' : emptyGroup.message).toContain('至少写一个选项');
+    const dupAcross = parseWaterExtraSpecs('杯型：大杯；大杯');
+    expect(dupAcross.ok ? '' : dupAcross.message).toContain('一种只能写在一处');
+  });
+
+  it('mergeWater 支持连同自定义规格与标签一起替换，并校验跨组重名与上限', () => {
+    const extra = parseWaterExtraSpecs('杯型（必选）：中杯/大杯+4；去奶盖');
+    if (!extra.ok) throw new Error(extra.message);
+    const merged = mergeWater({ options: [], groups: [] }, { temp: [{ name: '热', price: 0 }], sugar: [], others: { options: extra.options, groups: extra.groups } });
+    expect(merged.ok).toBe(true);
+    if (!merged.ok) return;
+    expect(merged.groups).toEqual([
+      { name: '温度', required: true },
+      { name: '杯型', required: true },
+    ]);
+    expect(merged.options.map((o) => `${o.group}:${o.name}`)).toEqual(['温度:热', '杯型:中杯', '杯型:大杯', ':去奶盖']);
+  });
+
+  it('单选项必选组自动带出与跳过弹窗判断', () => {
+    const hotOnlyOpts: DishMethodOption[] = [{ name: '热', group: '温度', price: 0 }];
+    const hotOnlyGroups: DishMethodGroup[] = [{ name: '温度', required: true }];
+    expect(singleRequiredMethods(hotOnlyOpts, hotOnlyGroups).map((o) => o.name)).toEqual(['热']);
+    expect(hasSelectableMethods(hotOnlyOpts, hotOnlyGroups)).toBe(false);
+    expect(fixedMethodBadges(hotOnlyOpts, hotOnlyGroups)).toEqual(['仅热']);
+
+    // 有其他多选项必选组或自定义可多选标签时仍需弹窗
+    const hotPlusSugarOpts: DishMethodOption[] = [
+      { name: '热', group: '温度', price: 0 },
+      { name: '正常糖', group: '糖度', price: 0 },
+      { name: '少糖', group: '糖度', price: 0 },
+    ];
+    const hotPlusSugarGroups: DishMethodGroup[] = [
+      { name: '温度', required: true },
+      { name: '糖度', required: true },
+    ];
+    expect(singleRequiredMethods(hotPlusSugarOpts, hotPlusSugarGroups).map((o) => o.name)).toEqual(['热']);
+    expect(hasSelectableMethods(hotPlusSugarOpts, hotPlusSugarGroups)).toBe(true);
+    expect(fixedMethodBadges(hotPlusSugarOpts, hotPlusSugarGroups)).toEqual(['仅热']);
+
+    const hotPlusLoose: DishMethodOption[] = [
+      { name: '冰沙', group: '温度', price: 0 },
+      { name: '去奶盖', group: '', price: 0 },
+    ];
+    expect(hasSelectableMethods(hotPlusLoose, hotOnlyGroups)).toBe(true);
+    expect(fixedMethodBadges(hotPlusLoose, hotOnlyGroups)).toEqual(['冰沙']);
   });
 });

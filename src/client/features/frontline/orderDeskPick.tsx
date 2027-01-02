@@ -7,7 +7,8 @@ import { comboChoice, methodsExtra } from '@shared/dishes';
 import { formatYuan } from '@shared/money';
 import { cn } from '../../lib/utils';
 import { Button, Kbd } from '../../components/ui';
-import { methodOptionsOf } from '../dining/DishOptionsDialog';
+import { firstSelectableStep, methodOptionsOf, swappableOf } from '../dining/DishOptionsDialog';
+import { addonSteps, methodSteps } from './dishOrderKit';
 
 export type Step = {
   kind: 'group' | 'loose' | 'swap' | 'addon';
@@ -18,6 +19,33 @@ export type Step = {
   opts: { label: string; sub?: string; value: string; off?: string }[];
 };
 export type Picking = { dish: MenuDish; qty: number; steps: Step[]; at: number; chosen: string[][] };
+
+/** 做法面板要问哪几步。必选的组默认带上排第一的那个（照 demo）；可不选的组默认不选；焦点跳过单选项固定必选组 */
+export function buildPicking(d: MenuDish, qty: number, dishOf: (id: number) => MenuDish | null | undefined, addonOff: (id: number) => string | null): Picking {
+  const steps = methodSteps(d);
+  const outOf = (id: number, need: number) => (dishOf(id)?.remaining ?? Infinity) < need;
+  for (const p of swappableOf(d)) {
+    steps.push({
+      kind: 'swap',
+      name: `套餐 · ${p.name}`,
+      required: true,
+      multi: false,
+      from: p.itemId,
+      opts: [
+        { label: p.name, sub: '不换', value: String(p.itemId), off: outOf(p.itemId, p.quantity * qty) ? '今天卖完了' : undefined },
+        ...(p.swaps ?? []).map((w) => ({
+          label: w.name,
+          sub: w.priceDiff ? `${w.priceDiff > 0 ? '+' : '−'}${formatYuan(Math.abs(w.priceDiff))}` : '同价',
+          value: String(w.itemId),
+          off: !w.available || outOf(w.itemId, p.quantity * qty) ? '今天没有' : undefined,
+        })),
+      ],
+    });
+  }
+  steps.push(...addonSteps(d, '加料', addonOff));
+  const chosen = steps.map((st) => (st.kind === 'swap' ? [(st.opts.find((o) => !o.off) ?? st.opts[0]!).value] : st.kind === 'group' && st.required ? [st.opts[0]!.value] : []));
+  return { dish: d, qty, steps, at: firstSelectableStep(steps), chosen };
+}
 
 /** onPick：选第 k 组的第 i 项 */
 export function PickPanel({
@@ -58,7 +86,7 @@ export function PickPanel({
           <div key={`${st.kind}-${st.name}`} className={cn('flex flex-wrap items-center gap-1.5 rounded-[10px] px-2 py-1.5', k === picking.at ? 'bg-pine-tint' : '')} data-testid={`pick-step-${k}`}>
             <button type="button" onClick={() => onAt(k)} className="w-[92px] shrink-0 text-left text-[12.5px] font-semibold text-ink-2">
               {st.name}
-              {st.required ? '' : '（可不选）'}
+              {st.kind === 'group' && st.required && st.opts.length === 1 ? '（固定）' : st.required ? '' : '（可不选）'}
             </button>
             {st.opts.map((o, i) => {
               const times = picking.chosen[k]!.filter((v) => v === o.value).length;

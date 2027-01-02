@@ -26,6 +26,7 @@ import {
   MAX_DISH_METHOD_PRICE,
   MAX_DISH_METHODS,
   MAX_DISH_NAME,
+  MAX_DISH_SPEC,
   dishDraftText,
   plusYuan,
   pricesText,
@@ -65,6 +66,8 @@ interface Draft {
   imageId: number | null;
   /** 中文单位（份、例，MU33：小票、出品单要用） */
   unit: string;
+  /** 基础规格/容量（如 550ml、330ml/瓶；店主 2027-01-02，迁移 1207） */
+  spec: string;
   /** 售价（元）：一道菜一个售价（3d，SM11），新建时填 */
   price: string;
   active: boolean;
@@ -100,6 +103,7 @@ const emptyDraft = (): Draft => ({
   stationId: null,
   imageId: null,
   unit: '',
+  spec: '',
   price: '',
   active: true,
   methods: [],
@@ -120,6 +124,7 @@ const draftOf = (d: DishRow): Draft => ({
   stationId: d.stationId,
   imageId: d.imageId,
   unit: d.unit ?? '',
+  spec: d.spec ?? '',
   price: '',
   active: d.active,
   methods: d.methodOptions.map((m) => ({ name: m.name, group: m.group, price: m.price ? centsToInput(m.price) : '' })),
@@ -267,6 +272,7 @@ export function DishEditor({
       stationId: f.stationId,
       imageId: f.imageId,
       unit: f.unit.trim(),
+      spec: f.spec.trim(),
       methods,
       methodGroups: f.groups,
       addons: f.addons,
@@ -372,6 +378,9 @@ export function DishEditor({
           )}
           <Field label="单位" htmlFor="dish-unit" hint="选填：份、例、杯……只在餐桌平板上显示，小票、出品单上没有；平板上的英文在 Design → 电子菜单 → 菜品图文">
             <Input id="dish-unit" value={f.unit} onChange={(e) => set({ unit: e.target.value })} maxLength={DISH_MEDIA_LIMITS.unit} className="w-28" data-testid="dish-unit" />
+          </Field>
+          <Field label="规格 / 容量" htmlFor="dish-spec" hint="选填：如 550ml、330ml/瓶、约500g">
+            <Input id="dish-spec" value={f.spec} onChange={(e) => set({ spec: e.target.value })} maxLength={MAX_DISH_SPEC} placeholder="选填，例如 550ml" data-testid="dish-spec" />
           </Field>
         </section>
 

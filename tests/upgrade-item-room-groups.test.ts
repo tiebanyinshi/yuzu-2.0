@@ -55,8 +55,8 @@ describe('迁移 1022 · 按摩项目分类', () => {
 
     // 别的列一样不改（1194/MC3 会将含前后空格的 category 镜像刷齐为去空格的分类名并更新该行 updated_at，其余行 updated_at 也不动）
     const rows = await sql`SELECT * FROM service_items WHERE id IN ${sql(mine)} ORDER BY id`;
-    // 1155 加的两列（技师项目照价目表同步）老项目上都是默认值
-    const added = { catalogCategoryKept: false, catalogStopAt: null };
+    // 1155 加的两列（技师项目照价目表同步）与 1207 加的基础规格容量列在老项目上都是默认值
+    const added = { catalogCategoryKept: false, catalogStopAt: null, dishSpec: '' };
     const normRow = (r: Record<string, unknown>) => {
       const { roomGroupId: _rg, updatedAt: _u, ...rest } = r;
       return r.id === spa ? rest : { ...rest, updatedAt: r.updatedAt };

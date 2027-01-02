@@ -42,6 +42,7 @@ import {
   MAX_DISH_METHOD_PRICE,
   MAX_DISH_METHODS,
   MAX_DISH_NAME,
+  MAX_DISH_SPEC,
   MAX_PRICE_REASON,
   methodsCellText,
   partsText,
@@ -87,7 +88,7 @@ import { loadDiningRules } from './dining';
 import { loadDiningOutlets, SaleWindowsInput, StationWindowsInput, stationWindowsOf, writeDishWindows } from './dining-v8139';
 import { PrintStationsInput, printStationsOf, writePrintStations } from './dish-print-stations';
 import { lockZones } from './dining-zones';
-import { writeDishUnit, writeSalePeriods, writeWaterGift } from './dish-sale-fields';
+import { writeDishSpec, writeDishUnit, writeSalePeriods, writeWaterGift } from './dish-sale-fields';
 import { checkZoneIds, storeZones, zonesText } from './dish-zones';
 import { explicitZoneIds, loadDishLocations, writeDishLocations } from './dish-locations';
 import { assertDraftComplete, clearDishDraft, effectiveDraft, loadDishDrafts, writeDishDrafts } from './dish-drafts';
@@ -121,6 +122,7 @@ interface DishBase {
   dishImageId: number | null;
   dishNameEn: string;
   dishUnit: string;
+  dishSpec: string;
   dishMenuName: string;
   dishTagline: string;
   dishTaglineEn: string;
@@ -175,7 +177,7 @@ async function loadDishRows(db: Db, today: string, onlyIds?: number[]): Promise<
   if (onlyIds && onlyIds.length === 0) return [];
   const rows = await db<DishBase[]>`
     SELECT i.id, i.name, i.category, i.active, i.station_id, s.name AS station_name, s.active AS station_active, i.dining_outlet, i.dining_group,
-           i.dish_image_id, i.dish_name_en, i.dish_unit, ${db.unsafe(DISH_MEDIA_COLUMNS)}, ${pricesColumn(db, { base: true })} AS prices,
+           i.dish_image_id, i.dish_name_en, i.dish_unit, i.dish_spec, ${db.unsafe(DISH_MEDIA_COLUMNS)}, ${pricesColumn(db, { base: true })} AS prices,
            (SELECT d.remaining FROM dish_limits d WHERE d.item_id = i.id AND d.business_date = ${today}) AS remaining,
            ed.name AS emenu_name, ${REV(db)} AS rev, i.updated_at, i.dish_sort, i.dish_deleted_at AS deleted_at,
            i.price_mode, i.sale_windows, i.sale_periods, i.water_gift
@@ -230,6 +232,7 @@ async function loadDishRows(db: Db, today: string, onlyIds?: number[]): Promise<
       name: r.name,
       nameEn: r.dishNameEn,
       unit: r.dishUnit,
+      spec: r.dishSpec,
       category: r.category,
       outlet: slot.outlet,
       group: slot.group,
@@ -529,6 +532,8 @@ const DishFields = z.object({
   waterGift: z.boolean('参与水吧赠送不正确').optional(),
   /** 中文单位（店主 2026-12-14 MU33）：不带的不改 */
   unit: z.string().trim().max(DISH_MEDIA_LIMITS.unit, `单位最多 ${DISH_MEDIA_LIMITS.unit} 个字`).optional(),
+  /** 基础规格/容量（如 550ml、330ml/瓶；店主 2027-01-02，迁移 1207）：不带的不改 */
+  spec: z.string().trim().max(MAX_DISH_SPEC, `规格/容量最多 ${MAX_DISH_SPEC} 个字`).optional(),
 });
 export type DishFieldsData = z.output<typeof DishFields>;
 
@@ -856,6 +861,7 @@ export async function createDishTx(tx: Tx, ctx: OpContext, f: DishFieldsData & {
   await writeSalePeriods(tx, id, f.salePeriods, { fresh: true });
   await writeWaterGift(tx, id, f.waterGift, { fresh: true });
   await writeDishUnit(tx, id, f.unit, { fresh: true });
+  await writeDishSpec(tx, id, f.spec, { fresh: true });
   await writeZoneLimits(tx, id, f.zoneIds, ctx.actor.id, { fresh: true });
   await writeSheetLocations(tx, id, f.locations, null, ctx.actor.id);
   await writeRoomSet(tx, id, null, f.roomSet, ctx.actor.id);
@@ -928,6 +934,7 @@ export async function updateDishTx(tx: Tx, ctx: OpContext, id: number, f: DishFi
   changes.push(...(await writeSalePeriods(tx, id, f.salePeriods)));
   changes.push(...(await writeWaterGift(tx, id, f.waterGift)));
   changes.push(...(await writeDishUnit(tx, id, f.unit)));
+  changes.push(...(await writeDishSpec(tx, id, f.spec)));
   changes.push(...(await writeZoneLimits(tx, id, f.zoneIds, ctx.actor.id)));
   changes.push(...(await writeSheetLocations(tx, id, f.locations, from.outlet, ctx.actor.id)));
   changes.push(...(await writeRoomSet(tx, id, roomSet, f.roomSet, ctx.actor.id)));

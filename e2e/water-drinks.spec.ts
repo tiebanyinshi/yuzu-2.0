@@ -67,7 +67,7 @@ test.describe('水吧饮品弹窗（店主 2026-12-15）', () => {
       await expect(page.getByTestId('dishes')).toBeVisible();
       await page.getByTestId('dishes-search').fill(RUN);
 
-      // ② 新增水吧饮品：没有加料、套餐；温度手写（带加价），糖度点常用的
+      // ② 新增水吧饮品：没有加料、套餐；基础容量 550ml、温度手写（带加价）、糖度点常用、补充自定义规格组与制作标签
       await page.getByTestId('dishes-new-water').click();
       const editor = page.getByTestId('water-drink-editor');
       await expect(editor).toBeVisible();
@@ -78,6 +78,8 @@ test.describe('水吧饮品弹窗（店主 2026-12-15）', () => {
       await page.getByTestId('dish-station').selectOption({ label: BAR });
       await page.getByTestId('dish-group').fill(group);
       await page.getByTestId('dish-price-input').fill('22');
+      await page.getByTestId('water-spec-preset-550ml').click();
+      await expect(page.getByTestId('dish-spec')).toHaveValue('550ml');
       // 写错了：离开这一栏才报，改对了马上撤掉
       await page.getByTestId('water-temp-input').fill('冷/冷');
       await expect(page.getByText('温度里「冷」写了两次')).toHaveCount(0);
@@ -89,14 +91,19 @@ test.describe('水吧饮品弹窗（店主 2026-12-15）', () => {
       await expect(page.getByTestId('water-temp-preview')).toContainText('热+¥2');
       await page.getByTestId('water-sugar-preset-正常糖/少糖/少少糖/无糖（不推荐）').click();
       await expect(page.getByTestId('water-sugar-preview')).toContainText('无糖（不推荐）');
+      await page.getByTestId('water-group-tpl-奶底').click();
+      await page.getByTestId('water-custom-group-input-奶底').fill('鲜奶/燕麦奶+3');
+      await page.getByTestId('water-tag-chip-去奶盖').click();
+      await expect(page.getByTestId('water-custom-tags-input')).toHaveValue('去奶盖');
       await expectFits(page);
       await page.getByTestId('dish-save').click();
       await expect(page.getByText(`已新增「${NEW_DRINK}」`)).toBeVisible();
       const created = await dishOf(page, NEW_DRINK);
-      expect(created).toMatchObject({ outlet: 'water', group, unit: '杯', active: true, addons: [], combo: [] });
+      expect(created).toMatchObject({ outlet: 'water', group, unit: '杯', spec: '550ml', active: true, addons: [], combo: [] });
       expect(created.methodGroups).toEqual([
         { name: '温度', required: true },
         { name: '糖度', required: true },
+        { name: '奶底', required: true },
       ]);
       expect(created.methodOptions).toEqual([
         { name: '冷', group: '温度', price: 0 },
@@ -105,21 +112,27 @@ test.describe('水吧饮品弹窗（店主 2026-12-15）', () => {
         { name: '少糖', group: '糖度', price: 0 },
         { name: '少少糖', group: '糖度', price: 0 },
         { name: '无糖（不推荐）', group: '糖度', price: 0 },
+        { name: '鲜奶', group: '奶底', price: 0 },
+        { name: '燕麦奶', group: '奶底', price: 300 },
+        { name: '去奶盖', group: '', price: 0 },
       ]);
-      // 菜品表的行里不列做法（在编辑里看）
+      // 菜品表的行里展示基础容量，不列多选做法（在编辑里看）
+      await expect(page.getByTestId(`dish-row-${NEW_DRINK}`)).toContainText('550ml');
       await expect(page.getByTestId(`dish-row-${NEW_DRINK}`)).not.toContainText('正常糖');
 
-      // ③ 编辑旧饮品：原来的规格、加料列在「原来设的别的」；加料去掉，温度点「冰沙」，糖度不设
+      // ③ 编辑旧饮品：原来的规格直接载入「自定义规格」可编辑，加料列在「原来设的加料」；加料去掉，温度点选「热」（仅热），糖度不设
       await page.getByTestId(`dish-edit-${OLD_DRINK}`).click();
       await expect(editor).toBeVisible();
-      await expect(page.getByTestId('water-legacy-methods')).toContainText('大杯');
+      await expect(page.getByTestId('water-custom-group-规格')).toBeVisible();
+      await expect(page.getByTestId('water-custom-group-input-规格')).toHaveValue('大杯+3/中杯');
       await expect(page.getByTestId('water-legacy-addons')).toContainText(PEARL);
       await expect(page.getByTestId('water-temp-input')).toHaveValue('');
       // 店里别的饮品用过的写法排在常用的前面
       await expect(page.getByTestId('water-temp-preset-冷/热+2')).toBeVisible();
       await page.getByTestId('water-legacy-addons-toggle').click();
       await expect(page.getByTestId('water-legacy-addons-toggle')).toHaveText('留着');
-      await page.getByTestId('water-temp-preset-冰沙').click();
+      await page.getByTestId('water-temp-chip-热').click();
+      await expect(page.getByTestId('water-temp-preview')).toContainText('固定自带');
       await page.getByTestId('water-sugar-none').click();
       await expect(page.getByTestId('water-sugar-preview')).toContainText('不选糖度');
       await expectFits(page);
@@ -132,10 +145,11 @@ test.describe('水吧饮品弹窗（店主 2026-12-15）', () => {
         { name: '规格', required: true },
       ]);
       expect(edited.methodOptions).toEqual([
-        { name: '冰沙', group: '温度', price: 0 },
+        { name: '热', group: '温度', price: 0 },
         { name: '大杯', group: '规格', price: 300 },
         { name: '中杯', group: '规格', price: 0 },
       ]);
+      await expect(page.getByTestId(`dish-row-${OLD_DRINK}`)).toContainText('仅热');
     } finally {
       // 收尾：这一次建的菜都删除；餐饮功能恢复成开始时的样子
       for (const d of (await dishes(page)).filter((x: DishRow) => x.name.endsWith(RUN) && !x.deleted)) {

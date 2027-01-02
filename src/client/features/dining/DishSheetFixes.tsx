@@ -11,10 +11,10 @@ import { Button, Input, Options, Select } from '../../components/ui';
 /** 一行还没核对的修改（格子 → 新写的） */
 export type FixDraft = Omit<DishSheetFix, 'row' | 'skip'>;
 
-/** 弹窗里给的几种输入：温度、糖度一起给（重名、上限的问题两格都可能要动） */
-type Editor = Exclude<DishSheetField, 'temp' | 'sugar'> | 'water';
-const editorOf = (f: DishSheetField): Editor => (f === 'temp' || f === 'sugar' ? 'water' : f);
-const EDITOR_ORDER: readonly Editor[] = ['code', 'name', 'group', 'station', 'co', 'meals', 'zones', 'price', 'water'];
+/** 弹窗里给的几种输入：温度、糖度、自定义规格一起给（重名、上限的问题几格都可能要动） */
+type Editor = Exclude<DishSheetField, 'temp' | 'sugar' | 'extraSpecs'> | 'water';
+const editorOf = (f: DishSheetField): Editor => (f === 'temp' || f === 'sugar' || f === 'extraSpecs' ? 'water' : f);
+const EDITOR_ORDER: readonly Editor[] = ['code', 'name', 'group', 'station', 'co', 'meals', 'zones', 'price', 'spec', 'water'];
 
 /** 按行分开：能就地改的（这一行在表里、问题指着一格）和改不了的（表头、权限、整份的） */
 export function splitIssues(p: DishSheetPreview): { rows: { row: DishSheetRow; issues: DishSheetIssue[] }[]; other: DishSheetIssue[] } {
@@ -154,14 +154,29 @@ function FieldEditor({ editor, row, draft, onDraft, preview }: { editor: Editor;
           />
         </Labeled>
       );
+    case 'spec':
+      return (
+        <Labeled label="规格/容量">
+          <Input value={draft.spec ?? row.spec ?? ''} onChange={(e) => onDraft({ spec: e.target.value })} placeholder="如 550ml，空着 = 不填" maxLength={40} data-testid={id('spec')} />
+        </Labeled>
+      );
     case 'water':
       return (
         <>
           <Labeled label="温度">
-            <Input value={draft.temp ?? row.temp ?? ''} onChange={(e) => onDraft({ temp: e.target.value })} placeholder="正常冰/少冰/去冰，空着 = 不设" maxLength={400} data-testid={id('temp')} />
+            <Input value={draft.temp ?? row.temp ?? ''} onChange={(e) => onDraft({ temp: e.target.value })} placeholder="正常冰/少冰/去冰，或只写 热" maxLength={400} data-testid={id('temp')} />
           </Labeled>
           <Labeled label="糖度">
             <Input value={draft.sugar ?? row.sugar ?? ''} onChange={(e) => onDraft({ sugar: e.target.value })} placeholder="正常糖/少糖/无糖，空着 = 不设" maxLength={400} data-testid={id('sugar')} />
+          </Labeled>
+          <Labeled label="自定义规格" wide>
+            <Input
+              value={draft.extraSpecs ?? row.extraSpecs ?? ''}
+              onChange={(e) => onDraft({ extraSpecs: e.target.value })}
+              placeholder="如 杯型（必选）：中杯/大杯+4；去奶盖/不要吸管"
+              maxLength={600}
+              data-testid={id('extraSpecs')}
+            />
           </Labeled>
         </>
       );

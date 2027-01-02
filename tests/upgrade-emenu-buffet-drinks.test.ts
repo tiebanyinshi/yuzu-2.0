@@ -72,11 +72,11 @@ describe('迁移 1205、1206', () => {
       (await sql`SELECT count(*)::int AS n FROM pg_constraint WHERE NOT convalidated AND conname LIKE ANY (ARRAY['emenu_orders_%', 'table_sessions_tag_visit_check', 'kitchen_items_buffet_%'])`)[0]!.n,
     ).toBe(0);
 
-    // 还没有新式的单：退得回去，再升上来
+    // 还没有新式的单：退得回去，再升上来（只回滚了 1205–1206，之后的新迁移仍在库里，重升只补跑这两份）
     await rollback('1206_emenu_buffet_drinks_validate');
     await rollback('1205_emenu_buffet_drinks');
     await expect(sql`UPDATE table_sessions SET visit_id = ${visit!.id} WHERE id = ${buffet}`).rejects.toThrow(/table_sessions_tag_visit_check/);
-    expect(await migrate(sql)).toEqual(migrationsFrom('1205_emenu_buffet_drinks.sql'));
+    expect(await migrate(sql)).toEqual(['1205_emenu_buffet_drinks.sql', '1206_emenu_buffet_drinks_validate.sql']);
 
     // 新约束：两样都没记、两样都记却没写酒水合计、只记一样却写了酒水合计、酒水合计大过总数，都不收
     await expect(order(null, null, null)).rejects.toThrow(/emenu_orders_owner_check/);
