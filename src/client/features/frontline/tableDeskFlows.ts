@@ -55,7 +55,8 @@ export interface FlowCtx {
   /** 不带操作编号的写操作：失败在「刚刚」写原因，返回 null */
   run: <T>(fn: () => Promise<T>, fail: string, tableId: number | null) => Promise<T | null>;
   refresh: () => void;
-  submitState: (tableId: number, url: string, body: Record<string, unknown>, summary: string) => Promise<unknown>;
+  /** ended：这一下结束的是哪次开台（包房结单） */
+  submitState: (tableId: number, url: string, body: Record<string, unknown>, summary: string, ended?: number) => Promise<unknown>;
   submitOpen: (tableId: number, body: Record<string, unknown>, summary: string) => Promise<TableSessionDetail | null>;
   /** 桌台结账（带操作编号）：tagCodes 是一起结的几桌「桌 A01」 */
   /** transient：只在发的时候并进请求的（消费密码，收银台改版 CX61），不存进待确认记录 */
@@ -79,8 +80,8 @@ export interface FlowCtx {
   lastPaid: (tableId: number) => number | null;
   /** 在右栏看这张单的点菜单小票 */
   showReceipt: (sessionId: number) => void;
-  /** 选中那一桌（tableId）的那张单：拼台的另一张、挂账的（挂账的 tableId 为 null） */
-  pickBill: (tableId: number | null, bill: BillPick) => void;
+  /** 选中那一桌（tableId）的那张单：拼台的另一张、挂账的（挂账的 tableId 为 null）；written：写完回来选的，提交以后员工已经选了别的桌就不拉回来 */
+  pickBill: (tableId: number | null, bill: BillPick, written?: boolean) => void;
 }
 
 export const canOrder = (c: FlowCtx) => c.can('dining.order') && c.can('frontdesk.operate');
@@ -255,7 +256,7 @@ export async function shareFlow(c: FlowCtx, t: Tile) {
   if (label === null) return;
   const d = await c.submitOpen(t.id, { tableId: t.id, guests, guestLabel: label.trim().slice(0, 16), share: true }, `拼台 ${guests} 位`);
   if (!d) return;
-  c.pickBill(t.id, { kind: 'shared', sessionId: d.id });
+  c.pickBill(t.id, { kind: 'shared', sessionId: d.id }, true);
   c.say(`${t.name} 已拼台：另开一张单 ${d.sessionNo}`, `${guests} 位 · ${d.guestLabel}；各点各的、各结各的（现在选中的是这张新单；点详情上面的单，或 F8「换到同桌另一张单」切回去）`, t.id);
 }
 

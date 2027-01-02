@@ -1096,6 +1096,263 @@ test.describe('前端线 · 点单（新版）· 旧版记着的「结果待确�
   });
 });
 
+// 内测复盘（2027-01-01）：按键接着按、看板慢一点回来，动到的不能换成别的菜、别的人
+test.describe('前端线 · 点单（新版）· 接着按键不落到别的菜上', () => {
+  test.skip(({ viewport }) => (viewport?.width ?? 0) < 1280, '合成的菜、不进库；只在门店电脑尺寸跑一次');
+
+  type SynRow = { id: number; name: string; state: DiningReceiptLine['state'] };
+  /** 这位客人点过的几道菜全是合成的：催、上、退、标记只改这里，不进库。net.delay 是点菜单过多久才回来；posts 记做了什么、做的是哪一道 */
+  async function mockSheet(page: Page, rows: SynRow[]) {
+    const net = { delay: 0, posts: [] as string[] };
+    const at = new Date().toISOString();
+    const stateOf = (r: SynRow) => r.state;
+    await page.route(/\/api\/dining\/receipt\?/, async (route) => {
+      if (net.delay) await new Promise((done) => setTimeout(done, net.delay));
+      const lines = rows.map(
+        (r): DiningReceiptLine => ({
+          billLineId: r.id,
+          name: r.name,
+          outlet: 'water',
+          group: '手作饮料',
+          quantity: 1,
+          unitPrice: 2800,
+          amount: r.state === 'voided' ? 0 : 2800,
+          note: '',
+          parts: [],
+          kitchenStatus: null,
+          state: stateOf(r),
+        }),
+      );
+      const receipt: DiningReceipt = {
+        kind: 'tag',
+        id: 1,
+        title: '合成',
+        zone: '',
+        guest: 'E2E 合成',
+        guests: null,
+        openedAt: at,
+        closed: false,
+        serverTime: at,
+        trackServed: true,
+        orders: [{ seq: 1, orderNo: 'CD-E2E', postedAt: at, postedByName: '林岚', orderNote: '', deliverRoom: '', pickup: null, lines }],
+        totals: { quantity: rows.length, served: 0, waiting: rows.length, voided: 0, amount: rows.length * 2800 },
+      };
+      await route.fulfill({ json: receipt }).catch(() => undefined);
+    });
+    const status: Partial<Record<SynRow['state'], PendingDish['status']>> = { waiting: 'queued', cooking: 'cooking', done: 'done' };
+    await page.route(/\/api\/dining\/guest\?/, async (route) => {
+      const res = await route.fetch();
+      const pending = rows.flatMap((r): PendingDish[] =>
+        status[r.state]
+          ? [
+              {
+                id: r.id,
+                billLineId: r.id,
+                itemId: SYN_DISH.id,
+                name: r.name,
+                quantity: 1,
+                note: '',
+                status: status[r.state]!,
+                rushCount: 0,
+                createdAt: at,
+                amount: 2800,
+                postedBy: 1,
+                postedAt: at,
+              },
+            ]
+          : [],
+      );
+      await route.fulfill({ response: res, json: res.ok() ? { ...((await res.json()) as object), pending } : await res.json() });
+    });
+    await page.route(/\/api\/(kitchen\/items\/\d+\/serve|dining\/items\/\d+\/rush|frontdesk\/lines\/\d+\/void)$/, async (route) => {
+      const [, id, act] = /\/(\d+)\/(\w+)$/.exec(new URL(route.request().url()).pathname)!;
+      const row = rows.find((r) => r.id === Number(id))!;
+      net.posts.push(`${act} ${row.name}`);
+      if (act === 'serve') row.state = 'served';
+      if (act === 'void') row.state = 'voided';
+      await route.fulfill({ json: { ok: true } });
+    });
+    return net;
+  }
+  /** 选中一位在店客人（只看，不给他下单），F8 打开他的点菜单 */
+  async function openSheetOf(page: Page, code: string) {
+    await openDesk(page);
+    await chooseGuest(page, code);
+    await page.keyboard.press('F8');
+    await expect(page.getByTestId('order-sheet')).toContainText(`点菜单 · 手牌 ${code}`);
+    await expect(page.getByTestId('sheet-0')).toHaveAttribute('aria-pressed', 'true');
+  }
+  /** 按住不放：第二下起是系统自动重复的 */
+  async function hold(page: Page, key: string, times: number) {
+    for (let i = 0; i < times; i++) {
+      await page.keyboard.down(key);
+      await page.waitForTimeout(40);
+    }
+    await page.keyboard.up(key);
+  }
+
+  test('点菜单里按住回车不放：只问到第一句，不会一路把菜退掉', async ({ page }) => {
+    await login(page, 'linlan');
+    const tag = await inStoreTag(page);
+    test.skip(!tag, '库里此刻没有在店的手牌（只读的用例不自己发牌）');
+    await mockMenu(page);
+    const net = await mockSheet(page, [
+      { id: 990_921, name: '合成甲菜', state: 'waiting' },
+      { id: 990_922, name: '合成乙菜', state: 'waiting' },
+    ]);
+    await openSheetOf(page, tag!.code);
+    await hold(page, 'Enter', 8);
+    await page.waitForTimeout(400);
+    expect(net.posts, '一道都没退').toEqual([]);
+    await expect(page.getByTestId('ask-panel')).toContainText('是谁的原因');
+  });
+
+  test('搜到菜按住回车不放：只加一份，不会把没点完的单下了', async ({ page }) => {
+    await login(page, 'linlan');
+    const tag = await inStoreTag(page);
+    test.skip(!tag, '库里此刻没有在店的手牌（只读的用例不自己发牌）');
+    const guest = await getJson<unknown>(page, `/api/dining/guest?tag=${encodeURIComponent(tag!.code)}`);
+    await mockMenu(page);
+    await mockSheet(page, []);
+    const orders: string[] = [];
+    await page.route('**/api/dining/orders', async (route) => {
+      orders.push(route.request().method());
+      await route.fulfill({ json: guest });
+    });
+    await openDesk(page);
+    await chooseGuest(page, tag!.code);
+    await page.keyboard.type(SYN_INITIALS, { delay: 40 });
+    await expect(page.getByTestId('order-groups')).toContainText(`正在搜「${SYN_INITIALS}」`);
+    await hold(page, 'Enter', 4);
+    await page.waitForTimeout(400);
+    expect(orders, '没有下单').toEqual([]);
+    await expect(page.getByTestId('cart-0')).toContainText('× 1');
+  });
+
+  /** 点菜单重取回来了 */
+  const reloaded = (page: Page) => page.waitForResponse((r) => r.url().includes('/api/dining/receipt?'));
+
+  test('点菜单：催完马上按 ↓，光标留在刚选的那一道，再催的就是它', async ({ page }) => {
+    await login(page, 'linlan');
+    const tag = await inStoreTag(page);
+    test.skip(!tag, '库里此刻没有在店的手牌（只读的用例不自己发牌）');
+    await mockMenu(page);
+    const net = await mockSheet(page, [
+      { id: 990_921, name: '合成甲菜', state: 'waiting' },
+      { id: 990_922, name: '合成乙菜', state: 'waiting' },
+    ]);
+    await openSheetOf(page, tag!.code);
+    net.delay = 800;
+    const back = reloaded(page);
+    await page.keyboard.press('c');
+    await expect.poll(() => net.posts).toEqual(['rush 合成甲菜']);
+    await page.keyboard.press('ArrowDown');
+    await expect(page.getByTestId('sheet-1')).toHaveAttribute('aria-pressed', 'true');
+    await back;
+    await page.waitForTimeout(300);
+    await expect(page.getByTestId('sheet-1')).toHaveAttribute('aria-pressed', 'true');
+    await page.keyboard.press('c');
+    await expect.poll(() => net.posts).toEqual(['rush 合成甲菜', 'rush 合成乙菜']);
+  });
+
+  test('点菜单：催完马上按 Esc 关掉，不会自己弹回来', async ({ page }) => {
+    await login(page, 'linlan');
+    const tag = await inStoreTag(page);
+    test.skip(!tag, '库里此刻没有在店的手牌（只读的用例不自己发牌）');
+    await mockMenu(page);
+    const net = await mockSheet(page, [{ id: 990_921, name: '合成甲菜', state: 'waiting' }]);
+    await openSheetOf(page, tag!.code);
+    net.delay = 800;
+    const back = reloaded(page);
+    await page.keyboard.press('c');
+    await expect.poll(() => net.posts).toEqual(['rush 合成甲菜']);
+    await page.keyboard.press('Escape');
+    await expect(page.getByTestId('order-sheet')).toHaveCount(0);
+    await back;
+    await page.waitForTimeout(300);
+    await expect(page.getByTestId('order-sheet')).toHaveCount(0);
+  });
+
+  test('点菜单「只看没上的」：上完一道那一行走了，接着又按一下 S 不会把下一道也记成已上；按 ↓ 选好再按才上', async ({ page }) => {
+    await login(page, 'linlan');
+    const tag = await inStoreTag(page);
+    test.skip(!tag, '库里此刻没有在店的手牌（只读的用例不自己发牌）');
+    await mockMenu(page);
+    const net = await mockSheet(page, [
+      { id: 990_921, name: '合成甲菜', state: 'done' },
+      { id: 990_922, name: '合成乙菜', state: 'done' },
+    ]);
+    await openSheetOf(page, tag!.code);
+    await page.keyboard.press('s');
+    await expect(page.getByTestId('sheet-0')).toContainText('合成乙菜');
+    await page.waitForTimeout(100);
+    await page.keyboard.press('s');
+    await page.waitForTimeout(600);
+    expect(net.posts, '只上了选中的那一道').toEqual(['serve 合成甲菜']);
+    await expect(page.getByTestId('sheet-0')).toHaveAttribute('aria-pressed', 'false');
+    await expect(page.getByText('刚才选中的那道菜不在这一列里了').first()).toBeVisible();
+    // 回车退菜、F2 / F3 标记也一样，不动顶上来的那一道
+    await page.keyboard.press('Enter');
+    await expect(page.getByTestId('ask-panel')).toHaveCount(0);
+    await page.keyboard.press('ArrowDown');
+    await expect(page.getByTestId('sheet-0')).toHaveAttribute('aria-pressed', 'true');
+    await page.keyboard.press('s');
+    await expect.poll(() => net.posts).toEqual(['serve 合成甲菜', 'serve 合成乙菜']);
+  });
+
+  test('搜菜：高亮的那道刚好被沽清、排到后面，回车提示它卖完了，不把顶上来的另一道加进单里', async ({ page }) => {
+    await login(page, 'linlan');
+    const tag = await inStoreTag(page);
+    test.skip(!tag, '库里此刻没有在店的手牌（只读的用例不自己发牌）');
+    const other: MenuDish = { ...SYN_DISH, id: 990_802, name: '合成葱油米' };
+    const dishes = [{ ...SYN_DISH }, other];
+    await mockMenu(page, dishes);
+    await openDesk(page);
+    await chooseGuest(page, tag!.code);
+    await page.keyboard.type('hccy', { delay: 40 });
+    await expect(page.getByTestId(`dish-${SYN_DISH.id}`)).toHaveClass(/ring-yuzu/);
+    // 后厨沽清了高亮的这道，菜单 10 秒取一次：排到最后
+    dishes[0]!.remaining = 0;
+    await expect(page.getByTestId(`dish-${SYN_DISH.id}`)).toContainText('已售罄', { timeout: 25_000 });
+    await expect(page.getByTestId('order-dishes').getByRole('button').first()).toContainText(other.name);
+    await page.keyboard.type(' 2', { delay: 40 });
+    await page.keyboard.press('Enter');
+    await page.waitForTimeout(400);
+    await expect(page.getByTestId('cart-0')).toHaveCount(0);
+    await expect(page.getByText(`「${SYN_DISH.name}」已售罄`).first()).toBeVisible();
+    // 自己改选另一道，照样加得上
+    await page.keyboard.press('ArrowUp');
+    await page.keyboard.press('Enter');
+    await expect(page.getByTestId('cart-0')).toContainText(other.name);
+    await expect(page.getByTestId('cart-0')).toContainText('× 2');
+  });
+
+  test('下单还没回来就敲下一位的牌号：回来以后敲了的字还在，接着敲得完', async ({ page }) => {
+    await login(page, 'linlan');
+    const tag = await inStoreTag(page);
+    test.skip(!tag, '库里此刻没有在店的手牌（只读的用例不自己发牌）');
+    const guest = await getJson<unknown>(page, `/api/dining/guest?tag=${encodeURIComponent(tag!.code)}`);
+    await mockMenu(page);
+    const net = await mockSheet(page, []);
+    await page.route('**/api/dining/orders', (route) => route.fulfill({ json: guest }));
+    await openSynDesk(page);
+    await chooseGuest(page, tag!.code);
+    await page.keyboard.type(SYN_INITIALS, { delay: 40 });
+    await expect(page.getByTestId('order-groups')).toContainText(`正在搜「${SYN_INITIALS}」`);
+    await page.keyboard.press('Enter');
+    await expect(page.getByTestId('cart-0')).toContainText(SYN_DISH.name);
+    net.delay = 800;
+    const posted = page.waitForRequest((r) => r.method() === 'POST' && new URL(r.url()).pathname === '/api/dining/orders');
+    await page.keyboard.press('Enter');
+    await posted;
+    await page.keyboard.type('A80', { delay: 40 });
+    await expect(page.getByText('已下单 1 道').first()).toBeVisible();
+    await expect(page.getByTestId('cart-0')).toHaveCount(0);
+    await page.keyboard.type('62', { delay: 40 });
+    await expect(page.getByTestId('order-input')).toHaveValue('A8062');
+  });
+});
+
 test.describe('前端线 · 点单（新版）· 三台目标设备', () => {
   test.skip(({ viewport }) => viewport?.width !== 1440, '在门店电脑这一组里另开四个尺寸的窗口，只跑一次');
   test.setTimeout(180_000);

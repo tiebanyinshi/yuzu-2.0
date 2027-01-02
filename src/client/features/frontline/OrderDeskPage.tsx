@@ -66,10 +66,11 @@ import { NoPaperCart, noPaperDishes } from '../dining/NoPaperNotice';
 import { orderExtras, useOrderOutlets } from '../dining/OrderExtras';
 import { useDiningMenu, useTablesBoard } from '../dining/queries';
 import { afterPlaced, freeText, orderFound, recoveredOrder, sentFlags, type OrderResult, type Submission } from './placedOrder';
+import { useRowPick } from './deskRowPick';
 import { useSubmitLatch } from './submitLatch';
 import { addonSteps, askPrice, guestAt, guestAtTagTable, guestByTag, methodSteps, orderNosBefore, pendingOf, receiptOf, splitDrinks, tableBillOf, toggleOpt, whichTarget } from './dishOrderKit';
 import { cartNames, dueOf, dueText, FLAG_LABELS, FLAGS, forgetKeptCart, freeFruit, hasNote, QUICK_NOTES, toggleNote, useKeptCart, type CartLine, type Flag, type Target } from './orderDeskCart';
-import { OrderSheet, sheetRowsOf, STATE_LABELS, type Sheet } from './orderDeskSheet';
+import { OrderSheet, putSheet, STATE_LABELS, useSheetPick, type Sheet } from './orderDeskSheet';
 import { PickPanel, type Picking, type Step } from './orderDeskPick';
 import { TeamCard } from './TeamCard';
 import { FloorPicker, MealTabs, roomSetParts, roomSetSmall, useMenuTiers, type MenuTier } from './orderDeskTiers';
@@ -143,7 +144,6 @@ export function OrderDeskPage() {
   const [group, setGroup] = useState(ALL);
   const [cart, setCart] = useState<CartLine[]>([]);
   const [cur, setCur] = useState(0);
-  const [hitCur, setHitCur] = useState(0);
   const [orderNote, setOrderNote] = useState('');
   const [armed, setArmed] = useState(false); // 单里有菜时 Esc 要按两次才清空
   const cartNow = useRef(cart);
@@ -222,7 +222,9 @@ export function OrderDeskPage() {
   const passes = (d: MenuDish) => atGroup === ALL || d.group === atGroup;
   const shown = searching ? hits : inTab.filter((d) => passes(d) && (browsing || !unsellable(d)));
   const hidden = searching || browsing ? [] : inTab.filter((d) => passes(d) && unsellable(d));
-  useEffect(() => setHitCur(0), [text]);
+  // 高亮的是那一道菜，不是第几道：它刚好沽清、排到后面去了，回车说它卖完了，不加顶上来的另一道（内测复盘，2027-01-01）
+  const hitIds = hits.map((d) => d.id);
+  const hitPick = useRowPick(hitIds, { scope: searching ? word : null, gone: 'none' });
 
   const lines = cart.map((l) => ({ ...l, dish: dishOf(l.dishId) }));
   const total = lines.reduce((sum, l) => sum + unitOf(l, l.dish) * l.quantity, 0);
@@ -534,10 +536,13 @@ export function OrderDeskPage() {
     setCart(cart.filter((x, i) => i !== cur && x.addonOf !== gone.key));
     setCur(Math.max(0, cur - 1));
   };
-  const loadSheet = async (t: Target, keep?: Pick<Sheet, 'all' | 'cur'>) => {
+  const { sheetRows, sheetPick, sheetRow, sheetAsked } = useSheetPick(sheet, toast);
+  /** again：催完、上完、退完重取，只换内容（putSheet）；F8 是新开一张 */
+  const loadSheet = async (t: Target, again = false) => {
+    const mine = sheetAsked.take();
     try {
       const [receipt, pending] = await Promise.all([receiptOf(t), pendingOf(t)]);
-      setSheet({ t, all: keep?.all ?? false, cur: keep?.cur ?? 0, receipt, pending });
+      if (mine()) setSheet((s) => (again ? putSheet(s, t, { receipt, pending }) : { t, all: false, receipt, pending }));
     } catch (e) {
       toast({ tone: 'error', title: '点菜单没取到', body: errorMessage(e) });
     }
@@ -555,13 +560,13 @@ export function OrderDeskPage() {
     }
     await loadSheet(t);
   };
-  const sheetRows = sheetRowsOf(sheet);
   /** 点菜单里（柚子原有）：C 催单；S 上菜（厨房出餐以后）；Tab 第三下看同组每位客人点了什么 */
   const sheetAct = async (act: 'rush' | 'serve') => {
     if (!sheet) return;
-    const row = sheetRows[Math.min(sheet.cur, sheetRows.length - 1)];
-    const p = row ? sheet.pending.find((x) => x.billLineId === row.line.billLineId) : undefined;
-    if (!row || !p) return toast({ tone: 'info', title: row ? `「${row.line.name}」${STATE_LABELS[row.line.state]}，不用${act === 'rush' ? '催' : '上菜'}了` : '点菜单里没有菜' });
+    const row = sheetRow('点菜单里没有菜');
+    if (!row) return;
+    const p = sheet.pending.find((x) => x.billLineId === row.line.billLineId);
+    if (!p) return toast({ tone: 'info', title: `「${row.line.name}」${STATE_LABELS[row.line.state]}，不用${act === 'rush' ? '催' : '上菜'}了` });
     if (act === 'serve' && p.status !== 'done') return toast({ tone: 'info', title: `「${row.line.name}」厨房还没出餐`, body: '出餐以后才能点上菜' });
     try {
       await (act === 'rush' ? sendRush(p.id, session.staff.id) : api.post(`/api/kitchen/items/${p.id}/serve`, { from: 'done' }));
@@ -569,16 +574,17 @@ export function OrderDeskPage() {
     } catch (e) {
       toast({ tone: 'error', title: act === 'rush' ? '没催成' : '没上成', body: errorMessage(e) });
     }
-    return loadSheet(sheet.t, sheet);
+    return loadSheet(sheet.t, true);
   };
   const sheetTab = async () => {
     if (!sheet) return;
-    if (groupSum) return (setGroupSum(null), setSheet({ ...sheet, all: false, cur: 0 }));
-    if (!sheet.all) return setSheet({ ...sheet, all: true, cur: 0 });
-    if (sheet.t.kind !== 'guest') return setSheet({ ...sheet, all: false, cur: 0 });
+    const show = (all: boolean) => setSheet((s) => s && { ...s, all });
+    if (groupSum) return (setGroupSum(null), show(false));
+    if (!sheet.all) return show(true);
+    if (sheet.t.kind !== 'guest') return show(false);
     try {
       const g = await api.get<DiningGroupSummary>(`/api/dining/group?visit=${sheet.t.g.visitId}`);
-      if (g.groupId === null || g.members.length < 2) return setSheet({ ...sheet, all: false, cur: 0 });
+      if (g.groupId === null || g.members.length < 2) return show(false);
       setGroupSum(g);
     } catch (e) {
       toast({ tone: 'error', title: '同组汇总没取到', body: errorMessage(e) });
@@ -592,19 +598,19 @@ export function OrderDeskPage() {
   const flag = async (f: Flag) => {
     if (frozen()) return;
     if (sheet) {
-      const row = sheetRows[Math.min(sheet.cur, sheetRows.length - 1)];
-      if (!row) return toast({ tone: 'info', title: '点菜单里没有能标的菜' });
+      const row = sheetRow('点菜单里没有能标的菜');
+      if (!row) return;
       const p = sheet.pending.find((x) => x.billLineId === row.line.billLineId);
       if (!p) return toast({ tone: 'info', title: `「${row.line.name}」${STATE_LABELS[row.line.state]}，不能再标${FLAG_LABELS[f]}` });
       // 包房套餐拆分等叫（RS4）：整套，还是其中一道（orderDeskRoomSet.ts）
-      if (f === 'hold' && p.parts?.length && (await sheetHold(kit.askFor, toast, row.line.name, p)) === 'done') return loadSheet(sheet.t, sheet);
+      if (f === 'hold' && p.parts?.length && (await sheetHold(kit.askFor, toast, row.line.name, p)) === 'done') return loadSheet(sheet.t, true);
       try {
         await api.post('/api/dining/items/flags', markBody(p, sheet.pending, f)); // 名下的加料跟着主菜（tableDeskAddons.ts）
         toast({ tone: 'success', title: `「${row.line.name}」${p[f] ? (f === 'hold' ? '起菜了' : `不${FLAG_LABELS[f]}了`) : `标上${FLAG_LABELS[f]}`}` });
       } catch (e) {
         toast({ tone: 'error', title: `${FLAG_LABELS[f]}没标上`, body: errorMessage(e) });
       }
-      return loadSheet(sheet.t, sheet);
+      return loadSheet(sheet.t, true);
     }
     const l = cart[cur];
     if (!l) return toast({ tone: 'info', title: '先选中单里的一道菜', body: `↑ ↓ 或点一下，再按键标${FLAG_LABELS[f]}` });
@@ -624,7 +630,7 @@ export function OrderDeskPage() {
       } catch (e) {
         toast({ tone: 'error', title: '没标上', body: errorMessage(e) });
       }
-      return loadSheet(sheet.t, sheet);
+      return loadSheet(sheet.t, true);
     }
     const mains = cart.filter((l) => !l.addonOf);
     if (!mains.length) return toast({ tone: 'info', title: '单里还没有菜' });
@@ -639,7 +645,7 @@ export function OrderDeskPage() {
    */
   const voidRow = async () => {
     if (!sheet) return;
-    const row = sheetRows[Math.min(sheet.cur, sheetRows.length - 1)];
+    const row = sheetRow('点菜单里没有菜');
     if (!row) return;
     const { line } = row;
     if (line.state === 'voided') return toast({ tone: 'info', title: `「${line.name}」已经退过了` });
@@ -676,7 +682,7 @@ export function OrderDeskPage() {
       if (e instanceof ApiError && e.code === 'VOID_NEEDS_GRANT') return setVoidAuth(v);
       if (!(e instanceof ApiError && e.code === 'ALREADY_VOIDED')) {
         toast({ tone: 'error', title: `「${v.line.name}」没退成`, body: errorMessage(e) });
-        return loadSheet(v.t, sheet ?? undefined);
+        return loadSheet(v.t, true);
       }
     }
     void qc.invalidateQueries({ queryKey: ['dining'] });
@@ -697,7 +703,7 @@ export function OrderDeskPage() {
       return toast({ tone: 'success', title: `「${v.line.name}」整行已退，留的 ${v.keep} 份放回了这一单`, body: '按回车重新下单（口味备注要重新写）；不下单就等于全部退了' });
     }
     toast({ tone: 'success', title: `「${v.line.name}」已退`, body: note });
-    await loadSheet(v.t, sheet ?? undefined);
+    await loadSheet(v.t, true);
   };
   /** 常用口味（照旧版点单页那一排）：点一下加在选中的这道上，再点一下去掉 */
   const quickNote = (w: string) => {
@@ -859,7 +865,7 @@ export function OrderDeskPage() {
     setOrderNote('');
     setTarget(null);
     setToRoom(false);
-    setText('');
+    setText((t) => (t === text ? '' : t)); // 提交那一刻框里的才清：没等回来就敲的下一位的牌号留着
     setCur(0);
     setArmed(false);
     void qc.invalidateQueries({ queryKey: ['dining'] });
@@ -886,8 +892,9 @@ export function OrderDeskPage() {
     if (picking) return pickNext();
     if (!text.trim()) return submit();
     if (asCode) return choose(text);
-    const d = hits[Math.min(hitCur, hits.length - 1)];
+    const d = hits[hitPick.row];
     if (d) return add(d, qty);
+    if (hits.length) return toast({ tone: 'info', title: '刚才高亮的那道菜搜不到了', body: '按 ↑ ↓ 选好是哪一道，再按回车' });
     // 桌号是后台随便起的名字（比如「大厅 1」），搜不到菜时再当桌号、房号找一次
     if (tablesOn && (board.data?.tables ?? []).some((x) => x.name.toUpperCase() === text.trim().toUpperCase())) return choose(text);
     toast({ tone: 'error', title: `没有找到「${text.trim()}」` });
@@ -961,7 +968,7 @@ export function OrderDeskPage() {
           if (e.key === 'Tab') void sheetTab();
         } else if (e.key === 'c' || e.key === 'C') lone(() => void sheetAct('rush'));
         else if (e.key === 's' || e.key === 'S') lone(() => void sheetAct('serve'));
-        else if (e.key === 'ArrowDown' || e.key === 'ArrowUp') setSheet({ ...sheet, cur: Math.max(0, Math.min(sheetRows.length - 1, sheet.cur + (e.key === 'ArrowDown' ? 1 : -1))) });
+        else if (e.key === 'ArrowDown' || e.key === 'ArrowUp') sheetPick.move(e.key === 'ArrowDown' ? 1 : -1);
         else if (e.key === 'Tab') void sheetTab();
         else if (e.key === 'Enter') void voidRow();
         return;
@@ -991,7 +998,7 @@ export function OrderDeskPage() {
       } else if (e.key === 'ArrowDown' || e.key === 'ArrowUp') {
         e.preventDefault();
         const d = e.key === 'ArrowDown' ? 1 : -1;
-        if (searching) setHitCur((c) => Math.max(0, Math.min(hits.length - 1, c + d)));
+        if (searching) hitPick.move(d);
         else setCur((c) => Math.max(0, Math.min(cart.length - 1, c + d)));
       } else if (empty && (e.key === '+' || e.key === '=')) {
         e.preventDefault();
@@ -1159,8 +1166,9 @@ export function OrderDeskPage() {
             <OrderSheet
               sheet={sheet}
               rows={sheetRows}
+              cur={sheetPick.row}
               groupSum={groupSum}
-              onPick={(i) => setSheet({ ...sheet, cur: i })}
+              onPick={sheetPick.pick}
               onTab={() => void sheetTab()}
               onClose={closeSheet}
               onVoid={() => void voidRow()}
@@ -1184,7 +1192,7 @@ export function OrderDeskPage() {
                 <div className="grid grid-cols-[repeat(auto-fill,minmax(168px,1fr))] gap-2" data-testid="order-dishes">
                   {shown.map((d, i) => {
                     const why = unsellable(d);
-                    const on = searching && i === Math.min(hitCur, hits.length - 1);
+                    const on = searching && i === hitPick.row;
                     const small =
                       why ??
                       roomSetSmall(d) ??
@@ -1233,7 +1241,7 @@ export function OrderDeskPage() {
                     );
                   })}
                 </div>
-                {searching && <OffSaleHint dish={hits[Math.min(hitCur, hits.length - 1)]} from="点单" />}
+                {searching && <OffSaleHint dish={hits[hitPick.row]} from="点单" />}
                 {!shown.length && (
                   <div className="px-1 py-6 text-center text-[13px] text-ink-3">
                     <p>{searching ? `没有找到「${parts?.[1]?.trim()}」` : '这一类没有能卖的'}</p>
