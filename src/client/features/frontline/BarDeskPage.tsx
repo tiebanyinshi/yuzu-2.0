@@ -97,6 +97,7 @@ import {
   type StationPref,
 } from './barDeskModel';
 import { NEED_KITCHEN, useBarSteps } from './barDeskSteps';
+import { useDeskPick } from './barDeskPick';
 import { useBarOrder, whoOf, type BarTarget, type Placed } from './barDeskOrder';
 import { onThisTag, receiptOf } from './dishOrderKit';
 import { dueText, type Flag } from './orderDeskCart';
@@ -176,8 +177,6 @@ function BarDesk() {
   });
   /** 取餐叫号：这台电脑念一声「请 A004 号取餐」，每单叫了几次存在服务端（pickup_calls，店主 2026-12-17） */
   const speech = useSpeech();
-  // 刚下单时只允许选中本单。未认出、被档口过滤或看板尚未刷新时，空格不能推进旧单。
-  const [selKey, setSelKey] = useState<string | null | { placed: string | null }>(null);
   const [text, setTextState] = useState('');
   const [recent, setRecent] = useState<BarRecent[]>([]);
   const [sheet, setSheet] = useState<Sheet | null>(null);
@@ -196,7 +195,8 @@ function BarDesk() {
     const first = p.outlets.includes(outlet) ? outlet : (p.outlets[0] ?? outlet);
     setOutlet(first);
     setTab('make');
-    setSelKey({ placed: p.orderNo ? `${first}:${p.orderNo}` : null });
+    // 刚下单时只允许选中本单。未认出、被档口过滤或看板尚未刷新时，空格不能推进旧单。
+    pick.select(p.orderNo ? `${first}:${p.orderNo}` : null);
     const parts = p.outlets.map((x) => (x === 'water' ? (p.pickupNo ? `取餐号 ${pickupLabel(p.pickupNo)}` : '水吧') : '果吧（不发取餐号）'));
     say({
       tone: p.orderNo ? 'ok' : 'wait',
@@ -212,7 +212,16 @@ function BarDesk() {
     setTextState(v);
     ord.setHitCur(0);
   };
-  const ord = useBarOrder({ kit, outlet, setOutlet, text, setText: (v) => setText(v), onPlaced });
+  /** 点饮时换了出品口、筛成这位客人的单：选中的从第一单重新来 */
+  const openOutlet = (o: BarOutlet) => {
+    setOutlet(o);
+    pick.restart();
+  };
+  const lookAt = (v: string) => {
+    setText(v);
+    pick.restart();
+  };
+  const ord = useBarOrder({ kit, outlet, setOutlet: openOutlet, text, setText: (v) => setText(v), onPlaced });
   const voider = useBarVoid({
     kit,
     say,
@@ -240,9 +249,20 @@ function BarDesk() {
   // 制作中、待取餐、已取、已撤各是一页（水吧功能变更需求第 3 条：制作中、待取餐不再并排）
   const cols: BarTab[] = [tab];
   const visible = cols.flatMap((c) => lists[c]);
-  const placed = selKey && typeof selKey === 'object' ? selKey : null;
-  const sel = placed ? (visible.find((t) => t.key === placed.placed) ?? null) : (visible.find((t) => t.key === selKey) ?? visible[0] ?? null);
+  /** 选中的是哪一单，不是第几单：别处推走的谁也不选，自己推完的照旧换到下一单（barDeskPick.ts，内测复盘，2027-01-01） */
+  const pick = useDeskPick(
+    visible.map((t) => t.key),
+    { wrap: true },
+  );
+  const sel = visible.find((t) => t.key === pick.key) ?? null;
   const selTab: BarTab = sel ? TAB_OF[sel.state] : tab;
+  const selName = useRef('');
+  if (sel) selName.current = labelOf(sel);
+  /** 选中的那一单被别处推走、撤掉了：说一句，要人再选一次，不做到别的单上 */
+  const lost = () => {
+    if (pick.lost) info(`刚才选中的 ${selName.current || '那一单'} 已经不在「${TAB_LABELS[tab]}」里了`, '按 ↑ ↓ 选好再按一次');
+    return pick.lost;
+  };
 
   /** 选中别的档口的单（叫号核对、敲取餐号找到的）：换出品口，档口不对的换回全部 */
   const showTicket = (t: BarTicket) => {
@@ -262,7 +282,7 @@ function BarDesk() {
     if (stations.length < 2) return info(`${BAR_OUTLET_LABELS[outlet]}只有${stations.length ? `「${stations[0]!.name}」一个` : '一个'}档口，不用换`);
     const v = to ?? nextStation(station, stations);
     setStation(outlet, v);
-    setSelKey(null);
+    pick.restart();
     info(v === 'all' ? `制作屏列${BAR_OUTLET_LABELS[outlet]}全部档口` : `制作屏只列「${stations.find((x) => x.id === v)?.name ?? ''}」档口`, '再按 F3 换下一个');
   };
 
@@ -271,7 +291,7 @@ function BarDesk() {
     if (ord.picking) return info(`先选完「${ord.picking.dish.name}」的规格`, 'Enter 加入，Esc 不加');
     const next = BAR_OUTLETS[(BAR_OUTLETS.indexOf(outlet) + 1) % BAR_OUTLETS.length]!;
     setOutlet(next);
-    setSelKey(null);
+    pick.restart();
     ord.setGroup('');
     if (mode === 'order') info(`换到${BAR_OUTLET_LABELS[next]}`, `菜单只列${BAR_OUTLET_LABELS[next]}的，单里已点的都留着`);
     else if (next === 'fruit') info('制作屏换到果吧', '果吧不发取餐号，杯贴与水吧共用标签机自动出，做好了送到客人那里');
@@ -280,13 +300,7 @@ function BarDesk() {
     const i = BAR_TABS.indexOf(selTab);
     const next = BAR_TABS[(i + delta + BAR_TABS.length) % BAR_TABS.length]!;
     setTab(next);
-    setSelKey(lists[next][0]?.key ?? null);
-  };
-  const moveSel = (delta: number) => {
-    const list = lists[selTab];
-    if (!list.length) return;
-    const i = sel ? list.findIndex((t) => t.key === sel.key) : delta > 0 ? -1 : 0;
-    setSelKey(list[(i + delta + list.length) % list.length]!.key);
+    pick.restart();
   };
 
   const blocked = () => {
@@ -308,8 +322,10 @@ function BarDesk() {
     labelOf,
     landed: (key, tb) => {
       setPickBump((n) => n + 1);
+      // 写的路上员工已经选了别的单、换了页：不拉回来
+      if (!pick.is(key)) return;
       setTab(tb);
-      setSelKey(key);
+      pick.select(key);
     },
   });
 
@@ -318,9 +334,12 @@ function BarDesk() {
    * want = 'done' 是 F5 直接做好（照旧版「待做」栏的「出餐」）：待制作的跳过开始做
    */
   const advance = async (c: BarCard | null, want?: 'done') => {
-    if (!c && placed) return info('请先核对并选中要做的单', '点单卡或按 ↑↓ 选单');
+    if (!c && pick.waiting) return info('请先核对并选中要做的单', '点单卡或按 ↑↓ 选单');
     if (!c) return info(text.trim() ? `没有对得上「${text.trim()}」的单` : `${TAB_LABELS[tab]}这一栏没有单`);
-    if (c.kind === 'part') return steps.partStep(c, want);
+    if (c.kind === 'part') {
+      pick.select(c.key);
+      return steps.partStep(c, want);
+    }
     const t = c;
     if (blocked()) return;
     const label = labelOf(t);
@@ -362,6 +381,7 @@ function BarDesk() {
     if (!cups.length) return info(`${label} 没有能推的`);
     if (blocked()) return;
     const what = ADVANCE_LABELS[action];
+    pick.select(t.key);
     const ok = await steps.run(
       cups.map((k) => ({ url: `/api/kitchen/items/${k.id}/${action}`, body: { from: k.status }, kind: 'item', id: k.id, reached: (n) => advancedStatus[action].includes(n.status) })),
       { label, action, again: want ? 'F5' : '空格', unit: '杯' },
@@ -381,7 +401,7 @@ function BarDesk() {
             : `${t.outlet === 'fruit' ? '果吧' : '这一单'}不发取餐号：送到${bringTo(t)}，送到了按空格`
           : `${where}；进「已取」`;
     say({ tone: 'ok', title: `${label} ${what}${action === 'done' && called ? '，请取餐' : ''}`, sub });
-    setSelKey(t.key);
+    pick.stepped(t.key);
     return true;
   };
 
@@ -394,11 +414,11 @@ function BarDesk() {
     if (blocked()) return;
     const c = sel;
     const is = c ? cardMark(c) : '';
-    const over = guard.over({ press, picked: typeof selKey === 'string' ? selKey : null, cur: c?.key ?? null, is }, () =>
+    const over = guard.over({ press, picked: pick.picked(), cur: c?.key ?? null, is }, () =>
       say({ tone: 'wait', title: `多按的没算：${labelOf(c!)} 没动`, sub: `上一单刚推完，屏自动换到了 ${labelOf(c!)}；要推它再按一次${press === '空格' ? '' : ' '}${press}` }),
     );
-    if (over) return;
-    if (c) setSelKey(c.key);
+    if (over || lost()) return;
+    if (c) pick.select(c.key);
     const ok = await (press === 'F4' ? steps.undo(c) : advance(c, press === 'F5' ? 'done' : undefined));
     if (c) guard.done({ press, key: c.key, was: ok === true ? is : null });
   };
@@ -538,7 +558,7 @@ function BarDesk() {
     if (!x) return v;
     showTicket(x);
     setTab('ready');
-    setSelKey(x.key);
+    pick.select(x.key);
     await advance(x);
     return null;
   };
@@ -558,19 +578,19 @@ function BarDesk() {
       const v = await askGive(whoOf(t), ready, [{ label: '给他点饮', sub: '开始点', value: 'order' }]);
       if (v === null) return true;
       if (v === 'look') {
-        setText(t.kind === 'guest' ? t.g.tagCode : t.name);
+        lookAt(t.kind === 'guest' ? t.g.tagCode : t.name);
         return true;
       }
     }
     if (!ord.allowed.length) {
-      setText(t.kind === 'guest' ? t.g.tagCode : t.name);
+      lookAt(t.kind === 'guest' ? t.g.tagCode : t.name);
       info('你的岗位不能在水吧、果吧下单', '制作屏只列他的单');
       return true;
     }
     if (await ord.switchTo(t)) {
       setMode('order');
       ord.setGroup('');
-      if (!ord.allowed.includes(outlet)) setOutlet(ord.allowed[0]!);
+      if (!ord.allowed.includes(outlet)) openOutlet(ord.allowed[0]!);
     }
     return true;
   };
@@ -592,7 +612,7 @@ function BarDesk() {
     const ready = mine.filter((x) => x.state === 'done');
     if (ready.length && (await askGive(who, ready)) === null) return true;
     if (!mine.some((x) => x.outlet === outlet)) setOutlet(mine[0]!.outlet);
-    setText(code);
+    lookAt(code);
     info('你的岗位不能在水吧、果吧下单', `制作屏只列${who}的单；给他点饮请点单的同事来`);
     return true;
   };
@@ -615,7 +635,7 @@ function BarDesk() {
     if (!noOf(c)) return info(`${labelOf(c)} 没有取餐号，不用叫号`, '桌台的单做好了直接送过去');
     const label = labelOf(c);
     if (speech.supported) speech.speak(`请 ${spoken(label)} 号取餐`, 1);
-    setSelKey(c.key);
+    pick.select(c.key);
     const voice = speech.supported ? `念了一声「请 ${label} 号取餐」${speech.blocked ? '（没出声的先点一下页面再按）' : ''}` : '这台浏览器不能朗读，请直接喊一声';
     if (calling.current.has(c.key)) return say({ tone: 'wait', title: `叫号 ${label}`, sub: `${voice}；上一次叫号还在记，这一次不另记` });
     calling.current.add(c.key);
@@ -672,6 +692,7 @@ function BarDesk() {
   // ───────────── 回车、F 键 ─────────────
   const idleEnter = async () => {
     const q = text.trim();
+    if (!q && lost()) return;
     if (!q) return sel ? info(`选中 ${labelOf(sel)}（${STATE_LABELS[sel.state]}）`, '空格下一步、Del 撤单、F8 点菜单；要点饮先感应手牌') : info('感应手牌开始点饮', '或敲手牌号、桌号回车');
     // 取餐号每个营业日从 A001 重来：昨晚没点「已取餐」的旧单还在板上时，敲 A003 要的是今天这一张（最近下的），不是昨晚那张
     const byPickup = (n: number | null) =>
@@ -685,7 +706,7 @@ function BarDesk() {
       setText('');
       showTicket(byNo);
       setTab(TAB_OF[byNo.state]);
-      setSelKey(byNo.key);
+      pick.select(byNo.key);
       return info(`${labelOf(byNo)}：${STATE_LABELS[byNo.state]}`, byNo.state === 'done' ? '客人来取了按空格（已取餐）' : byNo.where);
     }
     // 敲的是桌名（A01）、同一个数也有取餐号（A001）：桌没开台的顺带说一句取餐号怎么敲
@@ -759,6 +780,7 @@ function BarDesk() {
       return info(`${k} 在点饮时没有用`, keyHelp());
     }
     if (k === 'F3') return turnStation();
+    if (['F2', 'F4', 'F5', 'F7'].includes(k) && lost()) return;
     if (k === 'F4') return void steps.undo(sel);
     if (k === 'F5') return void advance(sel, 'done');
     if (k === 'F2') return void callNo(sel);
@@ -768,6 +790,7 @@ function BarDesk() {
   };
   const runKey = (k: string) => {
     if (k === 'Tab') return turnOutlet();
+    if ((k === '空格' || k === 'Del') && lost()) return;
     if (k === '空格') return void advance(sel);
     if (k === 'Del') return void voidTicket(sel);
     if (k === 'Enter') return void (mode === 'order' ? orderEnter() : idleEnter());
@@ -919,7 +942,7 @@ function BarDesk() {
         }
         if (e.key === 'ArrowDown' || e.key === 'ArrowUp') {
           e.preventDefault();
-          return moveSel(e.key === 'ArrowDown' ? 1 : -1);
+          return pick.move(e.key === 'ArrowDown' ? 1 : -1);
         }
         if (e.key === ' ' && empty) {
           e.preventDefault();
@@ -927,6 +950,7 @@ function BarDesk() {
         }
         if (e.key === 'Delete' && empty) {
           e.preventDefault();
+          if (lost()) return;
           return void voidTicket(sel);
         }
       }
@@ -934,7 +958,7 @@ function BarDesk() {
         e.preventDefault();
         inputRef.current?.focus();
         setText((text + e.key).slice(0, 30));
-        setSelKey(null);
+        pick.restart();
       } else if (e.key === 'Backspace' && e.target !== inputRef.current) {
         e.preventDefault();
         setText(text.slice(0, -1));
@@ -949,7 +973,15 @@ function BarDesk() {
 
   // ───────────── 画 ─────────────
   const trackServed = board?.rules.trackServed ?? true;
-  const undoAct = (c: BarCard, off: string | false): BarAct => ({ key: 'F4', name: '撤回一步', run: () => void steps.undo(c), off });
+  const undoAct = (c: BarCard, off: string | false): BarAct => ({
+    key: 'F4',
+    name: '撤回一步',
+    run: () => {
+      pick.select(c.key);
+      void steps.undo(c);
+    },
+    off,
+  });
   const finishAct = (c: BarCard, off: string | false): BarAct => ({ key: 'F5', name: '直接做好', run: () => void advance(c, 'done'), off });
   /** 子项单（只给「厨房出品」）：待做 → 开始做 / 直接做好，制作中 → 做好了 / 撤回，做好了 → 撤回（上菜在套餐那一张上点） */
   const partActs = (x: BarPart): BarAct[] => {
@@ -1076,7 +1108,7 @@ function BarDesk() {
                     aria-selected={cols.includes(tb)}
                     onClick={() => {
                       setTab(tb);
-                      setSelKey(lists[tb][0]?.key ?? null);
+                      pick.restart();
                     }}
                     className={cn('h-8 rounded-full px-3 text-[13.5px] font-semibold', cols.includes(tb) ? 'bg-pine text-paper' : 'bg-paper-2 text-ink-2 hover:text-ink')}
                     data-testid={`bar-tab-${tb}`}
@@ -1165,7 +1197,7 @@ function BarDesk() {
                                     label={labelOf(t)}
                                     sel={sel?.key === t.key}
                                     station={station === 'all' && stations.length > 1}
-                                    onPick={() => setSelKey(t.key)}
+                                    onPick={() => pick.select(t.key)}
                                     acts={cardActs(t)}
                                   />,
                                 ],
@@ -1175,7 +1207,7 @@ function BarDesk() {
                         <TicketGrid empty={emptyText(c)} testId={`bar-list-${c}`}>
                           {lists[c].map((t) =>
                             t.kind === 'part' ? (
-                              <PartCard key={t.key} x={t} sel={sel?.key === t.key} late={late(t)} fresh={ticketFresh(t, now)} now={now} onPick={() => setSelKey(t.key)} acts={cardActs(t)} />
+                              <PartCard key={t.key} x={t} sel={sel?.key === t.key} late={late(t)} fresh={ticketFresh(t, now)} now={now} onPick={() => pick.select(t.key)} acts={cardActs(t)} />
                             ) : (
                               <TicketCard
                                 key={t.key}
@@ -1187,7 +1219,7 @@ function BarDesk() {
                                 station={station === 'all' && stations.length > 1}
                                 now={now}
                                 warnMinutes={warn}
-                                onPick={() => setSelKey(t.key)}
+                                onPick={() => pick.select(t.key)}
                                 acts={cardActs(t)}
                               />
                             ),
@@ -1231,7 +1263,7 @@ function BarDesk() {
             text={text}
             onText={(v) => {
               setText(v.slice(0, 30));
-              if (mode === 'idle') setSelKey(null);
+              if (mode === 'idle') pick.restart();
             }}
             placeholder={placeholder}
             name="手牌号、取餐号、饮品首字母"

@@ -22,6 +22,7 @@ import { ensureDish, offDish } from './dish-fixture';
 import { expectFits } from './fits';
 import { loginToMain as login } from './portal';
 import { useKitchenScreen } from './kitchen-screen';
+import { holdStaleBoard } from './stale-board';
 
 const PASSWORD = 'yuzu2026';
 const BASE = process.env.E2E_BASE_URL ?? 'http://localhost:8080';
@@ -502,6 +503,123 @@ async function withoutClerkKitchen<T>(page: Page, run: () => Promise<T>): Promis
     if (had) await send(page, 'put', '/api/admin/permissions', { roles: { clerk } });
   }
 }
+
+// 内测复盘（2027-01-01）：选中的是哪一道（哪一格）就认哪一道。别处划走了谁也不选；自己推完换到下一道以后，别处加急不换人；
+// 动作之前发出的那次刷新后到，不把菜盖回上一步
+test.describe('前端线 · 后厨出品（新版）· 选中的不被换掉', () => {
+  type Dish = Awaited<ReturnType<typeof guestWithDish>>;
+  /** 几位客人各点一道专用的菜；用完收拾。posts 是页面自己发的开始做、做好、上菜、撤回（用例走接口的不算），写成「哪一步 编号」 */
+  async function withDishes(page: Page, labels: string[], run: (list: Dish[], posts: string[]) => Promise<void>) {
+    await login(page, 'linlan');
+    let ids: { stationId: number; dishId: number } | null = null;
+    const visits: number[] = [];
+    try {
+      ids = await setUp(page);
+      const list: Dish[] = [];
+      for (const l of labels) {
+        const g = await guestWithDish(page, ids.dishId, l);
+        visits.push(g.visitId);
+        list.push(g);
+      }
+      const posts: string[] = [];
+      page.on('request', (r) => {
+        const step = /^\/api\/kitchen\/items\/(\d+)\/(\w+)$/.exec(new URL(r.url()).pathname);
+        if (r.method() === 'POST' && step) posts.push(`${step[2]} ${step[1]}`);
+      });
+      await page.goto(NEW_URL);
+      await expect(page.getByTestId('kitchen-input')).toBeFocused({ timeout: 30_000 });
+      await run(list, posts);
+      await expect(page.locator('[role="dialog"]')).toHaveCount(0);
+    } finally {
+      await page.unrouteAll({ behavior: 'ignoreErrors' });
+      await tearDown(page, visits, ids);
+    }
+  }
+  const statusOf = async (page: Page, id: number) => (await getJson<KitchenBoard>(page, '/api/kitchen')).items.find((k) => k.id === id)!.status;
+
+  test('传菜口选中的那一格被上菜页先划走了：谁也不选，按 F6 说一句，不把第一格的菜记成已上；↓ 选好再按照常', async ({ page }, testInfo) => {
+    test.skip(testInfo.project.name !== '门店电脑', '会下单、上菜，只在门店电脑尺寸跑一次');
+    test.setTimeout(120_000);
+    await withDishes(page, ['E2E 后厨划走甲', 'E2E 后厨划走乙'], async (list, posts) => {
+      for (const g of list) await send(page, 'post', `/api/kitchen/items/${g.itemId}/done`, { from: 'queued' });
+      await page.keyboard.press('Alt+2');
+      const cell = (g: Dish) => page.getByTestId(`kitchen-cell-${g.where}`);
+      for (const g of list) await expect(cell(g)).toContainText('齐了 1 / 1', { timeout: 30_000 });
+      // 屏上排在后面的那一格选中，别处把它划掉
+      const order = await page.locator('[data-testid^="kitchen-cell-房 K"]').evaluateAll((els) => els.map((e) => e.getAttribute('data-testid')));
+      const [stay, away] = [...list].sort((a, b) => order.indexOf(`kitchen-cell-${a.where}`) - order.indexOf(`kitchen-cell-${b.where}`)) as [Dish, Dish];
+      await cell(away).click();
+      await page.getByTestId('kitchen-input').focus();
+      await expect(cell(away)).toHaveAttribute('aria-pressed', 'true');
+      await send(page, 'post', `/api/kitchen/items/${away.itemId}/serve`, { from: 'done', servedQty: 0 });
+      await expect(cell(away)).toHaveCount(0, { timeout: 30_000 });
+      await page.keyboard.press('F6');
+      await page.waitForTimeout(800);
+      expect(posts, '别的格子的菜不能动').toEqual([]);
+      expect(await statusOf(page, stay.itemId)).toBe('done');
+      await expect(page.getByText(`刚才选中的 ${away.where} 已经不在传菜口里了`).first()).toBeVisible();
+      await page.keyboard.press('ArrowUp');
+      while ((await cell(stay).getAttribute('aria-pressed')) !== 'true') await page.keyboard.press('ArrowDown');
+      await page.keyboard.press('F6');
+      await expect.poll(() => statusOf(page, stay.itemId)).toBe('served');
+      expect(posts).toEqual([`serve ${stay.itemId}`]);
+    });
+  });
+
+  test('档口屏自己做好一道换到下一道以后，别处给后面一道点了加急、排到最前面：选中的还是原来那一道；F7 撤回就回到刚做的那道', async ({ page }, testInfo) => {
+    test.skip(testInfo.project.name !== '门店电脑', '会下单、开始做，只在门店电脑尺寸跑一次');
+    test.setTimeout(120_000);
+    await withDishes(page, ['E2E 后厨加急甲', 'E2E 后厨加急乙', 'E2E 后厨加急丙'], async (list, posts) => {
+      const [a, b, c] = list as [Dish, Dish, Dish];
+      await openStation(page, STATION);
+      const row = (g: Dish) => page.getByTestId(`kitchen-row-i${g.itemId}`);
+      const detail = page.getByTestId('kitchen-detail');
+      await row(a).click();
+      await page.getByTestId('kitchen-input').focus();
+      await page.keyboard.press('F5');
+      await expect(row(a)).toHaveCount(0);
+      await expect(detail).toContainText(b.where);
+      await send(page, 'post', '/api/dining/items/flags', { ids: [c.itemId], urgent: true });
+      await expect(page.locator('[data-testid^="kitchen-row-i"]').first()).toHaveAttribute('data-testid', `kitchen-row-i${c.itemId}`, { timeout: 30_000 });
+      await page.waitForTimeout(1_000);
+      await page.keyboard.press('Enter');
+      await expect(page.getByTestId('kitchen-recent')).toContainText(`开始做 ${DISH.name} ×2`);
+      expect(posts, '开始做的是选中的那一道，不是刚排到前面的').toEqual([`done ${a.itemId}`, `start ${b.itemId}`]);
+      expect(await statusOf(page, c.itemId)).toBe('queued');
+      // 做好、再撤回：屏停在自动换上来的那一道时，撤回就回到刚做的这一道
+      await page.waitForTimeout(1_000);
+      await page.keyboard.press('Enter');
+      await expect(row(b)).toHaveCount(0);
+      await expect(detail).toContainText(c.where);
+      await page.keyboard.press('F7');
+      await expect(row(b)).toContainText('在做');
+      await expect(detail).toContainText(b.where);
+    });
+  });
+
+  test('开始做之前发出的那次刷新后到：屏上不退回「待做」，接着按回车照样做好', async ({ page }, testInfo) => {
+    test.skip(testInfo.project.name !== '门店电脑', '会下单、开始做，只在门店电脑尺寸跑一次');
+    test.setTimeout(120_000);
+    await withDishes(page, ['E2E 后厨旧刷新'], async ([a], posts) => {
+      await openStation(page, STATION);
+      const row = page.getByTestId(`kitchen-row-i${a!.itemId}`);
+      await row.click();
+      await page.getByTestId('kitchen-input').focus();
+      const late = await holdStaleBoard(page, '/api/kitchen');
+      await late.held;
+      await page.keyboard.press('Enter');
+      await expect(page.getByTestId('kitchen-recent')).toContainText(`开始做 ${DISH.name} ×2`);
+      await expect(row).toContainText('在做');
+      await late.release();
+      await page.waitForTimeout(300);
+      expect(await row.innerText(), '旧的那一份不能盖回来').toContain('在做');
+      await page.waitForTimeout(700);
+      await page.keyboard.press('Enter');
+      await expect.poll(() => statusOf(page, a!.itemId)).toBe('done');
+      expect(posts).toEqual([`start ${a!.itemId}`, `done ${a!.itemId}`]);
+    });
+  });
+});
 
 test.describe('前端线 · 后厨出品（新版）· 三台目标设备', () => {
   test('五个尺寸下不横向溢出，输入框看得到', async ({ browser }, testInfo) => {

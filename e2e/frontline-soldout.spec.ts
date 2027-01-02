@@ -17,6 +17,7 @@ import { DEMO_PASSWORD } from '../src/server/seed';
 import { ensureDish as fixtureDish, offDish } from './dish-fixture';
 import { expectFits } from './fits';
 import { passPortal } from './portal';
+import { holdStaleBoard } from './stale-board';
 
 const PASSWORD = process.env.YUZU_DEMO_PASSWORD ?? DEMO_PASSWORD;
 const BASE = process.env.E2E_BASE_URL ?? 'http://localhost:8080';
@@ -293,6 +294,92 @@ test.describe('前端线 · 沽清（新版）', () => {
       await dropDish(owner, id);
       await owner.dispose();
     }
+  });
+});
+
+// 内测复盘（2027-01-01）：数份数的这会儿客人又点了，输的数照改；改之前发出的那次刷新后到，不把刚改的份数盖回去
+test.describe('前端线 · 沽清（新版）· 看板在变', () => {
+  /** 专用菜先定成几份，打开这一页找到它；puts 是页面自己发的改份数（用例走接口的不算） */
+  async function withDish(page: Page, remaining: number, run: (id: number, owner: APIRequestContext, puts: (number | null)[]) => Promise<void>) {
+    const owner = await ownerApi();
+    let id: number | null = null;
+    try {
+      id = await ensureDish(owner);
+      await send(owner, 'put', `/api/kitchen/limits/${id}`, { remaining });
+      const puts: (number | null)[] = [];
+      page.on('request', (r) => {
+        if (r.method() === 'PUT' && r.url().endsWith(`/api/kitchen/limits/${id}`)) puts.push((r.postDataJSON() as { remaining: number | null }).remaining);
+      });
+      await login(page, 'linlan');
+      await page.goto(NEW_URL);
+      await typeEnter(page, DISH.word);
+      await expect(pressed(page, `dish-${id}`)).toHaveAttribute('aria-pressed', 'true');
+      await expect(page.getByTestId(`dish-today-${id}`)).toHaveText(`剩 ${remaining} 份`);
+      await run(id, owner, puts);
+    } finally {
+      await page.unrouteAll({ behavior: 'ignoreErrors' });
+      if (id !== null) await owner.put(`/api/kitchen/limits/${id}`, { data: { remaining: null } });
+      await dropDish(owner, id);
+      await owner.dispose();
+    }
+  }
+  const rem = async (api: APIRequestContext, id: number) => (await kitchen(api)).dishes.find((d) => d.id === id)?.remaining;
+
+  test('「改份数」问着的时候客人又点了、剩的少了：输的数和打开时一样也照改，不说「已经是」', async ({ page }, testInfo) => {
+    test.skip(testInfo.project.name !== '门店电脑', '会改今天的沽清，只在门店电脑跑一次');
+    test.setTimeout(120_000);
+    await withDish(page, 3, async (id, owner, puts) => {
+      await page.keyboard.press('Enter');
+      await expect(page.getByTestId('ask-panel')).toContainText(`改份数 · ${DISH.name}`);
+      // 客人点了两份（这里直接改成剩 1 份），表自己刷新出来
+      await send(owner, 'put', `/api/kitchen/limits/${id}`, { remaining: 1 });
+      await expect(page.getByTestId(`dish-today-${id}`)).toHaveText('剩 1 份', { timeout: 30_000 });
+      await typeEnter(page, '3');
+      await expect(page.getByTestId('soldout-recent')).toContainText(`${DISH.name}：剩 1 份 → 剩 3 份`);
+      expect(puts).toEqual([3]);
+      expect(await rem(owner, id)).toBe(3);
+      await expect(page.getByTestId(`dish-today-${id}`)).toHaveText('剩 3 份');
+      // 沽清了的再敲 0：照旧说已经是，不重复改
+      await typeEnter(page, '0');
+      await expect(page.getByTestId(`dish-today-${id}`)).toHaveText('已沽清');
+      await typeEnter(page, '0');
+      await expect(page.getByText(`${DISH.name}已经是「已沽清」`).first()).toBeVisible();
+      expect(puts).toEqual([3, 0]);
+    });
+  });
+
+  test('客人刚点掉、屏上还没刷新出来：输的数和屏上一样也照改', async ({ page }, testInfo) => {
+    test.skip(testInfo.project.name !== '门店电脑', '会改今天的沽清，只在门店电脑跑一次');
+    test.setTimeout(120_000);
+    await withDish(page, 3, async (id, owner, puts) => {
+      // 表每 10 秒刷新一次：压住接下来的刷新，屏上停在 3 份
+      await page.route(
+        (u) => u.pathname === '/api/kitchen',
+        () => undefined,
+      );
+      await send(owner, 'put', `/api/kitchen/limits/${id}`, { remaining: 1 });
+      await typeEnter(page, '3');
+      await expect(page.getByTestId('soldout-recent')).toContainText(`${DISH.name}：剩 3 份 → 剩 3 份`);
+      expect(puts).toEqual([3]);
+      expect(await rem(owner, id)).toBe(3);
+    });
+  });
+
+  test('改份数之前发出的那次刷新后到：表里不退回改之前的份数', async ({ page }, testInfo) => {
+    test.skip(testInfo.project.name !== '门店电脑', '会改今天的沽清，只在门店电脑跑一次');
+    test.setTimeout(120_000);
+    await withDish(page, 5, async (id, owner) => {
+      const late = await holdStaleBoard(page, '/api/kitchen');
+      await late.held;
+      await typeEnter(page, '2');
+      const today = page.getByTestId(`dish-today-${id}`);
+      await expect(today).toHaveText('剩 2 份');
+      await expect(page.getByTestId('soldout-recent')).toContainText(`${DISH.name}：剩 5 份 → 剩 2 份`);
+      await late.release();
+      await page.waitForTimeout(300);
+      expect(await today.innerText(), '旧的那一份不能盖回来').toBe('剩 2 份');
+      expect(await rem(owner, id)).toBe(2);
+    });
   });
 });
 

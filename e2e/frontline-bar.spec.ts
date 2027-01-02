@@ -21,6 +21,7 @@ import type { BoardTag, VisitDetail } from '../src/shared/frontdesk';
 import { expectFits } from './fits';
 import { useKitchenScreen } from './kitchen-screen';
 import { loginToMain as login } from './portal';
+import { holdStaleBoard } from './stale-board';
 
 const PASSWORD = 'yuzu2026';
 const BASE = process.env.E2E_BASE_URL ?? 'http://localhost:8080';
@@ -982,6 +983,199 @@ test.describe('前端线 · 吧台（新版）· 照旧版补的', () => {
     }
   });
   // 送到哪张桌（小程序扫桌码的 deliverTo、送达房号 deliverRoom）：这份用例下不了小程序的单，由单元用例 tests/frontline-bar-merge.test.ts 覆盖
+});
+
+// 内测复盘（2027-01-01）：选中的是哪一单就认哪一单。别处推走了谁也不选；自己推完换到下一单以后，别处加急、来新单都不换人；
+// 回话晚到不把人拉回去；按住不放只算一下；推之前发出的那次刷新后到，不把单盖回上一步
+test.describe('前端线 · 吧台（新版）· 选中的不被换掉', () => {
+  type Cup = { id: number; visitId: number; no: string };
+  /** 几位客人各点一杯、各做到要的那一步；用完收拾。posts 是页面自己发的出品、撤单（用例走接口的不算），写成「哪一步 编号」 */
+  async function withCups(page: Page, labels: string[], state: 'queued' | 'cooking' | 'done', run: (cups: Cup[], posts: string[]) => Promise<void>) {
+    await login(page, 'linlan');
+    let ids: Awaited<ReturnType<typeof setUp>> | null = null;
+    const visits: number[] = [];
+    try {
+      await withTrackServed(page, async () => {
+        ids = await setUp(page);
+        const cups: Cup[] = [];
+        for (const g of await checkin(page, labels)) {
+          visits.push(g.visitId);
+          await order(page, g.visitId, ids.drink, DRINK.price);
+          const k = (await cupsOf(page, g.visitId)).find((x) => x.name === DRINK.name)!;
+          if (state !== 'queued') await send(page, 'post', `/api/kitchen/items/${k.id}/${state === 'done' ? 'done' : 'start'}`, { from: 'queued' });
+          cups.push({ id: k.id, visitId: g.visitId, no: await lastPickup(page, g.visitId) });
+        }
+        const posts: string[] = [];
+        page.on('request', (r) => {
+          const path = new URL(r.url()).pathname;
+          const step = /^\/api\/kitchen\/items\/(\d+)\/(\w+)$/.exec(path);
+          if (r.method() !== 'POST') return;
+          if (step) posts.push(`${step[2]} ${step[1]}`);
+          else if (path.endsWith('/void')) posts.push(path);
+        });
+        await page.goto(NEW_URL);
+        await run(cups, posts);
+        await expect(page.locator('[role="dialog"]')).toHaveCount(0);
+      });
+    } finally {
+      await page.unrouteAll({ behavior: 'ignoreErrors' });
+      await tearDown(page, visits, ids);
+    }
+  }
+  const hint = (page: Page) => page.getByTestId('bar-hint');
+  const idle = (page: Page) => expect(page.getByTestId('bar-desk')).not.toHaveAttribute('data-busy');
+  /** 点选一单，光标放回输入框（按键才归这一页） */
+  async function choose(page: Page, c: Cup) {
+    await pickCard(page.getByTestId(`bar-ticket-${c.no}`));
+    await page.getByTestId('bar-input').focus();
+    await expect(hint(page)).toContainText(`选中 ${c.no}`);
+  }
+  /** 给接口加一段路：发出去的先等这么久 */
+  const slow = (page: Page, url: string, ms: number) =>
+    page.route(url, async (r) => {
+      await new Promise((ok) => setTimeout(ok, ms));
+      await r.continue();
+    });
+
+  test('待取餐选中的那一单被别的屏交走了：谁也不选，按空格说一句，不把排第一的客人记成已取餐；↓ 选好再按照常', async ({ page }, testInfo) => {
+    test.skip(testInfo.project.name !== '门店电脑', '会下单、推进，只在门店电脑尺寸跑一次');
+    test.setTimeout(120_000);
+    await withCups(page, ['E2E 吧台别处交甲', 'E2E 吧台别处交乙', 'E2E 吧台别处交丙'], 'done', async ([a, b, c], posts) => {
+      await page.getByTestId('bar-tab-ready').click();
+      await choose(page, c!);
+      await send(page, 'post', `/api/kitchen/items/${c!.id}/serve`, { from: 'done' });
+      await expect(page.getByTestId(`bar-ticket-${c!.no}`)).toHaveCount(0, { timeout: 30_000 });
+      await page.keyboard.press(' ');
+      await page.waitForTimeout(800);
+      expect(posts, '别的客人的单不能动').toEqual([]);
+      for (const x of [a!, b!]) expect(await statusOf(page, x.id)).toBe('done');
+      await expect(page.getByText(`刚才选中的 ${c!.no} 已经不在「待取餐」里了`).first()).toBeVisible();
+      // 直接做好、撤回、撤单、叫号、打杯贴也一样
+      for (const key of ['F5', 'F4', 'Delete', 'F2', 'F7']) await page.keyboard.press(key);
+      await page.waitForTimeout(500);
+      expect(posts).toEqual([]);
+      await expect(page.getByTestId('ask-panel')).toHaveCount(0);
+      // ↓ 到顶上来的那一单，按空格照常交
+      await page.keyboard.press('ArrowDown');
+      await expect(hint(page)).toContainText(`选中 ${b!.no}`);
+      await stepTo(page, ' ', b!.id, 'served');
+      expect(posts).toEqual([`serve ${b!.id}`]);
+      // 自己推完的照旧自动换到下一单（SO24）
+      await expect(hint(page)).toContainText(`选中 ${a!.no}`);
+    });
+  });
+
+  test('自己推完换到下一单以后，别处给后面一单点了加急、排到最前面：选中的还是原来那一单', async ({ page }, testInfo) => {
+    test.skip(testInfo.project.name !== '门店电脑', '会下单、推进，只在门店电脑尺寸跑一次');
+    test.setTimeout(120_000);
+    await withCups(page, ['E2E 吧台加急甲', 'E2E 吧台加急乙', 'E2E 吧台加急丙'], 'queued', async ([a, b, c], posts) => {
+      await choose(page, a!);
+      await stepTo(page, 'F5', a!.id, 'done');
+      await expect(hint(page)).toContainText(`选中 ${b!.no}`);
+      await send(page, 'post', '/api/dining/items/flags', { ids: [c!.id], urgent: true });
+      await expect(page.getByTestId('bar-list-make').locator('[data-testid^="bar-ticket-A"]').first()).toHaveAttribute('data-testid', `bar-ticket-${c!.no}`, { timeout: 30_000 });
+      await page.waitForTimeout(1_000);
+      await page.keyboard.press(' ');
+      await expect.poll(() => posts.length).toBe(2);
+      await idle(page);
+      expect(posts, '开始做的是选中的那一单，不是刚排到前面的').toEqual([`done ${a!.id}`, `start ${b!.id}`]);
+      expect(await statusOf(page, c!.id)).toBe('queued');
+    });
+  });
+
+  test('按空格推完马上按 ↓ 换了一单：回话晚到不把选中拨走，接着按的推的是自己选的那一单', async ({ page }, testInfo) => {
+    test.skip(testInfo.project.name !== '门店电脑', '会下单、推进，只在门店电脑尺寸跑一次');
+    test.setTimeout(120_000);
+    await withCups(page, ['E2E 吧台晚到甲', 'E2E 吧台晚到乙', 'E2E 吧台晚到丙'], 'cooking', async ([a, b, c], posts) => {
+      await slow(page, '**/api/kitchen/items/*/done', 800);
+      await choose(page, b!);
+      await page.keyboard.press(' ');
+      await page.keyboard.press('ArrowDown');
+      await expect(hint(page)).toContainText(`选中 ${c!.no}`);
+      await expect(page.getByTestId('bar-desk')).toHaveAttribute('data-busy', '');
+      await idle(page);
+      await expect(page.getByTestId(`bar-ticket-${b!.no}`)).toHaveCount(0);
+      await page.waitForTimeout(1_000);
+      await page.keyboard.press(' ');
+      await expect.poll(() => posts.length).toBe(2);
+      await idle(page);
+      expect(posts, '推的是自己 ↓ 选的那一单').toEqual([`done ${b!.id}`, `done ${c!.id}`]);
+      expect(await statusOf(page, a!.id)).toBe('cooking');
+    });
+  });
+
+  test('撤回一步还没回来就换到「已取」那一页：回来以后不把人拉回「制作中」', async ({ page }, testInfo) => {
+    test.skip(testInfo.project.name !== '门店电脑', '会下单、撤回，只在门店电脑尺寸跑一次');
+    test.setTimeout(120_000);
+    await withCups(page, ['E2E 吧台撤回换页甲', 'E2E 吧台撤回换页乙'], 'done', async ([a, b]) => {
+      await send(page, 'post', `/api/kitchen/items/${b!.id}/serve`, { from: 'done' });
+      await slow(page, '**/api/kitchen/items/*/undo', 800);
+      await page.getByTestId('bar-tab-ready').click();
+      await choose(page, a!);
+      await page.keyboard.press('F4');
+      await page.getByTestId('bar-tab-served').click();
+      await expect(page.getByTestId('bar-desk')).toHaveAttribute('data-busy', '');
+      await idle(page);
+      await expect.poll(() => statusOf(page, a!.id)).toBe('queued');
+      await expect(page.getByTestId('bar-recent')).toContainText(`${a!.no} 撤回了一步`);
+      await expect(page.getByTestId('bar-tab-served')).toHaveAttribute('aria-selected', 'true');
+      await expect(page.getByTestId(`bar-served-row-${b!.no}`)).toHaveAttribute('data-selected', 'true');
+      // 没走开的照旧跟着它回去
+      await page.getByTestId('bar-input').focus();
+      await page.keyboard.press('F4');
+      await expect(page.getByTestId('bar-tab-ready')).toHaveAttribute('aria-selected', 'true');
+      await expect(hint(page)).toContainText(`选中 ${b!.no}`);
+    });
+  });
+
+  test('F8 看谁的点菜单，按住回车不放：只答这一句，不把点菜单里的饮品一杯接一杯撤掉', async ({ page }, testInfo) => {
+    test.skip(testInfo.project.name !== '门店电脑', '会下单，只在门店电脑尺寸跑一次');
+    test.setTimeout(120_000);
+    await withCups(page, ['E2E 吧台按住回车'], 'queued', async ([a], posts) => {
+      // 再点一杯：点菜单里两杯待制作的
+      const drink = (await cupsOf(page, a!.visitId))[0]!.itemId!;
+      await order(page, a!.visitId, drink, DRINK.price);
+      await choose(page, a!);
+      await page.keyboard.press('F8');
+      await expect(page.getByTestId('ask-panel')).toContainText('看谁的点菜单');
+      for (let i = 0; i < 40; i++) {
+        await page.keyboard.down('Enter');
+        await page.waitForTimeout(40);
+      }
+      await page.keyboard.up('Enter');
+      await expect(page.getByTestId('bar-sheet')).toBeVisible();
+      await page.waitForTimeout(500);
+      expect(posts, '一杯都不能撤').toEqual([]);
+      await expect(page.getByTestId('bar-sheet-row')).toHaveCount(2);
+      await expect(page.getByTestId('ask-panel')).toHaveCount(0);
+      // 松开再按一下才问撤哪一句
+      await page.keyboard.press('Enter');
+      await expect(page.getByTestId('ask-panel')).toContainText(`· ${DRINK.name}`);
+      await expect(page.getByTestId('ask-panel')).toContainText('撤 A');
+      await page.keyboard.press('Escape');
+      expect(posts).toEqual([]);
+    });
+  });
+
+  test('开始做之前发出的那次刷新后到：屏上不退回「待制作」，接着按空格照样做好', async ({ page }, testInfo) => {
+    test.skip(testInfo.project.name !== '门店电脑', '会下单、推进，只在门店电脑尺寸跑一次');
+    test.setTimeout(120_000);
+    await withCups(page, ['E2E 吧台旧刷新'], 'queued', async ([a], posts) => {
+      const card = page.getByTestId(`bar-ticket-${a!.no}`);
+      await choose(page, a!);
+      const late = await holdStaleBoard(page, '/api/kitchen');
+      await late.held;
+      await page.keyboard.press(' ');
+      await expect(card).toContainText('制作中');
+      await idle(page);
+      await late.release();
+      await page.waitForTimeout(300);
+      expect(await card.innerText(), '旧的那一份不能盖回来').toContain('制作中');
+      await page.keyboard.press(' ');
+      await expect.poll(() => statusOf(page, a!.id)).toBe('done');
+      expect(posts).toEqual([`start ${a!.id}`, `done ${a!.id}`]);
+    });
+  });
 });
 
 test.describe('前端线 · 吧台（新版）· 刷卡', () => {

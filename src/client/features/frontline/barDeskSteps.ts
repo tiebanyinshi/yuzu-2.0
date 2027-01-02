@@ -43,13 +43,22 @@ export interface StepsCtx {
   info: (title: string, body?: string) => void;
   deny: (title: string, body?: string) => void;
   labelOf: (c: BarCard) => string;
-  /** 写完：选中这一张、换到它现在那一栏，叫号屏马上再取一次 */
+  /** 写完：选着的还是这一张就跟到它现在那一栏，叫号屏马上再取一次 */
   landed: (key: string, tab: BarTab) => void;
 }
 
 export function useBarSteps(ctx: StepsCtx) {
   const qc = useQueryClient();
   const { kit, canCook, blocked, setBusy, say, info, deny, labelOf, landed } = ctx;
+
+  /**
+   * 写进接口回来的新看板。先取消还在路上的定时刷新：在动作之前发出、之后才回来的那一份是旧的，会把单盖回上一步，
+   * 接着按的那一下就照旧样子发、被拒绝（内测复盘，2027-01-01；同 ClockDeskPage 的 setBoard）
+   */
+  const setBoard = async (b: KitchenBoard) => {
+    await qc.cancelQueries({ queryKey: kitchenKey });
+    qc.setQueryData(kitchenKey, b);
+  };
 
   /**
    * 一下一下发（一杯一下）：都成了返回 true；被拒绝的写原因；结果不确定的重新取一次看板，写清几杯推上了、要不要再按 again。
@@ -61,7 +70,7 @@ export function useBarSteps(ctx: StepsCtx) {
     try {
       let b: KitchenBoard | null = null;
       for (const c of calls) b = await api.post<KitchenBoard>(c.url, c.body);
-      if (b) qc.setQueryData(kitchenKey, b);
+      if (b) await setBoard(b);
       if (calls.some((c) => c.kind === 'item')) {
         void qc.invalidateQueries({ queryKey: tablesKey });
       }
@@ -77,7 +86,7 @@ export function useBarSteps(ctx: StepsCtx) {
       let state = '现在什么样也没取到，屏每 5 秒自己刷新一次，看屏上的';
       try {
         const b = await api.get<KitchenBoard>('/api/kitchen');
-        qc.setQueryData(kitchenKey, b);
+        await setBoard(b);
         const got = calls.filter((c) => {
           const now = currentOf(b, c.kind, c.id);
           return !!now && c.reached(now);
