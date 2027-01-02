@@ -211,7 +211,7 @@ export function assertSettled(payments: CheckoutPaymentInput[], total: number) {
  */
 export async function snapshotCheckoutItems(tx: Tx, checkoutId: number) {
   // 普通门票和价目项目没有优惠时，无需做分摊、排序和补尾差。只认这次结账实际写入的行，
-  // 整单都符合才写入，任一行需要特殊归类或分摊就整单沿用 1169 的函数，不能只快照一部分。
+  // 整单都符合才写入，任一行需要特殊归类或分摊就整单沿用 1200 的函数，不能只快照一部分。
   // 先取本单的账单号再按 bill_id 找明细，避免统计信息滞后时从全店有效明细反查本单。
   const plain = await tx`
     WITH lines AS MATERIALIZED (

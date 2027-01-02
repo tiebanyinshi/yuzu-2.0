@@ -2,6 +2,8 @@
 //   · 收银结账自动收尾未上钟钟单时仍记 0 分钟以防漏打卡乱算提成；
 //   · 事后由有「技师提成绩效」（technician.performance）权限的管理人员在此查出原始 0 分钟的已结束钟单，
 //     填写核实原因并审批补录服务分钟数；只追加留痕，全口径提成与反结账冲回统一按最新补录时长实时重算。
+//   · 到点忘了点下钟、多出「下钟超时分钟数」以上的，也在这里把时长改小（店主 2027-01-02，JD2）：只能改小、不低于计划；
+//     走同一个接口、同一套操作编号与留痕，所以和补录共用下面的弹窗与「结果待确认」。
 //   · 结果待确认（AGENTS.md）：提交前将操作编号与原请求写入 localStorage 并读回核对（存不了则不发）；
 //     超时、断网、5xx 或回包中断时保留本机记录（关窗、刷新不丢），只允许查回结果或原样重提，绝不换新编号重复审批。
 
@@ -9,15 +11,18 @@ import { useEffect, useState } from 'react';
 import { useQuery, useQueryClient } from '@tanstack/react-query';
 import { Clock } from 'lucide-react';
 import {
+  DURATION_ADJUST_LIST_MAX,
   DURATION_ADJUST_MAX_MINUTES,
   DURATION_ADJUST_MIN_MINUTES,
   DURATION_ADJUST_REASON_MAX,
   DURATION_ADJUST_REASON_MIN,
+  overrunAdjustRange,
   type DurationAdjustLookup,
   type DurationAdjustRecord,
   type ZeroMinuteSessionRow,
   type ZeroMinuteSessionsView,
 } from '@shared/technician-duration-adjust';
+import { COMMISSION_OVERRUN_MINUTES } from '@shared/clockroom';
 import { CALL_TYPE_LABELS } from '@shared/technicians';
 import { api, errorMessage, isRejected, notSentAsRejection } from '../../lib/api';
 import { PENDING_NOT_SENT } from '../../lib/pendingStorage';
@@ -54,6 +59,9 @@ function savePendingOp(op: PendingDurationAdjust): boolean {
   return persistPendingList([...list, op]);
 }
 
+/** 下钟超时的（有真实计时）是改小，漏起钟的（原始 0 分钟）是补录 */
+const isOverrun = (r: ZeroMinuteSessionRow) => r.originalMinutes > 0;
+
 function removePendingOp(clientKey: string) {
   const list = readPendingList();
   if (!list.some((x) => x.clientKey === clientKey)) return;
@@ -84,6 +92,7 @@ export function DurationAdjustPanel({ from, to, enabled, onAdjusted }: { from: s
 
   if (!enabled) return null;
   const rows = q.data?.rows ?? [];
+  const overrunRows = q.data?.overrunRows ?? [];
   const pendingCount = rows.filter((r) => !r.latestAdjustment).length;
   const pendingBySession = new Map(pendingList.map((p) => [p.sessionId, p]));
 
@@ -101,8 +110,8 @@ export function DurationAdjustPanel({ from, to, enabled, onAdjusted }: { from: s
         removePendingOp(p.clientKey);
         toast({
           tone: 'success',
-          title: `已查回：${p.sessionNo} 已补录 ${res.record.adjustedMinutes} 分钟`,
-          body: '该笔补录已在服务端生效，无需重复提交。',
+          title: `已查回：${p.sessionNo} 已按 ${res.record.adjustedMinutes} 分钟算`,
+          body: '这一笔已经生效，不用再提交。',
         });
         refreshAll();
       } else {
@@ -132,8 +141,8 @@ export function DurationAdjustPanel({ from, to, enabled, onAdjusted }: { from: s
       removePendingOp(p.clientKey);
       toast({
         tone: 'success',
-        title: `已补录 ${saved.adjustedMinutes} 分钟`,
-        body: `${p.sessionNo}（${p.techNo} 号 ${p.techName}）提成与绩效已按补录时长实时重算`,
+        title: `已按 ${saved.adjustedMinutes} 分钟算`,
+        body: `${p.sessionNo}（${p.techNo} 号 ${p.techName}）提成与绩效已实时重算`,
       });
       refreshAll();
     } catch (e) {
@@ -185,16 +194,18 @@ export function DurationAdjustPanel({ from, to, enabled, onAdjusted }: { from: s
     },
     {
       key: 'status',
-      header: '补录状态',
+      header: '时长状态',
       cell: (r) =>
         pendingBySession.has(r.sessionId) ? (
           <div>
             <Badge tone="ember">结果待确认</Badge>
-            <div className="mt-0.5 text-[12px] text-ink-2">待核对补录 {pendingBySession.get(r.sessionId)!.adjustedMinutes} 分钟 · 请先查回或原样重提</div>
+            <div className="mt-0.5 text-[12px] text-ink-2">待核对时长 {pendingBySession.get(r.sessionId)!.adjustedMinutes} 分钟 · 请先查回或原样重提</div>
           </div>
         ) : r.latestAdjustment ? (
           <div>
-            <Badge tone="pine">已补录 {r.latestAdjustment.adjustedMinutes} 分钟</Badge>
+            <Badge tone="pine">
+              {isOverrun(r) ? `实际 ${r.originalMinutes} 分钟，已改为` : '已补录'} {r.latestAdjustment.adjustedMinutes} 分钟
+            </Badge>
             {r.adjustmentCount > 1 && <span className="ml-1 text-[12px] text-ink-3">（共 {r.adjustmentCount} 次，以最新为准）</span>}
             <div className="mt-0.5 text-[12px] text-ink-2">
               {r.latestAdjustment.reason}
@@ -202,6 +213,11 @@ export function DurationAdjustPanel({ from, to, enabled, onAdjusted }: { from: s
                 · {r.latestAdjustment.adjustedByName ?? '管理员'} {formatDateTime(r.latestAdjustment.createdAt)}
               </span>
             </div>
+          </div>
+        ) : isOverrun(r) ? (
+          <div>
+            <Badge tone="yuzu">实际 {r.originalMinutes} 分钟</Badge>
+            <div className="mt-0.5 text-[12px] text-ink-3">比计划多 {r.originalMinutes - r.plannedMinutes} 分钟</div>
           </div>
         ) : (
           <div>
@@ -217,8 +233,13 @@ export function DurationAdjustPanel({ from, to, enabled, onAdjusted }: { from: s
       cell: (r) => {
         const hasPending = pendingBySession.has(r.sessionId);
         return (
-          <Button size="sm" variant={hasPending ? 'accent' : r.latestAdjustment ? 'secondary' : 'primary'} onClick={() => setTarget(r)} data-testid={`duration-adjust-btn-${r.sessionId}`}>
-            {hasPending ? '核对待确认' : r.latestAdjustment ? '重新补录' : '补录时长'}
+          <Button
+            size="sm"
+            variant={hasPending ? 'accent' : r.latestAdjustment || isOverrun(r) ? 'secondary' : 'primary'}
+            onClick={() => setTarget(r)}
+            data-testid={`duration-adjust-btn-${r.sessionId}`}
+          >
+            {hasPending ? '核对待确认' : isOverrun(r) ? (r.latestAdjustment ? '重新改' : '改小时长') : r.latestAdjustment ? '重新补录' : '补录时长'}
           </Button>
         );
       },
@@ -243,7 +264,7 @@ export function DurationAdjustPanel({ from, to, enabled, onAdjusted }: { from: s
             {pendingList.map((p) => (
               <li key={p.clientKey} className="flex flex-wrap items-center justify-between gap-2 rounded-md border border-line bg-card px-3 py-2 text-[12.5px]">
                 <div className="text-ink">
-                  <b>{p.sessionNo}</b>（{p.techNo} 号 {p.techName}）· 补录 <b>{p.adjustedMinutes} 分钟</b> · {p.reason}
+                  <b>{p.sessionNo}</b>（{p.techNo} 号 {p.techName}）· 改为 <b>{p.adjustedMinutes} 分钟</b> · {p.reason}
                 </div>
                 <div className="flex items-center gap-2">
                   <Button size="sm" variant="secondary" loading={busyKey === `lookup-${p.clientKey}`} disabled={!!busyKey} onClick={() => void lookupPending(p)}>
@@ -279,6 +300,27 @@ export function DurationAdjustPanel({ from, to, enabled, onAdjusted }: { from: s
           rowTestId={(r) => `duration-adjust-row-${r.sessionId}`}
           testId="duration-adjust-table"
         />
+      )}
+
+      {overrunRows.length > 0 && (
+        <div className="mt-5 border-t border-line pt-4" data-testid="duration-overrun">
+          <div className="flex flex-wrap items-center justify-between gap-2">
+            <div className="flex flex-wrap items-center gap-2">
+              <h3 className="text-[15px] font-bold text-ink">超时钟单改小时长</h3>
+              <Badge>{overrunRows.length >= DURATION_ADJUST_LIST_MAX ? `只列最近 ${DURATION_ADJUST_LIST_MAX} 单，缩短日期看更早的` : `共 ${overrunRows.length} 单`}</Badge>
+            </div>
+            <span className="text-[12.5px] text-ink-3">比计划多做 {q.data?.overrunMinutes} 分钟以上的列在这里；到点忘了点下钟的，核实后改成真正做了的分钟</span>
+          </div>
+          <DataTable
+            className="mt-3"
+            tableClassName="min-w-[820px]"
+            columns={columns}
+            rows={overrunRows}
+            rowKey={(r) => r.sessionId}
+            rowTestId={(r) => `duration-overrun-row-${r.sessionId}`}
+            testId="duration-overrun-table"
+          />
+        </div>
       )}
 
       {target && (
@@ -321,7 +363,10 @@ function AdjustDialog({
   const shownMinutes = locked ? String(pending.adjustedMinutes) : minutesText;
   const shownReason = locked ? pending.reason : reason;
   const mins = Number(shownMinutes);
-  const minsOk = Number.isInteger(mins) && mins >= DURATION_ADJUST_MIN_MINUTES && mins <= DURATION_ADJUST_MAX_MINUTES;
+  const overrun = isOverrun(row);
+  const range = overrun ? overrunAdjustRange(row, row.latestAdjustment !== null) : { min: DURATION_ADJUST_MIN_MINUTES, max: DURATION_ADJUST_MAX_MINUTES };
+  const word = overrun ? '改时长' : '补录';
+  const minsOk = Number.isInteger(mins) && mins >= range.min && mins <= range.max;
   const trimmed = shownReason.trim();
   const reasonOk = trimmed.length >= DURATION_ADJUST_REASON_MIN && trimmed.length <= DURATION_ADJUST_REASON_MAX;
 
@@ -358,8 +403,8 @@ function AdjustDialog({
       removePendingOp(op.clientKey);
       toast({
         tone: 'success',
-        title: `已补录 ${saved.adjustedMinutes} 分钟`,
-        body: `${row.sessionNo}（${row.techNo} 号 ${row.techName}）提成与绩效已按补录时长实时重算`,
+        title: `已按 ${saved.adjustedMinutes} 分钟算`,
+        body: `${row.sessionNo}（${row.techNo} 号 ${row.techName}）提成与绩效已实时重算`,
       });
       onDone();
     } catch (e) {
@@ -374,7 +419,7 @@ function AdjustDialog({
         // 超时、断网、5xx：保留本机持久化的原操作编号与请求体，锁定表单供查回或原样重提
         setNotice({
           tone: 'warning',
-          text: `结果待确认：${errorMessage(e)}。原操作编号与补录内容已保存，关窗或刷新不丢失，请点「查询结果」或「原样重提」。`,
+          text: `结果待确认：${errorMessage(e)}。原操作编号与填写的内容已保存，关窗或刷新不丢失，请点「查询结果」或「原样重提」。`,
         });
       }
     } finally {
@@ -392,8 +437,8 @@ function AdjustDialog({
         removePendingOp(pending.clientKey);
         toast({
           tone: 'success',
-          title: `已查回：${row.sessionNo} 已补录 ${res.record.adjustedMinutes} 分钟`,
-          body: '该笔补录已在服务端生效，无需重复提交。',
+          title: `已查回：${row.sessionNo} 已按 ${res.record.adjustedMinutes} 分钟算`,
+          body: '这一笔已经生效，不用再提交。',
         });
         onDone();
       } else {
@@ -424,8 +469,8 @@ function AdjustDialog({
       removePendingOp(pending.clientKey);
       toast({
         tone: 'success',
-        title: `已补录 ${saved.adjustedMinutes} 分钟`,
-        body: `${row.sessionNo}（${row.techNo} 号 ${row.techName}）提成与绩效已按补录时长实时重算`,
+        title: `已按 ${saved.adjustedMinutes} 分钟算`,
+        body: `${row.sessionNo}（${row.techNo} 号 ${row.techName}）提成与绩效已实时重算`,
       });
       onDone();
     } catch (e) {
@@ -442,8 +487,8 @@ function AdjustDialog({
     <Dialog
       open
       onClose={onClose}
-      title={locked ? `核对待确认补录 · ${row.sessionNo}` : `补录时长 · ${row.sessionNo}`}
-      description={`${row.techNo} 号 ${row.techName} · ${row.itemName}（计划 ${row.plannedMinutes} 分钟，原始实际 0 分钟）`}
+      title={locked ? `核对待确认${word} · ${row.sessionNo}` : `${overrun ? '改小时长' : '补录时长'} · ${row.sessionNo}`}
+      description={`${row.techNo} 号 ${row.techName} · ${row.itemName}（计划 ${row.plannedMinutes} 分钟，原始实际 ${row.originalMinutes} 分钟）`}
       footer={
         locked ? (
           <>
@@ -463,7 +508,7 @@ function AdjustDialog({
               取消
             </Button>
             <Button variant="primary" loading={busy === 'submit'} disabled={!minsOk || !reasonOk || !!busy} onClick={() => void submitFresh()} data-testid="duration-adjust-submit">
-              确认补录
+              {overrun ? '确认改小' : '确认补录'}
             </Button>
           </>
         )
@@ -471,8 +516,13 @@ function AdjustDialog({
     >
       <div className="space-y-4">
         {locked ? (
-          <Notice tone="warning" title="该钟单有一笔「结果待确认」补录">
-            原操作编号与补录参数已持久化保存在本机，表单已锁定以防止改写参数或换号重提。请先点「查询结果」，未查到再点「原样重提」。
+          <Notice tone="warning" title={`该钟单有一笔「结果待确认」的${word}`}>
+            原操作编号与填写的内容已保存在本机，表单已锁定以防止改写参数或换号重提。请先点「查询结果」，未查到再点「原样重提」。
+          </Notice>
+        ) : overrun ? (
+          <Notice tone="info" title="只改算提成用的分钟，不动上钟、下钟时间，也不动客人的账">
+            提成规则重新保存过以后结的账，按分钟的本来就最多算到计划 + {COMMISSION_OVERRUN_MINUTES} 分钟，改得比这更少提成才会变。已经拉进 OA
+            工资表的，改完要到工资表重新拉取一次；扩钟已经确认过金额的，到「扩钟提成」重新确认一次。
           </Notice>
         ) : (
           <Notice tone="info" title="只追加审批留痕，不改写原始钟单起止时间">
@@ -480,12 +530,15 @@ function AdjustDialog({
           </Notice>
         )}
         {notice && <Notice tone={notice.tone} title={notice.text} />}
-        <Field label="补录服务时长（分钟）" hint={`填写 ${DURATION_ADJUST_MIN_MINUTES} 至 ${DURATION_ADJUST_MAX_MINUTES} 之间的整数分钟；本项目计划时长为 ${row.plannedMinutes} 分钟`}>
+        <Field
+          label={overrun ? '真正做了多久（分钟）' : '补录服务时长（分钟）'}
+          hint={overrun ? `只能改小，也不能低于计划：填 ${range.min} 至 ${range.max} 之间的整数分钟` : `填写 ${range.min} 至 ${range.max} 之间的整数分钟；本项目计划时长为 ${row.plannedMinutes} 分钟`}
+        >
           <Input
             type="number"
             inputMode="numeric"
-            min={DURATION_ADJUST_MIN_MINUTES}
-            max={DURATION_ADJUST_MAX_MINUTES}
+            min={range.min}
+            max={range.max}
             step={1}
             disabled={locked}
             value={shownMinutes}
@@ -493,12 +546,12 @@ function AdjustDialog({
             data-testid="duration-adjust-minutes"
           />
         </Field>
-        <Field label="补录原因（必填）" hint={`${DURATION_ADJUST_REASON_MIN}–${DURATION_ADJUST_REASON_MAX} 个字，写入审计与补录流水`}>
+        <Field label={`${overrun ? '改小' : '补录'}原因（必填）`} hint={`${DURATION_ADJUST_REASON_MIN}–${DURATION_ADJUST_REASON_MAX} 个字，写入审计与补录流水`}>
           <Textarea
             disabled={locked}
             value={shownReason}
             maxLength={DURATION_ADJUST_REASON_MAX}
-            placeholder="例如：客人已完整体验 60 分钟，技师忘刷手牌起钟，已与当班经理核实"
+            placeholder={overrun ? '例如：60 分钟做完就走了，忘了点下钟，已与当班经理核实' : '例如：客人已完整体验 60 分钟，技师忘刷手牌起钟，已与当班经理核实'}
             onChange={(e) => setReason(e.target.value)}
             data-testid="duration-adjust-reason"
           />

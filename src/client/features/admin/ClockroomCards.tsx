@@ -8,6 +8,7 @@ import {
   AFTER_DESIGNATED_LABELS,
   AFTER_ROTATION_LABELS,
   boardUnitOf,
+  COMMISSION_OVERRUN_MINUTES,
   DEFAULT_CLOCKROOM_RULES,
   MAX_PREP_MINUTES,
   PREP_OVERDUE,
@@ -18,6 +19,7 @@ import {
   describeCommissionBase,
   describePerMinute,
   isV2Commission,
+  isV3Commission,
   lineCommission,
   minuteBoardOf,
   tangqiMinutePreset,
@@ -414,7 +416,7 @@ export function CommissionCard() {
     if (callCents === null) return '扩钟提成金额不正确';
     const pm = perMinute ? fromMinuteDraft(perMinute, itemRoomGroups, activeTechItems) : null;
     if (typeof pm === 'string') return `按板块：${pm}`;
-    return { base: b, designatedBonus: bonusCents, items: map, callBonus: callCents, stars: {}, perMinute: pm, calcVersion: 2 } satisfies CommissionRules;
+    return { base: b, designatedBonus: bonusCents, items: map, callBonus: callCents, stars: {}, perMinute: pm, calcVersion: 3 } satisfies CommissionRules;
   }, [base, bonus, items, allTechItems, callBonus, perMinute, itemRoomGroups, activeTechItems]);
 
   const rules = built && typeof built !== 'string' ? built : null;
@@ -427,6 +429,8 @@ export function CommissionCard() {
   if (!q.data || !base) return <Skeleton className="h-56" />;
   const editable = can('settings.manage');
   const legacyPercent = q.data.current.rules.base.kind === 'percent' && !q.data.current.rules.perMinute;
+  // 以前保存的版本照旧算法（JD2、JD3）：要重新保存一次才换，内容不用改（comparable 带着 calcVersion，保存按钮是亮的）
+  const oldCalc = !legacyPercent && !isV3Commission(q.data.current.rules);
   const problem = typeof built === 'string' ? built : null;
 
   const comparable = (r: CommissionRules) =>
@@ -587,6 +591,12 @@ export function CommissionCard() {
           已取消「按售价比例」与「按星级」设置；请切换到「按板块」按正式表填好或填写专业 / 资深两档固定金额后保存为新版本。
         </Notice>
       )}
+      {oldCalc && (
+        <Notice tone="warning" title="现在用的还是旧算法，重新保存一次才换" className="mt-3" data-testid="commission-old-calc">
+          超时的最多算到计划 + {COMMISSION_OVERRUN_MINUTES} 分钟、双钟项目加单钟算半钟：{editable ? '单价不用改，直接点下面的「保存为新版本」' : '请店主在这里重新保存一次规则'}
+          ，之后结账的钟才生效；已经结了的照旧。
+        </Notice>
+      )}
       <div className="mt-4 space-y-4">
         <Field label="提成方式" hint="按板块支持按分钟与按钟固定混配，同分类多工种可展开逐项覆盖；如有扩钟另加扩钟提成并到扩钟提成页确认金额">
           <div data-testid="commission-mode">
@@ -648,7 +658,7 @@ export function CommissionCard() {
           <div className="space-y-2">
             <div className="flex flex-wrap items-center gap-2">
               <span className="text-[13px] font-semibold text-ink-2">全店在用项目试算</span>
-              <span className="text-[12px] text-ink-3">共 {allSampleRows.length} 条档位明细（按分钟按项目时长做满试算，按钟固定按 1 钟试算）</span>
+              <span className="text-[12px] text-ink-3">共 {allSampleRows.length} 条档位明细（按分钟按项目时长做满试算，按钟固定按 1 钟试算，双钟项目加单钟算半钟）</span>
               <div className="ml-auto flex flex-wrap items-center gap-2">
                 <Select
                   fullWidth={false}

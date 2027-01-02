@@ -22,10 +22,11 @@ import { ctxOf, type Deps, type OpContext } from '../lib/context';
 import { badRequest, conflict, notFound, unprocessable } from '../lib/errors';
 import { assertNotFenced } from '../lib/fences';
 import { hashRequest } from '../lib/idempotency';
+import { MethodReason, refundMethodDecision } from '../lib/refund-method';
 import { setTxTimeouts } from '../lib/tx';
 import { cents, idParam, parse } from '../lib/validate';
 import { erpOpAbandoned } from './erp-ops';
-import { assertCardDeposit, assertDepositPay, CardNo, DepositPayInput, heldCardDeposit, insertCardDeposit, memberCardDeposits, type DepositPay } from './member-card-deposits';
+import { assertCardDeposit, assertDepositPay, cardDepositOrigin, CardNo, DepositPayInput, heldCardDeposit, insertCardDeposit, memberCardDeposits, type DepositPay } from './member-card-deposits';
 import { activeCardMemberId, getMember } from './members';
 import { businessDay } from './settings';
 import { lockPaymentShift, openShiftOf } from './shifts';
@@ -233,10 +234,13 @@ const ReturnInput = z.object({
   /** 退押金的方式；没有押金可退时不带 */
   method: z.enum(PAYMENT_METHODS, '请选择退押金的方式').nullish(),
   ref: z.string().trim().max(64, '退款单号最多 64 字').default(''),
+  /** 没照原来收押金的方式退的原因（JD12） */
+  methodReason: MethodReason,
 });
 
 /**
  * 退卡（8.1.15）：在用的卡记「已退卡」（卡号可以再发），押着的押金全额退掉——现金从经办人当班的钱箱退，扫码、银行卡登记退款单号。
+ * 押金照原来收的方式退；换成别的方式要写原因（JD12），接在退卡原因后面存。
  * 卡已经挂失、没卡可退的，也在这里把押金退掉。会员是实体卡的退完记回电子卡（匿名卡照旧）。
  * 同一编号重提返回原来那次；结果待确认时可以「确认作废」。锁：操作编号 → 班次（退押金时）→ 会员一行 → 卡。
  */
@@ -276,6 +280,8 @@ export async function returnMemberCard(deps: Deps, memberId: number, raw: unknow
       if (held !== input.expectedDeposit) {
         throw conflict('CARD_DEPOSIT_CHANGED', `这位会员押着的押金现在是 ${formatYuan(held)}（页面上是 ${formatYuan(input.expectedDeposit)}），这笔没有办理，请核对后重新确认`, { deposit: held });
       }
+      const origin = held > 0 ? await cardDepositOrigin(tx, memberId) : null;
+      const { reason, audit } = refundMethodDecision({ origin, method, amount: held, methodReason: input.methodReason }, input.reason);
       const date = await businessDay(tx, deps.config.timezone, at);
       if (current) {
         await tx`
@@ -296,7 +302,7 @@ export async function returnMemberCard(deps: Deps, memberId: number, raw: unknow
             method,
             amount: held,
             ref: input.ref,
-            reason: input.reason,
+            reason,
             shiftId,
             date,
             at,
@@ -309,7 +315,7 @@ export async function returnMemberCard(deps: Deps, memberId: number, raw: unknow
       }
       await tx`
         INSERT INTO member_card_returns (member_id, card_id, deposit_id, amount, reason, operator_id, business_date, created_at, client_key, request_hash)
-        VALUES (${memberId}, ${current?.id ?? null}, ${depositId}, ${held}, ${input.reason}, ${ctx.actor.id}, ${date}, ${at}, ${key}, ${requestHash})`;
+        VALUES (${memberId}, ${current?.id ?? null}, ${depositId}, ${held}, ${reason}, ${ctx.actor.id}, ${date}, ${at}, ${key}, ${requestHash})`;
       // 实体卡退完、名下也没有挂失着的卡了，记回电子卡（匿名卡照旧）
       await tx`
         UPDATE members SET card_type = 'ecard', updated_at = now()
@@ -320,7 +326,7 @@ export async function returnMemberCard(deps: Deps, memberId: number, raw: unknow
         action: 'member_card_returned',
         targetType: 'member',
         targetId: memberId,
-        detail: { memberName: m.name, cardNo: current?.cardNo, refunded: held || undefined, method: held > 0 && method ? method : undefined, reason: input.reason },
+        detail: { memberName: m.name, cardNo: current?.cardNo, refunded: held || undefined, method: held > 0 && method ? method : undefined, reason: input.reason, ...audit },
         ip: ctx.ip,
         businessDate: date,
       });

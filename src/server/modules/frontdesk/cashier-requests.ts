@@ -32,7 +32,8 @@ import { notify } from '../oa/index';
 import { systemAutoStaffId } from '../system-staff';
 import { voidCheckout } from './checkout';
 import { businessDate, findKey, hashRequest, nextDocNo, runIdempotent, saveKey, setTxTimeouts } from './common';
-import { createRefund, RefundInput } from './refunds';
+import { GiftReason, RefundInput } from './refund-input';
+import { checkRefundRequest, createRefund } from './refunds';
 
 // 退款申请只带「退什么、按什么方式退多少」：怎么执行由批准人定（Codex 审查 06b2eee、8cf7faa，安全）——
 //   · 钱箱（refundShiftId）：批准人选，申请人带的丢掉不存；
@@ -78,6 +79,8 @@ const ApproveInput = z.object({
   refundShiftId: shiftId,
   /** 退款申请：每种方式怎么退（批准人填，见 ApprovePayment）；现金不用填 */
   payments: z.array(ApprovePayment).max(5).default([]),
+  /** 退款申请没扣回免掉的门票、申请人又没写原因时（升级以前提交的），批准人补上「连门票一起送」的原因；申请人写过的照申请人的 */
+  giftReason: GiftReason,
 });
 const RejectInput = z.object({ note: z.string('请写驳回原因').trim().min(2, '请写驳回原因（至少 2 个字）').max(200, '原因最多 200 字') });
 
@@ -105,7 +108,7 @@ interface Row {
   kind: CashierRequestKind;
   checkoutId: number;
   checkoutNo: string;
-  payload: { items?: CashierRequestView['items']; payments?: CashierRequestView['payments'] };
+  payload: { items?: CashierRequestView['items']; payments?: CashierRequestView['payments']; giftReason?: string };
   amount: number;
   reason: string;
   requestedBy: number;
@@ -141,6 +144,7 @@ function view(r: Row, now: Date): CashierRequestView {
     reason: r.reason,
     items: r.payload.items ?? [],
     payments: r.payload.payments ?? [],
+    giftReason: r.payload.giftReason ?? null,
     requestedBy: Number(r.requestedBy),
     requestedByName: r.requestedByName,
     requestedAt: new Date(r.requestedAt).toISOString(),
@@ -208,7 +212,10 @@ export async function submitRequest(deps: Deps, raw: unknown, ctx: OpContext): P
       SELECT id, checkout_no, status, total_amount FROM checkouts WHERE id = ${input.checkoutId} AND store_id = ${currentStoreId()}`;
     if (!c) throw notFound('结账单不存在');
     if (c.status !== 'completed') throw conflict('CHECKOUT_VOIDED', `结账单 ${c.checkoutNo} 已反结账`);
+    // 门票是扣回了还是一起送（JD8）：批准的人在通知、申请卡片上看得到；用不上的原因不存
+    const gift = input.kind === 'refund' ? await checkRefundRequest(tx, c.id, input.refund.items, input.refund.giftReason) : null;
     if (input.kind === 'void') amount = c.totalAmount;
+    if (gift?.audit.giftReason) body = { ...body, giftReason: gift.audit.giftReason };
     // 过了时限还挂着的先记失效（不然唯一索引挡着新申请）；扫描每分钟也会记
     await expireDue(tx, deps, at, { checkoutId: input.checkoutId });
     const date = await businessDate(tx, deps, at);
@@ -231,14 +238,14 @@ export async function submitRequest(deps: Deps, raw: unknown, ctx: OpContext): P
       action: 'cashier_request_submit',
       targetType: 'cashier_request',
       targetId: id,
-      detail: { docNo: requestNo, kind: input.kind, checkoutNo: c.checkoutNo, amount, reason },
+      detail: { docNo: requestNo, kind: input.kind, checkoutNo: c.checkoutNo, amount, reason, ...gift?.audit },
       ip: ctx.ip,
       businessDate: date,
     });
     await notify(tx, await holdersOf(tx, PERMISSION_OF[input.kind], ctx.actor.id), {
       kind: 'approval_todo',
       title: `${CASHIER_REQUEST_KIND_LABELS[input.kind]}申请待审批：${c.checkoutNo}`,
-      body: `${ctx.actor.displayName}申请${CASHIER_REQUEST_KIND_LABELS[input.kind]} ${formatYuan(amount)}，原因：${reason}`,
+      body: `${ctx.actor.displayName}申请${CASHIER_REQUEST_KIND_LABELS[input.kind]} ${formatYuan(amount)}，原因：${reason}${gift?.note ?? ''}`,
       link: link(id),
       ref: { type: 'cashier_request', id },
     });
@@ -338,6 +345,7 @@ export async function approveRequest(deps: Deps, id: number, raw: unknown, ctx: 
           items: p.items as never,
           payments: await approvedPayments(deps.sql, Number(r.checkoutId), p.payments ?? [], input.payments),
           reason: `申请 ${r.requestNo}：${r.reason}`.slice(0, 200),
+          ...((p.giftReason ?? input.giftReason) ? { giftReason: p.giftReason ?? input.giftReason } : {}),
           ...drawer,
         },
         ctx,

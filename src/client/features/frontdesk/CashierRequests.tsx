@@ -11,6 +11,7 @@ import { CASHIER_REQUEST_KIND_LABELS, CASHIER_REQUEST_STATUS_LABELS, type Cashie
 import { PAYMENT_METHOD_LABELS, type PaymentMethod } from '@shared/labels';
 import { formatYuan } from '@shared/money';
 import type { RefundOptions, RefundShiftOptions } from '@shared/checkout';
+import { refundGiftNotice, refundGiftOf } from '@shared/refund-gift';
 import { api, errorMessage } from '../../lib/api';
 import { useLivePoll } from '../../lib/livePoll';
 import { useCan, useSession } from '../../lib/session';
@@ -183,6 +184,11 @@ function RequestCard({ r, mode, onChanged }: { r: CashierRequestView; mode: 'tod
   const viaOf = (m: string) => canVia(m) && !exec[m]?.manual;
   const execPayments = nonCash.map((p) => (viaOf(p.method) ? { method: p.method, viaTerminal: true } : { method: p.method, viaTerminal: false, ref: (exec[p.method]?.ref ?? '').trim() }));
   const execReady = nonCash.length === 0 || (!!opts.data && nonCash.every((p) => viaOf(p.method) || (exec[p.method]?.ref.trim().length ?? 0) >= 2));
+  // 要退的按摩换过免票（JD8）：批的人看得到门票是扣回了还是要一起送、为什么；没扣回又没写原因的（升级以前提交的），由批的人写上原因再批
+  const giftOf = todo && !op.pending && r.kind === 'refund' ? opts.data : undefined;
+  const giftNotice = giftOf ? refundGiftNotice(giftOf, r.items, { approving: true, reason: r.giftReason }) : null;
+  const askGift = !!giftOf && !r.giftReason && (refundGiftOf(giftOf, r.items)?.kept ?? 0) > 0;
+  const [giftReason, setGiftReason] = useState('');
   const setExecOf = (m: string, patch: Partial<{ manual: boolean; ref: string }>) => setExec((e) => ({ ...e, [m]: { manual: e[m]?.manual ?? false, ref: e[m]?.ref ?? '', ...patch } }));
   const approved = (x: Approved) => {
     const money = cash && from.label ? `；现金 ${formatYuan(cash)} 从${from.label}退，记进那个班的交班表` : '';
@@ -193,7 +199,12 @@ function RequestCard({ r, mode, onChanged }: { r: CashierRequestView; mode: 'tod
     setError(null);
     const x = await op.submit((key) => ({
       url,
-      body: { clientKey: key, ...(execPayments.length ? { payments: execPayments } : {}), ...(cash && from.drawer !== null ? { refundShiftId: from.drawer } : {}) },
+      body: {
+        clientKey: key,
+        ...(execPayments.length ? { payments: execPayments } : {}),
+        ...(cash && from.drawer !== null ? { refundShiftId: from.drawer } : {}),
+        ...(askGift ? { giftReason: giftReason.trim() } : {}),
+      },
       tagCodes: [],
       summary: `批准${CASHIER_REQUEST_KIND_LABELS[r.kind]}申请 ${r.requestNo} · 结账单 ${r.checkoutNo}`,
       amount: r.amount,
@@ -261,6 +272,19 @@ function RequestCard({ r, mode, onChanged }: { r: CashierRequestView; mode: 'tod
         </div>
       )}
       {mode === 'todo' && op.pending && !pendingHere && <Notice tone="warning" className="mt-3" title={`这张结账单上还有一笔${FRONTDESK_OP_LABELS[op.pending.type]}结果待确认，先处理那一笔再批`} />}
+      {giftNotice && <Notice tone="warning" className="mt-3" title={giftNotice} data-testid="request-gift-notice" />}
+      {askGift && (
+        <Input
+          className="mt-3 max-w-[640px]"
+          value={giftReason}
+          onChange={(e) => setGiftReason(e.target.value)}
+          maxLength={60}
+          disabled={op.locked}
+          placeholder="连门票一起送的原因（至少 2 个字），例如：投诉安抚，店总同意"
+          aria-label="连门票一起送的原因"
+          data-testid="request-gift-reason"
+        />
+      )}
       {todo && !op.pending && nonCash.length > 0 && (
         <div className="mt-3 space-y-2 rounded-md border border-line bg-paper/60 p-3" data-testid="request-exec">
           <p className="text-[12.5px] font-semibold text-ink-2">怎么退（由你定，申请人不填）</p>
@@ -311,7 +335,7 @@ function RequestCard({ r, mode, onChanged }: { r: CashierRequestView; mode: 'tod
             variant="primary"
             icon={<Check className="size-4" />}
             loading={op.busy}
-            disabled={busy !== null || op.locked || !execReady || !drawerReady}
+            disabled={busy !== null || op.locked || !execReady || !drawerReady || (askGift && giftReason.trim().length < 2)}
             onClick={() => void approve()}
             data-testid="request-approve"
           >

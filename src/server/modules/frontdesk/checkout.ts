@@ -84,7 +84,7 @@ import { buildManualDiscountPool, manualLineDiscountsOf, perkCoveredBaseCentsOf,
 import { assertHoldPayments, giftRoomOf, groupBuyHoldsOf, lineNetsOf, settleGroupBuyHolds } from './group-buy-holds';
 import { lineDiscountsOf } from './line-discount-read';
 import { insertAutoDiscount } from './line-discounts';
-import { giftMassageLines, massageGiftOf } from './massage-gift';
+import { giftMassageLines, massageGiftOf, massageGiftRecordOf } from './massage-gift';
 import { prepayQuote } from './prepay';
 import { withCashWindow } from './cash-window';
 import { heldWaivedOf } from './tag-deposit-read';
@@ -665,7 +665,7 @@ export async function checkout(deps: Deps, raw: CheckoutInputData, ctx: OpContex
         INSERT INTO checkout_bills (checkout_id, bill_id, visit_id, amount, stay_minutes, ticket_type_id, ticket_name, ticket_segments, ticket_amount,
                                     ticket_extension_minutes, ticket_extension_benefit_id, ticket_detail)
         VALUES (${checkoutId}, ${r.billId}, ${r.id}, ${r.amount}, ${r.ticket.stayMinutes}, ${r.pick.typeId}, ${r.pick.name.slice(0, 64)}, ${r.ticket.segments},
-                ${r.ticket.amount}, ${r.extension?.minutes ?? 0}, ${r.extension?.benefitId ?? null}, ${tx.json(ticketDetailOf(r.pick) as never)})`;
+                ${r.ticket.amount}, ${r.extension?.minutes ?? 0}, ${r.extension?.benefitId ?? null}, ${tx.json({ ...ticketDetailOf(r.pick), ...massageGiftRecordOf(gift, Number(r.id)) } as never)})`;
     }
 
     // 团购券收款前登记（8.3.34）：门票挂上以后、会员折扣之前写成团购券记录、记上抵的明细（会员折扣、券、次卡按它排除这几行）
