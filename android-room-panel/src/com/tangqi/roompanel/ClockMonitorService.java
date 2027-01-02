@@ -36,9 +36,6 @@ public final class ClockMonitorService extends Service {
     private static final String CHANNEL_ID = "tangqi_clock_monitor";
     private static final int NOTIFY_ID = 2001;
 
-    private static final long POLL_PAIRING_MS = 4_000L;
-    private static final long POLL_FOREGROUND_MS = 5_000L;
-    private static final long POLL_BACKGROUND_MS = 20_000L;
     private static final long REMOTE_CFG_INTERVAL_MS = 60_000L;
     private static final long CLOUD_PING_INTERVAL_MS = 60_000L;
     private static final long TICK_MS = 1_000L;
@@ -48,6 +45,7 @@ public final class ClockMonitorService extends Service {
         void onRemoteConfigChanged();
         void onRemoteConfigDataUpdated();
         void onCloudBuildUpdated(String label, boolean changed, boolean manual);
+        void onCloudHeartbeatOk(String label);
         void onVoiceAnnounced(String summary);
     }
 
@@ -97,6 +95,7 @@ public final class ClockMonitorService extends Service {
     private volatile TerminalModels.TerminalView latestView;
     private volatile TerminalModels.PanelDeviceState latestDeviceState;
     private volatile boolean latestOffline = false;
+    private volatile long offlineSinceElapsedMs = 0L;
     private volatile String latestError = "";
     private volatile long lastSyncSuccessMs = 0L;
     private volatile String lastVoiceLog = "等待播报";
@@ -273,14 +272,31 @@ public final class ClockMonitorService extends Service {
     public void acceptFreshView(TerminalModels.TerminalView view) {
         if (view == null) return;
         latestView = view;
-        latestOffline = false;
-        latestError = "";
+        clearOfflineState();
         lastSyncSuccessMs = System.currentTimeMillis();
         if (view.bound && !view.roomLabel.isEmpty()) {
             config.setLastRoomLabel(view.roomLabel);
         }
         updateNotificationSummary();
         dispatchSnapshot();
+    }
+
+    private void markOfflineState(String error) {
+        latestOffline = true;
+        if (offlineSinceElapsedMs <= 0L) {
+            offlineSinceElapsedMs = SystemClock.elapsedRealtime();
+        }
+        latestError = error == null ? "" : error;
+    }
+
+    private void clearOfflineState() {
+        latestOffline = false;
+        offlineSinceElapsedMs = 0L;
+        latestError = "";
+    }
+
+    public boolean isSustainedOffline() {
+        return PanelLogic.shouldShowBoundOfflineNotice(latestOffline, offlineSinceElapsedMs, SystemClock.elapsedRealtime());
     }
 
     /** 管理员在诊断弹窗手动要求重新领 6 位设备码（清除本地配对凭证并立刻领新码） */
@@ -291,8 +307,7 @@ public final class ClockMonitorService extends Service {
         config.setLastRoomLabel("");
         latestView = null;
         latestDeviceState = null;
-        latestOffline = false;
-        latestError = "";
+        clearOfflineState();
         updateNotificationSummary();
         dispatchSnapshot();
         triggerImmediateSync();
@@ -346,10 +361,9 @@ public final class ClockMonitorService extends Service {
 
     private void onSecondTick() {
         long nowWall = System.currentTimeMillis();
-        boolean awaitingPair = (latestView == null || !latestView.bound);
-        long pollInterval = sUiForeground
-                ? (awaitingPair ? POLL_PAIRING_MS : POLL_FOREGROUND_MS)
-                : POLL_BACKGROUND_MS;
+        boolean bound = latestView != null && latestView.bound;
+        boolean hasPanelKey = config != null && !config.getPanelDeviceKey().isEmpty();
+        long pollInterval = PanelLogic.effectivePollIntervalMs(sUiForeground, sCloudWebForeground, hasPanelKey, bound);
         if ((nowWall - lastPollAtMs) >= pollInterval) {
             syncTerminalAsync();
         }
@@ -441,8 +455,7 @@ public final class ClockMonitorService extends Service {
                             if (view.bound) {
                                 latestView = view;
                                 latestDeviceState = new TerminalModels.PanelDeviceState("bound", "panel", "", -1L, view.serverTimeMs, 0, view.roomLabel, "");
-                                latestOffline = false;
-                                latestError = "";
+                                clearOfflineState();
                                 lastSyncSuccessMs = System.currentTimeMillis();
                                 if (!view.roomLabel.isEmpty()) {
                                     config.setLastRoomLabel(view.roomLabel);
@@ -457,8 +470,7 @@ public final class ClockMonitorService extends Service {
                             latestView = null;
                             syncPairingStateLocked();
                         } else {
-                            latestOffline = true;
-                            latestError = res.displayError("同步门店系统失败");
+                            markOfflineState(res.displayError("同步门店系统失败"));
                         }
                     } else {
                         syncPairingStateLocked();
@@ -466,8 +478,7 @@ public final class ClockMonitorService extends Service {
                     updateNotificationSummary();
                     dispatchSnapshot();
                 } catch (Throwable t) {
-                    latestOffline = true;
-                    latestError = t.getMessage() != null ? t.getMessage() : "同步异常";
+                    markOfflineState(t.getMessage() != null ? t.getMessage() : "同步异常");
                     dispatchSnapshot();
                 } finally {
                     pollInFlight = false;
@@ -480,8 +491,7 @@ public final class ClockMonitorService extends Service {
     private void syncPairingStateLocked() {
         RoomApiClient.ApiResponse stRes = api.fetchPanelDeviceState();
         if (!stRes.isOk()) {
-            latestOffline = true;
-            latestError = stRes.displayError("连接门店系统获取 6 位设备码失败");
+            markOfflineState(stRes.displayError("连接门店系统获取 6 位设备码失败"));
             return;
         }
         TerminalModels.PanelDeviceState st = TerminalModels.PanelDeviceState.fromJson(stRes.json);
@@ -491,8 +501,7 @@ public final class ClockMonitorService extends Service {
         if (st.isLegacy()) {
             String adoptKey = config.getOrCreateAdoptClientKey();
             if (adoptKey.isEmpty()) {
-                latestOffline = true;
-                latestError = "无法写入本机迁移编号，已保留原绑定状态，请检查存储后重试";
+                markOfflineState("无法写入本机迁移编号，已保留原绑定状态，请检查存储后重试");
                 return;
             }
             RoomApiClient.ApiResponse adoptRes = api.adoptPanelDevice(adoptKey);
@@ -508,8 +517,7 @@ public final class ClockMonitorService extends Service {
                 config.clearAdoptClientKey();
                 st = adopted;
             } else if (outcome == PanelLogic.AdoptOutcome.RETRY_KEEP_LEGACY) {
-                latestOffline = true;
-                latestError = adoptRes.displayError("正在平滑升级免账号设备凭证，网络异常将保留原绑定并自动重试");
+                markOfflineState(adoptRes.displayError("正在平滑升级免账号设备凭证，网络异常将保留原绑定并自动重试"));
                 return;
             } else {
                 // 明确 4xx 业务拒绝（旧登录失效或房间已被后台换绑其他面板）：清理旧凭证后转入 6 位设备码配对
@@ -517,8 +525,7 @@ public final class ClockMonitorService extends Service {
                 config.clearAdoptClientKey();
                 RoomApiClient.ApiResponse enrollRes = api.enrollPanelDevice();
                 if (!enrollRes.isOk()) {
-                    latestOffline = true;
-                    latestError = enrollRes.displayError("领取 6 位设备码失败");
+                    markOfflineState(enrollRes.displayError("领取 6 位设备码失败"));
                     return;
                 }
                 st = TerminalModels.PanelDeviceState.fromJson(enrollRes.json);
@@ -529,8 +536,7 @@ public final class ClockMonitorService extends Service {
         if (PanelLogic.shouldEnrollPairCode(st.state, st.expiresAtMs, serverNow)) {
             RoomApiClient.ApiResponse enrollRes = api.enrollPanelDevice();
             if (!enrollRes.isOk()) {
-                latestOffline = true;
-                latestError = enrollRes.displayError("领取 6 位设备码失败");
+                markOfflineState(enrollRes.displayError("领取 6 位设备码失败"));
                 return;
             }
             st = TerminalModels.PanelDeviceState.fromJson(enrollRes.json);
@@ -542,22 +548,19 @@ public final class ClockMonitorService extends Service {
             if (viewRes.isOk()) {
                 TerminalModels.TerminalView view = TerminalModels.TerminalView.fromJson(viewRes.json);
                 latestView = view;
-                latestOffline = false;
-                latestError = "";
+                clearOfflineState();
                 lastSyncSuccessMs = System.currentTimeMillis();
                 if (view.bound && !view.roomLabel.isEmpty()) {
                     config.setLastRoomLabel(view.roomLabel);
                 }
             } else {
-                latestOffline = true;
-                latestError = viewRes.displayError("已绑定房间，正在同步本房钟单…");
+                markOfflineState(viewRes.displayError("已绑定房间，正在同步本房钟单…"));
             }
             return;
         }
 
         latestView = null;
-        latestOffline = false;
-        latestError = "";
+        clearOfflineState();
         lastSyncSuccessMs = System.currentTimeMillis();
     }
 
@@ -636,8 +639,8 @@ public final class ClockMonitorService extends Service {
                     );
                     liveCloudVersion = ver;
                     config.saveCloudBuild(ver, commit, client);
+                    final String label = !ver.isEmpty() ? ("v" + ver) : commit;
                     if (changed || manual) {
-                        final String label = !ver.isEmpty() ? ("v" + ver) : commit;
                         mainHandler.post(new Runnable() {
                             @Override
                             public void run() {
@@ -646,6 +649,16 @@ public final class ClockMonitorService extends Service {
                                     l.onCloudBuildUpdated(label, changed, manual);
                                 } else if (changed) {
                                     pendingCloudSyncLabel = label;
+                                }
+                            }
+                        });
+                    } else {
+                        mainHandler.post(new Runnable() {
+                            @Override
+                            public void run() {
+                                StateListener l = sListener;
+                                if (l != null) {
+                                    l.onCloudHeartbeatOk(label);
                                 }
                             }
                         });

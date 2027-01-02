@@ -49,7 +49,7 @@ import { setTxTimeouts } from '../lib/tx';
 import { onMemberSaved } from './benefits';
 import { issueOpenCardCoupons } from './coupons';
 import { insertMember } from './members';
-import { loadMembershipRules, projectedGrade, settleMemberDue } from './membership';
+import { loadMembershipRules, memberFamily, projectedGrade, settleMemberDue } from './membership';
 import { businessDay } from './settings';
 
 export interface ActiveTrial {
@@ -144,30 +144,33 @@ interface InviterFacts {
   gift: GiftDef | null;
   /** QY-042 本期已用几次（不计次时为本月登记的） */
   giftUsed: number;
+  /** 上面两个数里，并进来的会员用掉的（M79：合并以后按同一个人算） */
+  merged: { invites: number; gifts: number };
 }
+
+/** 次数里有并进来的会员用掉的就写明：那几次不在这份档案的记录里，不写前台对不上 */
+const mergedPart = (n: number, verb: string) => (n > 0 ? `（含合并过来的档案${verb}的 ${n} 次）` : '');
 
 async function inviterFacts(db: Db, inviterId: number, own: { grade: Grade; tier: Tier | null }, date: string, rules: MembershipRules, opts: { lockGift?: boolean } = {}): Promise<InviterFacts> {
   const [m] = await db<{ status: string }[]>`SELECT status FROM members WHERE id = ${inviterId}`;
   if (!m) throw notFound('会员不存在');
+  const family = await memberFamily(db, inviterId);
   // 本月发起过的邀请体验（撤销的也算：每月次数不退，M55）
-  const [inv] = await db<{ n: number }[]>`
-    SELECT count(*)::int AS n FROM member_trials WHERE inviter_id = ${inviterId} AND kind = 'invite' AND business_date >= ${monthStart(date)}`;
+  const [inv] = await db<{ n: number; merged: number }[]>`
+    SELECT count(*)::int AS n, (count(*) FILTER (WHERE inviter_id <> ${inviterId}))::int AS merged
+    FROM member_trials WHERE inviter_id IN ${db(family)} AND kind = 'invite' AND business_date >= ${monthStart(date)}`;
   const [gift] = await db<GiftDef[]>`
     SELECT id, code, name, category, start_grade, start_tier, period, quantity, tier_quantities, status FROM benefits
     WHERE code = ${GIFT_BENEFIT_CODE} ${opts.lockGift ? db`FOR SHARE` : db``}`;
-  let giftUsed = 0;
+  let giftUsed = { n: 0, merged: 0 };
   if (gift) {
     const limit = giftLimit(gift, own.grade, own.tier);
     const pk = limit === null ? null : periodKey(gift.period, date);
-    const [u] =
-      pk === null
-        ? await db<{ n: number }[]>`
-            SELECT coalesce(sum(quantity), 0)::int AS n FROM benefit_uses
-            WHERE member_id = ${inviterId} AND benefit_id = ${gift.id} AND status = 'active' AND business_date >= ${monthStart(date)}`
-        : await db<{ n: number }[]>`
-            SELECT coalesce(sum(quantity), 0)::int AS n FROM benefit_uses
-            WHERE member_id = ${inviterId} AND benefit_id = ${gift.id} AND status = 'active' AND period_key = ${pk}`;
-    giftUsed = u!.n;
+    const [u] = await db<{ n: number; merged: number }[]>`
+      SELECT coalesce(sum(quantity), 0)::int AS n, coalesce(sum(quantity) FILTER (WHERE member_id <> ${inviterId}), 0)::int AS merged FROM benefit_uses
+      WHERE member_id IN ${db(family)} AND benefit_id = ${gift.id} AND status = 'active'
+        AND ${pk === null ? db`business_date >= ${monthStart(date)}` : db`period_key = ${pk}`}`;
+    giftUsed = u!;
   }
   return {
     status: m.status,
@@ -176,7 +179,8 @@ async function inviterFacts(db: Db, inviterId: number, own: { grade: Grade; tier
     label: gradeLabel(rules, own.grade, own.tier),
     invitesThisMonth: inv!.n,
     gift: gift ? { ...gift, id: Number(gift.id) } : null,
-    giftUsed,
+    giftUsed: giftUsed.n,
+    merged: { invites: inv!.merged, gifts: giftUsed.merged },
   };
 }
 
@@ -187,7 +191,7 @@ function inviteOption(rules: MembershipRules, f: InviterFacts, date: string): Tr
   if (rules.trialInvitesPerMonth <= 0) return no('邀请体验没有开放（后台「会员规则」里每月次数是 0）');
   if (f.grade < INVITE_MIN_GRADE) return no(`自己现在是「${f.label}」，L${INVITE_MIN_GRADE} 起的会员才能邀请体验`);
   if (f.invitesThisMonth >= rules.trialInvitesPerMonth) {
-    return no(`本月已邀请 ${f.invitesThisMonth} 次，每位会员每月 ${rules.trialInvitesPerMonth} 次`);
+    return no(`本月已邀请 ${f.invitesThisMonth} 次${mergedPart(f.merged.invites, '发起')}，每位会员每月 ${rules.trialInvitesPerMonth} 次`);
   }
   const grade = asGrade(f.grade - 1);
   return { allowed: true, reason: null, grade, label: gradeLabel(rules, grade, 0), endsOn: trialEndsOn('invite', date, rules.trialInviteDays), ...base };
@@ -206,7 +210,7 @@ function giftOption(rules: MembershipRules, f: InviterFacts, date: string): Tria
     return no(`自己现在是「${f.label}」，「${g.name}」从「${startLabel(g.startGrade, g.startTier)}」起才能用`);
   }
   if (f.grade < 2) return no('赠送的是低一档的会籍，自己要 L2 起');
-  if (limit !== null && f.giftUsed >= limit) return no(`「${g.name}」${PERIOD_SPAN[g.period]}已用 ${f.giftUsed} 次，上限 ${limit} 次`);
+  if (limit !== null && f.giftUsed >= limit) return no(`「${g.name}」${PERIOD_SPAN[g.period]}已用 ${f.giftUsed} 次${mergedPart(f.merged.gifts, '用')}，上限 ${limit} 次`);
   const grade = asGrade(f.grade - 1);
   return { allowed: true, reason: null, grade, label: gradeLabel(rules, grade, 0), endsOn: trialEndsOn('gift', date, rules.trialInviteDays), ...base };
 }
@@ -221,7 +225,7 @@ interface InviteeFacts {
   /** 今天生效中的临时身份 */
   active: { label: string; endsOn: string } | null;
   /** N 个月内开始的（撤销的不算） */
-  recent: { startsOn: string } | null;
+  recent: { startsOn: string; merged: boolean } | null;
 }
 
 async function inviteeFacts(db: Db, memberId: number, own: { grade: Grade; tier: Tier | null }, date: string, rules: MembershipRules): Promise<InviteeFacts> {
@@ -230,10 +234,10 @@ async function inviteeFacts(db: Db, memberId: number, own: { grade: Grade; tier:
   const [active] = await db<{ grade: number; tier: number; endsOn: string }[]>`
     SELECT grade, tier, ends_on FROM member_trials
     WHERE member_id = ${memberId} AND status = 'active' AND starts_on <= ${date}::date AND ends_on >= ${date}::date`;
-  // 最近一次（撤销的不算）：它开始那天加上受邀间隔之前都不能再次——与页面写的「X 起才能再次」同一个日期（月底不多等一天）
-  const [last] = await db<{ startsOn: string }[]>`
-    SELECT starts_on FROM member_trials
-    WHERE member_id = ${memberId} AND status <> 'cancelled'
+  // 最近一次（撤销的不算；并进来的会员受邀过的也算，M79）：它开始那天加上受邀间隔之前都不能再次——与页面写的「X 起才能再次」同一个日期（月底不多等一天）
+  const [last] = await db<{ startsOn: string; merged: boolean }[]>`
+    SELECT starts_on, member_id <> ${memberId} AS merged FROM member_trials
+    WHERE member_id IN ${db(await memberFamily(db, memberId))} AND status <> 'cancelled'
     ORDER BY starts_on DESC LIMIT 1`;
   const recent = last && date < inviteeAgainFrom(last.startsOn, rules.trialInviteeMonths) ? last : null;
   return {
@@ -255,7 +259,7 @@ function inviteeProblem(rules: MembershipRules, inviterId: number, invitee: Invi
   if (invitee.status !== 'active') return '这位会员已停用';
   if (invitee.active) return `已经在体验中（${invitee.active.label}，至 ${invitee.active.endsOn}），同一时间只能有一个`;
   if (invitee.recent) {
-    return `${rules.trialInviteeMonths} 个月内已被邀请或赠送过（${invitee.recent.startsOn} 开始），${inviteeAgainFrom(invitee.recent.startsOn, rules.trialInviteeMonths)} 起才能再次`;
+    return `${rules.trialInviteeMonths} 个月内已被邀请或赠送过（${invitee.recent.startsOn} 开始${invitee.recent.merged ? '，记在合并过来的档案上' : ''}），${inviteeAgainFrom(invitee.recent.startsOn, rules.trialInviteeMonths)} 起才能再次`;
   }
   if (invitee.grade >= option.grade) return `这位会员现在是「${invitee.label}」，不低于体验的「${option.label}」`;
   return null;

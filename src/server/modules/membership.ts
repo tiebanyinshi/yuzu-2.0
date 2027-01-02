@@ -62,7 +62,7 @@ import { dateSchema, idParam, parse } from '../lib/validate';
 import { lockSettings, sameJson, saveRuleSetting } from '../lib/rule-settings';
 import { setTxTimeouts } from '../lib/tx';
 import { assertNotFenced } from '../lib/fences';
-import { onDueSettled, onGradeChanged, onMembersGraded } from './benefits';
+import { onDueSettled, onGradeChanged, onMembersGraded, upgradeGiftRepeats } from './benefits';
 import { erpOpAbandoned } from './erp-ops';
 import { activeTrialsOf, convertTrials, expireTrials, hasOverdueTrials, trialSummary } from './member-trials';
 import { businessDay, loadSettings } from './settings';
@@ -214,6 +214,8 @@ interface EventExtra {
  * 之后在同一事务里按新档阶发会员权益（v0.7.24：补发本期券类差额，升档、升阶、保级的事件礼，生日礼）
  */
 async function changeState(tx: Tx, memberId: number, kind: GradeEventKind, businessDate: string, from: GradeState, to: GradeState, extra: EventExtra = {}) {
+  // 因退储值掉档又充回来的，这一档发过的升级礼不再发（JD9）：写进这条状态变化的说明，会员页、充值结果上看得到为什么
+  const [repeat] = kind === 'recharge_up' ? await upgradeGiftRepeats(tx, memberId, [to.grade]) : [];
   await tx`
     UPDATE members SET grade = ${to.grade}, tier = ${to.tier}, cycle_start = ${to.cycleStart}, cycle_end = ${to.cycleEnd},
            grace_until = ${to.graceUntil}, grade_version = grade_version + 1
@@ -224,11 +226,11 @@ async function changeState(tx: Tx, memberId: number, kind: GradeEventKind, busin
                                      member_refund_id, member_merge_id)
     VALUES (${memberId}, ${kind}, ${businessDate}, ${from.grade}, ${from.tier}, ${to.grade}, ${to.tier}, ${to.cycleStart}, ${to.cycleEnd}, ${to.graceUntil},
             ${extra.cycleSpend ?? 0}, ${extra.rollingRecharge ?? null}, ${extra.rechargeId ?? null}, ${extra.consumptionId ?? null},
-            ${extra.staffId ?? null}, ${extra.reason ?? ''}, ${extra.clientKey ?? null}, ${extra.memberRefundId ?? null}, ${extra.memberMergeId ?? null})
+            ${extra.staffId ?? null}, ${extra.reason ?? repeat?.text ?? ''}, ${extra.clientKey ?? null}, ${extra.memberRefundId ?? null}, ${extra.memberMergeId ?? null})
     RETURNING id`;
   // 临时身份（v0.7.25，M53）：自己的档级升到体验的档级或更高时转正
   if (to.grade > from.grade) await convertTrials(tx, [memberId], businessDate);
-  await onGradeChanged(tx, { memberId, kind, eventId: Number(event!.id), date: businessDate, to, staffId: extra.staffId ?? null, deferPeriodic: extra.deferPeriodic });
+  await onGradeChanged(tx, { memberId, kind, eventId: Number(event!.id), date: businessDate, to, staffId: extra.staffId ?? null, deferPeriodic: extra.deferPeriodic, giftGiven: repeat?.benefitIds });
 }
 
 interface DueStep {
@@ -396,6 +398,35 @@ async function rechargeFloor(db: Db, memberId: number, state: GradeState): Promi
     latestUp ??= e.businessDate;
   }
   return floor !== null && latestUp !== null && latestUp >= state.cycleStart ? floor : null;
+}
+
+/**
+ * 因退储值掉了档、又充回来（店主 2027-01-02，JD9）：最近这一段里的「充值升档」。从最近的状态变化往回看，掉档都是「储值退回」的
+ * 算同一段；遇到别的掉档（到期、手动调低）就到头，那以后再升是新的一次（M38）。一段有多长只看这个，不看会籍周期从哪天起：
+ * 退到 L0 就没有周期了，再充回来周期也从今天重新起算。
+ * 并进来的会员合并以前的那一段接着算（M79）；合并以后这份档案另外掉过档的，来源会员的也到头。没退过储值掉档的为空
+ */
+export async function upsBeforeRefund(db: Db, memberId: number): Promise<{ memberId: number; eventId: number; toGrade: number }[]> {
+  const family = await memberFamily(db, memberId);
+  const events = await db<{ id: number; memberId: number; kind: GradeEventKind; fromGrade: number; toGrade: number; createdAt: Date }[]>`
+    SELECT id, member_id, kind, from_grade, to_grade, created_at FROM member_grade_events WHERE member_id IN ${db(family)} ORDER BY id DESC`;
+  if (!events.some((e) => e.kind === 'refund_down')) return [];
+  const merges =
+    family.length > 1 ? await db<{ sourceId: number; targetId: number; createdAt: Date }[]>`SELECT source_id, target_id, created_at FROM member_merges WHERE target_id IN ${db(family)}` : [];
+  const ups: { memberId: number; eventId: number; toGrade: number }[] = [];
+  const walk = (id: number) => {
+    let cutAt = 0;
+    for (const e of events.filter((x) => Number(x.memberId) === id)) {
+      if (e.toGrade < e.fromGrade && e.kind !== 'refund_down') {
+        cutAt = new Date(e.createdAt).getTime();
+        break;
+      }
+      if (e.kind === 'recharge_up') ups.push({ memberId: id, eventId: Number(e.id), toGrade: e.toGrade });
+    }
+    for (const m of merges) if (Number(m.targetId) === id && new Date(m.createdAt).getTime() > cutAt) walk(Number(m.sourceId));
+  };
+  walk(memberId);
+  return ups;
 }
 
 /**
@@ -637,7 +668,7 @@ export async function memberGradeInfo(db: Db, memberId: number, todayDate: strin
   const rules = await loadMembershipRules(db);
   const current = await readGrade(db, memberId);
   if (!current) throw notFound('会员不存在');
-  const { state } = await projectDue(db, rules, memberId, current.state, todayDate);
+  const { state, steps } = await projectDue(db, rules, memberId, current.state, todayDate);
   const spend = state.grade > 0 && state.cycleStart ? await netSpend(db, memberId, state.cycleStart) : 0;
   const rolling = await rollingRecharge(db, rules, memberId, todayDate);
   // 下一档按现在的档阶算（Codex 自动审查 43d53e9）：滚动累计已经够得上更高档时（上线定档封顶、手动调低、门槛改低），
@@ -662,6 +693,16 @@ export async function memberGradeInfo(db: Db, memberId: number, todayDate: strin
     firstRecharge: await isFirstRecharge(db, memberId),
     next: next ? { ...next, thresholdCents: rules.grades[next.grade]!.thresholdCents } : null,
     lockerLevel: lockerLevelOf(await loadVipLockerRules(db), state.grade),
+    // 到期该降还没处理的：充值时会先降、再升，算新的一次，照发
+    giftNotes: steps.some((x) => x.next.grade < x.from.grade)
+      ? []
+      : (
+          await upgradeGiftRepeats(
+            db,
+            memberId,
+            rules.grades.map((_, grade) => grade).filter((grade) => grade > state.grade),
+          )
+        ).map(({ grade, text }) => ({ grade: asGrade(grade), text })),
     events: await gradeEvents(db, memberId, 50),
   };
 }

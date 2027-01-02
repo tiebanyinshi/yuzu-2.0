@@ -358,3 +358,176 @@ describe('响应头到了，正文还没收全', () => {
     await expect(mod.request('GET', '/api/x')).rejects.toMatchObject({ status: 404, code: 'HTTP_ERROR' });
   });
 });
+
+describe('网络降噪与动作失败纯弹窗通知（店主 2027-01-02）', () => {
+  it('探活超时放宽至 10 秒，进入离线时独立记录 offlineSince 与数据截至 downSince，恢复后清零', async () => {
+    vi.useFakeTimers();
+    vi.setSystemTime(new Date('2027-01-02T06:00:00.000Z'));
+    let up = true;
+    vi.stubGlobal(
+      'fetch',
+      vi.fn(async () => {
+        if (!up) throw new TypeError('Failed to fetch');
+        return json(200, PING);
+      }),
+    );
+    const conn = await import('../src/client/lib/connection');
+    expect(conn.PROBE_TIMEOUT_MS).toBe(10_000);
+    expect(await conn.probe()).toBe(true);
+    const lastOk = conn.connectionSnapshot().lastOkAt!;
+
+    // 静止 40 秒后才断网：downSince 记上次收到数据时刻，offlineSince 记确认断连的当前时刻
+    await vi.advanceTimersByTimeAsync(40_000);
+    up = false;
+    await conn.probe();
+    await conn.probe();
+    const offSnap = conn.connectionSnapshot();
+    expect(offSnap.state).toBe('offline');
+    expect(offSnap.downSince).toBe(lastOk);
+    expect(offSnap.offlineSince).not.toBeNull();
+    expect(offSnap.offlineSince! - offSnap.downSince!).toBeGreaterThanOrEqual(40_000);
+
+    up = true;
+    await conn.probe();
+    expect(conn.connectionSnapshot()).toMatchObject({ state: 'online', downSince: null, offlineSince: null });
+  });
+
+  it('下单等主动写操作遇到断网/超时/5xx/过载时触发纯弹窗，业务 4xx 与后台静默写不弹窗，后续成功自动清掉', async () => {
+    vi.useFakeTimers();
+    const failure = await import('../src/client/lib/actionFailure');
+    const conn = await import('../src/client/lib/connection');
+    failure.clearActionFailure();
+
+    // 1. 下单遇到网络中断：触发「结果未确认」纯弹窗
+    let mode: 'ok' | 'drop' | 'server500' | 'offline' | 'busy' | 'bad422' = 'drop';
+    vi.stubGlobal(
+      'fetch',
+      vi.fn(async (url: string) => {
+        if (url === '/api/ping') {
+          if (mode === 'offline') throw new TypeError('Failed to fetch');
+          return json(200, PING);
+        }
+        if (mode === 'drop' || mode === 'offline') throw new TypeError('Failed to fetch');
+        if (mode === 'server500') return json(500, { error: { code: 'INTERNAL', message: 'boom' } });
+        if (mode === 'busy') return json(503, { error: { code: 'OVERLOADED', message: '系统正忙，这次没有处理' } }, { 'retry-after': '15' });
+        if (mode === 'bad422') return json(422, { error: { code: 'INVALID', message: '参数不对' } });
+        return json(200, { ok: true });
+      }),
+    );
+
+    await expect(mod.api.post('/api/dining/orders', { lines: [] })).rejects.toBeInstanceOf(mod.UncertainError);
+    expect(failure.actionFailureSnapshot()).toMatchObject({
+      action: '下单',
+      kind: 'uncertain',
+      title: '下单结果未确认，请勿重复提交',
+    });
+
+    // 手动关闭
+    failure.dismissActionFailure(failure.actionFailureSnapshot()!.id);
+    expect(failure.actionFailureSnapshot()).toBeNull();
+
+    // 2. 判定离线后再点下单：触发「未成功（没有发出去）」纯弹窗
+    mode = 'offline';
+    await conn.probe();
+    await conn.probe();
+    expect(conn.connectionSnapshot().state).toBe('offline');
+    await expect(mod.api.post('/api/emenu/orders', {})).rejects.toBeInstanceOf(mod.OfflineError);
+    expect(failure.actionFailureSnapshot()).toMatchObject({
+      action: '下单',
+      kind: 'not_sent',
+      title: '下单未成功（没有发出去）',
+    });
+
+    // 3. 恢复联网后下单成功：自动清除旧的失败弹窗
+    mode = 'ok';
+    await conn.probe();
+    await expect(mod.api.post('/api/dining/orders', {})).resolves.toEqual({ ok: true });
+    expect(failure.actionFailureSnapshot()).toBeNull();
+
+    // 4. 明确过载拒绝：触发「未成功」纯弹窗
+    mode = 'busy';
+    await expect(mod.api.post('/api/recharges', {})).rejects.toMatchObject({ code: 'OVERLOADED' });
+    expect(failure.actionFailureSnapshot()).toMatchObject({
+      action: '充值',
+      kind: 'not_sent',
+      title: '充值未成功',
+    });
+    failure.clearActionFailure();
+
+    // 5. 普通 422 表单校验拒绝不弹全局窗
+    mode = 'bad422';
+    await expect(mod.api.post('/api/dining/orders', {})).rejects.toMatchObject({ status: 422 });
+    expect(failure.actionFailureSnapshot()).toBeNull();
+
+    // 6. 后台静默写请求（在岗报到、草稿自动保存、keepalive、silent）断网不弹窗
+    mode = 'drop';
+    await expect(mod.api.post('/api/frontdesk/presence', {})).rejects.toBeInstanceOf(mod.UncertainError);
+    await expect(mod.api.put('/api/erp/requests/drafts/k1', {})).rejects.toBeInstanceOf(mod.UncertainError);
+    await expect(mod.api.post('/api/dining/orders', {}, { silent: true })).rejects.toBeInstanceOf(mod.UncertainError);
+    await expect(mod.request('POST', '/api/dining/orders', {}, { keepalive: true })).rejects.toBeInstanceOf(mod.UncertainError);
+    expect(failure.actionFailureSnapshot()).toBeNull();
+  });
+
+  // 重点观察：Codex PR #1265 P1 —— 待确认记录重提遇到过载/系统忙/断网时绝不能误报「确定没有生效」；到期 2027-03-02
+  it('待确认记录原样重提遇过载或断网时必须保留「结果仍未确认」口径（含显式 pendingRetry 与同 clientKey 自动识别）', async () => {
+    vi.useFakeTimers();
+    const failure = await import('../src/client/lib/actionFailure');
+    const conn = await import('../src/client/lib/connection');
+    failure.clearActionFailure();
+    mod.resetUncertainKeysForTest();
+
+    let mode: 'ok' | 'drop' | 'busy' | 'offline' = 'busy';
+    vi.stubGlobal(
+      'fetch',
+      vi.fn(async (url: string) => {
+        if (url === '/api/ping') {
+          if (mode === 'offline') throw new TypeError('Failed to fetch');
+          return json(200, PING);
+        }
+        if (mode === 'drop' || mode === 'offline') throw new TypeError('Failed to fetch');
+        if (mode === 'busy') return json(503, { error: { code: 'OVERLOADED', message: '系统正忙，这次没有处理' } }, { 'retry-after': '15' });
+        return json(200, { ok: true });
+      }),
+    );
+
+    // 1. 跨刷新显式传 pendingRetry: true，重提被 OVERLOADED 拒绝：必须保持 uncertain，绝不说「确定没有生效」
+    await expect(mod.api.post('/api/gf/payments/1/pay', { clientKey: 'pay-key-0001' }, { pendingRetry: true })).rejects.toMatchObject({ code: 'OVERLOADED' });
+    expect(failure.actionFailureSnapshot()).toMatchObject({
+      kind: 'uncertain',
+      title: '操作结果仍未确认，请勿另起一笔',
+    });
+    expect(failure.actionFailureSnapshot()?.detail).not.toContain('确定没有生效');
+    expect(failure.actionFailureSnapshot()?.detail).toContain('不能排除之前那次已经生效');
+
+    // 2. 离线状态下显式 pendingRetry: true：同样必须保持 uncertain，绝不说「不会重复记账」
+    mode = 'offline';
+    await conn.probe();
+    await conn.probe();
+    await expect(mod.api.post('/api/recharges', { clientKey: 'rech-key-0002' }, { pendingRetry: true })).rejects.toBeInstanceOf(mod.OfflineError);
+    expect(failure.actionFailureSnapshot()).toMatchObject({
+      action: '充值',
+      kind: 'uncertain',
+      title: '充值结果仍未确认，请勿另起一笔',
+    });
+    expect(failure.actionFailureSnapshot()?.detail).not.toContain('不会重复记账');
+    expect(failure.actionFailureSnapshot()?.detail).toContain('之前提交的那一次仍可能已经生效');
+
+    // 3. 同一会话内同 clientKey 首次断链不确定，再次重提即使未显式传 pendingRetry 也自动按 uncertain 处理
+    mode = 'ok';
+    await conn.probe();
+    mode = 'drop';
+    await expect(mod.api.post('/api/recharges', { clientKey: 'auto-key-0003' })).rejects.toBeInstanceOf(mod.UncertainError);
+    mode = 'busy';
+    await expect(mod.api.post('/api/recharges', { clientKey: 'auto-key-0003' })).rejects.toMatchObject({ code: 'OVERLOADED' });
+    expect(failure.actionFailureSnapshot()).toMatchObject({
+      action: '充值',
+      kind: 'uncertain',
+      title: '充值结果仍未确认，请勿另起一笔',
+    });
+
+    // 重提成功后清除弹窗并解除该 clientKey 的不确定标记
+    mode = 'ok';
+    await expect(mod.api.post('/api/recharges', { clientKey: 'auto-key-0003' })).resolves.toEqual({ ok: true });
+    expect(failure.actionFailureSnapshot()).toBeNull();
+  });
+});

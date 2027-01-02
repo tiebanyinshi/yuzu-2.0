@@ -5,6 +5,7 @@ import { test } from './steps';
 import {
   apiLogoutInSpec,
   bareShellVarBeforeNonAscii,
+  boardPutWithoutCancel,
   compilerIncomplete,
   compilerProblems,
   floatingQueries,
@@ -14,6 +15,7 @@ import {
   nativeSelectWithBorder,
   runNode,
   scrollAreaWithoutPosition,
+  selectionFallsToFirst,
   staleTechGrades,
   storeTimeProblems,
   tapWithoutPosition,
@@ -314,6 +316,9 @@ describe('门店的日期、钟点按门店时区与门店系统的钟（店主 
       expect(lines('src/server/modules/design.ts', 'const name = `字体 ${new Date().toISOString().slice(0, 10)}`;')).toEqual([1]);
       expect(lines('src/client/features/govflow/ExpensePages.tsx', 'const today = new Date(serverNowMs()).toISOString().slice(0, 10);')).toEqual([1]);
       expect(lines('src/shared/labels.ts', 'return new Date(Date.UTC(y, m - 1, d + days)).toISOString().slice(0, 10);')).toEqual([]);
+      // UTC 的钟点写给人看（发给技师的「预计几点」差 8 小时，2026-12-31 试营业前排查）
+      expect(lines('src/server/modules/bookings.ts', 'const startLabel = startsAt.toISOString().slice(11, 16);')).toEqual([1]);
+      expect(lines('src/server/modules/bookings.ts', 'const at = startsAt.toISOString().slice(0, 19);')).toEqual([]);
     });
     await step('写死时区名、写死 +08:00 拼时刻拦下；缺省值所在的那一份放过', () => {
       expect(lines('src/server/modules/floorplans.ts', "export function f(timeZone = 'Asia/Shanghai') {}")).toEqual([1]);
@@ -382,5 +387,31 @@ describe('shell 脚本里 $变量名 紧挨非 ASCII 字符（2026-12-20 macOS b
     const found = bareShellVarBeforeNonAscii(code) as { line: number; text: string }[];
     expect(found.map((f) => f.line)).toEqual([1, 2, 2]);
     expect(found.map((f) => f.text)).toEqual(['$KEYSTORE。 写成 ${KEYSTORE}', '$VERSION_NAME（ 写成 ${VERSION_NAME}', '$ABI） 写成 ${ABI}']);
+  });
+});
+
+describe('工位页写完放进看板先取消在路上的旧刷新（2027-01-01 内测复盘：旧的后到，把屏上盖回动作之前）', () => {
+  const lines = (code: string) => (boardPutWithoutCancel(code) as { line: number }[]).map((f) => f.line);
+
+  it('写完直接 setQueryData 又不重取的认出来；接着重取的、写了原因的、走 putFresh 的、注释里提到的放过', () => {
+    expect(lines('const b = await api.post<KitchenBoard>(url);\nqc.setQueryData(kitchenKey, b);\nsay(b);')).toEqual([2]);
+    expect(lines('qc.setQueryData<TablesBoard>(tablesKey, (b) => b && to(b));')).toEqual([1]);
+    expect(lines('if (b) qc.setQueryData(clockroomKey, b);\nvoid boardQ.refetch();')).toEqual([]);
+    expect(lines('qc.setQueryData(key, b);\nsetPicked(b.id);\nvoid qc.invalidateQueries({ queryKey: key });')).toEqual([]);
+    expect(lines('// 直接放：刚取回来的，不是写完的结果\nqc.setQueryData(clockroomKey, next);')).toEqual([]);
+    expect(lines('// 直接放：\nqc.setQueryData(clockroomKey, next);'), '没写原因的不放过').toEqual([2]);
+    expect(lines('await putFresh(qc, kitchenKey, b);\n// 原来直接 qc.setQueryData(kitchenKey, b)')).toEqual([]);
+  });
+});
+
+describe('工位页选中的没了不悄悄换成第一条（2027-01-01 内测复盘：接着按的键做到别的客人头上）', () => {
+  const lines = (code: string) => (selectionFallsToFirst(code) as { line: number }[]).map((f) => f.line);
+
+  it('find(选中的) ?? list[0]、按第几行取的认出来；写了原因的、不是选中的那种默认值放过', () => {
+    expect(lines('const sel = list.find((t) => t.code === selCode) ?? list[0] ?? null;')).toEqual([1]);
+    expect(lines('const d = hits[Math.min(hitCur, hits.length - 1)];')).toEqual([1]);
+    expect(lines('// 退回第一条：台位的先后不变\nconst sel = spaces.find((s) => s.id === selId) ?? spaces[0] ?? null;')).toEqual([]);
+    expect(lines('const cur = queues.find((q) => q.kind === kind) ?? queues[0] ?? null;')).toEqual([]);
+    expect(lines('const sel = rows[picked.row] ?? null;')).toEqual([]);
   });
 });

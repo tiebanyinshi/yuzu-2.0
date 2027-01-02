@@ -29,6 +29,7 @@ import { voidBlockedText } from '@shared/frontdesk-v8117';
 import { formatYuan } from '@shared/money';
 import { api, ApiError, errorMessage, isRejected, notSentAsRejection } from '../../lib/api';
 import { useCan, useReasons } from '../../lib/session';
+import { putFresh } from '../../lib/putFresh';
 import { useToast } from '../../components/Toast';
 import { guestParams } from '../dining/OrderExtras';
 import { kitchenKey } from '../dining/queries';
@@ -174,7 +175,7 @@ export function useBarVoid(o: { kit: ReturnType<typeof useAsk>; say: VoidSay; bu
         let state = '现在什么样也没取到，制作屏每 5 秒自己刷新，看屏上这一杯还在不在';
         try {
           const b = await api.get<KitchenBoard>('/api/kitchen');
-          qc.setQueryData(kitchenKey, b);
+          await putFresh(qc, kitchenKey, b);
           const k = p.kitchenId ? b.items.find((x) => x.id === p.kitchenId) : null;
           if (k) state = k.status === 'cancelled' ? '刚重新取了一次，已经撤了（不用再撤）' : `刚重新取了一次，还是「${CUP_STATE_LABELS[k.status]}」，要撤再按一次`;
         } catch {

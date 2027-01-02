@@ -10,6 +10,7 @@ import { useEffect, useRef, type RefObject } from 'react';
 import type { CheckoutDetail, CheckoutSummary } from '@shared/checkout';
 import type { BoardTag, VisitDetail } from '@shared/frontdesk';
 import { createDeferredPick, lookupInfoOf, swipeOption, swipePausedText, type Ask, type DeferredPick, type Mate, type MidTab, type PayStep } from './cashierDeskModel';
+import type { TagPick } from './cashierDeskPick';
 import { freshTag, type DeskBoard } from './cashierDeskTables';
 import { useDeskCardSwipe, type DeskCardHit } from './deskCard';
 import { autoFocusField } from '../../lib/keysMode';
@@ -56,7 +57,7 @@ export function useLaterFocus(target: RefObject<HTMLInputElement | null>) {
 type Toast = (t: { tone: 'success' | 'error' | 'info'; title: string; body?: string }) => void;
 
 /** 读卡器打的字恢复成滴卡前的：输入框、命令栏的几样状态 */
-type SwipeSnap = { q: string; cmd: string; itemQ: string; askText: string; payText: string; cursor: number; itemCur: number };
+type SwipeSnap = { q: string; cmd: string; itemQ: string; askText: string; payText: string; picked: string | null; itemCur: number };
 
 interface CashierCardOptions {
   /** 页面现在的样子 */
@@ -77,6 +78,8 @@ interface CashierCardOptions {
   };
   /** 收不收、读不读（要扫别的码、收款、单项操作、补单台……） */
   gate: { payStep: PayStep | null; swapDlg: boolean; ticketDlg: boolean; toolDlg: boolean; recordsId: number | null; paying: boolean; lineOp: boolean; supplement: boolean };
+  /** 当场重取手牌板再打开的，只认最后一次（cashierDeskPick.ts） */
+  opening: TagPick['opening'];
   snap: SwipeSnap;
   set: { [K in keyof SwipeSnap as `set${Capitalize<K>}`]: (x: SwipeSnap[K]) => void };
   /** 刷到牌以后页面做什么 */
@@ -99,7 +102,7 @@ interface CashierCardOptions {
   };
 }
 
-export function useCashierDeskCard({ desk, gate, snap, set, act }: CashierCardOptions) {
+export function useCashierDeskCard({ desk, gate, opening, snap, set, act }: CashierCardOptions) {
   const { ask, board, v, open, result, histRows, mates, payIds, payByMap, codeOf } = desk;
   const tags = board.data?.tags ?? [];
   const { askDone, askPick, toast } = act;
@@ -147,7 +150,9 @@ export function useCashierDeskCard({ desk, gate, snap, set, act }: CashierCardOp
       set.setQ('');
       act.goTab('lines');
       act.inputRef.current?.blur();
+      const mine = opening.take();
       void freshTag(board, code).then((f) => {
+        if (!mine()) return;
         if (f) return act.openTag(f);
         act.setLookup(code);
         toast({ tone: 'info', title: `手牌 ${code} 没有在店的客人`, body: '中间是这张牌的速查' });
@@ -207,7 +212,7 @@ export function useCashierDeskCard({ desk, gate, snap, set, act }: CashierCardOp
       set.setItemQ(x.itemQ);
       set.setAskText(x.askText);
       set.setPayText(x.payText);
-      set.setCursor(x.cursor);
+      set.setPicked(x.picked);
       set.setItemCur(x.itemCur);
     },
     // 慢的读卡器用 deskCard 默认的认法（至少 8 位、字间隔 120 毫秒以内）。不放宽：放宽到 200 时人手 150–180 毫秒一个字敲 8 位以上

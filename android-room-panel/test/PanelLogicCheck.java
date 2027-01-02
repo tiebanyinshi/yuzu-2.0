@@ -260,6 +260,22 @@ public final class PanelLogicCheck {
                         && !PanelLogic.isAllowedPendingOpPath("extend", "/api/admin/hack")
                         && !PanelLogic.isAllowedPendingOpPath("call", "/api/room-terminal/sessions/42/extend"));
 
+        // 11. 2027-01-02 网络降噪：已绑房持续断连满 60 秒才提示离线；前台云端热页时原生降频避免双倍轮询
+        assertTrue("offline under 60s stays quiet",
+                !PanelLogic.shouldShowBoundOfflineNotice(true, 100_000L, 159_999L));
+        assertTrue("offline at 60s shows notice",
+                PanelLogic.shouldShowBoundOfflineNotice(true, 100_000L, 160_000L));
+        assertTrue("online never shows offline notice",
+                !PanelLogic.shouldShowBoundOfflineNotice(false, 100_000L, 200_000L));
+        assertEq("poll interval bg is 20s", PanelLogic.POLL_BACKGROUND_MS,
+                PanelLogic.effectivePollIntervalMs(false, false, true, true));
+        assertEq("poll interval cloud_web bound steps down to 20s", PanelLogic.POLL_BACKGROUND_MS,
+                PanelLogic.effectivePollIntervalMs(true, true, true, true));
+        assertEq("poll interval native bound stays 5s", PanelLogic.POLL_FOREGROUND_MS,
+                PanelLogic.effectivePollIntervalMs(true, false, true, true));
+        assertEq("poll interval native pairing stays 4s", PanelLogic.POLL_PAIRING_MS,
+                PanelLogic.effectivePollIntervalMs(true, false, false, false));
+
         System.out.println("PanelLogicCheck PASSED (" + passed + " assertions)");
     }
 }

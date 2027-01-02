@@ -407,6 +407,8 @@ export interface MemberGradeInfo {
   next: { grade: Grade; name: string; thresholdCents: number; needCents: number; bonusBp: number } | null;
   /** 能用到几级 VIP 柜 */
   lockerLevel: number;
+  /** 因退储值掉过档、充回哪几档时升级礼不再发（以前发过，JD9）：充值页先写明；没有的为空 */
+  giftNotes: { grade: Grade; text: string }[];
   /** 状态变化记录，最近的在前（最多 50 条） */
   events: GradeEventRow[];
 }

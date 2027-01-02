@@ -10,6 +10,7 @@
   var POLL_BOUND_MS = 5000;
   var POLL_PAIRING_MS = 4000;
   var PING_POLL_MS = 60000;
+  var OFFLINE_PILL_DELAY_MS = 60000;
   var TZ_SHANGHAI_OFFSET_MS = 8 * 3600 * 1000;
 
   var state = {
@@ -17,6 +18,7 @@
     deviceState: null,
     offline: false,
     denied: false,
+    offlineSinceMs: 0,
     lastError: '',
     selectedSessionId: -1,
     actionBusy: false,
@@ -38,9 +40,10 @@
     undoSecondsLeft: 0,
     undoTimerId: null,
     // 弹窗状态
-    modalKind: '', // '' | 'extend' | 'finish'
+    modalKind: '', // '' | 'extend' | 'finish' | 'action_error'
     modalSession: null,
     modalPickedIdx: 0,
+    modalError: null,
     // 云端与原生配置
     callButtonLabel: '一键呼叫服务',
     remindMinutes: 5,
@@ -526,9 +529,33 @@
   function markSyncFailed(res, fallback) {
     state.offline = true;
     state.denied = isDeniedRes(res);
+    if (state.denied) {
+      state.offlineSinceMs = 0;
+    } else if (!state.offlineSinceMs) {
+      state.offlineSinceMs = monoNowMs();
+    }
     state.lastError = res.errorCode === 'FORBIDDEN' ? '这个账号没有「包房终端」权限，请联系店长处理，或换包房终端的账号登录' : displayResError(res, fallback);
     state.pollInFlight = false;
     renderIfChanged();
+  }
+
+  function clearSyncErrorState() {
+    state.offline = false;
+    state.denied = false;
+    state.offlineSinceMs = 0;
+    state.lastError = '';
+  }
+
+  /**
+   * 顶栏状态药丸显示条件（店主 2027-01-02）：
+   * - 无权限（401/403）或冷启动尚未拿到任何房号/配对页时立即提示；
+   * - 已绑房正常运行中遇到网络波动，持续满 60 秒不通才亮起，短时抖动静默重试不打扰。
+   */
+  function shouldShowOfflinePill() {
+    if (!state.offline) return false;
+    if (state.denied) return true;
+    if (!(state.view && state.view.bound)) return true;
+    return state.offlineSinceMs > 0 && monoNowMs() - state.offlineSinceMs >= OFFLINE_PILL_DELAY_MS;
   }
 
   // ─────────────────── 数据解析（对齐 TerminalModels.java） ───────────────────
@@ -719,8 +746,7 @@
           var becameBound = !(state.view && state.view.bound);
           state.view = v;
           state.deviceState = { state: 'bound', mode: 'panel', code: '', expiresAtMs: -1, serverTimeMs: v.serverTimeMs, label: v.roomLabel, reason: '' };
-          state.offline = false;
-          state.lastError = '';
+          clearSyncErrorState();
           state.pollInFlight = false;
           if (becameBound) {
             callNative('syncDeviceCookie');
@@ -801,8 +827,7 @@
       }
       state.deviceState = st;
       state.view = null;
-      state.offline = false;
-      state.lastError = '';
+      clearSyncErrorState();
       state.pollInFlight = false;
       renderIfChanged();
     });
@@ -817,8 +842,7 @@
       var st = parseDeviceState(res.json);
       state.deviceState = st;
       state.view = null;
-      state.offline = false;
-      state.lastError = '';
+      clearSyncErrorState();
       callNative('syncDeviceCookie');
       state.pollInFlight = false;
       renderIfChanged();
@@ -833,8 +857,7 @@
         return;
       }
       state.view = parseTerminalView(viewRes.json);
-      state.offline = false;
-      state.lastError = '';
+      clearSyncErrorState();
       state.pollInFlight = false;
       renderIfChanged();
     });
@@ -916,7 +939,7 @@
     } else {
       elRoomTitle.textContent = '包房钟控 · 汤崎';
     }
-    if (state.offline) {
+    if (shouldShowOfflinePill()) {
       elOfflinePill.textContent = state.denied ? '没有权限' : '连接中断';
       elOfflinePill.className = 'offline-pill';
     } else {
@@ -1365,12 +1388,25 @@
     state.modalKind = '';
     state.modalSession = null;
     state.modalPickedIdx = 0;
+    state.modalError = null;
     elModalBackdrop.className = 'modal-backdrop hidden';
+  }
+
+  function openActionErrorModal(title, message, primaryLabel, primaryAction) {
+    state.modalKind = 'action_error';
+    state.modalSession = null;
+    state.modalError = {
+      title: title || '操作未成功',
+      message: message || '请核对状态后重试',
+      primaryLabel: primaryLabel || '',
+      primaryAction: primaryAction || null
+    };
+    renderModal();
   }
 
   function openExtendModal(s) {
     if (!s.extendOptions || s.extendOptions.length === 0) {
-      showNotice('当前钟单无法加钟，请联系钟房', 'err');
+      openActionErrorModal('无法加钟', '当前钟单无法加钟，请联系钟房处理。', '', null);
       return;
     }
     state.modalKind = 'extend';
@@ -1386,13 +1422,40 @@
   }
 
   function renderModal() {
-    if (!state.modalKind || !state.modalSession) {
+    if (!state.modalKind || (state.modalKind !== 'action_error' && !state.modalSession) || (state.modalKind === 'action_error' && !state.modalError)) {
       closeModal();
       return;
     }
     var s = state.modalSession;
     clearNode(elModalBody);
     clearNode(elModalActions);
+    elModalTitle.className = 'modal-title';
+
+    if (state.modalKind === 'action_error') {
+      var err = state.modalError;
+      elModalTitle.className = 'modal-title modal-title-err';
+      elModalTitle.textContent = err.title;
+      elModalBody.appendChild(el('div', '', err.message));
+
+      if (err.primaryLabel && typeof err.primaryAction === 'function') {
+        var btnAct = el('button', 'btn-primary', err.primaryLabel);
+        btnAct.type = 'button';
+        btnAct.addEventListener('click', function () {
+          var fn = err.primaryAction;
+          closeModal();
+          fn();
+        });
+        elModalActions.appendChild(btnAct);
+      }
+
+      var btnKnown = el('button', err.primaryLabel ? 'btn-secondary' : 'btn-primary', '我知道了');
+      btnKnown.type = 'button';
+      btnKnown.addEventListener('click', closeModal);
+      elModalActions.appendChild(btnKnown);
+
+      elModalBackdrop.className = 'modal-backdrop';
+      return;
+    }
 
     if (state.modalKind === 'extend') {
       elModalTitle.textContent = '确认加钟 · ' + s.techNo + '号 ' + s.itemName;
@@ -1532,7 +1595,11 @@
           state.startError = '';
         }
       } else {
-        state.startError = displayResError(res, '未找到该工牌或工号对应的技师');
+        var lookupMsg = displayResError(res, '未找到该工牌或工号对应的技师');
+        state.startError = lookupMsg;
+        if (isUncertainRes(res)) {
+          openActionErrorModal('认技师未成功', lookupMsg + '。请稍后重新刷工牌或点「认技师」。', '', null);
+        }
       }
       forceRender();
     }
@@ -1566,6 +1633,7 @@
       state.actionBusy = false;
       if (isOkRes(res)) {
         state.view = parseTerminalView(res.json);
+        clearSyncErrorState();
         state.verifiedTech = null;
         state.startBadgeDraft = '';
         state.startTagDraft = '';
@@ -1574,9 +1642,17 @@
         callNative('onTerminalMutated');
         showNotice(tech.techNo + ' 号已上钟：' + s.itemName + ' ' + s.minutes + ' 分钟', 'ok');
       } else {
-        state.startError = isUncertainRes(res)
-          ? '上钟未收到回包，请点右上角「刷新」确认是否已开始计时'
+        var startUncertain = isUncertainRes(res);
+        var startFailMsg = startUncertain
+          ? '上钟未收到门店系统回包，可能已经开始计时。请先点「立即刷新核对」确认，再决定是否重新上钟。'
           : displayResError(res, '上钟核对失败');
+        state.startError = startFailMsg;
+        openActionErrorModal(
+          startUncertain ? '上钟结果未确认' : '上钟未成功',
+          startFailMsg,
+          startUncertain ? '立即刷新核对' : '',
+          startUncertain ? function () { syncTerminal(); } : null
+        );
       }
       forceRender();
     });
@@ -1584,7 +1660,13 @@
 
   function executeExtend(s, opt) {
     if (loadPendingOp('extend')) {
-      showNotice('上一笔加钟结果待确认，请先点上方「原样重新提交核对」', 'warn');
+      var prevExt = loadPendingOp('extend');
+      openActionErrorModal(
+        '上一笔加钟结果待确认',
+        '上一笔加钟尚未确认是否生效，请先原样重新提交核对（不会重复记账）。',
+        prevExt ? '原样重新提交核对' : '',
+        prevExt ? function () { submitPendingOp(prevExt, null); } : null
+      );
       forceRender();
       return;
     }
@@ -1594,7 +1676,7 @@
     if (opt.mode) bodyObj.extendMode = opt.mode;
     var op = saveAndVerifyPendingOp('extend', key, '/api/room-terminal/sessions/' + s.id + '/extend', bodyObj, summary);
     if (!op) {
-      showNotice('本机无法保存加钟操作编号，未发出请求，请检查存储后重试', 'err');
+      openActionErrorModal('加钟未发出', '本机无法保存加钟操作编号，这一次没有发出请求，请检查存储后重试。', '', null);
       forceRender();
       return;
     }
@@ -1610,13 +1692,21 @@
       state.actionBusy = false;
       if (isOkRes(res)) {
         state.view = parseTerminalView(res.json);
+        clearSyncErrorState();
         callNative('announceFinish', s.techNo, s.itemName);
         callNative('onTerminalMutated');
         showNotice(s.techNo + ' 号已下钟，钟房与业绩已同步', 'ok');
       } else {
-        showNotice(isUncertainRes(res)
-          ? '下钟未收到回包，请点「刷新」核对；未下可再次点击下钟'
-          : displayResError(res, '下钟失败'), 'warn');
+        var finUncertain = isUncertainRes(res);
+        var finMsg = finUncertain
+          ? '下钟未收到门店系统回包，可能已经下钟。请先点「立即刷新核对」；若还在计时再点一次下钟（不会重复下钟）。'
+          : displayResError(res, '下钟失败');
+        openActionErrorModal(
+          finUncertain ? '下钟结果未确认' : '下钟未成功',
+          finMsg,
+          finUncertain ? '立即刷新核对' : '',
+          finUncertain ? function () { syncTerminal(); } : null
+        );
       }
       forceRender();
     });
@@ -1630,7 +1720,7 @@
       op = saveAndVerifyPendingOp('call', key, '/api/room-terminal/calls', { clientKey: key, target: 'service', note: '' }, '一键呼叫服务');
     }
     if (!op) {
-      showNotice('本机无法保存呼叫编号，未发起呼叫', 'err');
+      openActionErrorModal('呼叫未发出', '本机无法保存呼叫编号，这一次没有发起呼叫，请稍后重试。', '', null);
       return;
     }
     submitPendingOp(op, null);
@@ -1643,13 +1733,14 @@
       state.actionBusy = false;
       if (isOkRes(res)) {
         state.view = parseTerminalView(res.json);
+        clearSyncErrorState();
         callNative('onTerminalMutated');
         showNotice('已取消呼叫', 'ok');
       } else if (res.status === 409 && res.errorCode === 'CALL_CLOSED') {
         syncTerminal();
         showNotice(displayResError(res, '康美已响应，无需取消'), 'info');
       } else {
-        showNotice(displayResError(res, '取消呼叫失败'), 'err');
+        openActionErrorModal('取消呼叫未成功', displayResError(res, '取消呼叫失败，请稍后重试。'), '', null);
       }
       forceRender();
     });
@@ -1665,6 +1756,7 @@
         clearPendingOpIfMatch(op.kind, op.key);
         if (isOkRes(res)) {
           state.view = parseTerminalView(res.json);
+          clearSyncErrorState();
         } else {
           syncTerminal();
         }
@@ -1678,9 +1770,19 @@
         } else {
           syncTerminal();
         }
-        showNotice(displayResError(res, '操作被门店系统拒绝'), 'err');
+        openActionErrorModal(
+          op.kind === 'extend' ? '加钟未成功' : '呼叫服务未成功',
+          displayResError(res, '操作被门店系统拒绝'),
+          '',
+          null
+        );
       } else {
-        showNotice('「' + op.summary + '」未收到回包，已保留在上方「结果待确认」，请原样重试', 'warn');
+        openActionErrorModal(
+          op.kind === 'extend' ? '加钟结果未确认' : '呼叫结果未确认',
+          '「' + op.summary + '」未收到门店系统回包，可能已经生效。已保留在上方「结果待确认」，请点「原样重新提交核对」（同一编号绝不重复记账）。',
+          '原样重新提交核对',
+          function () { submitPendingOp(op, onSuccessExtra); }
+        );
       }
       forceRender();
     });
@@ -1766,7 +1868,7 @@
   });
 
   elModalBackdrop.addEventListener('click', function (ev) {
-    if (ev.target === elModalBackdrop) {
+    if (ev.target === elModalBackdrop && state.modalKind !== 'action_error') {
       closeModal();
     }
   });
@@ -1794,6 +1896,7 @@
 
   win.setInterval(function () {
     updateLiveClocks();
+    updateTopBar();
     if (doc.hidden) return;
     if (win.navigator && win.navigator.onLine === false) return;
     var now = monoNowMs();

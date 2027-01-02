@@ -6,6 +6,7 @@
 import { useQueryClient } from '@tanstack/react-query';
 import type { KitchenBoard, KitchenStatus } from '@shared/dining';
 import { api, isRejected, notSentAsRejection } from '../../lib/api';
+import { putFresh } from '../../lib/putFresh';
 import { kitchenKey, tablesKey } from '../dining/queries';
 import { currentOf } from './kitchenDeskModel';
 import {
@@ -43,7 +44,7 @@ export interface StepsCtx {
   info: (title: string, body?: string) => void;
   deny: (title: string, body?: string) => void;
   labelOf: (c: BarCard) => string;
-  /** 写完：选中这一张、换到它现在那一栏，叫号屏马上再取一次 */
+  /** 写完：选着的还是这一张就跟到它现在那一栏，叫号屏马上再取一次 */
   landed: (key: string, tab: BarTab) => void;
 }
 
@@ -61,7 +62,7 @@ export function useBarSteps(ctx: StepsCtx) {
     try {
       let b: KitchenBoard | null = null;
       for (const c of calls) b = await api.post<KitchenBoard>(c.url, c.body);
-      if (b) qc.setQueryData(kitchenKey, b);
+      if (b) await putFresh(qc, kitchenKey, b);
       if (calls.some((c) => c.kind === 'item')) {
         void qc.invalidateQueries({ queryKey: tablesKey });
       }
@@ -77,7 +78,7 @@ export function useBarSteps(ctx: StepsCtx) {
       let state = '现在什么样也没取到，屏每 5 秒自己刷新一次，看屏上的';
       try {
         const b = await api.get<KitchenBoard>('/api/kitchen');
-        qc.setQueryData(kitchenKey, b);
+        await putFresh(qc, kitchenKey, b);
         const got = calls.filter((c) => {
           const now = currentOf(b, c.kind, c.id);
           return !!now && c.reached(now);

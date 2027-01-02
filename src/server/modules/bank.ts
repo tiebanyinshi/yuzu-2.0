@@ -30,7 +30,7 @@ import { guard } from '../auth/guard';
 import { isUniqueViolation, readSnapshot, type Db, type Fragment, type Tx } from '../db';
 import { writeAudit } from '../lib/audit';
 import type { Actor, Deps } from '../lib/context';
-import { todayIn } from '../lib/dates';
+import { storeTimeZone, todayIn } from '../lib/dates';
 import { badRequest, conflict, notFound, unprocessable } from '../lib/errors';
 import { hashRequest } from '../lib/idempotency';
 import { likeContains } from '../lib/like';
@@ -274,16 +274,17 @@ async function candidates(
         WHERE ${only ? db`TRUE` : db`p.status = 'active' AND p.received_on BETWEEN ${filter.from} AND ${filter.to} AND ${notMatched(t, db`p.id`)}`}
           AND ${amt(db`p.amount`)} AND ${pick(db`p.id`)}`;
     } else if (t === 'batch_item') {
-      // 批量付款的一行（第 5 节）：导出以后、还没有结论的；日期按导出的那天，与别的对象一样只在给的日期范围里找
+      // 批量付款的一行（第 5 节）：导出以后、还没有结论的；日期按导出的那天（门店时区），与别的对象一样只在给的日期范围里找
       // （导一份早的对账单时，不会拿几个月前同户名同金额的一笔去对后来才导出的批次）
+      const exportedOn = db`(coalesce(b.exported_at, b.created_at) AT TIME ZONE ${storeTimeZone()})::date`;
       rows = await db`
-        SELECT i.id, b.batch_no || '-' || i.line_no AS doc_no, coalesce(b.exported_at, b.created_at)::date::text AS date, i.amount_cents::text AS amount_cents, i.payee_name AS party,
+        SELECT i.id, b.batch_no || '-' || i.line_no AS doc_no, ${exportedOn}::text AS date, i.amount_cents::text AS amount_cents, i.payee_name AS party,
                -- 这一行记的付款后来冲销了，也算对象失效（与直接对上付款的一样标出来，Codex 审查 55ccc5e 后补）
                i.status IN ('removed', 'failed') OR b.status = 'voided'
                  OR (i.payment_kind = 'payment' AND EXISTS (SELECT 1 FROM payments p WHERE p.id = i.payment_id AND p.status = 'voided'))
                  OR (i.payment_kind = 'payout' AND EXISTS (SELECT 1 FROM contract_payouts o WHERE o.id = i.payment_id AND o.status = 'voided')) AS voided
         FROM payment_batch_items i JOIN payment_batches b ON b.id = i.batch_id
-        WHERE ${only ? db`TRUE` : db`b.status = 'exported' AND i.status = 'pending' AND coalesce(b.exported_at, b.created_at)::date BETWEEN ${filter.from}::date AND ${filter.to}::date AND ${notMatched(t, db`i.id`)}`}
+        WHERE ${only ? db`TRUE` : db`b.status = 'exported' AND i.status = 'pending' AND ${exportedOn} BETWEEN ${filter.from}::date AND ${filter.to}::date AND ${notMatched(t, db`i.id`)}`}
           AND ${filter.accountId !== undefined ? db`b.account_id = ${filter.accountId}` : db`TRUE`}
           AND ${amt(db`i.amount_cents`)} AND ${pick(db`i.id`)}`;
     }

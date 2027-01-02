@@ -126,7 +126,7 @@ describe('结束接待 / 重新打开 / 取消预订（1206-02）：带操作编
     expect(JSON.parse(storage.get('yuzu.test.groupClose')!).map((x: { key: string; url: string }) => [x.key, x.url])).toEqual([[op.key, '/api/group-bookings/12/close']]);
     mocks.post.mockResolvedValueOnce({ id: 12, status: 'completed' });
     await expect(ops.send(op)).resolves.toEqual({ id: 12, status: 'completed' });
-    expect(mocks.post).toHaveBeenLastCalledWith('/api/group-bookings/12/close', { clientKey: op.key, action: 'complete' });
+    expect(mocks.post).toHaveBeenLastCalledWith('/api/group-bookings/12/close', { clientKey: op.key, action: 'complete' }, { pendingRetry: true });
     expect(storage.has('yuzu.test.groupClose')).toBe(false);
   });
 });

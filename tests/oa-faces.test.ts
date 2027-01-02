@@ -8,6 +8,8 @@ import { afterAll, beforeAll, describe, expect } from 'vitest';
 import { test } from './steps';
 import type { AttendanceSetup, FaceEnrollmentPage, FaceEnrollSaved, FaceServiceStatus, MyFace, NotificationPage, PunchResult, PunchToday } from '../src/shared/oa';
 import { FACE_CONSENT_VERSION, type FaceChallenge, type FaceChallengeResult, type FaceCheckResult, type FaceConsentState } from '../src/shared/oa-face';
+import { zonedTime } from '../src/shared/business-date';
+import { todayIn } from '../src/server/lib/dates';
 import { DEFAULT_STORE_ID } from '../src/server/lib/store-context';
 import { enrolledFeatures, runFaceRetention } from '../src/server/modules/oa/face-v2';
 import { api, setup, type TestContext, errCode as code, hireStaff } from './helpers';
@@ -308,6 +310,30 @@ describe('OA-07 人脸录入与审核（人脸 2.0）', () => {
       const ok = await capture(a, 'punch');
       expect((await punch(a, { faceChallengeId: ok.challenge.id })).body).toMatchObject({ punch: { faceResult: 'pass' } });
       await setRules(false);
+    });
+    await checkStep('「同一天」按门店的日子：昨天夜里没过的不算，今天凌晨没过的要算', async () => {
+      // 没读的同一种提醒只更新那一条：先标成已读，看这一段有没有新发
+      const read = () => ctx.sql`UPDATE oa_notifications SET read_at = now() WHERE ref_type = 'oa_face_fail' AND read_at IS NULL`;
+      const reminded = async () => (await ctx.sql`SELECT 1 FROM oa_notifications WHERE staff_id = ${hr.id} AND ref_type = 'oa_face_fail' AND read_at IS NULL`).length;
+      // 前面那些拍摄挪到几天以前，从零数起；今天零点前后各放两次没过的
+      const earlier = () => ctx.sql`UPDATE oa_face_challenges SET analyzed_at = analyzed_at - interval '5 days' WHERE staff_id = ${a.id}`;
+      const midnight = zonedTime(todayIn(ctx.config.timezone), 0, 0, ctx.config.timezone).getTime();
+      const failedTwiceAt = async (at: number) => {
+        for (const id of [randomUUID(), randomUUID()])
+          await ctx.sql`
+            INSERT INTO oa_face_challenges (id, staff_id, purpose, actions, expires_at, analyzed_at, face_result)
+            VALUES (${id}, ${a.id}, 'punch', '{}', ${new Date(at)}, ${new Date(at)}, 'mismatch')`;
+      };
+      for (const [at, want] of [
+        [midnight - 60_000, 0],
+        [midnight + 1000, 1],
+      ] as const) {
+        await read();
+        await earlier();
+        await failedTwiceAt(at);
+        await capture(a, 'punch', { other: true });
+        expect(await reminded(), new Date(at).toISOString()).toBe(want);
+      }
     });
   });
 

@@ -9,6 +9,7 @@
 //
 // 锁：核销先取操作编号的咨询锁（`platform_verify`，与「确认作废」串行）→「平台 + 券码」咨询锁（与结账、补录同一把）
 // → 核对团购券、补录、验券三处都没有这张有效的 → 写「核销中」；结果回写、撤销只锁验券一行；转补录：「平台 + 券码」→ 验券一行 → 写补录；
+// 撤销、转补录都再核对这张没有登记在哪张手牌的账单上（只读，不锁登记；登记时也要锁验券一行）；
 // 结账用掉在「平台 + 券码」之后锁验券一行；反结账在作废团购券之后解开验券（按 id 升序）。对外调用都在事务外。
 
 import { randomUUID } from 'node:crypto';
@@ -32,7 +33,7 @@ import { hashRequest } from '../lib/idempotency';
 import { nextDocNo, setTxTimeouts } from '../lib/tx';
 import { idParam, parse } from '../lib/validate';
 import { loadIntegrationSwitches } from './pay-terminal';
-import { lockPlatformCode, redemptionOfCode } from './platform-redemptions';
+import { heldTagOfCode, lockPlatformCode, redemptionOfCode } from './platform-redemptions';
 import { loadSettings } from './settings';
 
 const Platform = z.enum(['meituan', 'douyin'], '验券只支持美团、抖音');
@@ -322,7 +323,7 @@ export async function cancelVerification(deps: Deps, id: number, raw: unknown, a
 
 /**
  * 撤销核销（已取这一次验券的撤销锁）：
- *   1) 锁住验券一行先「占住」——记下撤销人与原因、还不记撤销时刻（「撤销中」），之后结账用券、转补录看到它都拒绝；已经用在结账单上的不让撤；
+ *   1) 锁住验券一行先「占住」——记下撤销人与原因、还不记撤销时刻（「撤销中」），之后结账用券、转补录看到它都拒绝；已经用在结账单上的、登记在账单上还没结账的不让撤；
  *   2) 事务外问平台；
  *   3) 平台撤了 → 记「已撤销」；平台明确不让撤 → 放开占位（照旧能用、能转补录）；平台没回应 → 留着「撤销中」，再点一次撤销会再问平台。
  */
@@ -335,6 +336,9 @@ async function cancelHeld(deps: Deps, a: PlatformVoucher, id: number, reason: st
     if (cur.status === 'cancelled') return null;
     if (cur.status !== 'verified') throw conflict('INVALID_STATE', '只有已核销的能撤销');
     if (cur.couponId) throw conflict('COUPON_USED', '这张券已经用在结账单上：要撤先反结账');
+    // 登记在账单上还没结账的：撤了核销，那张手牌就结不了账。登记这张券的也要锁验券这一行，所以这里只锁它就看得准
+    const held = await heldTagOfCode(tx, cur.platform, cur.code);
+    if (held) throw conflict('COUPON_HELD', `这张券已经登记在手牌 ${held} 的账单上：客人不用了，先在那张手牌上撤掉它，再来撤销核销`);
     await tx`UPDATE platform_verifications SET cancel_reason = ${reason}, cancelled_by = ${actor.id}, updated_at = now() WHERE id = ${id}`;
     return cur;
   });
@@ -397,6 +401,8 @@ export async function recordVerification(deps: Deps, id: number, actor: Actor, i
     if (v!.couponId) throw conflict('COUPON_USED', '这张券已经用在结账单上了，不用补录');
     const dup = await redemptionOfCode(tx, peek.platform, peek.code);
     if (dup) throw conflict('COUPON_USED', `这张券已经补登记过（${dup}）`);
+    const held = await heldTagOfCode(tx, peek.platform, peek.code);
+    if (held) throw conflict('COUPON_HELD', `这张券已经登记在手牌 ${held} 的账单上，结那张手牌时会一起结，不用转补录；不在那张手牌上用了的，先在那里撤掉它，再来转补录`);
     const no = await nextDocNo(tx, 'platform_redemption', 'PT', v!.businessDate);
     const key = randomUUID();
     const [row] = await tx<{ id: number }[]>`

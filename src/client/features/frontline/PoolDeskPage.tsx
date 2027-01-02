@@ -74,6 +74,7 @@ import { PendingBox, PendingReopen } from './deskSideParts';
 import { swipePaused } from './deskTagText';
 import { bindCardLookup, bindUidOf, isBadgeCode, POOL_SWIPE_TEXT, poolCardLookup, poolCardProblem, swipeMessageFor } from './poolDeskCard';
 import { confirmEarlyFinish } from './finishAsk';
+import { useSubmitLatch } from './submitLatch';
 import {
   afterDispatchText,
   afterFinishText,
@@ -160,8 +161,13 @@ export function PoolDeskPage() {
   /** 这一边表里的全部（↑↓ 在里面走）：这一队的在前，没分汤的接在后面 */
   const listed = useMemo(() => [...rows, ...loose], [rows, loose]);
   const [selId, setSelId] = useState<number | null>(null);
-  // 选中的可以是别队、别类型的师傅（点钟派给了他、点了「刚刚」）：不在这一队的表里，右栏照样看得到、能下钟
-  const sel = listed.find((t) => t.id === selId) ?? board?.technicians.find((t) => t.id === selId && t.active) ?? listed[0] ?? null;
+  // 选中的可以是别队、别类型的师傅（点钟派给了他、点了「刚刚」）：不在这一队的表里，右栏照样看得到、能下钟。
+  // 刚进来、刚换队时是第一行那位，见到他就认定是他（内测复盘，2027-01-01）：在做的排最前，别处给他下了钟先后就换了，
+  // 原来一直认「第一行」，接着按回车、F5 就给换上来的另一位下了钟、确认了到岗
+  const sel = selId === null ? (listed[0] ?? null) : (board?.technicians.find((t) => t.id === selId && t.active) ?? null);
+  useEffect(() => {
+    if (selId === null && listed[0]) setSelId(listed[0].id);
+  }, [selId, listed]);
   const sessionOf = (t: BoardTechnician) => (t.busy ? (board?.sessions.find((s) => s.id === t.busy!.sessionId) ?? null) : null);
 
   const next = rotationPick(rows, item, tierByGrade);
@@ -297,6 +303,7 @@ export function PoolDeskPage() {
     if (to !== side) {
       setSide(to);
       setKind('');
+      setSelId(null);
     }
     setOrder({ itemId: it.id, tier, guest: o?.guest ?? null, zoneOk: o?.zoneOk ?? null });
     setText('');
@@ -326,7 +333,13 @@ export function PoolDeskPage() {
   };
 
   // ── 第三步：派钟（tech 为 null = 不刷工牌直接回车，轮钟派给轮到的；刷了工牌、输了工号 = 点钟） ──
+  /** 派钟从按下到回来为止锁住（同步的）：输工号回车以后紧接着又按一下，框里已经空了，会按轮钟给同一位客人再派一位（内测复盘，2027-01-01） */
+  const sending = useSubmitLatch();
   const dispatch = async (tech: BoardTechnician | null) => {
+    if (sending.held()) return no('正在派钟，等它回来再按', 'warn');
+    await sending.run(() => dispatchNow(tech));
+  };
+  const dispatchNow = async (tech: BoardTechnician | null) => {
     const o = orderRef.current;
     const guest = o?.guest;
     if (!o || !guest || !item || !board) return;
@@ -410,7 +423,7 @@ export function PoolDeskPage() {
 
   // ── 下钟（选中在做的回车，或 F5） ──
   const finish = async (t: BoardTechnician | null) => {
-    if (!t) return no('这一队还没有技师：输 #工号 选一位师傅');
+    if (!t) return no(listed.length ? '刚才选中的师傅已经不在名册里了：按 ↑ ↓ 选好再按一次' : '这一队还没有技师：输 #工号 选一位师傅');
     if (blocked()) return;
     const s = sessionOf(t);
     if (!t.busy || !s) return no(`${label(t)} 没有在做的`);

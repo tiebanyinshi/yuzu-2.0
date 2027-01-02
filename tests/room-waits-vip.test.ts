@@ -4,7 +4,8 @@
 //   3. 排队等房自动留房严格按 2:1 实际插队（VIP1 → VIP2 → 甲 → VIP3；先来 VIP 不占名额）；
 //   4. 20 分钟手动优先保护（排队等房 /protect 与安排项目候排 /await-protect）：未满 20 分钟 422 WAIT_TOO_SHORT，满 20 分钟保留原登记时间并排在后到 VIP 之前；
 //   5. 补排技师（assignTechnician）原子推进 room_await/default 2:1 插队计数；
-//   6. 按小时收的足浴包房（房型种类 party、房间照样是技师房）能按房型排队、空出来照样留；轰趴房照旧不排（试营业前排查 2026-12-31，kroom-9）。
+//   6. 留好的房又不空了（进维修）、客人放回排队：同一分钟里别的房空出来仍先留给他；普通客人用掉的名额恢复，不再被第 3 位后登记的优先客人越过；
+//   7. 按小时收的足浴包房（房型种类 party、房间照样是技师房）能按房型排队、空出来照样留；轰趴房照旧不排（试营业前排查 2026-12-31，kroom-9）。
 // 全部使用独立合成库与合成数据。
 
 import { randomUUID } from 'node:crypto';
@@ -12,6 +13,7 @@ import { afterAll, beforeAll, describe, expect } from 'vitest';
 import { test } from './steps';
 import type { RoomCenterBoard } from '../src/shared/room-center';
 import { waitBucketKey } from '../src/shared/vip-priority-queue';
+import { sweepRoomWaits } from '../src/server/modules/room-waits';
 import { api, login, setup, type TestContext } from './helpers';
 import { checkinTag, seqTag, addItem } from './desk-kit';
 import { roomKit, importSpaces } from './room-kit';
@@ -24,7 +26,7 @@ let spaCategoryId = 0;
 let footCategoryId = 0;
 let tech1 = 0;
 let tech2 = 0;
-const { spaceId, board, room, act } = roomKit(() => ctx);
+const { spaceId, board, room, act, roomRules } = roomKit(() => ctx);
 let tagNo = 0;
 
 const SPACES_CSV = [
@@ -67,7 +69,7 @@ const createStaff = async (username: string, position: string) => {
 beforeAll(async () => {
   ctx = await setup();
   Object.assign(spaceId, await importSpaces(ctx, { spaces: SPACES_CSV }));
-  expect((await api(ctx.app, ctx.owner, 'POST', '/api/frontdesk/tags/batch', { prefix: 'V', from: 1, to: 40, width: 3, zone: 'female' })).status).toBe(200);
+  expect((await api(ctx.app, ctx.owner, 'POST', '/api/frontdesk/tags/batch', { prefix: 'V', from: 1, to: 60, width: 3, zone: 'female' })).status).toBe(200);
   const b = await board();
   spaCategoryId = Number(b.categories.find((c) => c.name === 'SPA 房')!.id);
   footCategoryId = Number(b.categories.find((c) => c.name === '足浴房')!.id);
@@ -256,6 +258,83 @@ describe('康美养生排队等房与 VIP 优先服务（迁移 1027–1028）',
       expect((await api(ctx.app, kangmeiToken, 'POST', `/api/room-center/waits/${vip2W.id}/cancel`, {})).status).toBe(200);
       expect((await api(ctx.app, kangmeiToken, 'POST', `/api/room-center/waits/${vip3W.id}/cancel`, {})).status).toBe(200);
       await vacateAndClean('S401');
+    });
+  });
+
+  test('留好的房又不空了、放回排队：先后不变，用掉的插队名额恢复', async ({ step }) => {
+    const queue = async (vip: boolean) => {
+      const g = await enter();
+      const r = await api<RoomCenterBoard>(ctx.app, kangmeiToken, 'POST', '/api/room-center/waits', {
+        clientKey: randomUUID(),
+        visitId: g.visitId,
+        itemId: spaItemId,
+        tier: null,
+        targetCategoryId: spaCategoryId,
+        vip,
+      });
+      expect(r.status, JSON.stringify(r.body)).toBe(200);
+      return { ...g, id: r.body.waits.find((w) => w.visitId === g.visitId)!.id };
+    };
+    const occupy = async (code: string, tagCode: string) => expect((await registerAwait(code, tagCode, spaItemId)).status).toBe(200);
+    const maintain = async (code: string) => expect((await act(code, 'maintenance', { reason: '合成：空调坏了', expectedAt: new Date(Date.now() + 3 * 3600_000).toISOString() })).status).toBe(200);
+    const restore = async (code: string) => expect((await act(code, 'restore')).status).toBe(200);
+    const everyMinute = () => sweepRoomWaits({ sql: ctx.sql, config: ctx.config });
+    /** 排着写 waiting，留了房写房号 */
+    const placeOf = async (...ws: { id: number }[]) => {
+      const { waits } = await board();
+      return ws.map(({ id }) => {
+        const held = waits.find((w) => w.id === id)!.heldSpaceId;
+        return held === null ? 'waiting' : Object.keys(spaceId).find((code) => spaceId[code] === held);
+      });
+    };
+    const cutIns = async () => (await board()).waitCutIns?.[waitBucketKey(spaCategoryId)] ?? 0;
+    const cancel = async (w: { id: number }) => expect((await api(ctx.app, kangmeiToken, 'POST', `/api/room-center/waits/${w.id}/cancel`, {})).status).toBe(200);
+
+    await step('留给第 1 位的 S401 进了维修，每分钟的扫描还没跑 S402 就空出来：S402 留给第 1 位，不给第 2 位', async () => {
+      await occupy('S401', (await enter()).tagCode);
+      await occupy('S402', (await enter()).tagCode);
+      const [first, second] = [await queue(false), await queue(false)];
+      await vacateAndClean('S401');
+      expect(await placeOf(first, second)).toEqual(['S401', 'waiting']);
+      await maintain('S401');
+      await vacateAndClean('S402');
+      expect(await placeOf(first, second)).toEqual(['S402', 'waiting']);
+      await cancel(second);
+      await occupy('S402', first.tagCode);
+      await restore('S401');
+      await occupy('S401', (await enter()).tagCode);
+    });
+
+    await step('普通客人让过 2 位优先客人、轮到他的房进了维修：下一间空房给他，不再给第 3 位后登记的优先客人', async () => {
+      const normal = await queue(false);
+      const [v1, v2, v3] = [await queue(true), await queue(true), await queue(true)];
+      await vacateAndClean('S401');
+      await occupy('S401', v1.tagCode);
+      await vacateAndClean('S402');
+      await occupy('S402', v2.tagCode);
+      expect(await cutIns()).toBe(2);
+      await vacateAndClean('S401');
+      expect([...(await placeOf(normal, v3)), await cutIns()]).toEqual(['S401', 'waiting', 0]);
+
+      // 后台关着 VIP 队列时不算名额：放回也不恢复
+      await roomRules({ vipQueue: { ...(await board()).vipQueue, enabled: false } });
+      await maintain('S401');
+      await everyMinute();
+      expect([...(await placeOf(normal, v3)), await cutIns()]).toEqual(['waiting', 'waiting', 0]);
+      await restore('S401');
+      await everyMinute();
+      expect(await placeOf(normal, v3)).toEqual(['S401', 'waiting']);
+      await roomRules({ vipQueue: { ...(await board()).vipQueue, enabled: true } });
+
+      await maintain('S401');
+      await everyMinute();
+      expect([...(await placeOf(normal, v3)), await cutIns()]).toEqual(['waiting', 'waiting', 2]);
+      await vacateAndClean('S402');
+      expect([...(await placeOf(normal, v3)), await cutIns()]).toEqual(['S402', 'waiting', 0]);
+
+      await cancel(normal);
+      await cancel(v3);
+      await restore('S401');
     });
   });
 

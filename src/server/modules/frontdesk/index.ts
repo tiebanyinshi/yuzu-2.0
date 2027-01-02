@@ -12,7 +12,7 @@ export { assertTableNotClosedBy, assertVisitNotClosedBy, recentBillChanges } fro
 export { sweepRiskAlerts } from './guest';
 export { derivedKey } from './guest-tx';
 export { loadGuestRules } from './guest-read';
-export { assertNotAwayLocked, assertVisitWritable, awayLockBriefOf, sweepAwayLocks } from './away-lock';
+export { assertNotAwayLocked, assertVisitWritable, awayLockBriefOf, staffWhoCan, sweepAwayLocks } from './away-lock';
 export { holdersOf, registerCashierRequestRoutes, sweepCashierRequests } from './cashier-requests';
 export { FREE_FRUIT_REASON, freeLineDue, insertAutoDiscount } from './line-discounts';
 // 2026-12-27 收银台优惠权限重构（WCP 四层级 + 每单总额统一池）：授权校验与桌台结账共用统一池核算

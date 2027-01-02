@@ -258,7 +258,8 @@ export function useRoomExtras(c: ExtrasCtx) {
     const { orderNote } = cart;
     const done = await c.order.submit((key) => ({
       url: `/api/room-center/rooms/${r.key}/orders`,
-      body: { clientKey: key, outlet, lines: orderLinesOf(cart.lines, outlet), expectedTotal: total, ...(orderNote ? { orderNote } : {}) },
+      // 挂给窗口标题写的那一位：不带的话服务端挂给提交那一刻的第一位，挑饮品的时候换了人就串到别人账上（内测复盘，2027-01-01）
+      body: { clientKey: key, outlet, lines: orderLinesOf(cart.lines, outlet), expectedTotal: total, visitId: target.visitId, ...(orderNote ? { orderNote } : {}) },
       tagCodes: [target.tagCode],
       summary: `${ROOM_ORDER_OUTLET_LABELS[outlet]} ${names}`,
       amount: total,

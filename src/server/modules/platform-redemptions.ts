@@ -1,6 +1,6 @@
 // 第三方平台核销补录（v0.7.28 ⑤，docs/SCHEDULE_FINISH.md 第 6 节，N6 待确认）。
 //   · 补登记：已在平台 App 核销、没有经过前台结账的券——不结账、不算营业额、不动会员钱包；同一平台同一券码只能有一笔有效登记，
-//     也不能和前台结账里登记的团购券重复（两边都先取「平台 + 券码」的咨询锁再核对两张表）；登记错了作废（值班经理以上，写原因）；
+//     也不能和前台结账里登记的、登记在账单上还没结账的团购券重复（两边都先取「平台 + 券码」的咨询锁再核对）；登记错了作废（值班经理以上，写原因）；
 //   · 平台打款：哪个平台、哪段时间的、多少、哪天到账、流水号；作废写原因；
 //   · 对账：按平台、按时间段，补登记的应结 + 结账团购券的抵扣 与 打款比对。
 // 加锁顺序：补登记：操作编号的咨询锁（与「确认作废」串行）→「平台 + 券码」的咨询锁；作废只锁那一行；打款登记只取操作编号的咨询锁。
@@ -31,6 +31,14 @@ export const lockPlatformCode = (tx: Tx, platform: CouponPlatform, code: string)
 export async function redemptionOfCode(db: Db, platform: CouponPlatform, code: string): Promise<string | null> {
   const [r] = await db<{ redemptionNo: string }[]>`SELECT redemption_no FROM platform_redemptions WHERE platform = ${platform} AND code = ${code} AND status = 'active'`;
   return r?.redemptionNo ?? null;
+}
+
+/** 这张券登记在哪张手牌的账单上、还没结账（8.3.34）：返回手牌号。从别处核掉它，那张手牌就结不了账了（补登记、转补录、撤销核销时核对） */
+export async function heldTagOfCode(db: Db, platform: CouponPlatform, code: string): Promise<string | null> {
+  const [h] = await db<{ tagCode: string }[]>`
+    SELECT t.code AS tag_code FROM visit_group_buys h JOIN visits v ON v.id = h.visit_id JOIN hand_tags t ON t.id = v.tag_id
+    WHERE h.platform = ${platform} AND h.code = ${code} AND h.status = 'active'`;
+  return h?.tagCode ?? null;
 }
 
 const CodeInput = z.string('请填写完整券码').transform(normalizeCouponCode).pipe(z.string().regex(COUPON_CODE_PATTERN, '请填写完整券码（6–64 位数字或字母）'));
@@ -87,6 +95,8 @@ export async function registerRedemption(deps: Deps, raw: RedemptionInputData, c
     const label = `${COUPON_PLATFORM_LABELS[input.platform]}券码 ${input.code}`;
     const dup = await redemptionOfCode(tx, input.platform, input.code);
     if (dup) throw conflict('PLATFORM_CODE_USED', `${label} 已经补登记过（${dup}）`);
+    const held = await heldTagOfCode(tx, input.platform, input.code);
+    if (held) throw conflict('COUPON_HELD', `${label} 已经登记在手牌 ${held} 的账单上，结那张手牌时会一起结，不用补登记；登错了的先在那张手牌上撤掉，再来补登记`);
     // 平台验券（8.0.21）：验过、还没用的券不用补登记（撤销核销，或在验券记录上「转补录」）
     const [verified] = await tx<{ id: number }[]>`SELECT id FROM platform_verifications WHERE platform = ${input.platform} AND code = ${input.code} AND status IN ('verifying', 'verified')`;
     if (verified) throw conflict('PLATFORM_CODE_USED', `${label} 是在前台验券核销的：没结账的请在「已验券没结账」里撤销核销或转补录`);

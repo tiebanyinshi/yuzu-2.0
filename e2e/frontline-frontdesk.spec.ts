@@ -1085,6 +1085,299 @@ test.describe('前端线 · 发卡台（新版）· 刷卡', () => {
   });
 });
 
+test.describe('前端线 · 发卡台（新版）· 内测复盘，2027-01-01', () => {
+  test.skip(({ viewport }) => (viewport?.width ?? 0) < 1280, '要发牌、绑卡、补录，只在门店电脑尺寸执行一次');
+  test.setTimeout(120_000);
+
+  const CHECKINS = (u: URL) => u.pathname === '/api/frontdesk/checkins';
+  interface SentGuest {
+    tagCode: string;
+    memberId: number | null;
+    guestLabel: string;
+  }
+  /** 页面发出去的每一笔发牌，各有哪几位 */
+  function sentCheckins(page: Page) {
+    const sent: SentGuest[][] = [];
+    page.on('request', (r) => {
+      if (r.method() === 'POST' && CHECKINS(new URL(r.url()))) sent.push((r.postDataJSON() as { guests: SentGuest[] }).guests);
+    });
+    return sent;
+  }
+  const freeMale = async (page: Page) =>
+    (await boardOf(page)).tags
+      .filter((t) => t.zone === 'male' && t.kind === 'normal' && t.active && !t.locked && t.serviceStatus === 'normal' && !t.visit)
+      .map((t) => t.code)
+      .sort();
+  async function checkinByApi(page: Page, codes: string[]) {
+    const r = await page.request.post('/api/frontdesk/checkins', { data: { clientKey: randomUUID(), guests: codes.map((tagCode) => ({ tagCode, zone: 'male' })) } });
+    expect(r.status(), await r.text()).toBe(201);
+  }
+  async function cancelAll(page: Page, codes: string[]) {
+    await page.unrouteAll({ behavior: 'ignoreErrors' });
+    for (const t of (await boardOf(page)).tags.filter((x) => codes.includes(x.code) && x.visit))
+      await page.request.post(`/api/frontdesk/visits/${t.visit!.id}/cancel`, { data: { reason: 'E2E：发卡台内测复盘收尾' } });
+  }
+  /** 敲人数 1，返回自动分到的那张 */
+  async function oneGuest(page: Page) {
+    await page.keyboard.press('1');
+    await expect(page.locator('[data-testid^="order-tag-"]')).toHaveCount(1);
+    await page.waitForTimeout(600); // 占位的第一次回话：换牌只会在这以前
+    return (await orderCodes(page))[0]!;
+  }
+  async function nameIt(page: Page, code: string, label: string) {
+    await page.keyboard.press('F2');
+    await expect(page.getByTestId('ask-panel')).toContainText(`手牌 ${code}：敲称呼回车`);
+    const input = page.getByRole('textbox', { name: '称呼', exact: true });
+    await input.fill(label);
+    await input.press('Enter');
+    await expect(page.getByTestId(`order-tag-${code}`)).toContainText(label);
+  }
+
+  /** 建一位会员；查会员那一下压住，要放开才回来 */
+  async function slowMember(page: Page) {
+    const made = await page.request.post('/api/members', { data: { name: `E2E 慢查会员 ${Date.now() % 100_000}`, phone: `197${String(Date.now()).slice(-8)}` } });
+    expect(made.ok(), await made.text()).toBe(true);
+    const member = (await made.json()) as { id: number; name: string; memberNo: string };
+    const hit = {
+      ...member,
+      phone: null,
+      status: 'active',
+      merged: false,
+      principalBalance: 0,
+      bonusBalance: 0,
+      rechargeCount: 0,
+      rechargePaid: 0,
+      lastRechargeAt: null,
+      openTagCode: null,
+      openVisitId: null,
+    };
+    let asked = 0;
+    let open = () => {};
+    const gate = new Promise<void>((r) => (open = r));
+    await page.route(
+      (u) => u.pathname === '/api/frontdesk/member-proof',
+      async (route) => {
+        asked += 1;
+        await gate;
+        await route.fulfill({ json: hit });
+      },
+    );
+    return {
+      member,
+      release: () => open(),
+      /** F4、刷会员卡，等到页面在查 */
+      swipeCard: async () => {
+        await page.keyboard.press('F4');
+        await expect(page.getByTestId('ask-panel')).toContainText('请客人刷会员卡或扫小程序会员码');
+        await swipe(page, 'E2EMEMBER01', 8);
+        await expect.poll(() => asked).toBe(1);
+        await expect(page.getByTestId('ask-panel')).toHaveCount(0);
+      },
+    };
+  }
+
+  // 会员卡刷完还要查三样，没查完就按 Enter：牌按散客发了，查完却说「记上会员」，客人没有会员价、储值也没挂上
+  test('F4 刷完会员卡还在查就按 Enter：不按散客发，查完记上再发', async ({ page }) => {
+    await login(page, 'linlan');
+    const { member, release, swipeCard } = await slowMember(page);
+    const sent = sentCheckins(page);
+    const codes: string[] = [];
+    try {
+      await openDesk(page);
+      const code = await oneGuest(page);
+      codes.push(code);
+      await swipeCard();
+      await page.keyboard.press('Enter');
+      await page.waitForTimeout(800);
+      expect(sent.map((g) => g.map((x) => [x.tagCode, x.memberId]))).toEqual([]);
+      await expect(page.getByText('会员还在查').first()).toBeVisible();
+      release();
+      await expect(page.getByTestId(`order-tag-${code}`)).toContainText(member.name);
+      await page.keyboard.press('Enter');
+      await expect(page.getByText(`已发 1 张：${code}`)).toBeVisible({ timeout: 30_000 });
+      expect(sent.map((g) => g.map((x) => [x.tagCode, x.memberId]))).toEqual([[[code, member.id]]]);
+    } finally {
+      release();
+      await cancelAll(page, codes);
+    }
+  });
+
+  test('会员还在查时按 Esc 清空了这一单：查回来写没记上，不说记上了；下一单分到同一张也不带上他', async ({ page }) => {
+    await login(page, 'linlan');
+    const { member, release, swipeCard } = await slowMember(page);
+    await openDesk(page);
+    const code = await oneGuest(page);
+    await swipeCard();
+    await page.keyboard.press('Escape');
+    await expect(page.getByTestId('issue-go')).toHaveCount(0);
+    expect(await oneGuest(page)).toBe(code);
+    release();
+    await expect(page.getByText(`会员「${member.name}」没记上`)).toBeVisible();
+    await expect(page.getByTestId(`order-tag-${code}`)).not.toContainText(member.name);
+    await page.keyboard.press('Escape');
+  });
+
+  // 实体牌滴上去要按芯片号查牌号，没查完就按 Enter：发出去的是自动分的那张，不是手里这张
+  test('敲了人数再滴实体牌，还在查就按 Enter：不发自动分的那张，查出来再发手里这张', async ({ page }) => {
+    await login(page, 'linlan');
+    const free = uniqueByDigits((await boardOf(page)).tags).filter((t) => t.zone === 'male' && t.kind === 'normal' && t.active && !t.locked && t.serviceStatus === 'normal' && !t.visit);
+    const hand = free.map((t) => t.code).sort()[Math.floor(free.length / 3)]!;
+    const pool = await getJson<{ id: number; code: string; cardUid: string | null }[]>(page, '/api/frontdesk/tags');
+    const tag = pool.find((t) => t.code === hand)!;
+    test.skip(!!tag.cardUid, '挑到的这张已经绑了卡');
+    const uid = `E2ES${randomUUID().replace(/-/g, '').slice(0, 6).toUpperCase()}`;
+    const bind = (cardUid: string | null) => page.request.put(`/api/frontdesk/tags/${tag.id}/card`, { data: { cardUid } });
+    expect((await bind(uid)).ok()).toBe(true);
+    const sent = sentCheckins(page);
+    const codes = [hand];
+    let release = () => {};
+    let asked = 0;
+    try {
+      await openDesk(page);
+      const auto = await oneGuest(page);
+      codes.push(auto);
+      expect(auto).not.toBe(hand);
+      const gate = new Promise<void>((r) => (release = r));
+      await page.route(
+        (u) => u.pathname === '/api/frontdesk/tags/by-card',
+        async (route) => {
+          asked += 1;
+          await gate;
+          await route.continue();
+        },
+      );
+      await swipe(page, uid, 8);
+      await expect.poll(() => asked).toBe(1);
+      await page.keyboard.press('Enter');
+      await page.waitForTimeout(800);
+      expect(sent.map((g) => g.map((x) => x.tagCode))).toEqual([]);
+      await expect(page.getByText('刚滴的牌还在查').first()).toBeVisible();
+      release();
+      await expect(page.getByTestId(`order-tag-${hand}`)).toBeVisible();
+      expect(await orderCodes(page)).toEqual([hand]);
+      await page.keyboard.press('Enter');
+      await expect(page.getByText(`已发 1 张：${hand}`)).toBeVisible({ timeout: 30_000 });
+      expect(sent.map((g) => g.map((x) => x.tagCode))).toEqual([[hand]]);
+    } finally {
+      release();
+      await cancelAll(page, codes);
+      await bind(null);
+    }
+  });
+
+  // 牌号是按推荐区自动分的，别处往这个区发了几张、推荐换成别的区，接待单上的牌就悄悄换了一张：手里拿的是原来那张，记好的称呼也没带过去
+  test('自动分好的牌定下来：别处往这个区发了几张、推荐换了区也不换；记的称呼跟着发出去', async ({ page }) => {
+    await login(page, 'linlan');
+    const sent = sentCheckins(page);
+    const codes: string[] = [];
+    try {
+      await openDesk(page);
+      const mine = await oneGuest(page);
+      codes.push(mine);
+      await nameIt(page, mine, 'E2E王先生');
+      const area = /^[A-Z]*/.exec(mine)![0];
+      // 别处（不先占位的：团队接待、收银台换牌）往这个区发 3 张：这个区变成「繁忙」，排到别的区后面
+      const others = (await freeMale(page)).filter((c) => c !== mine && /^[A-Z]*/.exec(c)![0] === area).slice(-3);
+      expect(others).toHaveLength(3);
+      codes.push(...others);
+      await checkinByApi(page, others);
+      await expect(page.getByTestId('issue-groups')).toContainText(others[0]!, { timeout: 30_000 });
+      await expect(page.locator('[data-testid^="area-male-"]').first()).not.toHaveAttribute('data-testid', `area-male-${area}`);
+      expect(await orderCodes(page)).toEqual([mine]);
+      await page.keyboard.press('Enter');
+      await expect(page.getByText(`已发 1 张：${mine}`)).toBeVisible({ timeout: 30_000 });
+      expect(sent.map((g) => g.map((x) => [x.tagCode, x.guestLabel]))).toEqual([[[mine, 'E2E王先生']]]);
+    } finally {
+      await cancelAll(page, codes);
+    }
+  });
+
+  test('自动分好的那张被别处发走了：换一张、说一句换成哪张，记的称呼跟过去', async ({ page }) => {
+    await login(page, 'linlan');
+    const sent = sentCheckins(page);
+    const codes: string[] = [];
+    try {
+      await openDesk(page);
+      const mine = await oneGuest(page);
+      codes.push(mine);
+      await nameIt(page, mine, 'E2E李先生');
+      await checkinByApi(page, [mine]);
+      await expect.poll(() => orderCodes(page), { timeout: 30_000 }).not.toEqual([mine]);
+      const [next] = (await orderCodes(page)) as [string];
+      codes.push(next);
+      await expect(page.getByTestId(`order-tag-${next}`)).toContainText('E2E李先生');
+      await expect(page.getByText(`手牌 ${mine} 现在不能发了，这一单换成 ${next}`)).toBeVisible();
+      await page.keyboard.press('Enter');
+      await expect(page.getByText(`已发 1 张：${next}`)).toBeVisible({ timeout: 30_000 });
+      expect(sent.map((g) => g.map((x) => [x.tagCode, x.guestLabel]))).toEqual([[[next, 'E2E李先生']]]);
+    } finally {
+      await cancelAll(page, codes);
+    }
+  });
+
+  // 选中的那位被别处处理掉，原来退回第一行：连按两下回车，把第一位的提醒当成处理过消掉
+  test('F9 客人待处理：选中的那位被别处处理了就谁也不选，回车只提示重新选，不落到第一位身上', async ({ page }) => {
+    await login(page, 'zhangjl');
+    const codes: string[] = [];
+    const posts: string[] = [];
+    try {
+      // 补录两位 25 小时前进店的（第 2 张浴票，要处理）；那段时间用过的牌服务端拒绝，换下一张
+      const visitOf = new Map<string, number>();
+      for (const code of (await freeMale(page)).reverse()) {
+        if (codes.length === 2) break;
+        const res = await page.request.post('/api/frontdesk/checkins', {
+          data: { clientKey: randomUUID(), guests: [{ tagCode: code, zone: 'male' }], backfill: { slipNo: `E2E-TD-${Date.now()}`, at: new Date(Date.now() - 25 * 3_600_000).toISOString() } },
+        });
+        if (res.status() !== 201) continue;
+        codes.push(code);
+        visitOf.set(code, ((await res.json()) as { visits: { id: number }[] }).visits[0]!.id);
+      }
+      expect(codes).toHaveLength(2);
+      await openDesk(page);
+      await page.keyboard.press('F9');
+      const rows = page.getByTestId('todo-panel').locator('li[data-testid^="pending-"]');
+      for (const c of codes) await expect(page.getByTestId(`pending-${c}`)).toBeVisible();
+      const order = (await rows.evaluateAll((els) => els.map((e) => e.getAttribute('data-testid')!.slice('pending-'.length)))).filter((c) => codes.includes(c));
+      // 选中排在后面的那位
+      const target = order[1]!;
+      const row = page.getByTestId(`pending-${target}`);
+      for (let i = 0; i < (await rows.count()) && !/border-pine/.test((await row.getAttribute('class')) ?? ''); i++) await page.keyboard.press('ArrowDown');
+      await expect(row).toHaveClass(/border-pine/);
+      const v = await page.request.post(`/api/frontdesk/visits/${visitOf.get(target)}/handled`, {
+        data: { clientKey: randomUUID(), note: 'E2E 别处处理', seen: { hours: 24, amount: true, incidentIds: [] } },
+      });
+      expect(v.ok(), await v.text()).toBe(true);
+      await expect(row).toHaveCount(0, { timeout: 30_000 });
+      await page.route(
+        (u) => /\/visits\/\d+\/handled$/.test(u.pathname),
+        async (route) => {
+          posts.push(new URL(route.request().url()).pathname);
+          await route.fulfill({ status: 409, json: { error: { code: 'E2E_NOT_SENT', message: 'E2E 没有真发' } } });
+        },
+      );
+      await page.keyboard.press('Enter');
+      await page.waitForTimeout(500);
+      await page.keyboard.press('Enter');
+      await page.waitForTimeout(800);
+      expect(posts).toEqual([]);
+      await expect(page.getByTestId('ask-panel')).toHaveCount(0);
+      await expect(page.getByText(/刚才选中的那位已经不在「客人待处理」里了/).first()).toBeVisible();
+      // ↑ ↓ 选好再按就照常问这一位
+      await page.keyboard.press('ArrowDown');
+      await page.keyboard.press('Enter');
+      await expect(page.getByTestId('ask-panel')).toContainText('已处理');
+      await page.keyboard.press('Escape');
+    } finally {
+      await page.unrouteAll({ behavior: 'ignoreErrors' });
+      for (const t of (await boardOf(page)).tags.filter((x) => codes.includes(x.code) && x.visit)) {
+        const d = await getJson<{ lines: { id: number; status: string }[] }>(page, `/api/frontdesk/visits/${t.visit!.id}`);
+        for (const l of d.lines.filter((x) => x.status === 'active')) await page.request.post(`/api/frontdesk/lines/${l.id}/void`, { data: { reason: 'E2E 收尾' } });
+        await page.request.post(`/api/frontdesk/visits/${t.visit!.id}/cancel`, { data: { reason: 'E2E 收尾' } });
+      }
+    }
+  });
+});
+
 test.describe('前端线 · 发卡台（新版）· 三台目标设备', () => {
   test.skip(({ viewport }) => viewport?.width !== 1440, '在门店电脑这一组里另开四个尺寸的窗口，只跑一次');
   test.setTimeout(180_000);
@@ -1199,6 +1492,222 @@ test.describe('团队接待 · 滴手牌（2026-12-04 收银需求 02）', () =>
       const visits = (await boardOf(page)).tags.filter((t) => pair.includes(t.code) && t.visit).map((t) => t.visit!.id);
       for (const id of visits) await page.request.post(`/api/frontdesk/visits/${id}/cancel`, { data: { reason: 'E2E：团队滴牌收尾' } });
       await page.request.post(`/api/group-bookings/${booking.id}/close`, { data: { action: 'complete' } });
+    }
+  });
+});
+
+test.describe('团队接待 · 发牌（内测复盘，2027-01-01）', () => {
+  test.skip(({ viewport }) => (viewport?.width ?? 0) < 1280, '会建团队、发牌，只在门店电脑尺寸执行一次');
+  test.setTimeout(120_000);
+
+  const CHECKINS = (u: URL) => u.pathname === '/api/frontdesk/checkins';
+  /** 建一个今天的现场团 */
+  async function walkin(page: Page, teamName: string) {
+    const businessDate = (await getJson<{ today: string }>(page, '/api/auth/me')).today;
+    const r = await page.request.post('/api/group-bookings', {
+      data: { clientKey: randomUUID(), source: 'walkin', businessDate, teamName, leaderName: '测试', leaderPhone: '', expectedCount: 6, specialRequirements: '' },
+    });
+    expect(r.ok(), await r.text()).toBe(true);
+    return (await r.json()) as { id: number; bookingNo: string };
+  }
+  /** 从空牌后五分之一处挑几张：和发牌（中间）、刷卡（四分之一处）、滴牌团（三分之二处）挑的不撞 */
+  async function freeFew(page: Page, n: number) {
+    const free = uniqueByDigits((await boardOf(page)).tags)
+      .filter((t) => t.zone === 'male' && t.kind === 'normal' && t.active && !t.locked && t.serviceStatus === 'normal' && !t.visit)
+      .map((t) => t.code)
+      .sort();
+    const at = Math.floor((free.length * 4) / 5);
+    expect(free.slice(at, at + n), '空闲的男宾普通柜够用').toHaveLength(n);
+    return free.slice(at, at + n);
+  }
+  async function cleanGroups(page: Page, codes: string[], groups: { id: number }[]) {
+    await page.unrouteAll({ behavior: 'ignoreErrors' });
+    for (const t of (await boardOf(page)).tags.filter((x) => codes.includes(x.code) && x.visit))
+      await page.request.post(`/api/frontdesk/visits/${t.visit!.id}/cancel`, { data: { reason: 'E2E：团队发牌收尾' } });
+    for (const g of groups) await page.request.post(`/api/group-bookings/${g.id}/close`, { data: { action: 'complete' } });
+  }
+  /** 手敲一张牌号加进这一批；手牌清单还没取回来时敲了不进，再敲一次 */
+  const addTag = (page: Page, code: string) =>
+    expect(async () => {
+      await page.getByTestId('group-tag-input').fill(code);
+      await page.getByTestId('group-tag-input').press('Enter');
+      await expect(page.getByTestId(`group-batch-${code}`)).toBeVisible({ timeout: 1_000 });
+    }).toPass({ timeout: 20_000 });
+
+  // 右边默认显示清单第一个团。别处现场新建了一个、或这个团在别处结束了，原来 15 秒一刷就悄悄换成另一个团，接着滴的牌进了那个团的这一批
+  test('没点过团：清单第一个换了人，右边还是原来那个团，接着敲的牌发进原来的团；它在别处结束了就停在它上面', async ({ page }) => {
+    await login(page, 'linlan');
+    const mark = `E2E默认团${Date.now() % 100_000}`;
+    const [code] = (await freeFew(page, 1)) as [string];
+    const groups: { id: number; bookingNo: string }[] = [];
+    try {
+      const a = await walkin(page, `${mark}甲`);
+      groups.push(a);
+      // 甲排在清单最前面：别的用例留下的团不挤掉它
+      let top = a.id;
+      let reads = 0;
+      await page.route(
+        (u) => u.pathname === '/api/group-bookings' && u.searchParams.get('open') === '1',
+        async (route) => {
+          const res = await route.fetch();
+          if (!res.ok()) return route.fulfill({ response: res });
+          const body = (await res.json()) as { bookings: { id: number }[] };
+          await route.fulfill({ response: res, json: { ...body, bookings: [...body.bookings].sort((x, y) => Number(y.id === top) - Number(x.id === top)) } });
+          reads += 1;
+        },
+      );
+      await page.goto(`${NEW_URL}?tab=groups`);
+      const no = page.getByTestId('group-detail-no');
+      await expect(no).toContainText(a.bookingNo);
+      // 别处现场新建了乙，排到了最前面
+      const b = await walkin(page, `${mark}乙`);
+      groups.push(b);
+      top = b.id;
+      const before = reads;
+      await expect.poll(() => reads, { timeout: 30_000 }).toBeGreaterThan(before);
+      await expect(page.locator('[data-testid^="group-item-"]').first()).toHaveAttribute('data-testid', `group-item-${b.bookingNo}`);
+      await page.waitForTimeout(500);
+      await expect(no).toContainText(a.bookingNo);
+      await addTag(page, code);
+      const sent = page.waitForRequest((r) => r.method() === 'POST' && CHECKINS(new URL(r.url())));
+      await page.getByTestId('group-tag-input').press('Enter');
+      expect(((await sent).postDataJSON() as { groupBookingId: number }).groupBookingId).toBe(a.id);
+      await expect(page.getByText(`已发 1 张：${code}`)).toBeVisible({ timeout: 30_000 });
+
+      // 甲在别处点了「结束接待」：停在甲上写已结束、不能再发，不换成乙
+      expect((await page.request.post(`/api/group-bookings/${a.id}/close`, { data: { action: 'complete' } })).ok()).toBe(true);
+      await expect(page.getByTestId('group-reopen')).toBeVisible({ timeout: 30_000 });
+      await expect(no).toContainText(a.bookingNo);
+      await expect(page.getByTestId('group-tag-input')).toHaveCount(0);
+    } finally {
+      await cleanGroups(page, [code], groups);
+    }
+  });
+
+  // 发牌还在提交时给下一位滴的牌，回来时整批清空，那张没发也不说：客人可能已经拿着牌进去了
+  test('发牌还在提交时接着敲下一张：回来只清掉已经发的，没发的那张还在这一批', async ({ page }) => {
+    await login(page, 'linlan');
+    const [a, b, c] = (await freeFew(page, 3)) as [string, string, string];
+    const groups: { id: number; bookingNo: string }[] = [];
+    let release = () => {};
+    try {
+      const g = await walkin(page, `E2E接着滴团${Date.now() % 100_000}`);
+      groups.push(g);
+      await page.goto(`${NEW_URL}?tab=groups`);
+      await page.getByTestId(`group-item-${g.bookingNo}`).click();
+      await addTag(page, a);
+      await addTag(page, b);
+      await page.getByTestId(`group-batch-master-${a}`).click();
+      const gate = new Promise<void>((r) => (release = r));
+      const posts: string[][] = [];
+      await page.route(CHECKINS, async (route) => {
+        posts.push((route.request().postDataJSON() as { guests: { tagCode: string }[] }).guests.map((x) => x.tagCode));
+        await gate;
+        await route.continue();
+      });
+      await page.getByTestId('group-tag-input').press('Enter');
+      await expect.poll(() => posts.length).toBe(1);
+      await addTag(page, c);
+      release();
+      await expect(page.getByText(`已发 2 张：${a}、${b}`)).toBeVisible({ timeout: 30_000 });
+      await expect(page.getByTestId('group-counts')).toContainText('已发 2 张');
+      await expect(page.getByTestId(`group-batch-${c}`)).toBeVisible();
+      for (const x of [a, b]) await expect(page.getByTestId(`group-batch-${x}`)).toHaveCount(0);
+      // 再按回车发的就是剩下那张
+      await page.getByTestId('group-tag-input').press('Enter');
+      await expect(page.getByText(`已发 1 张：${c}`)).toBeVisible({ timeout: 30_000 });
+      expect(posts).toEqual([[a, b], [c]]);
+    } finally {
+      release();
+      await cleanGroups(page, [a, b, c], groups);
+    }
+  });
+
+  // 连按、按住回车：同一批发两笔，第二笔被拒，红字「已在店、请换一张」盖在已经发成的那一批上，看着像没发成
+  test('空框连按两下回车：只发一笔，发成以后没有红字；负责人回来另发牌连按两下也只发一笔', async ({ page }) => {
+    await login(page, 'linlan');
+    const [a, b] = (await freeFew(page, 2)) as [string, string];
+    const groups: { id: number; bookingNo: string }[] = [];
+    try {
+      const g = await walkin(page, `E2E连按团${Date.now() % 100_000}`);
+      groups.push(g);
+      await page.goto(`${NEW_URL}?tab=groups`);
+      await page.getByTestId(`group-item-${g.bookingNo}`).click();
+      const input = page.getByTestId('group-tag-input');
+      await addTag(page, a);
+      const posts: string[][] = [];
+      await page.route(CHECKINS, async (route) => {
+        posts.push((route.request().postDataJSON() as { guests: { tagCode: string }[] }).guests.map((x) => x.tagCode));
+        await new Promise((r) => setTimeout(r, 500));
+        await route.continue();
+      });
+      await input.press('Enter');
+      await page.waitForTimeout(120);
+      await input.press('Enter');
+      await expect(page.getByText(`已发 1 张：${a}`)).toBeVisible({ timeout: 30_000 });
+      await expect(page.getByTestId('group-counts')).toContainText('已发 1 张');
+      await page.waitForTimeout(1_000);
+      expect(posts).toEqual([[a]]);
+      await expect(page.getByTestId('group-detail').getByText(/已在店|请先调人数/)).toHaveCount(0);
+
+      // 负责人先离场以后又回来：页面上改成他已经先离场的样子，另发那一笔不真发（服务端要他真办过先离场才收）
+      await page.route(
+        (u) => u.pathname === `/api/group-bookings/${g.id}`,
+        async (route) => {
+          const res = await route.fetch();
+          const body = (await res.json()) as { visits: { master: boolean; leftEarly: boolean }[] };
+          await route.fulfill({ response: res, json: { ...body, visits: body.visits.map((v) => (v.master ? { ...v, leftEarly: true } : v)) } });
+        },
+      );
+      const back: string[] = [];
+      await page.route(CHECKINS, async (route) => {
+        back.push((route.request().postDataJSON() as { guests: { tagCode: string }[] }).guests[0]!.tagCode);
+        await new Promise((r) => setTimeout(r, 500));
+        await route.fulfill({ status: 409, json: { error: { code: 'E2E_NOT_SENT', message: 'E2E 没有真发' } } });
+      });
+      await page.reload();
+      await page.getByTestId(`group-item-${g.bookingNo}`).click();
+      const again = page.getByTestId('group-leader-return-input');
+      await again.fill(b);
+      await expect(page.getByTestId('group-counts')).toContainText('已发 1 张');
+      await again.press('Enter');
+      await page.waitForTimeout(120);
+      await again.press('Enter');
+      await expect(page.getByText('E2E 没有真发').first()).toBeVisible();
+      await page.waitForTimeout(700);
+      expect(back).toEqual([b]);
+    } finally {
+      await cleanGroups(page, [a, b], groups);
+    }
+  });
+
+  test('敲完牌号按住回车不放：只加进这一批，自动重复的那几下不把它发出去', async ({ page }) => {
+    await login(page, 'linlan');
+    const [a] = (await freeFew(page, 1)) as [string];
+    const groups: { id: number; bookingNo: string }[] = [];
+    try {
+      const g = await walkin(page, `E2E按住团${Date.now() % 100_000}`);
+      groups.push(g);
+      const board = page.waitForResponse((r) => new URL(r.url()).pathname === '/api/frontdesk/board');
+      await page.goto(`${NEW_URL}?tab=groups`);
+      await (await board).finished();
+      await page.getByTestId(`group-item-${g.bookingNo}`).click();
+      let posts = 0;
+      page.on('request', (r) => {
+        if (r.method() === 'POST' && CHECKINS(new URL(r.url()))) posts += 1;
+      });
+      await page.getByTestId('group-tag-input').click();
+      await page.keyboard.type(a, { delay: 90 });
+      for (let i = 0; i < 4; i++) {
+        await page.keyboard.down('Enter');
+        await page.waitForTimeout(40);
+      }
+      await page.keyboard.up('Enter');
+      await page.waitForTimeout(500);
+      expect(posts).toBe(0);
+      await expect(page.getByTestId(`group-batch-${a}`)).toBeVisible();
+    } finally {
+      await cleanGroups(page, [a], groups);
     }
   });
 });

@@ -1,17 +1,20 @@
 /**
  * 发卡台先占住（防并发 BK19，店主 2026-12-23「要提前告诉操作员有其他人正在进行操作」）：接待单上的牌替自己占着，两台发卡台同时发牌不会分到同一张。
  *   · 自动分的牌：别处正在发的跳过；刚好撞上、或者别处手里拿的就是这张时，自动换下一张，会员、称呼、类型跟过去，提示一句；
+ *     分好就定下来，不跟着看板换成别的区的（手里可能已经拿着这张）：只有人数、选的区变了才重新分，不能发了才换；
  *   · 手点、手输、滴卡的牌：别处也在发这一张就当场问「换一张 / 我来接手」；
  *   · 别的空牌都用完了才分到别处正在发的，按 Enter 时再问要不要接手，不会因为别处开着接待单就发不了牌。
  */
-import { useEffect, useMemo, useRef, useState } from 'react';
+import { useEffect, useMemo, useRef, useState, type RefObject } from 'react';
+import type { AreaStatus } from '@shared/desk-areas';
 import { holdShort, holdText, type DeskHold, type HoldClash } from '@shared/desk-hold';
+import type { BoardTag } from '@shared/frontdesk';
 import { presenceWho } from '@shared/desk-presence';
 import type { useToast } from '../../components/Toast';
 import { holdDesk, holdsAnswered, useDeskHolds, useHoldsByKey, type HoldHandle, type HoldsByKey, type HoldWant } from '../../lib/deskHold';
 import { serverNowMs } from '../../lib/serverClock';
 import type { useAsk } from './deskKit';
-import { movedCodes, SEXES, type AvoidTags, type IssuePlan, type Sex } from './issueDeskModel';
+import { movedCodes, planTags, SEXES, type AvoidTags, type IssuePlan, type Sex } from './issueDeskModel';
 
 /** 别处正在发哪几张；frozen：这一单正在提交、结果待确认，接待单上的牌不再换 */
 export function useHeldTags(serving: boolean, frozen: boolean, refetch: () => Promise<unknown>): { by: HoldsByKey; avoid: AvoidTags; texts: ReadonlyMap<string, string> } {
@@ -26,6 +29,39 @@ export function useHeldTags(serving: boolean, frozen: boolean, refetch: () => Pr
   }, [by, serving, frozen]);
   const texts = useMemo(() => new Map([...by].map(([k, hs]) => [k, holdShort(hs)] as const)), [by]);
   return { by, avoid, texts };
+}
+
+/**
+ * 分牌，分好就定下来（内测复盘，2027-01-01）：推荐的区跟着看板变（别处往这个区发了一张、有人离场、15 分钟过去、一张打扫好了），
+ * 原来接待单上的牌也跟着悄悄换成另一区的，手里拿的是原来那张，记好的会员、称呼也没带过去。
+ * 人数、选的区没变就留着上次分到的，能发就不换；frozen（这一单正在提交、结果待确认）时一张都不换。
+ * 只跟着两格的人数重算（敲牌号、读卡器打进来的字不改人数，不用每个字都重新分一遍牌）。返回 [这一单的牌, 员工要的是什么：变了才是他自己改的]
+ */
+export function useKeptPlan(c: {
+  tags: readonly BoardTag[];
+  areas: readonly AreaStatus[];
+  male: number;
+  female: number;
+  pref: Record<Sex, string | null>;
+  manual: Record<Sex, string[]>;
+  avoid: AvoidTags;
+  frozen: boolean;
+}): [IssuePlan, string] {
+  const { tags, areas, male, female, pref, manual, avoid, frozen } = c;
+  const last = useRef<{ plan: IssuePlan; want: Record<Sex, string>; asked: string; auto: Record<Sex, string[]> } | null>(null);
+  return useMemo(() => {
+    const count = { male, female };
+    const wantOf = (s: Sex) => `${count[s]}@${pref[s] ?? ''}`;
+    const want = { male: wantOf('male'), female: wantOf('female') };
+    const asked = JSON.stringify([want, manual]);
+    const was = last.current;
+    if (frozen && was?.asked === asked) return [was.plan, asked];
+    const keep = (s: Sex) => (was?.want[s] === want[s] ? was.auto[s] : []);
+    const plan = planTags(tags, areas, (s) => count[s], pref, manual, avoid, { male: keep('male'), female: keep('female') });
+    const auto = (s: Sex) => plan[s].codes.filter((x) => !manual[s].includes(x));
+    last.current = { plan, want, asked, auto: { male: auto('male'), female: auto('female') } };
+    return [plan, asked];
+  }, [tags, areas, male, female, pref, manual, avoid, frozen]);
 }
 
 /**
@@ -49,6 +85,10 @@ export function useTagClaims(c: {
   serving: boolean;
   frozen: boolean;
   plan: IssuePlan;
+  /** 员工要的是什么（useKeptPlan） */
+  asked: string;
+  /** 第几张接待单：发完、清空就加一 */
+  orderNo: RefObject<number>;
   manual: Record<Sex, string[]>;
   by: HoldsByKey;
   avoid: AvoidTags;
@@ -108,27 +148,44 @@ export function useTagClaims(c: {
     },
   );
 
-  // 牌换了：会员、称呼、类型跟过去，说一句换成了哪张（人已经把牌拿在手上时要看到）
-  const was = useRef({ plan: c.plan, avoid: c.avoid });
-  useEffect(() => {
+  // 牌换了：会员、称呼、类型跟过去，说一句换成了哪张（人已经把牌拿在手上时要看到）。员工自己改了人数、换了区的不算
+  const was = useRef({ plan: c.plan, asked: c.asked });
+  const follow = () => {
+    const cur = latest.current;
     const prev = was.current;
-    was.current = { plan: c.plan, avoid: c.avoid };
-    if (prev.plan === c.plan) return;
+    was.current = { plan: cur.plan, asked: cur.asked };
+    if (prev.plan === cur.plan) return;
     const why = gave.current;
     gave.current = null;
-    if (prev.avoid === c.avoid && !why) return;
-    const moved = movedCodes(prev.plan, c.plan);
+    if (prev.asked !== cur.asked && !why) return;
+    const moved = movedCodes(prev.plan, cur.plan);
     if (!moved.size) return;
-    latest.current.carry(moved);
+    cur.carry(moved);
+    if (why === 'asked') return;
     const lost = [...moved.keys()];
-    const by = typeof why === 'object' && why ? why : c.by.get(lost[0]!)?.[0];
-    if (why !== 'asked')
-      latest.current.toast({
-        tone: 'info',
-        title: `手牌 ${lost.join('、')} 别处先拿去发了，这一单换成 ${[...moved.values()].join('、')}`,
-        body: by ? `${presenceWho(by)} 正在发；按接待单上的牌拿` : '按接待单上的牌拿',
-      });
-  }, [c.plan, c.avoid, c.by]);
+    const to = [...moved.values()].join('、');
+    const by = why ?? cur.by.get(lost[0]!)?.[0];
+    cur.toast(
+      by
+        ? { tone: 'info', title: `手牌 ${lost.join('、')} 别处先拿去发了，这一单换成 ${to}`, body: `${presenceWho(by)} 正在发；按接待单上的牌拿` }
+        : { tone: 'info', title: `手牌 ${lost.join('、')} 现在不能发了，这一单换成 ${to}`, body: '别处发走了、停用了或锁离线了；按接待单上的牌拿' },
+    );
+  };
+  const thawed = useRef(false);
+  useEffect(() => {
+    if (c.frozen) {
+      thawed.current = true;
+      return;
+    }
+    if (!thawed.current) return follow();
+    // 刚提交完：发成了的紧跟着就清这一单，这会儿看板上这几张已经在用，不是要换牌；等清完再看，没清的（被拒绝了）才算换了
+    thawed.current = false;
+    const no = c.orderNo.current;
+    const id = window.setTimeout(() => latest.current.orderNo.current === no && follow());
+    return () => window.clearTimeout(id);
+    // follow 读 latest，只跟着牌变、提交完跑
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [c.plan, c.asked, c.frozen]);
 
   // 接手的那几张（空牌不够时）：占到这一单发完、清空
   const forced = useRef<HoldHandle | null>(null);

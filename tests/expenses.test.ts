@@ -5,6 +5,7 @@ import { randomUUID } from 'node:crypto';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import { test } from './steps';
 import { ClaimInput, claimRequestHash } from '../src/server/modules/expenses';
+import { zonedTime } from '../src/shared/business-date';
 import { todayIn } from '../src/server/modules/inventory/common';
 import { createStaff } from '../src/server/modules/staff';
 import { seedInventoryDemo } from '../src/server/seed-inventory';
@@ -192,11 +193,19 @@ test('费用确认（8.2.12 B1：报销都要审批，不再登记即确认）',
     expect(list.body).not.toContain(small.body.claim.docNo);
     // 旧做法留下的（needs_approval = false 已确认）在清单里
     await ctx.sql`ALTER TABLE expense_claims DISABLE TRIGGER USER`;
-    await ctx.sql`UPDATE expense_claims SET needs_approval = false WHERE id = ${small.body.claim.id}`;
+    const atStore = (hour: number, minute: number) => zonedTime(today, hour, minute, ctx.config.timezone);
+    await ctx.sql`UPDATE expense_claims SET needs_approval = false, created_at = ${atStore(0, 30)}, confirmed_at = ${atStore(1, 5)} WHERE id = ${small.body.claim.id}`;
     await ctx.sql`ALTER TABLE expense_claims ENABLE TRIGGER USER`;
+    await ctx.sql`
+      INSERT INTO oa_approvals (template_id, template_code, template_name, fields, applicant_id, title, form, status, submitted_at, finished_at)
+      SELECT id, code, name, '[]'::jsonb, ${costerId}, '打车费', '{"amount": 3000}'::jsonb, 'approved', ${atStore(0, 40)}, ${atStore(0, 45)} FROM oa_approval_templates WHERE code = 'expense' LIMIT 1`;
     const list2 = await ctx.app.inject({ method: 'GET', url: '/api/erp/expenses/auto-approved', headers: { cookie: coster } });
     expect(list2.body).toContain(small.body.claim.docNo);
     expect(list2.body).toContain('登记即确认');
+    // 登记、通过的时间写门店时间：数据库会话的时区是 UTC 时，凌晨登记的会写成前一天傍晚
+    const row = (word: string) => list2.body.split('\n').find((x) => x.includes(word));
+    expect(row(small.body.claim.docNo)).toContain(`${today} 00:30,${today} 01:05`);
+    expect(row('打车费')).toContain(`${today} 00:40,${today} 00:45`);
   });
   await step('升级前带「登记时同时确认」提交、已入账没收到结果的：原样重提拿回原单，新登记照样拒绝', async () => {
     const body = {

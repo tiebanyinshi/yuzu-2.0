@@ -64,6 +64,8 @@ export function useRowPick(keys: readonly RowKey[], { scope = null, gone, wrap }
     /** 第几行；没选中为 -1 */
     row: rowAt(keys, cur, gone),
     pick: useCallback((row: number) => change((p) => (live.current.keys[row] === undefined ? p : { key: live.current.keys[row]!, row })), [change]),
+    /** 按是哪一条选；清单里暂时还没有的（刚办出来、还没取回来）先记着，见到以前没选中（配 gone: 'none'） */
+    pickKey: useCallback((key: RowKey) => change((p) => ({ key, row: live.current.keys.indexOf(key) >= 0 ? live.current.keys.indexOf(key) : p.row })), [change]),
     move: useCallback((by: 1 | -1) => change((p) => step(live.current.keys, p, live.current.gone, by, live.current.wrap)), [change]),
   };
 }

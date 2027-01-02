@@ -3,6 +3,7 @@ import { invalidateRevenue } from '../../lib/revenue';
 import { useQueryClient } from '@tanstack/react-query';
 import type { MemberDetail, OperationLookup, OperationResult } from '@shared/types';
 import { api, ApiError, isRejected, notSentAsRejection, UncertainError } from '../../lib/api';
+import { clearActionFailure } from '../../lib/actionFailure';
 import { PENDING_LABELS, PendingStoreError, removePending, savePending, setClaimed, setInFlight, type PendingOp, type PendingType } from '../../lib/pendingOps';
 import { qk } from '../../lib/queries';
 import { uuid } from '../../lib/utils';
@@ -84,6 +85,7 @@ export function useOperation(spec: OperationSpec) {
   const succeed = useCallback(
     (op: PendingOp | string, result: OperationResult, recovered: boolean) => {
       if (typeof op !== 'string') removePending(op);
+      clearActionFailure();
       unsettledRef.current.delete(typeof op === 'string' ? op : op.key);
       setState({ status: 'success', result, recovered });
       refreshAfter(result);
@@ -104,6 +106,7 @@ export function useOperation(spec: OperationSpec) {
   const voided = useCallback(
     (op: PendingOp) => {
       removePending(op);
+      clearActionFailure();
       unsettledRef.current.delete(op.key);
       reset();
       toast({ tone: 'info', title: `已作废这笔${PENDING_LABELS[op.type]}，没有入账`, body: '原请求即使稍后到达也不会入账，可以重新填写。' });
@@ -156,7 +159,7 @@ export function useOperation(spec: OperationSpec) {
       setState({ status: 'submitting' });
       setInFlight(op.key, true);
       try {
-        const result = await api.post<OperationResult>(op.url, op.body);
+        const result = await api.post<OperationResult>(op.url, op.body, resend ? { pendingRetry: true } : undefined);
         succeed(op, result, result.replayed);
       } catch (raw) {
         // 第一次提交被「连不上服务器、没发出去」挡下（8.1.3）：等同被明确拒绝，这笔没处理、填的内容还在；

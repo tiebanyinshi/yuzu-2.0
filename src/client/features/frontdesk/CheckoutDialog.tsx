@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useState } from 'react';
+import { useEffect, useMemo, useState, type KeyboardEvent as ReactKeyboardEvent } from 'react';
 import { Link } from 'react-router';
 import { invalidateRevenue, useBusinessToday } from '../../lib/revenue';
 import { useQuery, useQueryClient } from '@tanstack/react-query';
@@ -26,7 +26,7 @@ import { serverNowMs } from '../../lib/serverClock';
 import { useCan, useSession } from '../../lib/session';
 import { cn, formatTime } from '../../lib/utils';
 import { useResetOnOpen } from '../../lib/useResetOnOpen';
-import { useListKeys } from '../../lib/keymap';
+import { composing } from '../../lib/keymap';
 import { AuthorizeDialog } from '../../components/AuthorizeDialog';
 import { DateNav } from '../../components/DateNav';
 import { EmptyState } from '../../components/EmptyState';
@@ -35,6 +35,7 @@ import { Dialog } from '../../components/Overlay';
 import { useToast } from '../../components/Toast';
 import { Badge, Button, Input, Notice, Skeleton } from '../../components/ui';
 import { PrintButton } from '../print/PrintButton';
+import { useRowPick } from '../frontline/deskRowPick';
 import { RefundDrawerPicker } from '../shift/RefundDrawerPicker';
 import { NetPrintButton } from '../print/NetPrintButton';
 import { SHIFT_ERRORS, shiftKeys, ShiftGate, useShiftReady } from '../shift/ShiftGate';
@@ -84,7 +85,17 @@ export function CheckoutRecordsDialog({ open, onClose, focusId }: { open: boolea
   }, [focusId, today]);
   const sum = summary.data;
   const shown = useMemo(() => (list.data ?? []).filter((c) => checkoutMatches(c, find)), [list.data, find]);
-  const keys = useListKeys(shown.length, (i) => setOpenId(shown[i]!.id));
+  // 选中的记的是哪一张（内测复盘，2027-01-01）：看今天时 15 秒一取，别处刚结的插在最上面，记第几行的话回车打开的就是另一张
+  const at = useRowPick(
+    shown.map((c) => c.id),
+    { scope: `${date}|${find}`, gone: 'stay', wrap: true },
+  );
+  const onFindKey = (e: ReactKeyboardEvent) => {
+    if (composing(e) || !shown.length || !['ArrowDown', 'ArrowUp', 'Enter'].includes(e.key)) return;
+    e.preventDefault();
+    if (e.key === 'Enter') setOpenId(shown[at.row]!.id);
+    else at.move(e.key === 'ArrowDown' ? 1 : -1);
+  };
   return (
     <Dialog open={open} onClose={onClose} width="max-w-2xl" title="结账记录" description={`营业日 ${date} 的结账单（含当天反结账的）${isToday ? ' · 每 15 秒自动刷新' : ''}`}>
       {!openId && (
@@ -100,11 +111,8 @@ export function CheckoutRecordsDialog({ open, onClose, focusId }: { open: boolea
       {!openId && (list.data ?? []).length > 0 && (
         <Input
           value={find}
-          onChange={(e) => {
-            setFind(e.target.value);
-            keys.setActive(0);
-          }}
-          onKeyDown={keys.onKeyDown}
+          onChange={(e) => setFind(e.target.value)}
+          onKeyDown={onFindKey}
           className="mb-3"
           placeholder="搜牌号、单号后几位、金额（如 499）、经办人；↑↓ 选、回车打开"
           aria-label="搜结账单"
@@ -150,8 +158,8 @@ export function CheckoutRecordsDialog({ open, onClose, focusId }: { open: boolea
               <button
                 type="button"
                 onClick={() => setOpenId(c.id)}
-                onMouseEnter={() => keys.setActive(i)}
-                className={cn('flex w-full flex-wrap items-center gap-x-3 gap-y-1 px-4 py-3 text-left hover:bg-paper-2/60', find && i === keys.active && 'bg-pine-soft/60')}
+                onMouseEnter={() => at.pick(i)}
+                className={cn('flex w-full flex-wrap items-center gap-x-3 gap-y-1 px-4 py-3 text-left hover:bg-paper-2/60', find && i === at.row && 'bg-pine-soft/60')}
               >
                 <span className="num font-bold">{c.checkoutNo}</span>
                 <span className="num text-[13px] font-semibold text-ink-2">{[...(c.tagCodes ?? []), ...(c.tableNames ?? []).map((n) => `桌 ${n}`)].join('、')}</span>

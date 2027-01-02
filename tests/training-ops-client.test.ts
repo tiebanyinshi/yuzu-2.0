@@ -64,7 +64,7 @@ describe('sendTrainingOp', () => {
     expect(pending().map((x) => x.key)).toEqual(['e']);
     mocks.put.mockResolvedValueOnce({ ok: true });
     await expect(sendTrainingOp(op('e'))).resolves.toEqual({ ok: true });
-    expect(mocks.put).toHaveBeenLastCalledWith('/api/admin/training/folders/1', { name: '安保部', version: 1 });
+    expect(mocks.put).toHaveBeenLastCalledWith('/api/admin/training/folders/1', { name: '安保部', version: 1 }, { pendingRetry: true });
     expect(pending()).toEqual([]);
   });
   it('重提成功：删', async () => {

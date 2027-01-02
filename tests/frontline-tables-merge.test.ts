@@ -139,12 +139,15 @@ describe('拼台、挂账的单当成一张桌（T-M1、T-M9）', () => {
       expect(x.oldestWaitingAt).toBe('2026-12-03T10:20:00.000Z');
       expect(briefOf(detail({ pending: [], mergedInto: { sessionId: 9, tableName: 'A09' } }))).toMatchObject({ pendingDishes: 0, mergedInto: 9, oldestWaitingAt: null });
     });
-    await step('主单就是看板上那一桌；拼台的另一张换上它的开台；不在了回到主单', () => {
+    await step('主单就是看板上那一桌；拼台的另一张换上它的开台；不在了为 null，不拿主单顶上（内测复盘，2027-01-01）', () => {
       expect(billTile(a, null, parked, tables, null)).toBe(a);
       const s = billTile(a, { kind: 'shared', sessionId: 11 }, parked, tables, null)!;
       expect(s.id).toBe(1);
       expect(s.session).toMatchObject({ id: 11, sessionNo: 'KT11', guests: 3, guestLabel: '靠窗两位', amount: 5000 });
-      expect(billTile(a, { kind: 'shared', sessionId: 99 }, parked, tables, null)).toBe(a);
+      expect(billTile(a, { kind: 'shared', sessionId: 99 }, parked, tables, null)).toBeNull();
+      // 它自己成了主单的照跟；整桌都没单了的就是这张空桌
+      expect(billTile(a, { kind: 'shared', sessionId: 10 }, parked, tables, null)).toBe(a);
+      expect(billTile(b, { kind: 'shared', sessionId: 99 }, parked, tables, null)).toBe(b);
     });
     await step('挂账的：照原来那张桌（区域），明细取到了按明细；列表里没了为 null', () => {
       const p = billTile(null, { kind: 'parked', sessionId: 70 }, parked, tables, null)!;

@@ -85,7 +85,7 @@ import { sameJson } from '../lib/rule-settings';
 import { setTxTimeouts } from '../lib/tx';
 import { csvReply, toCsv } from '../lib/csv';
 import { issueBenefitCoupons, listTemplates } from './coupons';
-import { loadMembershipRules, projectedGrade, settleMemberDue } from './membership';
+import { loadMembershipRules, memberFamily, projectedGrade, settleMemberDue, upsBeforeRefund } from './membership';
 import { benefitState } from './member-trials';
 import { settledLeaveDiscounts } from './team-leave-discounts';
 import { GIFT_BENEFIT_CODE } from '@shared/trials';
@@ -178,40 +178,56 @@ async function grant(
 }
 
 /**
- * 券类：本期（本月、本年）还没发够的补上——应得 = 按会员现在的档阶取的张数，已发 = 本期发过的合计；降档不收回。
- * 去重键带「发完以后的应得累计」，几个进程同时发也只发一次
+ * 券类：本期（本月、本年）还没发够的补上——应得 = 按会员现在的档阶取的张数，已发 = 本期发过的合计（并进来的会员发过的也算，M79）；降档不收回。
+ * 去重键带「发完以后这位名下的累计」（没并过人的就是应得），几个进程同时发也只发一次
  */
 async function topUpPeriodic(tx: Tx, g: Grantee, reason: 'monthly' | 'top_up', benefits: BenefitDef[]): Promise<number> {
   const list = benefits.filter((b) => b.category === 'coupon' && (b.period === 'month' || b.period === 'year') && benefitEligible(b, g.grade, g.tier));
   if (!list.length) return 0;
   const keys = [periodKey('month', g.date)!, periodKey('year', g.date)!];
-  const rows = await tx<{ benefitId: number; periodKey: string; n: number }[]>`
-    SELECT benefit_id, period_key, sum(quantity)::int AS n FROM benefit_grants
-    WHERE member_id = ${g.memberId} AND reason <> 'event' AND period_key IN ${tx(keys)} AND benefit_id IN ${tx(list.map((b) => b.id))}
+  const family = await memberFamily(tx, g.memberId);
+  const rows = await tx<{ benefitId: number; periodKey: string; n: number; own: number }[]>`
+    SELECT benefit_id, period_key, sum(quantity)::int AS n, coalesce(sum(quantity) FILTER (WHERE member_id = ${g.memberId}), 0)::int AS own
+    FROM benefit_grants
+    WHERE member_id IN ${tx(family)} AND reason <> 'event' AND period_key IN ${tx(keys)} AND benefit_id IN ${tx(list.map((b) => b.id))}
     GROUP BY benefit_id, period_key`;
   let total = 0;
   for (const b of list) {
     const pk = periodKey(b.period, g.date)!;
     const target = Math.min(MAX_BENEFIT_COUPONS, benefitQuantity(b, g.grade, g.tier) ?? 0);
-    const granted = rows.find((r) => Number(r.benefitId) === b.id && r.periodKey === pk)?.n ?? 0;
+    const got = rows.find((r) => Number(r.benefitId) === b.id && r.periodKey === pk);
+    const granted = got?.n ?? 0;
     if (target <= granted) continue;
+    // 记这位名下的累计：自检按会员核对「发的合计 = 最大的累计」，来源会员发过的记在来源名下，不能混进来
+    const cumulative = (got?.own ?? 0) + target - granted;
     total += await grant(tx, b, g, {
       reason,
       quantity: target - granted,
       periodKey: pk,
-      target,
+      target: cumulative,
       eventKey: null,
-      dedupeKey: `benefit:${b.id}:${g.memberId}:${pk}:q${target}`,
+      dedupeKey: `benefit:${b.id}:${g.memberId}:${pk}:q${cumulative}`,
     });
   }
   return total;
 }
 
-/** 事件礼：这个事件的、会员够格的每一项各发一次（事件键去重） */
+/** 这个事件里并进来的会员已经发过哪几项（M79：同一个人今年的生日礼、这个节日、这个月的挑战只发一次）；没并过人的是空的 */
+async function grantedToMerged(db: Db, memberId: number, eventKey: string): Promise<Set<number>> {
+  const merged = (await memberFamily(db, memberId)).filter((id) => id !== memberId);
+  if (!merged.length) return new Set();
+  const rows = await db<{ benefitId: number }[]>`SELECT DISTINCT benefit_id FROM benefit_grants WHERE member_id IN ${db(merged)} AND event_key = ${eventKey}`;
+  return new Set(rows.map((r) => Number(r.benefitId)));
+}
+
+/** 事件礼：这个事件的、会员够格的每一项各发一次（事件键去重；并进来的会员发过的不再发） */
 async function grantEvent(tx: Tx, g: Grantee, event: BenefitEvent, eventKey: string, benefits: BenefitDef[]): Promise<number> {
+  const list = benefits.filter((b) => b.category === 'event' && b.events.includes(event) && benefitEligible(b, g.grade, g.tier));
+  if (!list.length) return 0;
+  const merged = await grantedToMerged(tx, g.memberId, eventKey);
   let total = 0;
-  for (const b of benefits) {
-    if (b.category !== 'event' || !b.events.includes(event) || !benefitEligible(b, g.grade, g.tier)) continue;
+  for (const b of list) {
+    if (merged.has(b.id)) continue;
     const quantity = Math.min(MAX_BENEFIT_COUPONS, benefitQuantity(b, g.grade, g.tier) ?? 0);
     if (quantity < 1) continue;
     total += await grant(tx, b, g, { reason: 'event', quantity, periodKey: null, target: null, eventKey, dedupeKey: `benefit:${b.id}:${g.memberId}:${eventKey}` });
@@ -266,6 +282,31 @@ async function grantDue(tx: Tx, g: Grantee, reason: 'monthly' | 'top_up', benefi
   return (await topUpPeriodic(tx, g, reason, benefits)) + (await grantBirthday(tx, g, benefits)) + (await grantFestivals(tx, g, benefits));
 }
 
+/**
+ * 充值升到 grades 这几档时，升级礼里哪几项以前发过、这次不再发（店主 2027-01-02，JD9）：因退储值掉了档、又充回这一档或更低的档，
+ * 一充一退不能每轮拿一份。到期没保住降下来再升的、升到比以前更高的新档照旧发（upsBeforeRefund 只给掉档以前那一段的充值升档）；
+ * 那次升档其实没发成的（权益还没发布、模板停着）也照旧发。返回这几档里要写明的，没有的为空
+ */
+export async function upgradeGiftRepeats(db: Db, memberId: number, grades: number[]): Promise<{ grade: number; benefitIds: number[]; text: string }[]> {
+  const ups = await upsBeforeRefund(db, memberId);
+  if (!ups.length) return [];
+  const gifts = (await publishedForGrants(db)).filter((b) => b.category === 'event' && b.events.includes('grade_up'));
+  if (!gifts.length) return [];
+  const keyOf = (eventId: number) => `grade_up:e${eventId}`;
+  const given = await db<{ benefitId: number; eventKey: string }[]>`
+    SELECT benefit_id, event_key FROM benefit_grants
+    WHERE member_id IN ${db([...new Set(ups.map((u) => u.memberId))])} AND event_key IN ${db(ups.map((u) => keyOf(u.eventId)))}`;
+  return grades.flatMap((grade) => {
+    const keys = new Set(ups.filter((u) => u.toGrade >= grade).map((u) => keyOf(u.eventId)));
+    const due = gifts.filter((b) => benefitEligible(b, grade, 0) && (benefitQuantity(b, grade, 0) ?? 0) > 0);
+    const again = due.filter((b) => given.some((g) => Number(g.benefitId) === b.id && keys.has(g.eventKey)));
+    if (!again.length) return [];
+    // 每升一档送几样、只发过其中几样的，写明是哪几样
+    const text = again.length === due.length ? '这一档的升级礼已经发过，这次不再发' : `升级礼里的「${again.map((b) => b.name).join('」「')}」已经发过，这次不再发`.slice(0, 200);
+    return [{ grade, benefitIds: again.map((b) => b.id), text }];
+  });
+}
+
 const EVENT_OF_KIND: Partial<Record<GradeEventKind, BenefitEvent>> = { recharge_up: 'grade_up', spend_up: 'tier_up', retain: 'retain', grace_retain: 'retain' };
 
 /**
@@ -276,14 +317,19 @@ const EVENT_OF_KIND: Partial<Record<GradeEventKind, BenefitEvent>> = { recharge_
  * deferPeriodic：停机后补跑到期、一次连走几步时（例如补充期开始、接着降档），中间那几步只发事件礼（保级礼按那次保级），
  * 其余留到最后一步之后按处理完的状态补（onDueSettled）：中间的档阶早就过去了，按它发的券降档后也收不回
  * （Codex 自动审查 98806a3）
+ *
+ * giftGiven：退储值掉档又充回来、以前发过的升级礼（upgradeGiftRepeats，JD9），这次跳过；别的权益照常
  */
-export async function onGradeChanged(tx: Tx, o: { memberId: number; kind: GradeEventKind; eventId: number; date: string; to: GradeState; staffId: number | null; deferPeriodic?: boolean }) {
+export async function onGradeChanged(
+  tx: Tx,
+  o: { memberId: number; kind: GradeEventKind; eventId: number; date: string; to: GradeState; staffId: number | null; deferPeriodic?: boolean; giftGiven?: number[] },
+) {
   const benefits = await publishedForGrants(tx);
   if (!benefits.length) return;
   const g = await granteeOf(tx, o.memberId, o.date, o.staffId);
   if (!g) return;
   const event = EVENT_OF_KIND[o.kind];
-  if (event) await grantEvent(tx, g, event, `${event}:e${o.eventId}`, benefits);
+  if (event) await grantEvent(tx, g, event, `${event}:e${o.eventId}`, o.giftGiven ? benefits.filter((b) => !o.giftGiven!.includes(b.id)) : benefits);
   if (!o.deferPeriodic) await grantDue(tx, g, 'top_up', benefits);
 }
 
@@ -468,6 +514,8 @@ export async function runVisitChallenges(deps: Pick<Deps, 'sql' | 'config'>, now
       GROUP BY v.member_id HAVING count(DISTINCT c.business_date) >= ${b.visitTarget!}
       ORDER BY v.member_id`;
     for (const { memberId } of due) {
+      // 并进来的会员这个月送过了：不用每分钟为他开一个空事务
+      if ((await grantedToMerged(sql, Number(memberId), eventKey)).has(b.id)) continue;
       const n = await sql.begin(async (tx) => {
         await setTxTimeouts(tx);
         await tx`SELECT id FROM members WHERE id = ${memberId} FOR UPDATE`;
@@ -984,16 +1032,18 @@ export async function memberBenefits(db: Db, memberId: number, date: string): Pr
   const defs = await db<(BenefitDef & { templateName: string | null })[]>`
     SELECT ${DEF_COLUMNS(db)}, t.name AS template_name FROM benefits b LEFT JOIN coupon_templates t ON t.id = b.template_id
     WHERE b.status = 'published' ORDER BY b.sort_order, b.id`;
+  // 已发几张、已用几次连并进来的会员一起数（M79），与发放、登记时的核对同一口径；能用几张只数这位自己名下的（旧档案上的券结账用不了）
+  const family = await memberFamily(db, memberId);
   const grants = await db<{ benefitId: number; reason: BenefitGrantReason; periodKey: string | null; quantity: number; businessDate: string; available: number }[]>`
     SELECT g.benefit_id, g.reason, g.period_key, g.quantity, g.business_date,
-           (SELECT count(*)::int FROM coupons c WHERE c.issue_id = g.coupon_issue_id AND c.status = 'available'
-              AND c.valid_from <= ${date} AND c.valid_to >= ${date}) AS available
-    FROM benefit_grants g WHERE g.member_id = ${memberId}`;
+           CASE WHEN g.member_id = ${memberId} THEN (SELECT count(*)::int FROM coupons c WHERE c.issue_id = g.coupon_issue_id AND c.status = 'available'
+              AND c.valid_from <= ${date} AND c.valid_to >= ${date}) ELSE 0 END AS available
+    FROM benefit_grants g WHERE g.member_id IN ${db(family)}`;
   // 设了次数的按这一期数；不计次的数本月登记了几次
   const uses = await db<{ benefitId: number; periodKey: string | null; n: number; monthN: number }[]>`
     SELECT benefit_id, period_key, sum(quantity)::int AS n,
            coalesce(sum(quantity) FILTER (WHERE business_date >= ${`${date.slice(0, 7)}-01`}), 0)::int AS month_n
-    FROM benefit_uses WHERE member_id = ${memberId} AND status = 'active' GROUP BY 1, 2`;
+    FROM benefit_uses WHERE member_id IN ${db(family)} AND status = 'active' GROUP BY 1, 2`;
   // 会员挑战（v0.7.28）：本月到店几天（有结账的营业日，一天算一次）
   const visitDays = defs.some((d) => d.events.includes('monthly_visits')) ? await monthVisitDays(db, memberId, date) : 0;
   const items: MemberBenefitItem[] = [];
@@ -1049,8 +1099,8 @@ export async function memberBenefits(db: Db, memberId: number, date: string): Pr
     const b = defs.find((d) => Number(d.id) === y.benefitId)!;
     return stateRank(a.startGrade!, a.startTier) - stateRank(b.startGrade!, b.startTier);
   });
-  const recentGrants = await db<BenefitGrantRow[]>`${GRANT_SELECT(db)} WHERE g.member_id = ${memberId} ORDER BY g.id DESC LIMIT 30`;
-  const recentUses = await db<BenefitUseRow[]>`${USE_SELECT(db)} WHERE u.member_id = ${memberId} ORDER BY u.id DESC LIMIT 30`;
+  const recentGrants = await db<BenefitGrantRow[]>`${GRANT_SELECT(db)} WHERE g.member_id IN ${db(family)} ORDER BY g.id DESC LIMIT 30`;
+  const recentUses = await db<BenefitUseRow[]>`${USE_SELECT(db)} WHERE u.member_id IN ${db(family)} ORDER BY u.id DESC LIMIT 30`;
   return {
     memberId,
     today: date,
@@ -1145,16 +1195,21 @@ export async function registerBenefitUse(deps: Deps, memberId: number, raw: unkn
     const limit = b.period === 'none' ? null : benefitQuantity(b, st.grade, st.tier);
     const pk = limit === null ? null : periodKey(b.period, date);
     if (limit !== null) {
-      const [used] = await tx<{ n: number }[]>`
-          SELECT coalesce(sum(quantity), 0)::int AS n FROM benefit_uses
-          WHERE member_id = ${memberId} AND benefit_id = ${b.id} AND period_key = ${pk} AND status = 'active'`;
+      // 并进来的会员这一期用过的也算（M79），与「本月可享」写的已用次数同一口径；提示里写明，不然前台看这份档案没用过
+      const [used] = await tx<{ n: number; merged: number }[]>`
+          SELECT coalesce(sum(quantity), 0)::int AS n, coalesce(sum(quantity) FILTER (WHERE member_id <> ${memberId}), 0)::int AS merged FROM benefit_uses
+          WHERE member_id IN ${tx(await memberFamily(tx, memberId))} AND benefit_id = ${b.id} AND period_key = ${pk} AND status = 'active'`;
       if (used!.n + input.quantity > limit) {
         const span = b.period === 'day' ? '今天' : b.period === 'month' ? '本月' : '今年';
-        if (b.parking) throw unprocessable('BENEFIT_LIMIT', `「${b.name}」每个营业日一次，这位会员今天已经登记过了`, { used: used!.n, limit });
-        throw unprocessable('BENEFIT_LIMIT', `「${b.name}」${span}已用 ${used!.n} 次，上限 ${limit} 次${used!.n < limit ? `，最多还能登记 ${limit - used!.n} 次` : '，已经用完'}`, {
-          used: used!.n,
-          limit,
-        });
+        if (b.parking) throw unprocessable('BENEFIT_LIMIT', `「${b.name}」每个营业日一次，这位会员今天已经登记过了${used!.merged ? '（合并过来的档案登记的）' : ''}`, { used: used!.n, limit });
+        throw unprocessable(
+          'BENEFIT_LIMIT',
+          `「${b.name}」${span}已用 ${used!.n} 次${used!.merged ? `（含合并过来的档案用的 ${used!.merged} 次）` : ''}，上限 ${limit} 次${used!.n < limit ? `，最多还能登记 ${limit - used!.n} 次` : '，已经用完'}`,
+          {
+            used: used!.n,
+            limit,
+          },
+        );
       }
     }
     const [row] = await tx<{ id: number }[]>`

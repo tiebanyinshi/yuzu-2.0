@@ -3,7 +3,7 @@
 //   ② WCP 后台关联技师 ↔ 员工账号（technicians.staff_id）与设置读写；
 //   ③ 一人一机绑定（一账号仅一台、一机仅一人）、未绑定/设备不匹配拦截（DEVICE_UNBOUND / DEVICE_MISMATCH）；
 //   ④ 小程序换机审批全流程：提交（幂等）→ 撤回 → 重提 → 保健部/人事负责人审批通过 → 自动解绑旧机绑定新机、踢掉旧会话、发通知；驳回必填原因；
-//   ⑤ 预约订单接钟确认闭环：钟房新建预约自动推送至技师手机端 → 技师本人确认接钟推进至 ready 并推送回执回钟房等待客人到来；婉拒必填原因并允许钟房重推；他人不能代确认；
+//   ⑤ 预约订单接钟确认闭环（发给技师的「预计」写门店时间的日子和钟点）：钟房新建预约自动推送至技师手机端 → 技师本人确认接钟推进至 ready 并推送回执回钟房等待客人到来；婉拒必填原因并允许钟房重推；他人不能代确认；
 //   ⑥ 本人钟单、实时收派钟提醒（clockroom logEvent 钩子）、只读提成明细（与 commission.ts 同口径）及提成申诉提交与后台复核。
 
 import { randomUUID } from 'node:crypto';
@@ -283,6 +283,9 @@ test('一人一机绑定与小程序换机审批', async ({ step }) => {
 });
 
 test('预约接钟确认闭环、钟单、收派钟提醒与提成申诉', async ({ step }) => {
+  /** 发给这位技师的「待确认接钟」通知正文（同一张预约没读的只更新那一条） */
+  const pushedTo = async (staffId: number) =>
+    (await ctx.sql<{ body: string }[]>`SELECT body FROM oa_notifications WHERE staff_id = ${staffId} AND ref_type = 'tech_booking_push' ORDER BY id`).map((n) => n.body);
   await step('钟房建单推送技师 → 技师婉拒回传 → 钟房重推 → 技师本人确认回传钟房等待客人到来（他人不可代确认）', async () => {
     // 定在明天营业日的 14:00：「现在 + 2 小时」北京时间晚上 10 点以后跑会落到预约时段（11:00–02:00）外被拒（#581 列车 23:26 撞上）
     const tomorrow = new Date(Date.parse(`${today}T00:00:00Z`) + 86_400_000).toISOString().slice(0, 10);
@@ -300,6 +303,9 @@ test('预约接钟确认闭环、钟单、收派钟提醒与提成申诉', async
     expect(created.status, JSON.stringify(created.body)).toBe(200);
     expect(created.body.techConfirmStatus).toBe('pending');
     expect(created.body.stage).toBe('accepting');
+    // 通知里的「预计」是门店时间的日子和钟点（UTC 的钟点差 8 小时，约在明天也要看得出来）
+    const expected = `预计 ${Number(tomorrow.slice(5, 7))}月${Number(tomorrow.slice(8))}日 14:00`;
+    expect(await pushedTo(tech1StaffId)).toEqual([expect.stringContaining(expected)]);
 
     // 技师 2 不能越权确认技师 1 的预约
     const otherTry = await mobileApi(tech2Cookie, 'POST', `/api/tech-mobile/bookings/${created.body.id}/confirm`, { key: DEV_2 }, { clientKey: randomUUID(), expectedVersion: created.body.version });
@@ -373,6 +379,7 @@ test('预约接钟确认闭环、钟单、收派钟提醒与提成申诉', async
       technicianId: tech2Id,
     });
     expect(reassigned.status, JSON.stringify(reassigned.body)).toBe(200);
+    expect(await pushedTo(tech2StaffId)).toEqual([expect.stringContaining(expected)]);
     const tech2List = await mobileApi<{ bookings: TechMobileBookingItem[] }>(tech2Cookie, 'GET', '/api/tech-mobile/bookings?filter=pending', { key: DEV_2 });
     expect(tech2List.status).toBe(200);
     const reassignedRow = tech2List.body.bookings.find((b) => b.id === created.body.id)!;

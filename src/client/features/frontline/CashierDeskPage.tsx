@@ -15,7 +15,7 @@ import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } fr
 import { Navigate, useNavigate, useSearchParams } from 'react-router';
 import { DeskPending } from './DeskPending';
 import { useQueryClient } from '@tanstack/react-query';
-import { matchTags, normalizeTagCode, uniqueTagMatch, ZONE_LABELS, type BoardTag, type VisitDetail } from '@shared/frontdesk';
+import { normalizeTagCode, ZONE_LABELS, type BoardTag, type VisitDetail } from '@shared/frontdesk';
 import { isPosRef, type CheckoutDetail } from '@shared/checkout';
 import { pendingGuests } from '@shared/guest-pending';
 import { scanPayUsable } from '@shared/integrations';
@@ -74,6 +74,8 @@ import { useCashierMember, useServerPayBy } from './cashierDeskMember';
 import { usePayByLeave } from './cashierDeskPayByLeave';
 import { withPins } from './deskMember';
 import { useAskPick, useCashierDeskCard, useLaterFocus } from './cashierDeskCard';
+import { useTagPick } from './cashierDeskPick';
+import { useSubmitLatch } from './submitLatch';
 import { CashierDeskDialogs } from './CashierDeskDialogs';
 import { CashierDeskBanners } from './CashierDeskBanners';
 import { AWAY_PAY_OFF, AWAY_WALLET_HINT, awayPayRows, useAwayPayPlan, useAwayRequest, useCashierDeskAway } from './cashierDeskAway';
@@ -101,7 +103,6 @@ export function CashierDeskPage() {
 
   const [q, setQ] = useState('');
   const [cmd, setCmd] = useState('');
-  const [cursor, setCursor] = useState(0);
   const [tab, setTab] = useState<MidTab>('lines');
   /** 明细行：选中的那一行、正在做单项操作的那一行 */
   const [lineId, setLineId] = useState<number | null>(null);
@@ -165,9 +166,7 @@ export function CashierDeskPage() {
   const tags = board.data?.tags ?? [];
   const inStore = useMemo(() => tags.filter((t) => t.visit), [tags]);
   const leftTeams = useLeftTeamGroups();
-  const matches = useMemo(() => (q ? matchTags(inStore, q) : []), [inStore, q]);
-  const unique = useMemo(() => (q ? uniqueTagMatch(inStore, q) : null), [inStore, q]);
-  const primary: BoardTag | undefined = matches[Math.min(cursor, matches.length - 1)] ?? unique ?? undefined;
+  const tagPick = useTagPick(inStore, q); // 敲的牌号对上哪几张、选中哪张（cashierDeskPick.ts）
   const { stale, mark: markSettled } = useNextGate(visit, !result); // 前台体验 09：下一位的资料是结账前取的就先不显示（cashierDeskTeam.ts）
   const v = visit.data && visit.data.id === selectedId && !stale ? visit.data : null;
   const gate = billGate({ id: !v && (visit.isPending || stale) ? selectedId : null, tags, toast }); // 牌点开了、账还没取回来：对着账办的键当场说一句（#638）
@@ -175,13 +174,14 @@ export function CashierDeskPage() {
 
   const select = useCallback(
     (id: number | null) => {
+      tagPick.opening.drop();
       const next = new URLSearchParams(params);
       if (id) next.set('v', String(id));
       else next.delete('v');
       // 地址的改动默认放在过渡里晚一帧才画：同一下清掉的敲字、选中的行先画出来，左栏会闪一帧在店手牌、选中跳到上一张的第一行
       setParams(next, { replace: true, flushSync: true });
     },
-    [params, setParams],
+    [params, setParams, tagPick.opening],
   );
 
   // 团队手牌：同组在店的手牌（没有同行的就只有自己）。默认都勾上；在同组里切换手牌不清掉勾选，换了一组才重来。
@@ -332,7 +332,7 @@ export function CashierDeskPage() {
     if (shiftReady.ready) window.setTimeout(() => autoFocusField(inputRef.current), 30); // 未开班时由备用金框接住输入，不能再抢回金额框
   };
   useCashierDeskResume({ selectedId, v, open, ticked: opened, paying, startPay, setRecordsId }); // 带着 resume 过来（cashierDeskResume.ts）
-  const submit = async () => {
+  const settleNow = async () => {
     if (paying && !awayPlan && preview.isFetching) return setPayNote(RECOUNT_NOTE);
     if (!ready || (!p && !awayPlan)) return void notifyOverPaid(paying ? pay.remaining : null, toast);
     // 核对清单里还要确认的（没上钟的钟单、找零特别大多半敲错了一位）：回车一项项确认，就写在核对清单里（SY 第二批，cashierDeskPreSettle.ts）
@@ -391,6 +391,9 @@ export function CashierDeskPage() {
     });
     if (detail) finish(detail, snapshot);
   };
+  const settling = useSubmitLatch();
+  // 问消费密码、凭证要先查一下，这会儿连按两下回车原来会发两笔、办成以后又弹没办成（内测复盘，2027-01-01）：整段做完才认下一下
+  const submit = () => settling.run(settleNow);
   const finish = (detail: CheckoutDetail, direct?: CheckoutSnapshot) => {
     const saved = submitted.current;
     const pending = op.pending;
@@ -773,7 +776,6 @@ export function CashierDeskPage() {
   /** 结账中又滴了一张牌：同组的切过去；不在这次结账里的在店手牌加进这次结账（只这一单一起结，不改同行分组；需求方 2026-12-01） */
   const addScanned = (t: BoardTag) => {
     setQ('');
-    setCursor(0);
     if (!t.visit) return toast({ tone: 'error', title: `手牌 ${t.code} 不在店`, body: '没登记或已经结账' });
     const mate = mates.find((m) => m.visitId === t.visit!.id);
     if (mate?.merged) return toast({ tone: 'info', title: `手牌 ${t.code} 已经加进这次结账了` });
@@ -818,7 +820,6 @@ export function CashierDeskPage() {
     setLookup(null);
     setRiskOnly(false);
     setQ('');
-    setCursor(0);
     setCompleted(null);
     setSupplement(null);
     if (t.visit) select(t.visit.id);
@@ -975,7 +976,6 @@ export function CashierDeskPage() {
         } else {
           setItemQ('');
           setQ((x) => normalizeTagCode(x + e.key));
-          setCursor(0);
         }
       } else if (e.key === 'Tab' && mates.length > 1 && v) {
         e.preventDefault();
@@ -1067,7 +1067,7 @@ export function CashierDeskPage() {
   const { onSearchChange, onSearchKeyDown } = deskSearchHandlers(
     { ask, askPick, askDone, askEnter, setAskText, setAskCur, paying, payStep, payMs, payIdx, setPayM, setPayText, payGo, payEsc },
     { cmd, setCmd, cmdMatches, setCmdCur, cmdPick, runCmd, itemQ, setItemQ, setItemCur, itemPick, itemMatches, addItem },
-    { q, setQ, setCursor, matches, primary, inStore, board, histRows, v, open, result, addScanned, openTag, setLookup, setRiskOnly, goTab, toast, inputRef, navigate },
+    { q, setQ, tagPick, board, histRows, v, open, result, addScanned, openTag, setLookup, setRiskOnly, goTab, toast, inputRef, navigate },
   );
   const field: DeskField = { inputRef, onChange: onSearchChange, onKeyDown: onSearchKeyDown, value: ask ? askText : paying ? payText : cmd || itemQ || q, ask, paying, payStep, payRemain, payMethod }; // 收款时画在结账区（SY 第二批）
 
@@ -1169,8 +1169,9 @@ export function CashierDeskPage() {
   useCashierDeskCard({
     desk: { ask, board, v, open, result, histRows, mates, payIds, payByMap, codeOf, locked: op.locked, teamKey },
     gate: { payStep, swapDlg, ticketDlg, toolDlg: finding || giftDlg || moveDlg || roomDlg || !!tool, recordsId, paying, lineOp: !!lineOp, supplement: !!supplement && !!open },
-    snap: { q, cmd, itemQ, askText, payText, cursor, itemCur },
-    set: { setQ, setCmd, setItemQ, setAskText, setPayText, setCursor, setItemCur },
+    opening: tagPick.opening,
+    snap: { q, cmd, itemQ, askText, payText, picked: tagPick.primary?.code ?? null, itemCur },
+    set: { setQ, setCmd, setItemQ, setAskText, setPayText, setPicked: tagPick.restore, setItemCur },
     act: { askDone, askPick, toast, refresh, nextGuest, setLookup, setRiskOnly, goTab, inputRef, setLineId, select, addScanned, openTag, payScanned },
   });
 
@@ -1247,11 +1248,11 @@ export function CashierDeskPage() {
           nowAmount={nowAmount}
           deposits={(skipIds.length > 0 ? allPreview.data : p)?.deposits}
           board={board}
-          matches={matches}
+          matches={tagPick.matches}
           inStore={inStore}
           openTag={openTag}
-          primary={primary}
-          cursor={cursor}
+          primary={tagPick.primary}
+          cursor={tagPick.cursor}
           now={now}
           onDrop={dropGroup}
           dropArmed={dropArmed}

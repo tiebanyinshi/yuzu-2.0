@@ -338,7 +338,7 @@ export function DetailBox({
   const servedCount = activeLines.length - pendingCount;
   const showPendingToggle = pendingCount > 0 && servedCount > 0;
   const filtered = lines && onlyPending && showPendingToggle ? lines.map((l, idx) => ({ l, idx })).filter(({ l }) => !l.voided && l.pending) : lines ? lines.map((l, idx) => ({ l, idx })) : null;
-  const selectedLine = lines && lines.length > 0 ? lines[Math.min(cur, lines.length - 1)] : null;
+  const selectedLine = lines?.[cur] ?? null;
 
   return (
     <div className={cn(SIDE_BOX, 'flex flex-col gap-2.5')} data-testid="tables-detail">

@@ -168,7 +168,11 @@ export function LeisureDeskPage() {
   const current = type && types.includes(type) ? type : (types[0] ?? '');
   const spaces = all.filter((s) => s.businessType === current);
   const [selId, setSelId] = useState<number | null>(null);
+  // 退回第一条：台位是后台建的，一类里的先后不随开台、结束变
   const sel = spaces.find((s) => s.id === selId) ?? spaces[0] ?? null;
+  /** 现在停在哪一类、哪一台：开台回来时还在原处才换到刚开的那台 */
+  const at = useRef('');
+  at.current = `${current}:${sel?.id ?? ''}`;
   const [text, setText] = useState('');
   const [recent, setRecent] = useState<Recent | null>(null);
   /** 平板竖屏 / 窄屏（< 1024px）右侧抽屉是否打开 */
@@ -392,6 +396,7 @@ export function LeisureDeskPage() {
       toast({ tone: 'error', title: why, body: '还没开台：重新写备注，或直接回车不写' });
     }
     await focusOn(t.id, null);
+    const from = at.current;
     const u = await live.current.open.submit((key) => ({
       url: '/api/usages',
       body: { clientKey: key, spaceId: t.id, tagCode: tag, guests: 1, note, ...(useReserved ? { useReserved: true } : {}) },
@@ -402,7 +407,7 @@ export function LeisureDeskPage() {
     if (!u) return;
     forceAsk.current.delete(t.id);
     refresh(u);
-    locate(t);
+    if (at.current === from) locate(t);
     say(
       `${u.spaceCode} 开台了：手牌 ${u.tagCode}，从 ${formatTime(u.openedAt)} 开始计时`,
       [
@@ -454,6 +459,8 @@ export function LeisureDeskPage() {
         { label: '撤单（开错了）', sub: '写原因，不收费', value: 'cancel' },
         { label: '先不结束', value: 'no' },
       ],
+      // 空着回车就停表挂账：上一下回车连按过来的不算（内测复盘，2027-01-01）
+      settle: true,
     });
     if (v === 'cancel') return cancelFlow(s);
     if (v !== 'end') return;
@@ -585,6 +592,8 @@ export function LeisureDeskPage() {
   };
   const enter = async () => {
     if (kit.ask) return kit.enter();
+    // 开台、结束、撤单还没回来：多按的回车不落到正选着的那一台上——那是别的客人在用的，再一下就结束计时挂了房费（内测复盘，2027-01-01）
+    if (flowTag.current) return no('上一步还在提交，等它回来', '「刚刚」写了结果再按');
     const raw = text.trim();
     if (raw) {
       setText('');

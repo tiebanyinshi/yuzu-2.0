@@ -87,6 +87,9 @@ async function ownerRequest(): Promise<APIRequestContext> {
 }
 // 主流程是按厨房屏上开始做、做好写的（SM22 起厨房屏默认停用）：临时启用，跑完恢复
 let restoreScreen: ((api?: APIRequestContext) => Promise<void>) | null = null;
+// 看板是定时取的：用例结束时常有一次还在路上，拦截随页面关掉就报「Response has been disposed」。先放开拦截
+test.afterEach(({ page }) => page.unrouteAll({ behavior: 'ignoreErrors' }));
+
 test.beforeAll(async () => {
   const api = await ownerRequest();
   const res = await api.get('/api/admin/dining');
@@ -672,7 +675,7 @@ async function tempShift(page: Page) {
 const tableIdOf = async (page: Page, name: string) => (await getJson<TablesBoard>(page, '/api/dining/tables')).tables.find((t) => t.name === name)!.id;
 
 /** 接口开台（这几条核对的是 F8 之后的事，开台本身主流程已经核过） */
-async function openVia(page: Page, name: string, extra: { memberId?: number } = {}) {
+async function openVia(page: Page, name: string, extra: { memberId?: number; guestLabel?: string; share?: boolean } = {}) {
   return send<TableSessionDetail>(page, 'post', '/api/dining/tables/open', { clientKey: randomUUID(), tableId: await tableIdOf(page, name), guests: 2, guestLabel: 'E2E 照旧版', ...extra });
 }
 
@@ -1166,6 +1169,303 @@ test.describe('前端线 · 桌台（新版）· 照旧版补的（8.3.25）', (
         for (const c of coupons.filter((x) => x.state === 'available')) await send(page, 'post', `/api/coupons/${c.id}/void`, { reason: 'E2E 收拾' });
       }
       await closeShift();
+    }
+  });
+});
+
+// 内测复盘（2027-01-01）：看板自己变了、回话晚了，接着按的键不能落到别的桌、同桌别人的单上
+test.describe('前端线 · 桌台（新版）· 接着按键不落到别的桌、别的单上', () => {
+  test.beforeEach(({}, testInfo) => test.skip(testInfo.project.name !== '门店电脑', '会开台、点单、结账，只在门店电脑尺寸跑一次'));
+  test.setTimeout(120_000);
+
+  /** 收银在另一台机器上把这张单结了（人民币现金） */
+  async function settleVia(page: Page, ctx: Ctx, sessionId: number, amount: number) {
+    const body = { clientKey: randomUUID(), sessionIds: [sessionId], expectedTotal: amount, payments: amount ? [{ method: 'cash', amount, ref: '' }] : [], note: '' };
+    ctx.checkouts.push((await send<CheckoutDetail>(page, 'post', '/api/dining/tables/checkout', body)).id);
+  }
+
+  for (const picked of ['拼台的那张', '主单'] as const) {
+    test(`拼台的桌，选中${picked}，别处把它结了：不悄悄换成同桌另一拨的单，提示重选`, async ({ page }) => {
+      await login(page, 'linlan');
+      const ctx: Ctx = { tablesEnabled: null, visits: [], checkouts: [] };
+      const closeShift = await tempShift(page);
+      try {
+        await setUp(page, ctx);
+        const dish = await ensureDish(page, ctx);
+        const main = await openVia(page, C1, { guestLabel: '王先生' });
+        const shared = await openVia(page, C1, { guestLabel: '李小姐', share: true });
+        for (const s of [main, shared]) await orderVia(page, s.id, dish);
+        const [mine, name] = picked === '主单' ? [main, '王先生'] : [shared, '李小姐'];
+        await page.goto(NEW_URL);
+        await typeEnter(page, C1);
+        await page.getByTestId(`tables-bill-${mine.sessionNo}`).click();
+        await expect(page.getByTestId('tables-detail-guest')).toContainText(name);
+        await expect(page.getByTestId(`tables-line-${dish.name}`)).toHaveCount(1, { timeout: 25_000 });
+        await settleVia(page, ctx, mine.id, dish.price);
+        // 看板 10 秒取一次：只剩另一拨的那张单了
+        await expect(page.getByTestId('tables-bills')).toHaveCount(0, { timeout: 25_000 });
+        await page.keyboard.press('Enter');
+        await page.waitForTimeout(600);
+        await expect(page, '没有去给另一拨加菜').toHaveURL(new RegExp(`${NEW_URL}$`));
+        await expect(page.getByText('刚才选中的那张单已经不在这张桌上了').first()).toBeVisible();
+        await expect(page.getByTestId('tables-detail')).not.toContainText(formatYuan(dish.price));
+        // 自己再选一次，照常加菜
+        await typeEnter(page, C1);
+        await expect(page.getByTestId('tables-detail-guest')).toContainText(picked === '主单' ? '李小姐' : '王先生');
+      } finally {
+        await tearDown(page, ctx);
+        await closeShift();
+      }
+    });
+  }
+
+  test('拼台两拨先后在这一页结：结完一张谁也不选，剩下那张结完、桌还选着，按 F9 照常清台', async ({ page }) => {
+    await login(page, 'linlan');
+    const ctx: Ctx = { tablesEnabled: null, visits: [], checkouts: [] };
+    watchCheckouts(page, ctx);
+    const closeShift = await tempShift(page);
+    try {
+      await setUp(page, ctx);
+      const dish = await ensureDish(page, ctx);
+      const main = await openVia(page, C1, { guestLabel: '王先生' });
+      const shared = await openVia(page, C1, { guestLabel: '李小姐', share: true });
+      for (const s of [main, shared]) await orderVia(page, s.id, dish);
+      await page.goto(NEW_URL);
+      const recent = page.getByTestId('tables-recent');
+      await typeEnter(page, C1);
+      await page.getByTestId(`tables-bill-${shared.sessionNo}`).click();
+      await expect(page.getByTestId('tables-detail-guest')).toContainText('李小姐');
+      await expect(page.getByTestId(`tables-line-${dish.name}`)).toHaveCount(1, { timeout: 25_000 });
+      await more(page, /^1\s*结账/);
+      await pick(page, /人民币现金/);
+      await expect(recent).toContainText(`${C1} 拼台还有 1 拨没结`);
+      await page.keyboard.press('Enter');
+      await page.waitForTimeout(600);
+      await expect(page, '没有去给主单加菜').toHaveURL(new RegExp(`${NEW_URL}$`));
+      expect((await getJson<TableSessionDetail>(page, `/api/dining/tables/sessions/${main.id}`)).status).toBe('open');
+
+      await typeEnter(page, C1);
+      await expect(page.getByTestId('tables-detail-guest')).toContainText('王先生');
+      await more(page, /^1\s*结账/);
+      await pick(page, /人民币现金/);
+      await expect(recent).toContainText('收拾好按 F9 清台');
+      await page.keyboard.press('F9');
+      await expect(recent).toContainText(`${C1} 已清台`);
+    } finally {
+      await tearDown(page, ctx);
+      await closeShift();
+    }
+  });
+
+  test('空桌按住回车不放：停在问几位，不会一路答完、开出一张没挂手牌的桌', async ({ page }) => {
+    await login(page, 'linlan');
+    const ctx: Ctx = { tablesEnabled: null, visits: [], checkouts: [] };
+    try {
+      await setUp(page, ctx);
+      await page.goto(NEW_URL);
+      const ask = page.getByTestId('tables-ask');
+      await typeEnter(page, T1);
+      await expect(ask).toContainText(`开台 ${T1}`);
+      await page.keyboard.press('Escape');
+      await expect(ask).not.toContainText(`开台 ${T1}`);
+      await expect(page.getByTestId('tables-detail')).toContainText(T1);
+      // 第二下起是系统自动重复的
+      for (let i = 0; i < 12; i++) {
+        await page.keyboard.down('Enter');
+        await page.waitForTimeout(60);
+      }
+      await page.keyboard.up('Enter');
+      await page.waitForTimeout(600);
+      expect(await sessionOf(page, T1), '桌没有开').toBeNull();
+      await expect(ask).toContainText('直接回车按 4 座');
+      await page.keyboard.press('Escape');
+    } finally {
+      await tearDown(page, ctx);
+    }
+  });
+
+  test('F5 改人数问着的时候，别处登记了会员、改了称呼：只改人数，会员和称呼还在', async ({ page }) => {
+    await login(page, 'linlan');
+    const ctx: Ctx = { tablesEnabled: null, visits: [], checkouts: [] };
+    try {
+      await setUp(page, ctx);
+      const member = await send<{ id: number }>(page, 'post', '/api/members', { name: `E2E 桌台会员${String(Date.now()).slice(-6)}`, phone: `191${String(Date.now()).slice(-8)}`, gender: 'male' });
+      const s = await openVia(page, C1);
+      const now = () => getJson<TableSessionDetail>(page, `/api/dining/tables/sessions/${s.id}`);
+      await page.goto(NEW_URL);
+      const ask = page.getByTestId('tables-ask');
+      await typeEnter(page, C1);
+      await page.keyboard.press('F5');
+      await expect(ask).toContainText('改人数');
+      await send(page, 'put', `/api/dining/tables/sessions/${s.id}`, { guests: 2, guestLabel: '张先生', memberId: member.id });
+      await typeEnter(page, '5');
+      await expect(ask).toContainText('桌台备注');
+      await page.keyboard.press('Enter');
+      await expect(ask).toContainText('称呼、会员');
+      await page.keyboard.press('Enter');
+      await expect(page.getByTestId('tables-recent')).toContainText(`${C1} 现在 5 位`);
+      expect(await now()).toMatchObject({ guests: 5, guestLabel: '张先生', member: { id: member.id } });
+
+      // 反过来：只登记称呼，别处刚改的人数不写回旧的
+      await page.keyboard.press('F5');
+      await expect(ask).toContainText('改人数');
+      await send(page, 'put', `/api/dining/tables/sessions/${s.id}`, { guests: 8, guestLabel: '张先生', memberId: member.id });
+      await page.keyboard.press('Enter');
+      await expect(ask).toContainText('桌台备注');
+      await page.keyboard.press('Enter');
+      await expect(ask).toContainText('称呼、会员');
+      await typeEnter(page, '靠窗');
+      await expect(page.getByTestId('tables-recent')).toContainText(`${C1} 现在 8 位`);
+      expect(await now()).toMatchObject({ guests: 8, guestLabel: '靠窗', member: { id: member.id } });
+    } finally {
+      await tearDown(page, ctx);
+    }
+  });
+
+  test('敲同组的牌号、看板还没回来就选了别的桌：回来以后还在自己选的那桌，只说牌在哪', async ({ page }) => {
+    await login(page, 'linlan');
+    const ctx: Ctx = { tablesEnabled: null, visits: [], checkouts: [] };
+    let release = async () => {};
+    try {
+      await setUp(page, ctx);
+      const tags = async () => (await getJson<{ tags: BoardTag[] }>(page, '/api/frontdesk/board')).tags;
+      const [main, other] = (await tags()).filter((t) => t.zone === 'male' && t.kind === 'normal' && t.active && !t.locked && !t.visit).reverse();
+      await send(page, 'post', '/api/frontdesk/checkins', { clientKey: randomUUID(), guests: [main!, other!].map((t) => ({ tagCode: t.code, zone: 'male', guestLabel: 'E2E前端线桌台' })) });
+      for (const t of await tags()) if (t.visit && [main!.code, other!.code].includes(t.code)) ctx.visits.push(t.visit.id);
+      await openVia(page, T1, { guestLabel: `主牌 ${main!.code}` });
+      await openVia(page, C1);
+      await page.goto(NEW_URL);
+      await expect(page.getByTestId(`tables-tile-${C1}`)).toHaveAttribute('data-state', 'open');
+      const title = page.getByTestId('tables-detail').locator('b').first();
+      release = await holdBoard(page, '/api/frontdesk/board');
+      await typeEnter(page, other!.code);
+      await typeEnter(page, C1);
+      await expect(title).toContainText(C1);
+      await release();
+      await expect(page.getByText(`手牌 ${other!.code} 在 ${T1}（同组的牌，主牌 ${main!.code}）`).first()).toBeVisible();
+      await page.waitForTimeout(300);
+      await expect(title).toContainText(C1);
+
+      // 没选别的桌：照旧跳到那一桌
+      await typeEnter(page, other!.code);
+      await expect(title).toContainText(T1);
+    } finally {
+      await release();
+      await tearDown(page, ctx);
+    }
+  });
+
+  test('结完账看板还没刷新就按 F9：认得已经结了，直接清台', async ({ page }) => {
+    await login(page, 'linlan');
+    const ctx: Ctx = { tablesEnabled: null, visits: [], checkouts: [] };
+    watchCheckouts(page, ctx);
+    const closeShift = await tempShift(page);
+    let release = async () => {};
+    try {
+      await setUp(page, ctx);
+      const dish = await ensureDish(page, ctx);
+      const s = await openVia(page, C1);
+      await orderVia(page, s.id, dish);
+      await page.goto(NEW_URL);
+      const ask = page.getByTestId('tables-ask');
+      const recent = page.getByTestId('tables-recent');
+      await typeEnter(page, C1);
+      await expect(page.getByTestId(`tables-line-${dish.name}`)).toBeVisible({ timeout: 25_000 });
+      await more(page, /^1\s*结账/);
+      await expect(ask).toContainText(`结账 · ${C1}`);
+      release = await holdBoard(page, '/api/dining/tables');
+      await pick(page, /人民币现金/);
+      await expect(recent).toContainText(`${C1} 已结账`);
+      await page.keyboard.press('F9');
+      await expect(recent).toContainText(`${C1} 已清台`);
+    } finally {
+      await release();
+      await tearDown(page, ctx);
+      await closeShift();
+    }
+  });
+
+  test('清完台看板还没刷新就按回车：认得已经清了，直接问几位', async ({ page }) => {
+    await login(page, 'linlan');
+    const ctx: Ctx = { tablesEnabled: null, visits: [], checkouts: [] };
+    const closeShift = await tempShift(page);
+    let release = async () => {};
+    try {
+      await setUp(page, ctx);
+      const dish = await ensureDish(page, ctx);
+      const s = await openVia(page, C1);
+      await orderVia(page, s.id, dish);
+      await settleVia(page, ctx, s.id, dish.price);
+      await page.goto(NEW_URL);
+      await expect(page.getByTestId(`tables-tile-${C1}`)).toHaveAttribute('data-state', 'dirty');
+      await typeEnter(page, C1);
+      await expect(page.getByTestId('tables-detail').locator('b').first()).toContainText(C1);
+      release = await holdBoard(page, '/api/dining/tables');
+      await page.keyboard.press('F9');
+      await expect(page.getByTestId('tables-recent')).toContainText(`${C1} 已清台`);
+      await page.keyboard.press('Enter');
+      await expect(page.getByTestId('tables-ask')).toContainText(`开台 ${C1}`);
+      await page.keyboard.press('Escape');
+    } finally {
+      await release();
+      await tearDown(page, ctx);
+      await closeShift();
+    }
+  });
+
+  test('转完台看板还没刷新就按回车：是给转过去的那桌加菜，不问几位', async ({ page }) => {
+    await login(page, 'linlan');
+    const ctx: Ctx = { tablesEnabled: null, visits: [], checkouts: [] };
+    let release = async () => {};
+    try {
+      await setUp(page, ctx);
+      await openVia(page, C1);
+      await page.goto(NEW_URL);
+      const ask = page.getByTestId('tables-ask');
+      await typeEnter(page, C1);
+      await expect(page.getByTestId('tables-detail')).toContainText('E2E 照旧版');
+      await page.keyboard.press('F6');
+      await typeEnter(page, C2);
+      await expect(ask).toContainText(`转台：${C1} → ${C2}`);
+      release = await holdBoard(page, '/api/dining/tables');
+      await page.keyboard.press('1');
+      await expect(page.getByTestId('tables-recent')).toContainText(`已转到 ${C2}`);
+      await page.keyboard.press('Enter');
+      await expect(page.getByTestId('order-target')).toContainText(`桌 ${C2}`);
+    } finally {
+      await release();
+      await tearDown(page, ctx);
+    }
+  });
+
+  test('转台还没回来就选了别的桌：转完还在自己选的那桌，不拉去转过去的那桌', async ({ page }) => {
+    await login(page, 'linlan');
+    const ctx: Ctx = { tablesEnabled: null, visits: [], checkouts: [] };
+    try {
+      await setUp(page, ctx);
+      await openVia(page, C1);
+      await openVia(page, T1);
+      await page.goto(NEW_URL);
+      const title = page.getByTestId('tables-detail').locator('b').first();
+      await typeEnter(page, C1);
+      await expect(title).toContainText(C1);
+      await page.keyboard.press('F6');
+      await typeEnter(page, C2);
+      await expect(page.getByTestId('tables-ask')).toContainText(`转台：${C1} → ${C2}`);
+      await page.route(/\/api\/dining\/tables\/sessions\/\d+\/move$/, async (route) => {
+        await new Promise((done) => setTimeout(done, 1500));
+        await route.continue().catch(() => undefined);
+      });
+      const posted = page.waitForRequest((r) => r.url().endsWith('/move'));
+      await page.keyboard.press('1');
+      await posted;
+      await typeEnter(page, T1);
+      await expect(title).toContainText(T1);
+      await expect(page.getByTestId('tables-recent')).toContainText(`已转到 ${C2}`);
+      await page.waitForTimeout(300);
+      await expect(title).toContainText(T1);
+    } finally {
+      await tearDown(page, ctx);
     }
   });
 });

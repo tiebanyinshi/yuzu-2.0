@@ -40,6 +40,7 @@ import { useDigitPick } from './deskDigitPick';
 import { RECORD_WORDS, useHeldSpots } from './deskHeld';
 import { useDeskKeys } from './deskKeys';
 import { AskPanel, DeskInput, KeyChip, pressKey, typeIntoInput, useAsk } from './deskKit';
+import { useRowPick } from './deskRowPick';
 import { PendingReopen } from './deskSideParts';
 import {
   complaintAccess,
@@ -69,6 +70,7 @@ import {
 } from './complaintDeskModel';
 import { readComplaintPending, useComplaintPending, type ComplaintOutcome } from './complaintDeskPending';
 import { DetailBox, ElsewhereBox, RecentBox, type Recent } from './complaintDeskSide';
+import { useSubmitLatch } from './submitLatch';
 import { autoFocusField } from '../../lib/keysMode';
 
 /** 底部一排键（照 demo） */
@@ -121,7 +123,6 @@ export function ComplaintDeskPage() {
   const rangeKey: RangeKey = custom ? 'custom' : view.range;
   const [tagFilter, setTagFilter] = useState('');
   const [text, setText] = useState('');
-  const [selId, setSelId] = useState<number | null>(null);
   const [recent, setRecent] = useState<Recent[]>([]);
   const [pendHidden, setPendHidden] = useState(false);
 
@@ -151,7 +152,23 @@ export function ComplaintDeskPage() {
   const tags = listQ.data?.tags ?? rulesQ.data?.complaintTags ?? DEFAULT_GUEST_RULES.complaintTags;
 
   const rows = useMemo(() => filterRows(listQ.data?.rows ?? [], kit.ask ? '' : text), [listQ.data, text, kit.ask]);
-  const sel = rows.find((r) => r.remarkId === selId) ?? rows[0] ?? null;
+  // 选中的是哪一条（内测复盘，2027-01-01）：别处把它标了已处理、自己处理完了，它就不在台账里了，这时谁也不选——
+  // 原来悄悄退回第一条，接着按回车就把处理结果写到另一位客人的客诉上，标了不能改。换状态、范围、标签从第一条重新来
+  const picked = useRowPick(
+    rows.map((r) => r.remarkId),
+    { scope: `${view.status}:${range.from}:${range.to}:${tagFilter}`, gone: 'none' },
+  );
+  const sel = rows[picked.row] ?? null;
+  /** 员工自己换过几次选中的（↑↓、点一下） */
+  const turns = useRef(0);
+  const pickId = (id: number) => {
+    turns.current += 1;
+    picked.pickKey(id);
+  };
+  // 自己敲字筛的：选中的不在筛出来的里面，就从筛出来的第一条开始（刷手牌、敲两个字直接回车照旧是第一条）
+  useEffect(() => {
+    if (text.trim() && picked.row < 0) picked.pick(0);
+  }, [text]); // eslint-disable-line react-hooks/exhaustive-deps
   const allRows = allQ.data?.rows ?? [];
   const stats = ledgerStats(allRows, nowMs);
   const counts: Record<ComplaintStatus, number> = { open: allRows.filter(isOpen).length, resolved: allRows.filter((r) => r.resolved).length, all: allRows.length };
@@ -181,7 +198,14 @@ export function ComplaintDeskPage() {
 
   // ── 结果待确认 ──
   /** 有一笔待确认：先处理它（打开右下那一问），别的写操作都不做 */
+  /** 登记、处理、查回、重提从发出去到回来为止（同步的） */
+  const sending = useSubmitLatch();
   const blocked = () => {
+    // 正在提交的那一笔也记在本机：这时回车多按一下不是断网，不弹「结果待确认」（内测复盘，2027-01-01）
+    if (sending.held()) {
+      no('上一步还在提交，等它回来', '「刚刚」写了结果再按');
+      return true;
+    }
     if (!readComplaintPending()) return false;
     no('先处理右下「结果待确认」那一步', '查回、按原内容重提；处理完之前不能登记、处理别的');
     void resolvePending();
@@ -201,7 +225,7 @@ export function ComplaintDeskPage() {
           sub: complaint ? `进了台账；${LATE_MINUTES} 分钟没处理会标红。派给值班经理（铃铛待办）暂未开放，先当面告诉值班经理` : '进了台账；全店刷手牌能看到（点单、派钟、房态、发卡台、收银台）',
           remarkId: null,
         });
-        pickNew.current = { visitId: out.op.visitId, note: out.op.note, tag: out.op.tag };
+        pickNew.current = { visitId: out.op.visitId, note: out.op.note, tag: out.op.tag, turns: sentAt.current };
         void showNew(out.op.visitId, out.op.tag);
       } else {
         say({
@@ -256,8 +280,9 @@ export function ComplaintDeskPage() {
       setPendHidden(true);
       return no('这一笔还待确认', '点「刚刚」里那一行，或再登记、处理时会再问');
     }
-    if (v === 'check') return afterWrite(await pend.check());
-    if (v === 'retry') return afterWrite(await pend.retry());
+    sentAt.current = turns.current;
+    if (v === 'check') return sending.run(async () => afterWrite(await pend.check()));
+    if (v === 'retry') return sending.run(async () => afterWrite(await pend.retry()));
     if (v === 'abandon') no('确认作废暂未开放', '先查回；查不到可以按原内容重提，同一笔不会记成两条');
     // 敲了字回车（不是选项）：不发请求，提示一句、重新问（审稿：原来敲什么都当「按原内容重提」）
     else bad(`没有「${v.trim() || '空着'}」这一项`, '按 1 查回、2 按原内容重提；敲字回车不会提交');
@@ -298,14 +323,16 @@ export function ComplaintDeskPage() {
   };
 
   /** 写完以后选中新记的那一条（台账读回来以后找） */
-  const pickNew = useRef<{ visitId: number; note: string; tag: string } | null>(null);
+  const pickNew = useRef<{ visitId: number; note: string; tag: string; turns: number } | null>(null);
+  /** 提交登记那一刻的 turns：回来以前员工已经自己换到别的一条上了，就不拉回新记的那条 */
+  const sentAt = useRef(0);
   useEffect(() => {
     const want = pickNew.current;
     if (!want || !listQ.data) return;
     const hit = listQ.data.rows.find((r) => r.visitId === want.visitId && r.note === want.note && r.tag === want.tag);
     if (!hit) return;
     pickNew.current = null;
-    setSelId(hit.remarkId);
+    if (turns.current === want.turns) picked.pickKey(hit.remarkId);
     setRecent((list) => (list[0] && list[0].remarkId === null ? [{ ...list[0], remarkId: hit.remarkId }, ...list.slice(1)] : list));
   }, [listQ.data]);
 
@@ -460,18 +487,21 @@ export function ComplaintDeskPage() {
         const to: Target = target;
         const tag: string = kind;
         if (blocked()) return;
-        afterWrite(
-          await pend.submit((key) => ({
-            kind: 'remark',
-            url: `/api/frontdesk/visits/${to.visitId}/remarks`,
-            // 需求方第 7 条选 A：有同行也只记这一位
-            body: { clientKey: key, scope: 'single', tag, note: t },
-            summary: `登记${tag} · 手牌 ${to.code}`,
-            visitId: to.visitId,
-            tagCode: to.code,
-            tag,
-            note: t,
-          })),
+        sentAt.current = turns.current;
+        await sending.run(async () =>
+          afterWrite(
+            await pend.submit((key) => ({
+              kind: 'remark',
+              url: `/api/frontdesk/visits/${to.visitId}/remarks`,
+              // 需求方第 7 条选 A：有同行也只记这一位
+              body: { clientKey: key, scope: 'single', tag, note: t },
+              summary: `登记${tag} · 手牌 ${to.code}`,
+              visitId: to.visitId,
+              tagCode: to.code,
+              tag,
+              note: t,
+            })),
+          ),
         );
         return;
       }
@@ -484,8 +514,8 @@ export function ComplaintDeskPage() {
   // ── 处理（Enter）：写处理结果，标了不能改 ──
   const handle = async (r: ComplaintRow | null) => {
     if (!access.see) return bad(NEED_SEE, '可以按 F2 登记');
-    if (!r) return no('先用 ↑↓ 选一条', rows.length ? undefined : '这个范围里没有；要登记按 F2');
-    setSelId(r.remarkId);
+    if (!r) return rows.length ? no('刚才选中的那一条已经不在清单里了', '按 ↑ ↓ 选好再按一次回车') : no('先用 ↑↓ 选一条', '这个范围里没有；要登记按 F2');
+    picked.pickKey(r.remarkId);
     if (r.removed) return no('这条已经撤下了，不用处理', '撤下原因、谁撤的看右边');
     if (r.resolved) return no(`这条已处理：${r.resolved.note}`, '标了以后不能改');
     const complaint = isComplaintTag(r.tag);
@@ -508,19 +538,21 @@ export function ComplaintDeskPage() {
       const t = v.trim();
       if (!noteOk(t, '写一下处理结果', '处理结果', '没有标；用字写怎么处理的，再回车')) continue;
       if (blocked()) return;
-      afterWrite(
-        await pend.submit(() => ({
-          kind: 'resolve',
-          url: `/api/frontdesk/complaints/${r.remarkId}/resolve`,
-          body: { note: t },
-          summary: `${word} · 手牌 ${r.tagCode}`,
-          visitId: r.visitId,
-          tagCode: r.tagCode,
-          tag: r.tag,
-          note: t,
-          remarkId: r.remarkId,
-          businessDate: r.businessDate,
-        })),
+      await sending.run(async () =>
+        afterWrite(
+          await pend.submit(() => ({
+            kind: 'resolve',
+            url: `/api/frontdesk/complaints/${r.remarkId}/resolve`,
+            body: { note: t },
+            summary: `${word} · 手牌 ${r.tagCode}`,
+            visitId: r.visitId,
+            tagCode: r.tagCode,
+            tag: r.tag,
+            note: t,
+            remarkId: r.remarkId,
+            businessDate: r.businessDate,
+          })),
+        ),
       );
       return;
     }
@@ -599,21 +631,13 @@ export function ComplaintDeskPage() {
     });
   };
 
-  const moveSel = (delta: number) => {
-    if (!rows.length) return;
-    const i = Math.max(
-      0,
-      rows.findIndex((r) => r.remarkId === sel?.remarkId),
-    );
-    setSelId(rows[Math.max(0, Math.min(rows.length - 1, i + delta))]!.remarkId);
-  };
   const enter = () => {
     if (kit.ask) return kit.enter();
     if (!access.see) return text ? register() : bad(NEED_SEE, '按 F2 登记客诉、特殊关照');
     if (text.trim()) {
       if (!rows.length) return no(`没有对得上「${text.trim()}」的`, '要登记按 F2');
-      setText('');
-      return void handle(rows[0]!);
+      // 处理的是高亮、右栏写着的那一条：同一张牌筛出两条、↓ 选了第二条，原来回车问的还是第一条
+      if (sel) setText('');
     }
     return void handle(sel);
   };
@@ -671,7 +695,8 @@ export function ComplaintDeskPage() {
         turnStatus(e.shiftKey ? -1 : 1);
       } else if (e.key === 'ArrowDown' || e.key === 'ArrowUp') {
         e.preventDefault();
-        moveSel(e.key === 'ArrowDown' ? 1 : -1);
+        turns.current += 1;
+        picked.move(e.key === 'ArrowDown' ? 1 : -1);
       } else if ((e.key === 'ArrowLeft' || e.key === 'ArrowRight') && !text) {
         e.preventDefault();
         if (access.see) turnRange(e.key === 'ArrowRight' ? 1 : -1);
@@ -823,7 +848,7 @@ export function ComplaintDeskPage() {
                 failed={listQ.isError && !listQ.data}
                 onRetry={() => void listQ.refetch()}
                 onRowClick={(r) => {
-                  setSelId(r.remarkId);
+                  pickId(r.remarkId);
                   autoFocusField(inputRef.current);
                 }}
                 rowLabel={(r) => `${r.tag}，手牌 ${r.tagCode}，${r.note}`}
@@ -852,7 +877,7 @@ export function ComplaintDeskPage() {
             pending={pend.pending?.summary ?? null}
             onPending={() => void resolvePending()}
             onPick={(r) => {
-              if (r.remarkId !== null && rows.some((x) => x.remarkId === r.remarkId)) setSelId(r.remarkId);
+              if (r.remarkId !== null && rows.some((x) => x.remarkId === r.remarkId)) pickId(r.remarkId);
             }}
           />
           {access.see && sel && <DetailBox row={sel} nowMs={nowMs} canHandle={access.handle} merged={merged} compact={compact} />}

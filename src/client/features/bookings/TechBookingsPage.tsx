@@ -363,8 +363,8 @@ function BookingLine({
           <span data-testid={`tb-session-${b.bookingNo}`}>
             <Badge tone="pine">已派钟 {b.sessionNo}</Badge>
           </span>
-        ) : canRoomCenter || canClockroom ? (
-          <span className="flex items-center gap-2.5">
+        ) : (
+          <span className="flex flex-wrap items-center gap-2.5">
             {canRoomCenter && (
               <Link to={`/crm/room-center?booking=${b.id}`} className="text-[13px] font-semibold text-pine hover:underline" data-testid={`tb-go-dispatch-${b.bookingNo}`}>
                 去康美选房 →
@@ -375,9 +375,14 @@ function BookingLine({
                 钟房直派
               </Link>
             )}
+            {!canRoomCenter && !canClockroom && <Badge tone="lake">已到店 · 待派钟</Badge>}
+            {/* 到店以后、约定结束以前技师照样给他留着（JD7）：客人又不做了的在这里取消，技师才放得开 */}
+            {Date.parse(b.endsAt) > serverNowMs() && (
+              <Button size="sm" variant="ghost" onClick={() => onAction('cancel')} data-testid={`tb-cancel-${b.bookingNo}`}>
+                取消
+              </Button>
+            )}
           </span>
-        ) : (
-          <Badge tone="lake">已到店 · 待派钟</Badge>
         ))}
       <HeldMark text={held} testId={`tb-held-${b.bookingNo}`} />
     </div>

@@ -12,6 +12,7 @@ import { useLivePoll } from '../../lib/livePoll';
 import { useSession } from '../../lib/session';
 import { useFrontdeskOp } from '../frontdesk/pending';
 import { roomsKey } from '../../lib/rooms';
+import { putFresh } from '../../lib/putFresh';
 import type { RoomTalk } from './roomDeskModel';
 
 export const roomCenterKey = ['room-center'] as const;
@@ -82,9 +83,9 @@ export const useRoomHistory = (spaceId: number | null) =>
 /** 房态中心动过以后别的页面也要跟着变的几份数据：钟房看板、客房看板与平面图（都在 ['rooms'] 下）、派对房看板 */
 export function useRefreshRoomCenter() {
   const qc = useQueryClient();
-  return (board?: RoomCenterBoard | null) => {
+  return async (board?: RoomCenterBoard | null): Promise<void> => {
     // 服务端回了最新的看板就直接用上，只让房间历史、退房预览这些重新取；没回（出错、结果不确定、查回的）整份重新取
-    if (board) qc.setQueryData(roomCenterKey, board);
+    if (board) await putFresh(qc, roomCenterKey, board);
     void qc.invalidateQueries({ predicate: (q) => q.queryKey[0] === roomCenterKey[0] && (!board || q.queryKey.length > 1) });
     void qc.invalidateQueries({ queryKey: clockroomKey });
     void qc.invalidateQueries({ queryKey: roomsKey });
@@ -120,10 +121,10 @@ export function useRoomAction(room: Pick<RoomCard, 'spaceId' | 'code'>, type: Ro
       amount: null,
       ...(also ? { spaceIds: [room.spaceId!, also] } : {}),
     }));
-    refresh(r && r !== true ? r : null);
+    await refresh(r && r !== true ? r : null);
     return r !== null;
   };
-  return { type, op, run, busy: op.busy, locked: op.locked, resolved: () => refresh() };
+  return { type, op, run, busy: op.busy, locked: op.locked, resolved: () => void refresh() };
 }
 
 /** 「结果待确认」查回来：按挂账的编号查到这位客人的账单或房态挂账结果，就是登记（续钟/加项/补单等）已经生效——交给页面重新取 */

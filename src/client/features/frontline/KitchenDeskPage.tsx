@@ -31,6 +31,7 @@ import { api, isRejected, notSentAsRejection } from '../../lib/api';
 import { useCan, useSession } from '../../lib/session';
 import { cn } from '../../lib/utils';
 import { invalidateDomain } from '../../lib/queryDomains';
+import { putFresh } from '../../lib/putFresh';
 import { LoadFailed } from '../../components/LoadFailed';
 import { useToast } from '../../components/Toast';
 import { Kbd, Notice } from '../../components/ui';
@@ -38,6 +39,7 @@ import { WasteQuickButton } from '../dining/KitchenWaste';
 import { NoPaperNotice } from '../dining/NoPaperNotice';
 import { kitchenKey, tablesKey, useKitchenBoard, useServerNow } from '../dining/queries';
 import { useDeskCardSwipe, type CardMessage } from './deskCard';
+import { useDeskPick } from './barDeskPick';
 import { useDigitPick } from './deskDigitPick';
 import { orderCardLookup } from './orderDeskCard';
 import { useDeskKeys } from './deskKeys';
@@ -119,7 +121,6 @@ export function KitchenDeskPage() {
   const [screen, setScreenState] = useState<Screen>(loadScreen);
   const [tabPref, setTabPref] = useState<DeskTab>(loadTab);
   const [text, setText] = useState('');
-  const [selKey, setSelKey] = useState<string | null>(null);
   const [recent, setRecent] = useState<Recent[]>([]);
   const { busy, busyRef, setBusy } = useBusy();
   /** F7 撤回：这一页做过的开始做、做好（每个档口的屏各撤各的，最近 30 步，刷新就没了） */
@@ -161,15 +162,27 @@ export function KitchenDeskPage() {
   const cells = useMemo(() => allCells.filter((c) => cellMatches(c, text)), [allCells, text]);
   const stuck = useMemo(() => (board ? stuckList(board, now) : []), [board, now]);
 
-  /** 选中的那一项：记着键，列表变了还在就留着，不在了落到第一项 */
   const keysOf = (): string[] =>
     view === 'rows' ? rows.map(rowKey) : view === 'sum' ? sumHits.map((s) => `s${s.station.id}`) : view === 'cfg' ? dishHits.map((d) => `d${d.id}`) : cells.map((c) => c.key);
   const keys = keysOf();
-  const curKey = selKey && keys.includes(selKey) ? selKey : (keys[0] ?? null);
+  /**
+   * 选中的是哪一道（哪一格），不是第几行：别处做了、退了、划走的谁也不选；自己推完的照旧换到下一道，之后别处加急、来新单都不换人
+   * （barDeskPick.ts，内测复盘，2027-01-01）。总控、设置里回车只是打开，停在原来那一行
+   */
+  const pick = useDeskPick(keys, { wrap: true, gone: view === 'rows' || view === 'pass' ? 'none' : 'stay' });
+  const curKey = pick.key;
   const selRow = view === 'rows' ? (rows.find((r) => rowKey(r) === curKey) ?? null) : null;
   const selSum = view === 'sum' ? (sumHits.find((s) => `s${s.station.id}` === curKey) ?? null) : null;
   const selDish = view === 'cfg' ? (dishHits.find((d) => `d${d.id}` === curKey) ?? null) : null;
   const selCell = view === 'pass' ? (cells.find((c) => c.key === curKey) ?? null) : null;
+  const selName = useRef('');
+  if (selRow) selName.current = `「${rowName(selRow)}」（${rowWhere(selRow)}）`;
+  else if (selCell) selName.current = ` ${selCell.label} `;
+  /** 选中的那一道（那一格）已经不在了：说一句，要人再选一次，不做到别的菜上 */
+  const lost = () => {
+    if (pick.lost) no(`刚才选中的${selName.current}已经不在${view === 'pass' ? '传菜口' : `「${deskName}」`}里了`, '按 ↑ ↓ 选好再按一次');
+    return pick.lost;
+  };
 
   useEffect(() => {
     if (!board) return;
@@ -190,14 +203,14 @@ export function KitchenDeskPage() {
     setScreenState(s);
     saveScreen(s);
     setText('');
-    setSelKey(null);
+    pick.restart();
   };
   const setTab = (t: DeskTab) => {
     if (kit.ask) kit.done(null);
     setTabPref(t);
     saveTab(t);
     setText('');
-    setSelKey(null);
+    pick.restart();
   };
   const deny = (title: string, body?: string) => toast({ tone: 'error', title, body });
   const blocked = () => {
@@ -207,8 +220,8 @@ export function KitchenDeskPage() {
     }
     return false;
   };
-  const setBoard = (b: KitchenBoard) => {
-    qc.setQueryData(kitchenKey, b);
+  const setBoard = async (b: KitchenBoard) => {
+    await putFresh(qc, kitchenKey, b);
     void qc.invalidateQueries({ queryKey: tablesKey });
   };
   /** 断网、超时、服务器出错：结果不确定。马上重新取一次，写清现在是什么样；每一下都带看到的状态，重按不会多走一步 */
@@ -216,7 +229,7 @@ export function KitchenDeskPage() {
     let state: string;
     try {
       const b = await api.get<KitchenBoard>('/api/kitchen');
-      qc.setQueryData(kitchenKey, b);
+      await setBoard(b);
       state = look(b);
     } catch {
       state = '现在什么样也没取到，屏每 5 秒自己刷新一次，看屏上的';
@@ -238,7 +251,7 @@ export function KitchenDeskPage() {
     const label = action === 'start' ? '开始做' : '做好';
     setBusy(true);
     try {
-      setBoard(await post(r.kind, rowId(r), action, from));
+      await setBoard(await post(r.kind, rowId(r), action, from));
       if (undoScreen !== null)
         undo.current = [...undo.current, { stationId: undoScreen, kind: r.kind, id: rowId(r), name: rowName(r), qty: rowQty(r), where: rowWhere(r), action, at: Date.now() }].slice(-UNDO_KEEP);
       const sub =
@@ -249,6 +262,7 @@ export function KitchenDeskPage() {
             : `${rowWhere(r)}：后台开着「出餐即算上菜」，做好就算已上；点错了按 F7`;
       say({ tone: 'ok', title: `${label} ${name}`, sub });
       setText('');
+      pick.stepped(rowKey(r));
       return true;
     } catch (raw) {
       const e = notSentAsRejection(raw);
@@ -288,7 +302,8 @@ export function KitchenDeskPage() {
     try {
       let b: KitchenBoard | null = null;
       for (const c of plan.calls) b = await post(step.kind, step.id, 'undo', c.from, c.servedQty ?? 0);
-      if (b) setBoard(b);
+      if (b) await setBoard(b);
+      pick.back(`${step.kind === 'item' ? 'i' : 'p'}${step.id}`);
       const after = b ? currentOf(b, step.kind, step.id) : null;
       say({
         tone: 'ok',
@@ -336,7 +351,7 @@ export function KitchenDeskPage() {
     if (blocked()) return;
     setBusy(true);
     try {
-      qc.setQueryData(kitchenKey, await api.put<KitchenBoard>(`/api/kitchen/limits/${dish.id}`, { remaining: 0 }));
+      await setBoard(await api.put<KitchenBoard>(`/api/kitchen/limits/${dish.id}`, { remaining: 0 }));
       void invalidateDomain(qc, 'soldout', { keep: kitchenKey });
       say({ tone: 'ok', title: `${dish.name} 沽清了`, sub: `缺料：平板、点单页今天点不了；${rowWhere(r)} 这一道退不退请服务员问客人（退回${SOON}）；恢复在沽清页改` });
     } catch (raw) {
@@ -401,8 +416,9 @@ export function KitchenDeskPage() {
         b = await api.post<KitchenBoard>(`/api/kitchen/items/${k.id}/serve`, { from: 'done', servedQty: k.servedQty ?? 0 });
         ok.push(k);
       }
-      if (b) setBoard(b);
+      if (b) await setBoard(b);
       say({ tone: 'ok', title: `上菜 ${names(ok)}`, sub });
+      pick.stepped(c.key);
       return true;
     } catch (raw) {
       const e = notSentAsRejection(raw);
@@ -427,11 +443,6 @@ export function KitchenDeskPage() {
 
   // ───────────── 选、换、回车 ─────────────
 
-  const move = (delta: number) => {
-    if (!keys.length) return;
-    const i = Math.max(0, keys.indexOf(curKey ?? ''));
-    setSelKey(keys[(i + delta + keys.length) % keys.length]!);
-  };
   const turnTab = (delta: number) => {
     if (screen === 'pass') return no(`分传菜口${SOON}`, '档口还没有「出到哪个传菜口」这一项：现在一个传菜口看全部后厨的菜');
     setTab(nextTab(tabs, tab, delta));
@@ -441,6 +452,7 @@ export function KitchenDeskPage() {
     if (kit.ask) return kit.enter();
     if (text.trim() && !keys.length) return notFound();
     if (view === 'rows') {
+      if (!selRow && lost()) return;
       if (!selRow) return no(deskName ? `「${deskName}」现在没有排着的菜` : '没有档口');
       return void enterRow(selRow);
     }
@@ -467,16 +479,17 @@ export function KitchenDeskPage() {
       view === 'pass'
         ? selCell && { key: selCell.key, name: selCell.label, is: selCell.items.map((k) => `${k.id}${k.status}${k.servedQty ?? 0}`).join() }
         : selRow && { key: rowKey(selRow), name: rowName(selRow), is: rowStatus(selRow) };
-    const over = guard.over({ press, picked: selKey, cur: c?.key ?? null, is: c?.is ?? '' }, () =>
+    const over = guard.over({ press, picked: pick.picked(), cur: c?.key ?? null, is: c?.is ?? '' }, () =>
       say({ tone: 'wait', title: `多按的没算：${c!.name} 没动`, sub: `上一${view === 'pass' ? '格' : '道'}刚推完，屏自动换到了 ${c!.name}；要推它再按一次 ${press}` }),
     );
-    if (over) return;
+    if (over || lost()) return;
     if (!c) return void (press === 'Enter' ? enter() : fkey(press));
-    setSelKey(c.key);
+    pick.select(c.key);
     const ok = await (view === 'pass' ? serve(selCell!) : press === 'F5' ? cook(selRow!, 'done') : enterRow(selRow!));
     guard.done({ press, key: c.key, was: ok === true ? c.is : null });
   };
   const fkey = (k: string) => {
+    if ((view === 'rows' ? k === 'F5' || k === 'F8' : view === 'pass' && k === 'F6') && lost()) return;
     if (view === 'rows') {
       if (k === 'F5') return selRow ? void cook(selRow, 'done') : no('先选一道菜');
       if (k === 'F6') return no(`先出几份${SOON}`, '现在一道一道出；要先上几份，做好以后服务员在上菜页分次划菜');
@@ -551,7 +564,7 @@ export function KitchenDeskPage() {
         return false;
       }
       setText(hit.code);
-      setSelKey(null);
+      pick.restart();
       const n = view === 'pass' ? allCells.filter((c) => cellMatches(c, hit.code)).length : allRows.filter((r) => rowMatches(r, hit.code)).length;
       if (!n) no(`手牌 ${hit.code}`, view === 'pass' ? '传菜口现在没有这张手牌还没上的菜' : `「${deskName}」现在没有手牌 ${hit.code} 的菜；别的档口 Tab 换，或 Alt+2 看传菜口`);
       return true;
@@ -592,8 +605,8 @@ export function KitchenDeskPage() {
         if (text) setText('');
       } else if (e.key === 'ArrowDown' || e.key === 'ArrowUp' || ((e.key === 'ArrowRight' || e.key === 'ArrowLeft') && view === 'pass' && !text)) {
         e.preventDefault();
-        move(e.key === 'ArrowDown' || e.key === 'ArrowRight' ? 1 : -1);
-      } else typeIntoInput(e, inputRef, setText, 30, () => setSelKey(null));
+        pick.move(e.key === 'ArrowDown' || e.key === 'ArrowRight' ? 1 : -1);
+      } else typeIntoInput(e, inputRef, setText, 30, pick.restart);
     },
   });
   useEffect(() => {
@@ -798,7 +811,7 @@ export function KitchenDeskPage() {
                 warnMinutes={board.rules.warnMinutes}
                 loading={boardQ.isLoading}
                 empty={emptyRows}
-                onPick={(r) => setSelKey(rowKey(r))}
+                onPick={(r) => pick.select(rowKey(r))}
                 rowActs={(r) => <ActButtons acts={rowActs(r)} where="row" />}
                 every={every}
               />
@@ -807,7 +820,7 @@ export function KitchenDeskPage() {
               <SummaryTable
                 list={sumHits}
                 selId={selSum?.station.id ?? null}
-                onPick={(s) => setSelKey(`s${s.station.id}`)}
+                onPick={(s) => pick.select(`s${s.station.id}`)}
                 empty={text.trim() ? `没有对得上「${text.trim()}」的档口` : '还没有后厨档口（店长在后台「餐饮 → 餐饮设置 → 出品档口」建）'}
               />
             )}
@@ -815,7 +828,7 @@ export function KitchenDeskPage() {
               <CfgTable
                 dishes={dishHits}
                 selId={selDish?.id ?? null}
-                onPick={(d) => setSelKey(`d${d.id}`)}
+                onPick={(d) => pick.select(`d${d.id}`)}
                 empty={text.trim() ? `没有对得上「${text.trim()}」的菜` : '还没有后厨的菜（店长在后台给菜选出品档口）'}
               />
             )}
@@ -824,7 +837,7 @@ export function KitchenDeskPage() {
                 cells={cells}
                 selKey={curKey}
                 now={now}
-                onPick={(c: PassCell) => setSelKey(c.key)}
+                onPick={(c: PassCell) => pick.select(c.key)}
                 empty={text.trim() ? `没有对得上「${text.trim()}」的格子（桌号、手牌号）` : '传菜口现在没有菜'}
                 cellActs={(c) => <ActButtons acts={cellActs(c)} where="cell" />}
               />
@@ -867,7 +880,7 @@ export function KitchenDeskPage() {
             text={text}
             onText={(v) => {
               setText(v.slice(0, 30));
-              setSelKey(null);
+              pick.restart();
             }}
             placeholder={placeholder}
             name="筛菜、桌号、手牌号"
