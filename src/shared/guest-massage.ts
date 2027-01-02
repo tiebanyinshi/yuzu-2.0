@@ -171,9 +171,68 @@ export function normalizeGuestMassageConfig(raw: unknown): GuestMassageConfig {
   };
 }
 
-/** 按唯一项目分类对象判断归属哪种 APK 模式（MC3：优先按 category_id 匹配，排除非 room 浴区分类，改名零断链） */
+/**
+ * 结合当前唯一项目分类主表校准对客按摩双 APK 分类配置（兼容 1194 迁移遗留在 loungeGroupIds 中的「包房足浴」等包房分类）：
+ *   · 自动将 loungeGroupIds / loungeGroups 中含「包房」的分类移出休息按摩；
+ *   · 若包房按摩已手工勾选分类清单（roomGroupIds / roomGroups 非空），将移出的包房分类自动并入包房按摩；
+ *   · 同步刷新 roomGroups / loungeGroups 名称镜像，不改动未迁移过且被后台主动取消的包房勾选项。
+ */
+export function reconcileGuestMassageConfigWithGroups(config: GuestMassageConfig, allGroups: readonly Pick<GuestMassageGroupRef, 'id' | 'name' | 'venueScope'>[]): GuestMassageConfig {
+  const roomOnly = allGroups.filter((g) => !g.venueScope || g.venueScope === 'room');
+  const byId = new Map(roomOnly.map((g) => [g.id, g]));
+  const byName = new Map(roomOnly.map((g) => [g.name.trim(), g]));
+
+  const rawRoomIds =
+    (config.roomGroupIds?.length ?? 0) > 0 ? config.roomGroupIds!.filter((id) => byId.has(id)) : config.roomGroups.map((n) => byName.get(n.trim())?.id).filter((id): id is number => id !== undefined);
+
+  const rawLoungeIds =
+    (config.loungeGroupIds?.length ?? 0) > 0
+      ? config.loungeGroupIds!.filter((id) => byId.has(id))
+      : config.loungeGroups.map((n) => byName.get(n.trim())?.id).filter((id): id is number => id !== undefined);
+
+  const loungeGroupIds: number[] = [];
+  const migratedToRoomIds: number[] = [];
+  for (const id of rawLoungeIds) {
+    const g = byId.get(id)!;
+    if (isRoomOnlyMassageGroup(g.name)) {
+      if (!migratedToRoomIds.includes(id)) migratedToRoomIds.push(id);
+    } else if (!loungeGroupIds.includes(id)) {
+      loungeGroupIds.push(id);
+    }
+  }
+
+  // 若 normalizeGuestMassageConfig 已先行将旧名称字段中的包房分类迁进 roomGroups，也一并补齐其主键 ID
+  if (rawRoomIds.length > 0) {
+    for (const name of config.roomGroups) {
+      if (!isRoomOnlyMassageGroup(name)) continue;
+      const g = byName.get(name.trim());
+      if (g && !rawRoomIds.includes(g.id) && !migratedToRoomIds.includes(g.id)) {
+        migratedToRoomIds.push(g.id);
+      }
+    }
+  }
+
+  const roomGroupIds = [...new Set(rawRoomIds)];
+  if (migratedToRoomIds.length > 0 && roomGroupIds.length > 0) {
+    for (const id of migratedToRoomIds) {
+      if (!roomGroupIds.includes(id) && roomGroupIds.length < 40) roomGroupIds.push(id);
+    }
+  }
+
+  const hasKnownGroups = roomOnly.length > 0;
+  return {
+    ...config,
+    roomGroupIds,
+    loungeGroupIds,
+    roomGroups: roomGroupIds.length > 0 ? roomGroupIds.map((id) => byId.get(id)!.name) : hasKnownGroups ? [] : config.roomGroups,
+    loungeGroups: loungeGroupIds.length > 0 ? loungeGroupIds.map((id) => byId.get(id)!.name) : hasKnownGroups ? [] : config.loungeGroups.filter((n) => !isRoomOnlyMassageGroup(n)),
+  };
+}
+
+/** 按唯一项目分类对象判断归属哪种 APK 模式（MC3：优先按 category_id 匹配，排除非 room 浴区分类，休息按摩硬性排除包房分类） */
 export function groupObjMatchesMode(g: GuestMassageGroupRef, mode: GuestMassageMode, config: GuestMassageConfig): boolean {
   if (g.venueScope && g.venueScope !== 'room') return false;
+  if (mode === 'lounge' && isRoomOnlyMassageGroup(g.name)) return false;
   const configuredIds = mode === 'room' ? (config.roomGroupIds ?? []) : (config.loungeGroupIds ?? []);
   if (configuredIds.length > 0) return configuredIds.includes(g.id);
   return groupMatchesMode(g.name, mode, config);
@@ -212,10 +271,11 @@ export function displayGroupNameFor(item: { groupName: string; guestDisplayName?
   return custom || item.groupName;
 }
 
-/** 在给定系统项目分类对象清单中筛选出当前模式展示的大类列表（MC3：按 ID 关联 + 排除浴区分类） */
+/** 在给定系统项目分类对象清单中筛选出当前模式展示的大类列表（MC3：按 ID 关联 + 自动校准遗留包房分类 + 排除浴区分类） */
 export function groupRefsForMode(allGroups: readonly GuestMassageGroupRef[], mode: GuestMassageMode, config: GuestMassageConfig): GuestMassageGroupRef[] {
+  const effective = reconcileGuestMassageConfigWithGroups(config, allGroups);
   const roomOnly = allGroups.filter((g) => !g.venueScope || g.venueScope === 'room');
-  const matched = roomOnly.filter((g) => groupObjMatchesMode(g, mode, config));
+  const matched = roomOnly.filter((g) => groupObjMatchesMode(g, mode, effective));
   if (matched.length > 0) return matched;
   return mode === 'lounge' ? roomOnly.filter((g) => !isRoomOnlyMassageGroup(g.name)) : [...roomOnly];
 }

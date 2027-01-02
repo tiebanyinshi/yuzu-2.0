@@ -333,6 +333,42 @@ test.describe('前端线 · 休闲娱乐（新版）', () => {
     }
   });
 
+  // 店主 2027-01-02，JD13：改的时候「保存」上面列出这一台、已开多久，改回原价就不写；照常点一次保存，提示里再写一句。只在门店电脑跑
+  test('开着的台，后台规则页改价：保存前列出这一台，改回去就不写；保存不多一步，提示里再写一句', async ({ page }, testInfo) => {
+    test.skip(testInfo.project.name !== '门店电脑', '会开台、改规则，只在门店电脑尺寸跑一次');
+    await login(page, 'linlan');
+    let original: UsageRules | null = null;
+    let tag: string | null = null;
+    try {
+      original = await setUp(page);
+      await tearDown(page, null, null);
+      tag = await checkin(page, 'E2E 前端线休闲改价');
+      const board = await getJson<UsageBoard>(page, '/api/usages/board');
+      await send(page, 'post', '/api/usages', { clientKey: randomUUID(), spaceId: board.spaces.find((s) => s.code === SPACES[0])!.id, tagCode: tag });
+
+      await page.goto('/admin/rooms/rules');
+      const card = page.getByTestId('usage-rules');
+      await card.locator('summary').click();
+      const price = card.getByTestId(`usage-pricing-price-${TYPE}`);
+      const notice = card.getByTestId('usage-rules-open');
+      await expect(price).toBeVisible();
+      await expect(notice).toHaveCount(0);
+      const line = `这几间还开着，会按新价收：${TYPE} ${SPACES[0]}（已开 `;
+      await price.fill('49');
+      await expect(notice).toContainText(line);
+      await price.fill('');
+      await expect(notice).toHaveCount(0);
+      await price.fill('49');
+      await expect(notice).toContainText(line);
+      await card.getByTestId('usage-rules-save').click();
+      const toast = page.locator('[data-mo-out="toast"]').filter({ hasText: '开单即占用的业态与计费已保存' });
+      await expect(toast).toContainText(line);
+      await expect(notice).toHaveCount(0);
+    } finally {
+      await tearDown(page, original, tag);
+    }
+  });
+
   test('没设计费的一类：写去哪设；开台那一问也写；结束不收费、提醒场次费到收银台挂', async ({ page }, testInfo) => {
     test.skip(testInfo.project.name !== '门店电脑', '会开台、结束，只在门店电脑尺寸跑一次');
     await login(page, 'linlan');

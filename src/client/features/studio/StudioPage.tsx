@@ -71,7 +71,7 @@ import {
   sizeForFlow,
   updateNodes,
 } from './model';
-import { phoneEditorBlocks } from './phoneBlocks';
+import { PhoneStudioFrame, phoneEditorBlocks } from './phoneBlocks';
 import { ChecksPanel, InsertPanel, LayersPanel, PropsPanel, ThemePanel, type ComponentOps } from './panels';
 import { AssetsPanel } from './imagePanels';
 import type { MenuCoverOps } from './menuCoverPanel';
@@ -292,7 +292,8 @@ export function StudioPage() {
   const bleed = isEmenu ? devStage.bleed : undefined;
   const frameW = isEmenu ? devStage.frame.w : def.size.w;
   const frameH = isEmenu ? devStage.frame.h : def.size.h;
-  const fit = phone ? Math.max(0.5, Math.min(1.5, (areaSize.w - 48) / def.size.w)) : Math.max(0.2, Math.min((areaSize.w - 48) / frameW, (areaSize.h - 48) / frameH));
+  // 手机：整台 375×812 放进画布区域（原来只按宽放到 150%，一屏高度被裁掉）
+  const fit = phone ? Math.max(0.35, Math.min(1.25, (areaSize.w - 96) / def.size.w, (areaSize.h - 140) / def.size.h)) : Math.max(0.2, Math.min((areaSize.w - 48) / frameW, (areaSize.h - 48) / frameH));
   const scale = zoom === 'fit' ? fit : zoom;
   /** 1:1：屏幕上一个实际像素 = 目标平板上一个实际像素（按这台电脑屏幕的像素倍数换算） */
   const oneToOne = devStage.devicePerDesign / (typeof window === 'undefined' ? 1 : window.devicePixelRatio || 1);
@@ -330,6 +331,7 @@ export function StudioPage() {
       if (n.type !== 'text') setLeft('layers');
       setInlineId(n.type === 'text' && opts.edit ? n.id : null);
       setRight('props');
+      window.setTimeout(() => document.querySelector(`[data-testid="studio-selected-${CSS.escape(n.id)}"]`)?.scrollIntoView({ block: 'center', inline: 'nearest' }), 120);
     },
     [change, screen, selection, def, toast, isEmenu],
   );
@@ -724,9 +726,11 @@ export function StudioPage() {
           <ImagePlus className="size-4" /> <Wide>导入图片</Wide>
         </ToolButton>
         <div className="mx-1 h-5 w-px bg-line" />
-        <ToolButton title="看中文 / 英文的样子" onClick={() => setLang((l) => (l === 'zh' ? 'en' : 'zh'))} testId="studio-lang">
-          {lang === 'zh' ? '中' : 'EN'}
-        </ToolButton>
+        {!phone && (
+          <ToolButton title="看中文 / 英文的样子" onClick={() => setLang((l) => (l === 'zh' ? 'en' : 'zh'))} testId="studio-lang">
+            {lang === 'zh' ? '中' : 'EN'}
+          </ToolButton>
+        )}
         {isEmenu && (
           <ToolButton title="字与按钮：设计稿原样 / 放大（平板上按后台「电子菜单 → 设置」）" onClick={() => setBig((b) => !b)} active={big} testId="studio-text-size">
             {big ? '放大' : '原样'}
@@ -958,69 +962,74 @@ export function StudioPage() {
               onCommit={history.commit}
             />
           ) : (
-            <StudioCanvas
-              doc={doc}
-              screen={screen}
-              surface={def}
-              selection={selection}
-              onSelect={(ids) => {
-                setSelection(ids);
-                if (ids.length) setRight('props');
-              }}
-              scale={scale}
-              lang={lang}
-              big={big}
-              vars={vars}
-              blocks={blocks}
-              onLive={history.live}
-              onCommit={history.commit}
-              onEditText={(id) => {
-                setSelection([id]);
-                setRight('props');
-                window.setTimeout(() => textRef.current?.focus(), 30);
-              }}
-              onMeasure={(m) => (measuredRef.current = m)}
-              onEditInline={(id) => {
-                setSelection([id]);
-                setRight('props');
-                setInlineId(id);
-              }}
-              inlineId={inlineId}
-              onInlineText={inlineText}
-              onInlineDone={() => setInlineId(null)}
-              layoutPin={screen === 'menu' ? tn.shownPin : null}
-              onOpenBlock={
-                isEmenu
-                  ? (block, at) => {
-                      if (block === 'menu.header') {
-                        openTemplates(EMENU_HEADER_LAYOUT);
-                        if (at.slot) tpl.select(at.slot);
-                      } else openPageInTemplates(pageIndex, at.slot, at.part);
-                    }
-                  : undefined
-              }
-              bleed={bleed}
-              device={isEmenu ? device : undefined}
-              pageKey={screen === 'menu' ? img.pageKey : null}
-              overlay={
-                <CommentPins
-                  comments={commentsQ.data ?? []}
+            (() => {
+              const canvas = (
+                <StudioCanvas
+                  doc={doc}
                   screen={screen}
+                  surface={def}
+                  selection={selection}
+                  onSelect={(ids) => {
+                    setSelection(ids);
+                    if (ids.length) setRight('props');
+                  }}
                   scale={scale}
-                  adding={commentAdding && right === 'comments'}
-                  draft={commentDraft}
-                  active={activeComment}
-                  onPlace={(p) => {
-                    setCommentDraft({ ...p, screen });
-                    setCommentAdding(false);
+                  lang={lang}
+                  big={big}
+                  vars={vars}
+                  blocks={blocks}
+                  onLive={history.live}
+                  onCommit={history.commit}
+                  onEditText={(id) => {
+                    setSelection([id]);
+                    setRight('props');
+                    window.setTimeout(() => textRef.current?.focus(), 30);
                   }}
-                  onPick={(id) => {
-                    setActiveComment(id);
-                    setRight('comments');
+                  onMeasure={(m) => (measuredRef.current = m)}
+                  onEditInline={(id) => {
+                    setSelection([id]);
+                    setRight('props');
+                    setInlineId(id);
                   }}
+                  inlineId={inlineId}
+                  onInlineText={inlineText}
+                  onInlineDone={() => setInlineId(null)}
+                  layoutPin={screen === 'menu' ? tn.shownPin : null}
+                  onOpenBlock={
+                    isEmenu
+                      ? (block, at) => {
+                          if (block === 'menu.header') {
+                            openTemplates(EMENU_HEADER_LAYOUT);
+                            if (at.slot) tpl.select(at.slot);
+                          } else openPageInTemplates(pageIndex, at.slot, at.part);
+                        }
+                      : undefined
+                  }
+                  bleed={bleed}
+                  device={isEmenu ? device : undefined}
+                  pageKey={screen === 'menu' ? img.pageKey : null}
+                  overlay={
+                    <CommentPins
+                      comments={commentsQ.data ?? []}
+                      screen={screen}
+                      scale={scale}
+                      adding={commentAdding && right === 'comments'}
+                      draft={commentDraft}
+                      active={activeComment}
+                      onPlace={(p) => {
+                        setCommentDraft({ ...p, screen });
+                        setCommentAdding(false);
+                      }}
+                      onPick={(id) => {
+                        setActiveComment(id);
+                        setRight('comments');
+                      }}
+                    />
+                  }
                 />
-              }
-            />
+              );
+              return phone ? <PhoneStudioFrame>{canvas}</PhoneStudioFrame> : canvas;
+            })()
           )}
         </main>
 
@@ -1084,6 +1093,7 @@ export function StudioPage() {
                   components={tplMode ? undefined : componentOps}
                   image={img.ops}
                   cover={coverOps}
+                  getBoxes={() => measuredRef.current}
                 />
               )
             ) : right === 'comments' ? (

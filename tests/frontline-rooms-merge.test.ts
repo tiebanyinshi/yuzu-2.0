@@ -13,7 +13,6 @@ import type { Permission } from '../src/shared/permissions';
 import { MAX_USAGE_GUESTS } from '../src/shared/usages';
 import { HOUSEKEEPING_LABELS, MAX_STAY_GUESTS, type RoomBoardRoom } from '../src/shared/rooms';
 import {
-  historyWhy,
   ALL_TABS,
   RESUME_TYPES,
   START_AGO_CHOICES,
@@ -27,7 +26,6 @@ import {
   hotelStateTargets,
   hotelStateText,
   orderLinesOf,
-  parseDateRange,
   parseGuests,
   parseResume,
   readRoomOrder,
@@ -379,37 +377,5 @@ test('按预约入住（照旧版房态的 ?booking=，R-20）', async ({ step: 
     expect(bookingFits(hotel('vacant', '双床房'), '大床房')).toBe(false);
     expect(bookingFits(hotel('dirty', '大床房'), '大床房')).toBe(false);
     expect(bookingFits(room({ kind: 'service' }), '大床房')).toBe(false);
-  });
-});
-
-test('客房详情换日子（照旧版房间详情，R-21）', async ({ step: checkStep }) => {
-  const today = '2026-12-03';
-  await checkStep('起止日期：带年份、不带年份、只一天，分隔写法都认', () => {
-    expect(parseDateRange('2026-11-01 2026-11-30', today)).toEqual({ from: '2026-11-01', to: '2026-11-30' });
-    expect(parseDateRange('11-01~11-30', today)).toEqual({ from: '2026-11-01', to: '2026-11-30' });
-    expect(parseDateRange('11/1 至 11/30', today)).toEqual({ from: '2026-11-01', to: '2026-11-30' });
-    expect(parseDateRange('2026-11-03', today)).toEqual({ from: '2026-11-03', to: '2026-11-03' });
-  });
-  await checkStep('不带年份、算出来晚于今天的按去年', () => expect(parseDateRange('12-25', today)).toEqual({ from: '2025-12-25', to: '2025-12-25' }));
-  await checkStep('看不懂、倒过来、晚于今天、超过 92 天的写原因', () => {
-    expect(parseDateRange('abc', today)).toEqual({ error: '日期看不懂，例如 2026-11-01 或 11-01' });
-    expect(parseDateRange('2026-02-30', today)).toEqual({ error: '日期看不懂，例如 2026-11-01 或 11-01' });
-    expect(parseDateRange('11-30 11-01', today)).toEqual({ error: '开始日期不能晚于结束日期' });
-    expect(parseDateRange('2026-12-01 2026-12-04', today)).toEqual({ error: '结束日期不能晚于今天' });
-    expect(parseDateRange('2026-09-03 2026-12-03', today)).toEqual({ from: '2026-09-03', to: '2026-12-03' });
-    expect(parseDateRange('2026-09-02 2026-12-03', today)).toEqual({ error: '一次最多查 92 天' });
-  });
-});
-
-// 试营业前排查 2026-12-31（kroom-2）：康美部的账户「房间历史」亮着，点了必 403，页面写「没取到，稍后再输 ls」
-describe('房间历史看不看得了', () => {
-  test('康美部的账户先说看不了、去哪看；别的账户、客房详情照旧', async ({ step: checkStep }) => {
-    const room = { hotel: null, spaceId: 18 } as Pick<RoomCard, 'hotel' | 'spaceId'>;
-    await checkStep('康美部（看板 statusOnly）：不给点，写清楚看「房态记录」', () => expect(historyWhy(room, true)).toContain('房态记录'));
-    await checkStep('别的账户照旧能看；没有空间的写没有', () => {
-      expect(historyWhy(room, false)).toBeNull();
-      expect(historyWhy({ ...room, spaceId: null }, false)).toBe('这间没有房间历史');
-    });
-    await checkStep('客房那一键是客房详情，照旧能点', () => expect(historyWhy({ hotel: { id: 1 }, spaceId: null } as unknown as Pick<RoomCard, 'hotel' | 'spaceId'>, true)).toBeNull());
   });
 });

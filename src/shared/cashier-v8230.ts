@@ -69,6 +69,8 @@ export interface CashierRequestView {
   /** 退款单的申请：退哪几项、怎么退（与开退款单的内容一样）；反结账为空 */
   items: { category: string; name: string; quantity: number; amount: number }[];
   payments: { method: string; amount: number; ref: string }[];
+  /** 退款申请：没扣回免掉的门票时申请人写的「连门票一起送」的原因（JD8）；没有的为 null，升级前的服务端没有这一项 */
+  giftReason?: string | null;
   requestedBy: number;
   requestedByName: string;
   requestedAt: string;

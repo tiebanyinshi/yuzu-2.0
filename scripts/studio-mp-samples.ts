@@ -275,10 +275,10 @@ export function buildMpSamples(): MpSample[] {
     {
       name: '01-home-default',
       screen: 'home',
-      note: '内置的默认首页：整屏竖排；版头大图、门店信息是功能块（小程序画真的），三块业务、服务入口是框与文字（点了打开别的页）',
+      note: '内置的默认首页：整屏竖排；版头大图、门店信息是功能块（小程序画真的），预约 / 行程 / 会籍与常用服务是框与文字（点了打开别的页）',
       doc: defaultStudioDoc('mp'),
     },
-    { name: '02-member-default', screen: 'member', note: '内置的默认会员页：会员卡是功能块；入口是横排换行的小卡片', doc: defaultStudioDoc('mp') },
+    { name: '02-member-default', screen: 'member', note: '内置的默认会员页：会员卡是功能块；会籍 / 行程 / 会员码 / 客服，以及常用会员服务入口', doc: defaultStudioDoc('mp') },
     {
       name: '03-activity-poster',
       screen: 'activity',

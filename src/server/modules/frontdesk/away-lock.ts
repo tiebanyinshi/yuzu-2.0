@@ -134,8 +134,8 @@ export async function awayLockBriefOf(db: Db, visitId: number): Promise<AwayLock
 }
 
 /** 锁着的来访不能再挂账（postChargesTx 在锁住来访以后调用）；发牌后的异常处置（加收）不拦 */
-export async function assertNotAwayLocked(tx: Tx, visitId: number, tagCode?: string) {
-  const [l] = await tx<{ lockUntil: Date | null }[]>`SELECT lock_until FROM visit_tag_locks WHERE visit_id = ${visitId} AND released_at IS NULL`;
+export async function assertNotAwayLocked(db: Db, visitId: number, tagCode?: string) {
+  const [l] = await db<{ lockUntil: Date | null }[]>`SELECT lock_until FROM visit_tag_locks WHERE visit_id = ${visitId} AND released_at IS NULL`;
   if (!l) return;
   const until = l.lockUntil ? new Date(l.lockUntil) : null;
   // CX34：限时的到点不自动解锁，照旧拦着，写明已经到点

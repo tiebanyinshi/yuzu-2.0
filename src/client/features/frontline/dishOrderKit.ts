@@ -127,7 +127,7 @@ export function closedText(g: RoomGuest, sells: readonly OrderSwitch[] = ORDER_S
   const byTable = closed.filter((x) => !x.byTag);
   return {
     title: `房 ${g.deliverRoom} 没有开放${switchNames(closed)}点单`,
-    how: [byTag.length && `${switchNames(byTag)}改敲手牌 ${g.tagCode} 就能下`, byTable.length && `${switchNames(byTable)}要选桌台点`].filter(Boolean).join('；'),
+    how: [byTag.length && `${switchNames(byTag)}改敲手牌 ${g.tagCode} 就能下`, byTable.length && `${switchNames(byTable)}的菜要选桌台点，酒水改敲手牌 ${g.tagCode} 就能下`].filter(Boolean).join('；'),
     all: closed.length === sells.length,
   };
 }

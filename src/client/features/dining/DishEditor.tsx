@@ -44,7 +44,7 @@ import { Button, Field, Input, MoneyInput, Notice, Options, Select } from '../..
 import { StatusChip } from './DishChips';
 import { DishPendingNotice } from './DishPendingNotice';
 import { pendingOf, useDishPending } from './dishPendingStore';
-import { DishMealFields, DishStationWindowsField, stationDraftOf, stationWindowsFromDraft, type StationWindowDraft } from './DishTimeFields';
+import { DishMealFields, drinkMealsHint, DishStationWindowsField, stationDraftOf, stationWindowsFromDraft, type StationWindowDraft } from './DishTimeFields';
 import { DishPrintStationsField, printStationsFromDraft, type PrintStationDraft } from './DishPrintStationsField';
 import { DishLocationsField, useDishLocZones } from './DishLocationsField';
 import { DishFacts } from './DishFacts';
@@ -519,13 +519,14 @@ export function DishEditor({
             </Notice>
           )}
           <DishMealFields meals={f.meals} mealPeriods={board.mealPeriods} outlet={outlet} barHours={board.barHours} onChange={(meals) => set({ meals })} />
+          {drinkMealsHint(outlet, f.group, f.meals) && <Notice tone="warning" className="mt-2" title="这道酒水没有勾全四个餐段，别的时间点不了；要全天卖请四个都勾" data-testid="dish-drink-meals" />}
         </Section>
 
-        <Section title="出餐位置" hint="和菜品表的出餐位置那几列一样：勾了的位置能点，自助位置勾了的免费；「其他包房」是房态中心的房间（康美房、休息房、客房）。">
-          {loc === null ? (
+        <Section title="出餐位置" hint="和菜品表的出餐位置那几列一样：勾了的位置能点；自助位置勾了的免费，餐厅的酒水除外（照原价记客人手牌）；「其他包房」是房态中心的房间（康美房、休息房、客房）。">
+          {loc === null || outlet === null ? (
             <p className="text-[13px] text-ink-3">先选档口1：没动过的按这一处的默认勾。</p>
           ) : (
-            <DishLocationsField loc={loc} locZones={locZones} onChange={(next) => set({ loc: next })} />
+            <DishLocationsField loc={loc} locZones={locZones} slot={{ outlet, group: f.group.trim() }} onChange={(next) => set({ loc: next })} />
           )}
         </Section>
 

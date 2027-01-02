@@ -838,4 +838,85 @@ test('对客按摩双 APK 全链路：权限卡绑定、同房共绑、解锁下
       SELECT id FROM oa_notifications WHERE ref_type = 'session_early_finish' AND ref_id = ${s2.id}`;
     expect(normalNotices).toHaveLength(0);
   });
+
+  await step('库内遗留 loungeGroupIds 含「包房足浴」时，云端自动将其迁出休息按摩并纳入包房按摩（目录、后台回显与下单校验一致）', async () => {
+    const roomFootItemId = await addItem(ctx, { name: '伊索包房足浴', category: '包房足浴', durationMinutes: 60, technicianRequired: true, price: 49800 });
+    const groups = await ctx.sql<{ id: number; name: string }[]>`
+      SELECT id::int AS id, name FROM item_room_groups WHERE name IN ('SPA', '足浴', '包房足浴')`;
+    const idOf = (name: string) => groups.find((g) => g.name === name)!.id;
+    const spaGid = idOf('SPA');
+    const footGid = idOf('足浴');
+    const roomFootGid = idOf('包房足浴');
+
+    const prevSetting = await ctx.sql<{ value: unknown }[]>`SELECT value FROM settings WHERE key = 'guest_massage_config'`;
+    const prevStoreSetting = await ctx.sql<{ value: unknown }[]>`SELECT value FROM store_settings WHERE store_id = 1 AND key = 'guest_massage_config'`;
+    try {
+      // 模拟 1194 迁移后线上数据库遗留：休息按摩 loungeGroupIds 含「包房足浴」，包房按摩 roomGroupIds 仅含 SPA
+      const legacyVal = {
+        roomGroupIds: [spaGid],
+        loungeGroupIds: [footGid, roomFootGid],
+        roomGroups: ['SPA'],
+        loungeGroups: ['足浴', '包房足浴'],
+        unlockTtlSeconds: 60,
+        showPriceOnConfirm: true,
+      };
+      await ctx.sql`
+        INSERT INTO settings (key, value) VALUES ('guest_massage_config', ${ctx.sql.json(legacyVal)})
+        ON CONFLICT (key) DO UPDATE SET value = EXCLUDED.value, updated_at = now()`;
+      await ctx.sql`DELETE FROM store_settings WHERE store_id = 1 AND key = 'guest_massage_config'`;
+
+      // 休息按摩目录不展示「包房足浴」及其项目；包房按摩目录自动纳入「包房足浴」及其项目
+      const vLounge = (await api<GuestMassageView>(ctx.app, termCoBound, 'GET', '/api/room-terminal/guest-massage?mode=lounge')).body;
+      expect(vLounge.groups).toEqual(['足浴']);
+      expect(vLounge.items.some((i) => i.id === roomFootItemId)).toBe(false);
+
+      const vRoom = (await api<GuestMassageView>(ctx.app, termPrimary, 'GET', '/api/room-terminal/guest-massage?mode=room')).body;
+      expect(vRoom.groups).toContain('包房足浴');
+      expect(vRoom.items.some((i) => i.id === roomFootItemId)).toBe(true);
+
+      // 后台配置回显已自动校准：包房按摩包含 roomFootGid，休息按摩不含 roomFootGid
+      const admin = (await api<GuestMassageAdminView>(ctx.app, ctx.owner, 'GET', '/api/guest-massage/admin')).body;
+      expect(admin.config.roomGroupIds).toContain(roomFootGid);
+      expect(admin.config.loungeGroupIds).not.toContain(roomFootGid);
+
+      // 休息按摩端强行下单「包房足浴」被服务端拒绝（ITEM_MODE_MISMATCH），包房按摩端下单成功
+      const guest = await enterGuest();
+      const uLounge = (await api<GuestMassageUnlockView>(ctx.app, termCoBound, 'POST', '/api/room-terminal/guest-massage/unlock', { cardUid: CARD_UID })).body;
+      const badOrder = await api(ctx.app, termCoBound, 'POST', '/api/room-terminal/guest-massage/orders', {
+        clientKey: randomUUID(),
+        mode: 'lounge',
+        unlockToken: uLounge.unlockToken,
+        cardUid: guest.uid,
+        technicianId: techIdleId,
+        itemId: roomFootItemId,
+        expectedTotal: 49800,
+      });
+      expect(badOrder.status, JSON.stringify(badOrder.body)).toBe(422);
+      expect(badOrder.body.error.code).toBe('ITEM_MODE_MISMATCH');
+
+      const uRoom = (await api<GuestMassageUnlockView>(ctx.app, termPrimary, 'POST', '/api/room-terminal/guest-massage/unlock', { cardUid: CARD_UID })).body;
+      const okOrder = await api<GuestMassageOrderView>(ctx.app, termPrimary, 'POST', '/api/room-terminal/guest-massage/orders', {
+        clientKey: randomUUID(),
+        mode: 'room',
+        unlockToken: uRoom.unlockToken,
+        cardUid: guest.uid,
+        technicianId: techIdleId,
+        itemId: roomFootItemId,
+        expectedTotal: 49800,
+      });
+      expect(okOrder.status, JSON.stringify(okOrder.body)).toBe(200);
+      expect(okOrder.body).toMatchObject({ mode: 'room', itemId: roomFootItemId, itemCategory: '包房足浴', status: 'pending' });
+    } finally {
+      if (prevSetting[0]) {
+        await ctx.sql`UPDATE settings SET value = ${ctx.sql.json(prevSetting[0].value as never)}, updated_at = now() WHERE key = 'guest_massage_config'`;
+      } else {
+        await ctx.sql`DELETE FROM settings WHERE key = 'guest_massage_config'`;
+      }
+      if (prevStoreSetting[0]) {
+        await ctx.sql`
+          INSERT INTO store_settings (store_id, key, value) VALUES (1, 'guest_massage_config', ${ctx.sql.json(prevStoreSetting[0].value as never)})
+          ON CONFLICT (store_id, key) DO UPDATE SET value = EXCLUDED.value, updated_at = now()`;
+      }
+    }
+  });
 });

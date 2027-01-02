@@ -13,6 +13,8 @@ export interface FlatPage {
 export function indexMenu(categories: EmenuCategoryView[]) {
   const flat: FlatPage[] = [];
   const items = new Map<number, CartHit>();
+  // 另收费的酒水（自助桌用）：每个规格、每样加料都认
+  const extra = new Set<number>();
   for (const category of categories) {
     category.pages.forEach((page, pageNo) => {
       flat.push({ category, page, pageNo });
@@ -21,6 +23,8 @@ export function indexMenu(categories: EmenuCategoryView[]) {
         for (const spec of dish.specs) {
           const open = category.open || (items.get(spec.itemId)?.open ?? false);
           items.set(spec.itemId, { dish, spec, open });
+          if (spec.extraCharge) extra.add(spec.itemId);
+          for (const a of spec.options?.addons ?? []) if (a.extraCharge) extra.add(a.itemId);
         }
       }
     });
@@ -43,7 +47,7 @@ export function indexMenu(categories: EmenuCategoryView[]) {
     return out;
   };
 
-  return { flat, hitOf: (itemId: number) => items.get(itemId), searchHits };
+  return { flat, hitOf: (itemId: number) => items.get(itemId), isExtra: (itemId: number) => extra.has(itemId), searchHits };
 }
 
 /** 大图上一道 / 下一道只在同一个分类内切换；重复排版的菜只看一次。 */

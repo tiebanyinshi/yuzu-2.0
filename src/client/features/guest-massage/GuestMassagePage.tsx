@@ -33,7 +33,7 @@ import { useServerNow } from '../../lib/serverClock';
 import { formatDate, formatTime } from '../../lib/utils';
 import type { LocalOp } from '../../lib/localOps';
 import { GuestMassageClockPanel } from './GuestMassageClockPanel';
-import { GuestMassageConfirmView, GuestMassageProjectDetailView, GuestMassageSubmittedView, GuestMassageTechProfileView, type ScheduleOptionItem } from './GuestMassageConfirmPanel';
+import { GuestMassageConfirmView, GuestMassageProjectDetailView, GuestMassageSubmittedView, GuestMassageTechItemsView, type ScheduleOptionItem } from './GuestMassageConfirmPanel';
 import { GuestMassageExtendPanel } from './GuestMassageExtendPanel';
 import { TechPhotoCard } from './GuestMassageTechCard';
 import { guestMassageExtendOp, guestMassageOpLabel, guestMassageOps, guestMassageOrderOp } from './guestMassageOps';
@@ -42,9 +42,9 @@ import { useDragScroll } from './useDragScroll';
 type Screen =
   | { kind: 'by_project' }
   | { kind: 'by_tech' }
+  | { kind: 'by_tech_items'; techId: number }
   | { kind: 'project_detail'; itemId: number }
-  | { kind: 'tech_profile'; techId: number }
-  | { kind: 'confirm'; itemId: number; techId: number }
+  | { kind: 'confirm'; itemId: number; techId: number; from: 'by_project' | 'by_tech_items' }
   | { kind: 'extend' }
   | { kind: 'clock' }
   | { kind: 'submitted'; order: GuestMassageOrderView };
@@ -99,7 +99,6 @@ export function GuestMassagePage({ mode, staffId, onLost }: { mode: GuestMassage
   const [groupFilter, setGroupFilter] = useState<string | null>(null);
   const [idleOnly, setIdleOnly] = useState(false);
   const [selectedItemId, setSelectedItemId] = useState<number | null>(null);
-  const [selectedTechId, setSelectedTechId] = useState<number | null>(null);
   const [screen, setScreen] = useState<Screen>({ kind: 'by_project' });
 
   // 丝滑滑动容器引用（触摸交由浏览器原生合成器，鼠标与红外触摸框带拖拽惯性且防误触）
@@ -107,7 +106,6 @@ export function GuestMassagePage({ mode, staffId, onLost }: { mode: GuestMassage
   const projectListScroll = useDragScroll('y');
   const projectTechScroll = useDragScroll('x');
   const byTechListScroll = useDragScroll('x');
-  const byTechItemScroll = useDragScroll('y');
 
   // 提前预约时间选项（上钟中 / 即将上班技师）
   const [scheduleSlotKey, setScheduleSlotKey] = useState<ScheduleOptionItem['key']>('auto');
@@ -226,12 +224,11 @@ export function GuestMassagePage({ mode, staffId, onLost }: { mode: GuestMassage
     projectListScroll.resetScroll();
     projectTechScroll.resetScroll();
     byTechListScroll.resetScroll();
-    byTechItemScroll.resetScroll();
     setScheduleSlotKey('auto');
     setLookupSessions([]);
     setLookupTagHint(null);
     setCardMessage(null);
-  }, [projectListScroll, projectTechScroll, byTechListScroll, byTechItemScroll]);
+  }, [projectListScroll, projectTechScroll, byTechListScroll]);
 
   const touchedAt = useRef(Date.now());
   useEffect(() => {
@@ -281,20 +278,10 @@ export function GuestMassagePage({ mode, staffId, onLost }: { mode: GuestMassage
 
   const allSelectableTechs = useMemo(() => {
     if (!view) return [];
-    const list = view.techs.filter((t) => t.itemIds.length > 0);
+    const allowedIds = groupFilter === null ? null : new Set(filteredItems.map((it) => it.id));
+    const list = view.techs.filter((t) => (allowedIds ? t.itemIds.some((id) => allowedIds.has(id)) : t.itemIds.length > 0));
     return idleOnly ? list.filter((t) => t.status === 'idle') : list;
-  }, [view, idleOnly]);
-
-  const currentByTech: GuestMassageTech | null = useMemo(() => {
-    if (allSelectableTechs.length === 0) return null;
-    return allSelectableTechs.find((t) => t.id === selectedTechId) ?? allSelectableTechs[0]!;
-  }, [allSelectableTechs, selectedTechId]);
-
-  const currentByTechItems = useMemo(() => {
-    if (!currentByTech) return [];
-    const raw = currentByTech.itemIds.map((id) => itemById.get(id)).filter((i): i is GuestMassageItem => Boolean(i));
-    return filterGuestMassageItems(raw, { group: groupFilter });
-  }, [currentByTech, itemById, groupFilter]);
+  }, [view, groupFilter, filteredItems, idleOnly]);
 
   const extendSessions = useMemo(() => {
     const map = new Map<number, GuestMassageActiveSession>();
@@ -346,27 +333,37 @@ export function GuestMassagePage({ mode, staffId, onLost }: { mode: GuestMassage
 
   const activeScheduleOption = scheduleOptions.find((o) => o.key === scheduleSlotKey) ?? scheduleOptions[0] ?? null;
 
-  const openSelection = useCallback((itemId: number, techId: number) => {
+  const openSelection = useCallback((itemId: number, techId: number, from: 'by_project' | 'by_tech_items') => {
     setCardMessage(null);
     setScheduleSlotKey('auto');
-    setScreen({ kind: 'confirm', itemId, techId });
+    setScreen({ kind: 'confirm', itemId, techId, from });
   }, []);
 
   const handlePickProjectTech = useCallback(
     (techId: number) => {
       if (!currentItem) return;
-      openSelection(currentItem.id, techId);
+      openSelection(currentItem.id, techId, 'by_project');
     },
     [currentItem, openSelection],
   );
 
-  const handleSelectByTech = useCallback(
-    (techId: number) => {
-      setSelectedTechId(techId);
-      byTechItemScroll.resetScroll();
-    },
-    [byTechItemScroll],
-  );
+  const handleSelectByTech = useCallback((techId: number) => {
+    setCardMessage(null);
+    setScreen({ kind: 'by_tech_items', techId });
+  }, []);
+
+  const handleStepBack = useCallback(() => {
+    setCardMessage(null);
+    if (screen.kind === 'by_tech_items') {
+      setScreen({ kind: 'by_tech' });
+      return;
+    }
+    if (screen.kind === 'confirm' && screen.from === 'by_tech_items') {
+      setScreen({ kind: 'by_tech_items', techId: screen.techId });
+      return;
+    }
+    setScreen({ kind: 'by_project' });
+  }, [screen]);
 
   const openExtendPanel = () => {
     setCardMessage(null);
@@ -603,7 +600,7 @@ export function GuestMassagePage({ mode, staffId, onLost }: { mode: GuestMassage
 
   return (
     <div
-      className="flex h-dvh w-full flex-col overflow-hidden bg-gm-bg px-5 pb-3 text-gm-ink select-none 2xl:px-10 2xl:pb-6"
+      className="gm-no-zoom-surface flex h-dvh w-full flex-col overflow-hidden bg-gm-bg px-5 pb-3 text-gm-ink select-none 2xl:px-10 2xl:pb-6"
       data-testid={`guest-massage-${mode}`}
       data-gm-busy={screen.kind === 'confirm' || screen.kind === 'extend' || screen.kind === 'clock' || unlock !== null || cardBusy || pending.length > 0 ? '1' : '0'}
     >
@@ -689,8 +686,8 @@ export function GuestMassagePage({ mode, staffId, onLost }: { mode: GuestMassage
               <h1 className="font-serif text-[22px] font-medium tracking-wider text-gm-ink 2xl:text-[32px]">
                 {screen.kind === 'project_detail'
                   ? '项目详情'
-                  : screen.kind === 'tech_profile'
-                    ? '技师资料'
+                  : screen.kind === 'by_tech_items'
+                    ? '选择服务项目'
                     : screen.kind === 'confirm'
                       ? '确认安排'
                       : screen.kind === 'extend'
@@ -702,8 +699,8 @@ export function GuestMassagePage({ mode, staffId, onLost }: { mode: GuestMassage
               <span className="hidden text-[12px] tracking-[0.16em] text-gm-muted uppercase sm:inline 2xl:text-[13px]">
                 {screen.kind === 'project_detail'
                   ? 'TREATMENT'
-                  : screen.kind === 'tech_profile'
-                    ? 'THERAPIST'
+                  : screen.kind === 'by_tech_items'
+                    ? `${meta.subtitle} · THERAPIST`
                     : screen.kind === 'confirm'
                       ? `${meta.subtitle} · ORDER`
                       : screen.kind === 'extend'
@@ -775,8 +772,9 @@ export function GuestMassagePage({ mode, staffId, onLost }: { mode: GuestMassage
               {screen.kind !== 'by_project' && screen.kind !== 'by_tech' && (
                 <button
                   type="button"
-                  onClick={() => setScreen({ kind: 'by_project' })}
-                  className="tap relative inline-flex items-center gap-1 bg-transparent px-2.5 py-1.5 text-[13px] text-gm-ink-3 hover:text-gm-ink 2xl:gap-1.5 2xl:px-3 2xl:py-2 2xl:text-[15px]"
+                  onClick={handleStepBack}
+                  data-testid="gm-btn-back"
+                  className="tap relative inline-flex items-center gap-1.5 rounded-full border border-gm-gold/38 bg-gm-gold/10 px-3.5 py-1.5 text-[13px] font-medium text-gm-gold-hi hover:border-gm-gold/65 hover:bg-gm-gold/18 2xl:gap-2 2xl:px-5 2xl:py-2 2xl:text-[15px]"
                 >
                   <ArrowLeft className="size-3.5 2xl:size-4" aria-hidden />
                   上一步
@@ -808,7 +806,7 @@ export function GuestMassagePage({ mode, staffId, onLost }: { mode: GuestMassage
                   onClick={() => {
                     setGroupFilter(null);
                     projectListScroll.resetScroll();
-                    byTechItemScroll.resetScroll();
+                    byTechListScroll.resetScroll();
                   }}
                   data-testid="gm-cat-all"
                   className={`tap relative inline-flex h-[36px] shrink-0 items-center justify-center rounded-full px-[21px] text-[18px] leading-none transition 2xl:h-[46px] 2xl:px-6 2xl:text-[21px] ${
@@ -826,7 +824,7 @@ export function GuestMassagePage({ mode, staffId, onLost }: { mode: GuestMassage
                     onClick={() => {
                       setGroupFilter(g);
                       projectListScroll.resetScroll();
-                      byTechItemScroll.resetScroll();
+                      byTechListScroll.resetScroll();
                     }}
                     data-testid={`gm-cat-${g}`}
                     className={`tap relative inline-flex h-[36px] shrink-0 items-center justify-center rounded-full px-[21px] text-[18px] leading-none transition 2xl:h-[46px] 2xl:px-6 2xl:text-[21px] ${
@@ -981,13 +979,14 @@ export function GuestMassagePage({ mode, staffId, onLost }: { mode: GuestMassage
             </div>
           )}
 
-          {/* 按技师选：上方技师左右丝滑滑动，下方项目上下丝滑滑动 */}
+          {/* 按技师选第一步：全屏舒展展示技师卡片，点选技师后进入左侧人物照 + 右侧服务项目选择 */}
           {screen.kind === 'by_tech' && (
             <div className="flex flex-1 min-h-0 flex-col gap-2.5 2xl:gap-4">
               <div className="flex shrink-0 items-center justify-between">
                 <div className="flex items-baseline gap-3">
                   <h2 className="text-[16px] font-medium text-gm-ink 2xl:text-[22px]">选择技师</h2>
                   <span className="text-[13px] text-gm-muted 2xl:text-[16px]">{allSelectableTechs.length} 位</span>
+                  <span className="hidden text-[12px] text-gm-gold-mid sm:inline 2xl:text-[14px]">点击技师卡片，进入选择该技师的服务项目</span>
                 </div>
                 <div className="flex items-center gap-3 text-[12px] text-gm-ink-3 2xl:gap-5 2xl:text-[14px]">
                   {allSelectableTechs.length > 4 && <span className="text-gm-muted">左右滑动查看更多</span>}
@@ -1018,68 +1017,30 @@ export function GuestMassagePage({ mode, staffId, onLost }: { mode: GuestMassage
               ) : (
                 <div ref={byTechListScroll.ref} data-testid="gm-by-tech-list" className="gm-scroll-x relative flex flex-1 min-h-0 items-stretch gap-3 pb-0.5 2xl:gap-4">
                   {allSelectableTechs.map((t, idx) => (
-                    <TechPhotoCard
-                      key={t.id}
-                      tech={t}
-                      rank={idx + 1}
-                      now={t.status === 'idle' ? 0 : now}
-                      selected={t.id === currentByTech?.id}
-                      className={byTechCardWidth}
-                      onPick={handleSelectByTech}
-                    />
+                    <TechPhotoCard key={t.id} tech={t} rank={idx + 1} now={t.status === 'idle' ? 0 : now} actionLabel="选项目" className={byTechCardWidth} onPick={handleSelectByTech} />
                   ))}
-                </div>
-              )}
-
-              {currentByTech && (
-                <div className="shrink-0">
-                  <div className="mb-1.5 flex items-center justify-between 2xl:mb-2.5">
-                    <div className="flex items-center gap-3 2xl:gap-4">
-                      <h3 className="text-[15px] font-medium text-gm-ink 2xl:text-[20px]">
-                        {currentByTech.name}（{currentByTech.techNo} 号）的服务项目 <span className="ml-1 text-[12px] text-gm-muted 2xl:text-[15px]">{currentByTechItems.length} 项</span>
-                      </h3>
-                      <button
-                        type="button"
-                        onClick={() => setScreen({ kind: 'tech_profile', techId: currentByTech.id })}
-                        className="tap relative bg-transparent text-[12px] text-gm-gold hover:underline 2xl:text-[14px]"
-                      >
-                        技师资料 ›
-                      </button>
-                    </div>
-                    {currentByTechItems.length > 2 && <span className="text-[12px] text-gm-muted 2xl:text-[13px]">上下滑动查看更多</span>}
-                  </div>
-                  <div
-                    ref={byTechItemScroll.ref}
-                    data-testid="gm-by-tech-item-list"
-                    className="gm-scroll-y relative grid h-[112px] grid-cols-2 content-start gap-2.5 pr-0.5 2xl:h-[160px] 2xl:grid-cols-4 2xl:gap-4"
-                  >
-                    {currentByTechItems.map((it) => {
-                      const q = it.priceByTech[currentByTech.id];
-                      return (
-                        <button
-                          key={it.id}
-                          type="button"
-                          onClick={() => openSelection(it.id, currentByTech.id)}
-                          className="tap gm-card-gpu relative flex h-[78px] items-end justify-between rounded-xl border border-gm-gold/14 bg-gradient-to-br from-gm-card-hi to-gm-card-lo p-3 text-left transition-colors hover:border-gm-gold-mid 2xl:h-[112px] 2xl:rounded-2xl 2xl:p-4"
-                        >
-                          <div className="min-w-0 flex-1 pr-2">
-                            <div className="truncate text-[14px] font-medium text-gm-ink 2xl:text-[18px]">{it.name}</div>
-                            <div className="mt-0.5 text-[12px] text-gm-muted 2xl:mt-1 2xl:text-[13px]">
-                              {it.durationMinutes ? `${it.durationMinutes} 分钟` : '标准时长'} · {it.groupName}
-                            </div>
-                          </div>
-                          <div className="flex shrink-0 flex-col items-end gap-1">
-                            <span className="text-[14px] font-semibold text-gm-gold-hi tabular-nums 2xl:text-[18px]">{formatYuan(q?.priceCents ?? it.minPriceCents)}</span>
-                            <span className="text-[12px] text-gm-gold">选此项 →</span>
-                          </div>
-                        </button>
-                      );
-                    })}
-                  </div>
                 </div>
               )}
             </div>
           )}
+
+          {/* 按技师选第二步：左侧技师人物照，右侧该技师服务项目选择（右上角返回首页旁保留「上一步」） */}
+          {screen.kind === 'by_tech_items' &&
+            (() => {
+              const tech = techById.get(screen.techId);
+              const list = tech ? tech.itemIds.map((id) => itemById.get(id)).filter((i): i is GuestMassageItem => Boolean(i)) : [];
+              return (
+                <GuestMassageTechItemsView
+                  tech={tech}
+                  items={list}
+                  groupOrder={view.groups}
+                  initialGroup={groupFilter}
+                  now={now}
+                  onSelectItem={(itemId) => openSelection(itemId, screen.techId, 'by_tech_items')}
+                  onBack={() => setScreen({ kind: 'by_tech' })}
+                />
+              );
+            })()}
 
           {screen.kind === 'project_detail' &&
             itemById.get(screen.itemId) &&
@@ -1098,14 +1059,6 @@ export function GuestMassagePage({ mode, staffId, onLost }: { mode: GuestMassage
                   }}
                 />
               );
-            })()}
-
-          {screen.kind === 'tech_profile' &&
-            techById.get(screen.techId) &&
-            (() => {
-              const tech = techById.get(screen.techId)!;
-              const list = tech.itemIds.map((id) => itemById.get(id)).filter((i): i is GuestMassageItem => Boolean(i));
-              return <GuestMassageTechProfileView tech={tech} items={list} now={now} onSelectItem={(itemId) => openSelection(itemId, tech.id)} onBack={() => setScreen({ kind: 'by_tech' })} />;
             })()}
 
           {screen.kind === 'clock' && (
@@ -1166,12 +1119,12 @@ export function GuestMassagePage({ mode, staffId, onLost }: { mode: GuestMassage
               scheduleOptions={scheduleOptions}
               activeScheduleOption={activeScheduleOption}
               onPickSchedule={setScheduleSlotKey}
-              onChangeItem={() => setScreen({ kind: 'by_tech' })}
+              onChangeItem={() => setScreen({ kind: 'by_tech_items', techId: screen.techId })}
               onClearUnlock={() => {
                 clearUnlock(true, unlock);
                 setCardMessage(null);
               }}
-              onBack={() => setScreen({ kind: 'by_project' })}
+              onBack={() => setScreen(screen.from === 'by_tech_items' ? { kind: 'by_tech' } : { kind: 'by_project' })}
             />
           )}
         </>

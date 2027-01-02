@@ -188,6 +188,15 @@ export async function takeDishLimits(tx: Tx, lines: DishLine[], date: string, cl
 }
 
 /**
+ * 一单分两次扣沽清之前（自助桌拆成两张账，buffet-drinks.ts）：整单的菜（含套餐子项）按项目 id 升序一次锁完。
+ * 分两次各锁各的，两台平板同时下单会反着等（docs/LOCKING.md）
+ */
+export async function lockDishLimits(tx: Tx, itemIds: readonly number[], date: string): Promise<void> {
+  const ids = [...new Set(itemIds)];
+  if (ids.length > 0) await tx`SELECT item_id FROM dish_limits WHERE item_id IN ${tx(ids)} AND business_date = ${date} ORDER BY item_id FOR UPDATE`;
+}
+
+/**
  * 售卖时段（8.1.39 R3）：这几道菜（含套餐的子项）此刻都要在时段里，有一道不在整笔拒绝（409 DISH_NOT_ON_SALE）。
  * 水吧、果吧的供应时间（SM40）：单点的水吧果吧菜还要在这一处的供应时间里；套餐的子项不看供应时间（SM41，照套餐自己的时间卖）
  */
@@ -271,6 +280,8 @@ export async function createKitchenItems(
     deliverRoom?: string;
     /** 平板电子菜单或扫码点餐入口（即使桌台名为空也属于平板送单，非吧台现场自取） */
     fromChannel?: boolean;
+    /** 自助桌上另收费的酒水（账在 visitId 的手牌上，店主 2027-01-02）：是哪次自助开台点的，换了台跟着显示新桌名 */
+    buffetSessionId?: number | null;
   },
 ): Promise<string | null> {
   if (args.lines.length === 0) return null;
@@ -306,12 +317,12 @@ export async function createKitchenItems(
     const [row] = await tx<{ id: number }[]>`
       INSERT INTO kitchen_items (order_no, bill_line_id, visit_id, table_session_id, item_id, station_id, quantity, note, status, business_date,
                                  limit_taken, created_by, created_at, done_by, done_at, served_by, served_at, deliver_to, parts, order_note, deliver_room,
-                                 hold, urgent, takeaway)
+                                 hold, urgent, takeaway, buffet_session_id)
       VALUES (${orderNo}, ${l.billLineId}, ${args.visitId}, ${args.tableSessionId ?? null}, ${l.itemId}, ${l.stationId}, ${l.quantity}, ${l.note},
               ${args.backfill ? 'served' : 'queued'}, ${args.date}, ${l.limitTaken}, ${args.actor.id}, ${args.at},
               ${done ? args.actor.id : null}, ${done}, ${done ? args.actor.id : null}, ${done}, ${deliverTo},
               ${tx.json(snapshot as never)}, ${args.orderNote ?? ''}, ${args.deliverRoom ?? ''},
-              ${!args.backfill && !!l.flags?.hold}, ${!!l.flags?.urgent}, ${!!l.flags?.takeaway})
+              ${!args.backfill && !!l.flags?.hold}, ${!!l.flags?.urgent}, ${!!l.flags?.takeaway}, ${args.buffetSessionId ?? null})
       RETURNING id`;
     made.push(Number(row!.id));
     copies.push({ kitchenItemId: Number(row!.id), itemId: l.itemId, stationId: l.stationId });
@@ -1257,7 +1268,7 @@ export function registerDiningRoutes(app: FastifyInstance, deps: Deps) {
           return `客房 ${roomNo}`;
         }
       : order.toRoom;
-    const { toRoom: _toRoom, tagTable: _tagTable, ...rest } = req.body as Record<string, unknown>;
+    const { toRoom: _toRoom, tagTable: _tagTable, deliverTable: _deliverTable, ...rest } = req.body as Record<string, unknown>;
     // 点单页只能点进厨房的菜与临时项目（其他项目、不进厨房的手动金额请到前台登记）
     await postCharges(deps, visitId, { ...rest, customLines: customLines ?? [] } as never, ctxOf(req), {
       dining: { onlyKitchen: true },

@@ -9,10 +9,11 @@
 import { useEffect, useRef, useState } from 'react';
 import { useQuery, useQueryClient } from '@tanstack/react-query';
 import { CreditCard, Undo2 } from 'lucide-react';
-import { PAYMENT_METHOD_LABELS } from '@shared/labels';
+import { PAYMENT_METHOD_LABELS, type PaymentMethod } from '@shared/labels';
 import { MEMBER_CARD_STATUS_LABELS, normalizeCardNo, MEMBER_CARD_RE, type MemberCard } from '@shared/member-cards';
 import { CARD_DEPOSIT_KIND_LABELS, MEMBER_CARD_TYPE_LABELS, type MemberCardDeposits } from '@shared/member-form';
 import { formatYuan } from '@shared/money';
+import { refundMethodChanged, refundMethodProblem } from '@shared/refund-method';
 import type { MemberDetail } from '@shared/types';
 import { api, ApiError, errorMessage, UncertainError } from '../../lib/api';
 import { sendErpOp, type ErpPendingOp } from '../../lib/erpPending';
@@ -35,7 +36,7 @@ const depositsKey = (memberId: number) => ['member', memberId, 'card-deposits'] 
 const STATUS_TONES = { active: 'moss', lost: 'clay', canceled: 'neutral', returned: 'neutral' } as const;
 const ENDED_WORDS = { active: '', lost: '挂失', canceled: '换下', returned: '退卡' } as const;
 /** 押金的金额对不上（后台刚改了押金、别处刚收过或退过）：刷新规则与会员，页面按最新的再办 */
-const DEPOSIT_ERRORS = ['CARD_DEPOSIT_REQUIRED', 'CARD_DEPOSIT_CHANGED'];
+const DEPOSIT_ERRORS = ['CARD_DEPOSIT_REQUIRED', 'CARD_DEPOSIT_CHANGED', 'REFUND_METHOD_REASON'];
 
 export function MemberCardsCard({ member }: { member: MemberDetail }) {
   const can = useCan();
@@ -63,6 +64,8 @@ export function MemberCardsCard({ member }: { member: MemberDetail }) {
   // 押着的押金：台账读出来以前先用会员详情里带的
   const held = deposits.data?.held ?? member.cardDepositHeld;
   const depositRows = deposits.data?.rows ?? [];
+  // 押着的这笔押金当初怎么收的：最近一次收的（退押金默认照它退，JD12）
+  const origin = depositRows.find((d) => d.kind === 'receive')?.method ?? null;
   return (
     <Card className="p-5" data-testid="member-cards">
       <SectionTitle
@@ -146,7 +149,7 @@ export function MemberCardsCard({ member }: { member: MemberDetail }) {
       )}
       {issuing && <IssueDialog member={member} mode={issuing} current={current} held={held} onClose={() => setIssuing(null)} onDone={() => void refresh()} />}
       {losing && <LostDialog card={losing} memberName={member.name} held={held} onClose={() => setLosing(null)} onDone={() => void refresh()} />}
-      {returning && <ReturnDialog member={member} current={current} held={held} onClose={() => setReturning(false)} onDone={() => void refresh()} />}
+      {returning && <ReturnDialog member={member} current={current} held={held} origin={origin} onClose={() => setReturning(false)} onDone={() => void refresh()} />}
     </Card>
   );
 }
@@ -326,19 +329,36 @@ function IssueDialog({
  * 退卡（8.1.15）：在用的卡退回来记「已退卡」，押着的押金全额退；卡已经挂失、没卡可退的只退押金。
  * 带操作编号：没收到结果时在卡片上方查回、按原内容重新提交或确认作废。
  */
-function ReturnDialog({ member, current, held, onClose, onDone }: { member: MemberDetail; current: MemberCard | null; held: number; onClose: () => void; onDone: () => void }) {
+function ReturnDialog({
+  member,
+  current,
+  held,
+  origin,
+  onClose,
+  onDone,
+}: {
+  member: MemberDetail;
+  current: MemberCard | null;
+  held: number;
+  /** 押金原来收的方式：默认照它退，换成别的要写原因（JD12）；查不到为 null */
+  origin: PaymentMethod | null;
+  onClose: () => void;
+  onDone: () => void;
+}) {
   const session = useSession();
   const toast = useToast();
   const qc = useQueryClient();
   const [reason, setReason] = useState('');
-  const [pay, setPay] = useState<DepositPayDraft>(EMPTY_DEPOSIT_PAY);
+  const [typed, setPay] = useState<DepositPayDraft | null>(null);
+  const pay = typed ?? { ...EMPTY_DEPOSIT_PAY, method: origin ?? 'cash' };
   const [key, setKey] = useState(uuid);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const payProblem = held > 0 ? depositPayProblem(pay, 'refund') : null;
+  const choice = { origin, method: pay.method, amount: held };
   const shiftReady = useShiftReady(held > 0);
   const noShift = held > 0 ? cardShiftBlock(shiftReady, '退押金') : null;
-  const ok = reason.trim().length >= 2 && !payProblem && !noShift;
+  const ok = reason.trim().length >= 2 && !payProblem && !noShift && !refundMethodProblem({ ...choice, reason: pay.methodReason });
   const what = current ? (held > 0 ? '退卡、退押金' : '退卡') : '退押金';
   const submit = async () => {
     if (!ok || busy) return;
@@ -349,7 +369,13 @@ function ReturnDialog({ member, current, held, onClose, onDone }: { member: Memb
         key,
         type: 'member_card_return',
         url: `/api/members/${member.id}/cards/return`,
-        body: { clientKey: key, reason: reason.trim(), expectedDeposit: held, ...(held > 0 ? { method: pay.method, ref: pay.ref.trim() } : {}) },
+        body: {
+          clientKey: key,
+          reason: reason.trim(),
+          expectedDeposit: held,
+          ...(held > 0 ? { method: pay.method, ref: pay.ref.trim() } : {}),
+          ...(refundMethodChanged(choice) ? { methodReason: (pay.methodReason ?? '').trim() } : {}),
+        },
         summary: `${member.name} ${what}${current ? `（卡号尾号 ${current.cardNo.slice(-4)}）` : ''}${held > 0 ? ` ${formatYuan(held)}` : ''}`,
         staffName: session.staff.displayName,
       });
@@ -402,7 +428,7 @@ function ReturnDialog({ member, current, held, onClose, onDone }: { member: Memb
         <Field label="原因" hint="至少 2 个字">
           <Input autoFocus data-autofocus value={reason} onChange={(e) => setReason(e.target.value)} placeholder="如：客人不再用卡了" maxLength={100} data-testid="member-card-return-reason" />
         </Field>
-        {held > 0 && <CardDepositFields kind="refund" amount={held} value={pay} onChange={setPay} disabled={busy} error={pay.ref || pay.method !== 'cash' ? payProblem : null} />}
+        {held > 0 && <CardDepositFields kind="refund" amount={held} origin={origin} value={pay} onChange={setPay} disabled={busy} error={pay.ref || pay.method !== 'cash' ? payProblem : null} />}
         {error && <Notice tone="error" title={error} />}
       </div>
     </Dialog>

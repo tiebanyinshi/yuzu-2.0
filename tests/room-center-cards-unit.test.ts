@@ -9,11 +9,12 @@ import { MemoryRouter } from 'react-router';
 import { describe, expect, it } from 'vitest';
 import { RoomCard as RoomCardView } from '../src/client/features/frontline/RoomCard';
 import { RoomDetailBox } from '../src/client/features/frontline/RoomDeskSide';
+import { GuestProfileBox } from '../src/client/features/frontline/roomDeskGuest';
 import { blankRow, planArrange, roomPicks, type ArrangeEnv } from '../src/client/features/frontline/roomArrangeModel';
 import { bookedTyped, bookingClash } from '../src/client/features/frontline/roomDeskCrm';
 import type { Actor } from '../src/server/lib/context';
 import { AppError, conflict, unprocessable } from '../src/server/lib/errors';
-import { refuseAsStatusOnly, refuseOpening, sessionDetailCard, statusOnlyRefusal } from '../src/server/modules/room-center-cards';
+import { arrangeOnlyGuest, refuseAsStatusOnly, refuseOpening, sessionDetailCard, statusOnlyRefusal } from '../src/server/modules/room-center-cards';
 import type { RoomCard, RoomGuestLookup } from '../src/shared/room-center';
 import type { ServiceItem } from '../src/shared/types';
 
@@ -217,5 +218,51 @@ describe('看不到单号的预约在页面上怎么写（RF157）', () => {
       expect(text(full), where).toMatch(/YY-SYN-1|合成预约客/);
       expect(text(full), where).not.toContain('这间已订');
     }
+  });
+});
+
+describe('康美部查手牌裁剪（arrangeOnlyGuest，2027-01-02）', () => {
+  const full = {
+    visitId: 9,
+    tagCode: 'A6020',
+    zone: 'male',
+    guest: '林合成',
+    memberGradeLabel: 'VIP 3',
+    checkedInAt: '2027-01-02T01:00:00Z',
+    billAmount: 88800,
+    registeredIn: null,
+    profile: {
+      gender: '男',
+      phone: '138****8888',
+      dining: { amount: 26800, count: 3, lastAt: '2027-01-02T02:00:00Z' },
+      massage: { amount: 62000, count: 1, lastAt: '2027-01-02T02:30:00Z' },
+      remark: '肩颈怕痒，按摩力度偏轻',
+    },
+    itemNotes: [{ at: '2027-01-02T02:00:00Z', room: 'S201 · 泰式SPA', item: '泰式古法按摩', note: '重点按肩背' }],
+  } as unknown as RoomGuestLookup;
+
+  it('保留会员档阶、前台备注与上次项目备注（有 room.session 时带项目名、撤权时隐去项目名）；隐藏手机号与消费金额，并标注 spendHidden', () => {
+    const kmView = arrangeOnlyGuest(full, true);
+    expect(kmView.memberGradeLabel).toBe('VIP 3');
+    expect(kmView.billAmount).toBe(0);
+    expect(kmView.profile).toEqual({
+      spendHidden: true,
+      gender: '男',
+      phone: null,
+      dining: { amount: 0, count: 0, lastAt: null },
+      massage: { amount: 0, count: 0, lastAt: null },
+      remark: '肩颈怕痒，按摩力度偏轻',
+    });
+    expect(kmView.itemNotes).toEqual(full.itemNotes);
+
+    const kmNoSession = arrangeOnlyGuest(full, false);
+    expect(kmNoSession.itemNotes).toEqual([{ ...full.itemNotes[0]!, item: null }]);
+
+    const html = renderToStaticMarkup(h(GuestProfileBox, { guest: kmView, showMoney: false }));
+    expect(html).toContain('肩颈怕痒，按摩力度偏轻');
+    expect(html).toContain('重点按肩背');
+    expect(html).toContain('泰式古法按摩');
+    expect(html).not.toContain('room-guest-spend-餐饮娱乐');
+    expect(html).not.toContain('room-guest-spend-按摩项目');
   });
 });

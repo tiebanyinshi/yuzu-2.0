@@ -139,7 +139,8 @@ test('平板的英文跟着菜品走（菜品理顺第 2 批）', async ({ step 
       pages: [{ layout: 'trio_row', dishIds: [dish.eel, dish.egg, dish.wine] }],
     });
     expect(r.status, JSON.stringify(r.body)).toBe(200);
-    expect((await rules({ enabled: true })).status).toBe(200);
+    // 点单密码 2027-01-02 起默认要（MX4）：这一份不测它，关掉
+    expect((await rules({ enabled: true, requirePin: false })).status).toBe(200);
 
     const eel = await dishOnMenu(dish.eel!);
     expect([eel.nameEn, eel.taglineEn, eel.descriptionEn, eel.unitEn]).toEqual(['Clay Pot Baked Stream Eel', 'Pan-fried', 'Slow-baked in a clay pot until the skin is crisp.', 'pot']);
@@ -206,6 +207,7 @@ test('设置：中英切换、选项的英文、动效', async ({ step }) => {
     expect(k!.note).toBe('');
     expect(k!.orderNote).toBe('不加香菜，no ice please');
     // 已下单里带英文名（页面切到英文时用）
-    expect(ok.body.guest.ordered.map((l: { name: string; nameEn: string }) => [l.name, l.nameEn])).toEqual([['龙虾班尼迪蛋', 'Lobster Eggs Benedict']]);
+    const seen = await api(ctx.app, pad, 'POST', '/api/emenu/ordered', { pin, visitId, tagCode: 'A8001', tableName: 'A01' });
+    expect(seen.body.tag.lines.map((l: { name: string; nameEn: string }) => [l.name, l.nameEn])).toEqual([['龙虾班尼迪蛋', 'Lobster Eggs Benedict']]);
   });
 });

@@ -1,9 +1,11 @@
 // 对客按摩双 APK 子视图集合（提交完成页、项目详情页、技师资料页、确认安排与提前预约页）：
 // 从 GuestMassagePage 拆出，保持主文件简洁易读，同时全部文字 ≥ 12px、双分辨率（1067×600 / 1920×1080）完整适配。
 
-import { CalendarClock, Check, ChevronRight, Clock3, Lock, Nfc } from 'lucide-react';
+import { useEffect, useMemo, useState } from 'react';
+import { CalendarClock, Check, ChevronLeft, ChevronRight, Clock3, Lock, Nfc } from 'lucide-react';
 import { EXTEND_MODE_LABELS } from '@shared/clockroom';
 import {
+  filterGuestMassageItems,
   GUEST_MASSAGE_MODE_META,
   type GuestMassageItem,
   type GuestMassageMode,
@@ -15,6 +17,7 @@ import {
 import { formatYuan } from '@shared/money';
 import { formatTime } from '../../lib/utils';
 import { TechPhotoFallback, liveRemainingMinutes, liveUpcomingMinutes, techStatusMeta } from './GuestMassageTechCard';
+import { useDragScroll } from './useDragScroll';
 
 export interface ScheduleOptionItem {
   key: 'auto' | '+15' | '+30' | '+60';
@@ -113,7 +116,7 @@ export function GuestMassageProjectDetailView({
           {item.maxPriceCents > item.minPriceCents ? `${formatYuan(item.minPriceCents)} – ${formatYuan(item.maxPriceCents)}` : formatYuan(item.minPriceCents)}
         </div>
       </div>
-      <div className="flex flex-col overflow-y-auto rounded-2xl border border-gm-gold/14 bg-gm-card-lo p-6 2xl:rounded-3xl 2xl:p-10">
+      <div className="gm-scroll-y relative flex flex-col rounded-2xl border border-gm-gold/14 bg-gm-card-lo p-6 2xl:rounded-3xl 2xl:p-10">
         <h2 className="font-serif text-[26px] font-medium text-gm-ink 2xl:text-[36px]">{item.name}</h2>
         <div className="mt-2 flex flex-wrap items-center gap-2 text-[14px] text-gm-gold-mid 2xl:mt-3 2xl:text-[16px]">
           <Clock3 className="size-4" aria-hidden />
@@ -161,69 +164,265 @@ export function GuestMassageProjectDetailView({
   );
 }
 
-export function GuestMassageTechProfileView({
+/** 按技师选第二步：选定技师后左侧展示人物照（支持多图切换与无照工号兜底），右侧展示该技师可做服务项目选择 */
+export function GuestMassageTechItemsView({
   tech,
   items,
+  groupOrder,
+  initialGroup,
   now,
   onSelectItem,
   onBack,
 }: {
-  tech: GuestMassageTech;
+  tech: GuestMassageTech | undefined;
   items: GuestMassageItem[];
+  groupOrder: readonly string[];
+  initialGroup: string | null;
   now: number;
   onSelectItem: (itemId: number) => void;
   onBack: () => void;
 }) {
-  const st = techStatusMeta(tech, now);
-  return (
-    <div className="grid flex-1 min-h-0 grid-cols-[38%_1fr] gap-5 pt-1 2xl:grid-cols-[44%_1fr] 2xl:gap-7">
-      <div className="relative overflow-hidden rounded-2xl border border-gm-gold/14 bg-gm-card-lo 2xl:rounded-3xl">
-        {tech.photos[0] ? <img src={tech.photos[0]} alt={tech.name} className="size-full object-cover object-top" /> : <TechPhotoFallback tech={tech} />}
-        <span className="absolute top-4 left-4 inline-flex items-center gap-2 rounded-full bg-gm-deep/80 px-3.5 py-1 text-[13px] text-gm-ink 2xl:top-5 2xl:left-5 2xl:px-4 2xl:py-1.5 2xl:text-[14px]">
-          <span className={`size-2 rounded-full ${st.dot}`} />
-          {st.label}
-          {st.countdown ? ` · ${st.countdown}` : ''}
-        </span>
+  const [photoIndex, setPhotoIndex] = useState(0);
+  const [localGroup, setLocalGroup] = useState<string | null>(initialGroup);
+  const itemScroll = useDragScroll('y');
+  const catScroll = useDragScroll('x');
+
+  const availableGroups = useMemo(() => {
+    const present = new Set(items.map((it) => it.groupName));
+    const ordered = groupOrder.filter((g) => present.has(g));
+    for (const g of present) {
+      if (!ordered.includes(g)) ordered.push(g);
+    }
+    return ordered;
+  }, [items, groupOrder]);
+
+  useEffect(() => {
+    setPhotoIndex(0);
+    setLocalGroup(initialGroup);
+    itemScroll.resetScroll();
+  }, [tech?.id, initialGroup, itemScroll]);
+
+  const effectiveGroup = localGroup && availableGroups.includes(localGroup) ? localGroup : null;
+  const visibleItems = useMemo(() => filterGuestMassageItems(items, { group: effectiveGroup }), [items, effectiveGroup]);
+
+  if (!tech) {
+    return (
+      <div className="mt-4 flex flex-1 flex-col items-center justify-center gap-4 rounded-2xl border border-gm-gold/15 bg-gm-card-lo p-8 text-center" data-testid="gm-tech-items-missing">
+        <p className="text-[16px] text-gm-gold-pale">所选技师刚刚下班或钟房状态已更新，请返回重新选择技师。</p>
+        <button type="button" onClick={onBack} className="tap relative rounded-full bg-gradient-to-br from-gm-gold-hi to-gm-gold-lo px-8 py-2.5 text-[15px] font-semibold text-gm-ink-dark">
+          返回技师列表
+        </button>
       </div>
-      <div className="flex min-h-0 flex-col rounded-2xl border border-gm-gold/14 bg-gm-card-lo p-6 2xl:rounded-3xl 2xl:p-10">
-        <div className="flex items-baseline gap-3">
-          <h2 className="font-serif text-[28px] text-gm-ink 2xl:text-[36px]">{tech.name}</h2>
-          <span className="text-[16px] text-gm-muted 2xl:text-[19px]">{tech.techNo} 号</span>
-        </div>
-        <div className="mt-1 text-[13px] text-gm-muted 2xl:mt-2 2xl:text-[15px]">
-          {tech.kind || '按摩'} · {tech.gradeLabel}
-          {tech.hiredDays !== null ? `  |  入职 ${tech.hiredDays} 天` : ''}
-          {tech.shiftName ? `  |  ${tech.shiftName}` : ''}
-        </div>
-        <p className="mt-3 text-[14px] text-gm-ink-3 2xl:mt-5 2xl:text-[16px]">{tech.intro || '手法专业细致，注重身心放松体验。'}</p>
-        <div className="mt-4 text-[13px] text-gm-muted 2xl:mt-7 2xl:text-[15px]">可做项目与系统标价（点击直接进入确认/预约）</div>
-        <div className="mt-2 grid flex-1 min-h-0 grid-cols-2 gap-2.5 overflow-y-auto pr-1 2xl:mt-3 2xl:gap-3">
-          {items.map((it) => {
-            const q = it.priceByTech[tech.id];
-            return (
-              <button
-                key={it.id}
-                type="button"
-                onClick={() => onSelectItem(it.id)}
-                className="tap relative flex items-center justify-between gap-2 rounded-xl border border-gm-gold/14 bg-gm-card-hi px-3.5 py-2.5 text-[14px] text-gm-ink hover:border-gm-gold-mid 2xl:px-4 2xl:py-3 2xl:text-[15px]"
-              >
-                <span className="truncate">{it.name}</span>
-                <span className="flex shrink-0 items-center gap-1.5 font-semibold text-gm-gold-hi tabular-nums">
-                  {formatYuan(q?.priceCents ?? it.minPriceCents)}
-                  <ChevronRight className="size-4 text-gm-gold" aria-hidden />
+    );
+  }
+
+  const st = techStatusMeta(tech, now);
+  const photoCount = tech.photos.length;
+  const activePhoto = photoCount > 0 ? tech.photos[photoIndex % photoCount] : null;
+  const isReservable = tech.status === 'busy' || tech.status === 'upcoming';
+  const showCategoryTabs = availableGroups.length > 1;
+  const stepPhoto = (delta: number) => {
+    if (photoCount <= 1) return;
+    setPhotoIndex((cur) => (cur + delta + photoCount) % photoCount);
+  };
+
+  return (
+    <div className="grid flex-1 min-h-0 grid-cols-[36%_minmax(0,1fr)] gap-4 pt-1 2xl:grid-cols-[38%_minmax(0,1fr)] 2xl:gap-7" data-testid="gm-tech-items-screen">
+      {/* 左侧：技师人物照主视觉（无照回退黑金工号卡，底部深咖渐层承载称呼、等级、简介与擅长标签） */}
+      <div className="relative flex min-h-0 flex-col overflow-hidden rounded-2xl border border-gm-gold/20 bg-gm-card-lo 2xl:rounded-3xl" data-testid="gm-tech-portrait-pane">
+        {activePhoto ? (
+          <img src={activePhoto} alt={tech.name} draggable={false} className="size-full object-cover object-top" />
+        ) : (
+          <div className="flex size-full flex-col items-center justify-center bg-gradient-to-br from-gm-warm via-gm-card-hi to-gm-deep px-6 pb-28 text-center 2xl:pb-36">
+            <div className="flex size-28 flex-col items-center justify-center rounded-full border border-gm-gold/40 bg-gm-bg/65 shadow-[0_8px_28px_rgba(0,0,0,0.45)] 2xl:size-36">
+              <span className="font-serif text-[36px] leading-none font-semibold tracking-wider text-gm-gold-hi tabular-nums 2xl:text-[44px]">{tech.techNo}</span>
+              <span className="mt-1 text-[12px] tracking-[0.14em] text-gm-gold-mid 2xl:text-[14px]">号技师</span>
+            </div>
+            <div className="mt-3 text-[14px] text-gm-muted 2xl:text-[16px]">
+              {tech.kind || '按摩'} · {tech.gradeLabel}
+            </div>
+          </div>
+        )}
+
+        <span
+          data-testid="gm-tech-items-status"
+          className={`absolute top-3.5 left-3.5 inline-flex items-center gap-1.5 rounded-full border px-3 py-1 text-[12.5px] 2xl:top-5 2xl:left-5 2xl:gap-2 2xl:px-4 2xl:py-1.5 2xl:text-[14px] ${
+            tech.status === 'idle'
+              ? 'border-gm-ok/35 bg-gm-deep/85 text-gm-ok-ink'
+              : tech.status === 'upcoming'
+                ? 'border-gm-gold/45 bg-gm-deep/88 text-gm-gold-hi'
+                : 'border-gm-warn/40 bg-gm-deep/88 text-gm-gold-pale'
+          }`}
+        >
+          <span className={`size-2 rounded-full ${st.dot}`} />
+          {tech.status === 'idle' ? '空闲 · 可立即安排' : `${st.label}${st.countdown ? ` · ${st.countdown}` : ''}`}
+        </span>
+
+        {tech.isRecommended && tech.status === 'idle' && (
+          <span className="absolute top-3.5 right-3.5 rounded-full bg-gm-gold-hi px-3 py-1 text-[12px] font-semibold text-gm-ink-dark 2xl:top-5 2xl:right-5 2xl:px-3.5 2xl:text-[13px]">店长推荐</span>
+        )}
+
+        {photoCount > 1 && (
+          <>
+            <button
+              type="button"
+              aria-label="上一张照片"
+              onClick={() => stepPhoto(-1)}
+              data-testid="gm-photo-prev"
+              className="tap absolute top-[42%] left-2.5 flex size-9 -translate-y-1/2 items-center justify-center rounded-full border border-gm-gold/25 bg-gm-deep/75 text-gm-ink hover:border-gm-gold/60 2xl:left-4 2xl:size-11"
+            >
+              <ChevronLeft className="size-4 2xl:size-5" aria-hidden />
+            </button>
+            <button
+              type="button"
+              aria-label="下一张照片"
+              onClick={() => stepPhoto(1)}
+              data-testid="gm-photo-next"
+              className="tap absolute top-[42%] right-2.5 flex size-9 -translate-y-1/2 items-center justify-center rounded-full border border-gm-gold/25 bg-gm-deep/75 text-gm-ink hover:border-gm-gold/60 2xl:right-4 2xl:size-11"
+            >
+              <ChevronRight className="size-4 2xl:size-5" aria-hidden />
+            </button>
+          </>
+        )}
+
+        <div className="pointer-events-none absolute inset-x-0 bottom-0 bg-gradient-to-t from-gm-deep via-gm-deep/85 to-transparent px-4 pt-14 pb-4 2xl:px-6 2xl:pt-20 2xl:pb-6">
+          {photoCount > 1 && (
+            <div className="pointer-events-auto mb-2 flex items-center gap-1.5">
+              {tech.photos.map((_, idx) => (
+                <button
+                  key={idx}
+                  type="button"
+                  aria-label={`查看第 ${idx + 1} 张照片`}
+                  onClick={() => setPhotoIndex(idx)}
+                  className={`relative h-1.5 rounded-full transition-colors ${idx === photoIndex % photoCount ? 'w-5 bg-gm-gold-hi' : 'w-1.5 bg-gm-ink/40'}`}
+                />
+              ))}
+              <span className="ml-1 text-[12px] text-gm-ink-3 tabular-nums">
+                {(photoIndex % photoCount) + 1}/{photoCount}
+              </span>
+            </div>
+          )}
+          <div className="flex items-baseline gap-2.5">
+            <h2 className="truncate font-serif text-[26px] leading-tight font-medium text-gm-ink 2xl:text-[34px]">{tech.name}</h2>
+            <span className="shrink-0 text-[15px] font-medium text-gm-gold-hi tabular-nums 2xl:text-[18px]">{tech.techNo} 号</span>
+          </div>
+          <div className="mt-1 truncate text-[12.5px] text-gm-ink-3 2xl:mt-1.5 2xl:text-[14px]">
+            {tech.kind || '按摩'} · {tech.gradeLabel}
+            {tech.hiredDays !== null ? `  |  入职 ${tech.hiredDays} 天` : ''}
+            {tech.shiftName ? `  |  ${tech.shiftName}` : ''}
+          </div>
+          <p className="mt-1.5 line-clamp-2 text-[12.5px] leading-relaxed text-gm-muted 2xl:mt-2 2xl:text-[14px]">
+            {tech.intro || (isReservable ? `${st.detail}，点击右侧项目即可选择预约上钟时间。` : '手法专业细致，注重身心放松体验。')}
+          </p>
+          {tech.specialties.length > 0 && (
+            <div className="mt-2 flex flex-wrap gap-1.5 2xl:mt-3">
+              {tech.specialties.slice(0, 4).map((tag) => (
+                <span key={tag} className="rounded-full border border-gm-gold/22 bg-gm-card-hi/85 px-2.5 py-0.5 text-[12px] text-gm-gold-pale 2xl:px-3 2xl:text-[13px]">
+                  {tag}
                 </span>
-              </button>
-            );
-          })}
+              ))}
+            </div>
+          )}
         </div>
-        <div className="mt-4 flex justify-end pt-2 2xl:pt-4">
-          <button
-            type="button"
-            onClick={onBack}
-            className="tap relative rounded-full bg-gradient-to-br from-gm-gold-hi to-gm-gold-lo px-8 py-2.5 text-[14px] font-semibold text-gm-ink-dark 2xl:px-10 2xl:py-3 2xl:text-[16px]"
-          >
-            返回技师列表
-          </button>
+      </div>
+
+      {/* 右侧：该技师可做服务项目选择列表 */}
+      <div className="flex min-h-0 flex-col rounded-2xl border border-gm-gold/14 bg-gm-card-lo px-4 py-3.5 2xl:rounded-3xl 2xl:px-7 2xl:py-6" data-testid="gm-tech-items-pane">
+        <div className="flex shrink-0 items-center justify-between gap-3 border-b border-gm-gold/10 pb-2.5 2xl:pb-4">
+          <div className="flex items-baseline gap-2.5 min-w-0">
+            <h2 className="truncate text-[17px] font-medium text-gm-ink 2xl:text-[22px]">
+              {tech.name}（{tech.techNo} 号）的服务项目
+            </h2>
+            <span className="shrink-0 text-[13px] text-gm-muted 2xl:text-[15px]">共 {visibleItems.length} 项</span>
+          </div>
+          <span className="hidden shrink-0 text-[12px] text-gm-muted sm:inline 2xl:text-[13px]">{isReservable ? '点击项目进入确认 / 提前预约' : '点击项目进入确认安排 · 上下滑动查看更多'}</span>
+        </div>
+
+        {showCategoryTabs && (
+          <div ref={catScroll.ref} data-testid="gm-tech-items-cats" className="gm-scroll-x relative mt-2.5 flex shrink-0 items-center gap-2 pb-0.5 2xl:mt-3.5 2xl:gap-2.5">
+            <button
+              type="button"
+              onClick={() => {
+                setLocalGroup(null);
+                itemScroll.resetScroll();
+              }}
+              data-testid="gm-tech-cat-all"
+              className={`tap relative inline-flex h-[32px] shrink-0 items-center justify-center rounded-full px-4 text-[13px] transition 2xl:h-[40px] 2xl:px-5 2xl:text-[15px] ${
+                effectiveGroup === null
+                  ? 'bg-gradient-to-br from-gm-gold-hi to-gm-gold-lo font-semibold text-gm-ink-dark'
+                  : 'border border-gm-gold/15 bg-gm-card-hi text-gm-ink-3 hover:border-gm-gold/45'
+              }`}
+            >
+              全部
+            </button>
+            {availableGroups.map((g) => (
+              <button
+                key={g}
+                type="button"
+                onClick={() => {
+                  setLocalGroup(g);
+                  itemScroll.resetScroll();
+                }}
+                data-testid={`gm-tech-cat-${g}`}
+                className={`tap relative inline-flex h-[32px] shrink-0 items-center justify-center rounded-full px-4 text-[13px] transition 2xl:h-[40px] 2xl:px-5 2xl:text-[15px] ${
+                  effectiveGroup === g
+                    ? 'bg-gradient-to-br from-gm-gold-hi to-gm-gold-lo font-semibold text-gm-ink-dark'
+                    : 'border border-gm-gold/15 bg-gm-card-hi text-gm-ink-3 hover:border-gm-gold/45'
+                }`}
+              >
+                {g}
+              </button>
+            ))}
+          </div>
+        )}
+
+        {visibleItems.length === 0 ? (
+          <div className="mt-3 flex flex-1 min-h-0 flex-col items-center justify-center gap-3 rounded-xl border border-gm-gold/12 bg-gm-card p-6 text-center text-[14px] text-gm-muted 2xl:text-[16px]">
+            <span>当前分类下暂无该技师可做项目。</span>
+            {effectiveGroup !== null && (
+              <button type="button" onClick={() => setLocalGroup(null)} className="tap relative rounded-full border border-gm-gold/35 bg-gm-card-hi px-5 py-1.5 text-[13px] text-gm-gold-pale">
+                查看全部可做项目
+              </button>
+            )}
+          </div>
+        ) : (
+          <div ref={itemScroll.ref} data-testid="gm-by-tech-item-list" className="gm-scroll-y relative mt-3 grid flex-1 min-h-0 grid-cols-2 content-start gap-2.5 pr-0.5 2xl:mt-4 2xl:gap-3.5">
+            {visibleItems.map((it) => {
+              const q = it.priceByTech[tech.id];
+              return (
+                <button
+                  key={it.id}
+                  type="button"
+                  onClick={() => onSelectItem(it.id)}
+                  data-testid={`gm-tech-item-${it.id}`}
+                  className="tap gm-card-gpu relative flex min-h-[84px] items-center justify-between gap-2.5 rounded-xl border border-gm-gold/14 bg-gradient-to-br from-gm-card-hi to-gm-card px-3.5 py-2.5 text-left transition-colors hover:border-gm-gold-mid 2xl:min-h-[108px] 2xl:rounded-2xl 2xl:px-5 2xl:py-3.5"
+                >
+                  <div className="min-w-0 flex-1">
+                    <div className="truncate text-[15px] font-medium text-gm-ink 2xl:text-[19px]">{it.name}</div>
+                    <div className="mt-1.5 flex flex-wrap items-center gap-1.5 text-[12px] text-gm-muted 2xl:mt-2 2xl:gap-2 2xl:text-[13px]">
+                      <span>{it.durationMinutes ? `${it.durationMinutes} 分钟` : '标准时长'}</span>
+                      <span className="rounded bg-gm-gold/12 px-1.5 py-0.5 text-[12px] text-gm-gold-mid 2xl:px-2">{it.groupName}</span>
+                      {it.clockCategory === 'double' && <span className="rounded bg-gm-warm px-1.5 py-0.5 text-[12px] text-gm-gold-pale">双钟</span>}
+                    </div>
+                  </div>
+                  <div className="flex shrink-0 flex-col items-end justify-between self-stretch">
+                    <div className="text-right">
+                      <div className="text-[17px] font-semibold text-gm-gold-hi tabular-nums 2xl:text-[21px]">{formatYuan(q?.priceCents ?? it.minPriceCents)}</div>
+                      {q?.tierLabel && <div className="text-[12px] text-gm-muted">{q.tierLabel}</div>}
+                    </div>
+                    <span className="text-[12.5px] font-medium text-gm-gold 2xl:text-[14px]">选此项 →</span>
+                  </div>
+                </button>
+              );
+            })}
+          </div>
+        )}
+
+        <div className="mt-2.5 flex shrink-0 items-center justify-between text-[12px] text-gm-muted 2xl:mt-3.5 2xl:text-[13px]">
+          <span>
+            价格已按 {tech.techNo} 号{tech.gradeLabel}等级实时同步系统
+          </span>
+          {visibleItems.length > 6 && <span>上下滑动查看全部 {visibleItems.length} 项</span>}
         </div>
       </div>
     </div>
@@ -309,7 +508,7 @@ export function GuestMassageConfirmView({
       </div>
 
       {/* 右侧确认与双刷卡解锁区 */}
-      <div className="flex min-h-0 flex-col overflow-y-auto rounded-2xl border border-gm-gold/14 bg-gm-card-lo px-5 py-3.5 2xl:rounded-3xl 2xl:px-9 2xl:py-7">
+      <div className="gm-scroll-y relative flex min-h-0 flex-col rounded-2xl border border-gm-gold/14 bg-gm-card-lo px-5 py-3.5 2xl:rounded-3xl 2xl:px-9 2xl:py-7">
         <div className="flex items-center gap-3.5 rounded-xl border border-gm-gold/12 bg-gm-card-hi px-3.5 py-2.5 2xl:gap-5 2xl:rounded-2xl 2xl:px-5 2xl:py-4">
           <div className="size-14 shrink-0 overflow-hidden rounded-xl border border-gm-gold/15 bg-gm-bg 2xl:size-20">
             {tech.photos[0] ? <img src={tech.photos[0]} alt={tech.name} className="size-full object-cover object-top" /> : <TechPhotoFallback tech={tech} compact />}

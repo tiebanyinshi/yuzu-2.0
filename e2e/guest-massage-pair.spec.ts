@@ -4,6 +4,7 @@
 // 康美养生右上角的两样实时提醒（包房呼叫、对客按摩新单）同时在：清单由用例给（不写数据），看两样都点得到（试营业前排查 2026-12-31）。
 import { randomUUID } from 'node:crypto';
 import { expect, test, type APIRequestContext, type Page } from '@playwright/test';
+import { DEFAULT_STORE_TIMEZONE } from '../src/shared/business-date';
 import type { GuestMassageDeskOrder } from '../src/shared/guest-massage';
 import type { GuestMassageDevicesView, GuestMassagePositions } from '../src/shared/guest-massage-device';
 import type { ServiceCall, TerminalAdminView } from '../src/shared/room-terminal';
@@ -186,4 +187,141 @@ test('康美养生：包房呼叫与按摩新单同时在，叠成一列、「�
   await expect(page.getByTestId('gm-alert-9102')).toBeVisible();
   await expect(alert).toBeVisible();
   await page.unrouteAll({ behavior: 'ignoreErrors' });
+});
+
+test('对客按摩双 APK：防双指缩放锁定生效；「按技师选」选定技师后左人物照右服务项目，右上角「上一步」回技师列表', async ({ page }, info) => {
+  test.skip(info.project.name !== '门店电脑' && info.project.name !== '平板横屏', '对客按摩双 APK 仅运行在横屏终端，在门店电脑与平板横屏核对');
+  const nowIso = new Date().toISOString();
+  const samplePhoto =
+    'data:image/svg+xml;utf8,' +
+    encodeURIComponent('<svg xmlns="http://www.w3.org/2000/svg" width="240" height="320"><rect width="100%" height="100%" fill="#2b231d"/><circle cx="120" cy="110" r="46" fill="#ecd3a2"/></svg>');
+  const samplePhoto2 =
+    'data:image/svg+xml;utf8,' +
+    encodeURIComponent('<svg xmlns="http://www.w3.org/2000/svg" width="240" height="320"><rect width="100%" height="100%" fill="#35281f"/><circle cx="120" cy="110" r="46" fill="#e5c993"/></svg>');
+  const view = {
+    serverTime: nowIso,
+    mode: 'room',
+    space: { id: 1, code: 'F301', label: 'F301', businessType: '足浴包房' },
+    config: { roomGroupIds: [1, 2], loungeGroupIds: [], roomGroups: ['SPA', '包房足浴'], loungeGroups: [], unlockTtlSeconds: 60, showPriceOnConfirm: true },
+    clockRules: { singleClockMaxMinutes: 70, defaultMinutes: 60 },
+    groups: ['SPA', '包房足浴'],
+    durations: [60, 90],
+    items: [
+      {
+        id: 201,
+        name: '伊索包房足浴',
+        groupName: '包房足浴',
+        category: '包房足浴',
+        durationMinutes: 60,
+        clockKind: 'single',
+        clockCategory: 'single',
+        minPriceCents: 49800,
+        maxPriceCents: 49800,
+        defaultExtendOptions: [{ mode: 'single', clocks: 1, minutes: 60, unitPrice: 49800 }],
+        priceByTech: { 101: { priceCents: 49800, tierLabel: '资深价', extendOptions: [{ mode: 'single', clocks: 1, minutes: 60, unitPrice: 49800 }] } },
+        techIds: [101],
+      },
+      {
+        id: 202,
+        name: '芳香精油SPA',
+        groupName: 'SPA',
+        category: 'SPA',
+        durationMinutes: 90,
+        clockKind: 'double',
+        clockCategory: 'double',
+        minPriceCents: 89900,
+        maxPriceCents: 89900,
+        defaultExtendOptions: [
+          { mode: 'single', clocks: 1, minutes: 45, unitPrice: 44950 },
+          { mode: 'double', clocks: 2, minutes: 90, unitPrice: 89900 },
+        ],
+        priceByTech: { 101: { priceCents: 89900, tierLabel: '资深价', extendOptions: [] } },
+        techIds: [101],
+      },
+    ],
+    techs: [
+      {
+        id: 101,
+        techNo: 'S06',
+        name: '林微',
+        kind: '采耳',
+        gradeLabel: '资深技师',
+        star: 5,
+        photos: [samplePhoto, samplePhoto2],
+        intro: '手法轻柔细腻，注重深度放松体验。',
+        specialties: ['包房足浴', '芳香SPA'],
+        status: 'idle',
+        freeInMinutes: null,
+        plannedEndAt: null,
+        upcomingInMinutes: null,
+        upcomingAt: null,
+        shiftName: '中班',
+        hiredDays: 268,
+        isRecommended: true,
+        itemIds: [201, 202],
+      },
+    ],
+    activeSessions: [],
+  };
+
+  const releaseHold: (() => void)[] = [];
+  await page.route('**/api/room-terminal/guest-massage/device', (route) =>
+    route.fulfill({ json: { state: 'bound', staffId: 88, spaceCode: 'F301', spaceLabel: 'F301', timezone: DEFAULT_STORE_TIMEZONE, serverTime: nowIso } }),
+  );
+  await page.route('**/api/room-terminal/guest-massage/live*', async (route) => {
+    const url = new URL(route.request().url());
+    if (url.searchParams.get('since') === 'v-mock-1') {
+      await new Promise<void>((ok) => releaseHold.push(ok));
+      await route.abort().catch(() => undefined);
+      return;
+    }
+    await route.fulfill({ json: { version: 'v-mock-1', view } });
+  });
+  await page.route('**/api/room-terminal/guest-massage?*', (route) => route.fulfill({ json: view }));
+
+  try {
+    await page.goto('/guest-massage/room');
+    await expect(page.getByTestId('guest-massage-room')).toBeVisible();
+
+    // 1) 防双指/多指缩放锁：viewport 已禁用用户缩放，html 挂载 gm-no-zoom 类
+    const viewportContent = await page.locator('meta[name="viewport"]').getAttribute('content');
+    expect(viewportContent).toContain('user-scalable=no');
+    expect(viewportContent).toContain('maximum-scale=1');
+    await expect(page.locator('html')).toHaveClass(/gm-no-zoom/);
+
+    // 2) 包房按摩顶部已包含「包房足浴」分类
+    await expect(page.getByTestId('gm-cat-包房足浴')).toBeVisible();
+
+    // 3) 切换至「按技师选」第一步：全屏技师列表，不再显示底部矮项目抽屉
+    await page.getByTestId('gm-tab-tech').click();
+    await expect(page.getByTestId('gm-by-tech-list')).toBeVisible();
+    await expect(page.getByTestId('gm-by-tech-item-list')).toHaveCount(0);
+
+    // 4) 选定技师进入第二步：左人物照、右服务项目，右上角返回首页旁保留「上一步」
+    await page.getByTestId('gm-tech-101').click();
+    await expect(page.getByTestId('gm-tech-items-screen')).toBeVisible();
+    const portraitBox = await page.getByTestId('gm-tech-portrait-pane').boundingBox();
+    const itemsBox = await page.getByTestId('gm-tech-items-pane').boundingBox();
+    expect(portraitBox && itemsBox && portraitBox.x < itemsBox.x).toBe(true);
+    await expect(page.getByTestId('gm-btn-back')).toBeVisible();
+    await expect(page.getByTestId('gm-btn-home')).toBeVisible();
+
+    // 多图切换与右侧分类筛选均可用
+    await page.getByTestId('gm-photo-next').click();
+    await expect(page.getByTestId('gm-tech-portrait-pane')).toContainText('2/2');
+    await page.getByTestId('gm-tech-cat-包房足浴').click();
+    await expect(page.getByTestId('gm-tech-item-201')).toBeVisible();
+    await expect(page.getByTestId('gm-tech-item-202')).toHaveCount(0);
+
+    // 5) 点选服务项目进入确认页，点「上一步」回到该技师左照右项目页，再点「上一步」回到技师列表
+    await page.getByTestId('gm-tech-item-201').click();
+    await expect(page.getByTestId('gm-confirm-screen')).toBeVisible();
+    await page.getByTestId('gm-btn-back').click();
+    await expect(page.getByTestId('gm-tech-items-screen')).toBeVisible();
+    await page.getByTestId('gm-btn-back').click();
+    await expect(page.getByTestId('gm-by-tech-list')).toBeVisible();
+  } finally {
+    for (const done of releaseHold) done();
+    await page.unrouteAll({ behavior: 'ignoreErrors' });
+  }
 });

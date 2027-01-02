@@ -55,7 +55,8 @@ beforeAll(async () => {
   await createStaff(ctx.sql, { username: 'pad8117', displayName: '一号桌平板', role: 'tablet', password: PASSWORD, mustChangePassword: false });
   pad = await login(ctx.app, 'pad8117');
   expect((await api(ctx.app, ctx.owner, 'PUT', '/api/admin/dining/rules', { enabled: true })).status).toBe(200);
-  expect((await rules({ enabled: true })).status).toBe(200);
+  // 点单密码 2027-01-02 起默认要（MX4）：这一份不测它，关掉
+  expect((await rules({ enabled: true, requirePin: false })).status).toBe(200);
   expect((await api(ctx.app, ctx.owner, 'POST', '/api/frontdesk/tags/batch', { prefix: 'A', from: 8001, to: 8003, width: 4, zone: 'male' })).status).toBe(200);
   for (const name of ['厨房', '水吧']) {
     const r = await api(ctx.app, ctx.owner, 'POST', '/api/admin/dining/stations', { name });
@@ -140,8 +141,10 @@ describe('BW9 平板上选做法、加料', () => {
       '水煮鱼|3800|3800|微辣|不加香菜',
     ]);
     expect(lines[1]!.addonOf).toBe(lines[0]!.id);
-    // 已下单里照样列出来、合计对得上
-    expect(r.body.guest.orderedTotal).toBe(8400);
+    // 已下单里照样列出来、合计对得上（输点单密码才看，MX5）
+    const pin = (await api(ctx.app, ctx.owner, 'POST', `/api/staff/${ctx.clerkId}/order-pin`)).body.pin as string;
+    const seen = await api(ctx.app, pad, 'POST', '/api/emenu/ordered', { pin, visitId, tagCode: r.body.guest.tagCode, tableName: r.body.tableName });
+    expect(seen.body.tag, JSON.stringify(seen.body)).toMatchObject({ total: 8400, due: 8400 });
   });
 
   it('同一道菜同样的做法要合成一行；价格以门店系统为准', async () => {

@@ -28,6 +28,7 @@ import {
   isRoomOnlyMassageGroup,
   itemMatchesMode,
   normalizeGuestMassageConfig,
+  reconcileGuestMassageConfigWithGroups,
   type GuestMassageActiveSession,
   type GuestMassageAdminView,
   type GuestMassageCatalogLivePayload,
@@ -256,21 +257,7 @@ export async function listGuestMassageAdmin(deps: Deps, actor: Actor): Promise<G
       ORDER BY (s.role = 'owner') DESC, s.display_name, s.id`,
   ]);
 
-  const byId = new Map(roomGroupOpts.map((g) => [g.id, g.name]));
-  const byName = new Map(roomGroupOpts.map((g) => [g.name, g.id]));
-  const roomGroupIds = rawConfig.roomGroupIds?.length
-    ? rawConfig.roomGroupIds.filter((id) => byId.has(id))
-    : rawConfig.roomGroups.map((n) => byName.get(n)).filter((id): id is number => id !== undefined);
-  const loungeGroupIds = rawConfig.loungeGroupIds?.length
-    ? rawConfig.loungeGroupIds.filter((id) => byId.has(id))
-    : rawConfig.loungeGroups.map((n) => byName.get(n)).filter((id): id is number => id !== undefined);
-  const config: GuestMassageConfig = {
-    ...rawConfig,
-    roomGroupIds,
-    loungeGroupIds,
-    roomGroups: roomGroupIds.length ? roomGroupIds.map((id) => byId.get(id)!) : rawConfig.roomGroups,
-    loungeGroups: loungeGroupIds.length ? loungeGroupIds.map((id) => byId.get(id)!) : rawConfig.loungeGroups,
-  };
+  const config = reconcileGuestMassageConfigWithGroups(rawConfig, roomGroupOpts);
   const allGroups = roomGroupOpts.map((g) => g.name);
 
   const cards: MassageUnlockCardRow[] = cardRows.map((r) => ({
@@ -701,7 +688,8 @@ export async function placeGuestMassageOrder(deps: Deps, bound: BoundSpaceInfo, 
   if (!itemMeta || !itemMeta.active || !itemMeta.technicianRequired || itemMeta.priceMode !== 'fixed' || (itemMeta.venueScope && itemMeta.venueScope !== 'room')) {
     throw unprocessable('ITEM_UNAVAILABLE', '该项目暂不可在对客屏下单，请换选其他项目');
   }
-  const [gmConfig, roomGroupOpts] = await Promise.all([loadGuestMassageConfig(deps.sql), itemRoomGroupOptions(deps.sql, { onlyRoom: true })]);
+  const [rawGmConfig, roomGroupOpts] = await Promise.all([loadGuestMassageConfig(deps.sql), itemRoomGroupOptions(deps.sql, { onlyRoom: true })]);
+  const gmConfig = reconcileGuestMassageConfigWithGroups(rawGmConfig, roomGroupOpts);
   const groupRefs: GuestMassageGroupRef[] = roomGroupOpts.map((g) => ({ id: g.id, name: g.name, guestDisplayName: g.guestDisplayName }));
   const allowedRefs = groupRefsForMode(groupRefs, input.mode, gmConfig);
   const allowedIds = new Set(allowedRefs.map((g) => g.id));

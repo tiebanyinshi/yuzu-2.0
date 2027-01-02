@@ -1248,13 +1248,10 @@ export function registerRoomCenterRoutes(app: FastifyInstance, deps: Deps) {
     const p = await roomCheckoutPreview(deps, await space(req));
     return isRoomStatusOnly(req.actor) ? statusOnlyCheckoutPreview(p) : p;
   });
-  // 按手牌查客人：钟房派钟的岗位照旧看全部；只靠「项目安排」来查的、与康美部的账户（FT-13，要有「项目安排」）只给出单要的（arrangeOnlyGuest）
-  const guestRead = async (req: { actor: Actor }) => {
-    if (isRoomStatusOnly(req.actor) && !can(req.actor, 'room.arrange')) throw forbidden('康美部的账户在房态中心只看房态与客人的手牌号');
-  };
-  app.get('/api/room-center/guest', { preHandler: [arranger, guestRead] }, async (req) => {
+  // 按手牌查客人：钟房派钟看全部（含消费汇总）；康美部与「项目安排」岗位（默认含所有康美部员工）放开前台备注、偏好、会员档阶与上次备注（只隐藏消费金额与手机号）
+  app.get('/api/room-center/guest', { preHandler: arrangeOp }, async (req) => {
     const g = await lookupGuest(deps, req.query);
-    return isRoomStatusOnly(req.actor) || !can(req.actor, 'technician.dispatch') ? arrangeOnlyGuest(g) : g;
+    return isRoomStatusOnly(req.actor) || !can(req.actor, 'technician.dispatch') ? arrangeOnlyGuest(g, can(req.actor, 'room.session')) : g;
   });
   const thenBoard = writeThen(deps, board);
   const onRoom: RoomRouteKit['onRoom'] = (run) => async (req) => {

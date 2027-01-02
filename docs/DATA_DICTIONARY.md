@@ -7,7 +7,7 @@
 「只追加」的表（账本、流水、审批动作、归档表）有触发器拒绝改删，改错走冲正或作废登记。
 列表里「键」：`PK` 主键；「引用」是外键指向的表。
 
-共 679 张表、8213 列。
+共 679 张表、8216 列。
 
 ## 目录
 
@@ -3235,7 +3235,7 @@ S5 餐饮第一步（ROADMAP 第 10 节）：出品档口、菜品的出品档�
 | --- | --- | --- | --- | --- | --- | --- |
 | id | bigint | PK |  | nextval('emenu_orders_id_seq'::regclass) |  |  |
 | client_key | uuid |  |  |  |  | 这次下单的操作编号，也是这次挂账的编号（bill_lines.post_key、idempotency_keys.key） |
-| visit_id | bigint |  | 是 |  | visits | 填了手牌的单：记在这位客人的来访上（与 table_session_id 有且只有一个） |
+| visit_id | bigint |  | 是 |  | visits | 填了手牌的单：这位客人的来访。收费区的桌整单记在他的手牌账单上；自助桌只有另收费的酒水记在他的手牌账单上（同时有 table_session_id） |
 | tag_code | text |  |  |  |  |  |
 | table_name | text |  |  | ''::text |  | 送到哪张桌（桌台名称；没建桌台时是输入的桌号；没填为空） |
 | guests | integer |  |  |  |  |  |
@@ -3243,7 +3243,7 @@ S5 餐饮第一步（ROADMAP 第 10 节）：出品档口、菜品的出品档�
 | serve | text |  |  | ''::text |  |  |
 | custom_note | text |  |  | ''::text |  |  |
 | note | text |  |  | ''::text |  |  |
-| order_no | text |  | 是 |  |  | 厨房出品单号 |
+| order_no | text |  | 是 |  |  | 厨房出品单号；自助桌带手牌的单是自助菜品那一张的（只点了酒水的为空），酒水那一张见 drinks_order_no |
 | total | bigint |  |  |  |  |  |
 | line_count | integer |  |  |  |  |  |
 | quantity | integer |  |  |  |  |  |
@@ -3252,8 +3252,10 @@ S5 餐饮第一步（ROADMAP 第 10 节）：出品档口、菜品的出品档�
 | business_date | date |  |  |  |  |  |
 | created_at | timestamp with time zone |  |  |  |  |  |
 | store_id | bigint |  |  | yuzu_store() | stores |  |
-| table_session_id | bigint |  | 是 |  | table_sessions | 只填桌号、没填手牌的单：记在这张桌的这次开台上（自助桌，ZB1） |
+| table_session_id | bigint |  | 是 |  | table_sessions | 自助桌的单：这张桌的这次开台，自助菜品记在它的账单上、折成 0。没填手牌的（断网补单、旧平板）只有它，整单都在这张账单上；收费区的单为空 |
 | placed_at | timestamp with time zone |  | 是 |  |  | 平板上点「下单」的那一刻（平板的时钟）；比门店系统收到早得多的是断网存在平板上、网通后补发的单。老的单为空 |
+| drinks_total | bigint |  | 是 |  |  | 自助桌带手牌的单：另收费的酒水合计（分），记在客人手牌账单上，已含在 total 里；没点酒水的为 0，别的单为空 |
+| drinks_order_no | text |  | 是 |  |  | 自助桌带手牌的单：酒水那张厨房出品单号；没点酒水的与别的单为空 |
 
 ### emenu_page_dishes
 
@@ -4274,6 +4276,7 @@ S5 餐饮第一步（ROADMAP 第 10 节）：出品档口、菜品的出品档�
 | urgent | boolean |  |  | false |  | 8.2.30 加急：厨房屏、出品单上标出来 |
 | takeaway | boolean |  |  | false |  | 8.2.30 打包：厨房屏、出品单上标出来 |
 | served_qty | integer |  |  | 0 |  | 8.2.30 分次上菜：出餐以后已经先上了几份；上齐了状态改成已上菜 |
+| buffet_session_id | bigint |  | 是 |  | table_sessions | 自助桌上另收费的酒水（账记在 visit_id 那位客人手牌上）：是哪次自助开台点的，送到那次开台现在的桌。自助菜品看 table_session_id，别的出品单为空 |
 
 ### kitchen_pass_printers
 
@@ -8664,7 +8667,7 @@ v0.7.32（主线）付款流 第二部分（docs/PAYMENTS.md 第 4 节，默认 
 | shared | boolean |  |  | false |  |  |
 | kind | text |  |  | 'regular'::text |  | 收费台 regular / 自助桌 buffet / 手牌开台 tag：开台时定、之后不变。自助桌的菜同一笔里自动折成 0，清台时结束、不进收银；手牌开台（平板）的菜记在 visit_id 那张手牌上，桌台账单不记菜，清台时撤台 |
 | park_kind | text |  |  | 'park'::text |  | 转挂账的是哪一种：park 转挂账（散台，低消没结清、之后跟进）/ close 包房结单（用完餐、包房待清台、账单到收银台结）；没转挂账的为 park |
-| visit_id | bigint |  | 是 |  | visits | 手牌开台（kind = tag）：这张桌记菜的那位客人的来访（平板上下第一单前能换手牌）；别的开台为空 |
+| visit_id | bigint |  | 是 |  | visits | 手牌开台（kind = tag）：这张桌记菜的那位客人的来访。自助桌（buffet）：第一张带手牌的单是谁点的，只用来带出手牌，账看每一单；收银先开、还没点过的为空。收费台为空 |
 
 ### tag_deposits
 

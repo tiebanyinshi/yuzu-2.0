@@ -10,6 +10,7 @@ import { z } from 'zod';
 import { DINING_OUTLET_LABELS, diningSlotOf, isRestaurantDrinkSlot, type DiningOutlet, type DiningRules, type DiningSlot } from '@shared/dining';
 import { loadDiningOutlets } from './dining-v8139';
 import { assertBarLocations, assertDishLocations } from './dish-locations';
+import { extraChargeItems } from './extra-charge';
 import { loadCustomStations } from './custom-dishes';
 import { openTagTableOf } from './tag-tables';
 import { canOrderSlot, MAX_DELIVER_ROOM, MAX_ORDER_NOTE, orderDrinksOnly, VOID_BLAMES } from '@shared/dining-v8115';
@@ -18,10 +19,11 @@ import { ROOM_BUSINESS_TYPE } from '@shared/spaces';
 import { can, type Permission } from '@shared/permissions';
 import type { Db, Tx } from '../db';
 import type { Actor } from '../lib/context';
-import { AppError, badRequest, conflict, unprocessable } from '../lib/errors';
+import { AppError, badRequest, conflict, notFound, unprocessable } from '../lib/errors';
 import { settingRow } from '../lib/store-settings';
 import { currentStoreId } from '../lib/store-context';
 import { parse } from '../lib/validate';
+import type { DeliverTable, PostOptions } from './frontdesk';
 import { currentGuestOfSpace, roomSwitchesByCode, roomSwitchesOf } from './room-state';
 
 /** 整单备注（选填）：空的当没带，请求摘要与升级前一样 */
@@ -108,10 +110,9 @@ type CustomSlot = { name: string; outlet: DiningOutlet };
 
 /**
  * 单里要选桌的餐厅的菜（菜名），送到餐厅档口的临时项目也算。
- * 只能在餐厅点酒水的岗位（娱乐部），餐厅的酒水不用选桌：给大厅、包房的客人刷手牌点（店主 2026-12-31，issue #1230）。
- * 别的岗位照旧要选桌
+ * 餐厅的酒水不用选桌：刷手牌照原价记、离店一起结（店主 2026-12-31 issue #1230 先给了只能点酒水的岗位，2027-01-02 MX14 起谁都一样）
  */
-async function dishesNeedingTable(db: Db, actor: Actor, itemIds: number[], customs: readonly CustomSlot[]): Promise<string[]> {
+async function dishesNeedingTable(db: Db, itemIds: number[], customs: readonly CustomSlot[]): Promise<string[]> {
   const custom = customs.filter((c) => c.outlet === 'restaurant').map((c) => c.name);
   const ids = [...new Set(itemIds)];
   if (ids.length === 0) return custom;
@@ -119,20 +120,33 @@ async function dishesNeedingTable(db: Db, actor: Actor, itemIds: number[], custo
     SELECT i.name, i.category, i.dining_outlet, i.dining_group, s.name AS station_name
     FROM service_items i LEFT JOIN kitchen_stations s ON s.id = i.station_id WHERE i.id IN ${db(ids)} ORDER BY i.id`;
   const slots = await loadDiningOutlets(db);
-  const drinksOnly = orderDrinksOnly((p) => can(actor, p));
   const hits = rows.filter((r) => {
     const slot = diningSlotOf({ outlet: r.diningOutlet, group: r.diningGroup, category: r.category, stationName: r.stationName }, slots);
-    return slot.outlet === 'restaurant' && !(drinksOnly && isRestaurantDrinkSlot(slot));
+    return slot.outlet === 'restaurant' && !isRestaurantDrinkSlot(slot);
   });
   return [...hits.map((r) => r.name), ...custom];
 }
 
 /** 送到这张手牌开着的桌：来访锁住以后再核对一次开着的还是那次开台，返回现在的桌名（刚转了台的写新桌） */
-const tagTableName = (visitId: number, sessionId: number) => async (tx: Tx) => {
-  const t = await openTagTableOf(tx, visitId);
-  if (t?.sessionId !== sessionId) throw tagTableChanged();
-  return t.name;
-};
+const tagTableName =
+  (visitId: number, sessionId: number) =>
+  async (tx: Tx): Promise<DeliverTable> => {
+    const t = await openTagTableOf(tx, visitId);
+    if (t?.sessionId !== sessionId) throw tagTableChanged();
+    return { name: t.name };
+  };
+
+/** 酒水送到的自助桌（店主 2027-01-02 MX14）：启用、不是包房、在自助位置的桌；开着自助台的带上是哪一次（转挂账的不算，拼台时是先开的那一张） */
+async function drinksTableOf(db: Db, tableId: number): Promise<DeliverTable & { area: string }> {
+  const [t] = await db<{ name: string; area: string; buffet: boolean; sessionId: number | null }[]>`
+    SELECT d.name, d.area, coalesce(z.buffet AND z.active, false) AS buffet,
+           (SELECT s.id FROM table_sessions s WHERE s.table_id = d.id AND s.status = 'open' AND s.parked_at IS NULL AND s.kind = 'buffet' ORDER BY s.shared, s.id LIMIT 1) AS session_id
+      FROM dining_tables d LEFT JOIN dining_zones z ON z.store_id = d.store_id AND z.name = d.area
+     WHERE d.id = ${tableId} AND d.store_id = ${currentStoreId()} AND d.active AND d.deleted_at IS NULL AND d.room_type_id IS NULL`;
+  if (!t) throw notFound('要送到的桌台不存在或已停用，请重新选');
+  if (!t.buffet) throw unprocessable('TABLE_NOT_BUFFET', `桌「${t.name}」不在自助位置：刷手牌点的酒水只能送到自助桌，别的桌请选那张桌点`);
+  return { name: t.name, area: t.area, buffetSessionId: t.sessionId === null ? null : Number(t.sessionId) };
+}
 const tagTableChanged = () => conflict('TAG_TABLE_CHANGED', '这张手牌开的台刚刚变了（清了台，或者换了手牌），请重新刷手牌再下单');
 
 /**
@@ -177,6 +191,8 @@ const OrderBody = z
     roomOnly: z.boolean().optional(),
     toRoom: z.boolean().optional(),
     tagTable: z.number('桌台不正确').int().positive().optional(),
+    /** 刷手牌点的酒水送到哪张自助桌（店主 2027-01-02 MX14，桌台编号）；不带就是客人自己在吧台拿 */
+    deliverTable: z.number('桌台不正确').int().positive().optional(),
   })
   .passthrough();
 
@@ -217,7 +233,7 @@ async function assertRoomDiningSwitches(db: Db, target: { deliverRoom?: string; 
 /** 送到哪：挂账事务里再核对一次的钩子（frontdesk/bills.ts 的 PostOptions.toRoom、toTable） */
 interface OrderPlace {
   toRoom?: (tx: Tx) => Promise<string>;
-  toTable?: { sessionId?: number; name: (tx: Tx) => Promise<string> };
+  toTable?: PostOptions['toTable'];
 }
 
 /**
@@ -237,9 +253,12 @@ export async function closedOutletsOfRoom(db: Db, actor: Actor, roomCode: string
  */
 export async function prepareDiningOrder(db: Db, actor: Actor, raw: unknown, customDishes: readonly CustomDish[] = []): Promise<OrderPlace> {
   const body = parse(OrderBody, raw);
-  if (body.tagTable && (body.toRoom || body.roomOnly || body.deliverRoom)) throw badRequest('送到房间与送到桌只能选一样，请刷新后重新下单');
+  if ((body.tagTable || body.deliverTable) && (body.toRoom || body.roomOnly || body.deliverRoom)) throw badRequest('送到房间与送到桌只能选一样，请刷新后重新下单');
+  if (body.tagTable && body.deliverTable) throw badRequest('送到桌只能选一张，请刷新后重新下单');
   // 平板刷手牌开的台（试营业前排查，2026-12-31）：点单页选了开着台的手牌，会带上那次开台，菜送到那张桌
-  let toTable: OrderPlace['toTable'] = body.tagTable ? { sessionId: body.tagTable, name: tagTableName(body.visitId, body.tagTable) } : undefined;
+  let toTable: OrderPlace['toTable'] = body.tagTable ? { sessionId: body.tagTable, at: tagTableName(body.visitId, body.tagTable) } : undefined;
+  const drinksTable = body.deliverTable;
+  if (drinksTable) toTable = { buffetTableId: drinksTable, at: (tx) => drinksTableOf(tx, drinksTable) };
   if (body.roomOnly && body.toRoom) throw badRequest('「送到客房」与「按房号点单」只能选一样，请刷新后重新下单');
   if (body.roomOnly && !body.deliverRoom) throw badRequest('按房号点单要填房号');
   if (!(await replayed(db, body.clientKey))) {
@@ -258,15 +277,21 @@ export async function prepareDiningOrder(db: Db, actor: Actor, raw: unknown, cus
     // 菜品 SKU 表第 2 批：餐厅的菜要选桌台再点（SM17）；送到客房、按房号点的不算（客人不在餐厅坐）。
     // 吧台刷手牌点的水吧、果吧按「水吧台」「果吧台」那一列核对（SM18）
     if (!body.toRoom && !body.roomOnly && !body.deliverRoom && (await tablesOn(db))) {
-      const dishes = await dishesNeedingTable(db, actor, itemIds, customs);
+      const dishes = await dishesNeedingTable(db, itemIds, customs);
       // 没带桌、单里有餐厅的菜的（换版前打开的页面）：这张手牌开着台就是那张桌，不再叫人去选桌台——桌台页的单又叫人回来选手牌，两边互相推
       const table = body.tagTable || dishes.length ? await openTagTableOf(db, body.visitId) : null;
       if (body.tagTable && table?.sessionId !== body.tagTable) throw tagTableChanged();
-      if (dishes.length && !table) throw unprocessable('TABLE_REQUIRED', `${dishes.map((n) => `「${n}」`).join('')}是餐厅的菜，要选桌台再点`, { items: dishes });
-      if (table) {
+      // 酒水送自助桌的单里夹着餐厅的菜：菜要记在那张桌上（¥0），刷手牌记会照价收，所以不收（MX14）
+      if (dishes.length && (!table || drinksTable)) throw unprocessable('TABLE_REQUIRED', `${dishes.map((n) => `「${n}」`).join('')}是餐厅的菜，要选桌台再点`, { items: dishes });
+      if (drinksTable) {
+        const { area } = await drinksTableOf(db, drinksTable);
+        const { isExtra } = await extraChargeItems(db, itemIds);
+        await assertDishLocations(db, { area, buffet: true }, itemIds.filter(isExtra));
+        await assertBarLocations(db, itemIds);
+      } else if (table) {
         // 与平板给这张桌点同一个核对：按桌所在的出餐位置（SM28）
         await assertDishLocations(db, { area: table.area, buffet: false }, itemIds);
-        toTable ??= { name: tagTableName(body.visitId, table.sessionId) };
+        toTable ??= { at: tagTableName(body.visitId, table.sessionId) };
       } else await assertBarLocations(db, itemIds);
     }
   }

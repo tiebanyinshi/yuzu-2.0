@@ -13,6 +13,7 @@ import { BIG, box, useBig, ZoomAt } from './stage';
 import { EMENU_PLUS_GAP, EMENU_PLUS_PRICE_GAP, emenuTemplate, partOf, slotScale, type EmenuPlusKind, type ResolvedPart } from '@shared/studio';
 import { EmenuPageKey, EmenuPageLayout, inkCss, shadeCss, useDishState, useSlotPos, useSlots, type ResolvedSlot } from './templates';
 import { Part, textStyle } from './parts';
+import { PaidBadge } from './paid';
 import { imageCrop } from '../../studio-render/StudioNodes';
 import type { EmenuCrops } from '@shared/emenu-crops';
 
@@ -32,6 +33,8 @@ export interface PageCtx {
   onAdd?: (dish: EmenuDishView, from?: Element) => void;
   /** 搜索跳过来的那道菜闪几下 */
   flashId?: number | null;
+  /** 自助桌（店主 2027-01-02）：要另收费的酒水在价格旁标「另收费」；收费区、后台预览、工作台不标 */
+  buffet?: boolean;
   /** 这一页的编号（分类编号-第几页，8.4.x）：单独改过的页叠上那一页的改动 */
   pageKey?: string;
 }
@@ -444,8 +447,10 @@ export function DishText({
   const pgap = cfg?.pgap ?? 0;
   const para = (base: number) => (pgap ? Math.max(0, base + pgap) : base);
   const unit = dishUnit(dish, lang);
+  const paid = !!ctx.buffet && !!spec?.extraCharge;
+  // 加号、「另收费」小标都跟着价格：工作台里挪过、放大过价格的也跟着
   const priceAnchor =
-    plusByPrice && spec
+    spec && (plusByPrice || paid)
       ? pricePlusAnchorOffset({
           priceOv: pp.ov('price'),
           curOv: pp.ov('cur'),
@@ -551,7 +556,15 @@ export function DishText({
           </Part>
         )}
         {spec && (
-          <div style={{ marginTop: para(large ? (showDesc ? 14 : 10 + gapUnderName) : showDesc ? 23.6 : 12.7 + gapUnderName), display: 'flex', alignItems: 'baseline' }} data-studio-para="price">
+          <div
+            style={{
+              marginTop: para(large ? (showDesc ? 14 : 10 + gapUnderName) : showDesc ? 23.6 : 12.7 + gapUnderName),
+              display: 'flex',
+              alignItems: 'baseline',
+              ...(paid ? { flexWrap: 'wrap', rowGap: 4 } : {}),
+            }}
+            data-studio-para="price"
+          >
             {plusByPrice ? (
               <span style={{ display: 'inline-flex', alignItems: 'center' }} data-studio-plus-anchor="price">
                 <Price cents={spec.price} dish={dish} parts={pp} />
@@ -560,6 +573,7 @@ export function DishText({
             ) : (
               <Price cents={spec.price} dish={dish} parts={pp} />
             )}
+            {paid && <PaidBadge style={badgeAt(priceAnchor)} />}
             {block && noteByPrice && <BlockNote block={block} dish={dish} />}
           </div>
         )}
@@ -567,6 +581,9 @@ export function DishText({
     </div>
   );
 }
+
+/** 价格后面的「另收费」小标：跟着价格实际画在哪 */
+const badgeAt = (at: { x: number; y: number } | undefined): CSSProperties => ({ alignSelf: 'center', marginLeft: 7, position: 'relative', left: at?.x ?? 0, top: at?.y ?? 0 });
 
 /** 名称后面的小字：没写括号的补上（煎档 → (煎档)） */
 export function wrapParen(text: string): string {
@@ -981,8 +998,9 @@ function TextRow({ dish, x, y, ctx, slot, cfg }: { dish: EmenuDishView; x: numbe
   const enRowNameW = plusByPrice && priceMovedDown ? TEXT_ROW_FULL_W : TEXT_ROW_NAME_W;
   const enRowNameMaxW = plusByPrice ? enRowNameW : nameRoom(enRowNameW, large);
   const unit = dishUnit(dish, lang);
+  const paid = !!ctx.buffet && !!spec?.extraCharge;
   const priceAnchor =
-    plusByPrice && spec
+    spec && (plusByPrice || paid)
       ? pricePlusAnchorOffset({
           priceOv,
           curOv: pp.ov('cur'),
@@ -1103,6 +1121,19 @@ function TextRow({ dish, x, y, ctx, slot, cfg }: { dish: EmenuDishView; x: numbe
             </div>
           ) : (
             <Price cents={spec.price} dish={dish} style={{ ...box(196.2, 0.6) }} parts={pp} />
+          ))}
+        {/* 这一行右边就到下一列：小标写在价格正下面、右边齐着这一行；工作台里把价格挪到菜名下面的，跟在价格后面 */}
+        {paid &&
+          (priceMovedDown ? (
+            <div style={{ ...box(196.2, 0.6), display: 'flex', whiteSpace: 'nowrap' }}>
+              <span style={{ visibility: 'hidden', display: 'inline-flex' }} aria-hidden>
+                <Price cents={spec!.price} dish={dish} />
+                {plusByPrice && <span style={{ width: plusSize(large) + EMENU_PLUS_PRICE_GAP }} />}
+              </span>
+              <PaidBadge style={badgeAt(priceAnchor)} />
+            </div>
+          ) : (
+            <PaidBadge style={{ position: 'absolute', right: 0, top: 17 }} />
           ))}
       </div>
     </div>

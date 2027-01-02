@@ -4,10 +4,11 @@
 // 设了的，结束使用时按时长把房费挂到使用人的手牌账单上，结账前要先结束。没设的照旧不收费。
 // 店主 2026-12-20（JG58、JG59）：收费完全照「房间 → 价格表」，不看「新房费计价」开关；这里照价格表显示每个业态的房归哪几行、怎么收（只读，改价去价格表）。
 // 价格表里没有的房（或那一行收法不适用）才照这里设的计费收；全都在价格表里的业态不再显示这里的计费。
+// 店主 2027-01-02（JD13）：照这里收的房开着时改了价，整段按新价收。改的时候在「保存」上面列出此刻还开着的那几间，保存以后的提示再写一句；不拦、不多一步。
 
 import { useState } from 'react';
 import { Link } from 'react-router';
-import { useQuery, useQueryClient } from '@tanstack/react-query';
+import { keepPreviousData, useQuery, useQueryClient } from '@tanstack/react-query';
 import { ADMIN_SECTIONS } from '@shared/admin';
 import {
   DEFAULT_USAGE_BUSINESS_TYPES,
@@ -15,11 +16,14 @@ import {
   DEFAULT_USAGE_STEP_MINUTES,
   MAX_USAGE_MIN_MINUTES,
   pricingText,
+  repricedNotes,
   USAGE_STEP_OPTIONS,
   usageFeeItems,
   type UsagePricing,
+  type UsageRepriced,
   type UsageRulePrices,
   type UsageRules,
+  type UsageRulesSaved,
 } from '@shared/usages';
 import { centsToInput, formatYuan, parseYuan } from '@shared/money';
 import { useCatalog } from '../../lib/queries';
@@ -27,6 +31,7 @@ import { isTechnicianBusinessType, ROOM_BUSINESS_TYPE, SPACE_BUSINESS_TYPES } fr
 import { api } from '../../lib/api';
 import { useCan } from '../../lib/session';
 import { invalidateDomain } from '../../lib/queryDomains';
+import { useDebounced } from '../../lib/useDebounced';
 import { LoadFailed } from '../../components/LoadFailed';
 import { useToast } from '../../components/Toast';
 import { Button, Input, Notice, PendingBadge, Select, Skeleton } from '../../components/ui';
@@ -38,6 +43,28 @@ const key = ['admin', 'usage-rules'] as const;
 const pricesKey = ['admin', 'usage-rules', 'prices'] as const;
 /** 可以选的业态：台账里的业态里，客房与技师服务类以外的 */
 const CANDIDATES = SPACE_BUSINESS_TYPES.filter((t) => t !== ROOM_BUSINESS_TYPE && !isTechnicianBusinessType(t));
+
+/** 照现在填的保存，此刻还开着的哪几间会跟着变（JD13）：停一下再查，没有就什么都不写；查不到也照样能保存，保存以后的提示里还会写 */
+function OpenRoomsNotice({ body }: { body: string }) {
+  const settled = useDebounced(body, 300);
+  const open = useQuery({
+    queryKey: [...key, 'open', settled],
+    queryFn: () => api.post<UsageRepriced[]>('/api/admin/usage-rules/open', JSON.parse(settled) as object),
+    placeholderData: keepPreviousData,
+    staleTime: 0,
+  });
+  if (open.isError) return <p className="text-[12.5px] text-clay">没查到现在有没有开着的房会跟着变，保存以后看屏幕上方的提示。</p>;
+  const notes = repricedNotes(open.data ?? []);
+  if (!notes.length) return null;
+  return (
+    <Notice tone="warning" data-testid="usage-rules-open">
+      {notes.map((n) => (
+        <p key={n}>{n}</p>
+      ))}
+      <p>从开单起整段都这样算。想照原来的价收，先请前台结束这几间，再保存。</p>
+    </Notice>
+  );
+}
 
 export function UsageRulesCard() {
   const can = useCan();
@@ -72,18 +99,16 @@ export function UsageRulesCard() {
   const editable = can('settings.manage');
   const isDefault = current.length === DEFAULT_USAGE_BUSINESS_TYPES.length && DEFAULT_USAGE_BUSINESS_TYPES.every((t) => current.includes(t));
   const toggle = (t: string) => setDraft(current.includes(t) ? current.filter((x) => x !== t) : [...current, t]);
+  const body = { businessTypes: current, pricing: Object.fromEntries(Object.entries(pricing).filter(([t]) => current.includes(t))) };
   const save = () =>
     run(async () => {
-      const next = await api.put<UsageRules>('/api/admin/usage-rules', {
-        businessTypes: current,
-        pricing: Object.fromEntries(Object.entries(pricing).filter(([t]) => current.includes(t))),
-      });
+      const { repriced = [], ...next } = await api.put<UsageRulesSaved>('/api/admin/usage-rules', body);
       qc.setQueryData(key, next);
       setDraft(null);
       setPricingDraft(null);
       setPriceText({});
       await invalidateDomain(qc, 'rooms', { keep: key });
-      toast({ tone: 'success', title: '开单即占用的业态与计费已保存' });
+      toast({ tone: 'success', title: '开单即占用的业态与计费已保存', body: repricedNotes(repriced, 5).join('；') || undefined });
     });
   return (
     <details className="space-y-3 rounded-lg border border-line bg-card px-5 open:pb-5" data-testid="usage-rules">
@@ -270,6 +295,7 @@ export function UsageRulesCard() {
         })}
         <p className="text-[12px] text-ink-3">留空按项目价，房费归项目所属部门。找不到时勾选「其他项目」。</p>
       </div>
+      {editable && dirty && !priceInvalid && <OpenRoomsNotice body={JSON.stringify(body)} />}
       {editable && (
         <div className="flex flex-wrap items-center gap-2">
           <Input value={extra} maxLength={8} onChange={(e) => setExtra(e.target.value)} placeholder="台账里的其他业态名" className="w-44" aria-label="其他业态" />

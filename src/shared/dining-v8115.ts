@@ -60,6 +60,143 @@ export interface TableHistory {
 /** 桌台历史一次最多列几条 */
 export const TABLE_HISTORY_LIMIT = 200;
 
+export type TableCycleStatus = 'active' | 'dirty' | 'done' | 'cancelled';
+
+export interface TableHistoryCycleBlock {
+  type: 'cycle';
+  id: string;
+  round: number;
+  sessionNo: string | null;
+  status: TableCycleStatus;
+  startedAt: string;
+  endedAt: string | null;
+  clearedAt: string | null;
+  summary: string;
+  entries: TableHistoryEntry[];
+}
+
+export interface TableHistoryStandaloneBlock {
+  type: 'standalone';
+  id: string;
+  entries: TableHistoryEntry[];
+}
+
+export type TableHistorySegment = TableHistoryCycleBlock | TableHistoryStandaloneBlock;
+
+const TABLE_KIND_RANK: Record<TableHistoryKind, number> = {
+  open: 0,
+  move_in: 0,
+  merge: 1,
+  split: 1,
+  checkout_void: 1,
+  room_reopen: 1,
+  checkout: 2,
+  room_close: 2,
+  move_out: 2,
+  cancel: 2,
+  clear: 3,
+  maintenance: 4,
+  restore: 5,
+};
+
+/** 将桌台历史按「开台 → 用餐流转/结账 → 清台」切分成清晰轮次（最新轮次在上），维修/恢复单独成块 */
+export function segmentTableHistory(entries: readonly TableHistoryEntry[], chronologicalInside = true): TableHistorySegment[] {
+  const asc = [...entries].sort((a, b) => new Date(a.at).getTime() - new Date(b.at).getTime() || TABLE_KIND_RANK[a.kind] - TABLE_KIND_RANK[b.kind]);
+  const out: TableHistorySegment[] = [];
+  const state: { cur: TableHistoryCycleBlock | null; solo: TableHistoryStandaloneBlock | null } = { cur: null, solo: null };
+  let round = 0;
+
+  const flushSolo = () => {
+    if (state.solo) {
+      out.push(state.solo);
+      state.solo = null;
+    }
+  };
+  const flushCycle = () => {
+    if (state.cur) {
+      out.push(state.cur);
+      state.cur = null;
+    }
+  };
+  const startCycle = (e: TableHistoryEntry): TableHistoryCycleBlock => {
+    flushSolo();
+    flushCycle();
+    round += 1;
+    const next: TableHistoryCycleBlock = {
+      type: 'cycle',
+      id: `tc-${round}-${e.sessionNo ?? e.at}`,
+      round,
+      sessionNo: e.sessionNo,
+      status: 'active',
+      startedAt: e.at,
+      endedAt: null,
+      clearedAt: null,
+      summary: e.kind === 'open' ? e.text : '',
+      entries: [e],
+    };
+    state.cur = next;
+    return next;
+  };
+
+  for (const e of asc) {
+    const cur = state.cur;
+    if (e.kind === 'maintenance' || e.kind === 'restore') {
+      if (cur && cur.status === 'active') {
+        cur.entries.push(e);
+      } else {
+        flushCycle();
+        if (!state.solo) state.solo = { type: 'standalone', id: `ts-${e.at}-${e.kind}`, entries: [] };
+        state.solo.entries.push(e);
+      }
+      continue;
+    }
+    if (e.kind === 'clear') {
+      if (cur && (cur.status === 'dirty' || cur.status === 'active')) {
+        cur.entries.push(e);
+        cur.status = 'done';
+        cur.clearedAt = e.at;
+        cur.endedAt = cur.endedAt ?? e.at;
+        flushCycle();
+      } else {
+        flushCycle();
+        if (!state.solo) state.solo = { type: 'standalone', id: `ts-${e.at}-clear`, entries: [] };
+        state.solo.entries.push(e);
+      }
+      continue;
+    }
+    if (e.kind === 'open' || (e.sessionNo && cur?.sessionNo && cur.sessionNo !== e.sessionNo)) {
+      startCycle(e);
+      continue;
+    }
+    let target: TableHistoryCycleBlock;
+    if (!cur) {
+      target = startCycle(e);
+    } else {
+      cur.entries.push(e);
+      if (!cur.sessionNo && e.sessionNo) cur.sessionNo = e.sessionNo;
+      target = cur;
+    }
+    if (e.kind === 'cancel') {
+      target.status = 'cancelled';
+      target.endedAt = e.at;
+      flushCycle();
+    } else if (e.kind === 'checkout' || e.kind === 'room_close' || e.kind === 'move_out') {
+      target.status = 'dirty';
+      target.endedAt = e.at;
+    } else if (e.kind === 'checkout_void' || e.kind === 'room_reopen') {
+      target.status = 'active';
+      target.endedAt = null;
+    }
+  }
+  flushSolo();
+  flushCycle();
+
+  return out.reverse().map((b) => ({
+    ...b,
+    entries: chronologicalInside ? b.entries : [...b.entries].reverse(),
+  }));
+}
+
 /** 桌台动作（清台、维修、恢复、并台、拆台）的回复：第一次记下的那条（同一编号重提返回同一条） */
 export interface TableActionResult {
   /** 桌台记录的编号；平板选桌页改人数、换手牌不记桌台记录，是 null */

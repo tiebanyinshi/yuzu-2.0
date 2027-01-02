@@ -10,7 +10,7 @@ import type { FastifyInstance, FastifyRequest } from 'fastify';
 import { z } from 'zod';
 import { DEFAULT_STORE_TIMEZONE } from '@shared/business-date';
 import type { PriceTier } from '@shared/catalog';
-import { lineCommission } from '@shared/clockroom';
+import { isHalfClock, isV3Commission, lineCommission } from '@shared/clockroom';
 import { formatAmount } from '@shared/money';
 import { distributeUnsettledMinutes } from '@shared/tech-mobile';
 import {
@@ -56,9 +56,11 @@ interface UnsettledFinishedLine {
   roomGroupId?: number | null;
   duration: number | null;
   plannedMinutes: number | null;
+  clockExtendMode: string | null;
   startedAt: Date | string | null;
   endedAt: Date | string;
   pausedSeconds: number | null;
+  sessionPlanned: number | null;
   adjustedMinutes: number | null;
 }
 
@@ -67,8 +69,8 @@ async function loadUnsettledFinishedLines(db: Db): Promise<UnsettledFinishedLine
   return db<UnsettledFinishedLine[]>`
     SELECT l.id AS line_id, l.session_id, l.technician_id, l.item_id, l.tier, l.quantity, l.amount,
            l.call_type, l.clock_extension AS extension, l.tech_star AS star,
-           ${itemSpecColumns(db)}, l.planned_minutes,
-           s.started_at, s.ended_at, s.paused_seconds, da.adjusted_minutes
+           ${itemSpecColumns(db)}, l.planned_minutes, l.clock_extend_mode,
+           s.started_at, s.ended_at, s.paused_seconds, s.minutes AS session_planned, da.adjusted_minutes
     FROM bill_lines l
     JOIN technician_sessions s ON s.id = l.session_id
     JOIN visits v ON v.bill_id = l.bill_id
@@ -175,9 +177,11 @@ export async function technicianPerformance(db: Db, from: string, to: string, cl
         startedAt: u.startedAt ? new Date(u.startedAt).toISOString() : null,
         endedAt: new Date(u.endedAt).toISOString(),
         pausedSeconds: u.pausedSeconds,
+        sessionPlanned: u.sessionPlanned,
         adjustedMinutes: u.adjustedMinutes,
       })),
       new Date().toISOString(),
+      isV3Commission(currentRules),
     );
     unsettledInRange.forEach((u, idx) => {
       const r = rowOf(Number(u.technicianId));
@@ -191,6 +195,7 @@ export async function technicianPerformance(db: Db, from: string, to: string, cl
         star: u.star,
         category: u.category,
         minutes: minutes[idx] ?? null,
+        halfClock: isHalfClock(u),
       });
       r.unsettled.clocks += u.quantity;
       r.unsettled.amount += u.amount;

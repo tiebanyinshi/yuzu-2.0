@@ -1022,3 +1022,18 @@
 - **安排康美项目先选人**（`roomDeskArrangePick.tsx`，RF151）：轰趴房点「安排康美项目」（`F8`），右栏直接列出房里登记的客人，主手牌第一行，按数字键或点一下选人；正在做项目的那位灰着，写「加钟、加项目在他那一单」。不在名单里的客人照样刷卡、敲牌号选。选了人进康美「这一单」，房间固定这间轰趴房。顶上写明「项目挂做项目那位自己的手牌，不挂主手牌，不影响房费」（第 75 节 RF143 不改）。棋牌房没有这个按钮。
 - **店主 2026-12-21 看了 v8.5.147 以后追加**：「人数1-99有点夸张了，这个直接去掉不显示好了，如果输入的人数过大再显示提醒就好了」「技师牌不应该在开房这里出现，应该是安排项目才有这个东西」，并指出右栏挤压的样式问题要修好。人数框旁边平时不写字（去掉「1 到 99 位」「不少于几位」），少于登记的手牌数写「登记了 N 张手牌，人数至少 N」，超过房间核定人数写「超过核定 N 人，照样能开，不多收」（照 FJ34 只提醒，`guestsNote`）。开房登记时右栏不列技师牌，选中房间看详情、安排康美项目照旧列（店主问过答「只在开房时收起」）。休闲娱乐页下面有技师牌时开房登记被压扁、档位下面的字压在边框上：开房登记不再被压缩，整栏一起滚；窄栏（1024 宽、手机）里长的一行不再把整列撑出边框，开房按钮在窄栏里收起 `Enter` 提示，标题能换行。
 - **验证**：`tests/room-open-reg-unit.test.ts`（秒级：哪种房走右栏、还差哪几项、名单排序与收起四位主手牌第一、在做的项目文案、人数提醒）、`tests/usage-room-open-guests.test.ts`（连库：一次登记几张、原样重提、换手牌重提拒绝、不在店整笔拒绝不留、电竞房与拼豆房拒绝、房态中心开轰趴房带档位、开房与另一位结账并发、自检）、`e2e/frontline-rooms.spec.ts`「派对房开单填人数」（按钮灰着、回车一步一步填、开房、名单、`F8` 先选人）、「康美养生的棋牌房」（同一个右栏开棋牌房，只写「只开房计时」）。
+
+## 77. 店主 2027-01-02：合并「房间历史」「客房详情」为统一「房态记录」（按开房到清台分段、全康美部可查），安排项目对康美部全员开放客人备注与偏好（RF159–RF160）
+
+店主 2027-01-02 拍板两项改版，并看实际系统预览确认执行（`docs/PENDING_DECISIONS.md` RF156、RF159、RF160、SO11）：
+
+- **统一「房态记录」入口，消除重复功能（RF159）**：
+  - 康美养生、休闲娱乐（房间）与客房移除重复的「房间历史 / 客房详情」按钮及右栏折叠框（原 `RoomHistoryBox`、`RoomDeskTimeline.tsx`），统一为一个「房态记录」弹窗入口（快捷键 `cx` 与 `ls` 均打开同一弹窗；全店查询页头「记录查询」与 `/crm/room-records` 不变）。
+  - 休闲娱乐（台位）选中台位卡片新增「房态记录」按钮，打开同一套单台分段弹窗；餐饮（桌台）F8「桌台历史」与选中桌台头部一键「房态记录」胶囊统一升级为独立分段弹窗（`TableHistoryDialog.tsx`），替代原右下角 9 条纯文本列表。
+  - **补齐事件与去重**（`src/server/modules/room-records.ts`、`src/server/modules/rooms.ts`）：单间/单台「房态记录」补齐房态变更（标待清、清洁完成、查房完成、维修、恢复、占用、取消占用、到房核对，`STATE_KINDS` 并入「房态与清扫 / 房态/清扫」）、虫洞进出、单间钟单流转（钟房直派、稍后上钟、下钟、退钟、取消派钟）与开单计时使用单、客房入住与房态时间线（自动按 `rooms.space_id` 关联或接收 `hotelRoomId`）；单房 `kind=all` 按事件号对同一登记去重，避免同一笔登记在排房与下单重复两行。
+  - **按「开房 / 开台 → 清台 / 清洁完成」清晰分段**（`@shared/room-center-1211` 的 `segmentRoomRecords`、`@shared/dining-v8115` 的 `segmentTableHistory`、`RoomRecordsPanel.tsx`、`TableHistoryDialog.tsx`）：默认按每次使用轮次分组为带左侧色条的独立卡片（进行中 / 待清中 / 已清台闭环 / 已撤房），展示本轮手牌、起止时刻与总时长，支持单轮折叠、切换「按轮次分段 / 平铺列表」与「轮内正序 / 倒序」；轮次之间独立发生的维修、占用、空房改房态单独以虚线块展示，不混入客人轮次。
+  - **权限放开给所有康美部员工**：`/api/room-center/records/list`、`/api/room-center/records/export.csv` 与 `/api/rooms/:id/timeline` 对所有康美部员工（`kangmei.staff`、`kangmei.lead` 及带 `kangmei` 职责账号）开放只读与导出权限（取代 SO11 默认做法）；原 `/api/room-center/rooms/:id/history` 后端接口保留兼容旧集成调用。
+- **安排项目对所有康美部员工开放客人备注与偏好（RF160）**：
+  - `GET /api/room-center/guest` 的 `arrangeOnlyGuest`（`src/server/modules/room-center-cards.ts`）对康美部保留会员档阶、前台备注（`profile.remark`）与上次项目备注（`itemNotes`；有 `room.session` 权限时保留项目名称，撤权时隐去项目名）；继续隐藏打码手机号、账单金额与餐饮/按摩消费汇总，并标明 `profile.spendHidden: true`（替代原「前台写的备注这个账号看不到」提示）。
+  - 康美养生「这一单」（`roomDeskGuest.tsx`、`roomDeskArrange.ts`）与「项目安排」（`RoomArrangeColumn.tsx`）在手牌带出客人后均展示会员档阶、客人偏好标签（`GuestNoteStrip`：按摩力度、忌口、其他、客人类别等）、暖色高亮「前台备注」卡片及「上次备注」列表；不新增完整客人档案弹窗，保持操作轻快。
+- **验证**：`tests/room-desk-1211-unit.test.ts`（`segmentRoomRecords` 多轮分段、倒序、撤房、轮间维修）、`tests/dining-v8115-shared.test.ts`（`segmentTableHistory` 多轮分段、撤台、反结账、维修恢复）、`tests/room-center-cards-unit.test.ts`（`arrangeOnlyGuest` 保留备注/档阶并隐藏金额手机号，撤去 `room.session` 时隐去项目名）、`tests/room-desk-1211.test.ts`（单房 `kind=all` 登记去重与全康美部员工查询导出）、`tests/rooms-808.test.ts`（康美部员工查看客房时间线与统一房态记录）、`tests/room-guest-notes.test.ts`、`e2e/room-records.spec.ts`、`e2e/frontline-rooms.spec.ts`、`e2e/kangmei-room.spec.ts`、`e2e/dining-v8115.spec.ts`。

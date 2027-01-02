@@ -87,7 +87,7 @@ export function PreviewDialog({ surface, doc, emenu, onClose }: { surface: Studi
               </p>
               {phone ? (
                 <p>
-                  在手机上看：手机浏览器登录着工作台的账号，扫左边的码，或打开 <span className="break-all font-mono text-[12px]">{url}</span>。小程序里的样子以小程序线照这份版面画的为准。
+                  在手机上看：手机浏览器登录着工作台的账号，扫左边的码，或打开 <span className="break-all font-mono text-[12px]">{url}</span>。真机上的样子以发布后小程序画出来的为准。
                 </p>
               ) : (
                 <p>

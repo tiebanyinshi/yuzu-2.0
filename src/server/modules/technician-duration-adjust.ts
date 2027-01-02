@@ -4,21 +4,25 @@
 //     在后台查出原始实际分钟为 0 的已结束钟单，填写原因并审批补录服务分钟数；
 //   · 只追加落库 technician_session_duration_adjustments（同一钟单多次补录以最新一条为准），
 //     全口径提成与反结账冲回统一按补录分钟计算，不直接改写原钟单起止时间，全程留痕可审计。
+// 超时钟单改小时长（店主 2027-01-02，JD2）：到点没点下钟、多出「下钟超时分钟数」以上的已下钟钟单，同样从这里改，
+// 只能改小、不低于计划分钟；权限、操作编号、写原因、留痕都与补录同一套，怎么算见 commissionMinutes。
 //
 // 加锁顺序（docs/LOCKING.md「技师管理与叫号」）：
 //   · 事务咨询锁 pg_advisory_xact_lock(hashtext('tech_duration_adjust:' || sessionId))
 //     → 查同 client_key 幂等重放（核对 sessionId / adjustedMinutes / reason）
-//     → 锁 technician_sessions 一行（FOR SHARE）核对本店、已结束、原始实际分钟为 0
+//     → 锁 technician_sessions 一行（FOR SHARE）核对本店、已结束、原始实际分钟为 0 或下钟超时（只读钟房规则、以前改过没有）
 //     → 只追加插入 technician_session_duration_adjustments → 写审计 tech_duration_adjusted。
 
 import type { FastifyInstance } from 'fastify';
 import { z } from 'zod';
 import { sessionMinutes } from '@shared/clockroom';
 import {
+  DURATION_ADJUST_LIST_MAX,
   DURATION_ADJUST_MAX_MINUTES,
   DURATION_ADJUST_MIN_MINUTES,
   DURATION_ADJUST_REASON_MAX,
   DURATION_ADJUST_REASON_MIN,
+  overrunAdjustRange,
   type DurationAdjustLookup,
   type DurationAdjustRecord,
   type ZeroMinuteSessionRow,
@@ -28,11 +32,12 @@ import type { CallType } from '@shared/technicians';
 import { isUniqueViolation, readSnapshot, type Db } from '../db';
 import { guard } from '../auth/guard';
 import { ctxOf, type Deps, type OpContext } from '../lib/context';
-import { conflict, notFound } from '../lib/errors';
+import { conflict, notFound, unprocessable } from '../lib/errors';
 import { auditOp } from '../lib/op-audit';
 import { currentStoreId } from '../lib/store-context';
 import { withTx } from '../lib/tx';
 import { parse } from '../lib/validate';
+import { loadClockroomRules } from './clockroom';
 import { reportClock, reportPeriod } from './reports';
 
 const AdjustDurationInput = z.object({
@@ -77,9 +82,18 @@ interface RawZeroRow {
   adjCount: number;
 }
 
-/** 查询本店 [from, to] 营业日内已结束且原始实际分钟为 0 的钟单（含已结账与待结账） */
-async function listZeroMinuteSessions(db: Db, from: string, to: string, clock: { tz: string; startHour: number }): Promise<ZeroMinuteSessionsView> {
+/**
+ * 查询本店 [from, to] 营业日内已结束的钟单（含已结账与待结账）：overrun 为空取原始实际分钟为 0 的（漏起钟），
+ * 有值取比计划多出这么多分钟以上的、或以前改过的（下钟超时，JD2）。分开查、各有各的上限，超时的不会把待补录的挤掉
+ */
+async function listSessions(db: Db, from: string, to: string, clock: { tz: string; startHour: number }, overrun: number | null): Promise<ZeroMinuteSessionRow[]> {
   const store = currentStoreId();
+  const wholeMinutes = db`GREATEST(0, floor((extract(epoch FROM (s.ended_at - s.started_at)) - coalesce(s.paused_seconds, 0)) / 60))`;
+  // 分钟是四舍五入的（sessionMinutes），这里按取整再宽 1 分钟粗筛，下面用同一个函数算准
+  const wanted =
+    overrun === null
+      ? db`(s.started_at IS NULL OR ${wholeMinutes} = 0)`
+      : db`(s.started_at IS NOT NULL AND ${wholeMinutes} > 0 AND (${wholeMinutes} + 1 - s.minutes >= ${overrun} OR da.id IS NOT NULL))`;
   const rows = await db<RawZeroRow[]>`
     WITH latest_ck AS (
       SELECT DISTINCT ON (cb.bill_id) cb.bill_id, k.checkout_no, k.business_date::text AS business_date, k.created_at AS checkout_at
@@ -117,14 +131,11 @@ async function listZeroMinuteSessions(db: Db, from: string, to: string, clock: {
     WHERE s.store_id = ${store}
       AND s.status = 'done'
       AND s.ended_at IS NOT NULL
-      AND (
-        s.started_at IS NULL
-        OR GREATEST(0, floor((extract(epoch FROM (s.ended_at - s.started_at)) - coalesce(s.paused_seconds, 0)) / 60)) = 0
-      )
+      AND ${wanted}
       AND coalesce(ck.business_date, (((s.ended_at AT TIME ZONE ${clock.tz}) - make_interval(hours => ${clock.startHour}))::date)::text) BETWEEN ${from} AND ${to}
       AND EXISTS (SELECT 1 FROM bill_lines l WHERE l.session_id = s.id AND l.status = 'active')
     ORDER BY s.ended_at DESC, s.id DESC
-    LIMIT 300`;
+    LIMIT ${DURATION_ADJUST_LIST_MAX}`;
 
   const filtered: ZeroMinuteSessionRow[] = [];
   for (const r of rows) {
@@ -134,7 +145,7 @@ async function listZeroMinuteSessions(db: Db, from: string, to: string, clock: {
       r.checkoutAt ? new Date(r.checkoutAt).toISOString() : new Date(r.endedAt).toISOString(),
       r.pausedSeconds ?? 0,
     );
-    if (orig !== 0) continue;
+    if (overrun === null ? orig !== 0 : !(orig - r.plannedMinutes >= overrun || r.adjId !== null)) continue;
     filtered.push({
       sessionId: r.sessionId,
       sessionNo: r.sessionNo,
@@ -150,7 +161,7 @@ async function listZeroMinuteSessions(db: Db, from: string, to: string, clock: {
       callType: r.callType,
       plannedMinutes: r.plannedMinutes,
       endedAt: new Date(r.endedAt).toISOString(),
-      originalMinutes: 0,
+      originalMinutes: orig,
       latestAdjustment:
         r.adjId !== null
           ? {
@@ -166,7 +177,14 @@ async function listZeroMinuteSessions(db: Db, from: string, to: string, clock: {
       adjustmentCount: r.adjCount,
     });
   }
-  return { from, to, rows: filtered };
+  return filtered;
+}
+
+async function listAdjustable(db: Db, from: string, to: string, clock: { tz: string; startHour: number }): Promise<ZeroMinuteSessionsView> {
+  const { overrunMinutes } = await loadClockroomRules(db);
+  const rows = await listSessions(db, from, to, clock, null);
+  const overrunRows = await listSessions(db, from, to, clock, overrunMinutes);
+  return { from, to, rows, overrunRows, overrunMinutes };
 }
 
 interface StoredAdjRow {
@@ -205,8 +223,22 @@ function assertSameAdjustRequest(prev: StoredAdjRow, input: z.infer<typeof Adjus
   }
 }
 
-/** 审批补录漏起钟钟单时长（只追加、幂等防重） */
-async function adjustZeroMinuteSessionDuration(deps: Deps, raw: unknown, ctx: OpContext): Promise<DurationAdjustRecord> {
+/** 有真实计时的钟单：下钟超时的（或以前改过的）才能改，只能改小、不低于计划分钟（店主 2027-01-02，JD2） */
+async function assertOverrunAdjustable(db: Db, s: { id: number; sessionNo: string; plannedMinutes: number; originalMinutes: number }, adjustedMinutes: number) {
+  const { overrunMinutes } = await loadClockroomRules(db);
+  const [before] = await db`SELECT 1 FROM technician_session_duration_adjustments WHERE session_id = ${s.id} LIMIT 1`;
+  const fact = `钟单 ${s.sessionNo} 计划 ${s.plannedMinutes} 分钟、实际 ${s.originalMinutes} 分钟`;
+  if (!before && s.originalMinutes - s.plannedMinutes < overrunMinutes) {
+    throw conflict('SESSION_NOT_ZERO_MINUTE', `${fact}，没有到「超过计划 ${overrunMinutes} 分钟」的下钟超时，提成照实际时长算，不用改`);
+  }
+  const { min, max } = overrunAdjustRange(s, !!before);
+  if (adjustedMinutes < min || adjustedMinutes > max) {
+    throw unprocessable('DURATION_OUT_OF_RANGE', `${fact}，只能改小，也不能低于计划：请填 ${min} 到 ${max} 分钟`);
+  }
+}
+
+/** 审批补录漏起钟钟单时长、把超时钟单的时长改小（只追加、幂等防重） */
+async function adjustSessionDuration(deps: Deps, raw: unknown, ctx: OpContext): Promise<DurationAdjustRecord> {
   const input = parse(AdjustDurationInput, raw);
   const store = currentStoreId();
   try {
@@ -225,28 +257,27 @@ async function adjustZeroMinuteSessionDuration(deps: Deps, raw: unknown, ctx: Op
           startedAt: Date | string | null;
           endedAt: Date | string | null;
           pausedSeconds: number | null;
+          plannedMinutes: number;
           technicianId: number;
           techNo: string;
           techName: string;
           visitId: number;
         }[]
       >`
-        SELECT s.id::int AS id, s.session_no, s.status, s.started_at, s.ended_at, s.paused_seconds,
+        SELECT s.id::int AS id, s.session_no, s.status, s.started_at, s.ended_at, s.paused_seconds, s.minutes::int AS planned_minutes,
                s.technician_id::int AS technician_id, t.tech_no, t.name AS tech_name, s.visit_id::int AS visit_id
         FROM technician_sessions s JOIN technicians t ON t.id = s.technician_id
         WHERE s.id = ${input.sessionId} AND s.store_id = ${store}
         FOR SHARE OF s`;
       if (!sess) throw notFound('钟单不存在');
       if (sess.status !== 'done' || !sess.endedAt) {
-        throw conflict('SESSION_NOT_DONE', `钟单 ${sess.sessionNo} 尚未结束，不能补录漏起钟时长`);
+        throw conflict('SESSION_NOT_DONE', `钟单 ${sess.sessionNo} 还没下钟，不能补录、也不能改时长：请先在钟房点「下钟」，再回来改`);
       }
       const orig = sessionMinutes(sess.startedAt ? new Date(sess.startedAt).toISOString() : null, new Date(sess.endedAt).toISOString(), new Date(sess.endedAt).toISOString(), sess.pausedSeconds ?? 0);
-      if (orig !== 0) {
-        throw conflict('SESSION_NOT_ZERO_MINUTE', `钟单 ${sess.sessionNo} 已有真实计时（${orig} 分钟），不可按漏起钟补录时长`);
-      }
+      if (orig !== 0) await assertOverrunAdjustable(tx, { id: sess.id, sessionNo: sess.sessionNo, plannedMinutes: sess.plannedMinutes, originalMinutes: orig }, input.adjustedMinutes);
       const [inserted] = await tx<{ id: number; createdAt: Date | string }[]>`
         INSERT INTO technician_session_duration_adjustments (store_id, session_id, original_minutes, adjusted_minutes, reason, client_key, adjusted_by)
-        VALUES (${store}, ${sess.id}, ${0}, ${input.adjustedMinutes}, ${input.reason}, ${input.clientKey}, ${ctx.actor.id})
+        VALUES (${store}, ${sess.id}, ${orig}, ${input.adjustedMinutes}, ${input.reason}, ${input.clientKey}, ${ctx.actor.id})
         RETURNING id::int AS id, created_at`;
       await auditOp(tx, ctx, {
         action: 'tech_duration_adjusted',
@@ -258,16 +289,16 @@ async function adjustZeroMinuteSessionDuration(deps: Deps, raw: unknown, ctx: Op
           technicianId: sess.technicianId,
           techNo: sess.techNo,
           techName: sess.techName,
-          originalMinutes: 0,
+          originalMinutes: orig,
           adjustedMinutes: input.adjustedMinutes,
           reason: input.reason,
-          summary: `补录漏起钟钟单 ${sess.sessionNo}（${sess.techNo} 号 ${sess.techName}）时长 0 → ${input.adjustedMinutes} 分钟：${input.reason}`,
+          summary: `${orig === 0 ? '补录漏起钟钟单' : '改小超时钟单'} ${sess.sessionNo}（${sess.techNo} 号 ${sess.techName}）时长 ${orig} → ${input.adjustedMinutes} 分钟：${input.reason}`,
         },
       });
       return {
         id: inserted!.id,
         sessionId: sess.id,
-        originalMinutes: 0,
+        originalMinutes: orig,
         adjustedMinutes: input.adjustedMinutes,
         reason: input.reason,
         adjustedByName: ctx.actor.displayName,
@@ -296,12 +327,12 @@ export function registerTechnicianDurationAdjustRoutes(app: FastifyInstance, dep
   app.get('/api/technician-admin/duration-adjustments', { preHandler: perf }, async (req) => {
     const { c, today } = await reportClock(deps);
     const { from, to } = reportPeriod(req.query, today);
-    return readSnapshot(deps.sql, (tx) => listZeroMinuteSessions(tx, from, to, c));
+    return readSnapshot(deps.sql, (tx) => listAdjustable(tx, from, to, c));
   });
   app.get('/api/technician-admin/duration-adjustments/lookup', { preHandler: perf }, async (req): Promise<DurationAdjustLookup> => {
     const { clientKey } = parse(LookupQuery, req.query ?? {});
     const row = await findByClientKey(deps.sql, clientKey);
     return row ? { found: true, record: toRecord(row) } : { found: false, record: null };
   });
-  app.post('/api/technician-admin/duration-adjustments', { preHandler: perf }, async (req) => adjustZeroMinuteSessionDuration(deps, req.body, ctxOf(req)));
+  app.post('/api/technician-admin/duration-adjustments', { preHandler: perf }, async (req) => adjustSessionDuration(deps, req.body, ctxOf(req)));
 }

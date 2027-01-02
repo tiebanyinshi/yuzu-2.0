@@ -24,7 +24,22 @@ import { autoMethodsOf, firstSelectableStep, methodOptionsOf, needsOptions, swap
 import { orderExtras, useOrderOutlets } from '../dining/OrderExtras';
 import { useDiningMenu, useTablesBoard } from '../dining/queries';
 import { addonsForCups, BAR_NOTE_WORDS, BAR_OUTLET_LABELS, BAR_OUTLETS, cupsOf, isBarOutlet, normTag, tableNamed, withCups, type BarOutlet, type TableNames } from './barDeskModel';
-import { addonSteps, closedIn, guestAt, guestByTag, methodSteps, orderNosBefore, pendingOf, receiptOf, splitDrinks, switchNames, toggleOpt, whichTarget, type FoundTarget } from './dishOrderKit';
+import {
+  addonSteps,
+  closedIn,
+  guestAt,
+  guestByTag,
+  methodSteps,
+  orderNosBefore,
+  pendingOf,
+  receiptOf,
+  splitDrinks,
+  switchNames,
+  tableBillOf,
+  toggleOpt,
+  whichTarget,
+  type FoundTarget,
+} from './dishOrderKit';
 import { cartNames, dueOf, FLAG_LABELS, FLAGS, type Flag } from './orderDeskCart';
 import type { Picking, Step } from './orderDeskPick';
 import { afterPlaced, orderFound, recoveredOrder, sentFlags, type OrderResult, type Submission } from './placedOrder';
@@ -108,8 +123,10 @@ export function useBarOrder(o: { kit: ReturnType<typeof useAsk>; outlet: BarOutl
 
   const lines = cart.map((l) => ({ ...l, dish: dishOf(l.dishId) }));
   const total = lines.reduce((sum, l) => sum + unitOf(l, l.dish) * l.quantity, 0);
-  /** 客人要付的（果吧免费供应的那几行是 0）：页面上写它；交给服务端核对的还是折前的 total */
-  const due = dueOf(lines, (l) => unitOf(l, l.dish), menu.data?.rules);
+  /** 点给自助桌：勾了自助位置的水吧、果吧饮品照旧折成 0（另收费的只有餐厅的酒水，这一页不卖，docs/EMENU_BUFFET_DRINKS.md 第 3.1 节） */
+  const buffet = target?.kind === 'table' && !!tableBillOf(board.data?.tables ?? [], target.sessionId)?.buffet;
+  /** 客人要付的（果吧免费供应的那几行、自助桌上的是 0）：页面上写它；交给服务端核对的还是折前的 total */
+  const due = buffet ? 0 : dueOf(lines, (l) => unitOf(l, l.dish), menu.data?.rules);
   const count = cupsOf(cart);
 
   const submitted = useRef<Submission | null>(null);
@@ -482,6 +499,7 @@ export function useBarOrder(o: { kit: ReturnType<typeof useAsk>; outlet: BarOutl
     cur,
     setCur: g(setCur, wait),
     due,
+    buffet,
     count,
     orderNote,
     armed,

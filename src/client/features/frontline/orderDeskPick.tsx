@@ -7,7 +7,8 @@ import { comboChoice, methodsExtra } from '@shared/dishes';
 import { formatYuan } from '@shared/money';
 import { cn } from '../../lib/utils';
 import { Button, Kbd } from '../../components/ui';
-import { methodOptionsOf } from '../dining/DishOptionsDialog';
+import { firstSelectableStep, methodOptionsOf, swappableOf } from '../dining/DishOptionsDialog';
+import { addonSteps, methodSteps } from './dishOrderKit';
 
 export type Step = {
   kind: 'group' | 'loose' | 'swap' | 'addon';
@@ -19,15 +20,45 @@ export type Step = {
 };
 export type Picking = { dish: MenuDish; qty: number; steps: Step[]; at: number; chosen: string[][] };
 
+/** 做法面板要问哪几步。必选的组默认带上排第一的那个（照 demo）；可不选的组默认不选；焦点跳过单选项固定必选组 */
+export function buildPicking(d: MenuDish, qty: number, dishOf: (id: number) => MenuDish | null | undefined, addonOff: (id: number) => string | null): Picking {
+  const steps = methodSteps(d);
+  const outOf = (id: number, need: number) => (dishOf(id)?.remaining ?? Infinity) < need;
+  for (const p of swappableOf(d)) {
+    steps.push({
+      kind: 'swap',
+      name: `套餐 · ${p.name}`,
+      required: true,
+      multi: false,
+      from: p.itemId,
+      opts: [
+        { label: p.name, sub: '不换', value: String(p.itemId), off: outOf(p.itemId, p.quantity * qty) ? '今天卖完了' : undefined },
+        ...(p.swaps ?? []).map((w) => ({
+          label: w.name,
+          sub: w.priceDiff ? `${w.priceDiff > 0 ? '+' : '−'}${formatYuan(Math.abs(w.priceDiff))}` : '同价',
+          value: String(w.itemId),
+          off: !w.available || outOf(w.itemId, p.quantity * qty) ? '今天没有' : undefined,
+        })),
+      ],
+    });
+  }
+  steps.push(...addonSteps(d, '加料', addonOff));
+  const chosen = steps.map((st) => (st.kind === 'swap' ? [(st.opts.find((o) => !o.off) ?? st.opts[0]!).value] : st.kind === 'group' && st.required ? [st.opts[0]!.value] : []));
+  return { dish: d, qty, steps, at: firstSelectableStep(steps), chosen };
+}
+
 /** onPick：选第 k 组的第 i 项 */
 export function PickPanel({
   picking,
+  free = false,
   onAt,
   onPick,
   onNext,
   onCancel,
 }: {
   picking: Picking;
+  /** 点给自助桌的菜：做法加价、加料一起折成 0 */
+  free?: boolean;
   onAt: (k: number) => void;
   onPick: (i: number, k: number) => void;
   onNext: () => void;
@@ -40,6 +71,7 @@ export function PickPanel({
         {picking.qty > 1 && <span className="num text-[13px] text-ink-2">× {picking.qty}</span>}
         <span className="num ml-auto text-[14px] font-bold">
           {(() => {
+            if (free) return '自助 ¥0';
             const d = picking.dish;
             const of = (kind: Step['kind']) => picking.steps.flatMap((st, k) => (st.kind === kind ? picking.chosen[k]! : []));
             const swaps = picking.steps.flatMap((st, k) => (st.kind === 'swap' && Number(picking.chosen[k]![0]) !== st.from ? [{ from: st.from!, to: Number(picking.chosen[k]![0]) }] : []));

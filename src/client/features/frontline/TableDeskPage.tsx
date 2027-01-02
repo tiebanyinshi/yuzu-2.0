@@ -64,6 +64,7 @@ import { FRONTLINE_PATHS } from './frontlinePaths';
 import { orderCardLookup } from './orderDeskCard';
 import { addonsUnder, heldIn, rushOf, servedText, servePlan, serveRow } from './tableDeskAddons';
 import { buildTableDetailView } from './tableDeskDetail';
+import { TagDrinksBox } from './tableDeskDrinks';
 import { TableAskPanel, useStrictAsk } from './tableDeskAsk';
 import { usePinPrompt } from './deskMember';
 import {
@@ -88,6 +89,7 @@ import { askReason, askUntil, voidFlow, type FlowCtx, type ViewLine } from './ta
 import { panelPaid, scanStateOf, type ScanState } from './tableDeskPay';
 import { usePayTerminalStatus } from '../pay/ScanPay';
 import { idleMoreFlow, moreFlow } from './tableDeskMore';
+import { TableHistoryDialog } from './TableHistoryDialog';
 import {
   asTagCode,
   BUFFET_VOID_WHY,
@@ -455,6 +457,7 @@ export function TableDeskPage() {
   };
   const [auth, setAuth] = useState<AuthAsk | null>(null);
   const [panelFor, setPanelFor] = useState<number | null>(null);
+  const [historyFor, setHistoryFor] = useState<{ id: number; name: string } | null>(null);
   /** 柚子的结账记录（补打、反结账）：0 是当天的列表，别的直接打开那一张 */
   const [recordsId, setRecordsId] = useState<number | null>(null);
   /** 每桌最近一张这一页结的结账单：F8「结账单」直接打开它 */
@@ -487,6 +490,7 @@ export function TableDeskPage() {
     openPanel: (sid) => setPanelFor(sid),
     parked,
     openRecords: (id) => setRecordsId(id),
+    openHistory: (t) => setHistoryFor(t),
     paid: (d, names) => {
       for (const n of names) {
         const t = tables.find((x) => x.name === n);
@@ -586,7 +590,7 @@ export function TableDeskPage() {
     let main: string | null = null;
     // 点单页带来的手牌：先填好，直接回车就挂它；挂不上的说原因、不再填
     let ready = carried.current?.tableId === t.id && performance.now() < carried.current.until ? carried.current.tag : '';
-    // 自助桌不问主牌：菜不收钱，平板上只填桌号就能点
+    // 自助桌不问主牌：菜不收钱；酒水另收费，点的时候再刷手牌
     if (mode === 'tag' && !buffet) {
       let err = '';
       // 没有手牌的客人（只来吃饭的）：空着回车两次就开台，免得手快多按一下就漏了主牌
@@ -641,7 +645,7 @@ export function TableDeskPage() {
       if (!d) return;
       carried.current = null;
       if (written.current()) locate(t);
-      if (d.kind === 'buffet') return say(`${t.name} 已开台（自助），${guests} 位`, '自助桌的菜不收钱、不结账；平板上只填桌号就能点 · 吃完按 F9 清台', t.id);
+      if (d.kind === 'buffet') return say(`${t.name} 已开台（自助），${guests} 位`, '自助菜品不收钱、不结账；酒水另收费，记客人手牌 · 吃完按 F9 清台', t.id);
       say(
         `${t.name} 已开台，${guests} 位`,
         main
@@ -1310,6 +1314,7 @@ export function TableDeskPage() {
               }}
               primaryActs={detailView.primaryActs}
               acts={detailView.acts}
+              onHistory={() => setHistoryFor({ id: sel.id, name: sel.name })}
               note={
                 <>
                   <DeskPresenceNote sessionIds={s ? [s.id] : []} className="mt-1" />
@@ -1319,6 +1324,7 @@ export function TableDeskPage() {
             >
               {s && !detail && detailQ.isError && <Notice tone="error" title={`明细没取到：${errorMessage(detailQ.error)}`} className="mt-2" />}
               {s && !detail && detailQ.isPending && <Skeleton className="mt-2 h-20" />}
+              <TagDrinksBox drinks={detail?.tagDrinks} />
             </DetailBox>
           ) : (
             <div className="rounded-[14px] border border-line bg-card px-4 py-3" data-testid="tables-detail">
@@ -1411,6 +1417,7 @@ export function TableDeskPage() {
           refresh();
         }}
       />
+      {historyFor && <TableHistoryDialog table={historyFor} onClose={() => setHistoryFor(null)} />}
       {/* 组合收款 / 优惠 / 免单 / 扫码 / 先开班：打开柚子现成的桌台结账面板（照 demo） */}
       {panelFor !== null && (
         <TableCheckoutDialog

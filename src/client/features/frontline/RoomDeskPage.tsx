@@ -15,8 +15,8 @@
  * 8.3.23 换到原地址之前补的（docs/FRONTLINE_ROOMS.md 第 2.10 节）：登记时 F6 选开始时间、房内点单记录（dj）与撤点单（cd）、派对房撤单（cf）；
  * 第二批：各处选填的说明、备注，双价项目选资深价，搜客人姓名，右键改房态，「结果待确认」的「去处理」与地址上的筛选，房间历史看全部，
  * 到房核对异常点房号选中那间，预订一行的「去预约看板」。这一单在 roomDeskArrange.ts，筛选在 RoomDeskFilters.tsx。
- * 第三批：平面图视图（pm、?view=map，含人员位置，floormap/FloorMap.tsx）、房号倒序、客房改房态和撤回（ch）、按预约入住（?booking=）、
- * 客房详情的时间线（客房输 ls，RoomDeskTimeline.tsx）。旧版房态的目录（room-center/、rooms/）8.3.23 删了。
+ * 第三批：平面图视图（pm、?view=map，含人员位置，floormap/FloorMap.tsx）、房号倒序、客房改房态和撤回（ch）、按预约入住（?booking=）；
+ * 2027-01-02 起原「房间历史」「客房详情」统一合并到「房态记录」弹窗（输 cx 或 ls 均打开）。旧版房态的目录（room-center/、rooms/）8.3.23 删了。
  * 8.3.42（QM13）：没有房间的钟列在房间卡片上方，选房间、上钟、下钟，输 wf 也行（roomDeskLoose.tsx，docs/FRONTLINE_ROOMS.md 第 2.11 节）。
  */
 import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
@@ -32,7 +32,6 @@ import type { RoomOrderOutlet } from '@shared/room-orders';
 import { ROOM_STATUS_LABELS, type RoomCard as Room, type RoomCenterBoard, type RoomGuestLookup, type RoomGuestView, type RoomSellerLookup, type RoomTagAlert } from '@shared/room-center';
 import { normalizeTagCode } from '@shared/frontdesk';
 import { toHalfWidth } from '@shared/halfwidth';
-import { MAX_ROOM_TIMELINE_DAYS } from '@shared/rooms';
 import { api, errorMessage } from '../../lib/api';
 import { useCatalog } from '../../lib/queries';
 import { useLivePoll } from '../../lib/livePoll';
@@ -54,30 +53,13 @@ import { canSeeRooms } from '../../components/storeNav';
 import { FRONTLINE_PATHS, LEISURE_ROOMS_PATH } from './frontlinePaths';
 import { LeisureSwitch } from './LeisureSwitch';
 import { FloorMapView, type MapAction } from '../floormap/FloorMap';
-import {
-  actButton,
-  actGrid,
-  AwaitLateBar,
-  BookingBox,
-  HotelPending,
-  IdleBox,
-  KeyButtons,
-  OrderBox,
-  RecentBox,
-  ResumeBox,
-  RoomDetailBox,
-  RoomGrid,
-  RoomHistoryBox,
-  TagAlertsBar,
-  TechBox,
-} from './RoomDeskSide';
+import { actButton, actGrid, AwaitLateBar, BookingBox, HotelPending, IdleBox, KeyButtons, OrderBox, RecentBox, ResumeBox, RoomDetailBox, RoomGrid, TagAlertsBar, TechBox } from './RoomDeskSide';
 import { feeConfirmActs, RoomFeeConfirmBox } from './RoomFeeConfirmBox';
-import { RoomTimelineBox } from './RoomDeskTimeline';
 import { DEPARTMENT_LABELS, RoomFilterBars, useRoomFilters } from './RoomDeskFilters';
 import type { RoomDepartment } from '@shared/room-center-rules';
 import { OpErrorNotice } from './roomDeskConflicts';
 import { GuestProfileBox } from './roomDeskGuest';
-import { historyWhy, parseDateRange, parseResume, resumeRoomOf, roomsByGuestName, tabElsewhere, type ResumeAt } from './roomDeskMerge';
+import { parseResume, resumeRoomOf, roomsByGuestName, tabElsewhere, type ResumeAt } from './roomDeskMerge';
 import { invalidateBookingQueries, openTechBookingInDesk, OrderBookingBanner, useRoomBookingParam } from './roomDeskBooking';
 import { useHotelOps } from './roomDeskHotel';
 import { useSidePanel } from './roomDeskSidePanel';
@@ -149,8 +131,6 @@ import { clockToggle } from './roomDeskClock';
 const NO_ITEMS: ServiceItem[] = [];
 /** 选中一间以后再做的（右键改房态，平面图上点的开房、退房、改房态、开单、结束、撤单；休闲娱乐页刷手牌开、结束的，roomDeskLeisure.ts） */
 type Later = 'menu' | 'checkin' | 'checkout' | 'housekeep' | 'open' | 'cancel' | 'stay' | 'gone' | LeisureLater;
-/** 客房详情「换日子」那一问：敲的是日期（「2026-11-01 2026-11-30」至少 8 个字，手快时像慢的读卡器），这一问里不认刷卡 */
-const RANGE_ASK = '客房详情 · 换日子';
 
 /**
  * dept：这一页是哪个部门（板块）——侧栏「康美养生」（/crm/room-center）与休闲娱乐的「房间」（/crm/leisure/rooms）是同一个页面，
@@ -632,12 +612,10 @@ export function RoomDeskPage({ dept = 'kangmei' }: { dept?: RoomDepartment }) {
   const orderTarget = sel ? roomOrderTarget(sel) : null;
   const orderOp = useFrontdeskOp<unknown>({ type: 'room_order', visitId: orderTarget?.visitId ?? null, roomKey: sel?.key ?? null, staffName: session.staff.displayName, pick: () => true });
   const panelOutlets = useRoomOrderOutlets();
-  const [showHist, setShowHist] = useState(false);
   const [showOrders, setShowOrders] = useState(false);
-  // 记录查询的窗口（店主 2026-12-13，docs/CRM_ROOM_FLOW.md 第 48 节）：'all' 查全店（页头「记录查询」），一间房 = 只看那一间（选中房间点「房态记录」）
+  // 统一「房态记录」与全店「记录查询」弹窗：'all' 查全店（页头「记录查询」），一间房 = 只看那一间（选中房间点「房态记录」或输 cx / ls）
   const [records, setRecords] = useState<RecordsRoom | 'all' | null>(null);
   useEffect(() => {
-    setShowHist(false);
     setShowOrders(false);
   }, [sel?.key]);
   const orderVoid = useOrderVoid({ kit, can, say, no, fail, refresh: () => refresh() });
@@ -764,21 +742,6 @@ export function RoomDeskPage({ dept = 'kangmei' }: { dept?: RoomDepartment }) {
       setDrawerOpen(true);
     }
   };
-  /** 客房详情「换日子」（R-21）：右下敲起止日期 */
-  const askRange = async (today: string) => {
-    const v = await kit.askFor({
-      title: RANGE_ASK,
-      prompt: `起止日期，例如 ${today.slice(5)} 或 11-01 11-30；不写年份按今年，止日不晚于今天，一次最多 ${MAX_ROOM_TIMELINE_DAYS} 天`,
-      placeholder: '开始 结束',
-    });
-    if (v === null || !v.trim()) return null;
-    const r = parseDateRange(v, today);
-    if ('error' in r) {
-      no(r.error);
-      return null;
-    }
-    return r;
-  };
 
   // 顶部「结果待确认」的「去处理」（PendingBanner 带 ?resume=，R-12）：认出是哪一笔、选中那间房，在右栏处理（ResumeBox）；
   // 地址上的那几样由筛选写回地址时去掉（RoomDeskFilters.tsx）
@@ -837,8 +800,8 @@ export function RoomDeskPage({ dept = 'kangmei' }: { dept?: RoomDepartment }) {
   /** 两个字母的命令 */
   const runCommand = async (cmd: RoomCommand) => {
     if (cmd === 'jl') return ops.records();
-    // 房态优化需求 9：排房、下单、提醒、清扫记录的查询与导出。店主 2026-12-13：不跳页，就地开窗口——选中了房间只看这一间，没选中查全店
-    if (cmd === 'cx') return void setRecords(sel ? { spaceId: sel.spaceId, name: roomName(sel), hotel: !!sel.hotel } : 'all');
+    // 房态优化需求 9（2027-01-02 统一入口）：排房、下单、提醒、房态与清扫记录查询；ls / cx 均打开同一个「房态记录」弹窗，避免重复
+    if (cmd === 'cx') return void setRecords(sel ? { spaceId: sel.spaceId, hotelRoomId: sel.hotel?.id ?? null, name: roomName(sel), hotel: !!sel.hotel } : 'all');
     if (cmd === 'pm') {
       f.setView(f.view === 'map' ? 'cards' : 'map');
       return f.view === 'map' ? no('回到房间卡片') : no('平面图', '点图上的房间，右边看这间房；回车做选中这间的主操作；再输 pm 回到房间卡片');
@@ -857,8 +820,7 @@ export function RoomDeskPage({ dept = 'kangmei' }: { dept?: RoomDepartment }) {
     if (cmd === 'kp') return extras.corkage(sel);
     if (cmd === 'bd') return extras.backfill(sel);
     if (cmd === 'ls') {
-      const why = historyWhy(sel, !!board?.statusOnly);
-      return why ? no(`${roomName(sel)}的房间历史看不了`, why) : void setShowHist((x) => !x);
+      return void setRecords({ spaceId: sel.spaceId, hotelRoomId: sel.hotel?.id ?? null, name: roomName(sel), hotel: !!sel.hotel });
     }
     if (cmd === 'dj') return sel.status === 'in_use' ? void setShowOrders((x) => !x) : no(`${roomName(sel)}现在没有客人`, '点单记录看的是房里现在的客人');
     if (cmd === 'cd') return sel.status === 'in_use' ? orderVoid.voidLine(sel) : no(`${roomName(sel)}现在没有客人`, '撤的是房里现在的客人点的');
@@ -1004,7 +966,7 @@ export function RoomDeskPage({ dept = 'kangmei' }: { dept?: RoomDepartment }) {
     },
     onTag: swipeTag,
     onMessage: onReader,
-    accept: (t) => kit.ask?.title !== RANGE_ASK && defaultSwipeTarget(t),
+    accept: defaultSwipeTarget,
   });
   // 全页按键（照 demo）：直接敲字进输入框；Enter 确认 / 往下走；Esc 一层层退；方向键选房；Tab 换房型；F 键做动作。
   // 每次渲染换上新的（读的是这一次的选中、输入）；用 useLayoutEffect 和页面同步换：刚选中一间马上回车，不能还按选中之前的那一份走
@@ -1178,13 +1140,6 @@ export function RoomDeskPage({ dept = 'kangmei' }: { dept?: RoomDepartment }) {
         { key: 'zx', name: '零售 / 杂项', on: chargeableRoom(sel) && canRoomGoods, why: '房里有客人才能挂', run: () => void runCommand('zx') },
         ...(sel.corkage ? [{ key: 'kp', name: '开瓶费', on: chargeableRoom(sel) && canRoomGoods, why: '房里有客人才能挂', run: () => void runCommand('kp') }] : []),
         { key: 'bd', name: '补单', on: isServiceRoom(sel) && canRoomBackfill, why: '技师房、有「房内项目操作」或「按实际时间补录纸质单」权限才能补', run: () => void runCommand('bd') },
-        {
-          key: 'ls',
-          name: showHist ? (sel.hotel ? '收起客房详情' : '收起历史') : sel.hotel ? '客房详情' : '房间历史',
-          on: historyWhy(sel, !!board?.statusOnly) === null,
-          why: historyWhy(sel, !!board?.statusOnly) ?? '',
-          run: () => void runCommand('ls'),
-        },
         { key: 'cx', name: '房态记录', on: true, why: '', run: () => void runCommand('cx') },
         ...(sel.kind === 'hall' && isServiceRoom(sel)
           ? [{ key: 'dt', name: '大厅开单', on: canHostByHand(sel) && dispatcher && can('frontdesk.operate'), why: '空着的大厅床位才能开单', run: () => void runCommand('dt') }]
@@ -1443,8 +1398,6 @@ export function RoomDeskPage({ dept = 'kangmei' }: { dept?: RoomDepartment }) {
                 <HotelPending op={orderOp} onResolved={() => refresh()} />
               </RoomDetailBox>
               {showOrders && sel.status === 'in_use' && <RoomOrdersBox room={sel} can={can} onVoid={(x) => void orderVoid.voidLine(sel, x)} onClose={() => setShowOrders(false)} />}
-              {showHist && sel.hotel && <RoomTimelineBox key={sel.hotel.id} roomId={sel.hotel.id} name={roomName(sel)} askRange={askRange} onClose={() => setShowHist(false)} />}
-              {showHist && !sel.hotel && sel.spaceId !== null && <RoomHistoryBox spaceId={sel.spaceId} name={roomName(sel)} onClose={() => setShowHist(false)} />}
             </>
           ) : (
             <IdleBox />

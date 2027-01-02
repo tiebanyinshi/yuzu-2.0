@@ -5,6 +5,7 @@
 //   · 规格照电子菜单原来的做法：在菜品详情里选（每个规格是价目里的一个项目，各有各的价）；
 //   · 套餐里可换的一样（8.1.17 BW7）：默认不换，可以换成后台设好的几样之一（补差价的写「+¥3」）；原来那一样今天没有了的，
 //     先选好换成哪一样才能加。
+//   · 自助桌（店主 2027-01-02 MX10）：自助菜品不给配酒水加料（跟着主菜会变成 ¥0），写一行「酒水请单独点」。
 // 核对与点单页、门店系统同一个函数（@shared/dishes 的 methodChoiceProblem）；价格以门店系统为准。
 
 import { useState, type CSSProperties, type ReactNode } from 'react';
@@ -15,6 +16,7 @@ import { MinusDot, PlusDot } from './icons';
 import { DrawerButton, Drawer, DX, LINE, MUTE, useDrawerDrop } from './overlays';
 import { ScrollArea } from './motion';
 import { yuan } from './pages';
+import { PaidBadge } from './paid';
 import { box, Hairline } from './stage';
 
 export interface PickedOptions {
@@ -39,7 +41,6 @@ const pillStyle = (on: boolean, disabled: boolean): CSSProperties => ({
   background: on ? 'var(--em-tan)' : 'transparent',
   color: on ? 'var(--em-light)' : MUTE,
   opacity: disabled ? 0.4 : 1,
-  overflow: 'hidden',
   whiteSpace: 'nowrap',
   transition: 'background-color var(--em-micro) ease, color var(--em-micro) ease',
 });
@@ -47,6 +48,7 @@ const pillStyle = (on: boolean, disabled: boolean): CSSProperties => ({
 export function OptionsDrawer({
   dish,
   spec,
+  buffet = false,
   tableName,
   onClose,
   onAdd,
@@ -54,6 +56,8 @@ export function OptionsDrawer({
   dish: EmenuDishView;
   /** 选好了规格的这一个（带 options） */
   spec: EmenuSpecView;
+  /** 自助桌：酒水另收费 */
+  buffet?: boolean;
   tableName: string;
   onClose: () => void;
   onAdd: (picked: PickedOptions) => void;
@@ -79,7 +83,8 @@ export function OptionsDrawer({
     : missing
       ? m.optionsSwapGone(missing.name)
       : null;
-  const picked = options.addons.filter((a) => (addons[a.itemId] ?? 0) > 0 && a.state === 'ok');
+  const shownAddons = buffet && !spec.extraCharge ? options.addons.filter((a) => !a.extraCharge) : options.addons;
+  const picked = shownAddons.filter((a) => (addons[a.itemId] ?? 0) > 0 && a.state === 'ok');
   const swaps = swapParts.flatMap((p) => {
     const to = p.choices.find((c) => c.itemId === swapped[p.itemId]);
     return to ? [{ from: p.itemId, to: to.itemId, text: swapText(p.name, to.name, to.priceDiff), diff: to.priceDiff }] : [];
@@ -107,8 +112,9 @@ export function OptionsDrawer({
         style={pillStyle(on, false)}
         data-testid={`emenu-option-${o.name}`}
       >
+        <span style={{ position: 'absolute', inset: '-5px 0' }} />
         {!on && <Hairline />}
-        <span style={{ position: 'absolute', left: 0, right: 0, top: 8.85, textAlign: 'center' }}>
+        <span className="em-clip" style={{ position: 'absolute', left: 0, right: 0, top: 8.85, textAlign: 'center' }}>
           {o.name}
           {o.price > 0 && (
             <span className="em-en" style={{ fontSize: 11, marginLeft: 3 }}>
@@ -133,8 +139,9 @@ export function OptionsDrawer({
         style={pillStyle(on, !usable)}
         data-testid={`emenu-swap-option-${p.name}-${text}`}
       >
+        <span style={{ position: 'absolute', inset: '-5px 0' }} />
         {!on && <Hairline />}
-        <span style={{ position: 'absolute', left: 0, right: 0, top: 8.85, textAlign: 'center' }}>
+        <span className="em-clip" style={{ position: 'absolute', left: 0, right: 0, top: 8.85, textAlign: 'center' }}>
           {text}
           {diff > 0 && (
             <span className="em-en" style={{ fontSize: 11, marginLeft: 3 }}>
@@ -164,6 +171,7 @@ export function OptionsDrawer({
         <span className="em-en" style={{ fontSize: 13, color: MUTE, marginLeft: 8 }}>
           ¥{yuan(spec.price)}
         </span>
+        {buffet && spec.extraCharge && <PaidBadge style={{ marginLeft: 8, verticalAlign: 'middle' }} />}
       </div>
       <ScrollArea style={{ ...box(DX, 136, 343.3, 530 - drop) }} testId="emenu-options-list">
         {swapParts.map((p) => (
@@ -196,10 +204,10 @@ export function OptionsDrawer({
             {row(loose.map((o) => pill(o, false)))}
           </div>
         )}
-        {options.addons.length > 0 && (
+        {shownAddons.length > 0 && (
           <div>
             {heading(m.optionsAddons, m.addonOfLine(name))}
-            {options.addons.map((a) => {
+            {shownAddons.map((a) => {
               const n = addons[a.itemId] ?? 0;
               const usable = a.state === 'ok';
               const cap = Math.min(99, a.remaining ?? 99);
@@ -250,6 +258,11 @@ export function OptionsDrawer({
                 </div>
               );
             })}
+          </div>
+        )}
+        {shownAddons.length < options.addons.length && (
+          <div className={en ? 'em-en' : undefined} style={{ marginTop: 14, fontSize: 12, lineHeight: '16px', color: MUTE }} data-testid="emenu-options-drinks">
+            {m.drinkSeparate}
           </div>
         )}
       </ScrollArea>

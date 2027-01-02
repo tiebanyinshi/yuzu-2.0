@@ -94,6 +94,7 @@
 - [`DISH_SKU_MATRIX.md`](DISH_SKU_MATRIX.md)：菜品 SKU 表：一张表配完一道菜，重复的设置只留一处（店主 2026-12-14）
 - [`DISH_UNIFY.md`](DISH_UNIFY.md)：菜品理顺：一个口上传、一处改菜、电子菜单只排版（店主 2026-12-13）
 - [`EMENU.md`](EMENU.md)：点餐系统 · 平板电子菜单（8.0.10）
+- [`EMENU_BUFFET_DRINKS.md`](EMENU_BUFFET_DRINKS.md)：平板免密选区点单与全区域酒水另收费
 - [`EMENU_DISH_POOL_1213.md`](EMENU_DISH_POOL_1213.md)：电子菜单选菜的下拉：来源提示、上下架实时跟上、搜索与按餐段筛（8.4.x）
 - [`EMENU_MENUS.md`](EMENU_MENUS.md)：电子菜单与平板点餐：上新四步、建菜单一键导入、服务员开台（店主 2026-12-14）
 - [`EMENU_STUDIO_1211.md`](EMENU_STUDIO_1211.md)：工作台多选对齐、删除与撤回、返回上一版；后台删菜、页面预览与裁切（8.4.x）

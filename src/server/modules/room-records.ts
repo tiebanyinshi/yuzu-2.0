@@ -14,7 +14,7 @@ import type { FastifyInstance } from 'fastify';
 import { z } from 'zod';
 import { zonedText, type Instant } from '@shared/business-date';
 import { formatYuan } from '@shared/money';
-import { ROOM_EVENT_LABELS, type RoomEventKind } from '@shared/room-center';
+import { isRoomStatusOnly, ROOM_EVENT_LABELS, type RoomEventKind } from '@shared/room-center';
 import {
   CLEAN_MODE_LABELS,
   cleanTaskStatusText,
@@ -28,20 +28,25 @@ import {
   ROOM_RECORD_SHORT_LABELS,
   recordMatches,
   type CleanTaskStatus,
+  type RoomRecordCycleRole,
   type RoomRecordKind,
   type RoomRecordRow,
   type RoomRecordsResult,
 } from '@shared/room-center-1211';
-import { guardAny } from '../auth/guard';
+import { can } from '@shared/permissions';
+import { ROOM_TIMELINE_LABELS } from '@shared/rooms';
+import { durationText } from '@shared/usages';
 import type { Db } from '../db';
 import { csvReply, toCsv } from '../lib/csv';
 import type { Deps } from '../lib/context';
-import { unprocessable } from '../lib/errors';
+import { forbidden, unprocessable } from '../lib/errors';
 import { auditOp } from '../lib/op-audit';
 import { currentStoreId } from '../lib/store-context';
 import { dateSchema, parse } from '../lib/validate';
 import { eventText } from './room-center';
 import { remindersBetween } from './room-reminders';
+import { roomTimeline } from './rooms-808';
+import { roomDocumentVisitSql } from './usage-payer';
 
 export const RecordsQuery = z
   .object({
@@ -53,12 +58,19 @@ export const RecordsQuery = z
     operator: z.string().trim().max(32).default(''),
     /** 只看这一间房（空间编号） */
     space: z.coerce.number('房间编号不正确').int('房间编号不正确').positive('房间编号不正确').optional(),
+    /** 只看这一间客房（客房编号，合并原「客房详情」进统一的「房态记录」） */
+    hotelRoomId: z.coerce.number('客房编号不正确').int('客房编号不正确').positive('客房编号不正确').optional(),
   })
-  .refine((q) => q.kind !== ROOM_RECORD_ALL || q.space !== undefined, { path: ['kind'], message: '四类合在一起只能看一间房：全店请分开查排房、下单、提醒、清扫' });
+  .refine((q) => q.kind !== ROOM_RECORD_ALL || q.space !== undefined || q.hotelRoomId !== undefined, {
+    path: ['kind'],
+    message: '四类合在一起只能看一间房：全店请分开查排房、下单、提醒、清扫',
+  });
 
-const ARRANGE_KINDS: readonly RoomEventKind[] = ['register', 'move_out', 'move_in', 'checkout', 'merge', 'unmerge', 'revoke', 'assign', 'amend'];
+const ARRANGE_KINDS: readonly RoomEventKind[] = ['register', 'move_out', 'move_in', 'checkout', 'merge', 'unmerge', 'revoke', 'assign', 'amend', 'wormhole_in', 'wormhole_out'];
 // 开始计费、撤销计费（第 3 批 3b，FJ41）进下单这一类，与房费在一起
 const ORDER_KINDS: readonly RoomEventKind[] = ['register', 'extend', 'add_item', 'goods', 'backfill', 'room_fee', 'queue', 'credit'];
+// 房态变更与核对（标待清、清洁完成、查房完成、维修、恢复、占用、取消占用、到房核对）补齐进「房态与清扫」
+const STATE_KINDS: readonly RoomEventKind[] = ['dirty', 'cleaned', 'inspected', 'maintenance', 'restore', 'block', 'unblock', 'tag_check'];
 
 /** 详情里一项一项列的（房间事件 detail 里认得的几样；别的不列，内容一句已经说清楚） */
 const DETAIL_LABELS: Record<string, string> = {
@@ -116,6 +128,36 @@ interface Range {
   limit: number;
 }
 
+function eventCycleRole(kind: RoomEventKind, d: Record<string, unknown>): RoomRecordCycleRole {
+  switch (kind) {
+    case 'register':
+      return d.join ? 'join' : 'open';
+    case 'wormhole_in':
+    case 'move_in':
+      return 'open';
+    case 'checkout':
+    case 'wormhole_out':
+    case 'move_out':
+      return 'close';
+    case 'revoke':
+      return 'revoke';
+    case 'dirty':
+    case 'clean_assign':
+      return 'clean';
+    case 'cleaned':
+      return d.inspect ? 'clean' : 'clean_done';
+    case 'inspected':
+      return 'clean_done';
+    case 'maintenance':
+    case 'restore':
+    case 'block':
+    case 'unblock':
+      return 'standalone';
+    default:
+      return 'mid';
+  }
+}
+
 async function eventRows(db: Db, as: RoomRecordKind, kinds: readonly RoomEventKind[], { from, to, tz, space, limit }: Range): Promise<RoomRecordRow[]> {
   const events = await db<{ id: number; kind: RoomEventKind; detail: Record<string, unknown> | null; createdAt: Date; room: string; operator: string; username: string }[]>`
     SELECT e.id, e.kind, e.detail, e.created_at, coalesce(sp.bed_no, sp.code) AS room, st.display_name AS operator, st.username
@@ -135,7 +177,7 @@ async function eventRows(db: Db, as: RoomRecordKind, kinds: readonly RoomEventKi
     if (d.vip) detail.push({ label: 'VIP 队列', value: typeof d.vipLevel === 'number' && d.vipLevel > 0 ? `是（L${d.vipLevel}）` : '是' });
     if (d.autoRoom) detail.push({ label: '排房方式', value: '自动排房（系统推荐的房间）' });
     return {
-      // 登记既是排房也是下单：四类合在一起时两行各有各的 key
+      // 登记既是排房也是下单：单房合在一起时后面按事件号去重，单独切页签仍各自保留
       key: `e${e.id}${as === 'order' ? 'o' : ''}`,
       kind: as,
       at: new Date(e.createdAt).toISOString(),
@@ -146,6 +188,7 @@ async function eventRows(db: Db, as: RoomRecordKind, kinds: readonly RoomEventKi
       text: eventText(e.kind, d, tz),
       result: e.kind === 'checkout' && d.auto ? '已自动处理' : '成功',
       detail,
+      cycleRole: eventCycleRole(e.kind, d),
     };
   });
 }
@@ -284,6 +327,223 @@ async function cleanRows(db: Db, { from, to, tz, space, limit }: Range): Promise
         { label: t.kind === 'inspect' ? '待查起' : '待清起', value: hm(t.dirtySince) },
         ...(t.endedAt ? [{ label: '结束', value: `${hm(t.endedAt)}${t.endedBy ? `（${t.endedBy}）` : ''}` }] : []),
       ],
+      cycleRole: 'clean' as const,
+    };
+  });
+}
+
+/** 单间/单台视图补齐原「房间历史」里的钟单流转（钟房直派、稍后上钟、下钟、退钟、取消派钟）与开单计时（开单、结束使用、撤单） */
+async function spaceSessionAndUsageRows(db: Db, { from, to, tz, space, limit }: Range): Promise<RoomRecordRow[]> {
+  if (space === null) return [];
+  const [sp] = await db<{ room: string }[]>`SELECT coalesce(bed_no, code) AS room FROM spaces WHERE id = ${space} AND store_id = ${currentStoreId()}`;
+  const room = sp?.room ?? '';
+  const [range] = await db<{ fromAt: string | Date; toAt: string | Date }[]>`
+    SELECT (${from}::date)::timestamp AT TIME ZONE ${tz} AS from_at, ((${to}::date) + 1)::timestamp AT TIME ZONE ${tz} AS to_at`;
+  const fromAt = new Date(range!.fromAt);
+  const toAt = new Date(range!.toAt);
+  const fromMs = fromAt.getTime();
+  const toMs = toAt.getTime();
+  const inRange = (iso: string | Date) => {
+    const t = new Date(iso).getTime();
+    return t >= fromMs && t < toMs;
+  };
+  const out: RoomRecordRow[] = [];
+
+  const sessions = await db<
+    {
+      id: number;
+      sessionNo: string;
+      status: string;
+      createdAt: string;
+      startedAt: string | null;
+      endedAt: string | null;
+      voidReason: string | null;
+      tagCode: string;
+      techNo: string;
+      techName: string;
+      itemName: string;
+      clocks: number;
+      registered: boolean;
+      createdBy: string;
+      startedBy: string | null;
+      endedBy: string | null;
+    }[]
+  >`
+    SELECT s.id, s.session_no, s.status, s.created_at, s.started_at, s.ended_at, s.void_reason, h.code AS tag_code, t.tech_no, t.name AS tech_name, i.name AS item_name, s.clocks,
+           EXISTS (SELECT 1 FROM room_registrations r WHERE r.session_id = s.id) AS registered,
+           cb.display_name AS created_by, sb.display_name AS started_by, eb.display_name AS ended_by
+    FROM technician_sessions s JOIN visits v ON v.id = s.visit_id JOIN hand_tags h ON h.id = v.tag_id JOIN technicians t ON t.id = s.technician_id
+    JOIN service_items i ON i.id = s.item_id JOIN staff cb ON cb.id = s.created_by LEFT JOIN staff sb ON sb.id = s.started_by LEFT JOIN staff eb ON eb.id = s.ended_by
+    WHERE s.space_id = ${space} AND s.store_id = ${currentStoreId()}
+      AND (
+        (s.created_at >= ${fromAt} AND s.created_at < ${toAt})
+        OR (s.started_at >= ${fromAt} AND s.started_at < ${toAt})
+        OR (s.ended_at >= ${fromAt} AND s.ended_at < ${toAt})
+      )
+    ORDER BY s.id DESC LIMIT ${limit}`;
+
+  for (const s of sessions) {
+    const what = `${s.sessionNo} · 手牌 ${s.tagCode} · ${s.itemName} × ${s.clocks} · ${s.techNo} 号 ${s.techName}`;
+    const baseDetail = [
+      { label: '钟单', value: s.sessionNo },
+      { label: '项目', value: `${s.itemName} × ${s.clocks}` },
+      { label: '技师', value: `${s.techNo} 号 ${s.techName}` },
+    ];
+    if (!s.registered && inRange(s.createdAt)) {
+      out.push({
+        key: `sd${s.id}`,
+        kind: 'arrange',
+        at: new Date(s.createdAt).toISOString(),
+        action: '派钟',
+        room,
+        tags: [s.tagCode],
+        operator: s.createdBy,
+        text: `${what}（钟房派进这间房）`,
+        result: '成功',
+        detail: baseDetail,
+        cycleRole: 'open',
+      });
+    }
+    const startedLater = s.startedAt !== null && new Date(s.startedAt).getTime() > new Date(s.createdAt).getTime();
+    if (s.startedAt && (!s.registered || startedLater) && inRange(s.startedAt)) {
+      out.push({
+        key: `ss${s.id}`,
+        kind: 'order',
+        at: new Date(s.startedAt).toISOString(),
+        action: '上钟',
+        room,
+        tags: [s.tagCode],
+        operator: s.startedBy ?? `${s.techNo} 号 ${s.techName}`,
+        text: what,
+        result: '服务中',
+        detail: baseDetail,
+        cycleRole: 'mid',
+      });
+    }
+    if (s.endedAt && inRange(s.endedAt)) {
+      const label = s.status === 'done' ? '下钟' : s.status === 'rejected' ? '退钟' : '取消派钟';
+      const minutes = s.startedAt ? Math.max(0, Math.round((new Date(s.endedAt).getTime() - new Date(s.startedAt).getTime()) / 60_000)) : 0;
+      const tail = s.status === 'done' ? `，实际 ${durationText(minutes)}` : s.voidReason ? `：${s.voidReason}` : '';
+      out.push({
+        key: `se${s.id}`,
+        kind: 'order',
+        at: new Date(s.endedAt).toISOString(),
+        action: label,
+        room,
+        tags: [s.tagCode],
+        operator: s.endedBy ?? `${s.techNo} 号 ${s.techName}`,
+        text: `${what}${tail}`,
+        result: label,
+        detail: [...baseDetail, ...(s.voidReason ? [{ label: '原因', value: s.voidReason }] : [])],
+        cycleRole: 'mid',
+      });
+    }
+  }
+
+  const usages = await db<
+    {
+      id: number;
+      usageNo: string;
+      tagCode: string;
+      openingTag: string;
+      guests: number;
+      status: string;
+      openedAt: string;
+      closedAt: string | null;
+      closeKind: string | null;
+      closeReason: string | null;
+      openedBy: string;
+      closedBy: string | null;
+    }[]
+  >`
+    SELECT u.id, u.usage_no, h.code AS tag_code, original.code AS opening_tag, u.guests, u.status, u.opened_at, u.closed_at, u.close_kind, u.close_reason, so.display_name AS opened_by, sc.display_name AS closed_by
+    FROM space_usages u JOIN visits v ON v.id = ${roomDocumentVisitSql(db)} JOIN hand_tags h ON h.id = v.tag_id
+    JOIN visits opener ON opener.id = u.visit_id JOIN hand_tags original ON original.id = opener.tag_id
+    JOIN staff so ON so.id = u.opened_by LEFT JOIN staff sc ON sc.id = u.closed_by
+    WHERE u.space_id = ${space} AND u.store_id = ${currentStoreId()}
+      AND ((u.opened_at >= ${fromAt} AND u.opened_at < ${toAt}) OR (u.closed_at >= ${fromAt} AND u.closed_at < ${toAt}))
+    ORDER BY u.id DESC LIMIT ${limit}`;
+  const CLOSE_LABEL: Record<string, string> = { end: '结束使用', checkout: '结账时结束', visit_cancel: '撤销来访时结束', cancel: '撤单' };
+  for (const u of usages) {
+    const tags = [...new Set([u.tagCode, u.openingTag].filter(Boolean))];
+    const tagText = u.openingTag === u.tagCode ? `手牌 ${u.tagCode}` : `开单手牌 ${u.openingTag} · 主手牌 ${u.tagCode}`;
+    const what = `${u.usageNo} · ${tagText} · ${u.guests} 人`;
+    if (inRange(u.openedAt)) {
+      out.push({
+        key: `uo${u.id}`,
+        kind: 'arrange',
+        at: new Date(u.openedAt).toISOString(),
+        action: '开单',
+        room,
+        tags,
+        operator: u.openedBy,
+        text: what,
+        result: '成功',
+        detail: [
+          { label: '使用单', value: u.usageNo },
+          { label: '人数', value: `${u.guests} 人` },
+        ],
+        cycleRole: 'open',
+      });
+    }
+    if (u.closedAt && inRange(u.closedAt)) {
+      const minutes = Math.max(0, Math.floor((new Date(u.closedAt).getTime() - new Date(u.openedAt).getTime()) / 60_000));
+      const label = CLOSE_LABEL[u.closeKind ?? 'end'] ?? '结束使用';
+      out.push({
+        key: `uc${u.id}`,
+        kind: 'arrange',
+        at: new Date(u.closedAt).toISOString(),
+        action: label,
+        room,
+        tags,
+        operator: u.closedBy ?? '系统',
+        text: `${what}${u.status === 'cancelled' ? `：${u.closeReason ?? ''}` : `，用了 ${durationText(minutes)}`}`,
+        result: u.status === 'cancelled' ? '已撤单' : '已结束',
+        detail: [{ label: '使用单', value: u.usageNo }, ...(u.closeReason ? [{ label: '原因', value: u.closeReason }] : [{ label: '用了（分钟）', value: String(minutes) }])],
+        cycleRole: u.status === 'cancelled' ? 'revoke' : 'close',
+      });
+    }
+  }
+  return out;
+}
+
+/** 客房时间线并入统一「房态记录」（原「客房详情」与「房态记录」合二为一） */
+async function hotelTimelineRows(deps: Deps, hotelRoomId: number, from: string, to: string): Promise<RoomRecordRow[]> {
+  const tl = await roomTimeline(deps, hotelRoomId, { from, to });
+  return tl.entries.map((e) => {
+    const kind: RoomRecordKind = e.kind === 'stay' ? 'arrange' : e.kind === 'housekeeping' ? 'clean' : 'order';
+    const cycleRole: RoomRecordCycleRole =
+      e.kind === 'stay'
+        ? e.title.includes('退房') || e.title.includes('换出')
+          ? 'close'
+          : e.title.includes('撤销')
+            ? 'revoke'
+            : 'open'
+        : e.kind === 'housekeeping'
+          ? e.title.includes('→ 已打扫') || e.title.includes('→ 干净')
+            ? 'clean_done'
+            : e.title.includes('维修')
+              ? 'standalone'
+              : 'clean'
+          : 'mid';
+    const tagMatch = /手牌\s+([A-Z0-9-]+)/i.exec(e.detail);
+    return {
+      key: `ht-${e.key}`,
+      kind,
+      at: new Date(e.at).toISOString(),
+      action: e.title,
+      room: tl.room.roomNo,
+      tags: tagMatch ? [tagMatch[1]!] : [],
+      operator: e.staffName,
+      text: [e.detail, e.amount !== null ? formatYuan(e.amount) : '', e.status ?? ''].filter(Boolean).join(' · ') || e.title,
+      result: e.status ?? '成功',
+      detail: [
+        { label: '类别', value: ROOM_TIMELINE_LABELS[e.kind] },
+        ...(e.ref ? [{ label: '单号', value: e.ref }] : []),
+        ...(e.amount !== null ? [{ label: '金额', value: formatYuan(e.amount) }] : []),
+        ...(e.status ? [{ label: '状态', value: e.status }] : []),
+      ],
+      cycleRole,
     };
   });
 }
@@ -295,17 +555,55 @@ const newestFirst = (rows: RoomRecordRow[]) => rows.sort((x, y) => new Date(y.at
 function kindRows(db: Db, kind: RoomRecordKind, range: Range): Promise<RoomRecordRow[]> {
   if (kind === 'arrange') return eventRows(db, 'arrange', ARRANGE_KINDS, range);
   if (kind === 'order') return Promise.all([eventRows(db, 'order', ORDER_KINDS, range), lineOpRows(db, range)]).then(([a, b]) => newestFirst([...a, ...b]).slice(0, range.limit));
-  return kind === 'remind' ? remindRows(db, range) : cleanRows(db, range);
+  if (kind === 'remind') return remindRows(db, range);
+  return Promise.all([cleanRows(db, range), eventRows(db, 'clean', STATE_KINDS, range)]).then(([a, b]) => newestFirst([...a, ...b]).slice(0, range.limit));
 }
 
-/** 查一种记录（先按日期取、再按房间、手牌、操作人筛）；带 space 只查那一间房，这时 kind=all 四类合在一起 */
-export async function roomRecords(db: Db, deps: Pick<Deps, 'config'>, raw: unknown): Promise<RoomRecordsResult> {
+/** 单房「全部」去重：登记既是排房又是下单，合并展示时只保留排房那一行，避免重复两行 */
+function dedupeMixedEvents(rows: RoomRecordRow[]): RoomRecordRow[] {
+  const seenEvents = new Set<string>();
+  const out: RoomRecordRow[] = [];
+  for (const r of rows) {
+    const m = /^e(\d+)o?$/.exec(r.key);
+    if (m) {
+      if (seenEvents.has(m[1]!)) continue;
+      seenEvents.add(m[1]!);
+    }
+    out.push(r);
+  }
+  return out;
+}
+
+/** 查一种记录（先按日期取、再按房间、手牌、操作人筛）；带 space 或 hotelRoomId 只查那一间房，这时 kind=all 四类合在一起 */
+export async function roomRecords(db: Db, deps: Deps, raw: unknown): Promise<RoomRecordsResult> {
   const q = parse(RecordsQuery, raw);
   rangeOf(q.from, q.to);
   // 多取一行看有没有超过上限；筛选在取出来以后做，所以多取一些（筛掉的不占名额）
   const take = MAX_RECORD_ROWS * 3 + 1;
   const range: Range = { from: q.from, to: q.to, tz: deps.config.timezone, space: q.space ?? null, limit: take };
-  const all = q.kind === ROOM_RECORD_ALL ? newestFirst((await Promise.all(ROOM_RECORD_KINDS.map((k) => kindRows(db, k, range)))).flat()) : await kindRows(db, q.kind, range);
+  let resolvedHotelRoomId = q.hotelRoomId ?? null;
+  if (!resolvedHotelRoomId && range.space !== null) {
+    const [hr] = await db<{ id: number }[]>`SELECT id FROM rooms WHERE space_id = ${range.space} AND store_id = ${currentStoreId()} LIMIT 1`;
+    if (hr) resolvedHotelRoomId = Number(hr.id);
+  }
+  const hotelRows = resolvedHotelRoomId ? await hotelTimelineRows(deps, resolvedHotelRoomId, q.from, q.to) : [];
+  let all: RoomRecordRow[];
+  if (q.kind === ROOM_RECORD_ALL) {
+    const [byKind, extra] = await Promise.all([
+      range.space !== null ? Promise.all(ROOM_RECORD_KINDS.map((k) => kindRows(db, k, range))) : Promise.resolve([]),
+      range.space !== null ? spaceSessionAndUsageRows(db, range) : Promise.resolve([]),
+    ]);
+    // arrange 在前，确保 register 去重时保留排房类别
+    all = newestFirst([...dedupeMixedEvents(byKind.flat()), ...extra, ...hotelRows]);
+  } else {
+    const [base, extra] = await Promise.all([
+      range.space !== null || !resolvedHotelRoomId ? kindRows(db, q.kind, range) : Promise.resolve([]),
+      range.space !== null && (q.kind === 'arrange' || q.kind === 'order') ? spaceSessionAndUsageRows(db, range) : Promise.resolve([]),
+    ]);
+    const filteredExtra = extra.filter((r) => r.kind === q.kind);
+    const filteredHotel = hotelRows.filter((r) => r.kind === q.kind);
+    all = newestFirst([...base, ...filteredExtra, ...filteredHotel]);
+  }
   const rows = all.filter((r) => recordMatches(r, q));
   return { kind: q.kind, space: range.space, from: q.from, to: q.to, rows: rows.slice(0, MAX_RECORD_ROWS), truncated: rows.length > MAX_RECORD_ROWS || all.length >= take };
 }
@@ -337,9 +635,13 @@ async function exportName(db: Db, r: RoomRecordsResult): Promise<string> {
   return `${what}-${sp?.room ?? r.space}-${r.from}至${r.to}.csv`;
 }
 
-/** 路由：看得到房态中心客人的岗位（前台、钟房、客房、康美部）查与导出 */
+/** 路由：看得到房态与台位以及所有康美部员工（2027-01-02 店主确认）均可查与导出房态记录 */
 export function registerRoomRecordRoutes(app: FastifyInstance, deps: Deps) {
-  const read = guardAny('technician.dispatch', 'room.operate', 'room.housekeep', 'frontdesk.read', 'room.dispatch', 'room.session', 'room.arrange');
+  const recordPerms = ['technician.dispatch', 'room.operate', 'room.housekeep', 'frontdesk.read', 'frontdesk.checkout', 'room.dispatch', 'room.session', 'room.arrange'] as const;
+  const read = async (req: { actor: Parameters<typeof can>[0] & { role: string; position?: string | null; duties: readonly string[] } }) => {
+    if (isRoomStatusOnly(req.actor) || recordPerms.some((p) => can(req.actor, p))) return;
+    throw forbidden('没有查看房态记录的权限');
+  };
   app.get('/api/room-center/records/list', { preHandler: read }, async (req) => roomRecords(deps.sql, deps, req.query));
   app.get('/api/room-center/records/export.csv', { preHandler: read }, async (req, reply) => {
     const r = await roomRecords(deps.sql, deps, req.query);

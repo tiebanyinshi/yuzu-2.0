@@ -138,7 +138,11 @@ test.describe('前端线 · 房态 · 记录查询的入口（店主 2026-12-13�
     await expect(dialog.getByTestId('room-records')).toHaveCount(0);
     for (const k of ['all', 'arrange', 'order', 'remind', 'clean']) await expect(dialog.getByTestId(`rr-kind-${k}`), k).toBeVisible();
     await expect(dialog.getByTestId('rr-days-1')).toHaveAttribute('aria-pressed', 'true');
+    // 2027-01-02 起默认按轮次分段展示，也支持切换到平铺表格视图
+    await expect(dialog.locator('[data-testid="rr-cycles"], [data-testid="rr-empty"]')).toBeVisible();
+    await dialog.getByTestId('rr-view-toggle').click();
     await expect(dialog.locator('[data-testid^="rr-table"]')).toBeVisible();
+    await dialog.getByTestId('rr-view-toggle').click();
     // 近 7 天：再按这一间查一次
     const week = page.waitForRequest((q) => ofThisRoom(q.url()));
     await dialog.getByTestId('rr-days-7').click();

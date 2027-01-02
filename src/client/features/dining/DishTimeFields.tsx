@@ -8,7 +8,7 @@ import { Plus, Trash2 } from 'lucide-react';
 import { MAX_STATION_WINDOWS, formatMinute, parseMinute, windowsProblem, type DishStationWindow } from '@shared/dining-v8139';
 import { MEAL_PERIOD_KEYS, type MealPeriodKey } from '@shared/dining-meals';
 import { SALE_PERIOD_LABELS, barSaleWindows, barWindowOf, type BarHours } from '@shared/menu-rules';
-import { DINING_OUTLET_LABELS, type DiningOutlet } from '@shared/dining';
+import { DINING_OUTLET_LABELS, isRestaurantDrinkSlot, type DiningOutlet } from '@shared/dining';
 import { windowText, windowsText } from '@shared/dining-v8139';
 import { Button, Input, Options, Select } from '../../components/ui';
 import { cn } from '../../lib/utils';
@@ -67,6 +67,10 @@ function TimePair({ value, onChange, label, testId }: { value: WindowDraft; onCh
 
 /** 出餐时间：勾的几个餐段（按餐段的先后）；四个都勾就是全天 */
 export const toggleMeal = (cur: readonly MealPeriodKey[], k: MealPeriodKey): MealPeriodKey[] => MEAL_PERIOD_KEYS.filter((x) => (x === k ? !cur.includes(k) : cur.includes(x)));
+
+/** 餐厅的酒水没勾全四个餐段：别的时间点不了，醒目提示（店主 2027-01-02 MX13「全天能点」；餐段仍然只在这一处管） */
+export const drinkMealsHint = (outlet: DiningOutlet | null, group: string, meals: readonly MealPeriodKey[]): boolean =>
+  outlet !== null && isRestaurantDrinkSlot({ outlet, group: group.trim() }) && meals.length < MEAL_PERIOD_KEYS.length;
 
 /** 出餐时间（四个勾，与菜品表那四格一样） */
 export function DishMealFields({

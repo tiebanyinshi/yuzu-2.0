@@ -1,14 +1,17 @@
 // 会员卡押金的收款 / 退款方式（8.1.15，docs/MEMBERS_V8115.md 第 3 节）：建档选实体卡、发卡、退卡三处共用。
-// 金额不让改：收多少是后台设的，退多少是押着的全部；页面只选方式、写备注，服务端按自己算的金额核对。
+// 金额不让改：收多少是后台设的，退多少是押着的全部；页面只选方式、写备注，服务端按自己算的金额核对。退的默认照原来收的方式，换成别的要写原因（JD12）。
 
 import { useRef, type FocusEvent, type KeyboardEvent } from 'react';
 import { PAYMENT_METHOD_LABELS, PAYMENT_METHODS, type PaymentMethod } from '@shared/labels';
+import { METHOD_REASON_MAX, refundMethodChanged, refundMethodProblem } from '@shared/refund-method';
 import { Money } from '../../components/Money';
 import { Field, Input, Select } from '../../components/ui';
 
 export interface DepositPayDraft {
   method: PaymentMethod;
   ref: string;
+  /** 退押金换了方式的原因（JD12） */
+  methodReason?: string;
 }
 
 /**
@@ -40,6 +43,7 @@ export function CardDepositFields({
   disabled,
   error,
   onEnter,
+  origin = null,
 }: {
   kind: 'receive' | 'refund';
   amount: number;
@@ -49,6 +53,8 @@ export function CardDepositFields({
   error?: string | null;
   /** 收款方式、备注里回车就提交（键盘接着办）；刚停到这里的半秒不算，刷卡器多带的一个回车不会把它提交掉 */
   onEnter?: () => void;
+  /** 退押金：原来收的方式（默认选它，换成别的要写原因）；查不到为 null */
+  origin?: PaymentMethod | null;
 }) {
   const since = useRef(0);
   const keys = onEnter && {
@@ -60,6 +66,7 @@ export function CardDepositFields({
     },
   };
   const receive = kind === 'receive';
+  const choice = { origin: receive ? null : origin, method: value.method, amount };
   const refNeeded = receive ? value.method === 'other' : value.method !== 'cash';
   return (
     <div className="rounded-lg border border-line bg-paper/60 p-3.5" data-testid="card-deposit-fields">
@@ -69,7 +76,11 @@ export function CardDepositFields({
           <Money cents={amount} className="text-[18px] font-bold text-ink" />
         </span>
       </p>
-      <p className="mt-0.5 text-[12.5px] text-ink-3">{receive ? '押金不进储值、不算营业额；退卡时全额退。现金记进你当班的钱箱。' : '押着的押金全额退。现金从你当班的钱箱退。'}</p>
+      <p className="mt-0.5 text-[12.5px] text-ink-3">
+        {receive
+          ? '押金不进储值、不算营业额；退卡时全额退。现金记进你当班的钱箱。'
+          : `押着的押金全额退。${origin ? `收的时候是${PAYMENT_METHOD_LABELS[origin]}，默认照${PAYMENT_METHOD_LABELS[origin]}退，换成别的方式要写原因。` : ''}现金从你当班的钱箱退。`}
+      </p>
       <div className="mt-3 grid gap-3 sm:grid-cols-[150px_minmax(0,1fr)]">
         <Field label={receive ? '收款方式' : '退款方式'} htmlFor="card-deposit-method">
           <Select
@@ -101,6 +112,19 @@ export function CardDepositFields({
           />
         </Field>
       </div>
+      {refundMethodChanged(choice) && (
+        <Field label="换方式的原因（必填）" htmlFor="card-deposit-method-reason" error={refundMethodProblem({ ...choice, reason: value.methodReason })} className="mt-3">
+          <Input
+            id="card-deposit-method-reason"
+            value={value.methodReason ?? ''}
+            onChange={(e) => onChange({ ...value, methodReason: e.target.value })}
+            placeholder="例如 客人的微信注销了"
+            maxLength={METHOD_REASON_MAX}
+            disabled={disabled}
+            data-testid="card-deposit-method-reason"
+          />
+        </Field>
+      )}
     </div>
   );
 }

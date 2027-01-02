@@ -159,6 +159,7 @@ E2E_BASE_URL=… npx playwright test e2e/purchase-flow.spec.ts --project=门店�
 E2E_BASE_URL=… npx playwright test e2e/motion.spec.ts --project=门店电脑   # 动效套件（8.0.16，docs/UI_V8016.md）：弹窗关掉马上卸掉、影子认不到、减少动态效果时不留影子、滑块跟着当前项
 E2E_BASE_URL=… npx playwright test e2e/positions.spec.ts --project=门店电脑   # 组织架构与岗位（8.1.18，docs/POSITIONS_V8118.md）：添加员工先选部门再选岗位、新账号按岗位的权限、岗位权限按八列显示
 E2E_BASE_URL=… npx playwright test e2e/emenu.spec.ts   # 点餐系统 · 平板电子菜单（8.0.10，docs/EMENU.md）：整套流程只在门店电脑这一组跑（平板那一段另开 1024×768 的窗口）；地址 /emenu，用「点餐平板」岗位的账号登录；8.0.13 起含中英切换、键盘适配与动效的只读用例；8.0.15 起含「放大、不要点单密码」的只读用例（整套流程与设计稿位置核对走的是「要密码、设计稿原样」）
+E2E_BASE_URL=… npx playwright test e2e/emenu-buffet-drinks.spec.ts --project=门店电脑   # 平板免密选区点单与酒水另收费（docs/EMENU_BUFFET_DRINKS.md）：接真的门店系统走完整条流程，自己开 iPad 横屏 1194×834、竖屏 834×1194 两种窗口，逐屏量按键与弹窗；设 E2E_SHOTS=<目录> 时把每一屏存成图。点单页、桌台页各在 frontline-order、frontline-tables
 E2E_BASE_URL=… npx playwright test e2e/emenu-v816.spec.ts --project=门店电脑   # 8.1.6 二次整改（docs/HANDOFF_V816.md）：小米平板 6S Pro 12.4 大小（1355 × 903）上底色、压暗层、大图铺到屏幕边与右上角四样、服务员那一步的英文、装饰压不到大图上、工作台改顶栏（会写工作台的草稿、用完放回默认，不发布）
 E2E_BASE_URL=… npx playwright test e2e/erp-819.spec.ts --project=门店电脑   # 8.1.9 ERP 供应链（docs/HANDOFF_V819.md）：店主给部门打备用金 → 采购在部门的备用金上申用、提交报销（未补单）→ 按申用登记报销（钱从备用金来）、确认后不再占用（8.1.42 起零采备用金并进备用金，docs/V8142_PETTY.md）；库管入库手填一张（会登记单据，每次用新的说明与金额）
 E2E_BASE_URL=… npx playwright test e2e/erp-8120.spec.ts --project=门店电脑  # 8.1.20 出入库台账（docs/HANDOFF_V8120.md）：库管入库页右上角三个入口；下载模板、导入一份合成的台账生成库管入库与部门领料、导出台账（会登记单据）

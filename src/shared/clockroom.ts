@@ -743,13 +743,17 @@ export interface CommissionRules {
   /**
    * 提成计算语义版本（2026-12-15）：
    * - 未写 / 1（历史版本）：保持旧语义（按分钟模式扩钟不加 callBonus、fixedPerClockOf 沿用旧兜底序），保证历史报表与反结账分文不差；
-   * - 2（本次起新保存的版本）：按分钟模式扩钟叠加 callBonus、固定金额两档优先专业/资深。
+   * - 2（2026-12-15 起保存的版本）：按分钟模式扩钟叠加 callBonus、固定金额两档优先专业/资深；
+   * - 3（2027-01-02 起保存的版本，店主 JD2）：在 2 的基础上，按分钟板块算提成的分钟最多算到「计划 + 10 分钟」（commissionMinutes）；
+   *   双钟项目加单钟，按钟固定的提成、扩钟奖励算半钟（JD3，isHalfClock）。
    */
-  calcVersion?: 1 | 2;
+  calcVersion?: 1 | 2 | 3;
 }
 
 /** 当前规则版本是否采用 2026-12-15 新版提成语义 */
 export const isV2Commission = (rules: CommissionRules): boolean => (rules.calcVersion ?? 1) >= 2;
+/** 当前规则版本是否采用 2027-01-02 的提成语义（超时封顶、加单钟算半钟）；以前保存的版本照旧算，重新保存一次才换 */
+export const isV3Commission = (rules: CommissionRules): boolean => (rules.calcVersion ?? 1) >= 3;
 
 export const DEFAULT_COMMISSION_RULES: CommissionRules = {
   base: { kind: 'percent', rateBp: 4000 },
@@ -801,8 +805,16 @@ function fixedPerClockOf(perClock: Partial<Record<PriceTier, number>>, tier: Pri
 }
 
 /**
+ * 这条明细是不是双钟项目加的半个钟（「加单钟」，店主 2027-01-02，JD3）。不能只看 clock_extend_mode 是 single：
+ * 单钟项目整个再加一次记的也是 single，那是付全价的一整钟。所以还要加的分钟比这个项目挂单时的时长短；老明细没记这两样的按整钟
+ */
+export const isHalfClock = (l: { clockExtendMode?: string | null; plannedMinutes?: number | null; duration: number | null; quantity: number }): boolean =>
+  l.clockExtendMode === 'single' && !!l.plannedMinutes && !!l.duration && l.plannedMinutes < l.duration * l.quantity;
+
+/**
  * 一条技师明细的提成（金额与钟数取正数，冲回时由调用方乘 −1，保证正负完全相抵）。
- * minutes：这条明细的实际分钟（按分钟的规则用；调用方按钟单分好，splitMinutes）
+ * minutes：这条明细的实际分钟（按分钟的规则用；调用方按钟单分好，splitMinutes）；
+ * halfClock：双钟项目加的单钟（isHalfClock），按钟固定的几样算半钟。按分钟、按比例的不折：分钟和金额本来就只有一半
  */
 export function lineCommission(
   rules: CommissionRules,
@@ -816,28 +828,32 @@ export function lineCommission(
     star?: number | null;
     category?: string | null;
     minutes?: number | null;
+    halfClock?: boolean;
   },
 ): LineCommission {
   const v2 = isV2Commission(rules);
+  const half = isV3Commission(rules) && !!line.halfClock;
+  const clocks = half ? line.quantity / 2 : line.quantity;
+  const halfNote = half ? '（加单钟算半钟）' : '';
   if (rules.perMinute) {
     const callPer = v2 && line.callType === 'call' && (rules.callBonus ?? 0) > 0 ? rules.callBonus! : 0;
-    const callBonus = callPer * line.quantity;
+    const callBonus = Math.round(callPer * clocks);
     const board = minuteBoardOf(rules.perMinute, { itemId: line.itemId, roomGroupId: line.roomGroupId ?? null, category: line.category ?? null });
     if (board && boardUnitOf(board) === 'clock') {
       const rate = minuteRateOf(board, line.tier);
-      const base = rate * line.quantity;
+      const base = Math.round(rate * clocks);
       const grade = board.professional === board.premium ? '不分等级' : line.tier === 'premium' ? '资深' : '专业';
-      let formula = `${line.quantity} 钟 × ${yuan2(rate)}（${board.name} · ${grade}）= ${yuan2(base)}`;
-      if (callBonus > 0) formula += ` + 扩钟提成 ${line.quantity} × ${yuan2(callPer)} = ${yuan2(base + callBonus)}`;
-      return { base, bonus: callBonus, formula, minutes: null, board: board.name };
+      let formula = `${clocks} 钟 × ${yuan2(rate)}（${board.name} · ${grade}）= ${yuan2(base)}`;
+      if (callBonus > 0) formula += ` + 扩钟提成 ${clocks} × ${yuan2(callPer)} = ${yuan2(base + callBonus)}`;
+      return { base, bonus: callBonus, formula: formula + halfNote, minutes: null, board: board.name };
     }
     if (board && line.minutes !== null && line.minutes !== undefined) {
       const rate = minuteRateOf(board, line.tier);
       const base = Math.round(line.minutes * rate);
       const grade = board.professional === board.premium ? '不分等级' : line.tier === 'premium' ? '资深' : '专业';
       let formula = `${line.minutes} 分钟 × ${yuan2(rate)}（${board.name} · ${grade}）= ${yuan2(base)}`;
-      if (callBonus > 0) formula += ` + 扩钟提成 ${line.quantity} × ${yuan2(callPer)} = ${yuan2(base + callBonus)}`;
-      return { base, bonus: callBonus, formula, minutes: line.minutes, board: board.name };
+      if (callBonus > 0) formula += ` + 扩钟提成 ${clocks} × ${yuan2(callPer)} = ${yuan2(base + callBonus)}`;
+      return { base, bonus: callBonus, formula: callBonus > 0 ? formula + halfNote : formula, minutes: line.minutes, board: board.name };
     }
   }
   const rule = (line.itemId !== null && rules.items[String(line.itemId)]) || (line.star ? rules.stars?.[String(line.star)] : undefined) || rules.base;
@@ -848,21 +864,21 @@ export function lineCommission(
     formula = `${yuan2(line.amount)} × ${(rule.rateBp / 100).toFixed(rule.rateBp % 100 ? 2 : 0)}% = ${yuan2(base)}`;
   } else {
     const per = fixedPerClockOf(rule.perClock, line.tier, v2);
-    base = per * line.quantity;
-    formula = `${line.quantity} 钟 × ${yuan2(per)} = ${yuan2(base)}`;
+    base = Math.round(per * clocks);
+    formula = `${clocks} 钟 × ${yuan2(per)} = ${yuan2(base)}`;
   }
   // 按分钟的版本里没归板块的项目：基本提成按每钟固定（不加点钟奖励，TK5），新版若设了扩钟提成则加上
   if (rules.perMinute) {
     const callPer = v2 && line.callType === 'call' && (rules.callBonus ?? 0) > 0 ? rules.callBonus! : 0;
-    const callBonus = callPer * line.quantity;
-    if (callBonus > 0) formula += ` + 扩钟提成 ${line.quantity} × ${yuan2(callPer)} = ${yuan2(base + callBonus)}`;
-    return { base, bonus: callBonus, formula: `${formula}（没归板块，按原规则）`, minutes: null, board: null };
+    const callBonus = Math.round(callPer * clocks);
+    if (callBonus > 0) formula += ` + 扩钟提成 ${clocks} × ${yuan2(callPer)} = ${yuan2(base + callBonus)}`;
+    return { base, bonus: callBonus, formula: `${formula}${rule.kind === 'fixed' || callBonus > 0 ? halfNote : ''}（没归板块，按原规则）`, minutes: null, board: null };
   }
   // 扩钟奖励没单独设的与点钟一样（8.2.2）
   const perBonus = line.callType === 'designated' ? rules.designatedBonus : line.callType === 'call' ? (rules.callBonus ?? rules.designatedBonus) : 0;
-  const bonus = perBonus * line.quantity;
-  if (bonus) formula += ` + ${line.callType === 'call' ? '扩钟' : '点钟'} ${line.quantity} × ${yuan2(perBonus)}`;
-  return { base, bonus, formula, minutes: null, board: null };
+  const bonus = Math.round(perBonus * clocks);
+  if (bonus) formula += ` + ${line.callType === 'call' ? '扩钟' : '点钟'} ${clocks} × ${yuan2(perBonus)}`;
+  return { base, bonus, formula: rule.kind === 'fixed' || bonus > 0 ? formula + halfNote : formula, minutes: null, board: null };
 }
 
 /**
@@ -873,6 +889,35 @@ export function sessionMinutes(startedAt: string | null, endedAt: string | null,
   if (!startedAt) return 0;
   const end = new Date(endedAt ?? fallbackAt).getTime();
   return Math.max(0, Math.round((end - new Date(startedAt).getTime() - Math.max(0, Number(pausedSeconds ?? 0)) * 1000) / 60_000));
+}
+
+/** 按分钟的提成，超出计划最多再算几分钟（店主 2027-01-02，JD2） */
+export const COMMISSION_OVERRUN_MINUTES = 10;
+
+/** 算提成用的一张钟单：起止、暂停，计划分钟（挂单时的，含加钟；取不到的不封顶），负责人最后一次补录 / 改小的分钟 */
+export interface CommissionClock {
+  startedAt: string | null;
+  endedAt: string | null;
+  pausedSeconds?: number | null;
+  sessionPlanned?: number | null;
+  adjustedMinutes?: number | null;
+}
+
+/**
+ * 一张钟单算提成用多少分钟：已结账、未结账预估、技师手机端都走这一个函数。why 是计算式后面补的一句（照实际分钟算的没有）。
+ *   · 漏起钟（原始 0 分钟）：负责人补录了几分钟就算几分钟，不封顶（TECH03，负责人核过的数）；
+ *   · 有真实计时的：负责人改小过的按改小的，只会比实际少，不会多（店主 2027-01-02，JD2）；
+ *   · cap（这一版规则要封顶）：最多算到计划 + 10 分钟——到点忘了、拖着不点下钟的，提成不跟着涨（JD2）
+ */
+export function commissionMinutes(s: CommissionClock, fallbackAt: string, cap: boolean): { minutes: number; why: string } {
+  const actual = sessionMinutes(s.startedAt, s.endedAt, fallbackAt, s.pausedSeconds ?? 0);
+  const adjusted = s.adjustedMinutes === null || s.adjustedMinutes === undefined ? null : Number(s.adjustedMinutes);
+  if (actual === 0) return adjusted === null ? { minutes: 0, why: '' } : { minutes: adjusted, why: `（补录时长 ${adjusted} 分钟）` };
+  const planned = Number(s.sessionPlanned ?? 0);
+  const most = cap && planned > 0 ? planned + COMMISSION_OVERRUN_MINUTES : null;
+  const used = adjusted !== null && adjusted < actual ? adjusted : actual;
+  if (most !== null && used > most) return { minutes: most, why: `（这张钟单实际 ${actual} 分钟，最多算到计划 ${planned} + ${COMMISSION_OVERRUN_MINUTES} 分钟）` };
+  return { minutes: used, why: used < actual ? `（这张钟单实际 ${actual} 分钟，已改为 ${used} 分钟）` : '' };
 }
 
 /**

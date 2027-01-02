@@ -4,8 +4,8 @@
 
 import { Link } from 'react-router';
 import { useQuery } from '@tanstack/react-query';
-import { PenTool } from 'lucide-react';
-import type { StudioOverview } from '@shared/studio';
+import { PenTool, Smartphone, Tablet, type LucideIcon } from 'lucide-react';
+import type { StudioOverview, StudioSurface } from '@shared/studio';
 import { api } from '../../lib/api';
 import { formatDateTime, formatFullDateTime } from '../../lib/utils';
 import { LoadFailed } from '../../components/LoadFailed';
@@ -15,10 +15,15 @@ import { SHOWN_ON } from './shownOn';
 
 const short = (at: string) => formatDateTime(at);
 
+const SURFACE_LOOK: Record<StudioSurface, { icon: LucideIcon; hint: string }> = {
+  emenu: { icon: Tablet, hint: '餐桌平板：起始页、菜单页、卡片版式' },
+  mp: { icon: Smartphone, hint: '微信小程序：首页、活动页、会员页' },
+};
+
 export function StudioSection() {
   const q = useQuery({ queryKey: ['studio', 'overview'], queryFn: () => api.get<StudioOverview>('/api/studio') });
   return (
-    <AdminPage section="studio" description="平板返回起始页时更新版面，可回退到上一版。">
+    <AdminPage section="studio" description="改版面、预览、发布；平板和小程序各自一份。">
       <div className="space-y-4" data-testid="studio-section">
         {!q.data ? (
           q.isError ? (
@@ -27,48 +32,68 @@ export function StudioSection() {
             <Skeleton className="h-32" />
           )
         ) : (
-          q.data.surfaces.map((s) => (
-            <Card key={s.surface} className="flex flex-wrap items-center gap-4 p-5">
-              <div className="min-w-0 flex-1">
-                <h2 className="text-[16px] font-bold">{s.label}</h2>
-                <p className="mt-1 text-[13px] text-ink-2">
-                  {SHOWN_ON[s.surface].where}现在用：
-                  {s.published ? (
-                    <>
-                      第 {s.published.version} 版（{s.published.publishedBy} · {formatFullDateTime(s.published.publishedAt)}）{s.inherited && '，这家店没发布过，用的是本店的'}
-                    </>
-                  ) : (
-                    '内置的默认版面（还没发布过）'
-                  )}
-                </p>
-                {s.scheduled && (
-                  <p className="mt-0.5 text-[12.5px] text-pine" data-testid={`studio-overview-scheduled-${s.surface}`}>
-                    定时：第 {s.scheduled.version} 版定在 {short(s.scheduled.effectiveAt!)} 生效（{s.scheduled.publishedBy}；不要了在编辑器的「版本」里撤）
-                  </p>
-                )}
-                <p className="mt-0.5 text-[12.5px] text-ink-3">
-                  {s.draftUpdatedAt ? `草稿：${s.draftUpdatedBy} ${formatFullDateTime(s.draftUpdatedAt)} 改过` : '草稿：还没改过'}
-                  {s.openComments > 0 && <span className="ml-2 text-clay">{s.openComments} 条批注没解决</span>}
-                </p>
-              </div>
-              <Link
-                to={`/studio/${s.surface}`}
-                className="tap relative inline-flex h-10 items-center gap-2 rounded-md bg-pine px-4 text-sm text-paper hover:bg-pine-hover"
-                data-testid={`studio-open-${s.surface}`}
-              >
-                <PenTool className="size-4" /> 打开工作台
-              </Link>
-            </Card>
-          ))
+          <ul className="grid gap-3 lg:grid-cols-2">
+            {q.data.surfaces.map((s) => {
+              const look = SURFACE_LOOK[s.surface];
+              const Icon = look.icon;
+              return (
+                <li key={s.surface}>
+                  <Card className="flex h-full flex-col gap-4 p-5">
+                    <div className="flex items-start gap-3">
+                      <span className="flex size-11 shrink-0 items-center justify-center rounded-[12px] bg-pine-tint text-pine">
+                        <Icon className="size-5" />
+                      </span>
+                      <div className="min-w-0 flex-1">
+                        <h2 className="text-[16px] font-bold">{s.label}</h2>
+                        <p className="mt-0.5 text-[12.5px] text-ink-3">{look.hint}</p>
+                      </div>
+                    </div>
+                    <p className="text-[13px] text-ink-2">
+                      {SHOWN_ON[s.surface].where}现在用：
+                      {s.published ? (
+                        <>
+                          第 {s.published.version} 版（{s.published.publishedBy} · {formatFullDateTime(s.published.publishedAt)}）{s.inherited && '，这家店没发布过，用的是本店的'}
+                        </>
+                      ) : (
+                        '内置的默认版面（还没发布过）'
+                      )}
+                    </p>
+                    {s.scheduled && (
+                      <p className="text-[12.5px] text-pine" data-testid={`studio-overview-scheduled-${s.surface}`}>
+                        定时：第 {s.scheduled.version} 版定在 {short(s.scheduled.effectiveAt!)} 生效
+                      </p>
+                    )}
+                    <p className="text-[12.5px] text-ink-3">
+                      {s.draftUpdatedAt ? `草稿：${s.draftUpdatedBy} ${formatFullDateTime(s.draftUpdatedAt)} 改过` : '草稿：还没改过'}
+                      {s.openComments > 0 && <span className="ml-2 text-clay">{s.openComments} 条批注没解决</span>}
+                    </p>
+                    <Link
+                      to={`/studio/${s.surface}`}
+                      className="tap relative mt-auto inline-flex h-10 items-center justify-center gap-2 rounded-md bg-pine px-4 text-sm text-paper hover:bg-pine-hover"
+                      data-testid={`studio-open-${s.surface}`}
+                    >
+                      <PenTool className="size-4" /> 打开工作台
+                    </Link>
+                  </Card>
+                </li>
+              );
+            })}
+          </ul>
         )}
-        <Card className="space-y-2 p-5 text-[13px] leading-relaxed text-ink-2">
-          <h2 className="text-[14px] font-bold text-ink">怎么用</h2>
-          <p>① 打开工作台，左上选「起始页 / 菜单页」；中间是平板大小的画布，显示的就是平板上的样子。</p>
-          <p>② 点中一块，右边改颜色、字、大小；拖着挪位置，靠近别的块时自动出对齐线；左边「插入」加文字、图形、图片，「主题」一处改全局的颜色与字体。</p>
-          <p>③ 「预览」像客人一样点一点，也能在真平板上扫码看；「检查」红的改掉才能发布；「发布」写一句改了什么就生效；「版本」里任何一版都能回去。</p>
-          <p>④ 「批注」在画布上点一下留言，设计师和店主来回说、改好了标解决；发布时可以选「定时」（换季菜单、节日海报到点才换，之前能撤）。</p>
-          <p>⑤ 「更多」里有「中英文案」（所有的字一张表对着改，可以导出给人翻译再导回来）和「设计包」（在演示库做好，导出一个文件，到正式服导进来再发布）。</p>
-          <p className="text-ink-3">在「素材」上传从 Figma 导出的 PNG 或 SVG。也可编辑菜单卡片模板和员工食堂界面。</p>
+        <Card className="grid gap-3 p-5 sm:grid-cols-3" data-testid="studio-howto">
+          {[
+            { n: '1', t: '选界面', d: '平板或小程序，打开后在顶上换屏' },
+            { n: '2', t: '在画布上改', d: '点、拖、插入；主题一处改颜色和字体' },
+            { n: '3', t: '检查后发布', d: '预览、检查，红的改掉再发布；版本里能回去' },
+          ].map((x) => (
+            <div key={x.n} className="flex gap-3">
+              <span className="flex size-8 shrink-0 items-center justify-center rounded-full bg-pine-tint text-[13px] font-bold text-pine">{x.n}</span>
+              <div>
+                <div className="text-[13.5px] font-bold text-ink">{x.t}</div>
+                <p className="mt-0.5 text-[12.5px] leading-snug text-ink-3">{x.d}</p>
+              </div>
+            </div>
+          ))}
         </Card>
       </div>
     </AdminPage>
