@@ -6,7 +6,7 @@
 import { randomUUID } from 'node:crypto';
 import { afterAll, beforeAll, expect } from 'vitest';
 import type { Benefit } from '../src/shared/benefits';
-import { businessDateOf, zonedTime } from '../src/shared/business-date';
+import { zonedTime } from '../src/shared/business-date';
 import type { CouponTemplate } from '../src/shared/coupons';
 import { shiftDate } from '../src/shared/labels';
 import type { MemberRefundPlan } from '../src/shared/member-refunds';
@@ -24,7 +24,6 @@ import { api, consumeBody, createMember, expectAllOk, ok, PASSWORD, rechargeBody
 import { test } from './steps';
 
 let ctx: TestContext;
-let today: string;
 let owner: Actor;
 const tpl: Record<string, CouponTemplate> = {};
 const yuan = (n: number) => n * 100;
@@ -87,7 +86,7 @@ const allChecksOk = async () => expectAllOk([...(await membershipChecks(ctx.sql)
 
 beforeAll(async () => {
   ctx = await setup();
-  today = businessDateOf(new Date(), ctx.config.timezone, await pinBusinessDayAwayFromNow(ctx));
+  await pinBusinessDayAwayFromNow(ctx);
   owner = { id: ctx.ownerId, username: 'owner', displayName: '测试店主', role: 'owner', duties: [], mustChangePassword: false };
   // 赠金设成 0：升档只看充值，消费、退款的数好对
   const r = await rules();
