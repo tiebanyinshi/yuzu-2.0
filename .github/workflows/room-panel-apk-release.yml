@@ -195,8 +195,19 @@ jobs:
           apk_path="android-room-panel/dist/tangqi-room-panel-v${VER_NAME}-native-universal.apk"
 
           # 强校验签名证书 SHA-256 与线上既有发布证书一致，防止误配密钥导致无法覆盖升级
-          apksigner_bin="$(find "${ANDROID_SDK}/build-tools" -maxdepth 2 -name apksigner | sort -V | tail -n 1)"
-          got_sha="$("${apksigner_bin}" verify --print-certs "${apk_path}" | sed -n 's/^Signer #1 certificate SHA-256 digest: //p' | tr '[:upper:]' '[:lower:]' | head -n 1)"
+          apksigner_bin=""
+          for v in 35.0.1 35.0.0 34.0.0; do
+            if [ -x "${ANDROID_SDK}/build-tools/${v}/apksigner" ]; then
+              apksigner_bin="${ANDROID_SDK}/build-tools/${v}/apksigner"
+              break
+            fi
+          done
+          if [ -z "${apksigner_bin}" ]; then
+            echo "未找到兼容 JDK 17 的 apksigner（35.0.1 / 35.0.0 / 34.0.0）" >&2
+            exit 1
+          fi
+          verify_out="$("${apksigner_bin}" verify --verbose --print-certs --min-sdk-version 21 "${apk_path}")"
+          got_sha="$(printf '%s\n' "${verify_out}" | python3 -c 'import re, sys; m = re.search(r"Signer #1 certificate SHA-256 digest:\s*([0-9a-fA-F]{64})", sys.stdin.read()); print(m.group(1).lower() if m else "")')"
           if [ "${got_sha}" != "${EXPECTED_CERT_SHA256}" ]; then
             echo "签名证书指纹不匹配！预期=${EXPECTED_CERT_SHA256}，实际=${got_sha}" >&2
             exit 1
