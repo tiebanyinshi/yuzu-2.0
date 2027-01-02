@@ -16,6 +16,8 @@
 //      键盘式读卡器（快、慢）：项目面板上滴手牌提示先点选项目；选了项目还没刷手牌滴工牌提示先刷手牌；第二步滴手牌 = 敲牌号，框里不留卡号；
 //      同一单再滴「本次已刷」；第三步滴别的手牌「这是手牌，不是工牌」、滴没绑的卡「没绑技师工牌」、滴工牌 = 点钟派给他；人手 150 毫秒一个字敲 8 位照旧是敲的字。走完解绑；
 //   ③′ 锁牌外出（只在门店电脑跑）：收预售锁住一位客人的手牌 → 点了项目以后第二步敲牌号就拦下、写锁到几点；解锁以后能开单。没开班的临时开、收尾交掉；
+//   ③″ 连按与选中（内测复盘，2027-01-01；只在门店电脑跑）：输工号回车以后紧接着又按一下，只派一笔，不按轮钟再派一位；
+//      点「排位 · 男汤」进来没按过 ↑↓，别处给第一行的师傅下了钟、清单换了先后，回车不落到另一位身上；
 //   ④ 三台目标设备与平板横屏的五个尺寸（docs/DEVICES.md）下项目面板（有这条用例建的几样助浴项目）与二级都不横向溢出（在门店电脑这一组里另开窗口）；
 //   ⑤ 换到原地址之前补的（店主 2026-12-02，docs/FRONTLINE_MERGE.md 第 3 节「泡池」）：「需要技师」的项目都能下（店主 2026-12-15 起改成只列助浴）、
 //      男汤 / 女汤两个常驻按钮（没建泡池的队也能换边、点钟照样能派）、F6 绑工牌 / 解绑、点钟派给别队 / 别类型的技师（问一句）、读卡器连接状态那一行。
@@ -40,7 +42,9 @@ const KIND_M = 'E2E前端线·男汤';
 const KIND_F = 'E2E前端线·女汤';
 /** 不是泡池的队（类型名不带男汤、女汤）：点钟派给别类型的技师用 */
 const KIND_X = 'E2E前端线·足疗';
-const OUR_KINDS: string[] = [KIND_M, KIND_F, KIND_X];
+/** 没分汤的助浴技师（类型名不带男汤、女汤）：单列在队的下面，在做的排最前（looseTechs） */
+const KIND_L = 'E2E前端线助浴';
+const OUR_KINDS: string[] = [KIND_M, KIND_F, KIND_X, KIND_L];
 /** 店主 2026-12-15：泡池的项目面板只列这一类 */
 const BATH = '助浴';
 /** 价目表「助浴」分类的项目 */
@@ -62,6 +66,12 @@ const TECHS = [
   { techNo: 'P75', name: 'E2E前端线搓背丙', gender: 'female', kind: KIND_F },
   { techNo: 'P73', name: 'E2E前端线足疗丁', gender: 'male', kind: KIND_X },
 ] as const;
+/** 没分汤的助浴技师：平时的用例不建（会多出一张表），点名要了才建（setUp 的 only） */
+const LOOSE_TECHS = [
+  { techNo: 'P81', name: 'E2E前端线助浴戊', gender: 'male', kind: KIND_L },
+  { techNo: 'P82', name: 'E2E前端线助浴己', gender: 'male', kind: KIND_L },
+] as const;
+const ALL_TECHS = [...TECHS, ...LOOSE_TECHS] as const;
 
 const DEVICES = [
   { name: '商米 D3 Pro', viewport: { width: 1920, height: 1080 } },
@@ -108,7 +118,7 @@ const clockOf = (page: Page) => getJson<ClockroomBoard>(page, '/api/clockroom');
  * only 给了的只建那几位技师、只加他们的类型（「没有泡池的队」那一条只建别类型的 P73）
  */
 async function setUp(page: Page, only?: readonly string[]): Promise<string[]> {
-  const techs = TECHS.filter((t) => !only || only.includes(t.techNo));
+  const techs = only ? ALL_TECHS.filter((t) => only.includes(t.techNo)) : TECHS;
   const { kinds } = await getJson<{ kinds: string[] }>(page, '/api/technician-admin');
   const want = [...kinds.filter((k) => !OUR_KINDS.includes(k)), ...new Set(techs.map((t) => t.kind))];
   await send(page, 'put', '/api/technician-admin/kinds', { kinds: want });
@@ -141,7 +151,7 @@ const itemIdOf = async (page: Page, name: string) => (await itemOf(page, name)).
 /** 收拾：这几位技师手上的钟下掉；客人挂的项目作废、来访撤销；技师停用、项目停用、类型清单放回 */
 async function tearDown(page: Page, kinds: string[] | null, tags: string[]) {
   const clock = await clockOf(page);
-  const ours = new Set(clock.technicians.filter((t) => TECHS.some((x) => x.techNo === t.techNo)).map((t) => t.id));
+  const ours = new Set(clock.technicians.filter((t) => ALL_TECHS.some((x) => x.techNo === t.techNo)).map((t) => t.id));
   for (const s of clock.sessions.filter((x) => ours.has(x.technicianId))) {
     if (s.status === 'serving') await send(page, 'post', `/api/clockroom/sessions/${s.id}/finish`);
     else await send(page, 'post', `/api/clockroom/sessions/${s.id}/void`, { reason: 'E2E 收拾' });
@@ -156,7 +166,7 @@ async function tearDown(page: Page, kinds: string[] | null, tags: string[]) {
     await send(page, 'post', `/api/frontdesk/visits/${visit.id}/cancel`, { reason: 'E2E 收拾' });
   }
   const admin = await getJson<{ technicians: AdminTech[] }>(page, '/api/admin/technicians');
-  for (const t of TECHS) {
+  for (const t of ALL_TECHS) {
     const a = admin.technicians.find((x) => x.techNo === t.techNo);
     if (a?.active) await send(page, 'put', `/api/admin/technicians/${a.id}`, { name: a.name, gender: a.gender, grade: a.grade, kind: a.kind, active: false });
   }
@@ -899,6 +909,116 @@ test.describe('前端线 · 泡池（新版）· 绑工牌', () => {
     await page.keyboard.press('F6');
     await expect(page.getByTestId('pool-hint')).toContainText('绑工牌要「维护技师名册」权限');
     await expect(page.getByTestId('ask-panel')).toHaveCount(0);
+  });
+});
+
+test.describe('前端线 · 泡池（新版）· 连按与选中（内测复盘，2027-01-01）', () => {
+  test('输工号回车以后紧接着又按一下回车：只派这一笔点钟，不按轮钟再派一位给同一位客人', async ({ page }, testInfo) => {
+    test.skip(testInfo.project.name !== '门店电脑', '会派钟，只在门店电脑尺寸跑一次');
+    test.setTimeout(90_000);
+    await login(page, 'linlan');
+    let kinds: string[] | null = null;
+    const tags: string[] = [];
+    try {
+      kinds = await setUp(page, ['P71', 'P72']);
+      tags.push(await checkin(page, 'male', 'E2E 前端线泡池连按'));
+      const tag = tags[0]!;
+      const techs = (await clockOf(page)).technicians;
+      const noOf = (id: number) => techs.find((t) => t.id === id)?.techNo;
+      // 派钟的回话压 1.5 秒：第二下回车落在第一笔还没回来的时候
+      const sent: { tech: string | undefined; call: string }[] = [];
+      await page.route('**/api/clockroom/dispatch', async (route) => {
+        const body = route.request().postDataJSON() as { technicianId: number; callType: string };
+        sent.push({ tech: noOf(body.technicianId), call: body.callType });
+        await new Promise((r) => setTimeout(r, 1_500));
+        await route.continue();
+      });
+      await openMale(page);
+      // 轮到的是 P71、P72 里排在前面的那位；客人点名另一位
+      const turn = (await page.locator('[data-state="轮到"]').getAttribute('data-testid'))!.replace('pool-row-', '');
+      const named = turn === 'P71' ? 'P72' : 'P71';
+      await typeEnter(page, tag);
+      await expect(page.getByTestId('pool-input-label')).toHaveText('技师');
+      await typeEnter(page, named);
+      await page.keyboard.press('Enter');
+      await expect(page.getByTestId('pool-recent')).toContainText('派给', { timeout: 15_000 });
+      await expect(page.getByTestId('pool-desk')).toHaveAttribute('data-level', 'menu');
+      expect(sent).toEqual([{ tech: named, call: 'designated' }]);
+      await expect(page.getByTestId('pool-recent')).toContainText(`手牌 ${tag} ${ITEM.name} 派给 ${named}`);
+      const visit = (await getJson<{ tags: BoardTag[] }>(page, '/api/frontdesk/board')).tags.find((t) => t.code === tag)!.visit!;
+      const lines = (await getJson<VisitDetail>(page, `/api/frontdesk/visits/${visit.id}`)).lines.filter((l) => l.status === 'active');
+      expect(lines.map((l) => l.name)).toEqual([ITEM.name]);
+    } finally {
+      await page.unrouteAll({ behavior: 'ignoreErrors' });
+      await tearDown(page, kinds, tags);
+    }
+  });
+
+  test('点「排位 · 男汤」进来没按过 ↑↓：别处给第一行的师傅下了钟、先后换了，回车不给另一位师傅下钟', async ({ page }, testInfo) => {
+    test.skip(testInfo.project.name !== '门店电脑', '会派钟、下钟，只在门店电脑尺寸跑一次');
+    test.setTimeout(90_000);
+    await login(page, 'linlan');
+    let kinds: string[] | null = null;
+    const tags: string[] = [];
+    try {
+      kinds = await setUp(page, ['P81', 'P82']);
+      tags.push(await checkin(page, 'male', 'E2E 前端线助浴一'), await checkin(page, 'male', 'E2E 前端线助浴二'));
+      const item = await itemIdOf(page, ITEM.name);
+      const board = await clockOf(page);
+      const ids = (['P81', 'P82'] as const).map((no) => board.technicians.find((t) => t.techNo === no)!.id);
+      const visits = (await getJson<{ tags: BoardTag[] }>(page, '/api/frontdesk/board')).tags;
+      for (const [i, techId] of ids.entries())
+        await send(page, 'post', '/api/clockroom/dispatch', {
+          clientKey: randomUUID(),
+          visitId: visits.find((t) => t.code === tags[i])!.visit!.id,
+          itemId: item,
+          tier: 'standard',
+          quantity: 1,
+          technicianId: techId,
+          callType: 'designated',
+          startNow: true,
+          expectedTotal: ITEM.price,
+        });
+      const [first, second] = ids;
+      const sessions = (await clockOf(page)).sessions;
+      const clock1 = sessions.find((s) => s.technicianId === first)!;
+      const clock2 = sessions.find((s) => s.technicianId === second)!;
+      expect([clock1.status, clock2.status]).toEqual(['serving', 'serving']);
+      // 第二位已经到钟（到钟的下钟不再问，回车就下）：只改浏览器拿到的看板
+      await page.route(
+        (u) => u.pathname === '/api/clockroom',
+        async (route) => {
+          const res = await route.fetch();
+          const json = (await res.json()) as ClockroomBoard;
+          const now = Date.parse(json.serverTime);
+          for (const s of json.sessions) if (s.id === clock2.id) Object.assign(s, { startedAt: new Date(now - 41 * 60_000).toISOString(), plannedEnd: new Date(now - 60_000).toISOString() });
+          await route.fulfill({ response: res, json });
+        },
+      );
+      const finished: string[] = [];
+      await page.route('**/api/clockroom/sessions/*/finish', async (route) => {
+        finished.push(new URL(route.request().url()).pathname);
+        await route.fulfill({ status: 409, contentType: 'application/json', body: JSON.stringify({ error: { code: 'E2E', message: '用例：没有真的下钟' } }) });
+      });
+      await openMenu(page);
+      await page.getByTestId('pool-board-male').click();
+      const row1 = page.getByTestId('pool-row-P81');
+      const row2 = page.getByTestId('pool-row-P82');
+      await expect(row1).toHaveAttribute('aria-selected', 'true');
+      await expect(row1).toHaveAttribute('data-state', '在做');
+      await expect(row2).toHaveAttribute('data-state', '超时');
+      // 别处（钟房、技师手机）给 P81 下了钟：10 秒一次的看板回来，在做的排最前，P82 上了第一行
+      await send(page, 'post', `/api/clockroom/sessions/${clock1.id}/finish`);
+      await expect(row1).not.toHaveAttribute('data-state', '在做', { timeout: 20_000 });
+      await page.keyboard.press('Enter');
+      await expect(page.getByTestId('pool-hint')).toContainText(/先回项目面板|没下钟/);
+      expect(finished).toEqual([]);
+      await expect(row1).toHaveAttribute('aria-selected', 'true');
+      await expect(row2).toHaveAttribute('aria-selected', 'false');
+    } finally {
+      await page.unrouteAll({ behavior: 'ignoreErrors' });
+      await tearDown(page, kinds, tags);
+    }
   });
 });
 

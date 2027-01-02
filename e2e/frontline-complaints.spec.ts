@@ -9,6 +9,9 @@
 //      没绑的写「没绑手牌」；人手 150 毫秒一个字敲 8 位回车照旧是敲的字。走完解绑；
 //   ④ 三台目标设备与 1024×768（docs/DEVICES.md）下不横向溢出（在门店电脑这一组里另开窗口，只读）。
 //   ⑤ 结果待确认（只在门店电脑跑）：登记时服务器出错 → 右下那一问里敲字回车不发请求（审稿 must），选 1 查回核对过了、台账只有一条；
+//   ⑥ 选中与连按（内测复盘，2027-01-01；只在门店电脑跑）：敲牌号筛出两条、↓ 选第二条回车，处理的就是第二条；
+//      选中的那条别处处理掉了、别处新记了一条，回车不落到另一位客人的客诉上；
+//      登记、处理写完回车多按一下，不弹「结果待确认」，成功以后也不留着问句。
 // 依赖演示数据（店主 linlan，演示密码取 src/server/seed.ts 的 DEMO_PASSWORD；仅独立演示库）。
 // 记的备注收尾时撤下（备注只追加，台账「全部」里划掉显示），来访撤销，芯片号解绑，可重复执行。
 import { randomUUID } from 'node:crypto';
@@ -225,6 +228,173 @@ test.describe('前端线 · 客诉台账（新版）', () => {
       await page.unrouteAll({ behavior: 'ignoreErrors' });
       await tearDown(page, visitId, prefix);
     }
+  });
+});
+
+test.describe('前端线 · 客诉台账（新版）· 选中与连按（内测复盘，2027-01-01）', () => {
+  const LABEL = 'E2E前端线客诉选中';
+  const REMARKS = '**/api/frontdesk/visits/*/remarks';
+  const RESOLVE = '**/api/frontdesk/complaints/*/resolve';
+  /** 直接走接口记一条客诉（等于别的机器快记的），返回它的编号 */
+  async function complain(page: Page, visitId: number, note: string): Promise<number> {
+    await send(page, 'post', `/api/frontdesk/visits/${visitId}/remarks`, { clientKey: randomUUID(), scope: 'single', tag: '客诉', note });
+    const day = (await getJson<{ today: string }>(page, '/api/business-day')).today;
+    return (await getJson<ComplaintLedger>(page, `/api/frontdesk/complaints?from=${day}&to=${day}&status=all`)).rows.find((r) => r.note === note)!.remarkId;
+  }
+  /** 回到页面马上取一次（等于 20 秒一次的那次刷新到了） */
+  const wake = (page: Page) => page.evaluate(() => void window.dispatchEvent(new Event('focus')));
+  const openDesk = async (page: Page) => {
+    await page.goto(NEW_URL);
+    await expect(page.getByTestId('complaints-filters')).toBeVisible();
+    await expect(page.getByTestId('complaints-input')).toBeFocused();
+  };
+  /** 压住这个接口的回话 1.2 秒，记下发了几次、发到哪 */
+  async function hold(page: Page, url: string) {
+    const sent: string[] = [];
+    await page.route(url, async (route) => {
+      if (route.request().method() === 'POST') {
+        sent.push(new URL(route.request().url()).pathname);
+        await new Promise((r) => setTimeout(r, 1_200));
+      }
+      await route.continue();
+    });
+    return sent;
+  }
+  async function withGuests(page: Page, n: number, run: (guests: { code: string; visitId: number }[], prefix: string) => Promise<void>) {
+    await login(page, 'linlan');
+    const prefix = `E2E前端线客诉${randomUUID().slice(0, 6)}`;
+    const guests: { code: string; visitId: number }[] = [];
+    try {
+      for (let i = 0; i < n; i++) guests.push(await checkin(page, LABEL));
+      await run(guests, prefix);
+    } finally {
+      await page.unrouteAll({ behavior: 'ignoreErrors' });
+      for (const g of guests) await tearDown(page, g.visitId, prefix);
+    }
+  }
+
+  test('敲牌号筛出同一张牌的两条，↓ 选第二条按回车：处理的是高亮的第二条', async ({ page }, testInfo) => {
+    test.skip(testInfo.project.name !== '门店电脑', '会登记、处理，只在门店电脑尺寸跑一次');
+    await withGuests(page, 1, async ([g], prefix) => {
+      const older = await complain(page, g!.visitId, `${prefix} 水温低`);
+      await complain(page, g!.visitId, `${prefix} 地滑`);
+      const sent: string[] = [];
+      page.on('request', (r) => {
+        if (r.method() === 'POST' && r.url().endsWith('/resolve')) sent.push(new URL(r.url()).pathname);
+      });
+      await openDesk(page);
+      const ask = page.getByTestId('complaints-ask');
+      await typeHand(page, g!.code);
+      // 新的在前：筛出来第一条是「地滑」
+      await expect(page.getByTestId('complaints-table').locator('tbody tr')).toHaveCount(2);
+      await expect(page.getByTestId('complaints-detail')).toContainText('地滑');
+      await page.keyboard.press('ArrowDown');
+      await expect(page.getByTestId('complaints-detail')).toContainText('水温低');
+      await page.keyboard.press('Enter');
+      await expect(ask).toContainText(`处理客诉 · 手牌 ${g!.code}`);
+      await expect(ask).toContainText('水温低');
+      await typeNote(page, `${prefix} 调了水温`);
+      await expect(page.getByTestId('complaints-recent')).toContainText('客诉处理完了');
+      expect(sent).toEqual([`/api/frontdesk/complaints/${older}/resolve`]);
+    });
+  });
+
+  test('选中的那条别处处理掉了：谁也不选，回车不处理另一位客人的客诉；↓ 接着选', async ({ page }, testInfo) => {
+    test.skip(testInfo.project.name !== '门店电脑', '会登记、处理，只在门店电脑尺寸跑一次');
+    await withGuests(page, 3, async (guests, prefix) => {
+      const ids: number[] = [];
+      for (const [i, g] of guests.entries()) ids.push(await complain(page, g.visitId, `${prefix} 第${i + 1}位`));
+      await openDesk(page);
+      const ask = page.getByTestId('complaints-ask');
+      const detail = page.getByTestId('complaints-detail');
+      // 新的在前：第三位、第二位、第一位；↑↓ 选到第二位
+      await expect(detail).toContainText('第3位');
+      await page.keyboard.press('ArrowDown');
+      await expect(detail).toContainText('第2位');
+      // 值班经理在另一台电脑上标了已处理
+      await send(page, 'post', `/api/frontdesk/complaints/${ids[1]}/resolve`, { note: `${prefix} 别处处理了` });
+      await wake(page);
+      await expect(page.getByTestId(`complaint-${ids[1]}`)).toHaveCount(0);
+      await page.keyboard.press('Enter');
+      await page.waitForTimeout(300);
+      await expect(ask).not.toContainText('处理客诉');
+      await expect(page.getByText('刚才选中的那一条已经不在清单里了').first()).toBeVisible();
+      // ↓ 到顶上来的那一条（第一位），再按才问
+      await page.keyboard.press('ArrowDown');
+      await expect(detail).toContainText('第1位');
+      await page.keyboard.press('Enter');
+      await expect(ask).toContainText(`处理客诉 · 手牌 ${guests[0]!.code}`);
+      await page.keyboard.press('Escape');
+    });
+  });
+
+  test('没按过 ↑↓ 时别处新记了一条排到最前：选中的还是原来那一条', async ({ page }, testInfo) => {
+    test.skip(testInfo.project.name !== '门店电脑', '会登记，只在门店电脑尺寸跑一次');
+    await withGuests(page, 2, async (guests, prefix) => {
+      await complain(page, guests[0]!.visitId, `${prefix} 先记的`);
+      await openDesk(page);
+      const detail = page.getByTestId('complaints-detail');
+      await expect(detail).toContainText('先记的');
+      const later = await complain(page, guests[1]!.visitId, `${prefix} 后记的`);
+      await wake(page);
+      await expect(page.getByTestId(`complaint-${later}`)).toBeVisible();
+      await page.keyboard.press('Enter');
+      await expect(page.getByTestId('complaints-ask')).toContainText(`处理客诉 · 手牌 ${guests[0]!.code}`);
+      await page.keyboard.press('Escape');
+    });
+  });
+
+  test('登记写完内容回车多按一下：请求在路上不弹「结果待确认」，成功以后不留着问句；这时自己换到别的一条，回来不拉走', async ({ page }, testInfo) => {
+    test.skip(testInfo.project.name !== '门店电脑', '会登记，只在门店电脑尺寸跑一次');
+    await withGuests(page, 2, async (guests, prefix) => {
+      await complain(page, guests[0]!.visitId, `${prefix} 早先甲`);
+      await complain(page, guests[0]!.visitId, `${prefix} 早先乙`);
+      await openDesk(page);
+      const ask = page.getByTestId('complaints-ask');
+      const detail = page.getByTestId('complaints-detail');
+      await expect(detail).toContainText('早先乙');
+      const sent = await hold(page, REMARKS);
+      await page.keyboard.press('F2');
+      await typeHand(page, guests[1]!.code);
+      await page.keyboard.press('Enter');
+      await expect(ask).toContainText('登记 · 2/3 类型');
+      await ask.getByRole('button', { name: /客诉/ }).click();
+      await expect(ask).toContainText('登记 · 3/3 内容');
+      await typeNote(page, `${prefix} 毛巾没换`);
+      await page.keyboard.press('Enter');
+      await page.waitForTimeout(300);
+      await expect(ask).not.toContainText('结果待确认');
+      await expect(page.getByText('上一步还在提交').first()).toBeVisible();
+      await page.keyboard.press('ArrowDown');
+      await expect(detail).toContainText('早先甲');
+      await expect(page.getByTestId('complaints-recent')).toContainText(`登记了客诉：手牌 ${guests[1]!.code}`);
+      await expect(page.getByTestId('complaints-table')).toContainText(`${prefix} 毛巾没换`);
+      await expect(ask.getByTestId('ask-panel')).toHaveCount(0);
+      expect(sent).toHaveLength(1);
+      await expect(detail).toContainText('早先甲');
+    });
+  });
+
+  test('处理结果写完回车多按一下：不弹「结果待确认」，只提交一次，成功以后不留着问句', async ({ page }, testInfo) => {
+    test.skip(testInfo.project.name !== '门店电脑', '会登记、处理，只在门店电脑尺寸跑一次');
+    await withGuests(page, 2, async (guests, prefix) => {
+      await complain(page, guests[0]!.visitId, `${prefix} 别的客人`);
+      const mine = await complain(page, guests[1]!.visitId, `${prefix} 要处理的`);
+      await openDesk(page);
+      const ask = page.getByTestId('complaints-ask');
+      await expect(page.getByTestId('complaints-detail')).toContainText('要处理的');
+      const sent = await hold(page, RESOLVE);
+      await page.keyboard.press('Enter');
+      await expect(ask).toContainText(`处理客诉 · 手牌 ${guests[1]!.code}`);
+      await typeNote(page, `${prefix} 换了一条`);
+      await page.keyboard.press('Enter');
+      await page.waitForTimeout(300);
+      await expect(ask).not.toContainText('结果待确认');
+      await expect(page.getByTestId('complaints-recent')).toContainText(`客诉处理完了：手牌 ${guests[1]!.code}`);
+      await expect(page.getByTestId(`complaint-${mine}`)).toHaveCount(0);
+      await expect(ask.getByTestId('ask-panel')).toHaveCount(0);
+      expect(sent).toEqual([`/api/frontdesk/complaints/${mine}/resolve`]);
+    });
   });
 });
 

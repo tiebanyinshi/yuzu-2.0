@@ -54,7 +54,7 @@ WCP 后台「权限与岗位」中可按岗位模板微调，或在员工个人�
 ```
 钟房新建 / 登记已付款 / 手动推送预约
   └─▶ bookings.tech_confirm_status = 'pending'，写 tech_mobile_events(booking_pushed)
-  └─▶ 向该技师 WCP 账号发送 OA 站内通知
+  └─▶ 向该技师 WCP 账号发送 OA 站内通知（「预计」写门店时间的几月几日几点）
         │
         ▼
 技师本人在手机端看到待确认预约（仅本人可见、仅本人可操作）

@@ -36,6 +36,8 @@ interface Row {
   info: Pick<RoomGuestLookup, 'zone' | 'guest' | 'checkedInAt'> | null;
 }
 
+const STILL_LOOKING = '手牌还在查，查完再按一次';
+
 /** 人数框里的字：1–99 的整数，别的为 null */
 const guestsOf = (s: string): number | null => {
   const t = s.trim();
@@ -69,7 +71,8 @@ export function OpenRegBox({
   const [rows, setRows] = useState<Row[]>(() => first.map((code) => ({ code, info: null })));
   const [text, setText] = useState('');
   const [problem, setProblem] = useState<string | null>(null);
-  const [looking, setLooking] = useState<string | null>(null);
+  /** 还在查的几张（连着刷，先后不一定）：没查完不能开房，不然那几张没登记进去 */
+  const [looking, setLooking] = useState<string[]>([]);
   const [guestsText, setGuestsText] = useState('');
   const [primary, setPrimary] = useState<string | null>(null);
   const tiers = [...(room.partyTiers ?? [])].sort((a, b) => a.hours - b.hours);
@@ -140,9 +143,10 @@ export function OpenRegBox({
     setProblem(null);
     let info: Row['info'] = null;
     if (canLookup) {
-      setLooking(code);
+      setLooking((l) => [...l, code]);
       const got = await lookup(code);
-      setLooking(null);
+      setLooking((l) => l.filter((x) => x !== code));
+      setProblem((p) => (p === STILL_LOOKING ? null : p));
       if (got === 'bad') return { ok: false, text: `手牌 ${code} 没登记上` };
       info = got;
     }
@@ -189,6 +193,7 @@ export function OpenRegBox({
     setFocusNext((n) => n + 1);
   };
   const submit = async () => {
+    if (looking.length) return setProblem(STILL_LOOKING);
     if (!ready || busy || primary === null || guests === null) return;
     const x: OpenUsageFields = {
       tagCode: primary,
@@ -315,11 +320,11 @@ export function OpenRegBox({
               className="h-11 min-w-0 flex-1 rounded-md border border-line-strong bg-card px-3 text-[16px] font-bold outline-none placeholder:text-[13px] placeholder:font-normal placeholder:text-ink-4 focus:border-pine"
               data-testid="open-reg-tag"
             />
-            <Button type="button" variant="secondary" size="md" disabled={!!looking} onClick={addTyped} className="h-11 shrink-0 px-4" data-testid="open-reg-tag-add">
+            <Button type="button" variant="secondary" size="md" disabled={looking.length > 0} onClick={addTyped} className="h-11 shrink-0 px-4" data-testid="open-reg-tag-add">
               加入
             </Button>
           </div>
-          {looking && <p className="text-[12.5px] text-ink-3">正在查手牌 {looking}…</p>}
+          {looking.length > 0 && <p className="text-[12.5px] text-ink-3">正在查手牌 {looking.join('、')}…</p>}
           {problem && (
             <p role="alert" className="text-[12.5px] font-semibold text-clay" data-testid="open-reg-problem">
               {problem}
@@ -494,7 +499,7 @@ export function OpenRegBox({
             variant="primary"
             size="lg"
             className="h-12 min-w-0 flex-1 gap-2 px-3 disabled:cursor-not-allowed"
-            disabled={!ready || busy}
+            disabled={!ready || busy || looking.length > 0}
             onClick={() => void submit()}
             data-testid="open-reg-go"
           >

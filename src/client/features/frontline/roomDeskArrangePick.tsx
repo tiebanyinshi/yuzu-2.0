@@ -12,6 +12,7 @@ import { api, errorMessage } from '../../lib/api';
 import { composing } from '../../lib/keymap';
 import { autoFocusField, keyed, noKeys } from '../../lib/keysMode';
 import { cn } from '../../lib/utils';
+import { useRowPick } from './deskRowPick';
 import type { SideHandle } from './roomDeskOpenReg';
 import { roomName, tagLike } from './roomDeskModel';
 import { rosterOf } from './roomDeskRoster';
@@ -29,18 +30,31 @@ export function ArrangePickBox({
   onClose: (why?: string) => void;
 }) {
   const list = rosterOf(room);
-  const [cur, setCur] = useState(() =>
-    Math.max(
-      0,
-      list.findIndex((e) => !e.busy),
-    ),
+  // 记的是哪一位：别处换了主手牌、移出了人，名单会重排；选中的移出了就谁也不选（回车直接就开这一单）
+  const {
+    row: cur,
+    pick: setCur,
+    move,
+  } = useRowPick(
+    list.map((e) => e.visitId),
+    { gone: 'none' },
   );
   const [text, setText] = useState('');
   const [problem, setProblem] = useState<string | null>(null);
   const [looking, setLooking] = useState<string | null>(null);
   const rootRef = useRef<HTMLDivElement>(null);
   const inputRef = useRef<HTMLInputElement>(null);
-  useEffect(() => autoFocusField(rootRef.current), []);
+  useEffect(() => {
+    autoFocusField(rootRef.current);
+    // 起始那一行是第一位不忙的；只在打开时
+    setCur(
+      Math.max(
+        0,
+        list.findIndex((e) => !e.busy),
+      ),
+    );
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, []);
 
   const choose = async (raw: string): Promise<{ ok: boolean; text: string }> => {
     const code = normalizeTagCode(raw);
@@ -66,6 +80,8 @@ export function ArrangePickBox({
     setCur(i);
     void choose(e.tagCode);
   };
+  /** 空着回车：选中的那一位 */
+  const pickCur = () => (cur < 0 ? setProblem('刚才选中的那位已经不在名单里了，按 ↑ ↓ 选好再按一次') : pickAt(cur));
   /** 光标不在输入框里（这一栏、页面上、底部输入框）按的键：数字选人、上下挪、回车选、Esc 不安排了、敲字进输入框 */
   const outside = (e: KeyboardEvent | ReactKeyboardEvent) => {
     if (e.metaKey || e.ctrlKey || e.altKey) return;
@@ -79,11 +95,11 @@ export function ArrangePickBox({
     }
     if (e.key === 'ArrowDown' || e.key === 'ArrowUp') {
       e.preventDefault();
-      return setCur((c) => Math.max(0, Math.min(list.length - 1, c + (e.key === 'ArrowDown' ? 1 : -1))));
+      return move(e.key === 'ArrowDown' ? 1 : -1);
     }
     if (e.key === 'Enter') {
       e.preventDefault();
-      return list.length ? pickAt(cur) : autoFocusField(inputRef.current);
+      return list.length ? pickCur() : autoFocusField(inputRef.current);
     }
     if (e.key.length === 1) {
       e.preventDefault();
@@ -100,7 +116,7 @@ export function ArrangePickBox({
   };
   const submitTyped = () => {
     const v = text.trim();
-    if (!v) return list.length ? pickAt(cur) : setProblem('先刷手牌或输牌号');
+    if (!v) return list.length ? pickCur() : setProblem('先刷手牌或输牌号');
     setText('');
     if (/^[1-9]$/.test(v)) return pickAt(Number(v) - 1);
     void choose(v);

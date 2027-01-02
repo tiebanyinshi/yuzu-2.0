@@ -83,7 +83,7 @@ export function PublicationGate({ children }: { children: ReactNode }) {
     await submit(async () => {
       if (action !== 'check') {
         try {
-          await api.put(op.url, action === 'retry' ? op.body : { ...op.body, cancel: true });
+          await api.put(op.url, action === 'retry' ? op.body : { ...op.body, cancel: true }, action === 'retry' ? { pendingRetry: true } : undefined);
         } catch (error) {
           if (!isRejected(error)) throw error;
         }

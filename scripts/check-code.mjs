@@ -31,6 +31,11 @@
 //      bash 3.2 把多字节字符的字节当成变量名的一部分，set -u 下报 unbound variable（2026-12-20 本机打门店安卓包；VERIFICATION 第 6 节）。
 //  13–15. 价格、名称、上下架的「谁在写、谁在读、写完刷哪里」对得上登记（店主 2026-12-26；docs/DATA_CONSUMERS.md）：
 //      13 页面缓存按领域失效、14 跨模块读清单、15 迁走的数据不再读。规则在 scripts/check-data-consumers.mjs，登记表在 scripts/data-consumers.config.mjs。
+//  16. 工位页（src/client/features/frontline）写完放进看板的用 lib/putFresh，不直接 setQueryData：在动作之前发出、之后才回来的那次刷新是旧的，
+//      会把屏上盖回动作之前，接着按的键就照旧样子发（2027-01-01 内测复盘；VERIFICATION 第 6 节）。放进去以后紧接着重取同一份的放过
+//      （重取会取消在路上的那次）；别的确实要直接放的，在上一行写「// 直接放：原因」。
+//  17. 工位页里选中的不在清单里了，不许悄悄换成第一条、不许按第几行记（find(…) ?? list[0]、list[Math.min(cur, …)]）：接着按的键会做到
+//      别的客人头上（同上）。用 deskRowPick 的 useRowPick；清单不会自己变的，在上一行写「// 退回第一条：原因」。
 // 第 1 条顺带就是类型检查（CI 里不再单独跑一遍 npm run typecheck）：编译器没跑完——被信号终止（内存不够被系统杀掉）、
 // 退出码不是 0 却一条诊断也没有——算检查没做完，照样不过，不当成「没查出问题」。
 // 小程序线的目录与文件（scripts/check-line-scope.mjs 的 classify 认作小程序线自己的）不查，由小程序线决定什么时候接上。
@@ -226,6 +231,8 @@ export function wrongTerms(code) {
  */
 const LOCAL_CLOCK = /\.(?:get|set)(?:Hours|Minutes|Seconds|Date|Day|Month|FullYear)\(|\.getTimezoneOffset\(/;
 const UTC_TODAY = /new Date\((?:(?:Date\.now|serverNowMs)\(\)[^)]*)?\)\.toISOString\(\)\.slice\(0,\s*10\)/;
+// 时刻的 UTC 钟点直接写给人看：发给技师的「预计几点」差了 8 小时（2026-12-31 试营业前排查）
+const UTC_CLOCK = /\.toISOString\(\)\.slice\(11\b/;
 const ZONE_LITERAL = /['"`]Asia\/Shanghai['"`]/;
 const FIXED_OFFSET = /(?:new Date|Date\.parse)\([^;]*\+08:?00/;
 const DATE_FORMATTER = /\bIntl\.DateTimeFormat\(|\.toLocale(?:Date|Time)?String\(/g;
@@ -247,6 +254,10 @@ export function storeTimeProblems(rel, code) {
         `按${server ? '服务器进程' : '这台设备'}的时区取、改钟点日子（getHours / setHours / getDate / getTimezoneOffset…）：改用 ${server ? 'lib/dates 的 todayIn / dateIn / clockIn 或 @shared/business-date 的 zonedParts / zonedTime，时区用 config.timezone（深处用 storeTimeZone()）' : 'lib/storeTime 的 storeParts / storeTimeAt / storeToday'}`,
       );
     if (UTC_TODAY.test(text)) add(`拿 UTC 的日子当今天（北京时间 0–8 点是昨天）：${server ? 'lib/dates 的 todayIn(config.timezone)' : 'lib/storeTime 的 storeToday()'}`);
+    if (UTC_CLOCK.test(text))
+      add(
+        `拿 UTC 的钟点写给人看（比北京时间早 8 小时）：${server ? '@shared/business-date 的 clockTextOf（要带日子用 zonedText），时区用 config.timezone（深处用 storeTimeZone()）' : 'lib/utils 的 formatTime'}`,
+      );
     if (ZONE_LITERAL.test(text) && rel !== STORE_TIME_HOME)
       add(
         `写死了时区名：${server ? '服务端用 config.timezone（深处用 lib/dates 的 storeTimeZone()）' : '页面用 lib/utils 的 displayTimeZone()'}，缺省值是 @shared/business-date 的 DEFAULT_STORE_TIMEZONE`,
@@ -395,6 +406,40 @@ export function nativeSelectWithBorder(code) {
   return found;
 }
 
+/** 上一行（或同一行）写了放过的原因：「// 直接放：…」「// 退回第一条：…」 */
+const excused = (lines, i, word) => [lines[i], lines[i - 1] ?? ''].some((l) => new RegExp(`//.*${word}：\\S`).test(l));
+
+/**
+ * 16. 工位页写完直接 setQueryData、又不接着重取：在路上的那次旧刷新后到，会把屏上盖回动作之前（2027-01-01 内测复盘）。
+ * 往下 4 行里有 refetch( / invalidateQueries( / refresh( 的放过。返回 [{ line, text }]
+ */
+export function boardPutWithoutCancel(code) {
+  const lines = code.split('\n');
+  const found = [];
+  lines.forEach((text, i) => {
+    if (/^\s*(\/\/|\*)/.test(text) || !/\bsetQueryData\s*(<[^(]*>)?\(/.test(text) || excused(lines, i, '直接放')) return;
+    if (/\b(refetch|invalidateQueries|refresh)\(/.test(lines.slice(i, i + 5).join('\n'))) return;
+    found.push({ line: i + 1, text: text.trim().slice(0, 100) });
+  });
+  return found;
+}
+
+/**
+ * 17. 工位页里选中的没了就退回第一条、或者按第几行记选中（2027-01-01 内测复盘）：
+ * find((x) => x.id === selId) ?? list[0]、list[Math.min(cur, list.length - 1)]。返回 [{ line, text }]
+ */
+export function selectionFallsToFirst(code) {
+  const lines = code.split('\n');
+  const found = [];
+  lines.forEach((text, i) => {
+    if (/^\s*(\/\/|\*)/.test(text) || excused(lines, i, '退回第一条')) return;
+    const first = /\.find\(\((\w+)\) => \1\.\w+ === (sel|cur)\w*\)\s*\?\?\s*[\w.]+\[0\]/.test(text);
+    const byRow = /([\w.]+)\[Math\.min\(\w*[cC]ur\w*, \1\.length - 1\)\]/.test(text);
+    if (first || byRow) found.push({ line: i + 1, text: text.trim().slice(0, 100) });
+  });
+  return found;
+}
+
 /**
  * 用例里建技师用了已经没有的等级（main 红过一次：#331 把等级收成专业 / 资深两档，同时合进来的 #333 用例还写着旧的 standard，2026-12-08）：
  * 用例、浏览器用例里调 /api/admin/technicians 的那几行带的 grade 要在 src/shared/technicians.ts 的 TECH_GRADES 里（故意用旧的那一行写「旧等级」）。返回 [{ line, text }]
@@ -459,6 +504,8 @@ function main() {
   const staleGrades = [];
   const keyHits = [];
   const storeTime = [];
+  const directPuts = [];
+  const firstRows = [];
   for (const dir of ['src', 'tests', 'e2e', 'e2e-canteen', 'scripts']) {
     let files = [];
     try {
@@ -475,6 +522,10 @@ function main() {
       if (rel.startsWith('src/')) for (const f of storeTimeProblems(rel, code)) storeTime.push(`${rel}:${f.line}  ${f.text}`);
       for (const f of inlineTypeImports(code, rel)) typeImports.push(`${rel}:${f.line}  ${f.text}`);
       for (const f of wrongTerms(code)) terms.push(`${rel}:${f.line}  ${f.text}`);
+      if (rel.startsWith('src/client/features/frontline/')) {
+        for (const f of boardPutWithoutCancel(code)) directPuts.push(`${rel}:${f.line}  ${f.text}`);
+        for (const f of selectionFallsToFirst(code)) firstRows.push(`${rel}:${f.line}  ${f.text}`);
+      }
       if (rel.startsWith('src/client/') && rel.endsWith('.tsx')) for (const f of tapWithoutPosition(code)) taps.push(`${rel}:${f.line}  ${f.text}`);
       if (rel.startsWith('src/client/') && rel.endsWith('.tsx')) for (const f of scrollAreaWithoutPosition(code)) scrollAreas.push(`${rel}:${f.line}  ${f.text}`);
       if (rel.startsWith('e2e') && rel !== 'e2e/session.ts') for (const f of apiLogoutInSpec(code)) logouts.push(`${rel}:${f.line}  ${f.text}`);
@@ -506,6 +557,14 @@ function main() {
   if (storeTime.length)
     problems.push(
       `门店的日期、钟点没按门店时区算 ${storeTime.length} 处（docs/CONVENTIONS.md 第 7 节；饭堂终端按本机时钟报扫码时间、饭卡码一个都刷不上，docs/VERIFICATION.md 第 6 节 2026-12-15）：\n  ${storeTime.join('\n  ')}`,
+    );
+  if (directPuts.length)
+    problems.push(
+      `工位页写完直接放进看板 ${directPuts.length} 处（用 lib/putFresh：先取消在路上的旧刷新；确实要直接放的上一行写「// 直接放：原因」，docs/VERIFICATION.md 第 6 节 2027-01-01）：\n  ${directPuts.join('\n  ')}`,
+    );
+  if (firstRows.length)
+    problems.push(
+      `工位页选中的没了就悄悄换成第一条、或按第几行记 ${firstRows.length} 处（用 deskRowPick 的 useRowPick；清单不会自己变的上一行写「// 退回第一条：原因」，docs/VERIFICATION.md 第 6 节 2027-01-01）：\n  ${firstRows.join('\n  ')}`,
     );
   const shellVars = [];
   for (const rel of shellFiles()) {

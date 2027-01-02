@@ -2,8 +2,8 @@
 // 通知两个开关——短信（进短信待发箱，sms.ts 每分钟发）、会员端弹窗（会员端提醒，member-notices.ts 给小程序读）。
 //
 //   · 新建（带操作编号，走「结果待确认」）：一个事务里定下名单（在用的会员：没停用、没合并），写发券单与名单；
-//   · 发放：每批 200 位一个事务，锁发券单一行（同一张单同时只有一处在发）→ 模板（共享锁）→ 逐位核对（不锁会员一行，
-//     与手动发券一样）→ 写发券记录（种类「批量发券」，去重键 campaign:<单>:m<会员>）、会员端提醒、短信待发；
+//   · 发放：每批 200 位一个事务，锁发券单一行（同一张单同时只有一处在发）→ 这一批会员一行（编号升序，键共享锁，与合并、停用串行）
+//     → 模板（共享锁）→ 逐位核对 → 写发券记录（种类「批量发券」，去重键 campaign:<单>:m<会员>）、会员端提醒、短信待发；
 //     名单里的人逐位记「已发」「跳过（原因）」。请求里发完；中途断了，每分钟的自动任务把没发完的接着发，同一个人不会发两次；
 //   · 跳过：会员停用、合并了，档级不在模板限定的档级里，模板停用、过期了。
 
@@ -283,16 +283,18 @@ export async function processCampaign(deps: Pick<Deps, 'sql' | 'config'>, id: nu
       }
       const at = new Date();
       const date = await businessDay(tx, deps.config.timezone, at);
-      const template = await lockTemplate(tx, Number(c.templateId));
-      const range = template?.active && !template.gift ? validRange(template, date) : null;
-      const settings = await loadSettings(tx);
       const ids = pending.map((p) => Number(p.memberId));
+      // 先锁住这一批会员再核对：不锁的话，核对过以后才合并的那位，券会发到停用的旧档案上，客人用不了。
+      // 键共享锁就够：合并、停用锁会员一行用的是排他锁，会等在后面。写发券记录时外键本来就要拿这把锁，只是提前到核对之前
       const members = new Map(
         (
           await tx<{ id: number; phone: string | null; status: string; grade: number; mergedIntoId: number | null }[]>`
-          SELECT id, phone, status, grade, merged_into_id FROM members WHERE id IN ${tx(ids)}`
+          SELECT id, phone, status, grade, merged_into_id FROM members WHERE id IN ${tx(ids)} ORDER BY id FOR KEY SHARE`
         ).map((m) => [Number(m.id), m]),
       );
+      const template = await lockTemplate(tx, Number(c.templateId));
+      const range = template?.active && !template.gift ? validRange(template, date) : null;
+      const settings = await loadSettings(tx);
       let issued = 0;
       for (const memberId of ids) {
         const m = members.get(memberId)!;

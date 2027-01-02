@@ -23,6 +23,7 @@ import { api, isRejected, notSentAsRejection } from '../../lib/api';
 import { useCan, useSession } from '../../lib/session';
 import { cn, formatTime } from '../../lib/utils';
 import { invalidateDomain } from '../../lib/queryDomains';
+import { putFresh } from '../../lib/putFresh';
 import { LoadFailed } from '../../components/LoadFailed';
 import { Money } from '../../components/Money';
 import { useToast } from '../../components/Toast';
@@ -118,6 +119,7 @@ export function SoldoutDeskPage() {
   const hitsAll = useMemo(() => (word && outlet ? findDishes(all, word) : hits), [all, hits, word, outlet]);
   useEffect(() => setHitCur(0), [word]);
   const searching = !!word;
+  // 退回第一条：菜按出品口、小类和菜品表的先后排，沽清、改份数不换先后
   const sel: MenuDish | null = searching ? (hits[Math.min(hitCur, hits.length - 1)] ?? null) : (hits.find((d) => d.id === selId) ?? hits[0] ?? null);
   const typedQty = parsed.kind === 'qty' ? parsed.qty : parsed.kind === 'find' ? parsed.qty : null;
   const counts = useMemo(() => {
@@ -137,6 +139,7 @@ export function SoldoutDeskPage() {
     setSelId(d.id);
     setText('');
   };
+  const setBoard = (b: KitchenBoard) => putFresh(qc, kitchenKey, b);
   /**
    * 写：直接调用，跟旧版沽清（8.3.24 随旧版厨房出品删了）、前两波「不用留待确认的动作」一样。两个写接口没有操作编号，
    * 柚子的「结果待确认」（frontdesk/pending.tsx）接不上，整套查回 / 重提 / 作废交主线（FRONTLINE_SOLDOUT_API.md 第 3 项），这一页不另写一套。
@@ -147,11 +150,11 @@ export function SoldoutDeskPage() {
     try {
       let t: { title: string; sub: string };
       if (w.kind === 'set') {
-        qc.setQueryData(kitchenKey, await api.put<KitchenBoard>(`/api/kitchen/limits/${w.dish.id}`, { remaining: w.to }));
+        await setBoard(await api.put<KitchenBoard>(`/api/kitchen/limits/${w.dish.id}`, { remaining: w.to }));
         t = { title: `${w.dish.name}：${remainingText(w.dish.remaining)} → ${remainingText(w.to)}`, sub: effectText(w.to) };
       } else {
         const r = await api.post<{ restored: number; board: KitchenBoard }>('/api/kitchen/limits/restore-all', {});
-        qc.setQueryData(kitchenKey, r.board);
+        await setBoard(r.board);
         t = { title: `全店恢复了 ${r.restored} 道`, sub: `${r.restored === w.count ? `${w.summary}，` : ''}都改回不限量；点单页马上都能点` };
       }
       void invalidateDomain(qc, 'soldout', { keep: kitchenKey });
@@ -175,7 +178,7 @@ export function SoldoutDeskPage() {
     let now: string;
     try {
       const b = await api.get<KitchenBoard>('/api/kitchen');
-      qc.setQueryData(kitchenKey, b);
+      await setBoard(b);
       if (w.kind === 'set') {
         const d = b.dishes.find((x) => x.id === w.dish.id);
         now = d ? `刚重新取了一次，现在是「${remainingText(d.remaining)}」${d.remaining === w.to ? '（跟要改的一样）' : ''}` : '刚重新取了一次，这道菜已经不在进厨房的菜里了';
@@ -208,8 +211,12 @@ export function SoldoutDeskPage() {
     }
     setSelId(d.id);
     setText('');
-    if (d.remaining === to) return no(`${d.name}已经是「${remainingText(to)}」`, '没改');
-    void run({ kind: 'set', dish: d, to });
+    // 按这一刻的看板比，不按问句打开时记着的：数份数的这会儿客人又点了，剩的已经变了（内测复盘，2027-01-01）
+    const now = qc.getQueryData<KitchenBoard>(kitchenKey)?.dishes.find((x) => x.id === d.id);
+    if (!now) return no(`${d.name}已经不在进厨房的菜里了`, '没改');
+    // 剩几份（大于 0 的）跟屏上一样也照发：屏上的数最多晚 10 秒，输的是刚数出来的
+    if (now.remaining === to && !to) return no(`${d.name}已经是「${remainingText(to)}」`, '没改');
+    void run({ kind: 'set', dish: now, to });
   };
   /** 「改份数」：就地问一句敲份数 */
   const askQty = async (d: MenuDish) => {

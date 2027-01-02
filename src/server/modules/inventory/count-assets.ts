@@ -9,6 +9,7 @@ import type { Db, Tx } from '../../db';
 import { permissionHolders } from '../../auth/holders';
 import { writeAudit } from '../../lib/audit';
 import type { Actor, Deps } from '../../lib/context';
+import { storeTimeZone } from '../../lib/dates';
 import { claimOp, saveErpOp } from '../../lib/op-keys';
 import { conflict, forbidden, notFound } from '../../lib/errors';
 import { hashRequest } from '../../lib/idempotency';
@@ -220,7 +221,7 @@ export async function assetCountStatus(db: Db, departmentIds: number[], today: s
       greatest(
         (SELECT max(c.submitted_on) FROM stock_counts c JOIN warehouses w ON w.id = c.warehouse_id
          WHERE w.department_id = d.id AND c.status = 'submitted' AND c.with_assets AND EXISTS (SELECT 1 FROM stock_count_assets x WHERE x.count_id = c.id AND x.state <> 'left')),
-        (SELECT max(t.closed_at)::date FROM asset_stocktakes t WHERE t.status = 'closed' AND (t.department_id = d.id OR t.department_id IS NULL)))::text AS last_on
+        (SELECT (max(t.closed_at) AT TIME ZONE ${storeTimeZone()})::date FROM asset_stocktakes t WHERE t.status = 'closed' AND (t.department_id = d.id OR t.department_id IS NULL)))::text AS last_on
     FROM departments d WHERE d.id IN ${db(departmentIds)}`;
   return new Map(rows.map((r) => [r.id, { total: r.total, lastOn: r.lastOn, due: r.total > 0 && (r.lastOn === null || r.lastOn < from) }]));
 }

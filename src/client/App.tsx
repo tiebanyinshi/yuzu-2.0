@@ -11,6 +11,7 @@ import { SessionProvider } from './lib/session';
 import { onDomainsChanged } from './lib/tabSignal';
 import { useApplyTheme } from './lib/theme';
 import { setDisplayTimeZone } from './lib/utils';
+import { ActionFailureNotice } from './components/ActionFailureNotice';
 import { AppShell } from './components/AppShell';
 import { ErrorBoundary } from './components/ErrorBoundary';
 import { NetworkBanner } from './components/NetworkBanner';
@@ -813,12 +814,17 @@ function NetworkBannerHost() {
   return <NetworkBanner path={path} openNetwork={() => void router.navigate('/network')} />;
 }
 
+function ActionFailureHost() {
+  return <ActionFailureNotice path={useRouterPath()} />;
+}
+
 export function App() {
   return (
     <QueryClientProvider client={queryClient}>
       <ToastProvider>
         <RouterProvider router={router} />
         <NetworkBannerHost />
+        <ActionFailureHost />
         <RepeatOrderAskHost />
         <DeskPresenceHost />
         <ThemeHost />

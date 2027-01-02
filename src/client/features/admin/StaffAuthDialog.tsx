@@ -56,7 +56,7 @@ export function StaffAuthDialog({ target, onClose }: { target: StaffRecord | nul
     setBusy(true);
     setError(null);
     try {
-      const r = await api.post<Partial<AuthQuickStatus> & { pin?: string }>(op.url, { ...op.body, version });
+      const r = await api.post<Partial<AuthQuickStatus> & { pin?: string }>(op.url, { ...op.body, version }, resubmit ? { pendingRetry: true } : undefined);
       setPending(null);
       refresh();
       if (r.pin) setPin(r.pin);

@@ -37,6 +37,7 @@ import { guard } from '../../auth/guard';
 import { permissionHolders } from '../../auth/holders';
 import { writeAudit } from '../../lib/audit';
 import type { Deps } from '../../lib/context';
+import { storeTimeZone } from '../../lib/dates';
 import { AppError, notFound, unprocessable } from '../../lib/errors';
 import { currentStoreId } from '../../lib/store-context';
 import { parse } from '../../lib/validate';
@@ -621,9 +622,10 @@ export async function markCaptureUsed(tx: Tx, captureId: string, enrollmentId: n
 
 /** 同一天连续没过的次数到了就提醒管考勤的人（在写挑战结果的事务里） */
 async function notifyRepeatedFailures(tx: Tx, staffId: number, staffName: string): Promise<void> {
+  const tz = storeTimeZone();
   const recent = await tx<{ failed: boolean }[]>`
     SELECT face_result = 'mismatch' AS failed FROM oa_face_challenges
-    WHERE staff_id = ${staffId} AND purpose = 'punch' AND analyzed_at IS NOT NULL AND analyzed_at > date_trunc('day', now())
+    WHERE staff_id = ${staffId} AND purpose = 'punch' AND analyzed_at IS NOT NULL AND analyzed_at > date_trunc('day', now() AT TIME ZONE ${tz}) AT TIME ZONE ${tz}
     ORDER BY analyzed_at DESC LIMIT ${FAIL_NOTIFY_AFTER + 1}`;
   const streak = recent.findIndex((r) => !r.failed);
   const count = streak === -1 ? recent.length : streak;

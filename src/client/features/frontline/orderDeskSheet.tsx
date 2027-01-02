@@ -5,26 +5,55 @@ import { pickupLabel } from '@shared/dining-meals';
 import { formatYuan } from '@shared/money';
 import { cn, formatTime } from '../../lib/utils';
 import { Money } from '../../components/Money';
+import type { useToast } from '../../components/Toast';
 import { Kbd } from '../../components/ui';
+import { useLatestOnly } from './deskLatest';
+import { useRowPick } from './deskRowPick';
 import { FLAG_LABELS, FLAGS, type Target } from './orderDeskCart';
 import { PART_STATE_LABELS } from './orderDeskRoomSet';
 
 export const STATE_LABELS: Record<DiningReceiptLine['state'], string> = { waiting: '未上', cooking: '制作中', done: '已出餐', served: '已上', voided: '已退' };
-/** 点菜单（F8）：看的是谁的、只看没上的还是全部、光标在第几行、小票和还没上的菜（标记要用出品单的编号） */
-export type Sheet = { t: Target; all: boolean; cur: number; receipt: DiningReceipt; pending: PendingDish[] };
+/** 点菜单（F8）：看的是谁的、只看没上的还是全部、小票和还没上的菜（标记要用出品单的编号） */
+export type Sheet = { t: Target; all: boolean; receipt: DiningReceipt; pending: PendingDish[] };
 export type SheetRow = { o: DiningReceiptOrder; line: DiningReceiptLine };
 
 /** 点菜单里列哪几行：只看没上的（未上、制作中、已出餐）或者全部 */
-export const sheetRowsOf = (sheet: Sheet | null): SheetRow[] =>
+const sheetRowsOf = (sheet: Sheet | null): SheetRow[] =>
   sheet
     ? sheet.receipt.orders.flatMap((o) => o.lines.map((line) => ({ o, line }))).filter((r) => sheet.all || r.line.state === 'waiting' || r.line.state === 'cooking' || r.line.state === 'done')
     : [];
+
+const sheetKey = (t: Target) => (t.kind === 'guest' ? `g${t.g.visitId}` : `t${t.sessionId}`);
+/** 催完、上完、退完重取回来：只换内容，看没上的还是全部照员工现在的；这中间关掉了、换了一位的不动，不自己弹回来（内测复盘，2027-01-01） */
+export const putSheet = (s: Sheet | null, t: Target, got: Pick<Sheet, 'receipt' | 'pending'>): Sheet | null => (s && sheetKey(s.t) === sheetKey(t) ? { ...s, ...got } : s);
+
+/** 点菜单里选中哪一道：上完了、退了的那道离开这一列以后谁也不选，不拿顶上来的下一道接着做（内测复盘，2027-01-01） */
+export function useSheetPick(sheet: Sheet | null, toast: ReturnType<typeof useToast>) {
+  const rows = sheetRowsOf(sheet);
+  const cur = useRowPick(
+    rows.map((r) => r.line.billLineId),
+    { scope: sheet && `${sheetKey(sheet.t)}-${sheet.all}`, gone: 'none' },
+  );
+  return {
+    sheetRows: rows,
+    sheetPick: cur,
+    /** 要动的那一道；没有就说一句（none 是这一列空着时说的） */
+    sheetRow: (none: string) => {
+      const row = rows[cur.row];
+      if (!row) toast({ tone: 'info', ...(rows.length ? { title: '刚才选中的那道菜不在这一列里了', body: '按 ↑ ↓ 选好是哪一道，再按一次' } : { title: none }) });
+      return row;
+    },
+    /** 点菜单连着取了几次，只认最后一次 */
+    sheetAsked: useLatestOnly(),
+  };
+}
 
 const act = 'tap relative flex h-9 items-center gap-1.5 rounded-[10px] border px-3 text-[13px] font-bold';
 
 export function OrderSheet({
   sheet,
   rows,
+  cur,
   groupSum,
   onPick,
   onTab,
@@ -35,6 +64,8 @@ export function OrderSheet({
 }: {
   sheet: Sheet;
   rows: SheetRow[];
+  /** 选中第几行；没选中为 -1 */
+  cur: number;
   groupSum: DiningGroupSummary | null;
   onPick: (i: number) => void;
   onTab: () => void;
@@ -87,7 +118,7 @@ export function OrderSheet({
         {!groupSum && !rows.length && <p className="px-1 py-6 text-center text-[13px] text-ink-3">{sheet.all ? '还没点过菜' : '没有还没上的菜；按 Tab 看全部'}</p>}
         {(groupSum ? [] : rows).map((r, i) => {
           const p = sheet.pending.find((x) => x.billLineId === r.line.billLineId);
-          const on = i === sheet.cur;
+          const on = i === cur;
           return (
             <div key={r.line.billLineId} className="mb-1.5">
               <button

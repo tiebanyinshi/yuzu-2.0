@@ -67,6 +67,8 @@ export function useDigitPick(kit: AskKit, inputRef: RefObject<HTMLInputElement |
     },
     /** 输入框里的按键（问句开着时交给 useAsk） */
     onInputKey(e: ReactKeyboardEvent<HTMLInputElement>) {
+      // 按住数字键不放：重复的那几下不接着替人答下一问
+      if (e.repeat && isDigit(e.key) && options()?.length) return e.preventDefault();
       if (e.key === 'Enter' && hold.pending()) {
         // 人敲了数字马上回车：就是选这一项
         e.preventDefault();

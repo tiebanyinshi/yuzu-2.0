@@ -8,6 +8,7 @@ import { cn } from '../../lib/utils';
 import { Kbd } from '../../components/ui';
 import { autoFocusOn, noKeys } from '../../lib/keysMode';
 import { useOptionalSession } from '../../lib/session';
+import { DOUBLE_PRESS_MS, useHeldKeys } from './deskHeldKeys';
 
 export type AskOpt = { label: string; sub?: string; value: string };
 export type Ask = {
@@ -26,13 +27,22 @@ export type Ask = {
   swipe?: 'off';
   /** 问的是原因、情况：敲的字不够 2 个时留在这一问、写这一句，补上再回车；不把整句关掉从头来（试营业前排查，2026-12-31） */
   tooShort?: string;
+  /**
+   * 空着回车就会做掉一件收不回来的事（下牌、开在用的柜、结束计时）：问句刚出来 300 毫秒内的回车是上一下连按的，不算看过以后答的，
+   * 留在这一问等他再按（内测复盘，2027-01-01；同 finishAsk.ts 的 JB8）。按住不放的重复不用写这个，deskHeldKeys.ts 一律拦掉
+   */
+  settle?: boolean;
   resolve: (v: string | null) => void;
 };
 
 /** 回车时敲的字够不够：不够的写哪一句（问句没要求的、没敲字的为空） */
 export const askTooShort = (a: Pick<Ask, 'tooShort'>, typed: string): string => (a.tooShort && typed.trim() && typed.trim().length < 2 ? a.tooShort : '');
 
+/** 这一下空回车要不要当连按丢掉：敲了字的、不要紧的问句照收 */
+export const tooSoon = (a: Pick<Ask, 'settle'>, typed: string, shownFor: number): boolean => !!a.settle && !typed.trim() && shownFor < DOUBLE_PRESS_MS;
+
 export function useAsk(inputRef: RefObject<HTMLInputElement | null>) {
+  useHeldKeys();
   /** 谁在用这一页：几页共用的提示照他的岗位写，不叫他去做做不到的事（dishOrderKit.ts 的 whichTarget） */
   const session = useOptionalSession();
   const [ask, setAsk] = useState<Ask | null>(null);
@@ -42,6 +52,8 @@ export function useAsk(inputRef: RefObject<HTMLInputElement | null>) {
   const [hint, setHint] = useState('');
   const live = useRef<Ask | null>(null);
   live.current = ask;
+  /** 这一问什么时候出来的 */
+  const since = useRef(0);
   /** 先填好的字（Ask.initial）还没动过：焦点不在输入框时敲的第一个字换掉它，不接在后面 */
   const fresh = useRef(false);
   // 先填好的字：输入框本来就有焦点（刚在里面敲过字）时，画出来马上全选，不等下面的定时器——不然紧接着敲的字接在后面
@@ -57,6 +69,7 @@ export function useAsk(inputRef: RefObject<HTMLInputElement | null>) {
       setHint('');
       setText(a.initial ?? '');
       fresh.current = !!a.initial;
+      since.current = performance.now();
       setAsk({ ...a, resolve });
       window.clearTimeout(focusTimer.current);
       focusTimer.current = window.setTimeout(() => {
@@ -88,7 +101,7 @@ export function useAsk(inputRef: RefObject<HTMLInputElement | null>) {
   /** 回车：敲了字就用敲的；没敲就用选中的那一项；都没有就用 fallback */
   const enter = () => {
     const a = live.current;
-    if (!a) return;
+    if (!a || tooSoon(a, text, performance.now() - since.current)) return;
     const t = text.trim();
     const shortcut = a.confirmDigit && /^[1-9]$/.test(t) ? a.options?.[Number(t) - 1] : undefined;
     const short = shortcut ? '' : askTooShort(a, t);
@@ -128,7 +141,8 @@ export function useAsk(inputRef: RefObject<HTMLInputElement | null>) {
     else if (e.key === 'Escape') done(null);
     else if (e.key === 'ArrowDown') move(1);
     else if (e.key === 'ArrowUp') move(-1);
-    else return true;
+    // 按住数字键不放：选完这一项，重复的那几下不接着替人答下一问
+    else if (!(e.repeat && /^[1-9]$/.test(e.key) && live.current.options?.length)) return true;
     e.preventDefault();
     e.stopPropagation();
     return true;

@@ -10,6 +10,7 @@ import { useCan } from '../lib/session';
 import { formatDateTime } from '../lib/utils';
 import { Money } from './Money';
 import { useToast } from './Toast';
+import { clearActionFailure } from '../lib/actionFailure';
 import { onReconnect } from '../lib/connection';
 
 const REQUIRED: Record<PendingOp['type'], Permission> = {
@@ -54,10 +55,14 @@ export function PendingOpsBanner() {
             }
             if (!found.found) {
               // 已确认作废的（例如作废答复在网络中丢失）直接移除；查不到的保留，不能断定没有入账
-              if (found.abandoned) removePending(op);
+              if (found.abandoned) {
+                removePending(op);
+                clearActionFailure();
+              }
               return;
             }
             removePending(op);
+            clearActionFailure();
             void qc.invalidateQueries({ queryKey: ['member', op.memberId] });
             void qc.invalidateQueries({ queryKey: ['activity', op.memberId] });
             void qc.invalidateQueries({ queryKey: ['ledger'] });

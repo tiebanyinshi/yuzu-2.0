@@ -358,7 +358,7 @@ export async function roomCloseFlow(c: FlowCtx, t: Tile, pending: readonly Pendi
     ],
   });
   if (v !== 'yes') return;
-  const d = await c.submitState(t.id, `/api/dining/tables/sessions/${s.id}/room-close`, {}, '结单');
+  const d = await c.submitState(t.id, `/api/dining/tables/sessions/${s.id}/room-close`, {}, '结单', s.id);
   if (d) c.say(`${t.name} 已结单，包房待清台`, '账单在右栏「挂账中」标着「已结单」，选它结账；客人还要加菜，选它按 F8「撤销结单」', t.id);
 }
 
@@ -374,7 +374,7 @@ export async function roomReopenFlow(c: FlowCtx, t: Tile, sessionId: number) {
   const why = reason.trim();
   const d = await c.submitState(t.id, `/api/dining/tables/sessions/${sessionId}/room-reopen`, { reason: why }, `撤销结单：${why}`);
   if (!d) return;
-  c.pickBill(t.id, null);
+  c.pickBill(t.id, null, true);
   c.say(`${t.name} 已撤销结单，回到用餐中`, `可以接着点菜 · 原因：${why}`, t.id);
 }
 
@@ -435,6 +435,6 @@ export async function returnFlow(c: FlowCtx, t: Tile) {
   if (reason === null) return;
   const d = await c.submitReturn(sessionId, t.name, reason.trim().slice(0, 200), drawer?.id);
   if (!d) return;
-  c.pickBill(d.tableId, { kind: 'shared', sessionId: d.id });
+  c.pickBill(d.tableId, { kind: 'shared', sessionId: d.id }, true);
   c.say(`${t.name} 已返台`, `${checkoutNo ? `结账单 ${checkoutNo} 已反结账${cashNote ? `，${cashNote}` : ''}；` : ''}回到桌台继续点，补到低消再结账 · 原因：${reason.trim()}`, d.tableId);
 }

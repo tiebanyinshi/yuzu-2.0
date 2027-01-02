@@ -9,7 +9,7 @@
 //   · 手动发、批次、新建模板与发券规则带页面的操作编号（client_key 唯一），重复提交返回原记录；
 //   · 券的状态是变动记录（coupon_events，只追加）的结果；过期不改数据，按有效期算。
 //   · 小程序领取（v0.7.27）：小程序线在自己的事务里调用 issueMpClaimCoupon，按领取记录去重，经办人是系统账号「小程序」。
-// 加锁顺序：会员（充值事务里已锁；小程序领取在入口里锁）→ 模板（共享）；结账用券在会员、赠金批次之后锁券一行；作废只锁券（id 升序）。
+// 加锁顺序：会员（充值事务里已锁；小程序领取在入口里锁；生日礼、手动发自己先锁）→ 模板（共享）；结账用券在会员、赠金批次之后锁券一行；作废只锁券（id 升序）。
 
 import { randomInt } from 'node:crypto';
 import type { FastifyInstance } from 'fastify';
@@ -53,7 +53,7 @@ import type { Deps, OpContext } from '../lib/context';
 import { badRequest, conflict, forbidden, notFound, unprocessable } from '../lib/errors';
 import { replayOnClash } from '../lib/op-keys';
 import { cents, idParam, parse, positiveCents } from '../lib/validate';
-import { loadMembershipRules } from './membership';
+import { loadMembershipRules, memberFamily } from './membership';
 import { nextDocNo } from '../lib/tx';
 import { businessDay } from './settings';
 import { systemStaffId } from './system-staff';
@@ -554,7 +554,7 @@ const gradeList = (levels: number[]) => levels.map((l) => `L${l}`).join('、');
 
 /**
  * 按规则自动发券（开卡礼、升级礼、生日礼、充值赠券），在调用方的事务里：停用的规则、停用的模板、等级不在模板限定里的、
- * 模板固定有效期已过的都跳过；按去重键只发一次。返回发出的发券记录
+ * 模板固定有效期已过的都跳过；按去重键只发一次（生日礼一年一次，并进来的会员今年这条规则发过的也算，M79）。返回发出的发券记录
  */
 export async function issueByRules(
   tx: Tx,
@@ -567,7 +567,9 @@ export async function issueByRules(
       AND (${o.planId ?? null}::bigint IS NULL OR plan_id = ${o.planId ?? null})
     ORDER BY id`;
   const issued: { issueNo: string; templateId: number; quantity: number }[] = [];
+  const merged = o.kind === 'birthday' && rules.length ? (await memberFamily(tx, o.memberId)).filter((id) => id !== o.memberId) : [];
   for (const r of rules) {
+    if (merged.length && (await tx`SELECT 1 FROM coupon_issues WHERE dedupe_key IN ${tx(merged.map((id) => `birthday:r${r.id}:m${id}:y${o.year}`))} LIMIT 1`).length) continue;
     const dedupeKey =
       o.kind === 'open_card'
         ? `open_card:r${r.id}:m${o.memberId}`
@@ -854,6 +856,9 @@ export async function issueBirthdayCoupons(deps: Pick<Deps, 'sql' | 'config'>, n
         // 自己这一级的规则都发过了（或没有这一级的规则）：不开事务
         if (!rules.some((r) => r.level === level && missing.has(Number(r.id)))) continue;
         const issued = await sql.begin(async (tx) => {
+          // 会员一行先锁再核对（与手动发券一样，8.1.10）：名单是一页一页先读的，读完以后才合并、停用、变档的这次不发，下一轮按新的样子再看
+          const [m] = await tx<{ status: string; grade: number }[]>`SELECT status, grade FROM members WHERE id = ${memberId} FOR UPDATE`;
+          if (m?.status !== 'active' || m.grade !== level) return 0;
           const out = await issueByRules(tx, { kind: 'birthday', memberId, memberLevel: level, ruleLevel: level, year, staffId: null, at: now, date });
           if (out.length) {
             await writeAudit(tx, { staffId: null, action: 'coupon_issued', targetType: 'member', targetId: memberId, detail: { kind: 'birthday', year, level, issued: out }, businessDate: date });

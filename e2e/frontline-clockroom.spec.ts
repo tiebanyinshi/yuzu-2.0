@@ -7,12 +7,14 @@
 //   ④ 8.3.23 换到原地址之前照旧版补的（docs/FRONTLINE_CLOCKROOM.md 第 2.10 节）：
 //      只读（每个尺寸都跑，看板与日志在页面里换成假数据，不写库）：看板点卡片只选中这位、不弹菜单（JF26）、页头今日统计、技师的性别等级与连续被退、「上钟中」倒计时与快到钟 / 超时标红、
 //      「待上钟」、「钟房日志」全天与筛选、上钟播报的提示和链接、「结果待确认」带回（?resume=）、预约不是已到店的技师预约（?booking=）；
-//      真的派一个钟（只在门店电脑跑）：专用技师（R96）、项目、在店客人，派钟不马上上钟 → 「待上钟」里 F5 重叫 → 上钟后「上钟中」倒计时在走 →
+//      真的派一个钟（只在门店电脑跑）：专用技师（R86）、项目、在店客人，派钟不马上上钟 → 「待上钟」里 F5 重叫 → 上钟后「上钟中」倒计时在走 →
 //      预约到店带入派钟就地问（预约是假的：问到预约的技师先 Esc，再进来回车提交一次，服务端拒绝、不派不挂账）；钟下钟、项目作废、来访撤销、技师停用、项目停用。
 //   ⑤ 8.3.23 第二组（第 2.10 节 C-15 起）：只读（每个尺寸都跑，看板换成假数据、写的接口换成假的，只看发了什么）：多个工种与项目分类叠加筛、按状态排、
 //      给空闲的叫号（8.3.44 起只在钟上的不叫）、暂离写回来排第几位与原因、暂离的不叫、暂离中直接下牌、取消休假、休假中停牌、批过的休假单「去销假」、休几天自填原因与「不自动上牌」、原因太短被拦；
 //      真的做一遍（只在门店电脑跑，专用技师 R97）：叫空闲的号 → 暂离中下牌 → 休 1 天写原因 → 休假中停牌 → 复牌 → 休 1 天再取消 → 休 2 天不自动上牌 → 去销假；
 //      结束时销假、复牌、下牌。
+//   ⑦ 做到谁身上、按住不放（内测复盘，2027-01-01；只读，看板和写的接口都换成假的，只看发给了谁）：看板上刚下了牌的、别的机器下了牌的还是选中他，不滑到排第一的；
+//      上一位的回话到了不把选中拉回去；按住回车、连按两下回车不替人选「下牌」；「全部上牌」、整班点到按住回车只算一下。
 //   ⑥ 刚打开时数据分几次到（Issue #976，与房态页 #975 同一类）：钟房记录、叫号记录、技师查询晚到，右栏已经画出来的按钮不往下移（1280 × 720、1920 × 1080、360 × 800）。
 // 依赖演示数据（seed-demo：店主 linlan，密码 yuzu2026；仅独立演示库）。技师功能关着的临时打开，结束时恢复；专用技师结束时下牌，可重复执行。
 import { randomUUID } from 'node:crypto';
@@ -21,6 +23,7 @@ import { getJson } from './api';
 import type { BoardSession, BoardTechnician, ClockEvent, ClockroomBoard } from '../src/shared/clockroom';
 import type { CallInList, CallInRow } from '../src/shared/clockroom-alerts';
 import type { TechLookup } from '../src/shared/clockroom-board';
+import type { RollMode, RollRecord, ShiftRollView } from '../src/shared/clockroom-roll';
 import type { CallLog } from '../src/shared/technician-timeouts';
 import type { BoardTag, VisitDetail } from '../src/shared/frontdesk';
 import type { TechLeave } from '../src/shared/technician-admin';
@@ -53,6 +56,9 @@ async function techOn(page: Page): Promise<boolean> {
 async function techRestore(page: Page, was: boolean) {
   if (!was) await page.request.put('/api/admin/technicians/rules', { data: { enabled: false } });
 }
+
+// 看板是定时取的：用例结束时常有一次还在路上，拦截随页面关掉就报「Response has been disposed」。先放开拦截
+test.afterEach(({ page }) => page.unrouteAll({ behavior: 'ignoreErrors' }));
 
 test.describe('前端线 · 钟房（新版）', () => {
   test('原地址能打开：一打开是看板、技师牌等页签、一个输入框、demo 的 F 键；不派钟；没有「旧版」按钮、侧栏「新版」不再列、旧地址跳回来；F8 技师查询', async ({ page, isMobile }) => {
@@ -917,7 +923,8 @@ async function r97Reset(page: Page, t: BoardTechnician) {
 }
 
 const CLOCK_ITEM = { name: 'E2E前端线钟房足疗', category: 'E2E前端线', price: 8800, durationMinutes: 60, technicianRequired: true };
-const CLOCK_TECH = { techNo: 'R96', name: 'E2E 前端线钟房乙', gender: 'male' as const };
+// 工号只给这份用：原来和 frontline-rooms 同用 R96，那边先跑会把他建成女技师
+const CLOCK_TECH = { techNo: 'R86', name: 'E2E 前端线钟房乙', gender: 'male' as const };
 type AdminTech = { id: number; techNo: string; name: string; gender: 'male' | 'female'; grade: string; kind: string; allItems?: boolean; active: boolean };
 type Items = { items: { id: number; name: string; active: boolean }[] };
 
@@ -986,6 +993,247 @@ async function dispatchTearDown(page: Page, tags: string[]) {
   const it = (await getJson<Items>(page, '/api/catalog?all=1')).items.find((i) => i.name === CLOCK_ITEM.name);
   if (it?.active) await send(page, 'put', `/api/items/${it.id}`, { ...CLOCK_ITEM, active: false });
 }
+
+// ── 内测复盘（2027-01-01）：做到谁身上、按住不放 ──
+
+/**
+ * 看板上只有这几位假技师（X71 排前），写的接口都换成假的：按发来的动作改这几位的状态、回看板，记下发给了谁。
+ * hold：压住这一位的那一次，放开才回话
+ */
+async function fakeSigns(page: Page, start: Record<string, 'on' | 'off'>) {
+  const ids: Record<string, number> = { X71: 990071, X72: 990072, X73: 990073 };
+  const nos = Object.keys(start);
+  const state = { ...start };
+  const sent: string[] = [];
+  const ctl: { hold: { no: string; gate: Promise<void> } | null } = { hold: null };
+  let base: ClockroomBoard | null = null;
+  const board = (): ClockroomBoard => {
+    let at = 0;
+    const technicians = nos.map((no) => {
+      const position = state[no] === 'on' ? (at += 1) : null;
+      return fakeTech(ids[no]!, no, { kind: 'E2E 复盘工种', state: state[no]!, position, kindPositions: position ? { 'E2E 复盘工种': position } : {} });
+    });
+    return { ...base!, technicians, sessions: [], pending: [], serverTime: iso(FAKE_NOW()) };
+  };
+  await page.route('**/api/clockroom', async (route) => {
+    // 底子只向服务器要一次（班次、营业日），后面的重取都在这里回
+    base ??= (await (await route.fetch()).json()) as ClockroomBoard;
+    await route.fulfill({ json: board() });
+  });
+  const noOf = (id: number) => nos.find((no) => ids[no] === id)!;
+  await page.route('**/api/clockroom/technicians/*/state', async (route) => {
+    const no = noOf(Number(/technicians\/(\d+)\/state/.exec(route.request().url())![1]));
+    const { action } = route.request().postDataJSON() as { action: string };
+    sent.push(`${no} ${action}`);
+    if (ctl.hold?.no === no) await ctl.hold.gate;
+    state[no] = action === 'sign_in' ? 'on' : 'off';
+    await route.fulfill({ json: board() });
+  });
+  await page.route('**/api/clockroom/calls', async (route) => {
+    sent.push(`${noOf((route.request().postDataJSON() as { technicianId: number }).technicianId)} call`);
+    await route.fulfill({ json: {} });
+  });
+  await page.route('**/api/clockroom/sign-in-all', async (route) => {
+    sent.push('sign-in-all');
+    for (const no of nos) state[no] = 'on';
+    await route.fulfill({ json: board() });
+  });
+  return { ids, state, sent, ctl };
+}
+/** 按住回车不放：第一下以后系统接着自动重复几下 */
+async function holdEnter(page: Page) {
+  for (let i = 0; i < 6; i++) {
+    await page.keyboard.down('Enter');
+    await page.waitForTimeout(120);
+  }
+  await page.keyboard.up('Enter');
+}
+
+test.describe('前端线 · 钟房（新版）· 做到谁身上、按住不放', () => {
+  test.beforeEach(({}, testInfo) => {
+    test.skip(testInfo.project.name !== '门店电脑', '假数据、只读，门店电脑跑一次');
+  });
+
+  test('看板上按 F2 给选中的下了牌，再按 F2 是给他上回来；别的机器把他下了牌，F5、F2 也不做到排第一的技师身上', async ({ page }) => {
+    await login(page, 'linlan');
+    const was = await techOn(page);
+    try {
+      const { ids, state, sent } = await fakeSigns(page, { X71: 'on', X72: 'on', X73: 'on' });
+      await page.goto(NEW_URL);
+      const card = (no: string) => page.getByTestId(`board-card-${ids[no]!}`);
+      const detail = page.getByTestId('clock-detail');
+      const recent = page.getByTestId('clock-recent');
+      await card('X72').click();
+      await expect(detail).toContainText('X72 号');
+      await page.keyboard.press('F2');
+      await expect(recent).toContainText('X72 号 E2E 假技师X72下牌了');
+      await expect(card('X72')).toHaveCount(0);
+      // 「刚刚」写着「上牌按 F2」：再按一下是给 X72 上回来，不是给排第一的 X71 下牌
+      await page.keyboard.press('F2');
+      await expect(recent).toContainText(/上牌了|下牌了。轮钟不会派到他；上牌按 F2（排到队尾）$/);
+      await expect.poll(() => sent.length).toBe(2);
+      expect(sent, '第二下还是 X72').toEqual(['X72 sign_out', 'X72 sign_in']);
+      await expect(recent).toContainText('X72 号 E2E 假技师X72上牌了');
+      await expect(card('X72')).toBeVisible();
+
+      // 什么都没按，别的机器把选中的 X72 下了牌：看板重取以后没有他了（定时 10 秒一次，这里用切回窗口的重取，不干等），选中的还是他
+      state.X72 = 'off';
+      await expect(async () => {
+        await page.evaluate(() => window.dispatchEvent(new Event('visibilitychange')));
+        await expect(card('X72')).toHaveCount(0, { timeout: 1_500 });
+      }).toPass({ timeout: 30_000 });
+      await page.keyboard.press('F5');
+      await expect(page.getByText('X72 号现在是「未上牌」，不能叫号')).toBeVisible();
+      await expect(detail).toContainText('X72 号');
+      expect(sent.slice(2), '没有叫排第一的 X71').toEqual([]);
+      // 换一份清单看（点工种）才从第一位来
+      await page.getByTestId('board-kind-E2E 复盘工种').click();
+      await expect(detail).toContainText('X71 号');
+    } finally {
+      await techRestore(page, was);
+    }
+  });
+
+  test('技师牌连着上牌：上一位的回话晚到，不把选中拉回上一位，接着按的 F2 是给下一位上牌', async ({ page }) => {
+    await login(page, 'linlan');
+    const was = await techOn(page);
+    try {
+      const { ids, sent, ctl } = await fakeSigns(page, { X71: 'off', X72: 'off', X73: 'off' });
+      await page.goto(NEW_URL);
+      await openTechs(page);
+      const detail = page.getByTestId('clock-detail');
+      await page.getByTestId(`tech-${ids.X71!}`).click();
+      await expect(detail).toContainText('X71 号');
+      let open = () => {};
+      ctl.hold = { no: 'X71', gate: new Promise<void>((resolve) => (open = resolve)) };
+      await page.keyboard.press('F2');
+      await expect.poll(() => sent).toEqual(['X71 sign_in']);
+      await page.keyboard.press('ArrowDown');
+      await expect(detail).toContainText('X72 号');
+      open();
+      await expect(page.getByTestId('clock-recent')).toContainText('X71 号 E2E 假技师X71上牌了');
+      await page.keyboard.press('F2');
+      await expect.poll(() => sent.length).toBe(2);
+      expect(sent, '第二下是给 X72 上牌').toEqual(['X71 sign_in', 'X72 sign_in']);
+      await expect(page.getByTestId('clock-recent')).toContainText('X72 号 E2E 假技师X72上牌了');
+      // 没走开的照旧跟着做的那一位（上了牌他排到最后）
+      await expect(detail).toContainText('X72 号');
+    } finally {
+      await techRestore(page, was);
+    }
+  });
+
+  test('技师牌敲工号回车，按住不放：只打开「做哪一件」，不替人选「下牌」', async ({ page }) => {
+    await login(page, 'linlan');
+    const was = await techOn(page);
+    try {
+      const { ids, sent } = await fakeSigns(page, { X71: 'on', X72: 'on' });
+      await page.goto(NEW_URL);
+      await openTechs(page);
+      await expect(page.getByTestId(`tech-${ids.X72!}`)).toBeVisible();
+      await page.keyboard.type('X72', { delay: 130 });
+      await page.waitForTimeout(200);
+      await holdEnter(page);
+      expect(sent, '按住不放没有下牌').toEqual([]);
+      await expect(page.getByTestId('clock-ask')).toContainText('做哪一件');
+      await expect(page.getByTestId('clock-ask')).toContainText('下牌');
+    } finally {
+      await techRestore(page, was);
+    }
+  });
+
+  test('技师牌敲工号，手快连按两下回车：第二下不当作选了「下牌」；看清了再按一下才下', async ({ page }) => {
+    await login(page, 'linlan');
+    const was = await techOn(page);
+    try {
+      const { ids, sent } = await fakeSigns(page, { X71: 'on', X72: 'on' });
+      await page.goto(NEW_URL);
+      await openTechs(page);
+      await expect(page.getByTestId(`tech-${ids.X72!}`)).toBeVisible();
+      await page.keyboard.type('X72', { delay: 130 });
+      await page.waitForTimeout(200);
+      // 两下隔 80 毫秒：在页面里发，机器忙时也不会隔到 300 毫秒以外
+      await page.evaluate(async () => {
+        const tap = () => (document.activeElement ?? document.body).dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter', code: 'Enter', bubbles: true, cancelable: true }));
+        tap();
+        await new Promise((resolve) => setTimeout(resolve, 80));
+        tap();
+      });
+      await page.waitForTimeout(500);
+      expect(sent, '连按的第二下没有下牌').toEqual([]);
+      await expect(page.getByTestId('clock-ask')).toContainText('做哪一件');
+      await page.keyboard.press('Enter');
+      await expect(page.getByTestId('clock-recent')).toContainText('X72 号 E2E 假技师X72下牌了');
+      expect(sent).toEqual(['X72 sign_out']);
+    } finally {
+      await techRestore(page, was);
+    }
+  });
+
+  test('「全部上牌」按住回车不放：只说清上谁，松开再按一下才上', async ({ page }) => {
+    await login(page, 'linlan');
+    const was = await techOn(page);
+    try {
+      const { ids, sent } = await fakeSigns(page, { X71: 'off', X72: 'off' });
+      await page.goto(NEW_URL);
+      await openTechs(page);
+      await expect(page.getByTestId(`tech-${ids.X72!}`)).toBeVisible();
+      await page.keyboard.type('qb', { delay: 130 });
+      await page.waitForTimeout(200);
+      await holdEnter(page);
+      await expect(page.getByText('全部上牌：X71 号、X72 号，共 2 位').first()).toBeVisible();
+      expect(sent, '按住不放没有上牌').toEqual([]);
+      await page.keyboard.press('Enter');
+      await expect(page.getByTestId('clock-recent')).toContainText('上牌 2 位');
+      expect(sent).toEqual(['sign-in-all']);
+    } finally {
+      await techRestore(page, was);
+    }
+  });
+
+  test('整班点到按住回车不放：只说清会怎样，松开再按一下才点到', async ({ page }) => {
+    await login(page, 'linlan');
+    const was = await techOn(page);
+    try {
+      await fakeSigns(page, { X71: 'off', X72: 'off' });
+      const row = { technicianId: 990071, techNo: 'X71', name: 'E2E 假技师X71', kind: '', suspended: false, busy: null, approvedLeave: false, offAfterSession: false, overtime: false } as const;
+      await page.route('**/api/clockroom/shift-roll?*', (route) => {
+        const mode = new URL(route.request().url()).searchParams.get('mode') as RollMode;
+        const rows = [
+          mode === 'on' ? { ...row, state: 'off' as const, mark: 'on' as const, expect: 'signed_in' as const } : { ...row, state: 'on' as const, mark: 'off' as const, expect: 'signed_out' as const },
+        ];
+        const view: ShiftRollView = { businessDate: '2027-01-01', mode, shifts: [{ shift: { id: 990800, name: 'E2E 早班', startMinute: 600, endMinute: 1080 }, rows }], rolls: [] };
+        return route.fulfill({ json: view });
+      });
+      const sent: string[] = [];
+      await page.route(/\/api\/clockroom\/shift-(on|off)$/, async (route) => {
+        const mode: RollMode = route.request().url().endsWith('on') ? 'on' : 'off';
+        sent.push(mode);
+        const done: RollRecord = {
+          id: randomUUID(),
+          mode,
+          shiftName: 'E2E 早班',
+          at: iso(FAKE_NOW()),
+          staffName: 'E2E',
+          lines: [{ techNo: 'X71', name: 'E2E 假技师X71', mark: mode, result: mode === 'on' ? 'signed_in' : 'signed_out' }],
+        };
+        await route.fulfill({ json: done });
+      });
+      await page.goto(NEW_URL);
+      await page.getByTestId('clock-tab-roll').click();
+      await expect(page.getByTestId('roll-col-on')).toContainText('X71');
+      await expect(page.getByTestId('roll-col-off')).toContainText('X71');
+      await holdEnter(page);
+      await expect(page.getByText(/^整班[上下]班（E2E 早班）：/).first()).toBeVisible();
+      expect(sent, '按住不放没有点到').toEqual([]);
+      await page.keyboard.press('Enter');
+      await expect(page.getByTestId('clock-recent')).toContainText('E2E 早班');
+      expect(sent).toHaveLength(1);
+    } finally {
+      await techRestore(page, was);
+    }
+  });
+});
 
 test.describe('前端线 · 钟房（新版）· 三台目标设备', () => {
   test('四个尺寸下不横向溢出，输入框看得到', async ({ browser }, testInfo) => {

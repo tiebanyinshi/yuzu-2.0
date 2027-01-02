@@ -42,6 +42,7 @@ import { DataTable, type DataColumn } from '../../components/DataTable';
 import { useToast } from '../../components/Toast';
 import { Button, Kbd, Notice } from '../../components/ui';
 import { PendingPanel, useFrontdeskOp } from '../frontdesk/pending';
+import { useRowPick } from './deskRowPick';
 
 const MARKS: Record<RollMode, readonly RollMark[]> = { on: ROLL_ON_MARKS, off: ROLL_OFF_MARKS };
 const STATE_TEXT: Record<TechState, string> = { on: '在牌上', rest: '暂离', off: '未上牌', leave: '休假' };
@@ -86,11 +87,16 @@ export function useShiftRoll(o: { mode: RollMode | null; text: string; staffName
   const view = mode && q.data?.mode === mode ? q.data : undefined;
   const [picked, setPicked] = useState<Partial<Record<RollMode, number>>>({});
   const [marks, setMarks] = useState<Record<string, RollMark>>({});
-  const [cur, setCur] = useState(0);
   const [armed, setArmed] = useState<string | null>(null);
   const shift = view && mode ? (view.shifts.find((s) => s.shift.id === picked[mode]) ?? nearest(view.shifts, mode, storeMinuteOfDay())) : null;
   const tokens = o.text.trim().split(/\s+/).filter(Boolean).map(normalizeQuery);
   const rows = shift ? shift.rows.filter((r) => tokens.every((t) => matchesQuery(t, [r.techNo, r.name, r.kind]))) : [];
+  // 选中的是哪一位，不是第几行：名单重取、改了排班先后变了也跟着他（内测复盘，2027-01-01）
+  const at = useRowPick(
+    rows.map((r) => r.technicianId),
+    { scope: `${mode}:${shift?.shift.id ?? ''}:${tokens.join(' ')}`, gone: 'none' },
+  );
+  const sel = rows[at.row];
   const keyOf = (r: RollRow) => `${mode}:${shift?.shift.id}:${r.technicianId}`;
   const markOf = (r: RollRow) => marks[keyOf(r)] ?? r.mark;
   const expectOf = (r: RollRow) => rollResult(mode ?? 'on', markOf(r), r);
@@ -139,18 +145,17 @@ export function useShiftRoll(o: { mode: RollMode | null; text: string; staffName
   const onKey = (e: KeyboardEvent) => {
     if (!view || !mode) return false;
     if (e.key === 'ArrowDown' || e.key === 'ArrowUp') {
-      setCur((c) => Math.max(0, Math.min(rows.length - 1, c + (e.key === 'ArrowDown' ? 1 : -1))));
+      at.move(e.key === 'ArrowDown' ? 1 : -1);
       return true;
     }
-    if ((e.key === 'ArrowLeft' || e.key === 'ArrowRight') && rows[Math.min(cur, rows.length - 1)]) {
-      cycle(rows[Math.min(cur, rows.length - 1)]!, e.key === 'ArrowRight' ? 1 : -1);
+    if ((e.key === 'ArrowLeft' || e.key === 'ArrowRight') && sel) {
+      cycle(sel, e.key === 'ArrowRight' ? 1 : -1);
       return true;
     }
     if ((e.key === 'PageDown' || e.key === 'PageUp') && shift && view.shifts.length > 1) {
       const i = view.shifts.findIndex((s) => s.shift.id === shift.shift.id);
       const next = view.shifts[(i + (e.key === 'PageDown' ? 1 : -1) + view.shifts.length) % view.shifts.length]!;
       setPicked((x) => ({ ...x, [mode]: next.shift.id }));
-      setCur(0);
       setArmed(null);
       return true;
     }
@@ -162,12 +167,11 @@ export function useShiftRoll(o: { mode: RollMode | null; text: string; staffName
     view,
     shift,
     rows,
-    cur: Math.min(cur, Math.max(0, rows.length - 1)),
-    setCur,
+    cur: at.row,
+    pickRow: at.pick,
     pick: (id: number) => {
       if (!mode) return;
       setPicked((x) => ({ ...x, [mode]: id }));
-      setCur(0);
       setArmed(null);
     },
     markOf,
@@ -419,7 +423,7 @@ export function ShiftRollPanel({ roll, onResolved, note }: { roll: ReturnType<ty
               rowKey={(r) => r.technicianId}
               variant="plain"
               stickyHeader
-              onRowClick={(r) => roll.setCur(roll.rows.indexOf(r))}
+              onRowClick={(r) => roll.pickRow(roll.rows.indexOf(r))}
               rowLabel={(r) => `${r.techNo} 号 ${r.name}，记${ROLL_MARK_LABELS[roll.markOf(r)]}`}
               rowClassName={(r) => (roll.rows[roll.cur]?.technicianId === r.technicianId ? 'bg-yuzu-soft/40 outline outline-1 -outline-offset-1 outline-yuzu' : undefined)}
               rowTestId={(r) => `roll-row-${r.techNo}`}

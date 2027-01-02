@@ -283,7 +283,7 @@ export async function replayMasterSwipe(pending: MasterSwipePending, opts: { sta
   }
   setKeyInFlight(pending.eventKey, true);
   try {
-    const result = await api.post<MasterTagSwipeResult>('/api/frontdesk/master-tags/swipe-open', payload);
+    const result = await api.post<MasterTagSwipeResult>('/api/frontdesk/master-tags/swipe-open', payload, { pendingRetry: true });
     masterSwipePending.remove(pending.eventKey);
     return { outcome: 'settled', result };
   } catch (raw) {

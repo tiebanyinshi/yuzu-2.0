@@ -1,4 +1,4 @@
-import { forwardRef, useEffect, useState, type KeyboardEvent } from 'react';
+import { forwardRef, useEffect, useRef, useState, type KeyboardEvent } from 'react';
 import { useQuery } from '@tanstack/react-query';
 import { Search, UserPlus, X } from 'lucide-react';
 import { maskPhone } from '@shared/labels';
@@ -58,6 +58,23 @@ export const MemberList = forwardRef<HTMLInputElement, { selectedId: number | nu
   // 结果变化时高亮回到第一位，避免回车选中旧列表里鼠标悬停的位置
   useEffect(() => setCursor(0), [query, members.data]);
 
+  /** 清单就是框里现在这几个字查出来的（不是防抖之前、还没回来时留着的旧清单） */
+  const fresh = q.trim() === query && members.isSuccess && !members.isPlaceholderData;
+  /**
+   * 敲完、刷完卡马上回车，这时清单还是旧的（内测复盘，2027-01-01）：先记下，等这几个字的结果回来再开——
+   * 原来开的是旧清单（最近到店）的第一位，接着充值、消费就对着不相干的会员。只对上一位才开；对上几位留给人选。又改了字、点了别人就不算
+   */
+  const entered = useRef<string | null>(null);
+  useEffect(() => {
+    if (entered.current === null) return;
+    if (entered.current !== q.trim()) entered.current = null;
+    else if (fresh) {
+      entered.current = null;
+      if (list.length === 1) onSelect(list[0]!);
+    }
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [q, fresh, members.data]);
+
   const onKeyDown = (e: KeyboardEvent<HTMLInputElement>) => {
     if (e.key === 'ArrowDown') {
       e.preventDefault();
@@ -65,6 +82,10 @@ export const MemberList = forwardRef<HTMLInputElement, { selectedId: number | nu
     } else if (e.key === 'ArrowUp') {
       e.preventDefault();
       setCursor((c) => Math.max(0, c - 1));
+    } else if (e.key === 'Enter' && !fresh) {
+      e.preventDefault();
+      // 会员码核对完自己会打开，不用记
+      if (q.trim() && !memberCodeOf(q)) entered.current = q.trim();
     } else if (e.key === 'Enter' && list.length > 0) {
       e.preventDefault();
       onSelect(list[Math.min(cursor, list.length - 1)]!);
@@ -168,7 +189,10 @@ export const MemberList = forwardRef<HTMLInputElement, { selectedId: number | nu
                 type="button"
                 role="option"
                 aria-selected={selected}
-                onClick={() => onSelect(m)}
+                onClick={() => {
+                  entered.current = null;
+                  onSelect(m);
+                }}
                 onPointerMove={(e) => e.pointerType === 'mouse' && setCursor(i)}
                 className={cn(
                   'relative mb-1 flex w-full items-center gap-3 rounded-lg px-3 py-2.5 text-left transition-colors',

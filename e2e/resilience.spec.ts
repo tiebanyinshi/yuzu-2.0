@@ -40,9 +40,25 @@ async function availableCents(page: Page): Promise<number> {
 
 const banner = (page: Page, state: 'offline' | 'recovered' | 'updated') => page.locator(`[data-testid="network-banner"][data-state="${state}"]`);
 
-test('断网：顶上提示数据截至几点、提交不会发出去；「网络与同步」看得到；恢复后提示已刷新', async ({ page, context }) => {
+test('断网：60 秒内静默不弹顶部红条，持续满 60 秒后提示数据截至几点；「网络与同步」实时看得到；恢复后提示已刷新', async ({ page, context }) => {
+  await page.clock.install();
   await login(page);
+  let failedPings = 0;
+  const countPingFail = (r: { url: () => string }) => {
+    if (r.url().endsWith('/api/ping')) failedPings += 1;
+  };
+  page.on('requestfailed', countPingFail);
   await context.setOffline(true);
+  // 推进 5 秒让第 2 次探活发出并落定 offline 状态，此时持续断连刚满 0 秒，顶部不弹红条
+  await page.clock.fastForward('00:05');
+  await expect.poll(() => failedPings, { timeout: 10_000 }).toBeGreaterThanOrEqual(2);
+  page.off('requestfailed', countPingFail);
+  await expect(banner(page, 'offline')).toHaveCount(0);
+  // 再推进 30 秒：持续断连未满 60 秒，仍保持静默不打扰
+  await page.clock.fastForward('00:30');
+  await expect(banner(page, 'offline')).toHaveCount(0);
+  // 再推进 35 秒（累计离线满 65 秒）：触发持续断网提示条
+  await page.clock.fastForward('00:35');
   await expect(banner(page, 'offline')).toBeVisible({ timeout: 15_000 });
   await expect(banner(page, 'offline')).toContainText('页面上的数据截至');
   await expect(banner(page, 'offline')).toContainText('现在提交不会发出去');
@@ -53,31 +69,39 @@ test('断网：顶上提示数据截至几点、提交不会发出去；「网�
   await expect(page.getByTestId('network-problems')).toContainText('连不上服务器');
   await expect(page.getByTestId('network-banner')).toHaveCount(0); // 这一页自己写着，不再盖一条
   await context.setOffline(false);
+  await page.clock.fastForward('00:05');
   await expect(page.getByTestId('network-state')).toHaveText('连接正常', { timeout: 20_000 });
   await expect(page.getByTestId('network-problems')).toContainText('网络恢复了');
   // 回到工作台：恢复的提示几秒后收起
   await page.goBack();
   await expect(page.getByRole('heading', { name: '会员工作台' })).toBeVisible();
+  await page.clock.fastForward('00:05');
   await expect(page.getByTestId('network-banner')).toHaveCount(0, { timeout: 10_000 });
 });
 
-test('断网以前发出去的那次检查，断网以后才成功回来：照样很快提示断网（不等 60 秒的心跳）', async ({ page, context }) => {
+test('断网以前发出去的那次检查，断网以后才成功回来：照样很快判定断网（不等 60 秒的心跳）', async ({ page, context }) => {
   await login(page);
+  await page.goto('/network');
+  await expect(page.getByTestId('network-state')).toHaveText('连接正常');
   const held: { release?: () => Promise<void> } = {};
+  let offline = false;
   await page.route('**/api/ping', async (route) => {
-    if (held.release) return route.continue();
+    if (held.release) {
+      return offline ? route.abort('internetdisconnected') : route.continue();
+    }
     const res = await route.fetch(); // 服务器回了，先扣在路上
     const body = await res.text();
     held.release = () => route.fulfill({ status: 200, contentType: 'application/json', body });
   });
   await page.evaluate(() => window.dispatchEvent(new Event('online'))); // 让页面现在检查一次
   await expect.poll(() => held.release !== undefined).toBe(true);
+  offline = true;
   await context.setOffline(true);
   await held.release!(); // 断网以前发出去的那一次，这时才成功回来
   await page.unroute('**/api/ping');
-  await expect(banner(page, 'offline')).toBeVisible({ timeout: 10_000 });
+  await expect(page.getByTestId('network-state')).toHaveText('连不上服务器', { timeout: 15_000 });
   await context.setOffline(false);
-  await expect(banner(page, 'offline')).toHaveCount(0, { timeout: 20_000 });
+  await expect(page.getByTestId('network-state')).toHaveText('连接正常', { timeout: 20_000 });
 });
 
 async function confirmCashPage(page: Page) {
@@ -154,16 +178,29 @@ test.describe('升级保护', () => {
       expect(sent).toHaveLength(0);
     });
 
+    let failedPings = 0;
+    const countPingFail = (r: { url: () => string }) => {
+      if (r.url().endsWith('/api/ping')) failedPings += 1;
+    };
+    page.on('requestfailed', countPingFail);
     await context.setOffline(true);
-    await expect(banner(page, 'offline')).toBeVisible({ timeout: 15_000 });
+    // 等待连续 2 次 /api/ping 失败使内部状态进入 offline；60 秒内不弹顶部红条
+    await expect.poll(() => failedPings, { timeout: 10_000 }).toBeGreaterThanOrEqual(2);
+    page.off('requestfailed', countPingFail);
+    await expect(banner(page, 'offline')).toHaveCount(0);
     await page.getByRole('button', { name: /确认入账/ }).click();
+    await expect(page.getByTestId('action-failure-dialog')).toBeVisible();
+    await expect(page.getByTestId('action-failure-dialog')).toContainText('充值未成功（没有发出去）');
     await expect(page.getByText(/这次没有发出去/).first()).toBeVisible();
     expect(sent).toHaveLength(0);
     await expect(page.getByText(/笔操作结果待确认/)).toHaveCount(0);
     await expect(page.getByText('结果待确认')).toHaveCount(0);
+    await page.getByTestId('action-failure-dismiss').click();
+    await expect(page.getByTestId('action-failure-dialog')).toHaveCount(0);
 
+    const pingBack = page.waitForResponse((r) => r.url().endsWith('/api/ping') && r.status() === 200, { timeout: 20_000 });
     await context.setOffline(false);
-    await expect(banner(page, 'offline')).toHaveCount(0, { timeout: 20_000 });
+    await pingBack;
     const res = page.waitForResponse((r) => r.url().endsWith('/api/recharges') && r.request().method() === 'POST');
     await page.getByRole('button', { name: /确认入账/ }).click();
     const bonus = ((await (await res).json()) as { recharge: { bonusAmount: number } }).recharge.bonusAmount;

@@ -4,7 +4,7 @@
 //   · 同一位技师能做新项目——原来的明细作废（原因「换项目：…」），按新项目挂一条（价格、技师能不能做都走前台挂账的核对），
 //     钟单改成新项目、钟数与计划时长按新项目算，不另建钟单、不动排位、上钟时刻照旧；
 //   · 原技师做不了新项目（换工种：中医换采耳之类），或者店员另选了技师——原钟单收尾（没上钟的记取消、上了钟的记被退，原因「换工种：…」），
-//     原技师回到派这一钟之前的排位（queue_key_before），不算被退钟的次数；新技师按派钟的规矩上（轮钟要轮到他、跳过要写原因），原来在钟上的马上上钟。
+//     原技师回到派这一钟之前的排位（queue_key_before；派钟以后又往后排过的照现在的），不算被退钟的次数；新技师按派钟的规矩上（轮钟要轮到他、跳过要写原因），原来在钟上的马上上钟。
 //   两种都在 technician_session_changes 留一条记录，看板上钟单标「换过项目」。
 // 锁（与退钟、转钟同一个顺序，docs/LOCKING.md 第 1 节钟房）：来访 → 账单 → 原明细（id 升序）→ 技师队列 → 原钟单 → 技师状态 →（新挂的明细、钟单）。
 // 带操作编号（记成挂账 bill_post，查回、确认作废与派钟相同），超时后原样重提返回原结果。
@@ -24,7 +24,7 @@ import { auditOp } from '../lib/op-audit';
 import { NO_REASON, optionalReason, parse, positiveCents } from '../lib/validate';
 import { currentStoreId } from '../lib/store-context';
 import { assertBillUnlocked, assertOpen, businessDate, hashRequest, loadBills, lockVisits, runIdempotent, saveKey } from './frontdesk';
-import { assertSessionRoom, clockroomBoard, loadClockroomRules, lockQueue, logEvent, offStatus, signOutIfDone, statusMap, writeStatus, type SessionLine } from './clockroom';
+import { assertSessionRoom, clockroomBoard, keyAfterUndo, loadClockroomRules, lockQueue, logEvent, offStatus, signOutIfDone, statusMap, writeStatus, type SessionLine } from './clockroom';
 import { locateSessionEnd, locateSignOut } from './locations';
 import { assertItemsFitRoom, assertItemsFitSpace, takeHeldRoom } from './room-waits';
 import { endPauseLocked } from './clockroom-pause';
@@ -210,13 +210,14 @@ export async function changeSessionItem(deps: Deps, sessionId: number, raw: unkn
         status: string;
         startedAt: string | null;
         queueKeyBefore: string | null;
+        createdAt: string;
         spaceId: number | null;
         bookingId: number | null;
         tagCheck: boolean;
         tagCheckedAt: string | null;
       }[]
     >`
-      SELECT id, session_no, technician_id, item_id, call_type, status, started_at, queue_key_before, space_id, booking_id, tag_check, tag_checked_at
+      SELECT id, session_no, technician_id, item_id, call_type, status, started_at, queue_key_before, created_at, space_id, booking_id, tag_check, tag_checked_at
       FROM technician_sessions WHERE id = ${sessionId} FOR UPDATE`;
     assertSessionRoom(old!, expectedSpaceId);
     if (old!.status !== 'waiting' && old!.status !== 'serving') throw conflict('SESSION_CLOSED', `钟单 ${old!.sessionNo} 已结束，不能再换项目`);
@@ -282,7 +283,7 @@ export async function changeSessionItem(deps: Deps, sessionId: number, raw: unkn
     const total = lines.reduce((n, l) => n + l.amount, 0);
     await tx`UPDATE bills SET amount_cents = amount_cents - ${total}, line_count = line_count - ${lines.length} WHERE id = ${visit.billId}`;
 
-    /** 原钟单收尾，原技师回到派这一钟之前的排位（不算被退钟）；to 是换给谁 */
+    /** 原钟单收尾，原技师回到派这一钟之前的排位（之后又往后排过的照现在的，keyAfterUndo；不算被退钟）；to 是换给谁 */
     const closeOld = async (why: string, to: string, pauseNote: string) => {
       const serving = old!.status === 'serving';
       // 包房终端暂停计时（迁移 990）：还在暂停的，这一次暂停一并结束
@@ -291,7 +292,8 @@ export async function changeSessionItem(deps: Deps, sessionId: number, raw: unkn
         UPDATE technician_sessions SET status = ${serving ? 'rejected' : 'cancelled'}, ended_at = ${at}, ended_by = ${ctx.actor.id}, void_reason = ${`${why}：${input.reason}`}
         WHERE id = ${old!.id}`;
       const st = (await statusMap(tx, today)).get(oldTech) ?? offStatus;
-      if (st.state !== 'off' && old!.queueKeyBefore) await writeStatus(tx, oldTech, today, { ...st, queueKey: new Date(old!.queueKeyBefore) }, ctx.actor.id, at);
+      if (st.state !== 'off' && old!.queueKeyBefore)
+        await writeStatus(tx, oldTech, today, { ...st, queueKey: await keyAfterUndo(tx, rules, st.queueKey, { ...old!, technicianId: oldTech }) }, ctx.actor.id, at);
       await logEvent(tx, {
         technicianId: oldTech,
         sessionId: old!.id,

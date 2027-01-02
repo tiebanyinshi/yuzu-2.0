@@ -55,7 +55,7 @@ export function briefOf(d: TableSessionDetail): TableSessionBrief {
 }
 
 /** 明细还没取到时先用的：看板上拼台那一张、挂账列表那一行给的几样 */
-const roughBrief = (r: { id: number; sessionNo: string; guestLabel: string; amount: number }, tableId: number, more: Partial<TableSessionBrief> = {}): TableSessionBrief => ({
+export const roughBrief = (r: { id: number; sessionNo: string; guestLabel: string; amount: number }, tableId: number, more: Partial<TableSessionBrief> = {}): TableSessionBrief => ({
   id: r.id,
   sessionNo: r.sessionNo,
   tableId,
@@ -75,14 +75,15 @@ const roughBrief = (r: { id: number; sessionNo: string; guestLabel: string; amou
 
 /**
  * 选中的那张单当成一张桌：主单就是看板上那一桌；拼台的另一张换上它的开台；挂账的照它原来那张桌（区域、座位）但桌台不算它的
- * （d 是这张单的明细，取到了就按明细算）。选的单不在了：拼台的回到主单，挂账的为 null
+ * （d 是这张单的明细，取到了就按明细算）。选的单不在了为 null：拼台的不拿同桌另一拨的单顶上（接着加菜、结账会做到别人账上，
+ * 内测复盘 2027-01-01）；它自己成了主单的照跟，整桌都没单了的就是这张空桌
  */
 export function billTile(base: Tile | null, pick: BillPick, parked: readonly ParkedBill[], tables: readonly Tile[], d: TableSessionDetail | null): Tile | null {
   if (!pick) return base;
   const fresh = d && d.id === pick.sessionId ? briefOf(d) : null;
   if (pick.kind === 'shared') {
     const row = base?.shared?.find((x) => x.id === pick.sessionId);
-    if (!base || !row) return base;
+    if (!base || !row) return base?.session && base.session.id !== pick.sessionId ? null : base;
     return { ...base, session: fresh ?? roughBrief(row, base.id, { guests: row.guests }) };
   }
   const row = parked.find((x) => x.id === pick.sessionId);
@@ -102,6 +103,17 @@ export function billTile(base: Tile | null, pick: BillPick, parked: readonly Par
     session: null,
   };
   return { ...table, shared: [], session: fresh ?? roughBrief(row, table.id, { memberName: row.memberName }) };
+}
+
+/**
+ * 看板变了以后选中的还是不是那一张单（内测复盘，2027-01-01）：was 是选着主单时它是哪次开台（没有为 null）。
+ * 返回接着选哪张（主单为 null；换了位置的跟着它走）；它结了、撤了、转走了、桌上坐着另一拨，为 'gone'：谁也不选，要人再选一次
+ */
+export function keepBill(t: Tile, pick: BillPick, was: number | null): BillPick | 'gone' {
+  const sid = pick?.sessionId ?? was;
+  if (sid === null || !t.session || t.session.id === sid) return null;
+  if (!t.shared?.some((x) => x.id === sid)) return 'gone';
+  return pick ?? { kind: 'shared', sessionId: sid };
 }
 
 /** 同一张桌上的几张单（拼台）：主单在前；只有一张的不用切 */

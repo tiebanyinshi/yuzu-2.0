@@ -30,7 +30,7 @@ import { loadPricedItems } from './pricing';
 import { loadTechnicianKinds, loadTechnicianRules, loadTechnicians } from './technicians';
 import { announcerClaim, recentCalls, recordCall, spokenRoom } from './clock-calls';
 import { approvedLeavesOn, groupNames, scheduleOn, type ApprovedLeave } from './technician-day';
-import { assertTechnicianNotBooked, bookedByMember, bookedTechnicianIds, upcomingTechnicianBookings } from './booking-guard';
+import { assertTechnicianNotBooked, bookedByGuest, bookedTechnicianIds, upcomingTechnicianBookings } from './booking-guard';
 import { locateSession, locateSessionEnd, locateSignIn, locateSignOut } from './locations';
 import { settingRow } from '../lib/store-settings';
 import { currentStoreId, DEFAULT_STORE_ID } from '../lib/store-context';
@@ -207,6 +207,9 @@ export async function queueSnapshot(db: Db, today: string, at = new Date()): Pro
 
 // ───────────────────────── 挂账时建钟单（frontdesk/bills.ts 调用） ─────────────────────────
 
+/** 「点钟期间轮到了就排到队尾」记进钟房日志的原因：点钟退了还原排位时，按它认出那次排尾是这个点钟带来的（keyAfterUndo） */
+const PASSED_REASON = '点钟期间轮到，排到队尾';
+
 export type { SessionLine, SessionPostOptions } from './clockroom-types';
 
 interface ServiceSpace {
@@ -264,10 +267,18 @@ async function assertBookingDispatchable(tx: Tx, bookingId: number, visitId: num
   if (s) throw conflict('BOOKING_DISPATCHED', `预约 ${b.bookingNo} 已经派过钟（${s.sessionNo}），不用再派`);
 }
 
-/** 建钟单：同一张预约并发派两次时，后到的撞上部分唯一索引，按「已派过」拒绝（整笔回滚） */
-async function insertSession<T>(_tx: Tx, bookingId: number | null, run: () => Promise<T>): Promise<T> {
+/**
+ * 建钟单：同一张预约并发派两次时，后到的撞上部分唯一索引，按「已派过」拒绝（整笔回滚）。
+ * 前台同一刻取消这张已到店的预约（JD7）：写钟单时外键要在预约单上取共享锁，和取消那一笔排队，写完再读一次，取消先成的这一钟不派
+ */
+async function insertSession<T>(tx: Tx, bookingId: number | null, run: () => Promise<T>): Promise<T> {
   try {
-    return await run();
+    const row = await run();
+    if (bookingId !== null) {
+      const [b] = await tx<{ status: string }[]>`SELECT status FROM bookings WHERE id = ${bookingId}`;
+      if (b?.status !== 'arrived') throw conflict('BOOKING_CLOSED', '这张预约刚刚取消了，请刷新');
+    }
+    return row;
   } catch (e) {
     if (bookingId !== null && isUniqueViolation(e, 'technician_sessions_booking_uq')) throw conflict('BOOKING_DISPATCHED', '这张预约刚刚已经派过钟了，请刷新');
     throw e;
@@ -336,6 +347,7 @@ export async function attachSessions(
         techLabel: t ? `${t.techNo} 号 ${t.name}` : '这位技师',
         from,
         to: from + addMinutes * 60_000,
+        visitId: args.visitId,
         memberId: await visitMember(tx, args.visitId),
         timeZone: deps.config.timezone,
         actor,
@@ -419,7 +431,7 @@ export async function attachSessions(
         // 8.1.38：只和同工种的比（中医的轮钟不会因为 SPA 队列里有人排在前面而要跳过）。
         // 第 4 批（JF1）：和他有共同工种（主或兼）的都比——兼做足疗的人排在前面、也做得了这个项目，就该先派他（待确认：项目不带工种，按「共同工种 + 做得了这个项目」认）
         const candidates = queueOrderSharing(statuses, techs, t.id).filter((id) => techs.has(id));
-        const span = { from: at.getTime(), to: at.getTime() + minutes * 60_000, memberId: await visitMember(tx, args.visitId) };
+        const span = { from: at.getTime(), to: at.getTime() + minutes * 60_000, visitId: args.visitId, memberId: await visitMember(tx, args.visitId) };
         const booked = await bookedTechnicianIds(tx, { technicianIds: candidates.filter((id) => id !== t.id), ...span });
         const eligible = candidates.filter(
           (id) =>
@@ -434,9 +446,11 @@ export async function attachSessions(
         const ahead = eligible.slice(0, Math.max(0, eligible.indexOf(t.id)));
         if (ahead.length > 0) {
           const first = techs.get(ahead[0]!)!;
-          // 客人自己就约了排在前面的这位、还没报到：轮钟总会轮到下一位、又被叫回来，写明该怎么办（试营业前排查，2027-01-01）
-          if ((frontdeskRotation || (rules.skipNeedsReason && !check.skipReason?.trim())) && (await bookedByMember(tx, { technicianId: first.id, ...span }))) {
-            throw unprocessable('SKIP_REASON_REQUIRED', `轮钟应派给排在前面的 ${first.techNo} 号 ${first.name}，这位客人约的就是 ${first.techNo} 号：先把预约报到，或者改选「点钟」`);
+          // 客人自己就约了排在前面的这位：轮钟总会轮到下一位、又被叫回来，写明该怎么办（试营业前排查，2027-01-01）；已经到店的只要改点钟（JD7）
+          const own = frontdeskRotation || (rules.skipNeedsReason && !check.skipReason?.trim()) ? await bookedByGuest(tx, { technicianId: first.id, ...span }) : null;
+          if (own) {
+            const then = own === 'arrived' ? '他已经到店，改选「点钟」派给他约的技师' : '先把预约报到，或者改选「点钟」';
+            throw unprocessable('SKIP_REASON_REQUIRED', `轮钟应派给排在前面的 ${first.techNo} 号 ${first.name}，这位客人约的就是 ${first.techNo} 号：${then}`);
           }
           if (frontdeskRotation) {
             throw unprocessable('SKIP_REASON_REQUIRED', `轮钟应派给排在前面的 ${first.techNo} 号 ${first.name}；要跳过请选「交给钟房派钟」，由钟房写原因跳过，或者客人点名的改选「点钟」`);
@@ -477,14 +491,14 @@ export async function attachSessions(
             const moved = { ...s, queueKey: new Date(at.getTime() + 1) };
             statuses.set(id, moved);
             await writeStatus(tx, id, today, moved, actor.id, at);
-            await logEvent(tx, { technicianId: id, kind: 'queue', detail: { reason: '点钟期间轮到，排到队尾' }, staffId: actor.id, businessDate: today, at });
+            await logEvent(tx, { technicianId: id, kind: 'queue', detail: { reason: PASSED_REASON }, staffId: actor.id, businessDate: today, at });
           }
         }
       }
     }
 
     // 预约到店派钟（8.0.8，A04）：只读核对预约（已到店、到店手牌是这位客人、技师预约），一张预约同时只有一张没取消的钟单（唯一索引兜底）；
-    // 在核对技师预约冲突之前，没点到店的提示先点到店（已到店的预约不再占技师的时段）
+    // 在核对技师预约冲突之前，没点到店的提示先点到店
     const bookingId = options.dispatch?.bookingId ?? null;
     if (bookingId !== null) await assertBookingDispatchable(tx, bookingId, args.visitId);
 
@@ -501,6 +515,7 @@ export async function attachSessions(
         techLabel: `${t.techNo} 号 ${t.name}`,
         from,
         to: from + minutes * 60_000,
+        visitId: args.visitId,
         memberId: await visitMember(tx, args.visitId),
         timeZone: deps.config.timezone,
         actor,
@@ -576,6 +591,7 @@ interface SessionRow {
   minutes: number;
   status: 'waiting' | 'serving' | 'done' | 'cancelled' | 'rejected';
   queueKeyBefore: string | null;
+  createdAt: string;
   startedAt: string | null;
   spaceId: number | null;
   bookingId: number | null;
@@ -592,14 +608,49 @@ export function assertSessionRoom(s: { spaceId: number | null }, expectedSpaceId
 export const lockSession = async (tx: Tx, id: number) =>
   (
     await tx<SessionRow[]>`
-      SELECT id, session_no, technician_id, visit_id, item_id, call_type, clocks, minutes, status, queue_key_before, started_at, space_id, booking_id,
+      SELECT id, session_no, technician_id, visit_id, item_id, call_type, clocks, minutes, status, queue_key_before, created_at, started_at, space_id, booking_id,
              tag_check, tag_checked_at
       FROM technician_sessions WHERE id = ${id} AND store_id = ${currentStoreId()} FOR UPDATE`
   )[0];
 
 /**
+ * 钟单取消、退钟、转走、换给别人以后，技师排在哪：派这一钟以后没再往后排过的，回派钟前的位置；往后排过的（拒钟排到队尾、接单超时倒牌、
+ * 回牌、重新上牌、又派了一钟、做完一钟）照现在的，不能拿派钟前的旧值盖回去（与撤销调位同理）。调用前已拿技师队列锁、锁住这张钟单。
+ * 只比早晚、不比「是不是派钟时写的那个值」：调位时别人会被顺带往前挪 1 毫秒（clockroom-queue.ts）。
+ */
+export async function keyAfterUndo(
+  tx: Tx,
+  rules: Pick<ClockroomRules, 'afterDesignated'>,
+  current: Date | null,
+  s: Pick<SessionRow, 'id' | 'technicianId' | 'callType' | 'queueKeyBefore' | 'createdAt'>,
+): Promise<Date | null> {
+  if (!s.queueKeyBefore) return current;
+  const before = new Date(s.queueKeyBefore);
+  const dispatchedAt = new Date(s.createdAt);
+  // 他手上还排着后派的钟：那张记的「派钟前的位置」是这一钟把他排到的队尾，跟着改成这一钟之前的，不然两个钟都取消、一钟没做反而掉到队尾
+  await tx`
+    UPDATE technician_sessions SET queue_key_before = ${before}
+    WHERE technician_id = ${s.technicianId} AND id > ${s.id} AND status IN ('waiting', 'serving')
+      AND queue_key_before > ${before} AND queue_key_before <= ${dispatchedAt}`;
+  if (!current) return before;
+  if (current > dispatchedAt && !(await passedByThisClock(tx, rules, current, s))) return current;
+  return before < current ? before : current;
+}
+
+/** 规则是「点钟期间轮到了就排到队尾」时：现在的排位是不是因为占着这个点钟才被排尾的（点钟没了就该还原） */
+async function passedByThisClock(tx: Tx, rules: Pick<ClockroomRules, 'afterDesignated'>, current: Date, s: Pick<SessionRow, 'technicianId' | 'callType' | 'createdAt'>): Promise<boolean> {
+  if (rules.afterDesignated !== 'passed' || s.callType !== 'designated') return false;
+  const [e] = await tx<{ at: string }[]>`
+    SELECT created_at AS at FROM technician_events
+    WHERE technician_id = ${s.technicianId} AND kind = 'queue' AND created_at >= ${s.createdAt} AND detail->>'reason' = ${PASSED_REASON}
+    ORDER BY id DESC LIMIT 1`;
+  // 排尾时写的是日志那一刻加 1 毫秒（attachSessions）：对不上的是之后又排过了
+  return !!e && new Date(e.at).getTime() + 1 === current.getTime();
+}
+
+/**
  * 钟单的明细作废之后：还剩有效明细时按剩下的钟数改钟单；一条都不剩时钟单作废（没上钟为取消，上了钟为被退钟），
- * 技师按规则回到原位，连续被退钟到次数排到队尾。调用前已锁好来访、账单与明细，并已拿技师队列锁。
+ * 技师按规则回到原位（keyAfterUndo），连续被退钟到次数排到队尾。调用前已锁好来访、账单与明细，并已拿技师队列锁。
  */
 export async function syncSessionAfterVoid(tx: Tx, deps: Deps, sessionId: number, reason: string, actor: Actor, at: Date) {
   const s = await lockSession(tx, sessionId);
@@ -625,7 +676,7 @@ export async function syncSessionAfterVoid(tx: Tx, deps: Deps, sessionId: number
   const status = (await statusMap(tx, today)).get(s.technicianId) ?? offStatus;
   if (status.state !== 'off') {
     let next = { ...status };
-    if (rules.rejectKeepsPlace && s.queueKeyBefore) next.queueKey = new Date(s.queueKeyBefore);
+    if (rules.rejectKeepsPlace) next.queueKey = await keyAfterUndo(tx, rules, status.queueKey, s);
     if (rejected) {
       next.rejectStreak = status.rejectStreak + 1;
       if (rules.rejectEndAfter > 0 && next.rejectStreak >= rules.rejectEndAfter) {
@@ -787,7 +838,7 @@ export async function settleSessionsAtCheckout(
   if (!any) return [];
   await lockQueue(tx);
   const rows = await tx<SessionRow[]>`
-    SELECT id, session_no, technician_id, visit_id, item_id, call_type, clocks, minutes, status, queue_key_before, started_at, space_id, booking_id
+    SELECT id, session_no, technician_id, visit_id, item_id, call_type, clocks, minutes, status, queue_key_before, created_at, started_at, space_id, booking_id
     FROM technician_sessions WHERE visit_id IN ${tx(visitIds)} AND status IN ('waiting', 'serving') ORDER BY id FOR UPDATE`;
   // 实时位置在结账最后一起记（先客人离店、再技师回休息区，按固定顺序锁当前位置）：这里只返回在钟上的，
   // 与这一下因为「下钟后下牌」（技师 12.02）下了牌的技师（下钟即离店）

@@ -26,6 +26,11 @@ public final class PanelLogic {
     public static final long OTA_FOREGROUND_IDLE_MS = 120_000L;
     public static final long TIME_UP_GRACE_WINDOW_MS = 180_000L;
     public static final long REM5_MIN_LEFT_MS = 15_000L;
+    /** 已绑房运行中持续断连满 60 秒才显示离线状态，短时抖动静默重连 */
+    public static final long OFFLINE_NOTICE_DELAY_MS = 60_000L;
+    public static final long POLL_PAIRING_MS = 4_000L;
+    public static final long POLL_FOREGROUND_MS = 5_000L;
+    public static final long POLL_BACKGROUND_MS = 20_000L;
 
     private static final Pattern ISO_UTC_PAT = Pattern.compile(
             "^(\\d{4})-(\\d{2})-(\\d{2})T(\\d{2}):(\\d{2}):(\\d{2})(?:\\.(\\d{1,9}))?(Z|[+-]\\d{2}:?\\d{2})$");
@@ -590,6 +595,30 @@ public final class PanelLogic {
             return isDeviceOwner || sdkInt >= 31;
         }
         return foregroundIdleMs >= OTA_FOREGROUND_IDLE_MS;
+    }
+
+    /** 已绑房运行中是否已持续断连满 60 秒，需要提示离线状态 */
+    public static boolean shouldShowBoundOfflineNotice(boolean offline, long offlineSinceElapsedMs, long nowElapsedMs) {
+        return offline
+                && offlineSinceElapsedMs > 0L
+                && nowElapsedMs >= offlineSinceElapsedMs
+                && (nowElapsedMs - offlineSinceElapsedMs) >= OFFLINE_NOTICE_DELAY_MS;
+    }
+
+    /**
+     * 计算原生后台守护服务的有效轮询间隔：
+     * - 后台运行：20 秒低功耗同步与语音守护；
+     * - 前台已绑房且正在运行云端热页（panel.js 自身每 5 秒同步）：原生降为 20 秒兜底，避免双端并发轮询放大弱网抖动；
+     * - 前台原生模式未绑房：4 秒；已绑房：5 秒。
+     */
+    public static long effectivePollIntervalMs(
+            boolean uiForeground,
+            boolean cloudWebForeground,
+            boolean hasPanelKey,
+            boolean bound) {
+        if (!uiForeground) return POLL_BACKGROUND_MS;
+        if (cloudWebForeground && hasPanelKey && bound) return POLL_BACKGROUND_MS;
+        return bound ? POLL_FOREGROUND_MS : POLL_PAIRING_MS;
     }
 
     /** 生成供 5 连击诊断弹窗与脚本桥展示的免点击静默更新就绪说明 */

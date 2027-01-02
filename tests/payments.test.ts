@@ -23,6 +23,7 @@ import { createStaff } from '../src/server/modules/staff';
 import { seedInventoryDemo } from '../src/server/seed-inventory';
 import { LEGAL_ITEM_KEYS, type ContractDetail, type PaymentTerm } from '../src/shared/contracts';
 import { addMonths, DEFAULT_PAYMENT_RULES, stageAmounts, threeWayToleranceText, withinTolerance, type ContractPaymentPlan, type PaymentRequestDetail, type WarrantyRow } from '../src/shared/payments';
+import { zonedTime } from '../src/shared/business-date';
 import { shiftDate } from '../src/shared/labels';
 import { api, login, PASSWORD, setup, type TestContext, useLegacyQuoteThreshold, milli as q, ok as expectOk } from './helpers';
 
@@ -867,6 +868,11 @@ describe('批量付款（8.0.21）', () => {
     const cross = await api(ctx.app, payer, 'POST', `/api/erp/bank/lines/${otherLine!.id}/match`, { version: otherLine!.version, targets: [{ type: 'batch_item', id: batch.items[0].id }] });
     expect(cross.body.error.code).toBe('MATCH_ACCOUNT_MISMATCH');
     expect((await ok(api(ctx.app, payer, 'GET', `/api/erp/payments/batches/${batch.id}`), 200)).items[0]).toMatchObject({ status: 'pending', matched: false });
+    // 凌晨导出的：日期写门店的今天（数据库会话的时区是 UTC 时会写成昨天，按日期找也差一天）
+    await ctx.sql`UPDATE payment_batches SET exported_at = ${zonedTime(today, 0, 30, ctx.config.timezone)} WHERE id = ${batch.id}`;
+    const [oldLine] = await ctx.sql<{ id: number }[]>`SELECT id FROM bank_statement_lines WHERE bank_ref = 'PL-OLD-0001'`;
+    const oldCands = await ok(api(ctx.app, payer, 'GET', `/api/erp/bank/lines/${oldLine!.id}/candidates`), 200);
+    expect([...oldCands.suggested, ...oldCands.others].filter((c: { type: string }) => c.type === 'batch_item')).toMatchObject([{ id: batch.items[0].id, date: today }]);
     // 网银付完，回来导入流水：金额与收款户名对上，自动记账
     const csv = ['交易日期,摘要,借方发生额,贷方发生额,余额,对方户名,对方账号,交易流水号', `${today},批量代付,200.00,,1.00,付款流测试供应商,6227000012345678,PL-T-0001`].join('\n');
     const imp = await ok(api(ctx.app, payer, 'POST', '/api/erp/bank/import', { clientKey: randomUUID(), accountId: acc.id, fileName: 'pl.csv', csv }));

@@ -77,7 +77,8 @@ export function createLocalOps(store: string, options: LocalOpsOptions = {}) {
       if (!retry) hide(op.key, true);
       try {
         if (!retry && !persist([...list, { ...op, createdAt: op.createdAt ?? new Date().toISOString() }])) throw new Error(PENDING_NOT_SENT);
-        const r = op.method === 'POST' ? await api.post<T>(op.url, op.body) : await api.put<T>(op.url, op.body);
+        const reqOpts = retry ? { pendingRetry: true } : undefined;
+        const r = op.method === 'POST' ? await api.post<T>(op.url, op.body, reqOpts) : await api.put<T>(op.url, op.body, reqOpts);
         remove(op.key);
         return r;
       } catch (e) {

@@ -7,11 +7,12 @@
 import { useEffect, useRef, useState } from 'react';
 import { Clock } from 'lucide-react';
 import { stuckInRoom, type RoomCard, type RoomCenterBoard, type RoomGuestLookup, type RoomGuestView } from '@shared/room-center';
-import { waitText, type RoomWaitView } from '@shared/room-waits';
+import { heldText, heldTooLong, waitText, type RoomWaitView } from '@shared/room-waits';
 import { PRIORITY_PROTECT_MINUTES, waitedMinutesAt } from '@shared/vip-priority-queue';
 import { Badge, Button } from '../../components/ui';
 import { api, errorMessage, isRejected } from '../../lib/api';
 import { keyed, noKeys } from '../../lib/keysMode';
+import { cn } from '../../lib/utils';
 import { PendingPanel, useFrontdeskOp, useFrontdeskPending } from '../frontdesk/pending';
 import { openPrintWindow } from '../print/localPrint';
 import type { useAsk } from './deskKit';
@@ -72,12 +73,19 @@ export function useRoomWaitsBridge(opts: {
 
   const arrangeWait = async (w: RoomWaitView, r: RoomCard) => {
     const cur = latest.current;
-    if (cur.order && cur.order.guest.visitId !== w.visitId)
-      return cur.no(`正在给手牌 ${cur.order.guest.tagCode} 安排`, keyed('一次排一位：先回车派掉这一单，或 Esc 退回', '一次排一位：先派掉这一单，或点「上一步」退回'));
+    /** 正在给别的客人安排：说一句、不换人 */
+    const taken = () => {
+      const o = latest.current.order;
+      if (!o || o.guest.visitId === w.visitId) return false;
+      cur.no(`正在给手牌 ${o.guest.tagCode} 安排`, keyed('一次排一位：先回车派掉这一单，或 Esc 退回', '一次排一位：先派掉这一单，或点「上一步」退回'));
+      return true;
+    };
+    if (taken()) return;
     setWaitBusy(w.id);
     try {
       const g = await api.get<RoomGuestLookup>(`/api/room-center/guest?tag=${encodeURIComponent(w.tagCode)}`);
       if (stuckInRoom(g)) return cur.no(`手牌 ${g.tagCode} 还在 ${g.registeredIn}`, '先给这位客人退房（或换到留的这间），再安排');
+      if (taken()) return; // 查的时候已经刷了别人、开了一单：不盖掉
       cur.onSelectRoom(r);
       cur.setOrder({ ...newOrder(g, r.key), itemId: w.itemId, tier: w.tier, vip: !!w.vip });
       if (!noKeys()) cur.focusInput();
@@ -204,6 +212,7 @@ export function WaitsBar({
           <p key={w.id} className="font-semibold text-pine" data-testid="room-wait-held">
             {roomName(room)} 空出来了，留给排队第 {w.position} 位的{tagMark(w)}手牌 {w.tagCode}
             {w.guest ? `（${w.guest}）` : ''} · {w.itemName}
+            {w.heldAt && <span className={cn('num', heldTooLong(w, now) && 'text-ember-deep')}> · {heldText(w, now)}</span>}
             {!readOnly && (
               <>
                 {' '}

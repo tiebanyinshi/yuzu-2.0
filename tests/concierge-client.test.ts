@@ -153,11 +153,15 @@ describe('管家持久操作编号与按需详情', () => {
     await expect(conciergeFetch('/api/concierge/workspace', input())).rejects.toThrow();
     mocks.post.mockResolvedValueOnce({ id: 'm1' });
     await retryPending(unresolvedPending()[0]!);
-    expect(mocks.post).toHaveBeenCalledWith('/api/concierge/workspace', {
-      action: 'createMember',
-      payload: { name: '合成客户', cardNo: 'QA' },
-      requestId: 'original-id',
-    });
+    expect(mocks.post).toHaveBeenCalledWith(
+      '/api/concierge/workspace',
+      {
+        action: 'createMember',
+        payload: { name: '合成客户', cardNo: 'QA' },
+        requestId: 'original-id',
+      },
+      { pendingRetry: true },
+    );
     expect(pendingRequests()).toHaveLength(0);
   });
   it('同步版本号没变：不重新取工作区、告诉页面没有变化；取到凭证明细以后算有变化', async () => {
