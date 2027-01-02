@@ -7,6 +7,11 @@ import { knownPermissions, overridesOf, positionFrom, sanitizeAdjust } from './r
 
 export const SESSION_COOKIE = 'yuzu_sid';
 
+/** 正常会话令牌由 randomBytes(32).toString('base64url') 生成，严格 43 位 base64url（无填充） */
+const SESSION_TOKEN_RE = /^[A-Za-z0-9_-]{43}$/;
+/** 在查库前 O(1) 过滤畸形/超长 Cookie（先比长度，超长串连正则都不跑） */
+export const isValidSessionTokenFormat = (token: string): boolean => token.length === 43 && SESSION_TOKEN_RE.test(token);
+
 const hashToken = (token: string) => createHash('sha256').update(token).digest('hex');
 /** 会话令牌的摘要（换门店时按它找会话） */
 export const hashSessionToken = hashToken;

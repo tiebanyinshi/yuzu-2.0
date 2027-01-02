@@ -11,7 +11,8 @@ import { monitorEventLoopDelay } from 'node:perf_hooks';
 import v8 from 'node:v8';
 import type { FastifyReply, FastifyRequest } from 'fastify';
 import { decodedPath } from './paths';
-import { SESSION_COOKIE } from '../auth/session';
+import { getScryptShedCount } from '../auth/password';
+import { loginMark, SESSION_COOKIE } from '../auth/session';
 
 declare module 'fastify' {
   interface FastifyRequest {
@@ -20,6 +21,8 @@ declare module 'fastify' {
      * 不按 IP（门店几十台电视共用一个出口 IP）。随手编的钥匙认不出，照旧按 IP 算
      */
     deviceMark?: string;
+    /** 登录成功签发新会话后登记短暂放行标记（仅在该进程存在被冷却 IP 时写入，平时零开销） */
+    allowSessionCookie?: (token: string) => void;
   }
 }
 
@@ -34,13 +37,26 @@ export interface ProtectionConfig {
   sessionPerMin: number;
   /** 没登录的每个 IP 每分钟多少次；0 = 不限 */
   ipPerMin: number;
+  /** 密码校验类敏感接口（登录、改密、当场授权）每个 IP 每分钟多少次；0 = 不限 */
+  authIpPerMin: number;
+  /** 进程级 scrypt 密码校验最大并发数；0 = 不限 */
+  scryptMaxConcurrent: number;
   /** 只有这些网段能用接口（ACCESS_ALLOW_CIDRS）；空 = 不限（默认，与 Z5 一致） */
   allowCidrs: string[];
 }
 
-export const DEFAULT_PROTECTION: ProtectionConfig = { maxInFlight: 256, maxLagMs: 1000, maxMemoryPercent: 90, sessionPerMin: 600, ipPerMin: 300, allowCidrs: [] };
+export const DEFAULT_PROTECTION: ProtectionConfig = {
+  maxInFlight: 256,
+  maxLagMs: 1000,
+  maxMemoryPercent: 90,
+  sessionPerMin: 600,
+  ipPerMin: 300,
+  authIpPerMin: 60,
+  scryptMaxConcurrent: 8,
+  allowCidrs: [],
+};
 
-/** 从环境变量读；写错的数字、网段直接报错（启动不了比悄悄不生效好）。测试环境默认不看卡顿和内存（跑用例的机器忙起来会误判） */
+/** 从环境变量读；写错的数字、网段直接报错（启动不了比悄悄不生效好）。测试环境默认不看卡顿、内存及认证隔离（避免用例误判） */
 export function loadProtectionConfig(env: NodeJS.ProcessEnv, appEnv: string): ProtectionConfig {
   const num = (name: string, fallback: number) => {
     const raw = env[name]?.trim();
@@ -62,6 +78,8 @@ export function loadProtectionConfig(env: NodeJS.ProcessEnv, appEnv: string): Pr
     maxMemoryPercent,
     sessionPerMin: num('RATE_LIMIT_SESSION_PER_MIN', DEFAULT_PROTECTION.sessionPerMin),
     ipPerMin: num('RATE_LIMIT_IP_PER_MIN', DEFAULT_PROTECTION.ipPerMin),
+    authIpPerMin: num('RATE_LIMIT_AUTH_IP_PER_MIN', appEnv === 'test' ? 0 : DEFAULT_PROTECTION.authIpPerMin),
+    scryptMaxConcurrent: num('AUTH_SCRYPT_MAX_CONCURRENT', appEnv === 'test' ? 0 : DEFAULT_PROTECTION.scryptMaxConcurrent),
     allowCidrs,
   };
 }
@@ -143,8 +161,26 @@ export class TokenBuckets {
 
 /** 不受过载保护、频率限制、访问网段影响的：页面问「连不连得上」、健康检查 */
 const PROBE_PATHS = new Set(['/api/ping', '/api/health', '/api/canteen/ping']);
+/** 密码校验类敏感入口（POST）：在进入数据库与 scrypt 之前按来源 IP 独立 O(1) 限频 */
+const AUTH_PATHS = new Set(['/api/auth/login', '/api/auth/change-password', '/api/auth/authorize', '/api/staffmp/auth/login', '/api/staffmp/auth/password']);
 /** 访问网段放行的：供应商、对账链接（对外） */
 const PUBLIC_PREFIX = '/api/public/';
+/** 同一来源 IP 60 秒内发送超过该数量的未命中会话 Cookie 后短暂冷却 60 秒（只针对查库未命中的 Cookie，有界内存） */
+const INVALID_COOKIE_MISS_LIMIT = 30;
+const INVALID_COOKIE_WINDOW_MS = 60_000;
+const INVALID_COOKIE_BLOCK_MS = 60_000;
+const INVALID_COOKIE_ALLOW_TTL_MS = 120_000;
+const INVALID_COOKIE_MAX_KEYS = 20_000;
+
+function trimMap<T>(map: Map<string, T>, maxKeys: number): void {
+  if (map.size < maxKeys) return;
+  const drop = Math.ceil(maxKeys / 10);
+  let i = 0;
+  for (const k of map.keys()) {
+    if (i++ >= drop) break;
+    map.delete(k);
+  }
+}
 
 // 首屏、自动刷新和在岗报到碰到瞬时拥堵可以稍等。核价、按操作编号查回和其余写入不排队。
 function canWait(method: string, path: string): boolean {
@@ -165,16 +201,30 @@ export interface ProtectionStats {
   overloaded: boolean;
   shed: number;
   limited: number;
+  /** 认证接口独立 IP 令牌桶拒绝数（已包含在 limited 中） */
+  authLimited: number;
+  /** scrypt 并发隔离舱拒绝数 */
+  authShed: number;
+  /** 畸形或冷却期内跳过 resolveSession 查库的次数 */
+  invalidCookieSkipped: number;
   denied: number;
 }
 
 export interface Protection {
-  /** 第一道（在读会话之前）：访问网段、过载保护，并记下同时在处理的请求数 */
+  /** 第一道（在读会话之前）：访问网段、认证接口 IP 限频、过载保护，并记下同时在处理的请求数 */
   gate: (req: FastifyRequest, reply: FastifyReply) => Promise<FastifyReply | undefined>;
   /** 处理完（onResponse）或对方断开（onRequestAbort；连接关闭时 gate 里也挂了一次）：同时在处理的请求数减一（每个请求只减一次） */
   done: (req: FastifyRequest) => Promise<void>;
   /** 第二道（读完会话之后）：频率限制——登录了的按会话，没登录的按 IP */
   limit: (req: FastifyRequest, reply: FastifyReply) => Promise<FastifyReply | undefined>;
+  /** 冷却期判断：正常情况下 blockedInvalidIps 为空，直接 1ns 返回 false，不算哈希也不查 Map */
+  shouldSkipSessionLookup: (ip: string, token: string, now?: number) => boolean;
+  /** 记录一次格式合法 Cookie 的查库结果（仅在未命中，或该 IP 已有未命中/处于冷却期时才写内存） */
+  noteSessionLookup: (ip: string, token: string, found: boolean, now?: number) => void;
+  /** 记一次跳过 resolveSession 查库的请求 */
+  noteInvalidCookieSkipped: () => void;
+  /** 新登录签发会话后短暂豁免冷却（仅在有冷却 IP 时写入） */
+  allowSessionCookie: (token: string, now?: number) => void;
   stats: () => ProtectionStats;
   close: () => void;
 }
@@ -232,14 +282,25 @@ export function createProtection(cfg: ProtectionConfig, rejectionCodes?: WeakMap
   const allow = buildAllowList(cfg.allowCidrs);
   const sessions = cfg.sessionPerMin > 0 ? new TokenBuckets(cfg.sessionPerMin, cfg.sessionPerMin / 60) : null;
   const ips = cfg.ipPerMin > 0 ? new TokenBuckets(cfg.ipPerMin, cfg.ipPerMin / 60) : null;
+  const authIps = cfg.authIpPerMin > 0 ? new TokenBuckets(cfg.authIpPerMin, cfg.authIpPerMin / 60) : null;
+  const invalidCookieEnabled = cfg.ipPerMin > 0;
+  const invalidMisses = invalidCookieEnabled ? new Map<string, { count: number; first: number }>() : null;
+  const blockedInvalidIps = invalidCookieEnabled ? new Map<string, number>() : null;
+  const allowedCookieMarks = invalidCookieEnabled ? new Map<string, number>() : null;
   const sweeper = setInterval(() => {
-    sessions?.sweep();
-    ips?.sweep();
+    const now = Date.now();
+    sessions?.sweep(now);
+    ips?.sweep(now);
+    authIps?.sweep(now);
+    if (invalidMisses) for (const [k, v] of invalidMisses) if (now - v.first > INVALID_COOKIE_WINDOW_MS) invalidMisses.delete(k);
+    if (blockedInvalidIps) for (const [k, until] of blockedInvalidIps) if (until <= now) blockedInvalidIps.delete(k);
+    if (allowedCookieMarks) for (const [k, until] of allowedCookieMarks) if (until <= now) allowedCookieMarks.delete(k);
   }, 60_000);
   sweeper.unref();
   let inFlight = 0;
   let waiting = 0;
-  const counters = { shed: 0, memoryShed: 0, limited: 0, denied: 0 };
+  const scryptShedBase = getScryptShedCount();
+  const counters = { shed: 0, memoryShed: 0, limited: 0, authLimited: 0, invalidCookieSkipped: 0, denied: 0 };
   // 首屏不能用光核价、写入、查回的名额。默认 256 并发时留 48 个，小实例仍按原比例留位。
   const reserve = Math.floor(cfg.maxInFlight / 16) + Math.min(32, Math.max(0, Math.floor((cfg.maxInFlight - 128) / 4)));
   const backgroundLimit = cfg.maxInFlight - reserve;
@@ -315,6 +376,15 @@ export function createProtection(cfg: ProtectionConfig, rejectionCodes?: WeakMap
         req.log.warn({ ip: req.ip, path }, '不在允许的网段里，拒绝');
         return reject(reply, 403, 'ACCESS_DENIED', '这个网络不能使用系统（店主设了只有门店等指定的网络能用），请换到门店的网络再试');
       }
+      if (authIps && req.method === 'POST' && AUTH_PATHS.has(path)) {
+        const hit = authIps.take(`ip:${req.ip}`);
+        if (!hit.ok) {
+          counters.limited += 1;
+          counters.authLimited += 1;
+          req.log.warn({ ip: req.ip, path }, '认证接口请求太频繁，在进入数据库与密码校验前拒绝');
+          return reject(reply, 429, 'RATE_LIMITED', '请求太频繁，这次没有处理，请稍等几秒', hit.retryAfterSec);
+        }
+      }
       const low = canWait(req.method, path);
       if (!full(low)) {
         admit(req, reply, low);
@@ -351,8 +421,61 @@ export function createProtection(cfg: ProtectionConfig, rejectionCodes?: WeakMap
       return reject(reply, 429, 'RATE_LIMITED', '请求太频繁，这次没有处理，请稍等几秒', hit.retryAfterSec);
     },
 
+    shouldSkipSessionLookup(ip, token, now = Date.now()) {
+      if (!blockedInvalidIps || blockedInvalidIps.size === 0) return false;
+      const until = blockedInvalidIps.get(ip);
+      if (until === undefined) return false;
+      if (until <= now) {
+        blockedInvalidIps.delete(ip);
+        return false;
+      }
+      if (allowedCookieMarks && allowedCookieMarks.size > 0) {
+        const mark = loginMark(token);
+        const allowUntil = allowedCookieMarks.get(mark);
+        if (allowUntil !== undefined) {
+          if (allowUntil > now) return false;
+          allowedCookieMarks.delete(mark);
+        }
+      }
+      return true;
+    },
+
+    noteSessionLookup(ip, token, found, now = Date.now()) {
+      if (!invalidMisses || !blockedInvalidIps || !allowedCookieMarks) return;
+      if (found) {
+        // 平时全站没有未命中时零写入、不算哈希；仅在同 IP 已出现未命中或处于冷却期时才把合法令牌短标记记入临时豁免表
+        if ((invalidMisses.size > 0 && invalidMisses.has(ip)) || (blockedInvalidIps.size > 0 && blockedInvalidIps.has(ip))) {
+          trimMap(allowedCookieMarks, INVALID_COOKIE_MAX_KEYS);
+          allowedCookieMarks.set(loginMark(token), now + INVALID_COOKIE_ALLOW_TTL_MS);
+        }
+        return;
+      }
+      const entry = invalidMisses.get(ip);
+      if (!entry || now - entry.first > INVALID_COOKIE_WINDOW_MS || now < entry.first) {
+        trimMap(invalidMisses, INVALID_COOKIE_MAX_KEYS);
+        invalidMisses.set(ip, { count: 1, first: now });
+        return;
+      }
+      entry.count += 1;
+      if (entry.count >= INVALID_COOKIE_MISS_LIMIT) {
+        invalidMisses.delete(ip);
+        trimMap(blockedInvalidIps, INVALID_COOKIE_MAX_KEYS);
+        blockedInvalidIps.set(ip, now + INVALID_COOKIE_BLOCK_MS);
+      }
+    },
+
+    noteInvalidCookieSkipped() {
+      counters.invalidCookieSkipped += 1;
+    },
+
+    allowSessionCookie(token, now = Date.now()) {
+      if (!blockedInvalidIps || !allowedCookieMarks || blockedInvalidIps.size === 0) return;
+      trimMap(allowedCookieMarks, INVALID_COOKIE_MAX_KEYS);
+      allowedCookieMarks.set(loginMark(token), now + INVALID_COOKIE_ALLOW_TTL_MS);
+    },
+
     stats() {
-      return { inFlight, waiting, queued: queue.size, ...pressure.stats(), overloaded: overloaded(), ...counters };
+      return { inFlight, waiting, queued: queue.size, ...pressure.stats(), overloaded: overloaded(), ...counters, authShed: getScryptShedCount() - scryptShedBase };
     },
 
     close() {
